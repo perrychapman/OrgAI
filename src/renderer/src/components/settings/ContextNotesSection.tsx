@@ -81,7 +81,7 @@ export function ContextNotesSection({ project }: { project: Project }): ReactEle
         <SettingRow
           id="knowledge-auto-context-title"
           title="Add known items to what agents receive"
-          description="Adds a short note when a message or brief names an item you added."
+          description="Adds a short note, costing a few tokens, when a message or brief names an item you added."
           control={<Switch checked={knowledgeAutoContextOn(project)} onChange={setAutoContext} label="Add known items to what agents receive" describedBy={settingDescId('knowledge-auto-context-title')} testId="knowledge-auto-context" />}
         />
         {autoError && (

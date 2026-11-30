@@ -158,6 +158,7 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
       open
       onClose={() => onClose(null)}
       title={`Ask the team to revise ${title}`}
+      description="Send starts work that uses tokens and may cost money."
       size="md"
       testId="output-revise-dialog"
       footer={

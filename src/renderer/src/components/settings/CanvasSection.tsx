@@ -171,7 +171,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       id="canvas-tint-row"
                       title="Accent tint"
-                      control={<Switch checked={canvas.tint} label="Accent tint" testId="canvas-tint" describedBy={settingDescId('canvas-tint-row')} onChange={(tint) => change({ tint })} />}
+                      control={<Switch checked={canvas.tint} label="Accent tint" testId="canvas-tint" onChange={(tint) => change({ tint })} />}
                     />
                     <SettingRow
                       id="canvas-minimap-row"

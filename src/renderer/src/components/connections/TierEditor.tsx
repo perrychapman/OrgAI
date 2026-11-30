@@ -129,7 +129,7 @@ export default function TierEditor({
                     </>
                   )}
                 </strong>
-                <span className="muted">{{ top: 'Orchestrators and hard problems.', deep: 'Senior roles.', everyday: 'Most roles.', fast: 'Lookups and simple edits.' }[o.value]}</span>
+                <span className="muted">{{ top: 'Most capable. Orchestrators and hard problems.', deep: 'Senior roles.', everyday: 'Most roles.', fast: 'Cheapest. Lookups and simple edits.' }[o.value]}</span>
               </div>
               <ModelSelect
                 label={`${o.label} model`}

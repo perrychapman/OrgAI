@@ -49,7 +49,7 @@ export function ProxyFields({
   return (
     <div className="conn-fields">
       {field('name', 'Name', { placeholder: 'Work gateway', testId: 'proxy-name' })}
-      {field('anthropicBaseUrl', 'Proxy base URL', { mono: true, placeholder: 'https://proxy.example.com', hint: 'Used for Claude requests.',testId: 'proxy-anthropic-url' })}
+      {field('anthropicBaseUrl', 'Proxy base URL', { mono: true, placeholder: 'https://proxy.example.com', hint: 'Claude requests. OpenAI uses the address below.', testId: 'proxy-anthropic-url' })}
       {field('openaiBaseUrl', 'OpenAI base URL (optional)', {
         mono: true,
         placeholder: openaiDefault || 'https://proxy.example.com/v1',

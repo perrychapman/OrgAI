@@ -64,7 +64,7 @@ export default function McpLinkDialog({
       open
       onClose={busy ? () => undefined : onClose}
       title="Add from your custom servers"
-      description="Uses the server as set up in App settings. Changes there reach every project that uses it."
+      description="Uses the server, with its credentials and sign-in, from App settings. Changes reach every project using it."
       size="lg"
       testId="mcp-link-dialog"
       footer={
