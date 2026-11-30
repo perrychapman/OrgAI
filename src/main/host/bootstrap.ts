@@ -85,11 +85,16 @@ import type { DesktopHooks, HostControl, HostServices } from './types'
 export const LITELLM_SPEND_DELAY_MS = 15_000
 
 /**
- * The finished-copies retention sweep (Project.keepFailedBranchesDays) at boot. It removes worktrees, so only the
- * desktop host, which owns the repository, runs it; a failure is logged and never blocks startup. Returns the
- * promise (always resolved) so a test can await it.
+ * The finished-copies sweeps at boot: the retention sweep (Project.keepFailedBranchesDays) and, after it, the sweep of
+ * merged, clean copies and the empty remains of removed ones (MaintenanceService.sweepMergedCopies). They remove
+ * worktrees, so only the desktop host, which owns the repository, runs them; each failure is logged and never blocks
+ * startup or the other sweep. Returns the promise (always resolved) so a test can await it.
  */
-export function startFinishedCopiesSweep(hostKind: HostKind, maintenance: Pick<MaintenanceService, 'sweepFinishedCopies'>, log: (m: string) => void): Promise<void> {
+export function startFinishedCopiesSweep(
+  hostKind: HostKind,
+  maintenance: Pick<MaintenanceService, 'sweepFinishedCopies'> & Partial<Pick<MaintenanceService, 'sweepMergedCopies'>>,
+  log: (m: string) => void
+): Promise<void> {
   if (hostKind !== 'desktop') return Promise.resolve()
   return Promise.resolve()
     .then(() => maintenance.sweepFinishedCopies())
@@ -97,6 +102,13 @@ export function startFinishedCopiesSweep(hostKind: HostKind, maintenance: Pick<M
       if (removed.length) log(`Finished-copies sweep removed ${removed.length} copy(ies).`)
     })
     .catch((e: unknown) => log(`Finished-copies sweep failed: ${e instanceof Error ? e.message : String(e)}`))
+    .then(() => maintenance.sweepMergedCopies?.())
+    .then((swept) => {
+      if (swept && (swept.copies || swept.folders || swept.foldersWithGit)) {
+        log(`Leftover sweep removed ${swept.copies} merged copy(ies) and ${swept.folders} empty folder(s); left ${swept.foldersWithGit} folder(s) that still have a .git entry.`)
+      }
+    })
+    .catch((e: unknown) => log(`Leftover sweep failed: ${e instanceof Error ? e.message : String(e)}`))
 }
 
 /** What a housekeeping step sees. */
