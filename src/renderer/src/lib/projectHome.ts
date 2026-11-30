@@ -45,6 +45,17 @@ export function mergeDraftText(existing: string, text: string): string {
   return `${existing.replace(/\s+$/, '')}\n${add}`
 }
 
+/**
+ * The New run draft after Home hands over `text` (a quick chip; the docked box hands over '' because it already writes the
+ * same draft): text merged by `mergeDraftText`, every image kept. Null when the draft does not change.
+ */
+export function draftAfterHandoff<I>(before: { text: string; images: I[] } | undefined, text: string): { text: string; images: I[] } | null {
+  const have = before?.text ?? ''
+  const next = mergeDraftText(have, text)
+  if (next === have) return null
+  return { text: next, images: before?.images ?? [] }
+}
+
 // ---------- Running now ----------
 
 export interface RunningNowIn {

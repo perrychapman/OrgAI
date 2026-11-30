@@ -28,21 +28,73 @@ const selectedTab = (page) => page.locator('[role=tablist][aria-label="Project s
 const tabIs = (page, re) => until(async () => re.test((await selectedTab(page)).trim()), 12_000).then(Boolean)
 const tabNow = (page) => selectedTab(page).then((x) => x.trim(), () => '(none)')
 
-/** The Home page fits its window at this size/theme: no sideways scroll, every section inside the page. */
+/** The Home page fits its window at this size/theme: no sideways scroll, every tile inside the page, the box docked. */
 async function geometry(page, root, what) {
   const g = await page.evaluate((sel) => {
     const r = document.querySelector(sel)
     const scroll = r?.querySelector('.home-scroll')
-    if (!r || !scroll) return null
+    const dock = r?.querySelector('.home-dock')
+    if (!r || !scroll || !dock) return null
     const box = scroll.getBoundingClientRect()
     const out = [...r.querySelectorAll('.home-section, .eng-hero')].filter((e) => {
       const b = e.getBoundingClientRect()
       return b.width > 0 && (b.left < box.left - 1 || b.right > box.right + 1)
     })
-    return { overflowX: scroll.scrollWidth > scroll.clientWidth + 1, outside: out.length, pageScroll: document.documentElement.scrollHeight > document.documentElement.clientHeight + 1 }
+    // Tiles share their row's height: in every row (same top) the tiles end at the same bottom.
+    const rows = new Map()
+    for (const t of r.querySelectorAll('.home-tiles > .home-tile')) {
+      const b = t.getBoundingClientRect()
+      const k = Math.round(b.top)
+      rows.set(k, [...(rows.get(k) ?? []), Math.round(b.bottom)])
+    }
+    const ragged = [...rows.values()].filter((bs) => Math.max(...bs) - Math.min(...bs) > 1).length
+    // Scroll the tiles to their end: the docked box stays where it was, whole and inside the window.
+    const before = dock.getBoundingClientRect().top
+    scroll.scrollTop = scroll.scrollHeight
+    const d = dock.getBoundingClientRect()
+    const docked = Math.abs(d.top - before) <= 1 && d.bottom <= window.innerHeight + 1 && d.top >= box.bottom - 1 && d.height > 40
+    scroll.scrollTop = 0
+    return { overflowX: scroll.scrollWidth > scroll.clientWidth + 1, outside: out.length, pageScroll: document.documentElement.scrollHeight > document.documentElement.clientHeight + 1, ragged, docked, tilesH: Math.round(box.height), dockH: Math.round(d.height) }
   }, root)
   check(!!g && !g.overflowX && g.outside === 0 && !g.pageScroll, `${what}: Home fits (no sideways scroll, nothing outside, window does not scroll)`, JSON.stringify(g))
+  check(!!g && g.ragged === 0, `${what}: tiles in a row share its height`, JSON.stringify(g))
+  check(!!g && g.docked && g.tilesH >= 120, `${what}: the message box stays docked in view after the tiles scroll to their end`, JSON.stringify(g))
 }
+
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+
+/**
+ * Dispatches a paste on `selector` (or the focused element) carrying `image` (a PNG file, like a screenshot on the
+ * clipboard: no text) and/or `text`. Returns whether the page cancelled it (a text paste must never be cancelled).
+ */
+async function pasteOn(page, selector, { image = false, text = '' } = {}) {
+  return page.evaluate(
+    ([sel, b64, withImage, txt]) => {
+      const el = sel ? document.querySelector(sel) : document.activeElement ?? document.body
+      if (!el) return null
+      const dt = new DataTransfer()
+      if (withImage) {
+        const bin = atob(b64)
+        dt.items.add(new File([Uint8Array.from(bin, (c) => c.charCodeAt(0))], 'screenshot.png', { type: 'image/png' }))
+      }
+      if (txt) dt.setData('text/plain', txt)
+      const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+      el.dispatchEvent(ev)
+      return ev.defaultPrevented
+    },
+    [selector, TINY_PNG, image, text]
+  )
+}
+
+/** A real Ctrl/Cmd+V of `text` through the system clipboard (the earlier clipboard text is put back). */
+async function realTextPaste(app, page, text) {
+  const saved = await app.evaluate(({ clipboard }) => clipboard.readText())
+  await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), text)
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V')
+  await sleep(200)
+  await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), saved)
+}
+const thumbs = (page, scope) => page.locator(`${scope} .attach-thumb`).count()
 
 /** Tab until `selector` has focus; true when it got there in `max` presses. */
 async function tabTo(page, selector, max = 14) {
@@ -116,15 +168,84 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
   const runsAfter = await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)
   check(runsAfter === runsBefore, `${tag}: opening New run from Home starts nothing`)
   await openHome(page)
-
-  // Keyboard: the box, its chips and Start run are reachable in order.
-  await page.locator('[data-testid=home-new-run-text]').focus()
-  check(await tabTo(page, '[data-testid=home-quick]', 2), `${tag}: Tab moves from the box to the chips`)
-  check(await tabTo(page, '[data-testid=home-start-run]', 4), `${tag}: Start run is reachable by keyboard`)
+  // Plain Enter (the hint's way) opens New run; a quick second Enter (chat habit) and a held Enter send nothing there.
+  await page.locator('[data-testid=home-new-run-text]').fill('Plan the search work')
+  await page.locator('[data-testid=home-new-run-text]').press('Enter')
   await page.keyboard.press('Enter')
   await composer.waitFor({ state: 'visible', timeout: t(10_000) })
-  check(true, `${tag}: Enter on Start run opens New run`)
+  await page.keyboard.press('Enter')
+  await sleep(800)
+  check(
+    (await page.locator('.new-run').count()) === 1 && (await composer.inputValue()) === 'Plan the search work' && (await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)) === runsBefore,
+    `${tag}: Enter in the Home box opens New run with the text; quick second Enters send nothing`,
+    await composer.inputValue()
+  )
   await openHome(page)
+  await page.locator('[data-testid=home-new-run-text]').focus()
+  await page.keyboard.down('Enter')
+  await sleep(900)
+  await page.keyboard.up('Enter')
+  await sleep(500)
+  check((await page.locator('.new-run').count()) === 1 && (await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)) === runsBefore, `${tag}: a held Enter opens New run and sends nothing`)
+  await openHome(page)
+
+  // Keyboard: the tiles come first, then the docked box, Attach, Start run and the chips, in that order.
+  const order = await page.evaluate(() => {
+    const scroll = document.querySelector('[data-testid=project-home] .home-scroll')
+    const box = document.querySelector('[data-testid=home-new-run-text]')
+    return !!scroll && !!box && !!(scroll.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+  check(order, `${tag}: the docked box follows the tiles in the tab order`)
+  await page.locator('[data-testid=home-new-run-text]').focus()
+  check(await tabTo(page, '[data-testid=home-new-run] button[aria-label="Attach images"]', 1), `${tag}: Tab moves from the box to Attach images`)
+  check(await tabTo(page, '[data-testid=home-start-run]', 1), `${tag}: then to Start run`)
+  check(await tabTo(page, '[data-testid=home-quick]', 1), `${tag}: the quick starts follow Start run`)
+  await page.locator('[data-testid=home-start-run]').focus()
+  await page.keyboard.press('Enter')
+  await composer.waitFor({ state: 'visible', timeout: t(10_000) })
+  check((await page.locator('.new-run').count()) === 1 && (await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)) === runsBefore, `${tag}: Enter on Start run opens New run and starts nothing`)
+  await openHome(page)
+
+  // Images in the docked box: the Home box is the New run draft, so what is typed and pasted here is what New run shows.
+  {
+    const box = '[data-testid=home-new-run-text]'
+    const scope = '[data-testid=home-new-run]'
+    await page.locator(box).fill('Match this screenshot')
+    const cancelledImage = await pasteOn(page, box, { image: true })
+    await page.locator(`${scope} .attach-thumb`).first().waitFor({ state: 'visible', timeout: t(5000) }).catch(() => {})
+    check((await thumbs(page, scope)) === 1 && cancelledImage === true, `${tag}: a screenshot pasted into the Home box (no text on the clipboard) shows a thumbnail`)
+    check((await page.getByRole('button', { name: 'Remove image 1' }).count()) === 1, `${tag}: the thumbnail has a remove button`)
+    // Focus on a tile's link (no text field): an image paste still joins the box.
+    await page.locator('[data-testid=home-team-edit]').focus()
+    await pasteOn(page, null, { image: true })
+    await until(async () => (await thumbs(page, scope)) === 2, 5000)
+    check((await thumbs(page, scope)) === 2, `${tag}: an image pasted with focus on a tile (not a text field) joins the box`)
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'home-team-edit'), `${tag}: pasting there does not move focus`)
+    // A text-only paste is never taken: the event is not cancelled and a real paste lands as text.
+    const cancelledText = await pasteOn(page, box, { text: 'plain words' })
+    check(cancelledText === false, `${tag}: a text-only paste into the box is not cancelled`)
+    await page.locator(box).focus()
+    await page.locator(box).press('End')
+    await realTextPaste(app, page, ' (see image)')
+    check((await page.locator(box).inputValue()) === 'Match this screenshot (see image)', `${tag}: a real text paste lands as text in the Home box`, await page.locator(box).inputValue())
+    check((await thumbs(page, scope)) === 2, `${tag}: the text paste added no image`)
+    await shot('code-home-dock-images')
+    // Start run: New run opens with the text and both thumbnails, focus in its box, nothing started.
+    const before = await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)
+    await page.locator('[data-testid=home-start-run]').click()
+    await composer.waitFor({ state: 'visible', timeout: t(10_000) })
+    await page.locator('.new-run .attach-thumb').first().waitFor({ state: 'visible', timeout: t(5000) }).catch(() => {})
+    check((await composer.inputValue()) === 'Match this screenshot (see image)', `${tag}: Start run opens New run with the text, not doubled`, await composer.inputValue())
+    check((await page.locator('.new-run .attach-thumb').count()) === 2, `${tag}: New run shows both pasted images`)
+    await until(() => page.evaluate(() => document.activeElement?.matches('.new-run .composer textarea') ?? false), 3000)
+    check(await page.evaluate(() => document.activeElement?.matches('.new-run .composer textarea') ?? false), `${tag}: focus lands in the New run box`)
+    check((await page.evaluate(async (id) => (await window.orgai.runs.list(id)).length, pid)) === before, `${tag}: nothing was sent from Home`)
+    // Leave an empty draft for what follows.
+    while ((await page.locator('.new-run .attach-item').count()) > 0) await page.getByRole('button', { name: 'Remove image 1' }).click()
+    await composer.fill('')
+    await openHome(page)
+    check((await thumbs(page, scope)) === 0 && (await page.locator(box).inputValue()) === '', `${tag}: the Home box shows the same (now empty) draft`)
+  }
 
   // Team Edit -> Team tab; To-dos link -> To-dos tab.
   await page.locator('[data-testid=home-team-edit]').click()
@@ -246,7 +367,12 @@ export async function engagementHomeChecks({ app, page, shot, name, client, purp
   check((await team.getAttribute('aria-pressed')) === 'true' && (await ask.getAttribute('aria-pressed')) === 'false', `${tag}: the toggle starts on the whole team (aria-pressed)`)
   await ask.click()
   check((await ask.getAttribute('aria-pressed')) === 'true' && (await team.getAttribute('aria-pressed')) === 'false', `${tag}: choosing One assistant flips aria-pressed`)
-  check(/One assistant/.test(await page.locator('[data-testid=eng-start] .eng-note').innerText()), `${tag}: the note under the box follows the mode`)
+  check(/One assistant/.test(await page.locator('[data-testid=eng-start-who]').innerText()), `${tag}: the note under the box follows the mode`)
+  check(/Nothing is sent yet/.test(await page.locator('[data-testid=eng-start] .home-dock-note').innerText()), `${tag}: the note says Start only opens New run`)
+  // The engagement box takes images too (same Composer): a pasted screenshot shows a thumbnail and reaches New run.
+  await pasteOn(page, '[data-testid=eng-start-text]', { image: true })
+  await page.locator('[data-testid=eng-start] .attach-thumb').first().waitFor({ state: 'visible', timeout: t(5000) }).catch(() => {})
+  check((await thumbs(page, '[data-testid=eng-start]')) === 1, `${tag}: a pasted image shows a thumbnail in the docked box`)
   await page.locator('[data-testid=eng-start-text]').fill('What did we agree on the kickoff call?')
   const stickyModes = () => page.evaluate(() => JSON.stringify(Object.keys(localStorage).filter((k) => k.startsWith('orgai.newRunMode.')).sort().map((k) => [k, localStorage.getItem(k)])))
   const stickyBefore = await stickyModes()
@@ -254,6 +380,9 @@ export async function engagementHomeChecks({ app, page, shot, name, client, purp
   const composer = page.locator('.composer textarea').first()
   await composer.waitFor({ state: 'visible', timeout: t(10_000) })
   check((await composer.inputValue()).includes('What did we agree on the kickoff call?'), `${tag}: Start opens New run with the text`)
+  check((await page.locator('.new-run .attach-thumb').count()) === 1, `${tag}: Start opens New run with the pasted image`)
+  while ((await page.locator('.new-run .attach-item').count()) > 0) await page.getByRole('button', { name: 'Remove image 1' }).click()
+  await composer.fill('')
   check(/Ask/.test(await page.locator('[data-testid=new-run-mode]').innerText().catch(() => '')) || (await page.locator('[data-testid=new-run-ask-lead]').count()) === 1, `${tag}: New run opens in Ask mode`)
   // The Ask choice is a one-shot for this opening (store newRunMode): the sticky Team / Ask choice in storage is untouched,
   // right away and after the page has settled, and the one-shot is used up.

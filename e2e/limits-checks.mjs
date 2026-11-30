@@ -176,7 +176,8 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
   })
   check(/fraunces|georgia|palatino|iowan|serif/i.test(heading.lead.replace(/sans-serif/gi, '')), `${tag}: the lead line is set in the serif face`, heading.lead)
 
-  // No hole at either size in either theme: the first-steps panel starts at the page's left edge and sits under the start box.
+  // No hole at either size in either theme: the first-steps tile starts at the page's left edge right under the dashboard
+  // header, and the message box is docked below the tile region.
   for (const [w, h] of [
     [1024, 640],
     [1600, 1000]
@@ -189,17 +190,17 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
         const hero = q('.eng-hero')
         const start = q('[data-testid=eng-start]')
         const firstBox = q('[data-testid=eng-first-steps]')
-        const side = q('.eng-col-side')
-        const scroll = document.querySelector('.home-scroll')
-        if (!hero || !start || !firstBox || !side || !scroll) return null
+        const scrollEl = document.querySelector('.home-scroll')
+        const scroll = scrollEl?.getBoundingClientRect()
+        if (!hero || !start || !firstBox || !scroll) return null
         return {
           leftGap: Math.round(firstBox.left - hero.left),
-          topGap: Math.round(firstBox.top - start.bottom),
-          sideBesideOrBelow: side.left >= firstBox.right - 1 || side.top >= firstBox.bottom - 1,
-          overflowX: scroll.scrollWidth > scroll.clientWidth + 1
+          topGap: Math.round(firstBox.top - hero.bottom),
+          dockBelow: start.top >= scroll.bottom - 1 && start.bottom <= window.innerHeight + 1,
+          overflowX: scrollEl.scrollWidth > scrollEl.clientWidth + 1
         }
       })
-      check(!!g && Math.abs(g.leftGap) <= 2 && g.topGap >= 0 && g.topGap <= 40 && !g.overflowX && g.sideBesideOrBelow, `${tag}: no empty hole at ${w}x${h} ${theme}`, JSON.stringify(g))
+      check(!!g && Math.abs(g.leftGap) <= 2 && g.topGap >= 0 && g.topGap <= 40 && !g.overflowX && g.dockBelow, `${tag}: no empty hole at ${w}x${h} ${theme}`, JSON.stringify(g))
       await shot(`engagement-first-${w}x${h}-${theme}`)
     }
   }

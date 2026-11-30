@@ -244,7 +244,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   )
 
   return (
-    <div className="new-run">
+    // data-paste-scope: an image pasted anywhere on this page (focus on a setting, a button or nowhere) joins the draft.
+    <div className="new-run" data-paste-scope="">
       <div className={`new-run-inner${wide ? ' new-run-inner--wide' : ''}`}>
         <TeamFilesPointer projectId={project.id} />
         {needsSetup ? (
@@ -323,6 +324,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             ) : undefined
           }
           autoFocus
+          pasteAnywhere
           describedBy={todoDrafted ? todoNoteId : undefined}
           focusToken={focusToken}
           sendInSide={wide && sideBySide}

@@ -11,13 +11,108 @@
   display: flex;
   flex-direction: column;
 }
-/* The one scroll region under the topbar (the window never scrolls). */
+/* The dashboard: the tile region is the one scroll region under the topbar (the window never scrolls); the message box is
+   docked under it and never scrolls away. */
 .home-scroll {
   flex: 1 1 0;
   min-height: 0;
   overflow: auto;
   position: relative;
   container: home / inline-size;
+}
+
+/* ---------- Tile grid ----------
+   Aligned columns from the region's width (1 under 600 px, 2 to 940 px, 3 to 1320 px, then 4); tiles in a row share its
+   height (stretch). A lead tile (running now, waiting on you) and a wide tile span two columns where there are two. */
+.home-tiles {
+  --home-cols: 1;
+  --home-span: 1;
+  display: grid;
+  grid-template-columns: repeat(var(--home-cols), minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+@container home (min-width: 600px) {
+  .home-tiles {
+    --home-cols: 2;
+    --home-span: 2;
+  }
+}
+@container home (min-width: 940px) {
+  .home-tiles {
+    --home-cols: 3;
+  }
+}
+@container home (min-width: 1320px) {
+  .home-tiles {
+    --home-cols: 4;
+  }
+}
+.home-tile--lead,
+.home-tile--wide {
+  grid-column: span var(--home-span);
+}
+.home-tile--lead {
+  order: -1;
+}
+.home-tile[data-tone='working'] {
+  border-color: color-mix(in srgb, var(--working) 55%, transparent);
+  box-shadow: inset 3px 0 0 var(--working);
+}
+.home-tile[data-tone='waiting'] {
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+/* Headline figure: one number and the words after it. */
+.home-tile-figure {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.home-tile-value {
+  font-size: var(--text-stat);
+  line-height: var(--text-stat-lh);
+  letter-spacing: var(--text-stat-ls);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.home-tile-label {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+/* ---------- Docked message box ----------
+   The shared Composer on the project's New run draft (paste, drop, Attach, thumbnails). It never shrinks; the tile region
+   above gives up height instead. */
+.home-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+.home-dock > .composer {
+  margin: 0;
+}
+.home-dock .composer-mode-label {
+  margin: 0;
+  line-height: inherit;
+}
+.home-dock-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1h) var(--space-3);
+  min-width: 0;
+}
+.home-dock-note {
+  flex: 1 1 260px;
+  min-width: 0;
 }
 
 .home-sr {
@@ -193,8 +288,19 @@
   line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
-.code-home .home-section-title.home-prompt-mark {
+.code-home .home-dock .composer-mode-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
   color: var(--accent-text);
+}
+.code-home .home-dock > .composer {
+  border-color: var(--accent-border);
+  box-shadow:
+    var(--elev-1),
+    0 0 22px -8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.code-home .home-dock > .composer:has(textarea:focus-visible) {
+  border-color: var(--focus-ring);
 }
 .home-repo {
   display: flex;
@@ -248,54 +354,12 @@
 .home-ground {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   padding: var(--space-4);
   min-height: 100%;
+  box-sizing: border-box;
   background-image: radial-gradient(var(--dot) 1px, transparent 1px);
   background-size: 22px 22px;
-}
-.home-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-  align-items: stretch;
-}
-.home-newrun {
-  flex: 999 1 420px;
-  gap: var(--space-3);
-  border-color: var(--accent);
-  box-shadow:
-    0 0 0 1px var(--accent),
-    0 0 26px -6px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-.home-newrun-text {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  min-height: 44px;
-  max-height: 160px;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
-  background: var(--field-bg);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-}
-.home-newrun-text::placeholder {
-  color: var(--text-tertiary);
-}
-.home-newrun-text:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--ring);
-}
-.home-newrun-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 .home-quick {
   display: inline-flex;
@@ -325,9 +389,6 @@
   height: 24px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
-}
-.home-running {
-  flex: 1 1 320px;
 }
 .home-run-title {
   margin: 0;
@@ -378,12 +439,6 @@
 .home-waiting {
   color: var(--warning-text);
   font-weight: var(--weight-semibold);
-}
-.home-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
-  gap: var(--space-4);
-  align-items: start;
 }
 .home-line {
   display: flex;
@@ -484,10 +539,11 @@
   gap: var(--space-2);
 }
 .home-figure {
-  font-family: var(--font-display);
-  font-size: var(--text-title-lg);
-  line-height: var(--text-title-lg-lh);
+  font-size: var(--text-stat);
+  line-height: var(--text-stat-lh);
+  letter-spacing: var(--text-stat-ls);
   font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
 .home-figure-note {
@@ -498,8 +554,30 @@
 /* ---------- EngagementHome: serif, coral, calmer ---------- */
 .eng-home .home-section {
   border-radius: calc(var(--radius-xl) + 6px);
-  padding: var(--space-5) var(--space-6);
-  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  gap: var(--space-2);
+}
+.eng-home .home-tiles {
+  gap: var(--space-4);
+}
+.eng-home .home-tile-value {
+  font-family: var(--font-serif);
+  font-weight: var(--weight-regular);
+}
+.eng-home .home-dock .composer-mode-label {
+  font-family: var(--font-serif);
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+  font-weight: var(--weight-regular);
+}
+.eng-home .home-dock > .composer {
+  border-color: var(--eng-line);
+}
+.eng-home .home-dock > .composer:has(textarea:focus-visible) {
+  border-color: var(--focus-ring);
+}
+.eng-start-who {
+  color: var(--text-secondary);
 }
 .eng-home .home-section-title {
   font-family: var(--font-serif);
@@ -514,17 +592,19 @@
 .eng-ground {
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-5) var(--space-6) var(--space-8);
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6) var(--space-6);
   min-height: 100%;
+  box-sizing: border-box;
   background: radial-gradient(900px 420px at 18% -10%, var(--eng-soft), transparent 70%);
 }
+/* The dashboard header: what the engagement is for and its facts, compact so the tiles start high on the page. */
 .eng-hero {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-4) var(--space-8);
-  padding: var(--space-6) var(--space-8);
+  align-items: flex-start;
+  gap: var(--space-3) var(--space-8);
+  padding: var(--space-4) var(--space-6);
   border-radius: calc(var(--radius-xl) + 8px);
   border: 1px solid var(--eng-line);
   background: linear-gradient(120deg, var(--eng-soft), var(--glass));
@@ -535,7 +615,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-1h);
+  gap: var(--space-1);
 }
 .eng-eyebrow {
   margin: 0;
@@ -550,19 +630,25 @@
 .eng-hero-title {
   margin: 0;
   font-family: var(--font-serif);
-  font-size: var(--text-title-lg);
-  line-height: var(--text-title-lg-lh);
+  font-size: var(--text-title);
+  line-height: var(--text-title-lh);
   font-weight: var(--weight-regular);
   letter-spacing: -0.01em;
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
+/* At most three lines here; "Edit the description" opens the whole text. */
 .eng-hero-text {
-  margin: var(--space-1h) 0 0;
-  max-width: 64ch;
-  font-size: var(--text-body);
-  line-height: 1.55;
+  margin: 0;
+  max-width: 72ch;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
   color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 .eng-hero-text.is-empty {
   color: var(--text-tertiary);
@@ -582,21 +668,24 @@
 .eng-text-btn:hover {
   text-decoration: underline;
 }
+/* Facts as a compact two-column list beside the purpose (below it on a narrow page). */
 .eng-facts {
-  flex: 1 1 220px;
+  flex: 1 1 260px;
   min-width: 0;
   margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--space-1h) var(--space-4);
   font-size: var(--text-small);
 }
 .eng-fact {
   display: flex;
-  gap: var(--space-3);
+  flex-direction: column;
+  min-width: 0;
 }
 .eng-fact dt {
-  flex: 0 0 96px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
 .eng-fact dd {
@@ -605,20 +694,8 @@
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
-.eng-start {
-  background: var(--glass-strong);
-}
-.eng-start-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-}
-.eng-start-head .home-section-title {
-  flex: 1 1 auto;
-}
 .eng-toggle {
-  display: flex;
+  display: inline-flex;
   gap: 2px;
   padding: 3px;
   border-radius: var(--radius-lg);
@@ -626,7 +703,8 @@
 }
 .eng-toggle-btn {
   appearance: none;
-  height: var(--control-sm);
+  /* Fits the 28 px label line; never under the 24 px target, even in compact density. */
+  height: max(24px, calc(var(--control-sm) - 4px));
   padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-md);
@@ -642,57 +720,7 @@
   color: var(--text-primary);
   box-shadow: 0 0 0 1px var(--eng-line);
 }
-.eng-start-text {
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  min-height: 48px;
-  max-height: 180px;
-  padding: var(--space-3) var(--space-3);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-lg);
-  background: var(--surface-1);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-}
-.eng-start-text::placeholder {
-  color: var(--text-tertiary);
-}
-.eng-start-text:focus {
-  outline: none;
-  border-color: var(--eng);
-  box-shadow: var(--ring);
-}
-.eng-start-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.eng-columns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-5);
-  align-items: flex-start;
-}
-.eng-col-main {
-  flex: 999 1 460px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-.eng-col-side {
-  flex: 1 1 300px;
-  max-width: 440px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-/* First use: serif lead, coral numbers, one step per row; the section fills the main column so no hole remains. */
+/* First use: serif lead, coral numbers, one step per row; a wide tile at the start of the grid. */
 .eng-first-lead {
   margin: 0 0 var(--space-3);
   font-family: var(--font-serif);
@@ -1031,13 +1059,10 @@
     padding: var(--space-4) var(--space-4) var(--space-6);
   }
   .eng-hero {
-    padding: var(--space-5);
+    padding: var(--space-3) var(--space-4);
   }
   .eng-home .home-section {
     padding: var(--space-4);
-  }
-  .eng-col-side {
-    max-width: none;
   }
 }
 

@@ -11,6 +11,7 @@ import {
   median,
   monthSpendFrom,
   mergeDraftText,
+  draftAfterHandoff,
   safeSquareColor,
   monthSpend,
   monthStart,
@@ -58,6 +59,23 @@ describe('mergeDraftText', () => {
     expect(mergeDraftText('Fix a failing test', 'Fix a failing test')).toBe('Fix a failing test')
     expect(mergeDraftText('a\nFix it', 'Fix it')).toBe('a\nFix it')
     expect(mergeDraftText('keep', '   ')).toBe('keep')
+  })
+})
+
+describe('draftAfterHandoff', () => {
+  const img = { mediaType: 'image/png', data: 'AAAA' }
+  it('changes nothing when the docked box hands over its own draft (empty text)', () => {
+    expect(draftAfterHandoff({ text: 'Plan it', images: [img] }, '')).toBeNull()
+    expect(draftAfterHandoff(undefined, '')).toBeNull()
+    expect(draftAfterHandoff({ text: '', images: [img] }, '')).toBeNull()
+  })
+  it('adds a chip after the draft and keeps every image', () => {
+    expect(draftAfterHandoff({ text: 'Plan it', images: [img] }, 'Fix a failing test')).toEqual({ text: 'Plan it\nFix a failing test', images: [img] })
+    expect(draftAfterHandoff({ text: '', images: [img, img] }, 'Fix a failing test')).toEqual({ text: 'Fix a failing test', images: [img, img] })
+    expect(draftAfterHandoff(undefined, 'Fix a failing test')).toEqual({ text: 'Fix a failing test', images: [] })
+  })
+  it('never doubles a chip already at the end of the draft', () => {
+    expect(draftAfterHandoff({ text: 'x\nFix a failing test', images: [] }, 'Fix a failing test')).toBeNull()
   })
 })
 
