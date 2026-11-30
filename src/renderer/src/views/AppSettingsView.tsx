@@ -98,7 +98,7 @@ function SupportRows({ onError }: { onError: (e: string | null) => void }): Reac
       <SettingRow
         id="report-problem-row"
         title="Report a problem"
-        description="Opens a new issue page in your browser with the version and system filled in. Nothing is sent until you submit it there."
+        description="Opens a new issue in your browser. Nothing is sent until you submit it."
         control={
           <Button size="sm" testId="about-report" onClick={() => void window.orgai.about.reportProblem().catch((e: Error) => onError(e.message))}>
             Report
@@ -121,7 +121,7 @@ function SupportRows({ onError }: { onError: (e: string | null) => void }): Reac
       <SettingRow
         id="licences-row"
         title="Licences"
-        description="Licences of Electron and Chromium, which OrgAI is built on."
+        description="Electron and Chromium."
         control={
           <Button
             size="sm"
@@ -200,7 +200,7 @@ function DisplayNameRow({ stored, onSaved }: { stored: string | undefined; onSav
           }}
         />
       }
-      description={<span id="display-name-hint">Used for the greeting on Home. It stays on this computer. Leave it empty for no name.</span>}
+      description={<span id="display-name-hint">Greets you on Home. Stays on this computer.</span>}
       hint={
         error ? (
           <span className="field-error" id="display-name-error" role="alert" data-testid="display-name-error">
@@ -465,7 +465,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
           <h1>Settings</h1>
           <SettingsSearch />
           <div className="spacer" />
-          <span className="settings-autosave muted">Changes save as you make them</span>
           <SaveIndicator />
         </div>
       )}
@@ -504,7 +503,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
               <SettingsCard>
                 <SettingRow
                   title="Notify me when a run needs attention or finishes"
-                  description="A permission, a question or a review is waiting, or a run ended. Shown by your operating system while OrgAI is in the background."
+                  description="Shown by your system while OrgAI is in the background."
                   control={
                     <Switch
                       checked={info.notifications !== false}
@@ -516,16 +515,16 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 />
                 {(
                   [
-                    ['notifyNeedsMe', 'When a team needs me', 'A permission, a question or a review is waiting, a turn ends waiting for your reply, or a plan limit pauses a run.'],
+                    ['notifyNeedsMe', 'When a team needs me', 'A permission, question or review, a reply, or a plan limit.'],
                     ['notifyRunFinished', 'When a run finishes', undefined],
-                    ['notifyScheduleFindings', 'When a schedule finds something', 'Quiet when there is nothing to report.']
+                    ['notifyScheduleFindings', 'When a schedule finds something', 'Only when there is something to report.']
                   ] as const
                 ).map(([key, title, description]) => (
                   <SettingRow
                     key={key}
                     id={`notify-${key}-row`}
                     title={title}
-                    description={info.notifications === false ? 'Turn on notifications above first.' : description}
+                    description={info.notifications === false ? 'Turn on notifications first.' : description}
                     control={
                       <Switch
                         checked={info.notifications !== false && info[key] !== false}
@@ -541,7 +540,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <SettingRow
                   id="play-sound-row"
                   title="Play a sound"
-                  description="A short chime in OrgAI when a new decision starts waiting on you."
+                  description="A chime when a decision is waiting on you."
                   control={
                     <Switch
                       checked={info.playSound === true}
@@ -559,7 +558,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <SettingRow
                   id="open-at-login-row"
                   title="Open OrgAI when I sign in"
-                  description={loginCapable ? 'So schedules can run without you opening it.' : 'Only an installed OrgAI on Windows or macOS can open at sign-in.'}
+                  description={loginCapable ? 'So schedules can run unattended.' : 'Installed Windows or macOS app only.'}
                   control={
                     <Switch
                       disabled={!loginCapable}
@@ -573,7 +572,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 />
                 <SettingRow
                   title="When I close the window"
-                  description="Runs and schedules need OrgAI to keep running. Keep running hides the window while they are live; opening OrgAI again shows it. Quit still asks first while a run is working."
+                  description="Keep running hides the window while runs or schedules are live. Quit still asks first during a run."
                   width="select"
                   control={
                     <SegmentedControl
@@ -590,13 +589,11 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <SettingRow
                   id="keep-awake-row"
                   title="Keep the computer awake during runs"
-                  description="Only while a team is working."
                   control={
                     <Switch
                       checked={info.keepAwakeDuringRuns === true}
                       label="Keep the computer awake during runs"
                       testId="keep-awake-switch"
-                      describedBy={settingDescId('keep-awake-row')}
                       onChange={(keepAwakeDuringRuns) => patch({ keepAwakeDuringRuns }, true)}
                     />
                   }
@@ -606,7 +603,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
             <SettingsSection
               id={APP_SETTINGS_SECTIONS.newProjects}
               title="New projects start with"
-              description="Each project can change these. Existing projects keep their own."
+              description="Projects can override these."
               testId="new-projects-section"
             >
               <SettingsCard>
@@ -635,7 +632,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <SettingRow
                   id="default-provider-row"
                   title="AI provider"
-                  description="Chat, the helpers and new projects use the default provider."
+                  description="Default for Chat, helpers and new projects."
                   control={
                     <span className="settings-inline-value">
                       <span data-testid="default-provider-name">{defaultConnLabel}</span>
@@ -654,7 +651,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   <SettingRow
                     id="data-folder-row"
                     title="Where OrgAI keeps its data"
-                    description="Run history, settings and knowledge. Not your project files."
+                    description="Run history, settings and knowledge."
                     width="full"
                     control={
                       <span className="about-path">
@@ -698,13 +695,12 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   <SettingRow
                     id="quick-run-model-row"
                     title="Chat model"
-                    description="Answers in Chat."
                     width="select"
                     control={modelSelect('Chat model', 'quick-run-model-row', info.quickRunModel ?? 'everyday', false, (quickRunModel) => patch({ quickRunModel }))}
                   />
                 </SettingsCard>
                 <p className="muted" data-testid="assistant-models-note">
-                  Chat, the Tools helper and the Skills helper run on {defaultConnLabel}, the default provider. Setup uses each project's provider.
+                  Chat and helpers run on {defaultConnLabel}, the default provider. Setup uses each project's provider.
                 </p>
               </SettingsGroup>
               <SettingsGroup title="New projects (advanced)">
@@ -719,7 +715,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   <SettingRow
                     id="default-report-model-row"
                     title="Report starting tier"
-                    description="Used by the roles that report to the orchestrator."
+                    description="For roles that report to the orchestrator."
                     width="select"
                     control={modelSelect('Report starting tier', 'default-report-model-row', info.defaultReportModel, true, (defaultReportModel) => patch({ defaultReportModel }))}
                   />
@@ -738,12 +734,12 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
           <>
             <ConnectionsPanel />
             <SettingsAdvanced paneKey="app-connections">
-              <SettingsSection id={APP_SETTINGS_SECTIONS.costs} title="Costs" description="Where cost estimates come from.">
+              <SettingsSection id={APP_SETTINGS_SECTIONS.costs} title="Costs">
                 <SettingsCard>
                   <SettingRow
                     id="community-prices-row"
                     title="Community price list"
-                    description="Fetches a public price list for models without a built-in price. Your prices below win."
+                    description="Public prices for models with none built in. Your prices win."
                     control={
                       <Switch
                         checked={info.communityPrices !== false}
@@ -826,7 +822,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
               <SettingRow
                 id="ask-orgai-row"
                 title="Ask how OrgAI works"
-                description="Chat answers from the built-in guide and can take you to the right place."
+                description="Chat answers from the built-in guide."
                 control={
                   <Button size="sm" testId="ask-orgai-button" onClick={() => void askOrgAI()}>
                     Ask OrgAI about itself

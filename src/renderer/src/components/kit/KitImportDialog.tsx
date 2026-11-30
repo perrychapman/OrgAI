@@ -126,7 +126,7 @@ export default function KitImportDialog({
         onClose={onClose}
         size="lg"
         title={`Import ${fileName}`}
-        description="Kits from other people can run programs on this computer. Check each custom server and preset before you import it."
+        description="Kits from others can run programs on this computer. Check each custom server and preset first."
         testId="kit-import-dialog"
         footer={
           <>

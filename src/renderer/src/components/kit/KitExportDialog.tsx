@@ -33,8 +33,8 @@ interface KitRow {
 type KitRows = Record<KitGroupId, KitRow[]>
 
 const GROUP_NOTE: Partial<Record<KitGroupId, string>> = {
-  servers: 'Saved without secret values or sign-in. People enter their own after importing.',
-  templates: 'Only the team itself. Skills and services it uses are not included unless you tick them above.'
+  servers: 'No secret values or sign-in. Enter your own after importing.',
+  templates: 'Only the team. Tick its skills and services above to include them.'
 }
 
 function serverTarget(e: McpLibraryInfo['entry']): string {
@@ -138,7 +138,7 @@ export default function KitExportDialog({ onClose, onSaved }: { onClose: () => v
       onClose={onClose}
       size="lg"
       title="Export a kit"
-      description="Choose what goes in. Secret values, sign-ins and folders are never included."
+      description="Secret values, sign-ins and folders are never included."
       testId="kit-export-dialog"
       footer={
         <>
@@ -172,7 +172,7 @@ export default function KitExportDialog({ onClose, onSaved }: { onClose: () => v
               group={g}
               rows={rows[g]}
               selected={selected[g]}
-              extraNote={g === 'servers' && connectorCount > 0 ? `${connectorCount} signed-in ${connectorCount === 1 ? 'service is' : 'services are'} left out. Their sign-ins stay on this computer.` : undefined}
+              extraNote={g === 'servers' && connectorCount > 0 ? `${connectorCount} signed-in ${connectorCount === 1 ? 'service is' : 'services are'} left out.` : undefined}
               onToggle={(id, on) => toggle(g, id, on)}
               onToggleAll={(on) => toggleGroup(g, on)}
             />

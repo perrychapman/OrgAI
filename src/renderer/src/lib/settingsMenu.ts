@@ -14,24 +14,24 @@ export interface SettingsMenuPane {
 export const APPEARANCE_PANE = 'appearance'
 
 export const APP_MENU_PANES: readonly SettingsMenuPane[] = [
-  { id: 'general', label: 'General', description: 'How OrgAI behaves on this computer.' },
-  { id: APPEARANCE_PANE, label: 'Appearance', description: 'How OrgAI looks and moves. Changes show as you pick them.' },
-  { id: 'connections', label: 'AI providers', description: 'Where your teams get their models from. One is the default; a project can use another.' },
-  { id: 'mcp-library', label: 'Tools and services', description: 'What your teams can reach beyond the project folder.' },
-  { id: 'skill-library', label: 'Skills', description: 'Reusable know-how you give to roles.' },
-  { id: 'kit', label: 'Templates', description: 'Whole teams you can reuse, and kits to share them.' },
-  { id: 'about', label: 'About and updates', description: 'Version, updates and where OrgAI keeps its files.' }
+  { id: 'general', label: 'General', description: 'Behaviour on this computer.' },
+  { id: APPEARANCE_PANE, label: 'Appearance', description: 'Look and motion.' },
+  { id: 'connections', label: 'AI providers', description: 'Where your teams get their models.' },
+  { id: 'mcp-library', label: 'Tools and services', description: 'What teams can reach beyond the project folder.' },
+  { id: 'skill-library', label: 'Skills', description: 'Reusable know-how for roles.' },
+  { id: 'kit', label: 'Templates', description: 'Reusable teams and kits to share them.' },
+  { id: 'about', label: 'About and updates', description: 'Version, updates and files.' }
 ]
 
 /** Project panes; the maintenance pane reads "Branches" on code projects and "Maintenance" on engagements. */
 export function projectMenuPanes(engagement: boolean): SettingsMenuPane[] {
   return [
-    { id: 'general', label: 'Basics', description: engagement ? 'Name, who or what it is for, folder, plan and the provider this engagement uses.' : 'Name, folder, brief and the provider this project uses.' },
-    { id: 'permissions', label: 'Permissions', description: 'How much the team asks you, and what it may touch.' },
-    { id: 'limits', label: 'Spending limits', description: 'What this project spent, the cap that stops a run, and how big a run can get.' },
+    { id: 'general', label: 'Basics', description: engagement ? 'Name, client, folder, plan and provider.' : 'Name, folder, brief and provider.' },
+    { id: 'permissions', label: 'Permissions', description: 'When the team asks, and what it may touch.' },
+    { id: 'limits', label: 'Spending limits', description: 'Spend so far, caps and run size.' },
     engagement
-      ? { id: 'maintenance', label: 'Maintenance', description: 'What OrgAI keeps for this engagement, and how to clear it.' }
-      : { id: 'maintenance', label: 'Branches', description: "How the team's changes get from an agent into your code." }
+      ? { id: 'maintenance', label: 'Maintenance', description: 'What OrgAI keeps, and how to clear it.' }
+      : { id: 'maintenance', label: 'Branches', description: 'How changes reach your code.' }
   ]
 }
 

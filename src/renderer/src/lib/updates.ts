@@ -24,11 +24,11 @@ export function capabilityNote(reason: UpdateCapabilityReason | undefined): stri
     case 'test':
       return 'Updates are not available in a test build.'
     case 'portable':
-      return 'This portable copy is updated by hand: OrgAI checks for new versions, and you download the new copy from the release page.'
+      return 'This portable copy is updated by hand. Download new versions from the release page.'
     case 'unpacked':
-      return 'This copy was not set up with the installer, so it is updated by hand: OrgAI checks for new versions, and you download them from the release page.'
+      return 'This copy is updated by hand. Download new versions from the release page.'
     case 'platform':
-      return 'On this system OrgAI is updated by hand: it checks for new versions, and you download and install them from the release page.'
+      return 'On this system OrgAI is updated by hand. Install new versions from the release page.'
     default:
       return ''
   }

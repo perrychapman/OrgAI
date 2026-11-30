@@ -79,7 +79,7 @@ function AgentsPerRunRow({ project, patch, rowId }: { project: Project; patch: (
       <SettingRow
         id={rowId}
         title="Limit how many agents one run starts"
-        description="Counts every agent a run starts, not the first one. Counted per run session: continuing an ended run starts a new count. Off means no total limit."
+        description="Counts every agent a run starts. Continuing an ended run starts a new count."
         control={
           <Switch
             checked={on}
@@ -94,7 +94,7 @@ function AgentsPerRunRow({ project, patch, rowId }: { project: Project; patch: (
         <SettingRow
           id={`${rowId}-n`}
           title="Most agents in one run"
-          description={`From 1 to ${PROJECT_MAX_AGENTS_PER_RUN_LIMIT}. A run that reaches it cannot start more agents.`}
+          description={`From 1 to ${PROJECT_MAX_AGENTS_PER_RUN_LIMIT}.`}
           width="number"
           control={
             <ClampedNumber
@@ -158,7 +158,7 @@ function SpendWarnRow(): ReactElement {
     <SettingRow
       id="spend-warn-row"
       title="Warn me at"
-      description={error ?? 'A notice in the run when spending reaches this share of a limit. Applies to every project.'}
+      description={error ?? 'A notice when spending reaches this share of a limit. Applies to every project.'}
       width="select"
       control={
         <Select
@@ -212,7 +212,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     <SettingRow
       id={row('cost')}
       title={copy.costCap.label}
-      description="Stops one run session when its estimated cost reaches this, at API prices (on a plan it is a safety cap, not money billed). A run whose price is unknown is stopped too, since the cap cannot be checked. Counted per run session. Blank or 0: no cap."
+      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). A run with an unknown price is stopped too. Blank or 0: no cap."
       width="number"
       control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={desc('cost')} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
     />
@@ -280,7 +280,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
           key={key}
           id={row(key)}
           title={title}
-          description={`Counts every run and schedule in this project, at estimated API prices. New runs do not start once it is reached, and a live run will ${mode}. Blank or 0: no limit. ${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
+          description={`Every run and schedule in this project, at estimated API prices. New runs do not start once it is reached; a live run will ${mode}. Blank or 0: no limit. ${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
           width="number"
           control={
             <UsdInput
@@ -296,7 +296,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
       ))}
       <SettingRow
         title="When a limit is reached"
-        description="Either way nothing is lost and you can continue. A paused run waits until the period resets or you raise the limit."
+        description="A paused run waits until the period resets or you raise the limit."
         width="select"
         control={
           <SegmentedControl
@@ -328,13 +328,13 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
       <SettingsSection
         id="settings-section-period-limits"
         title="Limits"
-        description="Main checks these before a run starts and while it works. A run whose model has no known price cannot be checked, so it does not start while a day or month limit is set."
+        description="A run whose model has no known price cannot be checked, so it does not start while a day or month limit is set."
         testId="period-limits-section"
       >
         {limitsCard}
       </SettingsSection>
 
-      <SettingsSection id="settings-section-run-size" title="How big a run can get" description="Caps on how many agents a run starts and which model it may reach for.">
+      <SettingsSection id="settings-section-run-size" title="How big a run can get">
         <SettingsCard>
           <SettingRow
             id={row('depth')}
@@ -372,7 +372,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
           <SettingRow
             id={row('stronger')}
             title="Ask before using a more capable model"
-            description="Today this only applies when you retry a failed agent and the retry would run it on a stronger model than its role normally uses. You are asked first, and if you say no it keeps the usual one."
+            description="Applies when a retry of a failed agent would use a stronger model than its role. You are asked first."
             control={
               <Switch
                 checked={project.askBeforeStrongerModel === true}

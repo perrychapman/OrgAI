@@ -34,7 +34,7 @@ export { PERMISSION_MODE_SHORT }
 
 /** What still asks in each mode (renderer copy; provider-neutral, config-review spec 5). */
 const MODE_MORE =
-  'Every mode except Never ask and Bypass can show approval cards in the live view. Go ahead within the rules lets the model\'s safety check approve routine calls and asks least without turning checks off; Edit freely, ask for commands still asks for commands and for files outside the project and its allowed folders. A card\'s "Always allow in this project" saves its rules below, adds its folders to Allowed folders, and for an edit on "Ask before risky actions" switches the project to Edit freely, ask for commands.'
+  'Approval cards appear in every mode except Never ask and Bypass. "Always allow in this project" on a card saves its rules below and adds its folders to Allowed folders. For an edit on "Ask before risky actions" it also switches the project to Edit freely, ask for commands.'
 
 /** "3 rules and 1 folder you allowed" / "2 reference folders, 1 folder you allowed"; null while the rule count is loading. */
 export function allowedSummary(rules: number | null, folders: number, reference = 0): string | null {
@@ -132,7 +132,7 @@ export function PermissionsSection({ project, patch }: { project: Project; patch
       <SettingsSection
         id={PROJECT_SETTINGS_SECTIONS.permissions}
         title="How much the team asks you"
-        description={`Applies to new runs in ${project.name}. You can change it for a single run from the message box.`}
+        description={`Applies to new runs in ${project.name}.`}
       >
         <SettingsCard className="perm-mode-card">
           <div className="perm-mode-head" id={row('mode-row')}>

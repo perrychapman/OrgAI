@@ -85,7 +85,6 @@ export default function ApplyTemplateDialog({
       size="md"
       testId="template-apply-dialog"
       title="Replace the team with a template"
-      description="Pick a saved team to replace the current one."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

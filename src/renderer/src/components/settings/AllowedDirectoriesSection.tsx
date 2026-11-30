@@ -18,8 +18,8 @@ import { cleanIpcError } from '../../lib/ipcError'
 import { useAppStore } from '../../store/useAppStore'
 
 export const allowedFoldersHint = (engagement: boolean): string =>
-  `Agents may read and change files here, with the same permission mode as the ${engagement ? 'working' : 'project'} folder.`
-export const REFERENCE_FOLDERS_HINT = 'Agents can read files here. OrgAI refuses their file edits here, and every command that names this folder asks you first.'
+  `Agents may read and change files here, under the ${engagement ? 'working' : 'project'} folder's permission mode.`
+export const REFERENCE_FOLDERS_HINT = 'Read only. Commands that name these folders ask first.'
 
 interface ListCopy {
   /** data-testid prefix: `${prefix}-row`, `-input`, `-add`, ... */
@@ -235,10 +235,10 @@ export function FolderListSection({ project, kind }: { project: Project; kind: F
 
   const emptyText =
     kind === 'reference'
-      ? 'No reference folders. Add folders agents may read but not edit.'
+      ? 'No reference folders.'
       : engagement
-        ? 'No extra folders. Agents work in the working folder.'
-        : 'No extra folders. Agents work in the project folder and its worktrees.'
+        ? 'No extra folders.'
+        : 'No extra folders.'
 
   return (
     <SettingsSection

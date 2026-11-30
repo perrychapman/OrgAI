@@ -44,3 +44,14 @@ update assertions in the same change. Prefer a test id to a text match when rewr
 ## Implementation notes
 
 (appended by each group)
+
+### Group B1: Settings pages
+
+Files: `views/AppSettingsView.tsx`, `components/settings/*` (General, Appearance, Canvas, Branch rules, Work copies, Limits,
+Permissions and mode cards, Maintenance, Model prices, Engagement plan, Context notes, Allowed folders, CLI row),
+`components/updates/UpdatesSection.tsx`, `components/templates/*`, `components/kit/*`, `lib/settingsMenu.ts` (pane
+subtitles), `lib/updates.ts` (manual-update notes), `lib/cliCommand.ts`. About 45 strings shortened, 12 removed (the
+autosave line, the Appearance preview note, the Costs lead and hints that restated their label). A Keep-awake hint
+was deleted together with its `describedBy`. Held: `FolderTrustSection` and `lib/folderTrust.ts` (gate wording, shared),
+`StaffingSettings` text (`lib/roleStaffing`), and `settingsCopy` strings (group A). `e2e/connections.mjs` assertions for
+the Costs lead and the New projects lead were updated.

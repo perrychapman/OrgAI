@@ -24,7 +24,7 @@ export const KNOWLEDGE_CLEARED_NOTICE = 'Cleared everything the team recorded.'
 
 /** The engagement danger-zone text; "what the team recorded" names the knowledge graph. */
 export const ENGAGEMENT_DANGER_TEXT =
-  'Deletes everything OrgAI keeps for this engagement: the plan, context notes, what the team recorded, saved permission rules, run history and costs, and saved service values for it. Files in the working folder and in reference folders are not touched.'
+  'Deletes everything OrgAI keeps for this engagement: the plan, context notes, what the team recorded, permission rules, run history and costs, and saved service values. Files in the working and reference folders are not touched.'
 
 /** Leftover report branches, the org chart and setup review, and (in a danger zone at the foot) removing OrgAI's files. */
 export function MaintenanceSection({ project }: { project: Project }): ReactElement {
@@ -240,7 +240,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       {engagement && (
         <p className="settings-card-note" data-testid="maintenance-engagement-line">
           {isolating
-            ? 'OrgAI keeps its notes for this engagement in its own data folder. Because separate git copies are on, it adds them and a .git/info/exclude line in the working folder.'
+            ? 'OrgAI keeps its notes for this engagement in its own data folder. Separate git copies are on, so it adds them and a .git/info/exclude line in the working folder.'
             : MAINTENANCE_ENGAGEMENT_LINE}
         </p>
       )}
@@ -307,11 +307,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
             <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy !== null}>
               Refresh
             </Button>
-            <span className="hint">Left by conflicts or interrupted runs.</span>
-            <details className="setting-row-more">
-              <summary>Learn more</summary>
-              <div className="setting-row-more-body">Merging commits any leftovers first. Conflicts are reported and the branch is kept.</div>
-            </details>
+            <span className="hint">Left by conflicts or interrupted runs. Merging commits leftovers first; conflicts keep the branch.</span>
           </div>
         )}
       </div>}
@@ -319,13 +315,9 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       <SettingsCard>
         <SettingRow
           title="Org chart and setup"
-          description={`The Architect reviews the ${engagement ? 'engagement' : 'code'}, the org chart and the settings${
-            project.setup?.architecturePath ? `, and the ${engagement ? 'plan' : 'architecture document'}` : ''
-          }, then proposes changes for you to approve. It opens as an org change session on Live.${
-            project.setup?.architecturePath
-              ? project.setup.architectureUpdatedAt
-                ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
-                : ` The ${engagement ? 'plan' : 'architecture document'} has not been edited by agents since setup.`
+          description={`The Architect reviews the ${engagement ? 'engagement' : 'code'}, the org chart and the settings, then proposes changes for you to approve.${
+            project.setup?.architecturePath && project.setup.architectureUpdatedAt
+              ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
               : ''
           }`}
           control={

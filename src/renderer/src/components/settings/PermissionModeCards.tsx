@@ -4,7 +4,7 @@ import { Check, ChevronRight } from 'lucide-react'
 import type { PermissionMode } from '@shared/types'
 import { PERMISSION_MODE_SHORT } from '../../lib/settingsCopy'
 import { PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE } from '../../lib/permissionWords'
-import { PERMISSION_MODE_TRADEOFF, rulesApplyInMode } from '../../lib/permissionCopy'
+import { PERMISSION_MODE_TRADEOFF } from '../../lib/permissionCopy'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { Button } from '../ui/Button'
 
@@ -53,8 +53,7 @@ export const MODE_EFFECTS: Record<PermissionMode, readonly [Outcome, Outcome, Ou
 
 /** One line under the table for modes whose cells need it. */
 const MODE_FOOT: Partial<Record<PermissionMode, string>> = {
-  dontAsk: 'Anything that would need your approval is refused. Depending on the provider, work inside the project may still run in a sandbox.',
-  auto: 'The safety check approves routine calls and asks you when it is unsure.'
+  dontAsk: 'Anything that would need your approval is refused. Some providers still run work inside the project in a sandbox.'
 }
 
 function ModeCard({
@@ -223,7 +222,6 @@ export function PermissionModeCards({ mode, onChange, label, projectName }: { mo
           </tbody>
         </table>
         {MODE_FOOT[chosen] && <p className="perm-effects-note">{MODE_FOOT[chosen]}</p>}
-        {rulesApplyInMode(chosen) && <p className="perm-effects-note">A saved rule or an allowed folder below lets specific calls through.</p>}
       </div>
       <p className="sr-only" role="status" aria-live="polite">
         {`${PERMISSION_TITLE[chosen]}${pending ? ', not saved, press Enter to use it' : ''}: ${MODE_ACTIONS.map((a, i) => `${a.toLowerCase()}, ${OUTCOME_LABEL[effects[i]].toLowerCase()}`).join('; ')}.`}

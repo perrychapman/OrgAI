@@ -128,7 +128,7 @@ export function GeneralSection({ project, patch }: { project: Project; patch: (p
         <SettingRow
           title="Project brief"
           width="full"
-          hint="Added to every role's prompt and used by the drafter."
+          hint="Added to every role's prompt."
           control={<Textarea id={`${uid}-brief`} aria-label="Project brief" rows={4} value={project.brief} onChange={(v) => patch({ brief: v })} />}
         />
       </SettingsCard>
