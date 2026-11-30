@@ -310,3 +310,33 @@ describe('deleteBranch: deletes', () => {
     expect(git(root, 'for-each-ref "--format=%(refname:short)" refs/remotes')).toContain('origin/worktree-agent-pushed')
   })
 })
+
+describe('a copy that cannot be removed keeps its branch', () => {
+  it('deleteBranch answers not-ok with the reason and deletes nothing', async () => {
+    const copy = addCopy('stuck1')
+    git(root, `worktree lock --reason "mine" ${copy.path}`)
+    const res = await service().deleteBranch('p1', copy.branch)
+    expect(res.ok).toBe(false)
+    expect(res.message).toMatch(/finished copy could not be removed \(it is locked \(mine\)/)
+    expect(existsSync(copy.path)).toBe(true)
+    expect(localBranches()).toContain(copy.branch)
+  })
+
+  it('discardWorktree answers not-ok with the reason instead of throwing, and keeps the branch', async () => {
+    const copy = addCopy('stuck2')
+    git(root, `worktree lock --reason "mine" ${copy.path}`)
+    const res = await service().discardWorktree('p1', copy.branch)
+    expect(res.ok).toBe(false)
+    expect(res.message).toMatch(/could not be removed \(it is locked/)
+    expect(localBranches()).toContain(copy.branch)
+  })
+
+  it('discardWorktree removes a copy the SDK locked', async () => {
+    const copy = addCopy('sdk1')
+    git(root, `worktree lock --reason "claude agent agent-sdk1 (pid 1)" ${copy.path}`)
+    const res = await service().discardWorktree('p1', copy.branch)
+    expect(res.ok).toBe(true)
+    expect(existsSync(copy.path)).toBe(false)
+    expect(localBranches()).toEqual(['main'])
+  })
+})
