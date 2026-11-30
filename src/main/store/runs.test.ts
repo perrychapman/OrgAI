@@ -703,6 +703,12 @@ describe('boot normalization of UI overhaul run fields (untrusted file)', () => 
     for (const h of bad) expect('hold' in n({ hold: h })).toBe(false)
   })
 
+  it('keeps planning thorough or approve and drops anything else, quick included', () => {
+    expect(n({ planning: 'thorough' }).planning).toBe('thorough')
+    expect(n({ planning: 'approve' }).planning).toBe('approve')
+    for (const v of ['quick', 'x', 1, true, {}]) expect('planning' in n({ planning: v }), String(v)).toBe(false)
+  })
+
   it('checks excludedRoleIds and runBudgetUsd', () => {
     expect(n({ excludedRoleIds: ['r1', 'r2'] }).excludedRoleIds).toEqual(['r1', 'r2'])
     for (const v of ['r1', ['../x'], [3], Array.from({ length: 201 }, (_, i) => `r${i}`)]) expect('excludedRoleIds' in n({ excludedRoleIds: v })).toBe(false)

@@ -89,6 +89,7 @@ import type {
   SetRunPermissionModeResult,
   Effort,
   PermissionMode,
+  PlanningMode,
   RunSurface,
   SkillUseCount,
   UserQuestion,
@@ -141,10 +142,10 @@ import {
   type UsageOverviewNames
 } from './runUsage'
 import { knowledgeAutoContextOn } from '@shared/knowledge'
-import { RESUME_TEXT } from './prompts'
+import { RESUME_TEXT, planningText } from './prompts'
 import { dropLoneHighSurrogate, fenceDatum, knowledgeBrief, knowledgeContextBlock, knowledgeListItem, recallKnowledge } from '@shared/knowledgeIndex'
 import { strongMentionLinks } from '@shared/knowledgeLinks'
-import { DEFAULT_EXEC_STALL_TIMEOUT_MS, DEFAULT_HEADLESS_DECISION_POLICY, DEFAULT_MAX_AUTO_CONTINUES, EXEC_FINALIZE_STOP_TIMEOUT_MS, EXEC_SETTLE_DEBOUNCE_MS, EXEC_TITLE_JOIN_MS, HARNESS_PROJECT_ID, KNOWLEDGE_RECALLED_IDS_MAX, KNOWLEDGE_RUN_WRITES_MAX, MAX_TIMER_DELAY_MS, OUTPUTS_RUN_MAX, RUN_TITLE_MAX_CHARS, PERMISSION_MODE_OPTIONS, isBuiltinConnectionId, isEffort, isModelTier, isPermissionMode, runPermissionModeChoices, QUICK_PROJECT_ID, RUN_MESSAGE_MAX_CHARS, RUN_PEER_PROMPT_CHARS, SKILLS_PROJECT_ID, USAGE_STATS_DEFAULT_LIMIT, USAGE_STATS_MAX_LIMIT, isVirtualProjectId } from '@shared/types'
+import { DEFAULT_EXEC_STALL_TIMEOUT_MS, DEFAULT_HEADLESS_DECISION_POLICY, DEFAULT_MAX_AUTO_CONTINUES, EXEC_FINALIZE_STOP_TIMEOUT_MS, EXEC_SETTLE_DEBOUNCE_MS, EXEC_TITLE_JOIN_MS, HARNESS_PROJECT_ID, KNOWLEDGE_RECALLED_IDS_MAX, KNOWLEDGE_RUN_WRITES_MAX, MAX_TIMER_DELAY_MS, OUTPUTS_RUN_MAX, RUN_TITLE_MAX_CHARS, PERMISSION_MODE_OPTIONS, isBuiltinConnectionId, isEffort, isModelTier, isPermissionMode, isPlanningMode, runPermissionModeChoices, QUICK_PROJECT_ID, RUN_MESSAGE_MAX_CHARS, RUN_PEER_PROMPT_CHARS, SKILLS_PROJECT_ID, USAGE_STATS_DEFAULT_LIMIT, USAGE_STATS_MAX_LIMIT, isVirtualProjectId } from '@shared/types'
 import { architectRole, mcpAssistantRole, skillAssistantRole } from '@shared/setup'
 import { isTrustRestrictedRun, isInsideEither, samePath, canonicalDeep } from '../quick/scratch'
 import { isQuickSessionEditGrant, isQuickWriteTool } from '../quick/sessionEdits'
@@ -167,7 +168,7 @@ import type { SetupService } from '../setup/service'
 import { log, logPermission, logRunEvent } from '../log'
 import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
-import { describePlanChange, peerDeliveryBlocked, planNudgesApply } from './continuation'
+import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply } from './continuation'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
@@ -1180,6 +1181,8 @@ export interface StartUserChoice {
   excludeRoleIds?: string[]
   /** UI overhaul (StartRunInput.maxBudgetUsd): a per-run cap that can only narrow the project's (finite > 0). */
   maxBudgetUsd?: number
+  /** Plan first (StartRunInput.planning): 'thorough' or 'approve' for a team work run; 'quick' is the same as absent. */
+  planning?: PlanningMode
 }
 
 /** Internal StartInput key: what continueRun carries from the run it continues (already vetted for the permission mode). */
@@ -1192,6 +1195,8 @@ interface CarriedChoices {
   permissionMode?: PermissionMode
   /** The continued run's left-out roles (RunSummary.excludedRoleIds); ids that no longer exist are dropped. */
   excludedRoleIds?: string[]
+  /** The continued run's planning choice (RunSummary.planning), team work runs only; 'approve' is already degraded for exec. */
+  planning?: PlanningMode
   /** The continued run's own cap (RunSummary.runBudgetUsd), or what runActions.addBudget gave this continuation. */
   runBudgetUsd?: number
   /** Lines logged on the new run right after it starts. */
@@ -1269,6 +1274,13 @@ export function checkStartChoice(choice: StartUserChoice, run: StartChoiceRun, c
       if (run.single) throw new Error('The single assistant has no team to leave anyone out of.')
       out.excludeRoleIds = [...(ids as string[])]
     }
+  }
+  if (choice.planning !== undefined) {
+    if (!isPlanningMode(choice.planning)) throw new Error('Invalid planning choice')
+    if (run.kind !== 'work' || run.quick || run.buildWorkspace) throw new Error('Plan first applies to work runs on a project.')
+    if (run.single) throw new Error('The single assistant has no team to plan with.')
+    if (run.exec) throw new Error('A headless run keeps the planning it was started with.')
+    if (choice.planning !== 'quick') out.planning = choice.planning
   }
   return out
 }
@@ -2041,6 +2053,13 @@ export class RunManager {
     if (chosenMode) summary.permissionModeChosen = true
     if (rootEffort) summary.rootEffort = rootEffort
     if (excludedIds?.length) summary.excludedRoleIds = excludedIds
+    // Plan first: team work runs only. Nobody can answer an approval card on a headless run, so an exec run never holds for one.
+    const askedPlanning = chosen?.planning ?? carried?.planning
+    if (askedPlanning && kind === 'work' && !quick && !buildWorkspace && team !== 'single') {
+      summary.planning = overrides?.execMode && askedPlanning === 'approve' ? 'thorough' : askedPlanning
+      const planText = planningText(summary.planning)
+      if (planText) hiddenContext = [hiddenContext, planText].filter(Boolean).join('\n\n')
+    }
     if (runBudgetUsd !== undefined) summary.runBudgetUsd = runBudgetUsd
     const exec = !!overrides?.execMode
     // Team evolution: stored-project work runs only (never setup, quick, single-assistant or virtual-project runs).
@@ -2828,6 +2847,8 @@ export class RunManager {
         listRuns: () => this.listRunsFor(active),
         messageRun: (targetId, text) => this.messageRun(active, targetId, text),
         ...(connection ? { connection } : {}),
+        // Plan first with approval: no report starts before the user approved the plan (read live on every call).
+        ...(kind === 'work' && !quick && !buildWorkspace && team !== 'single' ? { planSpawnRefusal: () => planApprovalRefusal(active.summary.planning, active.record.plan) } : {}),
         ...(bridge
           ? {
               bridge: { roles: () => bridge.roles(), spawn: (input) => bridge.spawn(input) },
@@ -6860,6 +6881,12 @@ export class RunManager {
     // lower of the cap and the project's); runActions.addBudget replaces the cap with the amount added.
     const leftOut = Array.isArray(target.excludedRoleIds) ? target.excludedRoleIds.filter((id): id is string => typeof id === 'string' && !!id).slice(0, 200) : []
     if (leftOut.length && target.kind === 'work') carried.excludedRoleIds = leftOut
+    // Plan first carries on for team work runs on every surface. A headless (exec) continuation cannot answer an approval
+    // card, so 'approve' becomes 'thorough' there.
+    if (target.kind === 'work' && !target.quick && !target.buildWorkspace && target.team !== 'single' && target.planning && isPlanningMode(target.planning) && target.planning !== 'quick') {
+      carried.planning = handedToExec && target.planning === 'approve' ? 'thorough' : target.planning
+      if (carried.planning !== target.planning) carried.logs = [...(carried.logs ?? []), { level: 'info', message: 'Plan first with approval became a thorough plan: a headless run has nobody to approve it.' }]
+    }
     const ownCap = add ? add.usd : capValue(target.runBudgetUsd)
     if (ownCap !== undefined && target.kind === 'work') carried.runBudgetUsd = ownCap
     if (add) carried.logs = [...(carried.logs ?? []), { level: 'info', message: `You added ${money(add.usd)} to this run's budget.` }]
@@ -6879,7 +6906,7 @@ export class RunManager {
       kind: target.kind,
       ...(overrides ? { overrides } : {}),
       ...(opts.allowWidening ? { allowWidening: true } : {}),
-      ...(carried.rootEffort || carried.permissionMode || carried.logs || carried.excludedRoleIds || carried.runBudgetUsd !== undefined ? { [CARRIED_CHOICES]: carried } : {}),
+      ...(carried.rootEffort || carried.permissionMode || carried.logs || carried.excludedRoleIds || carried.planning || carried.runBudgetUsd !== undefined ? { [CARRIED_CHOICES]: carried } : {}),
       // The harness's own resume message is not a new task: keep the title of the run it continues.
       // A follow-up is titled with the task it continues as context, so it stays recognisable.
       ...(prompt === RESUME_TEXT.trim() && target.title

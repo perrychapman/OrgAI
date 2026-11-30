@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppSettings, McpServerSpec, PermissionMode, Project, ProviderId, ProviderModel, RunEvent, RunSummary } from '@shared/types'
+import type { AppSettings, McpServerSpec, PermissionMode, Project, ProviderId, ProviderModel, RunEvent, RunPlan, RunSummary } from '@shared/types'
+import { PLAN_APPROVAL_SPAWN_REFUSAL } from './continuation'
+import { planningText } from './prompts'
 import { PERMISSION_MODES, PERMISSION_MODE_OPTIONS, QUICK_PROJECT_ID } from '@shared/types'
 import { DEFAULT_APP_SETTINGS } from '@shared/defaults'
 import { RunManager, checkStartChoice, checkStartEffort, type RunManagerOptions } from './runManager'
@@ -1022,6 +1024,112 @@ describe('L3: a project change that narrows the run to Plan / Don\'t ask drops t
     expect(chosen.r.ctx().project.permissionMode).toBe('acceptEdits')
     expect(chosen.r.m.summary(chosen.run.id)).toMatchObject({ permissionMode: 'dontAsk', sessionPermissionMode: 'acceptEdits' })
     await chosen.r.m.stopAll()
+  })
+})
+
+describe('Plan first (StartRunInput.planning)', () => {
+  const work = { kind: 'work' as const, exec: false }
+  const plan = (over: Partial<RunPlan> = {}): RunPlan => ({ goal: 'g', steps: [{ id: 'p1', title: 'Build', status: 'pending' }], status: 'active', autoContinues: 0, updatedAt: 1, ...over })
+
+  it('checkStartChoice keeps thorough and approve, treats quick as absent and refuses unknown values', () => {
+    expect(checkStartChoice({ planning: 'thorough' }, work, CATALOG)).toEqual({ planning: 'thorough' })
+    expect(checkStartChoice({ planning: 'approve' }, work, CATALOG)).toEqual({ planning: 'approve' })
+    expect(checkStartChoice({ planning: 'quick' }, work, CATALOG)).toEqual({})
+    expect('planning' in checkStartChoice({ planning: 'quick' }, work, CATALOG)).toBe(false)
+    for (const v of ['slow', '', 3, null]) expect(() => checkStartChoice({ planning: v as never }, work, CATALOG)).toThrow('Invalid planning choice')
+  })
+
+  it('checkStartChoice refuses setup-like, Chat, build, single-assistant and exec runs', () => {
+    for (const kind of ['setup', 'mcp-assist', 'skill-assist'] as const) expect(() => checkStartChoice({ planning: 'approve' }, { kind, exec: false }, CATALOG)).toThrow('work runs on a project')
+    const quick = { kind: 'work' as const, exec: false, quick: { folder: '/w', team: 'default' as const, allowEdits: false, gitRepo: false } }
+    expect(() => checkStartChoice({ planning: 'thorough' }, quick, CATALOG)).toThrow('work runs on a project')
+    expect(() => checkStartChoice({ planning: 'thorough' }, { kind: 'work', exec: false, buildWorkspace: '/b' }, CATALOG)).toThrow('work runs on a project')
+    expect(() => checkStartChoice({ planning: 'thorough' }, { kind: 'work', exec: false, single: true }, CATALOG)).toThrow('no team to plan with')
+    expect(() => checkStartChoice({ planning: 'thorough' }, { kind: 'work', exec: true }, CATALOG)).toThrow('headless run')
+  })
+
+  it('records summary.planning for thorough and approve only, and puts the planning text in the first message context', async () => {
+    const r = rig()
+    const thorough = await r.m.start({ project: team(), prompt: 'go', userChoice: { planning: 'thorough' } })
+    expect(thorough.planning).toBe('thorough')
+    expect(r.store.get(thorough.id)?.planning).toBe('thorough')
+    expect(r.ctx(0).hiddenContext).toContain(planningText('thorough'))
+    const approve = await r.m.start({ project: team({ id: 'p2', path: folder('two') }), prompt: 'go', userChoice: { planning: 'approve' } })
+    expect(approve.planning).toBe('approve')
+    expect(r.ctx(1).hiddenContext).toContain(planningText('approve'))
+    const quick = await r.m.start({ project: team({ id: 'p3', path: folder('three') }), prompt: 'go', userChoice: { planning: 'quick' } })
+    expect(quick.planning).toBeUndefined()
+    expect(r.ctx(2).hiddenContext ?? '').not.toContain('plans first')
+    const plain = await r.m.start({ project: team({ id: 'p4', path: folder('four') }), prompt: 'go' })
+    expect(plain.planning).toBeUndefined()
+    expect(r.ctx(3).hiddenContext ?? '').not.toContain('plans first')
+    await r.m.stopAll()
+  })
+
+  it('refuses before any run exists on a single-assistant run', async () => {
+    const r = rig()
+    await expect(r.m.start({ project: team(), prompt: 'go', team: 'single', userChoice: { planning: 'approve' } })).rejects.toThrow('no team to plan with')
+    noRunLeft(r)
+  })
+
+  it('planSpawnRefusal holds spawns until the stored plan has approvedAt, read live', async () => {
+    const r = rig()
+    const run = await r.m.start({ project: team(), prompt: 'go', userChoice: { planning: 'approve' } })
+    const ctx = r.ctx()
+    expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    await ctx.updatePlan(plan())
+    expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    await ctx.updatePlan(plan({ approvedAt: 5 }))
+    expect(ctx.planSpawnRefusal?.()).toBeUndefined()
+    expect(run.planning).toBe('approve')
+    await r.m.stopAll()
+  })
+
+  it('planSpawnRefusal never refuses a thorough or plain run', async () => {
+    const r = rig()
+    await r.m.start({ project: team(), prompt: 'go', userChoice: { planning: 'thorough' } })
+    expect(r.ctx(0).planSpawnRefusal?.()).toBeUndefined()
+    await r.m.start({ project: team({ id: 'p2', path: folder('two') }), prompt: 'go' })
+    expect(r.ctx(1).planSpawnRefusal?.()).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it('a continuation carries planning and the planning text, and keeps the approved plan', async () => {
+    const r = rig()
+    const project = team()
+    const first = await r.m.start({ project, prompt: 'go', userChoice: { planning: 'approve' } })
+    await r.ctx().updatePlan(plan({ approvedAt: 5 }))
+    finish(r.ctx())
+    const next = await r.m.continueRun(project, first.id, 'more')
+    expect(next.planning).toBe('approve')
+    expect(r.ctx(1).hiddenContext).toContain(planningText('approve'))
+    expect(r.ctx(1).planSpawnRefusal?.()).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it('does not carry planning onto a run whose first run had none', async () => {
+    const r = rig()
+    const project = team()
+    const first = await r.m.start({ project, prompt: 'go' })
+    finish(r.ctx())
+    const next = await r.m.continueRun(project, first.id, 'more')
+    expect(next.planning).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it('an exec continuation degrades approve to thorough and says so', async () => {
+    const r = rig()
+    const project = team()
+    const first = await r.m.start({ project, prompt: 'go', userChoice: { planning: 'approve' } })
+    finish(r.ctx())
+    const patch = Reflect.get(r.m, 'patchSummary') as (id: string, p: Partial<RunSummary>) => unknown
+    patch.call(r.m, first.id, { overrides: { execMode: true } })
+    const next = await r.m.continueRun(project, first.id, 'more', undefined, { exec: true })
+    expect(next.planning).toBe('thorough')
+    expect(r.ctx(1).hiddenContext).toContain(planningText('thorough'))
+    expect(r.ctx(1).planSpawnRefusal?.()).toBeUndefined()
+    expect(logsOf(next.id).some((m) => m.includes('nobody to approve'))).toBe(true)
+    await r.m.stopAll()
   })
 })
 

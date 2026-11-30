@@ -109,3 +109,27 @@ describe('runs:start and the overhaul start choices', () => {
     expect(runs.start).not.toHaveBeenCalled()
   })
 })
+
+describe('Plan first (planning) start choice', () => {
+  it('args keep a known value, treat undefined and null as absent and refuse the rest', () => {
+    expect(startRunArgs({ ...base, planning: 'approve' })).toEqual({ ...base, planning: 'approve' })
+    expect(startRunArgs({ ...base, planning: 'thorough' }).planning).toBe('thorough')
+    expect(startRunArgs({ ...base, planning: 'quick' }).planning).toBe('quick')
+    expect(startRunArgs({ ...base, planning: null })).toEqual(base)
+    for (const v of ['slow', '', 1, true, {}]) {
+      expect(badMessage(() => startRunArgs({ ...base, planning: v })), String(v)).toBe('planning is not a known planning choice.')
+    }
+  })
+
+  it('the desktop passes it on as a start choice', async () => {
+    const { d, runs } = setup()
+    await d.invoke(IPC.runsStart, [{ ...base, planning: 'approve' }], DESKTOP)
+    expect(runs.start.mock.calls[0][0]).toMatchObject({ userChoice: { planning: 'approve' } })
+  })
+
+  it.each(['socket', 'inproc'] as const)('a %s client is refused it and nothing starts', async (surface) => {
+    const { d, runs } = setup()
+    await expect(d.invoke(IPC.runsStart, [{ ...base, planning: 'thorough' }], rpc(surface))).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('planning') })
+    expect(runs.start).not.toHaveBeenCalled()
+  })
+})
