@@ -58,7 +58,12 @@ try {
 
     check(owner.sessions === true, 'daemon.json says the folder is shared with other orgai sessions', JSON.stringify(owner))
 
-    const snap = await cli(['--project', repo, 'runs', 'list'])
+    // daemon.json turns ready before the exec run is created and indexed; wait for R2 to show instead of asserting at once.
+    let snap = await cli(['--project', repo, 'runs', 'list'])
+    for (let i = 0; i < 40 && !/R2\s+(Running|Idle|Needs you)/.test(snap.out); i++) {
+      await new Promise((r) => setTimeout(r, 500))
+      snap = await cli(['--project', repo, 'runs', 'list'])
+    }
     check(snap.code === 0 && /R2\s+(Running|Idle|Needs you)/.test(snap.out), 'runs list beside a running orgai shows its run as live', show(snap))
     check(!snap.err.includes('saved snapshot'), 'and needs no "saved snapshot" note (the index names the session hosting the run)', show(snap))
     const st = await cli(['--project', repo, 'status'])
