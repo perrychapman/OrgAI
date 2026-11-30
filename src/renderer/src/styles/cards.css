@@ -713,6 +713,25 @@
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
+/* A question of several lines (a plan to approve): line by line, the first line as the heading, the rest in normal
+   weight. It scrolls inside the card past a set height, so the options below stay in reach. Plain text only. */
+.question-full[data-multiline='true'] {
+  max-height: min(30cqh, 220px);
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
+  background: var(--field-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.question-full[data-multiline='true'] .question-full-head,
+.question-full[data-multiline='true'] .question-full-rest {
+  display: block;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.question-full[data-multiline='true'] .question-full-rest {
+  font-weight: var(--weight-regular);
+}
 .decision-tool-input {
   margin: 0;
   padding: var(--space-1h) var(--space-2);
