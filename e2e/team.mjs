@@ -2,7 +2,7 @@
 // skills granted from the scoped chooser (this role only), revoke, the node capability line, the "Needs sign in" path and
 // the keyboard rules (Escape from the chooser returns focus to "+ Add"). Sections are named so later briefs (the Team
 // assistant tray) can add their own below.
-import { check, cleanup, createProject, endSession, finish, findProject, launch, log, makeFixtureRepo, openProject, openTeam, removeFixture, sleep, teamPanelTab } from './lib.mjs'
+import { check, cleanup, createProject, endSession, finish, findProject, launch, log, makeFixtureRepo, openProject, openTeam, removeFixture, sleep, teamPanelTab, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E team (orgai test)'
@@ -1392,6 +1392,10 @@ try {
     await sleep(500)
     // Review M8: a short window folds the Team assistant to its Ask bar, so the chart keeps its room.
     const more = page.locator('[data-testid=team-assistant-more]')
+    // The fold follows a (max-height: 760px) media query whose change event arrives after the OS finishes the resize (macOS
+    // animates it), so wait for the expected state instead of reading once; the last observed state goes in the detail.
+    const wantFolded = h <= 760
+    await until(async () => ((await more.getAttribute('aria-expanded')) === 'false') === wantFolded, 5000)
     const folded = (await more.getAttribute('aria-expanded')) === 'false'
     check(folded === (h <= 760), `the Team assistant is ${h <= 760 ? 'folded to the Ask bar' : 'open'} at ${w}x${h}`, String(folded))
     if (folded) {
