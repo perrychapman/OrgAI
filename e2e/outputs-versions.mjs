@@ -190,7 +190,7 @@ async function versionChecks(label, wide) {
   await vrows.nth(1).locator('[data-testid=output-version-view]').click()
   const banner = detail().locator('[data-testid=output-old-version]')
   await banner.waitFor({ timeout: t(8000) })
-  check(/You are looking at version 1\. The current version is 2\./.test(clean(await banner.innerText())), `${label}: the banner says which version you are looking at`, clean(await banner.innerText()))
+  check(/Viewing version 1\. The current version is 2\./.test(clean(await banner.innerText())), `${label}: the banner says which version you are looking at`, clean(await banner.innerText()))
   check((await detail().locator('[data-testid=output-edit]').count()) === 0, `${label}: Edit is hidden on an old version`)
   check(/Restore this version to edit it\./.test(clean(await detail().locator('[data-testid=output-edit-reason]').innerText())), `${label}: the reason Edit is missing is visible text`)
   check((await banner.locator('[data-testid=output-restore]').count()) === 1, `${label}: the banner offers Restore this version`)

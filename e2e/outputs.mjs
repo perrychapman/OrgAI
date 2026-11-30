@@ -347,7 +347,7 @@ async function runSideChecks(label, wide) {
   check(/1200/.test(cells) && /3400/.test(cells) && /\b800\b/.test(cells), `${label}: the Cost cells read 1200, 3400 and 800`, cells.slice(0, 120))
   check(cells.includes('=SUM(B2:B4)'), `${label}: the formula-looking cell is shown as text`, cells.slice(0, 160))
   const formulaNote = detail().locator('[data-testid=output-sheet-formula-note]')
-  check((await formulaNote.count()) === 1 && clean(await formulaNote.innerText()) === 'Shown as text. OrgAI does not calculate formulas.', `${label}: the sheet says formulas are shown as text (V1)`)
+  check((await formulaNote.count()) === 1 && clean(await formulaNote.innerText()) === 'Formulas show as text, not calculated.', `${label}: the sheet says formulas are shown as text (V1)`)
   // Previous / next (M3): from the workbook, Next and Previous move through the list in its order; a click keeps focus on the button.
   const stepper = page.locator('[data-testid=output-stepper]')
   check((await stepper.count()) === 1, `${label}: the detail offers previous / next`)

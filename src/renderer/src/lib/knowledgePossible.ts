@@ -22,7 +22,7 @@ export function possiblePartialNote(partial: KnowledgeInferencePartial | null | 
   if (!partial) return null
   const { scannedEntities: s, totalEntities: t } = partial
   if (!Number.isFinite(s) || !Number.isFinite(t) || s < 0 || t <= 0) return null
-  return `This list is partial: OrgAI checked ${Math.min(s, t).toLocaleString('en-GB')} of ${t.toLocaleString('en-GB')} items before stopping.`
+  return `Partial list: checked ${Math.min(s, t).toLocaleString('en-GB')} of ${t.toLocaleString('en-GB')} items.`
 }
 
 /** The evidence line without its `Fact: "..."` / `Summary: "..."` label, as plain text. */

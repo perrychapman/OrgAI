@@ -4,7 +4,7 @@ import { tierForModel } from '@shared/defaults'
 import { TRUNCATED_LIMIT_LABEL } from '../../lib/usagePage'
 import { minutesText, pageCost, percentText } from '../../lib/usageEfficiency'
 import { rowFigures } from '../../lib/usageOverview'
-import { costByTier, leadComparison, makeTierOf, OTHER_TIER_LABEL } from '../../lib/usageStaffing'
+import { costByTier, leadComparison, makeTierOf } from '../../lib/usageStaffing'
 import { useAppStore } from '../../store/useAppStore'
 import type { UsagePanelProps } from './panelProps'
 import { ChartTable } from './ChartTable'
@@ -51,8 +51,8 @@ export default function StaffingPanel({ data, overview, filters, arriving, drawS
   const tiered = parts?.filter((p) => p.key !== 'other').reduce((n, p) => n + p.share, 0) ?? 0
   const unpriced = data.totals.costUnknownRuns
   const summary = parts
-    ? `${percentText(tiered)} of the cost is tied to a tier from the model that ran.${scope}`
-    : 'Not enough priced runs for a split by tier.'
+    ? `${percentText(tiered)} of cost is tied to a tier.${scope}`
+    : 'Not enough priced runs to split by tier.'
 
   return (
     <section
@@ -86,12 +86,9 @@ export default function StaffingPanel({ data, overview, filters, arriving, drawS
           </div>
           {unpriced > 0 && (
             <p className="usage-note" data-testid="usage-tier-unpriced">
-              {runsWord(unpriced)} {unpriced === 1 ? 'has' : 'have'} no price and {unpriced === 1 ? 'is' : 'are'} not in this split.
+              {runsWord(unpriced)} unpriced, left out of this split.
             </p>
           )}
-          <p className="usage-note">
-            A tier is read from the model each agent ran on. "{OTHER_TIER_LABEL}" holds models that match no tier and cost that was not priced per model.
-          </p>
           <ChartTable
             testId="usage-tier-table"
             caption="Cost by tier"
@@ -107,7 +104,7 @@ export default function StaffingPanel({ data, overview, filters, arriving, drawS
       {showCmp && (
         <div className="usage-lead" data-testid="usage-lead-compare">
           <h3>Lead alone and with reports</h3>
-          <p className="usage-note">Team runs only. Median over the period. Runs from before OrgAI recorded reports are left out.</p>
+          <p className="usage-note">Team runs only, medians over the period.</p>
           <table className="usage-tbl" data-testid="usage-lead-table">
             <caption className="sr-only">Runs the lead did alone against runs with reports</caption>
             <thead>

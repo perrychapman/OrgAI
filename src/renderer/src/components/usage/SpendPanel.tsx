@@ -809,7 +809,6 @@ export default function SpendPanel({
           <p id={hintId} className="sr-only">
             {hint}
           </p>
-          {unpriced && metric === 'cost' && <p className="uc-note">No prices are known for this period, so cost cannot be drawn. Choose Tokens or Runs to see the volume.</p>}
         </div>
       </div>
       <ChartTable id={tableId} open={tableOpen} testId="usage-spend-table" caption="Spend over time by project" columns={tableCols} rows={tableRows} empty="No runs in this period." />

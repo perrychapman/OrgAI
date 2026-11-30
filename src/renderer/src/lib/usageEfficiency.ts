@@ -286,7 +286,7 @@ export function efficiencyItems(rows: readonly UsageOverviewRow[], opts: Efficie
 /** The sentence under the panel title: the weakest signal, compared only when a comparison exists. */
 export function efficiencySummary(rows: readonly UsageOverviewRow[], opts: { connectionName: (id: string) => string }): string {
   const tracked = rows.filter((r) => !isLegacyRow(r))
-  if (tracked.length === 0) return rows.length === 0 ? 'No runs in this view.' : 'These runs are from before OrgAI measured usage, so there are no efficiency figures.'
+  if (tracked.length === 0) return rows.length === 0 ? 'No runs in this view.' : 'These runs predate usage measuring, so there are no efficiency figures.'
   const t = tally(tracked)
   const rate = cacheRate(t)
 
@@ -345,16 +345,16 @@ export const overlapMultiple = (r: number): string => `${r.toFixed(1)}×`
 
 /** The overlap reading: the multiple and what it says about how the team worked. */
 export function overlapReading(r: number): string {
-  if (r < 1.2) return `Reports overlap ${overlapMultiple(r)}: they mostly work one after another. Work that does not depend on each other could run side by side.`
-  if (r < 1.5) return `Reports overlap ${overlapMultiple(r)}: the team is working in parallel some of the time.`
-  return `Reports overlap ${overlapMultiple(r)}: the team is working in parallel.`
+  if (r < 1.2) return `Reports overlap ${overlapMultiple(r)}: they mostly work one after another.`
+  if (r < 1.5) return `Reports overlap ${overlapMultiple(r)}: parallel some of the time.`
+  return `Reports overlap ${overlapMultiple(r)}: working in parallel.`
 }
 
 /** The first-spawn reading from the median wait in ms. */
 export function firstSpawnReading(ms: number): string {
   if (ms < 60_000) return 'The lead hands work to reports quickly.'
-  if (ms < 300_000) return `The lead works ${minutesText(ms)} before it hands anything to a report.`
-  return `The lead works ${minutesText(ms)} alone before it delegates. That is long for a team run: check what it is planning.`
+  if (ms < 300_000) return `The lead works ${minutesText(ms)} before handing off.`
+  return `The lead works ${minutesText(ms)} alone before delegating. That is long for a team run.`
 }
 
 /** The four measures, in reading order. Only runs recorded since usage tracking count; each says why when it has too few. */

@@ -8,10 +8,10 @@ import { hasHidden } from './hiddenChars'
 export type ReviseScope = 'whole' | 'selection' | 'notes'
 
 export const CANNOT_READ_TEXT = 'OrgAI cannot read this kind of file as text.'
-export const MISSING_REVISE_TEXT = 'The file is missing, so there is nothing for the team to revise.'
+export const MISSING_REVISE_TEXT = 'The file is missing, so there is nothing to revise.'
 export const SELECT_FIRST_TEXT = 'Select something first'
 export const SENT_ANNOUNCEMENT = 'Sent to the team. They will add a new version.'
-export const FORMAT_WARNING = 'You changed this file in another app. The team rewrites it from its text, so some formatting may change.'
+export const FORMAT_WARNING = 'You changed this file in another app. The team rewrites it from its text, so formatting may change.'
 export const HIDDEN_INSTRUCTION_TEXT = 'The instruction has hidden or control characters. Remove them and try again.'
 
 const UNREADABLE: readonly OutputKind[] = ['image', 'pdf', 'other']

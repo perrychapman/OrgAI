@@ -171,11 +171,11 @@ export function pacingModel(i: PacingInput): PacingModel {
   const hasTick = !!i.previous && i.previous.exact && !i.previousEmpty
   const tick = hasTick && projected > 0 ? Math.min(1, i.previous!.usd / projected) : null
   const by = dayWord(i.end - 1)
-  const tickText = hasTick ? `Tick: where ${i.previousWords} stood at this point, ${pageCost(i.previous!.usd)}` : null
+  const tickText = hasTick ? `Tick: ${i.previousWords} at this point, ${pageCost(i.previous!.usd)}` : null
   const pct = Math.round(fill * 100)
   const text = `${pageCost(i.spendUsd)} so far of a projected ${pageCost(projected)} by ${by}, ${pct} percent.${tickText ? ` ${tickText}.` : ''}`
   // What the drawing means, in words: the fill is spend so far as a share of the projection, the tick is the earlier period.
-  const caption = `Fill: spend so far, ${pageCost(i.spendUsd)} of the projected ${pageCost(projected)}.${tickText ? ` ${tickText}.` : ' No tick: nothing to compare with.'}`
+  const caption = `Fill: spend so far, ${pageCost(i.spendUsd)} of ${pageCost(projected)} projected.${tickText ? ` ${tickText}.` : ' No tick: nothing to compare.'}`
   return {
     fraction,
     state: 'shown',

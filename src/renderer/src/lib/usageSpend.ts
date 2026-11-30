@@ -81,7 +81,7 @@ export function spendSummary(i: SpendSummaryInput): string {
   const tail = i.hidden > 0 ? ` ${i.hidden} hidden.` : ''
   if (totals.runs === 0) return i.hidden > 0 ? `No runs in the series shown.${tail}` : 'No runs in this period.'
   if (metric === 'cost' && costView(totals.cost, { precision: 'page' }).kind === 'unknown') {
-    return `Not priced: ${plural(totals.runs, 'run')} with no known price. Tokens are counted.${tail}`
+    return `Not priced: ${plural(totals.runs, 'run')}. Choose Tokens or Runs to see volume.${tail}`
   }
   if (!busiest) return `${plural(totals.runs, 'run')}.${tail}`
   const when = `Busiest ${bucket} ${bucket === 'week' ? 'from ' : ''}${axisLabel(busiest.start, bucket)}, `

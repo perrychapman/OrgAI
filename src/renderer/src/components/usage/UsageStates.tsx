@@ -11,7 +11,7 @@ export function EmptyAll({ onDashboard }: { onDashboard: () => void }): ReactEle
     <EmptyState
       icon={ChartColumn}
       title="No usage yet"
-      description="Usage appears here once a run has spent tokens. Start a run in any project."
+      description="Appears once a run spends tokens."
       actions={
         <Button variant="primary" onClick={onDashboard} testId="usage-empty-all-dashboard">
           Go to Dashboard

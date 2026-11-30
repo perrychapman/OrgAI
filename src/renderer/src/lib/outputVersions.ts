@@ -77,9 +77,9 @@ export function openNotesText(n: number): string {
 
 export const restoredNotice = (from: number, to: number): string => `Restored version ${from} as version ${to}.`
 export const externalNotice = (n: number, app: string): string => `Version ${n} added from your changes in ${app}.`
-export const oldVersionText = (viewing: number, current: number): string => `You are looking at version ${viewing}. The current version is ${current}.`
+export const oldVersionText = (viewing: number, current: number): string => `Viewing version ${viewing}. The current version is ${current}.`
 export const VERSIONS_PRUNED_TEXT = 'Older versions were removed to save space.'
-export const VERSIONS_FIRST_TEXT = 'This is version 1. Later changes appear here.'
+export const VERSIONS_FIRST_TEXT = 'Version 1. Later changes appear here.'
 export const VERSION_NAME_MAX = 60
 
 /** Parts of a confirm: a lead, an optional path to show in code, a tail. */
