@@ -8,7 +8,8 @@
       "description": "Context7 (Without a key): Fetch current documentation and examples for libraries and frameworks.",
       "enabled": true,
       "roles": [
-        "researcher"
+        "researcher",
+        "scene-engineer"
       ],
       "connectorId": "context7",
       "connectorVariant": "free"
@@ -38,26 +39,20 @@
       "connectorVariant": "free"
     },
     {
-      "name": "github",
+      "name": "github-2",
       "transport": "http",
       "url": "https://api.githubcopilot.com/mcp/",
-      "headers": {
-        "X-MCP-Readonly": "true"
-      },
       "secretHeaders": [
         "Authorization"
       ],
-      "description": "GitHub (Read-only): Read repositories, issues, pull requests and code on GitHub.",
+      "description": "GitHub (Full access): Read repositories, issues, pull requests and code on GitHub.",
       "enabled": true,
       "roles": [
-        "orchestrator",
-        "qa-engineer",
         "repo-steward",
-        "researcher",
         "reviewer"
       ],
       "connectorId": "github",
-      "connectorVariant": "readonly"
+      "connectorVariant": "full"
     },
     {
       "name": "playwright",
@@ -73,6 +68,8 @@
       "enabled": true,
       "roles": [
         "qa-engineer",
+        "scene-engineer",
+        "technical-artist",
         "ui-engineer",
         "ux-researcher"
       ],
