@@ -115,7 +115,7 @@ export default function TemplatesSection(): ReactElement {
             {
               id: 'saved',
               label: 'Saved from your projects',
-              note: `${saved.length} ${saved.length === 1 ? 'template' : 'templates'}`,
+              note: saved.length > 0 ? `${saved.length} ${saved.length === 1 ? 'template' : 'templates'}` : undefined,
               emptyNote: (
                 <p className="muted template-empty" data-testid="templates-empty">
                   None yet.
@@ -146,7 +146,7 @@ export default function TemplatesSection(): ReactElement {
               <div key={t.id} className="template-detail" data-testid="template-detail" data-template={t.id}>
                 <DetailHeader name={t.name} tag={[templateKindLabel(t.kind), t.builtIn ? 'Comes with OrgAI' : savedDateLine(t.updatedAt), usedLine(t.appliedCount)].filter(Boolean).join(' · ')} />
                 {t.description && <DetailNote tone="off">{t.description}</DetailNote>}
-                {t.builtIn && <p className="settings-detail-hint muted">Read only. Duplicate it to change it.</p>}
+                {t.builtIn && <p className="settings-detail-hint muted">Duplicate it to change it.</p>}
                 <DetailChips title={`The team (${roleCountText(t.roleCount)})`} chips={more > 0 ? [...t.roleNames, `and ${more} more`] : t.roleNames} empty="No roles" />
                 <p className="settings-detail-hint muted">
                   Keeps roles and reporting lines. Not tool or skill access, or secrets.

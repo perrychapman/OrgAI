@@ -78,7 +78,6 @@ export function HistoryDetail({
   const steps = record?.plan?.steps ?? []
   const busy = again?.runId === first.id && again.state === 'busy'
   const failure = again?.runId === first.id && again.state === 'error' ? again.message : undefined
-  const request = shortPrompt(first.prompt, REQUEST_CHARS)
 
   // "Run it again" never starts anything: it opens the New run page of the run's own project with the request filled in,
   // so every start guard of that page applies (setup pending, a project that cannot start, the permission-mode
@@ -254,9 +253,7 @@ export function HistoryDetail({
         </div>
         {canRerun && (
           <p className="hb-note" id={`${headingId}-again`} data-testid="history-again-note">
-            Run it again opens the New run page for {project?.name ?? 'this project'} with {'“'}
-            {request}
-            {'”'} filled in; nothing is sent until you start it there. {RERUN_NOT_CARRIED}
+            {RERUN_NOT_CARRIED}
           </p>
         )}
         {(retryState?.state === 'confirm' || retryState?.state === 'busy') && retryOffer.ok && (

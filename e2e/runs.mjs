@@ -281,7 +281,7 @@ try {
   const againNote = (await page.locator('[data-testid=history-again-note]').innerText()).replace(/\s+/g, ' ')
   const detailTitle = (await page.locator('[data-testid=history-detail] .hb-detail-title').innerText()).replace(/\s+/g, ' ')
   const requestWord = /First concurrent task/.test(detailTitle) ? 'First concurrent task' : 'Second concurrent task'
-  check(againNote.includes(NAME) && againNote.includes(requestWord), 'Run it again names the project and quotes the request', againNote.slice(0, 200))
+  check(/Opens New run with the same request/.test(await page.locator('[data-testid=history-again-sub]').innerText()), 'Run it again says it opens New run with the same request', requestWord)
   check(/not carried over/.test(againNote) && /model/i.test(againNote) && /permission mode/.test(againNote), 'Run it again says what is not carried over', againNote.slice(-160))
   // A held Enter: repeats do nothing, the key coming up acts once.
   const again = page.locator('[data-testid=history-detail-again]')

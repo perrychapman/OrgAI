@@ -828,7 +828,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
               <SettingRow
                 id="ask-orgai-row"
                 title="Ask how OrgAI works"
-                description="Chat answers from the built-in guide."
                 control={
                   <Button size="sm" testId="ask-orgai-button" onClick={() => void askOrgAI()}>
                     Ask OrgAI about itself

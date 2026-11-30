@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarClock, Plus } from 'lucide-react'
 import type { Schedule } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
-import { SCHEDULES_EMPTY_HINT, SCHEDULES_PAUSED_BANNER, SCHEDULE_UNATTENDED_NOTE, resultText, scheduleRows } from '@shared/view/schedules'
+import { SCHEDULES_PAUSED_BANNER, resultText, scheduleRows } from '@shared/view/schedules'
 import { useAppStore } from '../store/useAppStore'
 import AppNavigateBanner from '../components/AppNavigateBanner'
 import { Banner } from '../components/ui/Banner'
@@ -239,7 +239,7 @@ export default function SchedulesView(): ReactElement {
               {failure}
             </Banner>
           )}
-          <p className="schedules-intro muted">{SCHEDULE_UNATTENDED_NOTE} Times use this computer&apos;s time zone.</p>
+          <p className="schedules-intro muted">Runs only while OrgAI is open. Times use this computer&apos;s time zone.</p>
           {data.error && !data.list ? (
             <EmptyState
               icon={CalendarClock}
@@ -260,17 +260,10 @@ export default function SchedulesView(): ReactElement {
             <EmptyState
               icon={CalendarClock}
               title="No schedules yet"
-              description={
-                <>
-                  {SCHEDULES_EMPTY_HINT}, or create one here.
-                </>
-              }
+              description="Ask in Chat or create one with New schedule."
               testId="schedules-empty"
               actions={
                 <>
-                  <Button variant="primary" icon={Plus} onClick={openNew} testId="schedules-empty-new">
-                    New schedule
-                  </Button>
                   <Button onClick={() => void useAppStore.getState().openAssistant('quick', { fresh: true })} testId="schedules-empty-chat">
                     Open Chat
                   </Button>

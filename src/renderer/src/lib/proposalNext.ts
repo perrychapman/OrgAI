@@ -39,7 +39,7 @@ export function rosterNextFor(proposal: Proposal, outcome: ProposalOutcome, proj
  * upper bound: roles the run cannot start wait for the next run, and the line says so.
  */
 export function orgChartEffectCopy(effect: Proposal['effect']): string | null {
-  const tail = ' Roles it cannot take wait for the next run.'
+  const tail = ' Others wait for the next run.'
   if (effect === 'now') return `This run can use the new roles now. Removed roles stop at once.${tail}`
   if (effect === 'after-turn') return `New and changed roles apply once agents are idle and the session restarts. Removed roles stop at once.${tail}`
   return null

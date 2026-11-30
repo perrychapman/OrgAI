@@ -96,7 +96,7 @@ export function rankNotices(list: readonly TeamNotice[], now: number): { current
 
 // ---------- Words (vocabulary of spec 0.1: delegate, hand work to, reports to) ----------
 
-export const HINT_TEXT = 'Click a role to edit it. Drag from its bottom handle onto another role to change who it reports to. Right-click a role for more.'
+export const HINT_TEXT = 'Click a role to edit. Drag its bottom handle to change who it reports to.'
 export const UNDO_UNTIL_CHANGE = 'You can undo until you change a role.'
 
 /** "1 report" / "3 reports". */

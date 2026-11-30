@@ -195,7 +195,7 @@ export default function ConnectionsPanel(): ReactElement {
     name: 'Add a proxy',
     section: 'proxy',
     tag: 'A gateway your company runs',
-    summary: 'Route Claude, GPT and other models through a LiteLLM or OpenAI-compatible gateway.',
+    summary: '',
     dashed: true,
     mark: '+',
     testId: 'provider-tile-add'
@@ -258,10 +258,6 @@ export default function ConnectionsPanel(): ReactElement {
                 footnote: atMax ? (
                   <p className="field-msg warn" id="proxy-add-reason" data-testid="proxy-add-reason">
                     {PROXIES_MAX} proxies is the most OrgAI keeps. Remove one to add another.
-                  </p>
-                ) : proxies.length === 0 ? (
-                  <p className="muted settings-gallery-footnote" data-testid="proxies-empty">
-                    No proxies yet. Add one to route models through your gateway.
                   </p>
                 ) : undefined
               }
@@ -334,7 +330,6 @@ function TierTable({ info, roleCounts }: { info: ConnectionInfo; roleCounts: Par
                   ))}
                 </span>
                 <span className="providers-tier-name">{plain.name}</span>
-                <span className="providers-tier-word">{t.label} tier</span>
               </div>
               <p className="providers-tier-for">{plain.for}</p>
               <dl className="providers-tier-facts">

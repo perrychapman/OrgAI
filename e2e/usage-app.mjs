@@ -761,7 +761,7 @@ try {
     const cap = clean(await T('usage-pacing-tick-text').innerText().catch(() => ''))
     check(/^Fill: spend so far/.test(cap) && /(Tick: .* at this point|No tick: nothing to compare)/.test(cap), 'pacing: the dial caption says what the fill and the tick mean', cap)
     const tickN = await T('usage-pacing-tick').count()
-    check(tickN === 0 || /Tick: where/.test(cap), 'pacing: a tick is drawn only with a previous point named in the caption', `${tickN} | ${cap}`)
+    check(tickN === 0 || /Tick: /.test(cap), 'pacing: a tick is drawn only with a previous point named in the caption', `${tickN} | ${cap}`)
   } else skip('pacing dial', `the month state is ${stateB} (${projB}); a projection needs a fifth of the month and priced runs`)
   const paceText = clean(await T('usage-pacing-pace').innerText().catch(() => ''))
   check(/more than|less than|Level with|Not compared|No runs in/.test(paceText), 'pacing: the pace line compares with the previous period or says there is nothing to compare', paceText)

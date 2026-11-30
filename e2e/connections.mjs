@@ -83,8 +83,6 @@ try {
       // Four tiers in plain words, each with its app tier word and the exact model it resolves to.
       const tierNames = await page.locator('[data-testid=provider-tier] .providers-tier-name').allTextContents()
       check(JSON.stringify(tierNames) === JSON.stringify(['Most capable', 'Deep thinking', 'Standard', 'Fast']), `the tier table names all four tiers plainly at ${w}x${h} ${theme}`, tierNames.join(' | '))
-      const tierWords = await page.locator('[data-testid=provider-tier] .providers-tier-word').allTextContents()
-      check(JSON.stringify(tierWords) === JSON.stringify(['Top tier', 'Deep tier', 'Everyday tier', 'Fast tier']), 'each plain tier name keeps the app tier word', tierWords.join(' | '))
       const liveRegions = await page.locator('#appsettings-section-connections [data-testid=connections-live]').count()
       check(liveRegions === 1, `the Connections pane has one polite live region at ${w}x${h} ${theme}`, String(liveRegions))
       // Any other polite region in the pane must be a Banner (the no-connection notice), never a second sr-only region.
@@ -467,7 +465,7 @@ try {
     await proxyCard(n).waitFor({ timeout: 10_000 })
   }
   check((await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()) === 2 && (await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 0, 'a fresh profile lists the two built-in tiles')
-  check(/No proxies yet. Add one to route models through your gateway./.test((await page.locator('[data-testid=proxies-empty]').textContent()) ?? ''), 'the empty state is worded as specced')
+  check((await page.locator('[data-testid=proxies-empty]').count()) === 0, 'the empty proxies group shows no extra line (Add proxy is the prompt)')
   check(/Proxies \(0\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group heading counts 0 proxies')
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.

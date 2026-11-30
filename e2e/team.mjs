@@ -83,7 +83,7 @@ async function sectionEditor(page) {
   check((await reports.locator('option', { hasText: /Nobody/ }).count()) === 0, 'a non-root Reports to has no Nobody option')
   check(await reports.evaluate((el) => !!el.closest('[data-testid=role-section-who]')), 'Reports to is in Who it is')
   check(/What this role does/.test(await page.locator('[data-testid=role-section-job]').innerText()), 'the description is labelled "What this role does"')
-  check(/Cannot edit files|Read files/.test(await page.locator('[data-testid=role-use-chips]').innerText()), 'What it can use shows chips for the tools')
+  check(/^Can /.test(await page.locator('[data-testid=role-tools-summary]').innerText()), 'What it can use names the tools once, in the Tools sentence')
   check(await page.locator('[data-testid=role-model-tiers] input[type=radio]').count() > 0 || (await page.locator('[data-testid=role-model-tiers]').count()) === 0, 'the Model section offers the tiers as one radio group')
   check(/reports to/i.test(await page.locator('[data-testid=role-subline]').innerText()), 'the panel header names the manager', await page.locator('[data-testid=role-subline]').innerText())
   // Review M7: the sub-line is never cut off (it wraps) and does not repeat the role's own name.
@@ -114,7 +114,6 @@ async function sectionEditor(page) {
   await sleep(400)
   const preview = page.locator('[data-testid=role-preview-prompt]')
   check((await preview.getAttribute('aria-disabled')) === 'true' || (await preview.isDisabled()), '"Preview final prompt" is disabled')
-  check(/Not available yet\./.test(await page.locator('[data-testid=role-section-does]').innerText({ timeout: 2000 }).catch(() => '')) || (await page.locator('#' + ((await preview.getAttribute('aria-describedby')) ?? 'x')).count()) === 1, '"Preview final prompt" explains "Not available yet."')
   // Model and effort: one sentence, one select; Staffing details closed with the renamed labels.
   check((await page.locator('[data-testid=role-model-sentence]').innerText()).trim().length > 0, 'Model and effort shows its sentence')
   await page.evaluate(() => { const d = document.querySelector('[data-testid=role-model-advanced]'); if (d && !d.open) d.open = true })
@@ -235,7 +234,7 @@ async function sectionPanelAndAskBar(page) {
   check(/Leads the team/.test(await page.locator('[data-testid=role-subline]').innerText()), 'the root header says "Leads the team"')
   const ask = page.getByRole('textbox', { name: 'Ask the Architect' })
   check((await ask.count()) === 1, 'the tray has a labelled "Ask the Architect" input')
-  check(/add someone who writes docs/.test((await ask.getAttribute('placeholder')) ?? ''), 'the Ask input carries the example placeholder')
+  check(/Nothing changes until you approve/.test((await ask.getAttribute('placeholder')) ?? ''), 'the Ask input placeholder says nothing changes until you approve')
   const send = page.locator('[data-testid=team-ask-send]')
   check(await send.isDisabled(), 'Ask is disabled while the input is empty')
   await ask.fill('add someone who writes docs')

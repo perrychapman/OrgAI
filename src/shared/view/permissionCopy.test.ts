@@ -220,7 +220,7 @@ describe('scopeCopy', () => {
   })
   it('switches the mode only from Ask before risky actions', () => {
     const mode: PermissionSuggestion = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
-    expect(scopeCopy([mode], 'auto').project).toBe('Always allow for project: the same as Allow for session; nothing is saved for later runs.')
+    expect(scopeCopy([mode], 'auto').project).toBe('Always allow for project: saves nothing for later runs, so it works like Allow for session.')
     expect(scopeCopy([mode], 'default').project).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
   })
   it('ignores deny rules and malformed entries', () => {

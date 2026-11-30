@@ -180,7 +180,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
           id="team-ask-input"
           data-testid="team-ask-input"
           value={form.revision}
-          placeholder="Ask the Architect to change the team"
+          placeholder="Ask the Architect. Nothing changes until you approve."
           aria-describedby="team-ask-hint"
           autoComplete="off"
           onChange={form.setRevision}
@@ -196,7 +196,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
         </Button>
       </div>
       <span className="hint team-ask-hint" id="team-ask-hint">
-        {form.liveRunId ? 'A session is open, so this goes to it.' : `Nothing changes until you approve. ${form.cost}`}
+        {form.liveRunId ? 'A session is open, so this goes to it.' : form.cost}
       </span>
       {form.error && (
         <p className="capability-warn" role="alert" data-testid="team-ask-error">
@@ -687,11 +687,10 @@ function RecommendPane({ project, scope, active, onDesign }: { project: Project;
         </p>
       )}
 
-      {empty && !working_ && (
+      {empty && !working_ && summary && summary.evidenceCount > 0 && (
         <div className="team-empty" data-testid="team-empty">
           <p className="rationale">
-            Find tools and skills for your team. Looks at this repo, your computer and your library first.
-            {summary && summary.evidenceCount > 0 ? ` ${summary.evidenceCount} signal${summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.` : ''}
+            {summary.evidenceCount} signal{summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.
           </p>
         </div>
       )}

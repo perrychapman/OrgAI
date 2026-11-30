@@ -141,7 +141,7 @@ export function ConnectorGallery(): ReactElement {
     <SettingsSection
       id="appsettings-section-connectors"
       title="Services"
-      description="Connect the services your teams use. Sign-in stays on this computer."
+      description="Sign-in stays on this computer."
       testId="connectors-section"
     >
       <div className="connectors-body">
@@ -259,7 +259,7 @@ export function ConnectorGallery(): ReactElement {
               >
                 {sections.map((s) => (
                   <section key={s.key} className="connector-group" aria-label={s.title ?? 'Services'} data-testid="connector-group" data-group={s.key}>
-                    {s.title && (
+                    {s.title && !(easy && s.key === 'easy') && (
                       <h4 className="connector-group-title">
                         {s.title} <span className="muted connector-group-n">{s.items.length}</span>
                       </h4>

@@ -533,7 +533,6 @@ export default function UsageView(): ReactElement {
                   groups={groups}
                   connections={overview?.connections ?? []}
                   projectName={projectName}
-                  scope={scope}
                   barRef={barRef}
                 />
                 {/* Always present: the date and run count, then the chips, so adding a chip shifts nothing (walk H1). */}
