@@ -17,7 +17,9 @@ import {
   localBranchExists,
   removeExcludeLine,
   sameBranchName,
+  sweepMergedAgentCopies,
   UnfinishedGitStateError,
+  WorktreeRemovalError,
   type GateDecision
 } from './runtime/worktrees'
 import { branchNameMatcher, isValidBranchName, REPORT_BRANCH_PREFIX } from './runtime/branchNames'
@@ -176,12 +178,42 @@ export class MaintenanceService {
     return removed
   }
 
+  /**
+   * Boot sweep of finished leftovers (sweepMergedAgentCopies in runtime/worktrees.ts holds the rules): per code project in
+   * a git repository, the clean copies whose commits are all in the checkout (and whose agent lock, if any, is the SDK's
+   * with a dead process) and the empty remains of removed ones. Needs no setting: such a copy holds nothing the checkout
+   * lacks. Never while a run of the project is live (stored status other than finished / error, or RunManager says so, or
+   * the stored runs cannot be read). A failure of one project is logged and skipped. Desktop host only (bootstrap.ts).
+   */
+  async sweepMergedCopies(): Promise<{ copies: number; folders: number; foldersWithGit: number }> {
+    const total = { copies: 0, folders: 0, foldersWithGit: 0 }
+    const runs = this.deps.runs
+    if (!runs) return total
+    const now = (this.deps.now ?? Date.now)()
+    for (const project of this.projects.list()) {
+      if (!writesToProjectFolder(project) || !isGitRepo(project.path)) continue
+      try {
+        if (this.deps.hasLiveRun?.(project.id) || runs.list(project.id).some((s) => !ENDED_RUN.has(s.status))) continue
+        const swept = await sweepMergedAgentCopies(project.path, { now })
+        total.copies += swept.removedCopies.length
+        total.folders += swept.removedFolders.length
+        total.foldersWithGit += swept.foldersWithGit
+        for (const b of swept.removedCopies) this.deps.log?.(`Removed the finished copy ${b} of ${project.name}: merged and clean.`)
+        for (const f of swept.removedFolders) this.deps.log?.(`Removed the empty leftover folder ${f} of ${project.name}.`)
+        for (const p of swept.problems) this.deps.log?.(`Kept a leftover of ${project.name}: ${p}`)
+      } catch (e) {
+        this.deps.log?.(`Leftover sweep skipped ${project.name}: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    return total
+  }
+
   async discardWorktree(projectId: string, branch: string): Promise<MaintenanceResult> {
     const { root, wt } = await this.find(projectId, branch)
     try {
       await discardWorktree(root, wt)
     } catch (e) {
-      if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+      if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
       throw e
     }
     return { ok: true, message: `Discarded ${branch}.` }
@@ -241,7 +273,7 @@ export class MaintenanceService {
       this.deps.log?.(`Deleted the report branch ${branch} of ${project.name}${result.removedCopy ? ' with its finished copy' : ''}.`)
       return { ok: true, message: result.removedCopy ? `Deleted ${branch} and its finished copy.` : `Deleted ${branch}.` }
     } catch (e) {
-      if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+      if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
       throw e
     }
   }
@@ -330,7 +362,7 @@ export class MaintenanceService {
       try {
         for (const w of await inspectPending(root)) await discardWorktree(root, w)
       } catch (e) {
-        if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+        if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
         throw e
       }
     }
