@@ -43,7 +43,15 @@ Chat (`assistant-start-quick`):
 - EmptyState "Chat with an assistant" / "Ask a question or hand over a task. Nothing becomes a project unless you save it."
 - The `Composer` (placeholder "Describe the task", primary "Start", image attachments as today). Submit calls
   `startQuick` and opens the run.
-- "Work in a folder" row (`chat-folder`): the folder name or "No folder (a scratch area)", Browse
+- Layout (2026-11-30): a general chat first: intro, example chips, then the composer. Below the composer sits a quiet
+  options area: the `chat-summary` trust line with "Change in App settings", the Team disclosure and the edits switch,
+  and a collapsed-by-default "Work in a folder instead" toggle (`chat-folder-toggle`, a link-style button with
+  `aria-expanded` / `aria-controls`). With no folder the chat uses a scratch area and nothing asks for a folder. The
+  disclosure opens on click (focus moves to the path field) and stays open, with the toggle inert, while a folder is
+  typed or an error shows, so a chosen folder is never hidden; Clear keeps focus in the field. Checked by
+  `e2e/assistants.mjs` (collapsed on load, toggle opens and closes, a typed folder keeps it open, scratch summary
+  visible collapsed); the 1024x640 / 1600x1000 fit checks in that script; no manual screen-reader pass.
+- Folder panel (`chat-folder`, inside the disclosure): the folder name or "No folder (a scratch area)", Browse
   (`projects.pickDirectory`) and, with a folder, Clear. A chosen folder that is already a project
   (`projects.checkPath` → `existingProjectId/Name`) shows "This folder is the project <name>." with a secondary
   "Open <name>" (`chat-open-project`); Start stays available (a chat may still run there).
@@ -128,7 +136,7 @@ Elsewhere:
 ## Test ids
 
 `nav-assistant[data-id=quick|harness|skills]`, `assistant-start-<id>`, `assistant-instruction`, `assistant-start`,
-`chat-folder`, `chat-folder-browse`, `chat-open-project`, `chat-team`, `chat-allow-edits`, `chat-summary`,
+`chat-folder-toggle`, `chat-folder`, `chat-folder-browse`, `chat-open-project`, `chat-team`, `chat-allow-edits`, `chat-summary`,
 `mcp-allow-build`, `projects-new-chat`, `empty-chat-now`, `run-save-as-project`, `save-as-project-dialog`,
 `history-folder`, `history-save-as-project`, `skill-ask-assistant`, `skill-assist-model-row`, `quick-run-model-row`,
 `proposal-skill-item`.

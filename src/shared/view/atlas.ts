@@ -1037,7 +1037,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
       { via: 'shortcut', label: 'Ctrl/Cmd+Shift+N' }
     ],
     settings: ['quickRunModel'],
-    testIds: ['assistant-start-quick', 'assistant-instruction', 'assistant-start', 'chat-folder-input', 'chat-allow-edits']
+    testIds: ['assistant-start-quick', 'assistant-instruction', 'assistant-start', 'chat-folder-toggle', 'chat-allow-edits']
   },
   {
     id: 'mcp-assistant-start',
