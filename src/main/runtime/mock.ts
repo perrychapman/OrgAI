@@ -1762,6 +1762,9 @@ export class MockSession implements RuntimeSession {
       get maxAutoContinues() {
         return ctx.maxAutoContinues
       },
+      get planning() {
+        return ctx.run.planning
+      },
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
       updatePlan: (plan) => ctx.updatePlan(plan),
@@ -3207,6 +3210,14 @@ export class MockSession implements RuntimeSession {
     }
     // UI overhaul spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun), read from ctx now like the real adapters; a
     // spawn of an agent id that already exists is its resume, not a new agent. Refused like the denials above.
+    // Plan first ('approve'): RunManager's refusal while the plan has no approval, checked before the caps.
+    const planDenial = this.ctx.planSpawnRefusal?.()
+    if (planDenial) {
+      this.log('warn', `Blocked spawn: ${parent.roleSlug} -> ${slug} (plan not approved)`)
+      this.transcript(parentId, { kind: 'tool_result', toolUseId, content: planDenial, isError: true })
+      this.deniedSpawns.add(step.id)
+      return
+    }
     const capRole = this.roleBySlug(slug)
     const capDenial = !this.agents.has(step.id) && capRole ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [] }) : undefined
     if (capDenial) {

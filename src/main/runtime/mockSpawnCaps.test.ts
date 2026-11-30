@@ -26,6 +26,36 @@ const spawnResults = (events: RunEvent[]): { content: string; isError: boolean }
   events.flatMap((e) => (e.type === 'transcript' && e.entry.block.kind === 'tool_result' ? [{ content: e.entry.block.content, isError: !!e.entry.block.isError }] : []))
 const spawn = (id: string, role = 'engineer', brief?: string): MockStep => ({ type: 'spawn', id, role, description: `Work ${id}`, ...(brief ? { brief } : {}) })
 
+describe('mock: Plan first hooks', () => {
+  it('denies a spawn with the refusal text while planSpawnRefusal returns one, then allows it with the caps still applied', async () => {
+    let refusal: string | undefined = 'Plan not approved yet.'
+    const { ctx, sessionP, ends } = start([], { planSpawnRefusal: () => refusal }, chart(), { maxAgentsPerRun: 1 })
+    const session = await sessionP
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+    const step = (s: MockStep) => (session as unknown as { spawnStep(s: MockStep): Promise<void> }).spawnStep(s)
+    await step(spawn('e1'))
+    expect(lastOf(ctx.events, 'e1')).toBeUndefined()
+    expect(spawnResults(ctx.events).find((r) => r.isError)?.content).toBe('Plan not approved yet.')
+    refusal = undefined
+    await step(spawn('e2'))
+    expect(lastOf(ctx.events, 'e2')).toBeDefined()
+    await step(spawn('h1', 'helper'))
+    expect(lastOf(ctx.events, 'h1')).toBeUndefined()
+    expect(spawnResults(ctx.events).filter((r) => r.isError).at(-1)?.content).toContain('Agent limit reached')
+    await session.stop()
+  })
+
+  it('the continuation driver host reads ctx.run.planning live', async () => {
+    const { ctx, sessionP } = start([])
+    const session = await sessionP
+    const host = (session as unknown as { continuation: { host: { planning?: string } } }).continuation.host
+    expect(host.planning).toBeUndefined()
+    ctx.run = { ...ctx.run, planning: 'approve' }
+    expect(host.planning).toBe('approve')
+    await session.stop()
+  })
+})
+
 describe('mock: spawn caps', () => {
   it('a role cap refuses the N+1th live spawn, skips its later steps, and allows after one finished', async () => {
     const { ctx, sessionP, ends } = start(

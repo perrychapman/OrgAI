@@ -800,11 +800,18 @@ Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" a
   build, single-assistant and exec runs; carried by continuations, 'approve' becomes 'thorough' on an exec continuation.
   The planning paragraph (`planningText`) rides on the first message's hidden context, so no adapter flag is needed.
   'approve' puts `set_plan` on a question card; approval stamps `RunPlan.approvedAt`; `update_plan` keeps it.
-  `ctx.planSpawnRefusal` refuses report spawns until then: enforced on the bridge's delegate path, not yet at the
-  adapters' native spawn points (adapter change pending), and root edits before approval are instructed only.
-  `ContinuationHost.planning` (the planning-mode set-plan nudge) is likewise not wired by any adapter yet. Unit tests:
+  `ctx.planSpawnRefusal` refuses report spawns until then: enforced on the bridge's delegate path and at the adapters'
+  native spawn points (below); root edits before approval are instructed only. Unit tests:
   `runManager.startChoice.test.ts`, `startOverhaul.test.ts`, `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`,
   `harnessTools.test.ts`. Live providers unverified.
+- Adapter hooks (hook mechanics only; each calls `ctx.planSpawnRefusal?.()` live, directly before the spawn caps, and
+  delivers the text like a cap denial; the driver host passes `get planning() { return ctx.run.planning }`):
+  Claude denies in the PreToolUse Agent hook (covers background and nested spawns; a SendMessage resume needs an existing
+  report, which a refused run never has); Codex returns it from `CodexAgentNetwork.begin` (`planRefusal` option, so
+  `spawn_report` fails with the text; bridged spawns are gated in `bridge.ts`); the mock refuses in `spawnStep` with an
+  error tool result and skips the step's later steps. Checked by fake-SDK / fake app-server / mock tests in
+  `claudeSpawnCaps.test.ts`, `codexSpawnCaps.test.ts`, `mockSpawnCaps.test.ts` (denied, then allowed, caps still apply
+  after; the driver host reads `planning` live). Live providers unverified.
 
 ## Desktop per-run goal
 

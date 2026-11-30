@@ -73,6 +73,17 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
     }
   }
 })
+const hosts = vi.hoisted(() => ({ list: [] as { planning?: string }[] }))
+vi.mock('./continuation', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./continuation')>()
+  class Spy extends orig.ContinuationDriver {
+    constructor(host: ConstructorParameters<typeof orig.ContinuationDriver>[0]) {
+      super(host)
+      hosts.list.push(host)
+    }
+  }
+  return { ...orig, ContinuationDriver: Spy }
+})
 import { ClaudeSession } from './claude'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
 import type { RuntimeContext } from './types'
@@ -223,6 +234,30 @@ describe('Claude: spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun)', () 
     expect(denial(await spawn(q, 't1', call.engineer('eng-1')))).toContain('Concurrent limit for engineer reached (1 running at once)')
     bridged[0]!.state = 'done'
     expect(denial(await spawn(q, 't2', call.engineer('eng-1')))).toBeUndefined()
+  })
+
+  it('Plan first: the spawn is denied with the refusal text while planSpawnRefusal returns one, allowed after, caps still apply', async () => {
+    const { ctx, q } = await start(chart(), { maxAgentsPerRun: 1 })
+    let refusal: string | undefined = 'Plan not approved yet.'
+    ctx.planSpawnRefusal = () => refusal
+    expect(denial(await spawn(q, 't1', call.engineer('eng-1')))).toBe('Plan not approved yet.')
+    // A refused spawn took no cap slot.
+    refusal = undefined
+    expect(denial(await spawn(q, 't2', call.engineer('eng-1')))).toBeUndefined()
+    await started(ctx, q, 'a1', 't2', 'engineer')
+    expect(denial(await spawn(q, 't3', call.helper('help-1')))).toContain('Agent limit reached')
+    // A nested spawn by a report goes through the same hook.
+    refusal = 'Plan not approved yet.'
+    expect(denial(await spawn(q, 't4', call.helper('help-2'), { agentId: 'a1', type: 'engineer' }))).toBe('Plan not approved yet.')
+  })
+
+  it('Plan first: the continuation driver host reads ctx.run.planning live', async () => {
+    hosts.list.length = 0
+    const { ctx } = await start(chart())
+    const host = hosts.list.at(-1)!
+    expect(host.planning).toBeUndefined()
+    ctx.run = { ...ctx.run, planning: 'approve' }
+    expect(host.planning).toBe('approve')
   })
 
   it('a report spawning under a cap is refused by the same gate', async () => {

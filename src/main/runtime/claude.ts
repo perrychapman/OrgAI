@@ -1824,6 +1824,9 @@ export class ClaudeSession implements RuntimeSession {
       get maxAutoContinues() {
         return ctx.maxAutoContinues
       },
+      get planning() {
+        return ctx.run.planning
+      },
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
       updatePlan: (plan) => ctx.updatePlan(plan),
@@ -3510,6 +3513,12 @@ export class ClaudeSession implements RuntimeSession {
         }
         // UI overhaul spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun), read live from ctx; approved spawns that have
         // no agent yet (spawnModes) count, so parallel calls in one message cannot all slip under a cap.
+        // Plan first ('approve'): RunManager's refusal while the plan has no approval, checked before the caps.
+        const planDenial = this.ctx.planSpawnRefusal?.()
+        if (planDenial) {
+          this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (plan not approved)`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: planDenial } }
+        }
         const capRole = this.liveRoleBySlug(requested)
         const capDenial = capRole
           ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [], pending: [...this.spawnModes.values()].map((e) => e.roleId) })
