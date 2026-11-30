@@ -245,6 +245,28 @@ describe('WorktreeIntegrator', () => {
       expect(transitions).toEqual([])
       expect(logs()).toEqual(['warn: worktree-agent-old: Still conflicts.'])
     })
+
+    it('review N2: respects a live agent lock unless the copy is a handed-back agent this run tracks', async () => {
+      integrateTo('merged', 'Merged it.')
+      const { integrator, agents } = setup()
+      const optionsOfLastCall = () => vi.mocked(integrateWorktree).mock.calls.at(-1)?.[4]
+      // Nobody in this run owns it: a user's own session or another orgai may hold its lock.
+      await integrator.integratePending({ path: '/repo/.claude/worktrees/agent-old', branch: 'worktree-agent-old' })
+      expect(optionsOfLastCall()).toEqual({ respectLiveAgentLock: true })
+      // Tracked, settled (conflict) and handed back ('done'): the SDK process is this harness's own child.
+      integrator.track('a1', { ...WT, status: 'conflict', changedFiles: ['a.ts'] })
+      await integrator.integratePending({ path: WT.path, branch: WT.branch })
+      expect(optionsOfLastCall()).toEqual({})
+      // Tracked and settled, but the agent was resumed (working again): its lock is respected.
+      integrator.track('a2', { path: '/repo/.claude/worktrees/agent-a2', branch: 'worktree-agent-a2', status: 'conflict' })
+      agents.set('a2', { ...agent('a2', 'Resumed'), state: 'thinking' })
+      await integrator.integratePending({ path: '/repo/.claude/worktrees/agent-a2', branch: 'worktree-agent-a2' })
+      expect(optionsOfLastCall()).toEqual({ respectLiveAgentLock: true })
+      // Tracked but the harness has no snapshot of the agent: unsure, so respected.
+      integrator.track('a3', { path: '/repo/.claude/worktrees/agent-a3', branch: 'worktree-agent-a3', status: 'held' })
+      await integrator.integratePending({ path: '/repo/.claude/worktrees/agent-a3', branch: 'worktree-agent-a3' })
+      expect(optionsOfLastCall()).toEqual({ respectLiveAgentLock: true })
+    })
   })
 
   it('updates the worktree path from the agent\'s real cwd while active', () => {
