@@ -82,7 +82,7 @@ export default function EngagementHome({ project }: { project: Project }): React
                 </p>
               ) : document !== undefined ? (
                 <p className="eng-hero-text is-empty" data-testid="eng-purpose">
-                  There is no description yet. A few lines on what this is for help the team stay on track.
+                  No description yet.
                 </p>
               ) : null}
               <button type="button" className="eng-text-btn" onClick={editDescription} data-testid="eng-edit-description">
@@ -120,7 +120,7 @@ export default function EngagementHome({ project }: { project: Project }): React
                 </HomeSection>
               )}
 
-              {firstUse && <FirstSteps onStart={focusStart} onNotes={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.contextNotes)} onFolders={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.allowedFolders)} onKnowledge={() => setView('knowledge')} />}
+              {firstUse && <FirstSteps onStart={focusStart} onNotes={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.contextNotes)} onFolders={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.allowedFolders)} />}
 
               {recent.length > 0 && (
                 <HomeSection title="Recent work" testId="eng-recent" enter={1} size="wide" action={<HomeLink onClick={() => setView('history')} testId="eng-all-runs">All runs</HomeLink>}>
@@ -191,7 +191,7 @@ export default function EngagementHome({ project }: { project: Project }): React
                       </ul>
                     </>
                   ) : (
-                    <p className="eng-note">Nothing recorded yet. The team adds what it learns as it works, and you can add what you know.</p>
+                    <p className="eng-note">Nothing recorded yet.</p>
                   )}
                   <button type="button" className="eng-pill-btn is-quiet" onClick={() => setView('knowledge')} data-testid="eng-add-knowledge">
                     Add something you know
@@ -201,7 +201,6 @@ export default function EngagementHome({ project }: { project: Project }): React
 
               {mcp !== null && mcp !== undefined && (
                 <HomeSection title="Connections" testId="eng-connections" enter={1} action={<HomeLink onClick={() => openProjectMcp(project.id)} testId="eng-manage-connections">Manage</HomeLink>}>
-                  <p className="eng-note">Tools and services the team can use in this engagement.</p>
                   {connections.length > 0 ? (
                     <ul className="eng-rows" aria-label="Connections">
                       {connections.map((c) => (
@@ -271,16 +270,14 @@ export default function EngagementHome({ project }: { project: Project }): React
 
 // ---------- First steps (an engagement with no work yet) ----------
 
-function FirstSteps({ onStart, onNotes, onFolders, onKnowledge }: { onStart: () => void; onNotes: () => void; onFolders: () => void; onKnowledge: () => void }): ReactElement {
+function FirstSteps({ onStart, onNotes, onFolders }: { onStart: () => void; onNotes: () => void; onFolders: () => void }): ReactElement {
   const steps: Array<{ id: string; title: string; text: string; action: string; onClick: () => void }> = [
-    { id: 'start', title: 'Start a piece of work', text: 'Describe what you need in the box at the bottom. The team plans it and checks in when it needs you.', action: 'Go to the box', onClick: onStart },
-    { id: 'notes', title: 'Add notes', text: 'Background the team should always have: how you like things done, names, dates, constraints.', action: 'Add notes', onClick: onNotes },
-    { id: 'folders', title: 'Add reference folders', text: 'Folders of material the team may read but never change.', action: 'Add folders', onClick: onFolders },
-    { id: 'knowledge', title: 'See what the team knows', text: 'Knowledge collects what the team learns as it works, and what you tell it.', action: 'Open Knowledge', onClick: onKnowledge }
+    { id: 'start', title: 'Start a piece of work', text: 'Describe what you need in the box at the bottom.', action: 'Go to the box', onClick: onStart },
+    { id: 'notes', title: 'Add notes', text: 'Background the team should always have.', action: 'Add notes', onClick: onNotes },
+    { id: 'folders', title: 'Add reference folders', text: 'Material the team may read but never change.', action: 'Add folders', onClick: onFolders }
   ]
   return (
     <HomeSection title="How to begin" className="eng-first" testId="eng-first-steps" enter={0} size="wide">
-      <p className="eng-first-lead">An engagement is an ongoing piece of work with its own team, notes, files and knowledge. Everything the team does here stays together.</p>
       <ol className="eng-first-list" aria-label="First steps">
         {steps.map((st) => (
           <li key={st.id} className="eng-first-step">
@@ -323,7 +320,7 @@ function StartDock({ project, roleCount }: { project: Project; roleCount: number
           ))}
         </span>
       }
-      placeholder={mode === 'team' ? 'Describe a piece of work. The team plans it and checks in when it needs you.' : 'Ask a question or give a small task. One assistant answers.'}
+      placeholder={mode === 'team' ? 'Describe a piece of work' : 'Ask a question or give a small task'}
       primaryLabel="Start"
       primaryTestId="eng-start-button"
       fieldTestId="eng-start-text"

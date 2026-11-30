@@ -240,7 +240,7 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
         primaryLabel="Start run"
         primaryTestId="home-start-run"
         fieldTestId="home-new-run-text"
-        note="Opens New run with your message and images. Nothing is sent yet."
+        note="Opens New run. Nothing is sent yet."
         foot={
           <span className="home-quick" role="group" aria-label="Ways to start">
             {QUICK_STARTS.filter((q) => runCount > 0 || q !== 'Review my last change').map((q) => (

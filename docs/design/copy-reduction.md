@@ -161,6 +161,32 @@ Version row in About (it carries the Dev build and Mock adapter badges; Updates 
 sticky "Try again" overlap on the hold card (CSS only), Effort and Goal tooltips and the chart keyboard help (already
 screen reader text only), Knowledge chip counts, Files count, catalog section lines, Notifications rows (held).
 
+### Home and New run (2026-11-30, last group, string-only)
+
+About 20 strings shortened and 10 removed in `components/home/*`, `NewRunPage.tsx`, `components/newRun/*`, `Composer.tsx`
+and, for the app Home empty state, `dashboard/HomeEmpty.tsx` and `lib/teamPulse.ts`. `ImageAttachments.tsx`, `ProjectHomeView.tsx`
+and `lib/projectHome*.ts` were already lean (image limit notices keep which limit and what to do).
+
+- New run: Effort, Planning, Goal and the Ask Model help lines are gone (`SettingTile` `help` is now optional and draws no
+  span without it); Model keeps "The lead agent. Other roles keep their own."; the note under the row is "Applies to this
+  run only."; the inline code-project setup lead is the shorter text (existing repository uses `setupLead`); the Ask lead is
+  two short sentences; the orchestrator row no longer repeats the lead; the Ask row says "No team, no plan."; scaffold note
+  shortened.
+- Composer: the placeholder is always used as written (the hint row says Enter and Shift+Enter), so it no longer appends
+  "Enter to send, Shift+Enter for a new line." (`composerPlaceholder` in `lib/assistants.ts` is untouched but unused here).
+  The Home dock hint drops "Enter opens New run" (the note under the box says it); the dock note "Opens New run. Nothing is
+  sent yet." stays on both Homes.
+- Engagement Home: "How to begin" is three steps (the "See what the team knows" step and the lead sentence are gone);
+  step texts are one short line; empty description, empty Knowledge and Connections lines cut to the fact; the dock
+  placeholders drop their second sentence (the field label carries the meaning).
+- App Home: the "Nothing is running" empty state has no description and the Team pulse rest caption lost its
+  "Nothing is running." tail.
+- Updated: `e2e/limits-checks.mjs` (first steps), `teamPulse.test.ts`.
+
+Left: the Code Home stat strip and Health block still show the same git facts (removing lines is a logic change in
+`projectHomeGit.ts`, not a string trim); the `RunTabs.tsx` "New run. Other runs keep going." tooltip and
+`HomeHero.tsx` "Opens New run with this message" (other files); `.eng-first-lead` CSS is unused.
+
 ### Review fixes
 
 Reviewer pass restored facts that shortening had dropped: community price list says it fetches; context notes say they

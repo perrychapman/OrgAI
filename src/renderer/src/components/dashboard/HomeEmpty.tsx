@@ -10,7 +10,7 @@ import { EmptyState } from '../ui/EmptyState'
 export function HomeEmpty({ kind }: { kind: 'now' | 'needs' }): ReactElement {
   return kind === 'now' ? (
     <div className="home-empty glass" data-testid="home-empty-now" data-kind="now">
-      <EmptyState compact icon={Hourglass} title="Nothing is running" description="Give your team a task above." />
+      <EmptyState compact icon={Hourglass} title="Nothing is running" />
     </div>
   ) : (
     <div className="home-empty glass" data-testid="home-empty-needs" data-kind="needs">

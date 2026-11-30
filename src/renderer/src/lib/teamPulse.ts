@@ -464,7 +464,7 @@ export function pulseModel(input: PulseInput): PulseModel | null {
 /** The caption sentence, built from the whole of every group (drawn or not), so it stays true when nodes are folded. */
 function captionOf(mode: 'live' | 'rest', groups: PulseGroup[], total: number, more: number): PulseCaption {
   if (mode === 'rest') {
-    const text = `Your team: ${plural(total, 'role', 'roles')}${more > 0 ? `, +${more} more not drawn` : ''}. Nothing is running.`
+    const text = `Your team: ${plural(total, 'role', 'roles')}${more > 0 ? `, +${more} more not drawn` : ''}.`
     return { text, lead: text, parts: [], tail: '' }
   }
   const counts: Record<PulseState, number> = { working: 0, waiting: 0, idle: 0, done: 0, failed: 0 }

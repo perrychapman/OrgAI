@@ -5,7 +5,7 @@ import Composer from '../Composer'
 import { openNewRunWith } from './startRun'
 
 /** The keyboard hint beside the box's label: Enter hands over, it never sends. */
-export const HOME_DOCK_HINT = 'Enter opens New run · Shift+Enter for a new line · paste or drop images'
+export const HOME_DOCK_HINT = 'Shift+Enter for a new line · paste or drop images'
 
 /**
  * The message box docked at the bottom of the Home tab, below the scrolling tiles, like a chat composer. It is the shared

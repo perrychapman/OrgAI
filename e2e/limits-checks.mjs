@@ -166,15 +166,9 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
   const first = page.locator('[data-testid=eng-first-steps]')
   check((await first.count()) === 1, `${tag}: an engagement with no runs shows the first steps`)
   const text = clean(await first.innerText())
-  check(/An engagement is an ongoing piece of work/.test(text), `${tag}: one plain line says what an engagement is`, text.slice(0, 160))
   check(!/\b(client|sponsor|deliverable|stage|phase|milestone)s?\b/i.test(text), `${tag}: neutral wording`, text)
-  for (const id of ['start', 'notes', 'folders', 'knowledge']) check((await page.locator(`[data-testid=eng-first-${id}]`).count()) === 1, `${tag}: the "${id}" step is a button`)
-  const heading = await page.evaluate(() => {
-    const h = document.querySelector('[data-testid=eng-first-steps] h2')
-    const lead = document.querySelector('.eng-first-lead')
-    return { h: h ? getComputedStyle(h).fontFamily : '', lead: lead ? getComputedStyle(lead).fontFamily : '' }
-  })
-  check(/fraunces|georgia|palatino|iowan|serif/i.test(heading.lead.replace(/sans-serif/gi, '')), `${tag}: the lead line is set in the serif face`, heading.lead)
+  for (const id of ['start', 'notes', 'folders']) check((await page.locator(`[data-testid=eng-first-${id}]`).count()) === 1, `${tag}: the "${id}" step is a button`)
+  check((await page.locator('[data-testid=eng-first-knowledge]').count()) === 0, `${tag}: no duplicate Knowledge step (the Knowledge tile has the link)`)
 
   // No hole at either size in either theme: the first-steps tile starts at the page's left edge right under the dashboard
   // header, and the message box is docked below the tile region.
@@ -210,10 +204,10 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
   // The steps are real actions and reachable by keyboard.
   await page.locator('[data-testid=eng-first-start]').click()
   check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'eng-start-text'), `${tag}: "Go to the box" focuses the start box`)
-  await page.locator('[data-testid=eng-first-knowledge]').focus()
+  await page.locator('[data-testid=eng-first-folders]').focus()
   await page.keyboard.press('Enter')
   await sleep(600)
-  check((await page.locator('[data-testid=engagement-home]').count()) === 0, `${tag}: "Open Knowledge" leaves Home for Knowledge`)
+  check((await page.locator('[data-testid=engagement-home]').count()) === 0, `${tag}: "Add folders" leaves Home for the folder settings`)
   await openProject(page, name).catch(() => {})
   await page.locator('[data-testid=tab-home]').click()
   await sleep(500)
