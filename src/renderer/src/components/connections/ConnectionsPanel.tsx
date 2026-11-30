@@ -208,7 +208,7 @@ export default function ConnectionsPanel(): ReactElement {
       id={APP_SETTINGS_SECTIONS.connections}
       titleId="connections-title"
       title="Your providers"
-      description="One provider is the default for new projects, Chat and the helpers. Each project picks a default for its roles, and each role can run on another."
+      description="One default for new projects and Chat. Projects and roles can use another."
       actions={
         <Button loading={busy} title="Reload status and model lists" onClick={() => void refreshAll()}>
           Refresh all
@@ -236,7 +236,7 @@ export default function ConnectionsPanel(): ReactElement {
         </div>
       ) : (
         <ConnectionsAnnounceContext.Provider value={announce}>
-          {none && <Banner tone="neutral">No connection is set up. Connect one so projects can run.</Banner>}
+          {none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
           <SettingsGallery
             label="AI providers"
             testId="providers-gallery"
@@ -257,11 +257,11 @@ export default function ConnectionsPanel(): ReactElement {
                 ),
                 footnote: atMax ? (
                   <p className="field-msg warn" id="proxy-add-reason" data-testid="proxy-add-reason">
-                    You have {PROXIES_MAX} proxies, the most OrgAI keeps. Remove one to add another.
+                    {PROXIES_MAX} proxies is the most OrgAI keeps. Remove one to add another.
                   </p>
                 ) : proxies.length === 0 ? (
                   <p className="muted settings-gallery-footnote" data-testid="proxies-empty">
-                    No proxies yet. Add one to route Claude, GPT and other models through a gateway you run.
+                    No proxies yet. Add one to route models through your gateway.
                   </p>
                 ) : undefined
               }
@@ -272,8 +272,7 @@ export default function ConnectionsPanel(): ReactElement {
                   <div className="providers-add-detail" data-testid="provider-add-detail">
                     <h3 className="settings-detail-name">Add a proxy</h3>
                     <p className="muted">
-                      A proxy is a gateway your company runs (LiteLLM or any OpenAI-compatible endpoint). OrgAI checks it can reach it, that the key works and which models it lists.
-                      The key is stored with your system's secure storage and never shown again.
+                      A gateway you run (LiteLLM or any OpenAI-compatible endpoint). The key is stored in secure storage and never shown again.
                     </p>
                     <div className="settings-detail-actions">
                       <Button variant="primary" inert={atMax} ariaDescribedBy={atMax ? 'proxy-add-reason' : undefined} onClick={() => setAdding(true)}>

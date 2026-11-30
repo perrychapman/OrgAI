@@ -81,7 +81,7 @@ export function ConnectorDetail({ info, onOpen }: { info: ConnectorInfo; onOpen:
         testId="connector-detail-can"
       />
       <DetailList title={caps.mode === 'can' ? 'The team cannot' : 'The team could not'} mark="cannot" items={caps.cannot.map((t) => ({ text: t }))} testId="connector-detail-cannot" />
-      {info.state === 'connected' && caps.projects.length === 0 && <p className="settings-detail-hint muted">No project uses it yet. Add it to a project on its Team tab so roles can use it.</p>}
+      {info.state === 'connected' && caps.projects.length === 0 && <p className="settings-detail-hint muted">No project uses it yet. Add it on a project's Team tab.</p>}
       {variant && def.variants.length > 1 && (
         <p className="settings-detail-hint muted">
           {info.state === 'available' ? 'Starts as' : 'Set up as'} "{variant.label}". {def.variants.length - 1} other {def.variants.length === 2 ? 'option' : 'options'} in {action.label}.

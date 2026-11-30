@@ -100,7 +100,7 @@ export default function TierEditor({
           <strong>Model tiers</strong>
         </button>
         {allAuto && (
-          <Badge testId="tiers-automatic" title="Every tier is chosen automatically and moves to a newer model when one is discovered.">
+          <Badge testId="tiers-automatic" title="Every tier moves to newer models automatically.">
             Automatic
           </Badge>
         )}
@@ -129,7 +129,7 @@ export default function TierEditor({
                     </>
                   )}
                 </strong>
-                <span className="muted">{{ top: 'Most capable. Orchestrators and hard problems.', deep: 'Strong reasoning for senior roles.', everyday: 'Default for most roles.', fast: 'Cheap and quick. Lookups and simple edits.' }[o.value]}</span>
+                <span className="muted">{{ top: 'Orchestrators and hard problems.', deep: 'Senior roles.', everyday: 'Most roles.', fast: 'Lookups and simple edits.' }[o.value]}</span>
               </div>
               <ModelSelect
                 label={`${o.label} model`}

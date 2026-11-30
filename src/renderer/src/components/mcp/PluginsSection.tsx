@@ -82,7 +82,7 @@ export default function PluginsSection({ project }: { project: Project }): React
           <div className="card-block mcp-empty">
             <Icon icon={Puzzle} size="lg" />
             <strong>No plugins</strong>
-            <p className="muted">Add a plugin folder; it may bundle skills, tools and commands.</p>
+            <p className="muted">Add a plugin folder.</p>
           </div>
         ) : (
           <ul className="card-block mcp-list" aria-label="Plugins">

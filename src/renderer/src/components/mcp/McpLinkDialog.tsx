@@ -64,7 +64,7 @@ export default function McpLinkDialog({
       open
       onClose={busy ? () => undefined : onClose}
       title="Add from your custom servers"
-      description="This project uses the custom server as you set it up in App settings, with its credentials and sign-in. Changes there reach every project that uses it."
+      description="Uses the server as set up in App settings. Changes there reach every project that uses it."
       size="lg"
       testId="mcp-link-dialog"
       footer={
@@ -86,8 +86,7 @@ export default function McpLinkDialog({
       {available.length === 0 ? (
         <div className="stack-2">
           <p className="muted">
-            {library.length === 0 ? 'You have no custom servers yet.' : 'Every custom server is already in this project.'} Define custom servers in
-            App settings.
+            {library.length === 0 ? 'You have no custom servers yet.' : 'Every custom server is already in this project.'} Define them in App settings.
           </p>
           <div>
             <Button size="sm" onClick={onOpenLibrary}>

@@ -83,7 +83,7 @@ function LibraryRolesDialog({
       open
       onClose={busy ? () => undefined : onClose}
       title={`Add ${name}`}
-      description="This project uses the server as you set it up in App settings. Pick which roles may use it. You can change this later."
+      description="Pick which roles may use it."
       size="md"
       testId="add-service-library-dialog"
       footer={
@@ -343,8 +343,8 @@ export default function AddServiceDialog({
       title={role ? `Add a service for ${clampText(role.name, 40)}` : 'Add a service'}
       description={
         role
-          ? `Search for a service. Only ${clampText(role.name, 40)} gets it; the ones that are not ready sign in first.`
-          : 'Search for a service. One that is ready to use goes straight to choosing roles; the others sign in first.'
+          ? `Only ${clampText(role.name, 40)} gets it. Services not ready sign in first.`
+          : 'Services not ready sign in first.'
       }
       size="lg"
       testId="add-service-dialog"
@@ -369,7 +369,7 @@ export default function AddServiceDialog({
           >
             {({ close }) => (
               <div className="addsvc-more-list">
-                <p className="muted addsvc-more-note">The assistant uses your assistant model and counts toward your usage. You approve each server it proposes.</p>
+                <p className="muted addsvc-more-note">The assistant counts toward your usage. You approve each server it proposes.</p>
                 <Button size="sm" icon={Library} onClick={() => { close(); other('link') }} testId="add-service-link">
                   Add from your custom servers
                 </Button>
@@ -430,7 +430,7 @@ export default function AddServiceDialog({
           {total === 0 ? (
             <div className="connector-empty" data-testid="add-service-empty">
               <strong>{query.trim() ? `No service or saved server matches "${clampText(query.trim(), 60)}"` : 'No services yet'}</strong>
-              <p className="muted">Try a different name, or use "Can't find it?" below.</p>
+              <p className="muted">Try another name, or use "Can't find it?" below.</p>
               <div className="connector-empty-actions">
                 <Button size="sm" onClick={() => setQuery('')}>
                   Clear search

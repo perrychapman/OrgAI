@@ -44,3 +44,12 @@ update assertions in the same change. Prefer a test id to a text match when rewr
 ## Implementation notes
 
 (appended by each group)
+
+### Group B2 (AI providers, Tools and services, skills, import)
+
+Roughly 60 strings shortened and 6 removed across `components/connections`, `connectors`, `mcp`, `skills`, `import`
+and `lib/connectors.ts`: page and section descriptions, empty states, dialog descriptions, field hints in the preset
+form, "stored encrypted" notes (now "Stored encrypted here. Never shown again."), disconnect and remove captions.
+Kept as is: secret, spend and trust facts, `BRIDGED_NOTE`, the "Left empty:" proxy hints, "Values you entered stay"
+(`per-project.mjs` asserts it) and "Until you choose roles" (`skills.mjs`). e2e assertions updated in
+`connections.mjs` (proxies empty state).

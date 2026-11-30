@@ -68,7 +68,7 @@ export default function McpLibrarySection(): ReactElement {
     <SettingsSection
       id="appsettings-section-mcp-library"
       title="Your own tools (advanced)"
-      description="For a tool that is not in the list above. Set it up once here; any project can use it."
+      description="For a tool not in the list above. Set up once, usable by any project."
       testId="mcp-library-section"
       sectionRef={section}
       actions={
@@ -87,7 +87,7 @@ export default function McpLibrarySection(): ReactElement {
     >
       <div className="mcp-body">
         <p className="muted" data-testid="mcp-library-assist-cost">
-          The Tools helper sets a tool up with you. It uses its model ({assistModel}) and counts toward your usage.
+          The Tools helper sets a tool up with you. It uses {assistModel} and counts toward your usage.
         </p>
         {assistRun && (
           <p className="muted" data-testid="mcp-library-assist-banner">
@@ -121,7 +121,7 @@ export default function McpLibrarySection(): ReactElement {
           <div className="card-block mcp-empty">
             <Icon icon={Library} size="lg" />
             <strong>No custom servers</strong>
-            <p className="muted">Most people never need this. Add one by hand only when a service is not in Connectors.</p>
+            <p className="muted">Add one by hand only when a service is not in Connectors.</p>
           </div>
         ) : (
           <ul className="card-block mcp-list" aria-label="Custom servers">

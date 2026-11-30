@@ -28,7 +28,7 @@ const META: Record<string, { name: string; icon: typeof Bot; hint: string }> = {
 }
 
 const DISCONNECTED: Record<string, string> = {
-  anthropic: 'Signed out of OrgAI. Your Claude Code login on this machine is unchanged.',
+  anthropic: 'Signed out. Your Claude Code login is unchanged.',
   openai: 'Signed out. Connect again to use OpenAI models.'
 }
 
@@ -405,7 +405,7 @@ function AnthropicAuth({
           </Button>
         )}
       </div>
-      {connected && <More>OrgAI stops using this connection. Your Claude Code login on this machine is not changed.</More>}
+      {connected && <More>Your Claude Code login is not changed.</More>}
     </div>
   )
 }
@@ -484,7 +484,7 @@ function OpenAIAuth({
           onChange={(kind) => void onSaveProbe({ ...conn, auth: kind === 'apiKey' ? { kind: 'apiKey', envVar: envVar || 'OPENAI_API_KEY' } : { kind: 'chatgpt' } })}
         />
       </div>
-      {!isKey && <p className="muted">Uses your ChatGPT plan through Codex. No API key needed.</p>}
+      {!isKey && <p className="muted">Uses your ChatGPT plan. No API key needed.</p>}
       {isKey ? (
         <>
           <div className="field">
@@ -507,7 +507,7 @@ function OpenAIAuth({
           <div className="conn-actions">
             {connected ? <Button onClick={() => void onDisconnect()}>Sign out of OrgAI</Button> : <Button variant="primary" loading={busy} onClick={() => void onConnect()}>Connect</Button>}
           </div>
-          {connected && <More>OrgAI stops using this connection. The environment variable is not changed.</More>}
+          {connected && <More>The environment variable is not changed.</More>}
         </>
       ) : connected ? (
         <>
@@ -561,7 +561,7 @@ function OpenAIAuth({
               )}
             </div>
           )}
-          {signing && method === 'browser' && <p className="muted">Finish signing in in your browser. This page updates when you are done.</p>}
+          {signing && method === 'browser' && <p className="muted">Finish signing in in your browser.</p>}
           {error && (
             <Banner tone="danger" onDismiss={() => setError(null)}>
               {error}

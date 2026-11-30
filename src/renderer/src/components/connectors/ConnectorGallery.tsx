@@ -141,7 +141,7 @@ export function ConnectorGallery(): ReactElement {
     <SettingsSection
       id="appsettings-section-connectors"
       title="Services"
-      description="Connect the services your teams work with. Each one says what it lets them do. Sign-in stays on this computer."
+      description="Connect the services your teams use. Sign-in stays on this computer."
       testId="connectors-section"
     >
       <div className="connectors-body">
@@ -229,7 +229,7 @@ export function ConnectorGallery(): ReactElement {
             {total === 0 ? (
               <div className="connector-empty" data-testid="connector-empty">
                 <strong>{query.trim() ? `No service matches "${query.trim()}"` : 'No services here'}</strong>
-                <p className="muted">Try a different name, or add any other server yourself.</p>
+                <p className="muted">Try another name, or add a server yourself.</p>
                 <div className="connector-empty-actions">
                   <Button
                     size="sm"

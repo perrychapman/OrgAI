@@ -236,7 +236,7 @@ export default function SkillsSection({ project, onSelectRole }: { project: Proj
       id="catalog-section-skills"
       title="Skills"
       count={loading ? undefined : skills.length}
-      description="Instructions an agent loads on demand when a task matches. You choose which roles may load each one."
+      description="Instructions agents load when a task matches. You choose which roles may load each."
       actions={
         loading ? undefined : (
           <>
@@ -591,7 +591,7 @@ function SkillRow({
       {info.libraryMissing && (
         <p className="mcp-row-note warn" role="status" data-testid="skill-library-missing">
           <Icon icon={TriangleAlert} size="sm" />
-          <span>Its library entry was removed. Agents will not get this skill. Unlink it, or add it back to the library.</span>
+          <span>Its library entry was removed, so agents will not get this skill. Unlink it or restore the entry.</span>
         </p>
       )}
       {hint && (

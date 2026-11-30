@@ -77,7 +77,7 @@ export default function TestResultPanel({
           )
         ) : result.needsAuthorization && authorize ? (
           <Banner tone="warning" title="Needs authorization">
-            <p>{serverName} wants you to sign in before agents can use it. A browser window opens to do that.</p>
+            <p>{serverName} needs you to sign in before agents can use it. A browser window opens.</p>
             <div className="mcp-authorize-bar">
               <AuthorizeControl
                 target={authorize.target}

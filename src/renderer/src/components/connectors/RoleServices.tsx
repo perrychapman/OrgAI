@@ -59,7 +59,7 @@ export default function RoleServices({
       title="Connections"
       summary={summary}
       actions={<AddButton label={`Add a connection to ${role.name}`} testId="role-add-connection" onClick={onAdd} />}
-      description="A connection lets this role reach a service such as GitHub or Slack."
+      description="Services this role can reach, such as GitHub or Slack."
       empty={servers !== null && granted.length === 0 && !error ? { addLabel: `Add a connection to ${role.name}`, addTestId: 'role-add-connection', onAdd } : undefined}
     >
       {error && (
