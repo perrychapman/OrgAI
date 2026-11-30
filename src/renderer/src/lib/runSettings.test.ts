@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PermissionMode, Project, ProviderModel } from '@shared/types'
 import { PERMISSION_MODES } from '@shared/types'
-import { applyPermissionModePatch, metaPermissionMode as metaMode, modeInForce, modeInForceLabel, permissionModeEventPatch, sessionEditsAccepted } from './runSettings'
+import { PLANNING_HELP, PLANNING_LABEL, planningChipLabel, planningToSend, showsPlanningChoice, applyPermissionModePatch, metaPermissionMode as metaMode, modeInForce, modeInForceLabel, permissionModeEventPatch, sessionEditsAccepted } from './runSettings'
 import {
   EFFORT_LABEL,
   defaultRunEffort,
@@ -307,5 +307,32 @@ describe('run.permissionMode events and the session accept-edits grant', () => {
     expect(modeInForceLabel({}, 'default')).toBe('Ask before risky actions')
     expect(metaMode(run, { permissionMode: 'default' })).toBe('default')
     expect(metaMode({ kind: 'work', permissionMode: 'default' }, { permissionMode: 'default' })).toBeNull()
+  })
+})
+
+describe('planning choice', () => {
+  it('uses plain words that never say plan mode', () => {
+    expect(PLANNING_LABEL).toEqual({ quick: 'Quick plan', thorough: 'Plan first', approve: 'Plan first, then ask me' })
+    for (const m of ['quick', 'thorough', 'approve'] as const) {
+      expect(PLANNING_HELP[m].length).toBeGreaterThan(10)
+      expect(`${PLANNING_LABEL[m]} ${PLANNING_HELP[m]}`).not.toMatch(/plan only|plan mode/i)
+    }
+  })
+  it('shows only for a team work run', () => {
+    expect(showsPlanningChoice({ ask: false, canChooseMode: true })).toBe(true)
+    expect(showsPlanningChoice({ ask: true, canChooseMode: true })).toBe(false)
+    expect(showsPlanningChoice({ ask: false, canChooseMode: false })).toBe(false)
+  })
+  it('sends nothing for quick or a hidden control', () => {
+    expect(planningToSend('quick', true)).toEqual({})
+    expect(planningToSend('thorough', false)).toEqual({})
+    expect(planningToSend('thorough', true)).toEqual({ planning: 'thorough' })
+    expect(planningToSend('approve', true)).toEqual({ planning: 'approve' })
+  })
+  it('labels the RunMeta chip only for the planned choices', () => {
+    expect(planningChipLabel(undefined)).toBeNull()
+    expect(planningChipLabel('quick')).toBeNull()
+    expect(planningChipLabel('thorough')).toBe('Plan first')
+    expect(planningChipLabel('approve')).toBe('Plan first, approval')
   })
 })

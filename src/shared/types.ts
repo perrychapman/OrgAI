@@ -641,6 +641,21 @@ export function isPermissionMode(v: unknown): v is PermissionMode {
   return typeof v === 'string' && (PERMISSION_MODES as string[]).includes(v)
 }
 
+/**
+ * How much planning a team work run does before it executes (runs:start `planning`, RunSummary.planning). 'quick': the
+ * lead writes its plan with its first working calls (the default, and what an absent value means). 'thorough': the lead
+ * first investigates read-only, then writes a detailed plan (every step with after, paths and staff) and carries on.
+ * 'approve': as 'thorough', and the plan waits for the user's approval before any step starts. Not the permission mode
+ * 'plan' (which forbids changes for the whole run).
+ */
+export type PlanningMode = 'quick' | 'thorough' | 'approve'
+
+export const PLANNING_MODES: PlanningMode[] = ['quick', 'thorough', 'approve']
+
+export function isPlanningMode(v: unknown): v is PlanningMode {
+  return typeof v === 'string' && (PLANNING_MODES as string[]).includes(v)
+}
+
 /** Most extra folders a project may list in `Project.allowedDirectories`. */
 export const PROJECT_ALLOWED_DIRECTORIES_MAX = 20
 /** Longest path accepted in `Project.allowedDirectories`. */
@@ -3508,6 +3523,8 @@ export interface RunSummary {
   permissionMode?: PermissionMode
   /** True when permissionMode is the user's per-run choice (runs:start / runs:setPermissionMode), which continuations carry. */
   permissionModeChosen?: true
+  /** The user's planning choice for this run and its continuations (runs:start `planning`). Absent = 'quick'. Main-owned. */
+  planning?: PlanningMode
   /**
    * Live runs only: 'acceptEdits' while a session or project allow of an "accept edits" suggestion has the provider
    * session accepting edits past a narrower permissionMode. Show this as the mode in force while it is set. Never
@@ -4681,6 +4698,12 @@ export interface StartRunInput {
    * gets min(this, project.maxBudgetUsd). Recorded as RunSummary.runBudgetUsd.
    */
   maxBudgetUsd?: number
+  /**
+   * Desktop only (socket / inproc clients are refused). How much planning this run does before executing; see
+   * PlanningMode. Team work runs only: refused on setup-like runs, Chat (quick) runs and the single assistant.
+   * 'quick' is stored as absent. Recorded as RunSummary.planning.
+   */
+  planning?: PlanningMode
 }
 
 /**

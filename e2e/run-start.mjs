@@ -193,7 +193,8 @@ try {
     check((await page.locator(START_ROW).count()) === 1, '1 the start page has one run settings row')
     check((await page.locator(T('run-settings-note')).count()) === 1, '1 run-settings-note appears once')
     const order = await page.evaluate(() => [...document.querySelectorAll('[data-testid=run-settings] .popover-wrap > button')].map((b) => b.getAttribute('data-testid')))
-    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change']), '1 chips are Model, Effort, Permission, Goal in that order', order.join(','))
+    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '1 chips are Model, Effort, Permission, Planning, Goal in that order', order.join(','))
+    check((await text(page, T('run-planning-current'))) === 'Quick plan', '1 Planning chip says Quick plan by default', await text(page, T('run-planning-current')))
     const model = await text(page, T('run-model-current'))
     check(/opus/i.test(model) && /Start gateway/.test(model), '1 Model chip shows the root model on the project connection', model)
     check((await text(page, T('run-effort-current'))) === 'Model default', '1 Effort chip says Model default while the root role sets none', await text(page, T('run-effort-current')))
@@ -201,7 +202,7 @@ try {
     check((await text(page, T('run-permission-current'))) === MODE_NAME.auto, '1 Permission chip shows the project mode (Unattended)', await text(page, T('run-permission-current')))
     check((await page.locator(T('run-permission-change')).getAttribute('data-tone')) === 'warning', '1 a permissive project mode carries data-tone=warning')
     check((await text(page, T('run-goal-current'))) === 'Balanced', '1 Goal chip shows Balanced', await text(page, T('run-goal-current')))
-    for (const id of ['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change']) {
+    for (const id of ['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']) {
       check((await page.locator(T(id)).getAttribute('data-default')) === 'true', `1 ${id} is data-default=true`)
     }
 
@@ -228,6 +229,7 @@ try {
     await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
     check((await page.locator(T('new-run-ask-lead')).count()) === 1, '1 Ask page shows new-run-ask-lead')
     check((await page.locator(START_ROW).count()) === 1 && (await page.locator(T('run-goal-change')).count()) === 0, '1 Ask page keeps the settings row without the Goal chip')
+    check((await page.locator(T('run-planning-change')).count()) === 0, '1 Ask page has no Planning chip')
     await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
     await page.locator(T('run-goal-change')).waitFor()
   })
@@ -499,6 +501,71 @@ try {
     }
   })
 
+  // ---------- P. planning: three keyboard choices, sent on start, shown as a chip on the run ----------
+  // (main) marks checks that need runtime-plan's side: runs:start accepting `planning` and RunSummary.planning.
+  await section('planning', async () => {
+    await mainSize(1600, 1000)
+    await setTheme('dark')
+    await reopen()
+    const chip = page.locator(T('run-planning-change'))
+    check((await chip.count()) === 1, 'P the Planning chip is on the team start page')
+    // Each choice by keyboard: Enter opens on the focused chip, the radios take the arrow keys, Escape closes and returns focus.
+    for (const [value, label] of [['thorough', 'Plan first'], ['approve', 'Plan first, then ask me'], ['quick', 'Quick plan']]) {
+      await chip.focus()
+      await page.keyboard.press('Enter')
+      await page.locator(T('run-planning-picker')).waitFor({ state: 'visible' })
+      await focusInside(`${T('run-planning-picker')} input[value=${value}]`)
+      await page.keyboard.press('Space')
+      await page.keyboard.press('Escape')
+      await page.locator(T('run-planning-picker')).waitFor({ state: 'hidden' })
+      check((await text(page, T('run-planning-current'))) === label, `P keyboard picks ${label}`, await text(page, T('run-planning-current')))
+      check((await chip.getAttribute('data-default')) === (value === 'quick' ? 'true' : 'false'), `P ${label}: data-default follows the choice`)
+      check((await activeTestId(page)) === 'run-planning-change', `P Escape returns focus to the Planning chip (${label})`, await activeTestId(page))
+    }
+    check(!/plan only|plan mode/i.test(await text(page, T('new-run-planning'))), 'P the chip never says "plan only" or "plan mode"')
+    await shot('planning-quick')
+    // Switching to Ask drops a staged choice.
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=approve]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    await shot('planning-approve')
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
+    await chip.waitFor()
+    check((await text(page, T('run-planning-current'))) === 'Quick plan', 'P a choice made before switching to Ask is dropped')
+    // Start with "Plan first": the run records it and its meta line shows the chip. (main) needs runs:start `planning`.
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=thorough]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    const before = (await runsOf()).length
+    await page.locator('.composer textarea').fill(`${IDLE_MARK} planning start`)
+    await page.locator('.composer .btn.primary').click()
+    const run = await newestRunAfter(before)
+    check(!!run, 'P Start creates a run with a planning choice')
+    if (run) {
+      check(run.planning === 'thorough', 'P (main) the run records planning=thorough', String(run.planning))
+      await page.locator(T('run-meta-planning')).waitFor({ timeout: t(15_000) }).catch(() => {})
+      check((await text(page, T('run-meta-planning'))) === 'Plan first', 'P (main) RunMeta shows the "Plan first" chip', await text(page, T('run-meta-planning')))
+      await shot('planning-meta')
+      await waitStatus(run.id, ['idle', 'waiting', 'finished']).catch(() => {})
+      await page.evaluate((id) => window.orgai.runs.stop(id), run.id).catch(() => {})
+    }
+    // A quick start sends nothing and shows no chip.
+    await page.keyboard.press('Control+t')
+    await page.locator(START_ROW).waitFor()
+    const before2 = (await runsOf()).length
+    await page.locator('.composer textarea').fill(`${IDLE_MARK} quick planning start`)
+    await page.locator('.composer .btn.primary').click()
+    const quick = await newestRunAfter(before2)
+    check(!!quick && quick.planning === undefined, 'P a quick start records no planning', String(quick?.planning))
+    check((await page.locator(T('run-meta-planning')).count()) === 0, 'P a quick run shows no planning chip')
+    if (quick) await page.evaluate((id) => window.orgai.runs.stop(id), quick.id).catch(() => {})
+  })
+
   // ---------- 9. keyboard pass at 1024x640 ----------
   await section('keyboard', async () => {
     await mainSize(1024, 640)
@@ -509,14 +576,14 @@ try {
     const stops = []
     // The textarea and Attach come first, then (two columns) the aside's group checkboxes and "Save as a schedule instead"
     // (the one Start is off with an empty draft), then the setting tiles Model, Effort, Asking you, Goal and the limit.
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 13; i++) {
       await page.keyboard.press('Tab')
       stops.push(await activeTestId(page))
     }
-    const tiles = stops.filter((s) => /^run-(model|effort|permission|goal)-change$/.test(s))
-    check(stops[0] === 'TEXTAREA' && stops.includes('Attach images') && JSON.stringify(tiles) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change']), '9 Tab order after Team|Ask is the textarea, Attach, then the setting tiles Model, Effort, Asking you, Goal', stops.join(' > '))
+    const tiles = stops.filter((s) => /^run-(model|effort|permission|planning|goal)-change$/.test(s))
+    check(stops[0] === 'TEXTAREA' && stops.includes('Attach images') && JSON.stringify(tiles) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '9 Tab order after Team|Ask is the textarea, Attach, then the setting tiles Model, Effort, Asking you, Planning, Goal', stops.join(' > '))
     check(stops.includes('new-run-limit'), '9 the spending limit field is a tab stop after the tiles', stops.join(' > '))
-    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-goal-change', 'run-goal-picker']]) {
+    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-planning-change', 'run-planning-picker'], ['run-goal-change', 'run-goal-picker']]) {
       await page.locator(T(trigger)).focus()
       await page.keyboard.press('Enter')
       await page.locator(T(picker)).waitFor({ state: 'visible' })
