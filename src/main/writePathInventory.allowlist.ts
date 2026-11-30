@@ -290,11 +290,14 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/worktrees.ts:newMergeScratchPath:mkdtempSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:sweepMergeScratch:rmSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:sweepMergeScratch:unlinkSync': SCRATCH_TEMP,
-  // Deleting a finished copy's leftovers: every caller (removeWorktree through discardWorktree, mergeInto, deleteReportBranch,
-  // sweepMergedAgentCopies) holds withRepoLock for the repository; each path passes leftoverDeletionRefusal or is a link inside a copy.
+  // Deleting a finished copy's leftovers: every caller holds withRepoLock for the repository (removeWorktree through
+  // discardWorktree, mergeInto and deleteReportBranch; sweepMergedAgentCopies takes one lease per copy and per orphan folder).
+  // deleteTree deletes only a path that passed leftoverDeletionRefusal (an agent-* folder in a real .claude/worktrees of an
+  // anchor checkout or listed parent copy, never a link); unlinkCollectedLinks unlinks only links found inside a copy that
+  // passed agentCopyLocationRefusal and the lstat / realpath checks of removeWorktree.
   'src/main/runtime/worktrees.ts:deleteTree:rm': REPO_LOCK,
-  'src/main/runtime/worktrees.ts:unlinkLinksIn:rmdirSync': REPO_LOCK,
-  'src/main/runtime/worktrees.ts:unlinkLinksIn:unlinkSync': REPO_LOCK,
+  'src/main/runtime/worktrees.ts:unlinkCollectedLinks:rmdirSync': REPO_LOCK,
+  'src/main/runtime/worktrees.ts:unlinkCollectedLinks:unlinkSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:prepareRepoUnlocked:appendFileSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:prepareRepoUnlocked:mkdirSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:removeExcludeLine:writeFileSync': 'single owner',

@@ -331,12 +331,27 @@ describe('a copy that cannot be removed keeps its branch', () => {
     expect(localBranches()).toContain(copy.branch)
   })
 
-  it('discardWorktree removes a copy the SDK locked', async () => {
+  it('discardWorktree removes a copy the SDK locked when the process it names is gone', async () => {
     const copy = addCopy('sdk1')
-    git(root, `worktree lock --reason "claude agent agent-sdk1 (pid 1)" ${copy.path}`)
+    // A pid no process has (pid 1 is init on Linux and macOS, alive, so it is not used here).
+    git(root, `worktree lock --reason "claude agent agent-sdk1 (pid 2147483646)" ${copy.path}`)
     const res = await service().discardWorktree('p1', copy.branch)
     expect(res.ok).toBe(true)
     expect(existsSync(copy.path)).toBe(false)
     expect(localBranches()).toEqual(['main'])
+  })
+
+  it('discardWorktree and deleteBranch keep a copy whose SDK lock names a live process, and its branch', async () => {
+    const copy = addCopy('sdk2')
+    git(root, `worktree lock --reason "claude agent agent-sdk2 (pid ${process.pid})" ${copy.path}`)
+    const discard = await service().discardWorktree('p1', copy.branch)
+    expect(discard.ok).toBe(false)
+    expect(discard.message).toMatch(/may still be running/)
+    const del = await service().deleteBranch('p1', copy.branch)
+    expect(del.ok).toBe(false)
+    expect(del.message).toMatch(/may still be running/)
+    expect(existsSync(copy.path)).toBe(true)
+    expect(git(root, 'worktree list --porcelain')).toMatch(/locked claude agent agent-sdk2/)
+    expect(localBranches()).toContain(copy.branch)
   })
 })

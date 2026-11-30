@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
+  agentCopyLocationRefusal,
+  isPidAlive,
+  type MergedCopiesSweepDeps,
+  type MergedCopiesSweepResult,
   commitLeftovers,
   deleteReportBranch,
   discardWorktree,
@@ -966,6 +970,9 @@ describe('withRepoLock', () => {
   })
 })
 
+/** A process id no process has (pid 1 is init on Linux and macOS, so it would count as alive). */
+const DEAD_PID = 2147483646
+
 /** Lock a worktree the way the Claude Agent SDK does while its agent runs, or with any other reason. */
 function lockCopy(wt: { path: string }, reason: string): void {
   git(root, `worktree lock --reason "${reason}" ${wt.path}`)
@@ -986,11 +993,12 @@ function commitIn(wt: { path: string }, file = 'src/new.js'): void {
 }
 
 describe('removing a copy the SDK locked', () => {
-  it('a clean merge unlocks the SDK agent lock and removes the folder, the record and the branch', async () => {
+  it('a clean in-run merge releases the SDK agent lock even of a live process and removes the folder, the record and the branch', async () => {
     await prepareRepo(root)
     const wt = addWorktree('lock1')
     commitIn(wt)
-    lockCopy(wt, 'claude agent agent-lock1 (pid 1)')
+    // The merge path is the one caller allowed to release a live lock: the agent just handed back to the harness.
+    lockCopy(wt, `claude agent agent-lock1 (pid ${process.pid})`)
     const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'Implementer: locked')
     expect(res.info.status).toBe('merged')
     expect(res.message).not.toMatch(/could not/)
@@ -1007,8 +1015,10 @@ describe('removing a copy the SDK locked', () => {
     const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'Implementer: user lock')
     expect(res.info.status).toBe('merged')
     expect(res.message).toMatch(/^Merged worktree-agent-lock2 into the main checkout/)
-    expect(res.message).toMatch(/could not be removed \(it is locked \(mine, do not touch\)/)
-    expect(res.message).toMatch(/removes it at the next start/)
+    // Fixed sentences for the orchestrator: the lock's reason (repository-controlled text) is not passed on.
+    expect(res.message).toMatch(/could not be removed \(it is locked; unlock it with git worktree unlock first\)/)
+    expect(res.message).not.toContain('do not touch')
+    expect(res.message).toMatch(/removes it once it is idle and its run has ended/)
     expect(existsSync(wt.path)).toBe(true)
     expect(branches()).toContain(wt.branch)
     expect(existsSync(join(root, 'src/new.js'))).toBe(true)
@@ -1057,14 +1067,46 @@ describe('removing a copy the SDK locked', () => {
     expect(branches()).toContain(wt.branch)
   })
 
-  it('discardWorktree removes an SDK-locked copy and its branch', async () => {
+  it('discardWorktree removes a copy whose SDK lock names a process that is gone, and its branch', async () => {
     await prepareRepo(root)
     const wt = addWorktree('lock7')
     commitIn(wt)
-    lockCopy(wt, 'claude agent agent-lock7 (pid 1)')
+    lockCopy(wt, `claude agent agent-lock7 (pid ${DEAD_PID})`)
     await discardWorktree(root, wt)
     expect(existsSync(wt.path)).toBe(false)
     expect(branches()).toEqual(['main'])
+  })
+
+  it('discardWorktree and deleteReportBranch refuse an SDK lock whose process is alive or unreadable: nothing changes', async () => {
+    await prepareRepo(root)
+    const live = addWorktree('lock9')
+    commitIn(live)
+    lockCopy(live, `claude agent agent-lock9 (pid ${process.pid})`)
+    const err = await discardWorktree(root, live).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(WorktreeRemovalError)
+    expect((err as Error).message).toMatch(/may still be running/)
+    const del = await deleteReportBranch(root, live.branch, { copyPath: live.path })
+    expect(del.ok).toBe(false)
+    expect(git(root, 'worktree list --porcelain')).toMatch(/locked claude agent agent-lock9/)
+    const garbled = addWorktree('lock10')
+    lockCopy(garbled, 'claude agent agent-lock10')
+    expect((await removeWorktree(root, garbled.path)).failure).toBe('agent-running')
+    for (const c of [live, garbled]) {
+      expect(existsSync(c.path)).toBe(true)
+      expect(branches()).toContain(c.branch)
+    }
+  })
+
+  it('maintenance Integrate (respectLiveAgentLock) merges but keeps a copy whose SDK lock names a live process', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('lock11')
+    commitIn(wt)
+    lockCopy(wt, `claude agent agent-lock11 (pid ${process.pid})`)
+    const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'leftover', undefined, { respectLiveAgentLock: true })
+    expect(res.info.status).toBe('merged')
+    expect(res.message).toMatch(/an agent that may still be running holds its lock/)
+    expect(existsSync(wt.path)).toBe(true)
+    expect(existsSync(join(root, 'src/new.js'))).toBe(true)
   })
 
   it('deleteReportBranch answers not-ok, before deleting the branch, when the copy cannot be removed', async () => {
@@ -1160,18 +1202,23 @@ describe('deleting what git left of a copy (fallback)', () => {
 
   describe('leftoverDeletionRefusal', () => {
     it('refuses the main checkout and a folder that contains it', () => {
-      const r1 = leftoverDeletionRefusal(root, { main: root, listedPath: root })
+      const r1 = leftoverDeletionRefusal(root, { main: root, others: [root] })
       expect(r1).toHaveProperty('refusal')
-      const r2 = leftoverDeletionRefusal(dirname(root), { main: root, listedPath: dirname(root) })
+      const r2 = leftoverDeletionRefusal(dirname(root), { main: root, others: [root, dirname(root)] })
       expect(r2).toHaveProperty('refusal')
       expect(existsSync(join(root, 'package.json'))).toBe(true)
     })
 
-    it('refuses a folder outside .claude/worktrees that git did not list, and accepts it when it was the listed path', () => {
+    it('refuses a folder outside .claude/worktrees even when git lists it (no listed-path exception)', () => {
       const elsewhere = mkdtempSync(join(tmpdir(), 'orgai-elsewhere-'))
       try {
         expect(leftoverDeletionRefusal(elsewhere, { main: root })).toHaveProperty('refusal')
-        expect(leftoverDeletionRefusal(elsewhere, { main: root, listedPath: elsewhere })).toHaveProperty('target')
+        expect(leftoverDeletionRefusal(elsewhere, { main: root, others: [root, elsewhere] })).toHaveProperty('refusal')
+        // Named like a copy, in another tree's .claude/worktrees: its holder is no checkout of this repository.
+        put(elsewhere, '.claude/worktrees/agent-x/a.txt', 'a\n')
+        const foreign = join(elsewhere, '.claude/worktrees/agent-x')
+        expect(leftoverDeletionRefusal(foreign, { main: root, others: [root, foreign] })).toHaveProperty('refusal')
+        expect(existsSync(join(foreign, 'a.txt'))).toBe(true)
       } finally {
         rmSync(elsewhere, { recursive: true, force: true })
       }
@@ -1192,7 +1239,7 @@ describe('deleting what git left of a copy (fallback)', () => {
         mkdirSync(join(root, '.claude/worktrees'), { recursive: true })
         const link = join(root, '.claude/worktrees/agent-link')
         linkDir(outside, link)
-        expect(leftoverDeletionRefusal(link, { main: root, listedPath: link })).toHaveProperty('refusal')
+        expect(leftoverDeletionRefusal(link, { main: root, others: [root, link] })).toHaveProperty('refusal')
         expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('precious\n')
       } finally {
         rmSync(join(root, '.claude/worktrees/agent-link'), { force: true, recursive: false })
@@ -1216,12 +1263,14 @@ describe('deleting what git left of a copy (fallback)', () => {
 
 describe('sweepMergedAgentCopies', () => {
   const DAY = 24 * 60 * 60 * 1000
-  const DEAD_PID = 2147483646
+  /** Every copy owned by an ended run, the clock two days ahead so everything made by the test is idle long enough. */
+  const sweep = (over: Partial<MergedCopiesSweepDeps> = {}): Promise<MergedCopiesSweepResult> =>
+    sweepMergedAgentCopies(root, { now: Date.now() + 2 * DAY, endedRunOf: () => Date.now() - 3 * DAY, ...over })
 
   it('removes a clean copy that holds nothing new, with its branch', async () => {
     await prepareRepo(root)
     const wt = addWorktree('sw1')
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([wt.branch])
     expect(existsSync(wt.path)).toBe(false)
     expect(branches()).toEqual(['main'])
@@ -1232,7 +1281,7 @@ describe('sweepMergedAgentCopies', () => {
     const wt = addWorktree('sw2')
     commitIn(wt)
     git(root, `merge -q --no-ff -m merge ${wt.branch}`)
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([wt.branch])
     expect(existsSync(wt.path)).toBe(false)
     expect(branches()).toEqual(['main'])
@@ -1246,7 +1295,7 @@ describe('sweepMergedAgentCopies', () => {
     put(untracked.path, 'notes.txt', 'n\n')
     const edited = addWorktree('sw3c')
     put(edited.path, 'src/app.js', 'export const a = 2\n')
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([])
     for (const c of [ahead, untracked, edited]) {
       expect(existsSync(c.path)).toBe(true)
@@ -1264,7 +1313,7 @@ describe('sweepMergedAgentCopies', () => {
     lockCopy(mine, 'mine')
     const garbled = addWorktree('sw4d')
     lockCopy(garbled, 'claude agent agent-sw4d')
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([dead.branch])
     expect(existsSync(dead.path)).toBe(false)
     for (const c of [live, mine, garbled]) {
@@ -1278,7 +1327,7 @@ describe('sweepMergedAgentCopies', () => {
     const wt = addWorktree('sw5')
     const mergeHead = git(wt.path, 'rev-parse --git-path MERGE_HEAD')
     writeFileSync(resolve(wt.path, mergeHead), git(root, 'rev-parse HEAD') + '\n')
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([])
     expect(existsSync(wt.path)).toBe(true)
   })
@@ -1286,7 +1335,7 @@ describe('sweepMergedAgentCopies', () => {
   it('does not touch a branch that is not a report branch', async () => {
     await prepareRepo(root)
     git(root, 'worktree add -q -b feature/mine .claude/worktrees/agent-mine')
-    const res = await sweepMergedAgentCopies(root)
+    const res = await sweep()
     expect(res.removedCopies).toEqual([])
     expect(branches()).toContain('feature/mine')
   })
@@ -1298,9 +1347,38 @@ describe('sweepMergedAgentCopies', () => {
       put(dir, 'out/main.js', 'x\n')
       if (withGit) put(dir, '.git', 'gitdir: /nowhere\n')
       const old = new Date(Date.now() - 2 * DAY)
+      // The age is the newest of the folder and its top-level entries.
+      for (const entry of readdirSync(dir)) utimesSync(join(dir, entry), old, old)
       utimesSync(dir, old, old)
       return dir
     }
+
+    it('keeps a folder whose own mtime is old but a top-level entry changed recently', async () => {
+      await prepareRepo(root)
+      const dir = orphan('agent-busy')
+      utimesSync(join(dir, 'out'), new Date(), new Date())
+      utimesSync(dir, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY))
+      expect((await sweep({ now: Date.now() })).removedFolders).toEqual([])
+      expect(existsSync(join(dir, 'out/main.js'))).toBe(true)
+    })
+
+    it('leaves the folders alone when .claude is a link to another place', async () => {
+      await prepareRepo(root)
+      const elsewhere = mkdtempSync(join(tmpdir(), 'orgai-elsewhere-'))
+      try {
+        put(elsewhere, 'worktrees/agent-far/keep.txt', 'precious\n')
+        const old = new Date(Date.now() - 5 * DAY)
+        utimesSync(join(elsewhere, 'worktrees/agent-far/keep.txt'), old, old)
+        utimesSync(join(elsewhere, 'worktrees/agent-far'), old, old)
+        linkDir(elsewhere, join(root, '.claude'))
+        const res = await sweep({ now: Date.now() + 5 * DAY })
+        expect(res.removedFolders).toEqual([])
+        expect(readFileSync(join(elsewhere, 'worktrees/agent-far/keep.txt'), 'utf8')).toBe('precious\n')
+      } finally {
+        rmSync(join(root, '.claude'), { force: true })
+        rmSync(elsewhere, { recursive: true, force: true })
+      }
+    })
 
     it('removes one without a .git entry that is older than 24 hours, keeps a fresh one and one with .git', async () => {
       await prepareRepo(root)
@@ -1310,7 +1388,7 @@ describe('sweepMergedAgentCopies', () => {
       utimesSync(fresh, new Date(now - 60_000), new Date(now - 60_000))
       const withGit = orphan('agent-git', true)
       const notAgent = orphan('scratch')
-      const res = await sweepMergedAgentCopies(root, { now })
+      const res = await sweep({ now })
       expect(res.removedFolders).toEqual(['agent-old'])
       expect(res.foldersWithGit).toBe(1)
       expect(existsSync(old)).toBe(false)
@@ -1321,9 +1399,9 @@ describe('sweepMergedAgentCopies', () => {
       await prepareRepo(root)
       const dir = join(root, '.claude/worktrees/agent-age')
       put(dir, 'a.txt', 'a\n')
-      expect((await sweepMergedAgentCopies(root, { now: Date.now() })).removedFolders).toEqual([])
+      expect((await sweep({ now: Date.now() })).removedFolders).toEqual([])
       expect(existsSync(dir)).toBe(true)
-      expect((await sweepMergedAgentCopies(root, { now: Date.now() + 2 * DAY })).removedFolders).toEqual(['agent-age'])
+      expect((await sweep({ now: Date.now() + 2 * DAY })).removedFolders).toEqual(['agent-age'])
       expect(existsSync(dir)).toBe(false)
     })
 
@@ -1335,7 +1413,7 @@ describe('sweepMergedAgentCopies', () => {
         const dir = orphan('agent-jn')
         linkDir(outside, join(dir, 'linked'))
         utimesSync(dir, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY))
-        const res = await sweepMergedAgentCopies(root)
+        const res = await sweep()
         expect(res.removedFolders).toEqual(['agent-jn'])
         expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('precious\n')
       } finally {
@@ -1350,7 +1428,7 @@ describe('sweepMergedAgentCopies', () => {
         put(outside, 'keep.txt', 'precious\n')
         mkdirSync(join(root, '.claude/worktrees'), { recursive: true })
         linkDir(outside, join(root, '.claude/worktrees/agent-lnk'))
-        const res = await sweepMergedAgentCopies(root, { now: Date.now() + 5 * DAY })
+        const res = await sweep({ now: Date.now() + 5 * DAY })
         expect(res.removedFolders).toEqual([])
         expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('precious\n')
       } finally {
@@ -1358,5 +1436,195 @@ describe('sweepMergedAgentCopies', () => {
         rmSync(outside, { recursive: true, force: true })
       }
     })
+  })
+})
+
+describe('removal guards (security review of the leftover-copy change)', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const sweep = (over: Partial<MergedCopiesSweepDeps> = {}): Promise<MergedCopiesSweepResult> =>
+    sweepMergedAgentCopies(root, { now: Date.now() + 2 * DAY, endedRunOf: () => Date.now() - 3 * DAY, ...over })
+  const temps: string[] = []
+  const tempDir = (prefix: string): string => {
+    const d = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+    temps.push(d)
+    return d
+  }
+  afterEach(() => {
+    for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  })
+
+  /** What repository code can do: move a copy's folder to `dest` and point `.git/worktrees/<n>/gitdir` at it. */
+  function moveRecordTo(wt: { path: string; branch: string }, dest: string): { path: string; branch: string } {
+    mkdirSync(dirname(dest), { recursive: true })
+    renameSync(wt.path, dest)
+    writeFileSync(join(root, '.git', 'worktrees', basename(wt.path), 'gitdir'), `${dest.replace(/\\/g, '/')}/.git\n`)
+    return { path: dest, branch: wt.branch }
+  }
+
+  describe('H1: a record whose gitdir was rewritten to a folder elsewhere', () => {
+    function setUp(id: string, at: string): { moved: { path: string; branch: string }; target: string } {
+      const target = tempDir('orgai-target-')
+      put(target, 'keep.txt', 'precious\n')
+      const moved = moveRecordTo(addWorktree(id), join(tempDir('orgai-victim-'), at))
+      linkDir(target, join(moved.path, 'node_modules'))
+      expect(listedPaths()).toContain(norm(moved.path)) // the premise: git lists the rewritten path
+      return { moved, target }
+    }
+    function untouched(moved: { path: string; branch: string }, target: string): void {
+      expect(existsSync(join(moved.path, 'package.json'))).toBe(true)
+      expect(lstatSync(join(moved.path, 'node_modules')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(target, 'keep.txt'), 'utf8')).toBe('precious\n')
+      expect(listedPaths()).toContain(norm(moved.path))
+      expect(branches()).toContain(moved.branch)
+    }
+
+    it('discardWorktree removes, unlinks and unlocks nothing, and keeps the branch', async () => {
+      await prepareRepo(root)
+      const { moved, target } = setUp('h1a', 'victim')
+      lockCopy(moved, `claude agent agent-h1a (pid ${DEAD_PID})`)
+      const err = await discardWorktree(root, moved).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(WorktreeRemovalError)
+      expect((err as WorktreeRemovalError).failure).toBe('location')
+      untouched(moved, target)
+      expect(git(root, 'worktree list --porcelain')).toMatch(/locked claude agent agent-h1a/)
+    })
+
+    it('deleteReportBranch refuses too, also for a path named like a copy in another tree', async () => {
+      await prepareRepo(root)
+      const { moved, target } = setUp('h1b', '.claude/worktrees/agent-h1b')
+      const out = await deleteReportBranch(root, moved.branch, { copyPath: moved.path })
+      expect(out.ok).toBe(false)
+      expect((out as { message: string }).message).toMatch(/not an agent copy/)
+      untouched(moved, target)
+    })
+
+    it('the sweep keeps a clean, merged, owned copy whose record points elsewhere', async () => {
+      await prepareRepo(root)
+      const moved = moveRecordTo(addWorktree('h1c'), join(tempDir('orgai-victim-'), 'victim'))
+      const res = await sweep()
+      expect(res.removedCopies).toEqual([])
+      expect(res.problems.join('\n')).toMatch(/not an agent copy/)
+      expect(existsSync(join(moved.path, 'package.json'))).toBe(true)
+      expect(branches()).toContain(moved.branch)
+    })
+  })
+
+  describe('H2: work the configuration would hide', () => {
+    it('status.showUntrackedFiles=no: the sweep keeps a copy with an untracked file and inspectPending counts it', async () => {
+      await prepareRepo(root)
+      git(root, 'config status.showUntrackedFiles no')
+      const wt = addWorktree('h2a')
+      put(wt.path, 'notes.txt', 'n\n')
+      expect((await inspectPending(root)).find((w) => w.branch === wt.branch)?.uncommittedFiles).toBe(1)
+      expect((await sweep()).removedCopies).toEqual([])
+      expect(existsSync(join(wt.path, 'notes.txt'))).toBe(true)
+      expect(branches()).toContain(wt.branch)
+    })
+
+    it('a status that fails counts as holding work, never as 0 files', async () => {
+      await prepareRepo(root)
+      const wt = addWorktree('h2b')
+      writeFileSync(join(root, '.git', 'worktrees', 'agent-h2b', 'index'), 'not an index')
+      expect((await inspectPending(root)).find((w) => w.branch === wt.branch)?.uncommittedFiles).toBeGreaterThan(0)
+      expect((await sweep()).removedCopies).toEqual([])
+      expect(existsSync(wt.path)).toBe(true)
+    })
+  })
+
+  it('M1: a copy whose folder was replaced by a junction or dir link is refused; the target and the links inside it stay', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('m1')
+    const target = tempDir('orgai-target-')
+    const deep = tempDir('orgai-deep-')
+    put(target, 'keep.txt', 'precious\n')
+    put(deep, 'deep.txt', 'deep\n')
+    linkDir(deep, join(target, 'inner'))
+    rmSync(wt.path, { recursive: true, force: true })
+    linkDir(target, wt.path)
+    try {
+      const out = await removeWorktree(root, wt.path)
+      expect(out.removed).toBe(false)
+      expect(out.failure).toBe('not-folder')
+      expect(await discardWorktree(root, wt).catch((e: unknown) => e)).toBeInstanceOf(WorktreeRemovalError)
+      expect(readFileSync(join(target, 'keep.txt'), 'utf8')).toBe('precious\n')
+      expect(lstatSync(join(target, 'inner')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(deep, 'deep.txt'), 'utf8')).toBe('deep\n')
+      expect(branches()).toContain(wt.branch)
+    } finally {
+      rmSync(wt.path, { force: true })
+    }
+  })
+
+  describe('M2: the merged-copies sweep removes only owned, idle copies', () => {
+    it('keeps a clean merged copy no ended run owns, one whose run ended recently and one whose commit is recent', async () => {
+      await prepareRepo(root)
+      const unowned = addWorktree('m2a')
+      const recentRun = addWorktree('m2b')
+      const now = Date.now() + 2 * DAY
+      const first = await sweep({ now, endedRunOf: (id) => (id === 'm2b' ? now - DAY / 2 : undefined) })
+      expect(first.removedCopies).toEqual([])
+      // Owned and the run long over, but the branch's last commit (the fixture's initial one) was made just now.
+      const second = await sweep({ now: Date.now(), endedRunOf: () => Date.now() - 3 * DAY })
+      expect(second.removedCopies).toEqual([])
+      for (const c of [unowned, recentRun]) expect(existsSync(c.path)).toBe(true)
+      // The same copies go once they are owned and idle: the rule, not something else, kept them.
+      expect((await sweep()).removedCopies.sort()).toEqual([unowned.branch, recentRun.branch].sort())
+    })
+
+    it('keeps everything when a run of the project is live (mayContinue false)', async () => {
+      await prepareRepo(root)
+      const wt = addWorktree('m2c')
+      const res = await sweep({ mayContinue: () => false })
+      expect(res.removedCopies).toEqual([])
+      expect(existsSync(wt.path)).toBe(true)
+    })
+  })
+
+  it('M4: the repository lock is released between copies, so another holder gets in between two removals', async () => {
+    await prepareRepo(root)
+    const a = addWorktree('m4a')
+    const b = addWorktree('m4b')
+    const order: string[] = []
+    const activity: number[] = []
+    let calls = 0
+    const res = await sweep({
+      mayContinue: async () => {
+        activity.push(repoLockActivity())
+        if (++calls === 2) await withRepoLock(root, async () => void order.push(`other holder, one copy gone: ${[a, b].filter((c) => !existsSync(c.path)).length}`))
+        return true
+      }
+    })
+    expect(res.removedCopies.sort()).toEqual([a.branch, b.branch].sort())
+    expect(order).toEqual(['other holder, one copy gone: 1'])
+    expect(activity.every((n) => n === 0)).toBe(true)
+  })
+
+  it('L1: isPidAlive treats only ESRCH as gone', () => {
+    const spy = vi.spyOn(process, 'kill')
+    try {
+      for (const [code, alive] of [['ESRCH', false], ['EPERM', true], ['EINVAL', true]] as const) {
+        spy.mockImplementation(() => {
+          throw Object.assign(new Error(code), { code })
+        })
+        expect(isPidAlive(12345)).toBe(alive)
+      }
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('L3: a report copy nested in its parent copy merges into the parent and is removed', async () => {
+    await prepareRepo(root)
+    const parent = addWorktree('par')
+    git(parent.path, 'worktree add -q -b worktree-agent-kid .claude/worktrees/agent-kid')
+    const kid = { path: join(parent.path, '.claude/worktrees/agent-kid'), branch: 'worktree-agent-kid' }
+    commitIn(kid)
+    expect(agentCopyLocationRefusal(kid.path, { anchors: [root], listed: [parent.path, kid.path] })).toBeNull()
+    // A listed folder that is not itself a copy cannot vouch for what is inside it.
+    expect(agentCopyLocationRefusal(kid.path, { anchors: [root], listed: [kid.path] })).not.toBeNull()
+    const res = await integrateWorktree(parent.path, { ...kid, status: 'merging' }, 'child')
+    expect(res.info.status).toBe('merged')
+    expect(existsSync(kid.path)).toBe(false)
+    expect(existsSync(join(parent.path, 'src/new.js'))).toBe(true)
   })
 })

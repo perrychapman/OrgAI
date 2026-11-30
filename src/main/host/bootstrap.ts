@@ -86,8 +86,11 @@ export const LITELLM_SPEND_DELAY_MS = 15_000
 
 /**
  * The finished-copies sweeps at boot: the retention sweep (Project.keepFailedBranchesDays) and, after it, the sweep of
- * merged, clean copies and the empty remains of removed ones (MaintenanceService.sweepMergedCopies). They remove
- * worktrees, so only the desktop host, which owns the repository, runs them; each failure is logged and never blocks
+ * merged, clean copies and the empty remains of removed ones (MaintenanceService.sweepMergedCopies). Only the desktop
+ * host runs them. It does not own the repository: the CLI host is a separate product that may work on the same
+ * repository, and other programs may too. So both sweeps remove only copies that an ended run in this host's own run
+ * store owns, take the repository lock per copy (the CLI host takes the same lock for its git work), and the merged-copies
+ * sweep also waits until a copy has been idle for MERGED_COPY_MIN_IDLE_MS. Each failure is logged and never blocks
  * startup or the other sweep. Returns the promise (always resolved) so a test can await it.
  */
 export function startFinishedCopiesSweep(
