@@ -66,7 +66,7 @@ export async function limitsChecks({ app, page, shot, name }) {
   const panel = clean(await page.locator('[role=tabpanel]').innerText())
   check(!/\$\d+\.\d{5}/.test(panel), `${tag}: no five-decimal money figure on the page`, panel.slice(0, 200))
   check(/Spent in \w+: |Nothing spent in \w+ yet|Loading this month/.test(panel), `${tag}: the hero says what was spent this month`, panel.slice(0, 120))
-  check(/does not start while a day or month limit is set/.test(panel), `${tag}: the page says why an unpriced run cannot be limited`)
+  check(/does not start while a limit is set/.test(panel), `${tag}: the page says why an unpriced run cannot be limited`)
 
   // Spent so far: a figure or a stated unknown, never a bare $0.
   await page.waitForFunction(() => !/Measuring spent so far/.test(document.querySelector('[role=tabpanel]')?.textContent ?? ''), null, { timeout: 15_000 }).catch(() => {})
