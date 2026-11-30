@@ -1,5 +1,6 @@
-# Checks every push to main or dev (docs-only pushes, docs/** and Markdown, are skipped) and every pull request into
-# main or dev (always runs). Free: no smoke scripts and no token-spending e2e (setup, history and worktree need the
+# Checks every push to main or dev (pushes that touch only docs/**, Markdown or the team's own .orgai/** config are
+# skipped: no test, build or e2e script reads the repository's .orgai folder) and every pull request into main or dev
+# (always runs). Free: no smoke scripts and no token-spending e2e (setup, history and worktree need the
 # user's consent and never run here).
 # e2e scope (owner decision 2026-11-10, scripts/e2e-select.mjs): the full e2e:free chain runs for pull requests into main,
 # pushes to main, the nightly schedule (against dev) and manual dispatch; pushes and pull requests to dev run only the
@@ -13,6 +14,7 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
+      - '.orgai/**'
   pull_request:
     branches: [main, dev]
     # 'edited' fires when a PR is retargeted (dev to main), which must start a new, full run.
