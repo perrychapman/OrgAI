@@ -170,3 +170,15 @@ bypass confirmation says open cards still wait; the report-a-problem row says wh
 Revise dialog gained "Send starts work that uses tokens and may cost money." (nothing visible said so before). The
 Accent tint switch lost a `describedBy` pointing at a description that no longer renders; a sweep of every
 `settingDescId(` use found no other dangling reference.
+
+### Review fixes 2
+
+Recheck findings fixed. H1: the org chart effect line and the saved notice no longer say removed roles stop at once;
+they say "Removed roles start no new agents. Running ones finish." (`proposalNext.ts`, its test, `e2e/proposals.mjs`).
+M1/M2: the per-run limit says "Unknown price also stops it."; the Limits lead starts "Every limit counts at estimated
+API prices" and gets an id (new optional `leadId` on `SettingsSection`) that the per-run, day and month inputs add to
+`aria-describedby`. L1: the Team tray hint is "You approve every change." plus the cost, the placeholder is "Ask the
+Architect to change the team", and `e2e/team.mjs` now asserts the hint. L2: the inert "Preview final prompt" button has
+its "Not available yet." note and `aria-describedby` back. L3: `docs/design/permissions.md` matches the current helper
+(one scope line) and the fallback sentence. L4: stale tier-word comment in `ConnectionsPanel.tsx` fixed; the
+`.providers-tier-word` rule in `styles/connections.css` is now unused (CSS held, not edited).

@@ -234,7 +234,7 @@ async function sectionPanelAndAskBar(page) {
   check(/Leads the team/.test(await page.locator('[data-testid=role-subline]').innerText()), 'the root header says "Leads the team"')
   const ask = page.getByRole('textbox', { name: 'Ask the Architect' })
   check((await ask.count()) === 1, 'the tray has a labelled "Ask the Architect" input')
-  check(/Nothing changes until you approve/.test((await ask.getAttribute('placeholder')) ?? ''), 'the Ask input placeholder says nothing changes until you approve')
+  check(/You approve every change/.test(await page.locator('#team-ask-hint').innerText()), 'the Ask hint says you approve every change')
   const send = page.locator('[data-testid=team-ask-send]')
   check(await send.isDisabled(), 'Ask is disabled while the input is empty')
   await ask.fill('add someone who writes docs')

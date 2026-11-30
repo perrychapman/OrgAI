@@ -27,7 +27,7 @@ const ADD_TILE = 'add-proxy'
 
 /**
  * Plain tier names (ui-overhaul owner decision 8, "Fast / Standard / Most capable"). The app has four tiers, so Deep
- * gets its own plain name; the app's tier word follows each so it matches the model selects elsewhere.
+ * gets its own plain name. The tier word is no longer shown beside it.
  */
 export const TIER_PLAIN: Record<ModelTier, { name: string; bars: number; for: string }> = {
   top: { name: 'Most capable', bars: 4, for: 'Planning, hard problems and final checks.' },

@@ -40,8 +40,8 @@ export function rosterNextFor(proposal: Proposal, outcome: ProposalOutcome, proj
  */
 export function orgChartEffectCopy(effect: Proposal['effect']): string | null {
   const tail = ' Others wait for the next run.'
-  if (effect === 'now') return `This run can use the new roles now. Removed roles stop at once.${tail}`
-  if (effect === 'after-turn') return `New and changed roles apply once agents are idle and the session restarts. Removed roles stop at once.${tail}`
+  if (effect === 'now') return `This run can use the new roles now. Removed roles start no new agents. Running ones finish.${tail}`
+  if (effect === 'after-turn') return `New and changed roles apply once agents are idle and the session restarts. Removed roles start no new agents. Running ones finish.${tail}`
   return null
 }
 
@@ -52,8 +52,8 @@ export function rosterNextLead(roster: NonNullable<ProposalNext['roster']>): str
   if (!roster.applied) return `Org chart saved.${wait}`
   const use =
     roster.when === 'after-turn'
-      ? 'New and changed roles apply once agents are idle and the session restarts. Removed roles stop at once.'
-      : 'This run can use the new roles now. Removed roles stop at once.'
+      ? 'New and changed roles apply once agents are idle and the session restarts. Removed roles start no new agents. Running ones finish.'
+      : 'This run can use the new roles now. Removed roles start no new agents. Running ones finish.'
   return `Org chart saved. ${use}${wait}`
 }
 

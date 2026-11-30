@@ -183,6 +183,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
   const copy = SETTINGS_COPY
   const row = (name: string): string => `${uid}-${name}-row`
   const desc = (name: string): string => settingDescId(row(name))
+  const leadId = `${uid}-period-limits-lead`
 
   const limits = effectiveSubagentLimits(project)
   const auto = effectiveSubagentLimits({ roles: project.roles })
@@ -212,9 +213,9 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     <SettingRow
       id={row('cost')}
       title={copy.costCap.label}
-      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). Blank or 0: no cap."
+      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). Blank or 0: no cap. Unknown price also stops it."
       width="number"
-      control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={desc('cost')} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
+      control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={`${desc('cost')} ${leadId}`} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
     />
   )
 
@@ -286,7 +287,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
             <UsdInput
               id={`${uid}-${key}`}
               label={`Spending limit for ${title.toLowerCase()}`}
-              describedBy={desc(key)}
+              describedBy={`${desc(key)} ${leadId}`}
               testId={`limit-${word}-input`}
               value={project[key]}
               onCommit={(v) => patch({ [key]: v })}
@@ -328,7 +329,8 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
       <SettingsSection
         id="settings-section-period-limits"
         title="Limits"
-        description="Day and month limits count every run and schedule in this project at estimated API prices. New runs do not start once one is reached. Blank or 0: no limit. A run whose model has no known price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
+        leadId={leadId}
+        description="Every limit counts at estimated API prices. Day and month limits count every run and schedule in this project. New runs do not start once one is reached. Blank or 0: no limit. A run whose model has no known price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
         testId="period-limits-section"
       >
         {limitsCard}

@@ -180,7 +180,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
           id="team-ask-input"
           data-testid="team-ask-input"
           value={form.revision}
-          placeholder="Ask the Architect. Nothing changes until you approve."
+          placeholder="Ask the Architect to change the team"
           aria-describedby="team-ask-hint"
           autoComplete="off"
           onChange={form.setRevision}
@@ -196,7 +196,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
         </Button>
       </div>
       <span className="hint team-ask-hint" id="team-ask-hint">
-        {form.liveRunId ? 'A session is open, so this goes to it.' : form.cost}
+        {form.liveRunId ? 'A session is open, so this goes to it.' : `You approve every change. ${form.cost}`}
       </span>
       {form.error && (
         <p className="capability-warn" role="alert" data-testid="team-ask-error">
