@@ -120,8 +120,10 @@ function fromHold(h: MainRunHold, summary: SummaryFields, now: number): RunHoldV
       const facts: HoldFact[] = []
       if (p?.connection) facts.push({ label: 'Connection', value: connectionLabel(p.connection) })
       if (p?.lastOkAt) facts.push({ label: 'Last worked', value: day(p.lastOkAt) })
-      if (p?.error) facts.push({ label: 'Last answer', value: p.error })
-      facts.push(since)
+      // The intro sentence is often the same text as the provider's answer; show it once.
+      if (p?.error && !h.reason.toLowerCase().includes(p.error.trim().toLowerCase())) facts.push({ label: 'Last answer', value: p.error })
+      // "Last worked" and "Since" are the same time when the run stopped on its first failure.
+      if (!(p?.lastOkAt && day(p.lastOkAt) === since.value)) facts.push(since)
       return {
         kind: h.kind,
         word: 'Waiting',

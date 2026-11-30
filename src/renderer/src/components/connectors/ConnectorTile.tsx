@@ -58,7 +58,8 @@ export function ConnectorTile({ info, onOpen, selected }: { info: ConnectorInfo;
           </span>
           {isCustom && <CustomBadge info={info} />}
         </span>
-        <span className="connector-meta">
+        {/* A "Sign in" status badge would repeat the "Sign in" button below it. */}
+        {!(available && ease === 'signIn') && <span className="connector-meta">
           {available ? (
             <span data-ease={ease} data-testid="connector-ease-wrap">
               <EaseBadge ease={ease} />
@@ -75,7 +76,7 @@ export function ConnectorTile({ info, onOpen, selected }: { info: ConnectorInfo;
               )}
             </span>
           )}
-        </span>
+        </span>}
         <span className="connector-desc" title={def.description}>
           {def.description}
         </span>

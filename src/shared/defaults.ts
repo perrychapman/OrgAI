@@ -652,37 +652,37 @@ export const CANVAS_PRESETS: readonly CanvasPreset[] = [
   {
     id: 'blueprint',
     label: 'Blueprint',
-    description: 'A drafting-table look: fine blue lines, right-angle connectors and plain cards.',
+    description: 'Fine blue lines, right-angle connectors.',
     canvas: { pattern: 'blueprint', edges: 'orthogonal', layout: 'top-down', nodeStyle: 'card', tint: false }
   },
   {
     id: 'constellation',
     label: 'Constellation',
-    description: 'Agents as small name tags spread in rings around the root, over a field of stars.',
+    description: 'Name tags in rings, over stars.',
     canvas: { pattern: 'starfield', edges: 'curved', layout: 'radial', nodeStyle: 'compact', tint: false }
   },
   {
     id: 'subway',
     label: 'Subway',
-    description: 'A transit map: one coloured line per lead, with each agent as a station, running left to right.',
+    description: 'Transit map, one line per lead.',
     canvas: { pattern: 'none', edges: 'orthogonal', layout: 'left-right', nodeStyle: 'station', tint: false }
   },
   {
     id: 'mission-control',
     label: 'Mission control',
-    description: 'A dark console look with straight connectors, laid out left to right.',
+    description: 'Dark console, straight lines.',
     canvas: { pattern: 'terminal', edges: 'straight', layout: 'left-right', nodeStyle: 'card', tint: false }
   },
   {
     id: 'paper',
     label: 'Paper',
-    description: 'A soft paper background with gentle curved connectors and plain cards.',
+    description: 'Soft paper, curved lines.',
     canvas: { pattern: 'paper', edges: 'curved', layout: 'top-down', nodeStyle: 'card', tint: false }
   },
   {
     id: 'hive',
     label: 'Hive',
-    description: 'Honeycomb tiles in rings around the root, on a three-dimensional grid.',
+    description: 'Honeycomb tiles around the root.',
     canvas: { pattern: 'isometric', edges: 'straight', layout: 'radial', nodeStyle: 'hex', tint: false }
   }
 ]

@@ -75,7 +75,7 @@ export function CanvasPresentationChoices({ canvas, onPresentation, onPalette, h
         {PRESENTATION_OPTIONS.map(option => <label className="canvas-choice" key={option.value} data-testid="canvas-presentation-choice" data-presentation={option.value}>
           <input type="radio" data-testid={`canvas-presentation-${option.value}`} name={presentationName} value={option.value} checked={presentation === option.value} onChange={() => onPresentation(option.value)} />
           {option.value === 'graph' ? <CanvasThumb spec={canvas} /> : option.value === 'factory-floor' ? <FactoryThumb /> : <OfficeThumb palette={palette} />}
-          <span><strong>{option.label}</strong><span className="canvas-choice-description">{option.description}</span></span>
+          <span><strong>{option.label}</strong></span>
           {presentation === option.value && <span className="canvas-choice-check" aria-hidden="true"><Icon icon={Check} size="sm" /></span>}
         </label>)}
       </div>

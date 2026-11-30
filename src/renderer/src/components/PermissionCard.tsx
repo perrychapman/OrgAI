@@ -225,8 +225,8 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       helper={
         <>
           <ul className="decision-scopes" data-testid="perm-scopes">
-            <li>{copy.once}</li>
-            {canScope && copy.session && <li>{copy.session}</li>}
+            {/* The session line carries the extra fact; with no scope buttons, "this call only" is the only line. */}
+            {canScope && copy.session ? <li>{copy.session}</li> : <li>{copy.once}</li>}
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (

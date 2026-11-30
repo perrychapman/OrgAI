@@ -134,6 +134,33 @@ Left because a held e2e script asserts them: "Every run in this range: work, set
 (`engagement2.mjs`, Trends scope line) and `MAINTENANCE_ENGAGEMENT_LINE` (`engagement.mjs`). The inline setup lead in
 `NewRunPage.tsx` (held file) still has the long wording that `projectKindCopy.ts` `setupLead` now shortens.
 
+### Second pass (2026-11-30, from `ux-review-copy-reduction.md`)
+
+Done: Team hint bar shortened to one line (`teamNotices.ts`); run hold card drops "Last answer" when it repeats the
+intro and "Since" when it equals "Last worked" (`runHold.ts`); permission card shows only the session line under the
+buttons (Allow once shows alone only when no scope buttons exist) and the no-rule project sentence now reads "saves
+nothing for later runs, so it works like Allow for session" (`permissionCopy.ts`, scope facts unchanged, tests updated);
+Team role editor: tool chips removed (the Tools sentence names them, chips keep services, skills and "Cannot edit
+files"), the instructions note and "Not available yet." line and their `aria-describedby` references deleted; Team
+assistant tray down to the internet and spend lines (the ask hint keeps the cost, "Nothing changes until you approve" moved
+into the placeholder, the empty-state sentence is gone, the signals count stays); Spending limits: one lead under
+"Limits" carries the shared description and the unknown-price fact, the fields keep only "Spent so far"; pane subtitles
+that restate the title are empty (`settingsMenu.ts`); AI providers: proxies empty line, the add tile summary and the
+second tier name removed; Appearance: presentation descriptions and graph style blurbs cut to one short line
+(`shared/defaults.ts`, `canvas.ts`); Tools and services: no "Sign in" status badge on a tile whose button says Sign in,
+the "Easy sign-in" group title hidden while that filter is on, lead shortened; Usage: the filter bar's copy of the scope
+line removed, only the first KPI tile says "no prior data", "Too few runs" over the efficiency reason, "Go to Home";
+Schedules header and empty state (one New schedule button); History "Run it again" paragraph cut to the not-carried
+line; org chart effect tail "Others wait for the next run."; Branches and Maintenance rows, Templates "0 templates" and
+"Read only", Plugins empty line, About Help row. e2e updated: `permissions`, `team`, `connections`, `connectors`,
+`schedules`, `runs`.
+
+Left on purpose: the shared pacing line "No runs in ... to compare." (asserted by `usage-app.mjs`), the permission mode
+tradeoff line in project Permissions (test id in the held `atlas.ts`, asserted by `permissions.mjs`), the visible
+Version row in About (it carries the Dev build and Mock adapter badges; Updates keeps its own `updates-current`), the
+sticky "Try again" overlap on the hold card (CSS only), Effort and Goal tooltips and the chart keyboard help (already
+screen reader text only), Knowledge chip counts, Files count, catalog section lines, Notifications rows (held).
+
 ### Review fixes
 
 Reviewer pass restored facts that shortening had dropped: community price list says it fetches; context notes say they

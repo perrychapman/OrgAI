@@ -212,7 +212,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     <SettingRow
       id={row('cost')}
       title={copy.costCap.label}
-      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). A run with an unknown price is stopped too. Blank or 0: no cap."
+      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). Blank or 0: no cap."
       width="number"
       control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={desc('cost')} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
     />
@@ -280,7 +280,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
           key={key}
           id={row(key)}
           title={title}
-          description={`Every run and schedule in this project, at estimated API prices. New runs do not start once it is reached; a live run will ${mode}. Blank or 0: no limit. ${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
+          description={`${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
           width="number"
           control={
             <UsdInput
@@ -328,7 +328,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
       <SettingsSection
         id="settings-section-period-limits"
         title="Limits"
-        description="A run whose model has no known price cannot be checked, so it does not start while a day or month limit is set."
+        description="Day and month limits count every run and schedule in this project at estimated API prices. New runs do not start once one is reached. Blank or 0: no limit. A run whose model has no known price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
         testId="period-limits-section"
       >
         {limitsCard}

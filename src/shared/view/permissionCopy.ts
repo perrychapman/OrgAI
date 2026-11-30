@@ -357,7 +357,7 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
   return {
     once,
     session: oneLine(`Allow for session: ${joinList(session)} until you end this session.`, 400),
-    project: oneLine(`Always allow for project: ${project.length ? joinList(project) : 'the same as Allow for session; nothing is saved for later runs'}.`, 400)
+    project: oneLine(`Always allow for project: ${project.length ? joinList(project) : 'saves nothing for later runs, so it works like Allow for session'}.`, 400)
   }
 }
 

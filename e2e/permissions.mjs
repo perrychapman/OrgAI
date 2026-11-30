@@ -152,7 +152,7 @@ try {
       const details = page.locator(`${CARD} .decision-details`)
       if (await details.isVisible()) await details.click()
       const scopes = await page.locator(`${CARD} [data-testid=perm-scopes] li`).allInnerTexts()
-      check(scopes.length === 2 && scopes[0] === 'Allow once: this call only.' && /until you end this session\.$/.test(scopes[1] ?? ''), `the scope list explains once and session ${tag}`, scopes.join(' | '))
+      check(scopes.length === 1 && /until you end this session\.$/.test(scopes[0] ?? ''), `the scope list explains session ${tag}`, scopes.join(' | '))
       check(await page.locator(`${CARD} [data-testid=perm-settings-link]`).isVisible(), `the Fewer prompts link shows with the scope list ${tag}`)
       await answer('Allow once')
     }

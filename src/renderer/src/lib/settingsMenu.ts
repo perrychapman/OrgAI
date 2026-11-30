@@ -14,21 +14,21 @@ export interface SettingsMenuPane {
 export const APPEARANCE_PANE = 'appearance'
 
 export const APP_MENU_PANES: readonly SettingsMenuPane[] = [
-  { id: 'general', label: 'General', description: 'Behaviour on this computer.' },
-  { id: APPEARANCE_PANE, label: 'Appearance', description: 'Look and motion.' },
-  { id: 'connections', label: 'AI providers', description: 'Where your teams get their models.' },
+  { id: 'general', label: 'General', description: '' },
+  { id: APPEARANCE_PANE, label: 'Appearance', description: '' },
+  { id: 'connections', label: 'AI providers', description: '' },
   { id: 'mcp-library', label: 'Tools and services', description: 'What teams can reach beyond the project folder.' },
-  { id: 'skill-library', label: 'Skills', description: 'Reusable know-how for roles.' },
+  { id: 'skill-library', label: 'Skills', description: '' },
   { id: 'kit', label: 'Templates', description: 'Reusable teams and kits to share them.' },
-  { id: 'about', label: 'About and updates', description: 'Version, updates and files.' }
+  { id: 'about', label: 'About and updates', description: '' }
 ]
 
 /** Project panes; the maintenance pane reads "Branches" on code projects and "Maintenance" on engagements. */
 export function projectMenuPanes(engagement: boolean): SettingsMenuPane[] {
   return [
-    { id: 'general', label: 'Basics', description: engagement ? 'Name, client, folder, plan and provider.' : 'Name, folder, brief and provider.' },
+    { id: 'general', label: 'Basics', description: '' },
     { id: 'permissions', label: 'Permissions', description: 'When the team asks, and what it may touch.' },
-    { id: 'limits', label: 'Spending limits', description: 'Spend so far, caps and run size.' },
+    { id: 'limits', label: 'Spending limits', description: '' },
     engagement
       ? { id: 'maintenance', label: 'Maintenance', description: 'What OrgAI keeps, and how to clear it.' }
       : { id: 'maintenance', label: 'Branches', description: 'How changes reach your code.' }

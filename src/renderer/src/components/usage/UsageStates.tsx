@@ -14,7 +14,7 @@ export function EmptyAll({ onDashboard }: { onDashboard: () => void }): ReactEle
       description="Appears once a run spends tokens."
       actions={
         <Button variant="primary" onClick={onDashboard} testId="usage-empty-all-dashboard">
-          Go to Dashboard
+          Go to Home
         </Button>
       }
       testId="usage-empty-all"

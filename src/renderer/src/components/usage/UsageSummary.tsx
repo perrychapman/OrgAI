@@ -270,7 +270,7 @@ function Tile({
               {vs && <span className="usage-kpi-vs"> {vs}</span>}
             </span>
           ) : (
-            <span className="usage-kpi-delta usage-kpi-nodelta">{i.deltaNote ?? 'no prior data'}</span>
+            <span className="usage-kpi-delta usage-kpi-nodelta">{i.deltaNote ?? (index === 0 ? 'no prior data' : '')}</span>
           )}
         </span>
         {/* The final figure for assistive tech: the counting frames above are aria-hidden and never announced. */}

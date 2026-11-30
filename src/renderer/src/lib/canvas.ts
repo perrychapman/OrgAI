@@ -52,7 +52,7 @@ const DEFAULT_LOOK = DEFAULT_APPEARANCE.canvas
 export const DEFAULT_STYLE: CanvasStyleOption = {
   id: DEFAULT_STYLE_ID,
   label: 'Default',
-  description: 'Dots, curved lines, cards, top down. The way OrgAI starts.',
+  description: 'Dots, curved lines, cards, top down.',
   canvas: { pattern: DEFAULT_LOOK.pattern, edges: DEFAULT_LOOK.edges, layout: DEFAULT_LOOK.layout, nodeStyle: DEFAULT_LOOK.nodeStyle, tint: DEFAULT_LOOK.tint }
 }
 

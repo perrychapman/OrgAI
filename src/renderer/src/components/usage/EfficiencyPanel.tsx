@@ -43,7 +43,7 @@ function Measure({ m, index, onPick }: { m: EfficiencyMeasure; index: number; on
       </span>
       {m.value === null ? (
         <span className="usage-eff-value usage-eff-none" data-testid="usage-eff-value" data-enough="false">
-          Not enough runs yet
+          Too few runs
         </span>
       ) : m.sort ? (
         <button

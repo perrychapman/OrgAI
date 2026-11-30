@@ -132,9 +132,9 @@ try {
   check((await T('nav-schedules').getAttribute('aria-current')) === 'page', '1 nav-schedules has aria-current=page')
   check(await visible('[data-testid=schedules-empty]'), '1 the empty state shows with no schedules')
   check(/No schedules yet/.test(await T('schedules-empty').innerText()), '1 the empty state title reads "No schedules yet"')
-  check(/Ask in Chat, for example/.test(await T('schedules-empty').innerText()), '1 the empty state teaches the chat path')
+  check(/Ask in Chat/.test(await T('schedules-empty').innerText()), '1 the empty state teaches the chat path')
   check(await visible('[data-testid=schedules-new]'), '1 the New schedule button is in the page header')
-  check(await visible('[data-testid=schedules-empty-new]'), '1 the empty state has its own New schedule button')
+  check(!(await visible('[data-testid=schedules-empty-new]')), '1 the empty state does not repeat the New schedule button')
   check(!(await visible('[data-testid=schedules-paused-banner]')), '1 no paused banner on a fresh data dir')
   await shot('empty')
 

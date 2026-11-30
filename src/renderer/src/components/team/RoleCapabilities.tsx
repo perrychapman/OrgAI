@@ -14,7 +14,7 @@ import { LiveChangeNote } from '../LiveChangeNote'
 import { cleanIpcError } from '../../lib/ipcError'
 import { inferAction, serverReach } from '../../lib/liveRunChange'
 import { cannotEditFiles, grantServerRoles, grantedServers, revokePlan, roleSkillSplit, roleUseChips } from '../../lib/roleCapabilities'
-import { groupState, resolveGroups, summaryParts, summarySentence } from '../../lib/toolGroups'
+import { resolveGroups, summaryParts, summarySentence } from '../../lib/toolGroups'
 import { perProjectState } from '../mcp/mcpHelpers'
 import { CapabilityGroup, type CapabilityKind } from './CapabilityBlock'
 import { CapabilityChooser, type ChooserActions } from './CapabilityChooser'
@@ -171,9 +171,8 @@ export default function RoleCapabilities({
   const waitingForValues = grantedServers(servers ?? [], role).filter((s) => s.spec.libraryId && perProjectState(s).missingCount > 0)
 
   const chips = roleUseChips({
-    toolGroupLabels: resolveGroups(TOOL_CATALOG, role.tools)
-      .filter((g) => groupState(g, role.tools) !== 'off')
-      .map((g) => g.label),
+    // The Tools sentence below already names the tool groups; the chips carry only services and skills.
+    toolGroupLabels: [],
     services: grantedServers(servers ?? [], role).map((s) => s.spec.name),
     skills: roleSkillSplit(project.skills ?? [], role).granted.map((s) => s.name)
   })
@@ -200,18 +199,20 @@ export default function RoleCapabilities({
           Edit
         </button>
       </div>
-      <ul className="ri-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">
-        {chips.map((c, i) => (
-          <li key={`${c.kind}:${c.label}:${i}`} className="ri-chip" data-kind={c.kind}>
-            {c.label}
-          </li>
-        ))}
-        {cannotEditFiles(role.tools) && (
-          <li className="ri-chip ri-chip-dashed" data-testid="role-cannot-edit">
-            Cannot edit files
-          </li>
-        )}
-      </ul>
+      {(chips.length > 0 || cannotEditFiles(role.tools)) && (
+        <ul className="ri-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">
+          {chips.map((c, i) => (
+            <li key={`${c.kind}:${c.label}:${i}`} className="ri-chip" data-kind={c.kind}>
+              {c.label}
+            </li>
+          ))}
+          {cannotEditFiles(role.tools) && (
+            <li className="ri-chip ri-chip-dashed" data-testid="role-cannot-edit">
+              Cannot edit files
+            </li>
+          )}
+        </ul>
+      )}
 
       <CapabilityGroup
         id="role-tools"

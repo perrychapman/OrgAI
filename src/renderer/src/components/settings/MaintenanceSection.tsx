@@ -315,7 +315,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       <SettingsCard>
         <SettingRow
           title="Org chart and setup"
-          description={`The Architect reviews the ${engagement ? 'engagement' : 'code'}, the org chart and the settings, then proposes changes for you to approve.${
+          description={`The Architect proposes changes for you to approve.${
             project.setup?.architecturePath && project.setup.architectureUpdatedAt
               ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
               : ''
