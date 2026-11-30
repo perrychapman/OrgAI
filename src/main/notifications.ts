@@ -1,15 +1,31 @@
 import { app, BrowserWindow, Notification } from 'electron'
-import type { FocusRunTarget, RunEvent, RunKind, RunPlan } from '@shared/types'
+import type { AppSettings, FocusRunTarget, RunEvent, RunKind, RunPlan } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES, IPC, QUICK_PROJECT_ID } from '@shared/types'
 import { pickFocusWindow } from './windowScope'
 import { APP_USER_MODEL_ID } from './appIdentity'
 
 /**
- * What a notification is about, for the per-event settings: 'needsMe' (a request, a plan that blocked, a turn waiting
- * for the user, a usage-limit pause), 'runFinished' (a run that finished or failed, a plan that completed) and
+ * What a notification is about, for the per-event settings: 'approvals' (permission, rules, MCP install requests),
+ * 'questions' (a question, proposal or review, a plan that blocked), 'turnEnded' (a turn waiting for the user),
+ * 'usageLimit' (a usage-limit pause), 'runFinished' (a run that finished, a plan that completed), 'runFailed' and
  * 'scheduleFindings' (Schedules notices: a start that failed, a schedule paused or stopped).
  */
-export type NotifyCategory = 'needsMe' | 'runFinished' | 'scheduleFindings'
+export type NotifyCategory = 'approvals' | 'questions' | 'turnEnded' | 'usageLimit' | 'runFinished' | 'runFailed' | 'scheduleFindings'
+
+const CATEGORY_FIELD: Record<NotifyCategory, keyof AppSettings> = {
+  approvals: 'notifyApprovals',
+  questions: 'notifyQuestions',
+  turnEnded: 'notifyTurnEnded',
+  usageLimit: 'notifyUsageLimit',
+  runFinished: 'notifyRunFinished',
+  runFailed: 'notifyRunFailed',
+  scheduleFindings: 'notifyScheduleFindings'
+}
+
+/** Whether a category's switch is on in the settings; a missing field counts as on. */
+export function notifyCategoryEnabled(settings: Partial<AppSettings>, category: NotifyCategory): boolean {
+  return settings[CATEGORY_FIELD[category]] !== false
+}
 
 /** What the notifier knows about a run. */
 export interface NotifierRun {
@@ -35,7 +51,7 @@ export interface NotifierDeps {
    */
   enabled(): boolean
   /**
-   * Per-event switches under the master one (AppSettings.notifyNeedsMe / notifyRunFinished / notifyScheduleFindings),
+   * Per-event switches under the master one (AppSettings.notifyApprovals ... notifyScheduleFindings; see notifyCategoryEnabled),
    * read at every decision. Missing = every category on (settings saved before the fields existed).
    */
   categoryEnabled?(category: NotifyCategory): boolean
@@ -172,10 +188,15 @@ export class Notifier {
 
   /** Which per-event switch a run event's notification falls under. */
   private categoryOf(event: RunEvent, isRequest: boolean): NotifyCategory {
-    if (isRequest) return 'needsMe'
+    if (event.type === 'permission.request' || event.type === 'rules.request' || event.type === 'mcpInstall.request') return 'approvals'
+    if (isRequest) return 'questions' // question, proposal, merge, a blocked plan and any future *.request
     if (event.type === 'plan.updated') return 'runFinished'
-    if (event.type === 'run.status' && (event.status === 'finished' || event.status === 'error')) return 'runFinished'
-    return 'needsMe'
+    if (event.type === 'run.status') {
+      if (event.status === 'finished') return 'runFinished'
+      if (event.status === 'error') return 'runFailed'
+      if (event.status === 'paused') return 'usageLimit'
+    }
+    return 'turnEnded'
   }
 
   private lookup(runId: string): NotifierRun | undefined {

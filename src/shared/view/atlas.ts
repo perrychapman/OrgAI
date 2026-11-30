@@ -1410,7 +1410,12 @@ export const APP_SETTING_DOCS: Readonly<Record<keyof AppSettings, AtlasSettingDo
   openAtLogin: { summary: 'Start OrgAI when you sign in to this computer. Off unless turned on.', surface: 'none', control: 'user' },
   closeBehavior: { summary: 'What closing the last window does: quit (the default) or keep running in the background while runs or schedules are live.', surface: 'none', control: 'user' },
   keepAwakeDuringRuns: { summary: 'Keep the computer from sleeping while a run is live. Off unless turned on.', surface: 'none', control: 'user' },
-  notifyNeedsMe: { summary: 'Notify when a run needs you (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyNeedsMe: { summary: 'Older combined switch for "needs you" notifications; now only seeds the four below when they are missing.', surface: 'none', control: 'user' },
+  notifyApprovals: { summary: 'Notify when an agent needs approval (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyQuestions: { summary: 'Notify when a question, proposal or review is waiting (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyTurnEnded: { summary: 'Notify when a turn finishes and waits for your reply (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyUsageLimit: { summary: 'Notify when a run pauses at a usage limit (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyRunFailed: { summary: 'Notify when a run fails (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
   notifyRunFinished: { summary: 'Notify when a run finishes (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
   notifyScheduleFindings: { summary: 'Notify when a scheduled run finds something (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
   dateFormat: { summary: 'How dates are written in the app.', surface: 'none', control: 'user' }

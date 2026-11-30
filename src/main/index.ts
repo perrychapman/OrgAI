@@ -16,7 +16,7 @@ import { applyShellPath } from './shellEnv'
 import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
 import { registerIpc } from './ipc'
-import { Notifier } from './notifications'
+import { Notifier, notifyCategoryEnabled } from './notifications'
 import { AppBehaviour, closeActionFor } from './appBehaviour'
 import { APP_USER_MODEL_ID, appDetailsFor, registerWindowsAppIdentity, resolveIconPath, shouldRegisterIdentity, stableIconPath } from './appIdentity'
 import { canWriteDir, dataDirOverride, installLogging, log, pickLogsDir } from './log'
@@ -569,10 +569,7 @@ app.whenReady().then(async () => {
     windows: liveWindowScopes,
     // AppSettings.notifications is the single source of truth, read fresh at every decision.
     enabled: () => settings.get().notifications !== false,
-    categoryEnabled: (category) => {
-      const s = settings.get()
-      return category === 'needsMe' ? s.notifyNeedsMe !== false : category === 'runFinished' ? s.notifyRunFinished !== false : s.notifyScheduleFindings !== false
-    },
+    categoryEnabled: (category) => notifyCategoryEnabled(settings.get(), category),
     iconPath: () => (process.platform === 'linux' ? appIconPath() : undefined),
     quiet: QUIET,
     reveal: showWindow

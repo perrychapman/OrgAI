@@ -63,6 +63,32 @@ export function normalizeAppearance(raw: unknown): NormalizedAppearanceSettings 
   }
 }
 
+/**
+ * The per-event notification switches, always explicit. An explicit boolean wins; a missing approvals / questions /
+ * turn-ended / usage-limit switch falls back to the legacy notifyNeedsMe, a missing run-failed one to notifyRunFinished.
+ * notifyNeedsMe is written as the OR of its four successors (an older build sharing the folder), so this is idempotent.
+ */
+export function normalizeNotifySwitches(r: Record<string, unknown>): Required<
+  Pick<AppSettings, 'notifyNeedsMe' | 'notifyApprovals' | 'notifyQuestions' | 'notifyTurnEnded' | 'notifyUsageLimit' | 'notifyRunFinished' | 'notifyRunFailed'>
+> {
+  const legacy = r.notifyNeedsMe !== false
+  const pick = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+  const notifyApprovals = pick(r.notifyApprovals, legacy)
+  const notifyQuestions = pick(r.notifyQuestions, legacy)
+  const notifyTurnEnded = pick(r.notifyTurnEnded, legacy)
+  const notifyUsageLimit = pick(r.notifyUsageLimit, legacy)
+  const notifyRunFinished = r.notifyRunFinished !== false
+  return {
+    notifyApprovals,
+    notifyQuestions,
+    notifyTurnEnded,
+    notifyUsageLimit,
+    notifyNeedsMe: notifyApprovals || notifyQuestions || notifyTurnEnded || notifyUsageLimit,
+    notifyRunFinished,
+    notifyRunFailed: pick(r.notifyRunFailed, notifyRunFinished)
+  }
+}
+
 /** AppSettings.spendWarnPercent: an integer 50..99 stays; anything else (including a fraction or a string) is off (null). */
 export function normalizeSpendWarnPercent(v: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 50 && v <= 99 ? v : null
@@ -359,8 +385,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     openAtLogin: r.openAtLogin === true,
     closeBehavior: r.closeBehavior === 'keepRunning' ? 'keepRunning' : 'quit',
     keepAwakeDuringRuns: r.keepAwakeDuringRuns === true,
-    notifyNeedsMe: r.notifyNeedsMe !== false,
-    notifyRunFinished: r.notifyRunFinished !== false,
+    ...normalizeNotifySwitches(r),
     notifyScheduleFindings: r.notifyScheduleFindings !== false,
     dateFormat: oneOf(DATE_FORMAT_SETTINGS, r.dateFormat, 'd MMM yyyy')
   }
@@ -374,7 +399,12 @@ const OVERHAUL_KEYS = [
   'closeBehavior',
   'keepAwakeDuringRuns',
   'notifyNeedsMe',
+  'notifyApprovals',
+  'notifyQuestions',
+  'notifyTurnEnded',
+  'notifyUsageLimit',
   'notifyRunFinished',
+  'notifyRunFailed',
   'notifyScheduleFindings',
   'dateFormat'
 ] as const satisfies readonly (keyof AppSettings)[]
