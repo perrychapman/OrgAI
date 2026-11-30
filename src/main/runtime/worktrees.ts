@@ -632,12 +632,16 @@ export interface RemoveOptions {
   /**
    * Release the Claude Agent SDK's lock on the copy even when the process it names is alive. Only the in-run integration
    * passes it (integrateWorktree without respectLiveAgentLock): the harness removes its own agent's copy right after that
-   * agent handed back, and the SDK process holding the lock is the harness's own child. Every other caller (Discard, Delete
-   * branch, uninstall, both sweeps, maintenance Integrate) refuses a lock whose process id is unreadable or alive.
+   * agent handed back, and the SDK process holding the lock is the harness's own child. The orchestrator's integrate tool
+   * passes it only for a copy of an agent this run tracks that has handed back (WorktreeIntegrator.integratePendingNow).
+   * Every other caller (Discard, Delete branch, uninstall, both sweeps, maintenance Integrate, the integrate tool on any
+   * other copy) refuses a lock whose process id is unreadable or alive.
    */
   releaseLiveAgentLock?: boolean
   /** Tests: whether a process id is alive (default isPidAlive). */
   pidAlive?: (pid: number) => boolean
+  /** Tests: called after the first link scan (Windows), before anything is changed; a link made here races git. */
+  afterLinkScan?: () => void
 }
 
 /** Thrown by discardWorktree when the copy could not be removed: the branch is kept, nothing else is changed. */
@@ -678,7 +682,11 @@ const NOT_AN_AGENT_COPY = 'it is not an agent copy in a .claude/worktrees folder
  *   `.claude`, joined with `.claude/worktrees`;
  * - the folder holding `.claude` is one of `anchors` (the checkout the caller works in, the main checkout), or a worktree git
  *   lists (`listed`) that itself passes this rule: a report's copy nested in its parent report's copy
- *   (<parent copy>/.claude/worktrees/agent-<child>) is accepted, a record in another repository or anywhere else is not.
+ *   (<parent copy>/.claude/worktrees/agent-<child>) is accepted, a record in another repository or anywhere else is not;
+ * - every listed copy the chain passes through is a real folder (lstat, not a link or junction) whose real path is its real
+ *   parent joined with its name, so each level's real path is the previous level's real `.claude/worktrees` plus a name and
+ *   the chain is anchored, link-free, at an anchor (a junction in a copy's place pointing at a folder a forged record names
+ *   is refused, review N1).
  * Reads only (lstat and realpath on the parents, never on `path` itself). Callers check it before anything is changed.
  */
 export function agentCopyLocationRefusal(path: string, o: { anchors: readonly (string | undefined)[]; listed?: readonly string[] }): string | null {
@@ -702,9 +710,25 @@ export function agentCopyLocationRefusal(path: string, o: { anchors: readonly (s
     const hk = pathKey(holder)
     if (anchors.has(hk)) return null
     if (!listed.has(hk)) return NOT_AN_AGENT_COPY
+    // The holder is a listed copy, so the chain goes on from it. pathKey compared real paths, so a link at the holder's place
+    // (a junction <root>/.claude/worktrees/agent-A pointing at a folder elsewhere that a forged record names) would match:
+    // the holder must be a real folder whose real path is its real parent joined with its own name (review N1).
+    if (realHolder !== holderIfReal(holder)) return 'a copy it is nested in is a link, so OrgAI left it alone'
     cur = holder
   }
   return NOT_AN_AGENT_COPY
+}
+
+/** The real path of `dir` when it is a real folder (lstat: not a link) whose real path is its real parent joined with its name; else null. */
+function holderIfReal(dir: string): string | null {
+  try {
+    const st = lstatSync(dir)
+    if (st.isSymbolicLink() || !st.isDirectory()) return null
+    const real = realpathSync.native(dir)
+    return lexicalKey(real) === lexicalKey(join(realpathSync.native(dirname(dir)), basename(dir))) ? real : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -787,7 +811,8 @@ function lstatOrNull(path: string): Stats | null {
  *    `remove -f -f` is never used. Codex copies are never locked, so this check does not protect them (callers do);
  * 4. Windows: the entry count of the copy (collectLinks, a read-only pass).
  * Then the lock is released, nested agent copies are moved out (evacuateNested), the links found in step 4 are unlinked
- * (Windows), and git removes the copy. Ignored files in it go with it.
+ * (Windows), the copy is scanned once more (Windows; a link found now refuses the removal, nothing more is unlinked), and
+ * git removes the copy. Ignored files in it go with it.
  *
  * When git fails part way or leaves the folder behind after dropping the record, what is left is deleted with fs.rm
  * under the guards of leftoverDeletionRefusal. When the record is still there, nothing more is touched. Errors never carry
@@ -837,6 +862,7 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
     const scan = collectLinks(path)
     if ('refusal' in scan) return fail('links', scan.refusal)
     links = scan.links
+    opts.afterLinkScan?.()
   }
   // From here on things change.
   if (unlock && entry) {
@@ -848,6 +874,14 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
     await evacuateNested(root, path)
     const stopped = unlinkCollectedLinks(links)
     if (stopped) return fail('links', stopped)
+    // Windows: a link made between the scan and now (evacuateNested, the unlinks) would be walked by git. Scan again, reading
+    // only, right before git runs; any link found refuses the removal and nothing more is unlinked (review N3). A process
+    // racing the window between this scan and git's own walk is not excluded.
+    if (process.platform === 'win32') {
+      const again = collectLinks(path)
+      if ('refusal' in again) return fail('links', again.refusal)
+      if (again.links.length) return fail('links', 'a link appeared inside it while it was being removed, so git was not run')
+    }
     // After a merge (`carried` given) the removal runs neutral, with the snapshot's line-ending settings: a filter or
     // core.attributesFile in the user's global config cannot change what it writes.
     const carried = opts.carried
@@ -1163,7 +1197,8 @@ export interface IntegrateOptions {
   /**
    * Refuse to release the Claude Agent SDK's lock on the copy while the process it names may be alive (RemoveOptions).
    * Unset for the in-run integration, where the agent has just handed back and the SDK process is the harness's own
-   * child; maintenance's Integrate button sets it, because a leftover copy may belong to a run elsewhere.
+   * child; maintenance's Integrate button sets it, because a leftover copy may belong to a run elsewhere, and so does the
+   * orchestrator's integrate tool for every copy that is not a handed-back agent of its own run.
    */
   respectLiveAgentLock?: boolean
 }

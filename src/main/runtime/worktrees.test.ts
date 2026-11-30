@@ -28,6 +28,9 @@ import {
   WorktreeRemovalError
 } from './worktrees'
 import { commonGitDir, configureRepoLock, lockDirOf, repoLockActivity } from './repoLock'
+import type { AgentInstance } from '@shared/types'
+import { WorktreeIntegrator } from './integration'
+import { fakeCtx, project } from './testHelpers'
 
 const ID = '-c user.name=OrgAI-Test -c user.email=test@orgai.local'
 let root: string
@@ -1626,5 +1629,111 @@ describe('removal guards (security review of the leftover-copy change)', () => {
     expect(res.info.status).toBe('merged')
     expect(existsSync(kid.path)).toBe(false)
     expect(existsSync(join(parent.path, 'src/new.js'))).toBe(true)
+  })
+
+  describe('N1: a nested copy reached through a link in a listed copy\'s place', () => {
+    const listedRaw = (): string[] => git(root, 'worktree list --porcelain').split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9))
+
+    /**
+     * <root>/.claude/worktrees/agent-n1a is a junction (a dir symlink elsewhere) to a folder outside the repository that a
+     * forged record names; that folder holds a real .claude/worktrees/agent-n1b, whose forged record names the path through
+     * the junction, on a worktree-agent-* branch. The copy has a junction to a third folder inside it.
+     */
+    function setUp(): { junction: string; forged: { path: string; branch: string }; outside: string; realB: string; target: string } {
+      const target = tempDir('orgai-target-')
+      put(target, 'keep.txt', 'precious\n')
+      const outside = join(tempDir('orgai-other-'), 'other')
+      const a = addWorktree('n1a')
+      const b = addWorktree('n1b')
+      moveRecordTo(a, outside)
+      const realB = join(outside, '.claude', 'worktrees', 'agent-n1b')
+      moveRecordTo(b, realB)
+      linkDir(outside, a.path)
+      const forged = { path: join(a.path, '.claude', 'worktrees', 'agent-n1b'), branch: b.branch }
+      writeFileSync(join(root, '.git', 'worktrees', 'agent-n1b', 'gitdir'), `${forged.path.replace(/\\/g, '/')}/.git\n`)
+      linkDir(target, join(realB, 'node_modules'))
+      // So the copy reads as clean to the sweep: only the location rule may keep it.
+      writeFileSync(join(root, '.git', 'info', 'exclude'), `${readFileSync(join(root, '.git', 'info', 'exclude'), 'utf8')}\nnode_modules\n`)
+      // The premise: git lists both forged paths.
+      expect(listedPaths()).toContain(norm(forged.path))
+      expect(listedPaths()).toContain(norm(outside))
+      return { junction: a.path, forged, outside, realB, target }
+    }
+
+    function untouched(s: ReturnType<typeof setUp>): void {
+      expect(existsSync(join(s.realB, 'package.json'))).toBe(true)
+      expect(lstatSync(join(s.realB, 'node_modules')).isSymbolicLink()).toBe(true)
+      expect(readFileSync(join(s.target, 'keep.txt'), 'utf8')).toBe('precious\n')
+      expect(existsSync(join(s.outside, 'package.json'))).toBe(true)
+      expect(listedPaths()).toContain(norm(s.forged.path))
+      expect(branches()).toContain(s.forged.branch)
+    }
+
+    it('removeWorktree, leftoverDeletionRefusal and the sweep unlink and delete nothing outside', async () => {
+      await prepareRepo(root)
+      const s = setUp()
+      try {
+        expect(agentCopyLocationRefusal(s.forged.path, { anchors: [root], listed: listedRaw() })).toMatch(/is a link/)
+        const out = await removeWorktree(root, s.forged.path)
+        expect(out.removed).toBe(false)
+        expect(out.failure).toBe('location')
+        untouched(s)
+        expect('refusal' in leftoverDeletionRefusal(s.forged.path, { main: root, anchors: [root], others: listedRaw() })).toBe(true)
+        untouched(s)
+        const swept = await sweep()
+        expect(swept.removedCopies).not.toContain(s.forged.branch)
+        expect(swept.removedFolders).toEqual([])
+        untouched(s)
+      } finally {
+        rmSync(s.junction, { force: true })
+      }
+    })
+  })
+
+  it('N2: the integrate tool keeps a live-locked copy this run does not track; a handed-back tracked agent\'s copy is removed', async () => {
+    await prepareRepo(root)
+    const theirs = addWorktree('n2a')
+    commitIn(theirs, 'src/theirs.js')
+    lockCopy(theirs, `claude agent agent-n2a (pid ${process.pid})`)
+    const mine = addWorktree('n2b')
+    commitIn(mine, 'src/mine.js')
+    lockCopy(mine, `claude agent agent-n2b (pid ${process.pid})`)
+    const agents = new Map<string, AgentInstance>([
+      ['n2b', { id: 'n2b', roleId: null, roleSlug: 'engineer', name: 'Engineer', parentId: 'root', spawnToolUseId: null, state: 'done', activity: 'Reported back', inputTokens: 0, outputTokens: 0, costUsd: 0, startedAt: 0 }]
+    ])
+    const integrator = new WorktreeIntegrator(fakeCtx({ project: project({ path: root }) }), { agent: (id) => agents.get(id), setWorktree: () => {}, notify: () => {} })
+    integrator.track('n2b', { ...mine, status: 'conflict' })
+
+    const answer = await integrator.integratePending(theirs)
+    expect(answer).toMatch(/^worktree-agent-n2a: Merged/)
+    expect(answer).toMatch(/an agent that may still be running holds its lock/)
+    expect(existsSync(join(root, 'src/theirs.js'))).toBe(true)
+    expect(existsSync(theirs.path)).toBe(true)
+    expect(git(root, 'worktree list --porcelain')).toMatch(/locked claude agent agent-n2a \(pid \d+\)/)
+    expect(branches()).toContain(theirs.branch)
+
+    const own = await integrator.integratePending(mine)
+    expect(own).toMatch(/^worktree-agent-n2b: Merged/)
+    expect(own).not.toMatch(/could not be removed/)
+    expect(existsSync(mine.path)).toBe(false)
+    expect(branches()).not.toContain(mine.branch)
+  })
+
+  it.runIf(process.platform === 'win32')('N3: a link made after the link scan refuses the removal before git runs', async () => {
+    const wt = addWorktree('n3')
+    const target = tempDir('orgai-target-')
+    put(target, 'keep.txt', 'precious\n')
+    const late = join(wt.path, 'node_modules')
+    const out = await removeWorktree(root, wt.path, { afterLinkScan: () => linkDir(target, late) })
+    try {
+      expect(out.removed).toBe(false)
+      expect(out.failure).toBe('links')
+      expect(readFileSync(join(target, 'keep.txt'), 'utf8')).toBe('precious\n')
+      expect(lstatSync(late).isSymbolicLink()).toBe(true)
+      expect(existsSync(join(wt.path, 'package.json'))).toBe(true)
+      expect(listedPaths()).toContain(norm(wt.path))
+    } finally {
+      rmSync(late, { force: true })
+    }
   })
 })

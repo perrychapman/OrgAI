@@ -1098,8 +1098,13 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
     1. Location (`agentCopyLocationRefusal`, no exception): the path must be an `agent-*` folder whose parent is a `.claude/worktrees`
        that is not a link (real parent = real holder + `.claude/worktrees`), and the holder must be the caller's checkout, the main
        checkout, or a listed worktree that passes the same rule (a nested report copy inside its parent's copy, see
-       `evacuateNested`; up to 8 levels). A record's `.git/worktrees/<n>/gitdir` is plain text repository code can rewrite, so a
-       listed path elsewhere (a drive root, another repository's copy) is refused: no unlock, no unlink, no `git worktree remove`.
+       `evacuateNested`; up to 8 levels). Every listed copy the chain passes through must itself be a real folder (`lstat`, not a
+       link or junction) whose real path is its real parent joined with its name, so the chain is link-free from an anchor down
+       (review N1: before that fix a junction `<root>/.claude/worktrees/agent-A` to a folder elsewhere that a forged record named
+       let a forged nested record `.../agent-A/.claude/worktrees/agent-B` pass, and `removeWorktree` removed that outside copy;
+       the regression test shows it on the old function). A record's `.git/worktrees/<n>/gitdir` is plain text repository code can
+       rewrite, so a listed path elsewhere (a drive root, another repository's copy, directly or through a link in a listed copy's
+       place) is refused: no unlock, no unlink, no `git worktree remove`.
        Before this change OrgAI already ran `git worktree remove --force` on whatever path a record named (that is not new to
        c4ff6896; c4ff6896 added the `fs.rm` fallback that made it worse).
     2. The folder: `lstat` first; a link, a junction, a file, or a folder whose real path is not its real parent joined with its
@@ -1107,13 +1112,20 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
     3. The lock: the SDK's lock (`claude agent agent-<id> (pid <n>)`) is released only when the pid is readable and gone
        (`isPidAlive`: only ESRCH counts as gone), or when the caller passes `releaseLiveAgentLock`. Who passes it: the in-run
        integration (`integrateWorktree` without `respectLiveAgentLock`: its merge, its "no changes" removal and the review card's
-       discard; the agent has just handed back and the SDK process is the harness's own child). Who does not: maintenance Discard,
-       Delete branch, uninstall, the retention sweep, the merged-copies sweep and maintenance Integrate (`respectLiveAgentLock`).
+       discard; the agent has just handed back and the SDK process is the harness's own child), and the orchestrator's integrate
+       tool (`WorktreeIntegrator.integratePendingNow`) only for a copy of an agent this run tracks whose worktree state is settled
+       and whose agent state is `done` or `error` (handed back, not active or resumed). Who does not: the integrate tool for any
+       other copy (untracked: a user's own Claude Code session, an `orgai` CLI on another data folder; tracked but resumed or with
+       no agent snapshot; review N2), maintenance Discard, Delete branch, uninstall, the retention sweep, the merged-copies sweep
+       and maintenance Integrate (`respectLiveAgentLock`). The merge still lands; only the unlock and removal are refused, with the
+       fixed sentence.
        Any other lock is respected and named; `remove -f -f` is never used. Codex copies are never locked, so this check does not
        protect them: the sweeps' ownership and age rules do.
     4. Windows: a read-only pass (`collectLinks`) counts entries (more than 500 000 refuses) and finds the links.
     Then the lock is released, nested copies are moved out, the links are unlinked (`unlinkCollectedLinks`; one that fails stops
-    the removal with the links before it already unlinked), and git removes the copy with a 5-minute limit
+    the removal with the links before it already unlinked), the copy is scanned once more on Windows right before git (review N3:
+    any link found then refuses the removal with a fixed sentence and nothing more is unlinked; a hostile process racing the
+    window between that scan and git's own walk is not excluded), and git removes the copy with a 5-minute limit
     (`WORKTREE_REMOVE_TIMEOUT_MS`, repository lock held). If git fails or leaves the folder and no longer lists it, the rest is
     deleted with `fs.rm` under `leftoverDeletionRefusal` (the location rule again, a real folder, not the main checkout, no other
     listed worktree inside); a record still listed means nothing more is touched. Ignored files in a copy (build output,
@@ -1136,6 +1148,11 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
     junction and deletes what it points to (the test's outside file was gone afterwards). On win32 `removeWorktree` therefore
     unlinks every symlink and junction inside the copy first (step 4 above). The repository's three copies with junctioned
     `node_modules` are the real exposure; this was observed in a temp repo only.
+  - Observed in this repository on 2026-11-30 (Windows, git 2.47, the running app on the old code): a report's worktree whose
+    `node_modules` was a junction to the main checkout's was removed after its merge, and `git worktree remove --force` deleted
+    `node_modules/.bin` and 23 packages of the main checkout before the 60 s timeout killed it. `collectLinks` /
+    `unlinkCollectedLinks` (and the second scan) are the guard for this; unit tested with a junction in a temp repo, not yet
+    observed in a live run.
   - Boot sweep (`sweepMergedCopies`, desktop host only, after the retention sweep, no setting needed). The desktop host does not
     own the repository (the CLI host is a separate product that may use it; Codex copies are never locked; an SDK lock written
     from WSL, a container or another machine names a pid that looks dead here), so a registered agent copy goes with
@@ -1157,9 +1174,14 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
     rewritten `gitdir` for discard, delete branch and the sweep with nothing deleted, unlinked or unlocked;
     `status.showUntrackedFiles=no`; a failing status; a copy replaced by a junction; unowned, recently ended and recently
     committed copies kept; a live-pid lock refused for discard and delete but released on the merge path and kept by maintenance
-    Integrate; another lock holder getting in between two removals; `isPidAlive` errors; a nested copy merged into its parent),
-    `maintenance.branches.test.ts`, `maintenance.deleteBranch.test.ts`, `bootstrap.test.ts`. The 13 new regression tests were run
-    against c4ff6896's `worktrees.ts` and all fail there. Unverified: removing a copy while a live SDK run still holds its lock
+    Integrate; another lock holder getting in between two removals; `isPidAlive` errors; a nested copy merged into its parent;
+    N1 a junction in a listed copy's place with forged records, nothing outside unlinked or deleted through `removeWorktree`,
+    `leftoverDeletionRefusal` and the sweep; N2 the real `WorktreeIntegrator` integrate tool keeping a `process.pid` lock on an
+    untracked copy and removing a handed-back tracked agent's copy; N3 a link made after the first scan refusing the removal,
+    win32 only), the option test in `integration.test.ts` ("review N2"), `maintenance.branches.test.ts`,
+    `maintenance.deleteBranch.test.ts`, `bootstrap.test.ts`. The 13 earlier regression tests were run against c4ff6896's
+    `worktrees.ts` and all fail there; the N1, N2 and N3 tests were run with the fixes disabled in place (the 4a31f62e logic)
+    and fail there (N1: the outside copy was removed). Unverified: removing a copy while a live SDK run still holds its lock
     (the merge path releases it on the reasoning that the agent has handed back); the cause of git's "Invalid argument"; macOS and
     Linux; junction behaviour (seen only with git 2.47 on Windows).
 - **deleteBranch / finishedCopiesSize / gitInfo** (`maintenance.ts`, `projects/gitInfo.ts`; `gitInfo.test.ts`): see the

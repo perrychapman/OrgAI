@@ -417,11 +417,16 @@ export class WorktreeIntegrator {
     if (parentState === 'merging' || parentState === 'review') {
       return `${wt.branch}: its parent ${target.parent!.name} is being merged right now; retry after that finishes.`
     }
+    // A live SDK lock is released only for a copy of an agent this run tracks that has handed back (settled, and not active or
+    // resumed): its SDK process is this harness's own child. Any other copy (a user's own Claude Code session, an orgai CLI on
+    // another data folder) keeps a lock whose process may be alive; the merge still lands, only the removal is refused (review N2).
+    const handedBack = !!tracked && !UNSETTLED.has(tracked.status) && (owner?.state === 'done' || owner?.state === 'error')
+    const options: IntegrateOptions = { ...this.optionsFor(target), ...(handedBack ? {} : { respectLiveAgentLock: true }) }
     if (ownerId) this.set(ownerId, info)
     const name = owner?.name ?? (ownerId ? ownerId : undefined)
     const brief = ownerId ? this.briefs.get(ownerId) ?? owner?.activity ?? '' : wt.branch
     const result = await this.exclusive(target.root, () =>
-      integrateWorktree(target.root, info, `${name ?? 'report'}: ${brief}`.slice(0, 120), this.reviewGate(ownerId ?? null, info, target.root), this.optionsFor(target))
+      integrateWorktree(target.root, info, `${name ?? 'report'}: ${brief}`.slice(0, 120), this.reviewGate(ownerId ?? null, info, target.root), options)
     ).catch((e: unknown) => integrationFailure(info, e))
     if (ownerId) this.set(ownerId, result.info)
     this.log(result.info.status === 'conflict' ? 'warn' : 'info', `${name ?? wt.branch}: ${result.message}`)
