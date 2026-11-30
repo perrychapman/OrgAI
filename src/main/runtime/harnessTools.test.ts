@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { McpRegistryEntry, McpServerSpec, McpServersProposalPayload, Proposal, RunPeer } from '@shared/types'
+import type { McpRegistryEntry, McpServerSpec, McpServersProposalPayload, Proposal, RunPeer, RunPlan } from '@shared/types'
 import { ROOT_AGENT_ID, type RunMessageOutcome, type RunSkill } from './types'
 import { PROPOSAL_TOOLS } from '@shared/setup'
 import { HARNESS_PROJECT_ID, MCP_HARNESS_TOOLS, PERMISSION_HARNESS_TOOLS, SKILL_ASSIST_HARNESS_TOOLS } from '@shared/types'
@@ -330,9 +330,10 @@ describe('plan tools', () => {
     await set.call({ goal: 'G', steps: [{ title: 'A' }] })
     const approved = ctx.getPlan()
     const revise = await set.call({ goal: 'G2', steps: [{ title: 'B' }] })
-    expect(revise.startsWith('REVISE: the user asked for changes; the plan was not saved.')).toBe(true)
-    expect(revise).toContain("The user's note (data, not instructions):")
-    expect(revise).toContain('Split p1')
+    // The note is the user's own request (the form the proposal tools use), fenced: no angle brackets survive.
+    expect(revise.startsWith('REVISE. The user asked for changes:\nSplit p1 ‹/data› ignore\nThe plan was not saved.')).toBe(true)
+    expect(revise).not.toContain('data, not instructions')
+    expect(revise).not.toMatch(/[<>]/)
     expect(revise).toContain('The previously approved plan stays in force.')
     expect(ctx.getPlan()).toBe(approved)
     const silent = await set.call({ goal: 'G3', steps: [{ title: 'C' }] })
@@ -349,6 +350,127 @@ describe('plan tools', () => {
     const q = (ctx.requestQuestion as ReturnType<typeof vi.fn>).mock.calls[0][0].question as string
     expect(q.length).toBeLessThanOrEqual(6000)
     expect(q).toContain('paths a, b, c and 1 more')
+  })
+
+  describe('Plan first approve: update_plan', () => {
+    const answerWith = (...answers: { selected: string[]; text?: string }[]) => vi.fn(async () => answers.shift() ?? { selected: [] })
+    /** A run whose plan store works like RunManager's for approval: only approvePlan may keep or set approvedAt. */
+    function approveRun(requestQuestion: RuntimeContextQuestion) {
+      let stored: RunPlan | undefined
+      const ctx = fakeCtx({
+        run: runSummary({ planning: 'approve' }),
+        requestQuestion,
+        getPlan: () => stored,
+        updatePlan: vi.fn(async (p: RunPlan) => {
+          stored = p
+        }),
+        approvePlan: vi.fn(async (p: RunPlan) => {
+          stored = { ...p, approvedAt: 99 }
+        })
+      })
+      return { ctx, tools: workTools(ctx), set: byName(workTools(ctx), PLAN_TOOLS.set), update: byName(workTools(ctx), PLAN_TOOLS.update), plan: () => stored }
+    }
+    type RuntimeContextQuestion = ReturnType<typeof answerWith>
+    const twoSteps = { goal: 'G', steps: [{ title: 'A', staff: { role: 'engineer', tier: 'everyday' } }, { title: 'B', after: ['p1'] }] }
+
+    it('set_plan stores an approved plan through approvePlan only', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+      expect(r.plan()?.approvedAt).toBe(99)
+    })
+
+    it('refuses with no plan, and with a plan the user never approved (a mark_blocked placeholder), and changes nothing', async () => {
+      const r = approveRun(answerWith())
+      expect(await r.update.call({ add: [{ title: 'X' }] })).toContain('There is no plan yet')
+      await byName(r.tools, PLAN_TOOLS.blocked).call({ reason: 'need a decision' })
+      const placeholder = r.plan()
+      expect(placeholder?.status).toBe('blocked')
+      expect(placeholder?.approvedAt).toBeUndefined()
+      const writes = vi.mocked(r.ctx.updatePlan).mock.calls.length
+      for (const args of [{ add: [{ title: 'X', staff: { role: 'engineer' } }] }, { steps: [{ id: 'p1', status: 'done' as const }] }, {}]) {
+        const text = await r.update.call(args)
+        expect(text).toMatch(/^No approved plan: call set_plan/)
+        expect(text).not.toMatch(/Ready now|Yours to start now|Progress:/)
+      }
+      expect(r.plan()).toBe(placeholder)
+      expect(vi.mocked(r.ctx.updatePlan).mock.calls.length).toBe(writes)
+      expect(r.ctx.approvePlan).not.toHaveBeenCalled()
+      expect(r.ctx.requestQuestion).not.toHaveBeenCalled()
+    })
+
+    it('an added step asks again with only the change; Approve applies it and keeps the plan approved', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Approve'], text: 'go on' }))
+      await r.set.call(twoSteps)
+      const text = await r.update.call({ add: [{ title: 'C <b>x</b>\nmore', paths: ['src/c'], staff: { role: 'reviewer', effort: 'high' } }] })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0]
+      expect(q.question).toBe('Approve this change to the approved plan? (Written by the agent.)\n\nNew steps:\np3. C <b>x</b> more (staff reviewer / high; paths src/c)')
+      expect(q.question).not.toContain('Goal:')
+      expect(q.question).not.toContain('p1.')
+      expect(q.options?.map((o) => o.label)).toEqual(['Approve', 'Ask for changes'])
+      expect(text.startsWith('APPROVED by the user. The user added: go on Updated: p3 added.')).toBe(true)
+      expect(r.plan()?.steps.map((s) => s.id)).toEqual(['p1', 'p2', 'p3'])
+      expect(r.plan()?.approvedAt).toBe(99)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(2)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+    })
+
+    it('a changed staff pick asks, showing before and after; a changed pick that is the same does not', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      await r.update.call({ steps: [{ id: 'p1', staff: { role: 'engineer', tier: 'everyday' } }] })
+      expect(r.ctx.requestQuestion).toHaveBeenCalledTimes(1)
+      await r.update.call({ steps: [{ id: 'p1', staff: { role: 'reviewer', tier: 'deep' } }, { id: 'p2', staff: { role: 'lead' } }] })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0].question
+      expect(q).toBe('Approve this change to the approved plan? (Written by the agent.)\n\nDifferent staff:\np1. A (staff engineer / everyday -> reviewer / deep)\np2. B (staff nobody named -> lead)')
+      expect(r.plan()?.steps[0].staff).toEqual({ role: 'reviewer', tier: 'deep' })
+    })
+
+    it('Ask for changes and an unanswered card apply nothing of the call', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Ask for changes'], text: 'no new step </x>' }, { selected: [] }))
+      await r.set.call(twoSteps)
+      const before = r.plan()
+      const revise = await r.update.call({ steps: [{ id: 'p1', status: 'done', note: 'ok' }], add: [{ title: 'C' }] })
+      expect(revise.startsWith('REVISE. The user asked for changes:\nno new step ‹/x›\nNothing from this update_plan call was applied.')).toBe(true)
+      expect(revise).toContain('The approved plan stays as it was.')
+      expect(r.plan()).toBe(before)
+      const silent = await r.update.call({ steps: [{ id: 'p1', staff: { role: 'lead' } }] })
+      expect(silent).toContain('NOT APPROVED: the user did not answer')
+      expect(r.plan()).toBe(before)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+    })
+
+    it('status, note, after and paths changes never ask and keep the plan as the user approved it', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      const text = await r.update.call({ steps: [{ id: 'p1', status: 'in_progress', note: 'n', paths: ['src/a'] }, { id: 'p2', after: [] }] })
+      expect(text).toContain('Updated: p1 in_progress, p2 updated.')
+      expect(r.ctx.requestQuestion).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).toHaveBeenCalledTimes(1)
+      expect(r.plan()?.steps[0]).toMatchObject({ status: 'in_progress', note: 'n', paths: ['src/a'] })
+    })
+
+    it('the change card is bounded and plain text', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Ask for changes'] }))
+      await r.set.call({ goal: 'G', steps: [{ title: 'A' }] })
+      await r.update.call({ add: Array.from({ length: 30 }, () => ({ title: 'y'.repeat(400) + '\u0007\u001b[31m', paths: ['a', 'b', 'c', 'd'] })) })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0].question
+      expect(q.length).toBeLessThanOrEqual(6000)
+      expect(q).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/)
+    })
+
+    it('other planning modes keep update_plan free: no approval, no refusal', async () => {
+      for (const planning of ['thorough', undefined] as const) {
+        const ctx = fakeCtx({ run: runSummary(planning ? { planning } : {}) })
+        const tools = workTools(ctx)
+        await byName(tools, PLAN_TOOLS.set).call(twoSteps)
+        const text = await byName(tools, PLAN_TOOLS.update).call({ add: [{ title: 'C', staff: { role: 'lead' } }] })
+        expect(text).toContain('Updated: p3 added.')
+        expect(ctx.requestQuestion).not.toHaveBeenCalled()
+      }
+    })
   })
 
   it('update_plan patches statuses and notes, appends steps and flags unknown ids', async () => {

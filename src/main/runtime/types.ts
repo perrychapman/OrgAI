@@ -803,6 +803,13 @@ export interface RuntimeContext {
    * the bridge's delegate path checks it itself. Missing = never refused.
    */
   planSpawnRefusal?(): string | undefined
+  /**
+   * Plan first ('approve'): store a plan the user just approved on its question card, stamping `approvedAt` (main
+   * time). The only way to set or change it: `updatePlan` keeps a stored `approvedAt` only while the goal and every
+   * step's id, title and staff are unchanged, drops it otherwise and never introduces one. RunManager sets it on team
+   * work runs; harnessTools' set_plan and update_plan approvals call it. Missing = the caller falls back to `updatePlan`.
+   */
+  approvePlan?(plan: RunPlan): Promise<void>
   /** The connection a role's agents run on in this run (defaults.ts roleConnection), for adapters that label agents. Missing = the run's connection. */
   agentConnection?(roleId: string): ConnectionId | undefined
   /**

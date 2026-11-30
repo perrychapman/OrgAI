@@ -168,7 +168,7 @@ import type { SetupService } from '../setup/service'
 import { log, logPermission, logRunEvent } from '../log'
 import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
-import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply } from './continuation'
+import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply, sameApprovedPlan } from './continuation'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
@@ -2316,9 +2316,16 @@ export class RunManager {
       })
     }
 
-    const updatePlan = async (plan: RunPlan): Promise<void> => {
+    // Plan first 'approve': RunPlan.approvedAt is main-owned. Only approvePlan (the user's answer on the plan card) stamps
+    // it; updatePlan keeps the stored value while the goal and every step's id, title and staff are unchanged and drops it
+    // otherwise, so no other caller can set, carry over or invent an approval. The continuation driver's autoContinues bump
+    // changes none of those, so it keeps the approval.
+    const storePlan = async (plan: RunPlan, approved: boolean): Promise<void> => {
       const previous = active.record.plan
       const next = structuredClone(plan)
+      if (approved && active.summary.planning === 'approve') next.approvedAt = Date.now()
+      else if (typeof previous?.approvedAt === 'number' && sameApprovedPlan(previous, next)) next.approvedAt = previous.approvedAt
+      else delete next.approvedAt
       emit({ type: 'plan.updated', runId: summary.id, plan: next })
       const change = describePlanChange(previous, next)
       if (change) emit({ type: 'log', runId: summary.id, level: 'info', message: change })
@@ -2327,6 +2334,8 @@ export class RunManager {
         emit({ type: 'transcript', runId: summary.id, entry: { id: newId('t'), agentId: ROOT_AGENT_ID, at: Date.now(), block: { kind: 'system', text } } })
       }
     }
+    const updatePlan = (plan: RunPlan): Promise<void> => storePlan(plan, false)
+    const approvePlan = (plan: RunPlan): Promise<void> => storePlan(plan, true)
 
     // Run staffing (shared/types.ts "Run staffing"): mirrors updatePlan. Cleaned here (cleanRunStaffing), stored on the
     // record by recordEvent, persisted with the record's flush and broadcast. Nothing calls it yet.
@@ -3060,6 +3069,7 @@ export class RunManager {
         opusGuardThreshold: this.options.opusGuardThreshold?.(),
         getPlan: () => active.record.plan,
         updatePlan,
+        ...(kind === 'work' && !quick && !buildWorkspace && team !== 'single' ? { approvePlan } : {}),
         getStaffing: () => active.record.staffing,
         updateStaffing,
         // The per-run override (RunOverrides.goal) on top of the project's goal, fixed at run start.

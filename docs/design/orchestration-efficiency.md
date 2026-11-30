@@ -551,24 +551,37 @@ answer the card) and logs that.
 - 'thorough' and 'approve': RunManager appends `planningText(mode)` to the first message's hidden context (start and
   continuations), which replaces the batching rule with a read-only investigation, then `set_plan` with `after`,
   `paths` and `staff` on every step and verification last. The set-plan nudge (`setPlanNudgeText`) says "finish your
-  read-only investigation, then call set_plan" and never "start on step 1"; it needs the adapter to pass
-  `ContinuationHost.planning` (not wired yet: until then the quick wording is used).
+  read-only investigation, then call set_plan" and never "start on step 1"; the adapters pass
+  `ContinuationHost.planning` (a getter over `ctx.run.planning`).
 - 'thorough': `set_plan` lists the steps without `paths` or `staff` (and those that start at once) as advice; it never
   refuses.
 - 'approve': `set_plan` puts the goal and steps on an `ask_user`-style question card (`planApprovalQuestion`: plain
   text, whitespace folded, titles 160 chars, at most 3 paths per step, 6000 chars in all) with "Approve" and "Ask for
   changes" plus free text. Approve: the plan is saved with `RunPlan.approvedAt` and the result starts "APPROVED" and
-  names the ready steps. Otherwise nothing is saved and the result is "REVISE" with the user's note as fenced data (or
-  "NOT APPROVED" when the card ended unanswered); a previously approved plan stays in force. A replacing `set_plan`
-  asks again; `update_plan` keeps `approvedAt` and never asks.
+  names the ready steps. Otherwise nothing is saved and the result is "REVISE. The user asked for changes:" followed by
+  the user's own request (fenced and cut to 2000 characters, the form the proposal tools use; "NOT APPROVED" when the
+  card ended unanswered); a previously approved plan stays in force. A replacing `set_plan` asks again.
+- `update_plan` in this mode: with no approved plan (none, or a `mark_blocked` placeholder) it refuses with "No approved
+  plan: call set_plan" and changes nothing. On an approved plan, a call that adds steps or changes any step's `staff`
+  asks again on the same kind of card (`planChangeQuestion`: only the change, new steps in full and each restaffed step
+  as before and after; plain text, 6000 characters at most). Approve applies the whole call and keeps the plan approved
+  (a new `approvedAt`); "Ask for changes" or no answer applies nothing of the call and returns REVISE / NOT APPROVED.
+  Status, note, `after` and `paths` changes never ask.
+- Main owns `approvedAt`: only `RuntimeContext.approvePlan` (the set_plan approval and the update_plan approval) stamps
+  it. RunManager's `updatePlan` keeps the stored value while the goal and every step's id, title and staff are
+  unchanged (`sameApprovedPlan`, so the driver's `autoContinues` bump keeps it), drops it otherwise and never adds one.
+- An active plan without `approvedAt` in this mode is no plan to the driver (`drivablePlan`): `nextNudge` and the
+  `ContinuationDriver` send at most the one set-plan nudge, never a `continue` or `ready` nudge, and the plan tools
+  print no "Ready now" lines for it. A blocked or done plan is left as it is.
 - Enforced versus instructed: report spawns are refused through `RuntimeContext.planSpawnRefusal`
-  (`planApprovalRefusal`) while no plan has `approvedAt`. The bridge's delegate path enforces it now; the native spawn
-  points of Claude, Codex and the mock must call it (adapter change, not made yet), so until then native spawns
-  before approval are prompt-level only. Edits and commands by the root before approval are prompt-level only: no
+  (`planApprovalRefusal`) while no plan has `approvedAt`: the bridge's delegate path and the native spawn points of
+  Claude, Codex and the mock. Edits and commands by the root before approval are prompt-level only: no
   provider-neutral gate exists for them.
-- Checked by `runManager.startChoice.test.ts`, `startOverhaul.test.ts`, `store/runs.test.ts`,
-  `bridgeSpawnCaps.test.ts`, `harnessTools.test.ts`, `continuation.test.ts` and `prompts.test.ts`; live provider
-  behaviour is unverified.
+- Checked by `runManager.startChoice.test.ts` (planSpawnRefusal absent on quick and single runs, present until approval,
+  `approvedAt` kept or dropped by `updatePlan`, stamped only by `approvePlan`), `startOverhaul.test.ts`,
+  `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`, `harnessTools.test.ts` (update_plan refusal, change card, Approve,
+  REVISE, no-ask cases, fenced note), `continuation.test.ts` (unapproved plan nudges, driver bump) and `prompts.test.ts`;
+  live provider behaviour is unverified.
 
 ### 4.3 Model and effort per assignment
 

@@ -1079,9 +1079,75 @@ describe('Plan first (StartRunInput.planning)', () => {
     expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
     await ctx.updatePlan(plan())
     expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    // Only the approval path can approve: a plain write that carries approvedAt does not.
     await ctx.updatePlan(plan({ approvedAt: 5 }))
+    expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    expect(ctx.getPlan()?.approvedAt).toBeUndefined()
+    await ctx.approvePlan?.(plan())
     expect(ctx.planSpawnRefusal?.()).toBeUndefined()
     expect(run.planning).toBe('approve')
+    await r.m.stopAll()
+  })
+
+  it('planSpawnRefusal is absent on a quick (Chat) run, a single-assistant run and a run with no planning, present only on a team run in approve mode', async () => {
+    const r = rig()
+    await r.m.start({ project: team(), prompt: 'go', team: 'single' })
+    expect(r.ctx(0).planSpawnRefusal).toBeUndefined()
+    expect(r.ctx(0).approvePlan).toBeUndefined()
+    const quickProject = makeProject({ id: QUICK_PROJECT_ID, path: folder('chat'), permissionMode: 'acceptEdits' })
+    await r.m.start({ project: quickProject, prompt: 'go', quick: { folder: folder('chat'), team: 'default', allowEdits: true, gitRepo: false } })
+    expect(r.ctx(1).planSpawnRefusal).toBeUndefined()
+    expect(r.ctx(1).approvePlan).toBeUndefined()
+    await r.m.start({ project: team({ id: 'p3', path: folder('three') }), prompt: 'go', userChoice: { planning: 'approve' } })
+    expect(r.ctx(2).planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    await r.m.stopAll()
+  })
+
+  it('approvedAt is kept over a write that leaves the goal and every step id, title and staff unchanged, and dropped otherwise', async () => {
+    const r = rig()
+    await r.m.start({ project: team(), prompt: 'go', userChoice: { planning: 'approve' } })
+    const ctx = r.ctx()
+    const staffed = plan({ steps: [{ id: 'p1', title: 'Build', status: 'pending', staff: { role: 'engineer', tier: 'deep' } }, { id: 'p2', title: 'Verify', status: 'pending' }] })
+    await ctx.approvePlan?.(staffed)
+    const stamped = ctx.getPlan()?.approvedAt
+    expect(typeof stamped).toBe('number')
+    // Status, notes, after, paths, the driver's autoContinues bump and a different approvedAt on the write: the stored one stays.
+    const progressed = { ...staffed, autoContinues: 3, updatedAt: 9, approvedAt: 1, steps: [{ ...staffed.steps[0], status: 'done' as const, note: 'n', paths: ['a'] }, { ...staffed.steps[1], after: ['p1'] }] }
+    await ctx.updatePlan(progressed)
+    expect(ctx.getPlan()?.approvedAt).toBe(stamped)
+    expect(ctx.planSpawnRefusal?.()).toBeUndefined()
+    // A completed or blocked plan is still the approved one.
+    await ctx.updatePlan({ ...progressed, status: 'blocked', blockedReason: 'need you' })
+    expect(ctx.getPlan()?.approvedAt).toBe(stamped)
+    // Added step, retitled step, different staff, different goal: the write drops the approval.
+    for (const changed of [
+      { ...progressed, steps: [...progressed.steps, { id: 'p3', title: 'More', status: 'pending' as const }] },
+      { ...progressed, steps: [{ ...progressed.steps[0], title: 'Build it' }, progressed.steps[1]] },
+      { ...progressed, steps: [{ ...progressed.steps[0], staff: { role: 'engineer', tier: 'top' as const } }, progressed.steps[1]] },
+      { ...progressed, steps: [{ ...progressed.steps[0], staff: undefined }, progressed.steps[1]] },
+      { ...progressed, goal: 'other' }
+    ]) {
+      await ctx.approvePlan?.(progressed)
+      expect(ctx.getPlan()?.approvedAt).toBeDefined()
+      await ctx.updatePlan(changed)
+      expect(ctx.getPlan()?.approvedAt).toBeUndefined()
+      expect(ctx.planSpawnRefusal?.()).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    }
+    // And a write can never introduce one over a plan that had none.
+    await ctx.updatePlan({ ...progressed, approvedAt: 5 })
+    expect(ctx.getPlan()?.approvedAt).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it('approvePlan stamps main time and only on an approve run', async () => {
+    const r = rig()
+    await r.m.start({ project: team(), prompt: 'go', userChoice: { planning: 'approve' } })
+    const before = Date.now()
+    await r.ctx(0).approvePlan?.(plan({ approvedAt: 1 }))
+    expect(r.ctx(0).getPlan()?.approvedAt).toBeGreaterThanOrEqual(before)
+    await r.m.start({ project: team({ id: 'p2', path: folder('two') }), prompt: 'go', userChoice: { planning: 'thorough' } })
+    await r.ctx(1).approvePlan?.(plan({ approvedAt: 1 }))
+    expect(r.ctx(1).getPlan()?.approvedAt).toBeUndefined()
     await r.m.stopAll()
   })
 
@@ -1098,7 +1164,7 @@ describe('Plan first (StartRunInput.planning)', () => {
     const r = rig()
     const project = team()
     const first = await r.m.start({ project, prompt: 'go', userChoice: { planning: 'approve' } })
-    await r.ctx().updatePlan(plan({ approvedAt: 5 }))
+    await r.ctx().approvePlan?.(plan())
     finish(r.ctx())
     const next = await r.m.continueRun(project, first.id, 'more')
     expect(next.planning).toBe('approve')
