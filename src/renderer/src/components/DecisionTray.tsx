@@ -66,11 +66,11 @@ function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactEleme
         {phase === 'removed'
           ? `${many ? 'Rules' : 'Rule'} removed. Matching calls will ask again.`
           : phase === 'failed'
-            ? `The ${many ? 'rules were' : 'rule was'} not removed. You can remove ${many ? 'them' : 'it'} in project Settings.`
+            ? `The ${many ? 'rules were' : 'rule was'} not removed. Remove ${many ? 'them' : 'it'} in project Settings.`
             : `Saved ${many ? `${receipt.rules.length} rules` : 'a rule'}: `}
         {phase !== 'removed' && phase !== 'failed' && (
           <>
-            <code className="decision-receipt-rule">{receipt.rules.join(', ')}</code>. Removing it does not take back the action you already allowed.
+            <code className="decision-receipt-rule">{receipt.rules.join(', ')}</code>. Undo does not take back the action already allowed.
           </>
         )}
       </p>

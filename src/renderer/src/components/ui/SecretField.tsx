@@ -137,7 +137,7 @@ export function SecretField({
       <ConfirmDialog
         open={confirmClear}
         title={`Clear ${name}?`}
-        body={<p>The stored value is deleted. The server may not work until you set it again.</p>}
+        body={<p>The stored value is deleted. The server may not work without it.</p>}
         confirmLabel="Clear"
         danger
         onCancel={() => setConfirmClear(false)}

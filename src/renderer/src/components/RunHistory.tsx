@@ -196,7 +196,7 @@ export default function RunHistory(): ReactElement {
         onSelect: () => setSaving(newest)
       })
     }
-    if (retro) entries.push({ id: 'retro', label: 'Retrospective', icon: HistoryIcon, testId: 'history-retro', title: 'Have the Architect review this run and revise the org chart where roles struggled', onSelect: () => void startRetro(newest.id) })
+    if (retro) entries.push({ id: 'retro', label: 'Retrospective', icon: HistoryIcon, testId: 'history-retro', title: 'The Architect reviews this run and revises the org chart', onSelect: () => void startRetro(newest.id) })
     return entries
   }
 
@@ -238,7 +238,7 @@ export default function RunHistory(): ReactElement {
                 label="Which runs"
                 value={scope}
                 options={[
-                  { value: 'running', label: `Running now · ${scopeCount.running}`, title: 'Runs that are working or waiting on you' },
+                  { value: 'running', label: `Running now · ${scopeCount.running}`, title: 'Working or waiting on you' },
                   { value: 'all', label: `All runs · ${scopeCount.all}` }
                 ]}
                 onChange={setScope}
@@ -261,7 +261,7 @@ export default function RunHistory(): ReactElement {
       ) : noRuns ? (
         <div className="history-empty hb-empty">
           <Icon icon={HistoryIcon} size="lg" />
-          <p>No runs yet. Give the team a goal on the Live tab; every run you start is kept here.</p>
+          <p>No runs yet. Start one on the Live tab.</p>
         </div>
       ) : (
         <div className="hb-body">
@@ -321,7 +321,7 @@ export default function RunHistory(): ReactElement {
                 </div>
               ) : shown.length === 0 ? (
                 <div className="history-empty hb-empty">
-                  <p>{filtering ? `No ${filter === 'all' ? '' : `${filter === 'work' ? RUN_KIND_LABELS.work.toLowerCase() : filter} `}runs match these choices.` : 'No runs in this project.'}</p>
+                  <p>{filtering ? `No ${filter === 'all' ? '' : `${filter === 'work' ? RUN_KIND_LABELS.work.toLowerCase() : filter} `}runs match.` : 'No runs in this project.'}</p>
                   {filtering && (
                     <Button size="sm" onClick={clearFilters} testId="history-clear">
                       Show all runs

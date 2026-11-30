@@ -127,7 +127,7 @@ export default function AppBanners(): ReactElement | null {
             </Button>
           }
         >
-          {stillOffline ? 'Still offline. OrgAI keeps checking and will say when the connection is back.' : 'Agents cannot reach their provider until the connection is back.'}
+          {stillOffline ? 'Still offline. OrgAI keeps checking.' : 'Agents cannot reach their provider.'}
         </Banner>
       </BannerPresence>
       <BannerPresence show={!!needSignIn && !onSettings}>
@@ -142,7 +142,7 @@ export default function AppBanners(): ReactElement | null {
             </Button>
           }
         >
-          {used > 0 ? `${used} ${used === 1 ? 'project uses' : 'projects use'} it. Runs that use it cannot work until you sign in.` : 'Runs that use it cannot work until you sign in.'}
+          {used > 0 ? `${used} ${used === 1 ? 'project uses' : 'projects use'} it. Their runs cannot work until then.` : 'Runs that use it cannot work until then.'}
         </Banner>
       </BannerPresence>
       <BannerPresence show={!!ready && !onSettings}>
@@ -168,7 +168,7 @@ export default function AppBanners(): ReactElement | null {
             </Button>
           }
         >
-          It installs the next time you restart.
+          Installs when you restart.
         </Banner>
       </BannerPresence>
     </div>

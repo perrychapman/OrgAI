@@ -45,13 +45,13 @@ interface Props {
 
 const APPLY_NOTE: Record<Proposal['kind'], string> = {
   architecture: 'Approving writes .orgai/ARCHITECTURE.md into the working directory and references it from CLAUDE.md.',
-  orgChart: 'Approving replaces the project’s org chart with these roles. You can still edit them by hand afterwards.',
+  orgChart: 'Approving replaces the project’s org chart with these roles. You can edit them later.',
   settings: 'Approving updates the project settings and brief, and saves any allowed commands for this project.',
   mcpServers: 'Approving saves these MCP servers to the project. Secrets are stored encrypted.',
   // The skills card picks its own note by scope (skillsApplyNote).
   skills: 'Approving writes these skills to this project and grants them to the listed roles.',
   appSettings: 'Approving changes these app settings for every project.',
-  schedules: 'Approving saves these schedules. Each one starts runs on its own at the times shown.'
+  schedules: 'Approving saves these schedules. Each starts runs on its own at the times shown.'
 }
 
 /** Helper line of the skills card: library-only proposals write to the library, any project item writes to the project. */

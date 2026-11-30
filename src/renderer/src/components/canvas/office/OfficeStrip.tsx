@@ -58,7 +58,7 @@ export function OfficeStrip({ mode, motionOff, names, messages, active, queued, 
     onFocus={() => { if (!held) setHeld(latest) }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(null) }}
   >
-    {mode === 'live' && !rows.length && <p className="office-delivery-empty">Messages appear here as agents communicate.</p>}
+    {mode === 'live' && !rows.length && <p className="office-delivery-empty">No messages yet.</p>}
     <div data-testid="office-deliveries" data-active={mode === 'live' && !motionOff ? active : 0} data-queued={mode === 'live' && !motionOff ? queued : 0}>
       {rows.map(message => {
         const from = names.get(message.from) ?? message.from

@@ -99,7 +99,7 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
   if (!plan) {
     return (
       <div className="plan-view">
-        <p className="panel-note">No plan yet. On work runs the orchestrator writes a plan first; it appears here, and OrgAI keeps the run going until every step is done.</p>
+        <p className="panel-note">No plan yet. The orchestrator writes one first.</p>
       </div>
     )
   }

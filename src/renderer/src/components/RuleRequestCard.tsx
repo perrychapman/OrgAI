@@ -52,9 +52,8 @@ export default function RuleRequestCard({ runId, request, who, onDecide }: Props
       headerExtra={risky > 0 ? <Badge tone="danger">{risky === 1 ? 'Broad rule' : `${risky} broad rules`}</Badge> : undefined}
       helper={
         <ul className="decision-scopes">
-          <li>Allow for this run: takes effect now for this run and its reports.</li>
-          {!restricted && <li>Always allow for project: also saves the rules for future runs.</li>}
-          <li>Deny: the agent is told to find another route.</li>
+          <li>Allow for this run: this run and its reports, from now.</li>
+          {!restricted && <li>Always allow for project: also saved for future runs.</li>}
         </ul>
       }
       primary={
@@ -95,7 +94,7 @@ export default function RuleRequestCard({ runId, request, who, onDecide }: Props
         </div>
         <div className="rules-reason">{request.reason}</div>
         <div className="field">
-          <label htmlFor={noteId}>Note for the agent if you deny (optional)</label>
+          <label htmlFor={noteId}>Note if you deny (optional)</label>
           <Textarea id={noteId} rows={2} value={note} disabled={busy} onChange={setNote} placeholder="What to do instead" />
         </div>
       </div>

@@ -187,11 +187,11 @@ export function OfficeScene({ agents: allAgents, messages, onSelect, onRemove, s
         <span className="office-log-count">{messages.length === 1 ? '1 message' : `${messages.length} messages`}</span>
         <Button
           size="sm" testId="office-pause" pressed={paused} onClick={() => setPaused(value => !value)}
-          inert={reduced} title={reduced ? 'Motion is already off: Reduce motion is on in Settings' : undefined}
+          inert={reduced} title={reduced ? 'Motion is off: Reduce motion is on in Settings' : undefined}
         >Pause motion</Button>
       </div>
       {strip}
     </div> : strip}
-    {!agents.length && <p className="office-empty">The office is ready. People appear here when your team starts work.</p>}
+    {!agents.length && <p className="office-empty">People appear here when your team starts work.</p>}
   </section>
 }

@@ -197,7 +197,7 @@ describe('live composer row', () => {
   it('says roles set to inherit follow the lead on team model help', () => {
     expect(MODEL_HELP_TEAM).toContain('Roles set to inherit follow it')
     expect(LIVE_MODEL_HELP_TEAM).toContain('Roles set to inherit follow it')
-    expect(LIVE_MODEL_HELP_ASSISTANT).toBe('Applies to this conversation’s lead agent.')
+    expect(LIVE_MODEL_HELP_ASSISTANT).toBe('Applies to the lead agent.')
   })
 })
 

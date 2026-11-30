@@ -222,7 +222,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
         onChoose={choose}
         footer={
           <p className="run-popover-help">
-            {next ? 'Applies from your next message.' : 'Applies to this run only. Running reports keep the earlier mode until they finish.'} Open approval cards stay open.
+            {next ? 'Applies from your next message.' : 'This run only. Running reports keep the earlier mode.'}
           </p>
         }
       />
@@ -236,7 +236,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
               testId="run-permission-interrupt"
               loading={pending}
               onClick={() => void interruptAndChange()}
-              title="Interrupts the current reply, then changes the mode once the lead is idle."
+              title="Interrupts the reply, then changes the mode."
             >
               Interrupt and change
             </Button>

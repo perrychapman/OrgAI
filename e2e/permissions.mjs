@@ -446,7 +446,7 @@ try {
       check((await page.locator('[role=tabpanel] input[type=number]:visible').count()) === 3, `only the per-run, day and month number inputs are visible at rest on a subscription project ${tag} ${theme}`)
       // N2: the line says only what runs: no five-hour promise unless the share is set.
       const guardText = await page.locator('[data-testid=plan-guard-line]').innerText()
-      check(!/five-hour/i.test(guardText) && /weekly window passes 80%/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
+      check(!/five-hour/i.test(guardText) && /past 80% of your weekly window/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
       await shot(`pane-limits-${tag}-${theme}`)
     }
   }

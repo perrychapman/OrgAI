@@ -167,8 +167,8 @@ export function holdOf(summary: SummaryFields | undefined | null, plan?: PlanFie
       word: 'Paused',
       tone: 'waiting',
       title: 'Waiting for your plan limit to reset',
-      text: `${summary.pauseReason ?? 'The plan usage limit was reached.'} Only this run is paused; your other runs keep running unaffected.${
-        summary.autoResume ? '' : ' Auto-resume is off. Continue it when you are ready.'
+      text: `${summary.pauseReason ?? 'The plan usage limit was reached.'} Other runs keep going.${
+        summary.autoResume ? '' : ' Auto-resume is off.'
       }`,
       facts: usageFacts(summary, now),
       safe: SAFE,

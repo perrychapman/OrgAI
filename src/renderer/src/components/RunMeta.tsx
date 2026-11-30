@@ -371,7 +371,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           data-tone={metaTone ?? undefined}
           title={`${metaPrefix}${metaLabel}${summary.permissionModeChosen ? ' (this run)' : ''}: ${
             metaMode === 'auto'
-              ? "the model's safety check approves or denies each call and asks only when unsure. Saved rules never ask."
+              ? "the model's safety check decides each call and asks when unsure. Saved rules never ask."
               : permissionModeHelp(metaMode)
           }`}
         >
@@ -435,7 +435,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
         </button>
       )}
       {sessions > 1 && (
-        <span className="run-meta-item run-meta-sessions" data-prio="8" data-testid="run-meta-sessions" title="This conversation has been continued; the figures cover every session.">
+        <span className="run-meta-item run-meta-sessions" data-prio="8" data-testid="run-meta-sessions" title="Figures cover every session of this conversation.">
           {sessions} sessions
         </span>
       )}

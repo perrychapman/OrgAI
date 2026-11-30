@@ -300,7 +300,7 @@ export default function CommandPalette({
           </div>
           {typed && flat.length === 0 && (
             <div className="palette-empty" data-testid="command-palette-empty">
-              <EmptyState compact icon={Search} title={`No results for "${typed}"`} description="Check the spelling, or try a project, run or page name." />
+              <EmptyState compact icon={Search} title={`No results for "${typed}"`} description="Try a project, run or page name." />
             </div>
           )}
           <div className="palette-foot" aria-hidden="true">

@@ -100,14 +100,14 @@ export function RunHoldCard({ runId, canContinue, sessionOpen, onAnswer, onShowP
   const kind = hold.kind
   const has = (a: RunHoldAction): boolean => hold.actions.includes(a)
   const options: Option[] = []
-  if (has('resume')) options.push({ action: 'resume', label: 'Resume now', detail: 'Continue now instead of waiting for the reset.', button: 'Resume now' })
-  if (has('addBudget')) options.push({ action: 'addBudget', label: 'Add to the limit', detail: 'Raise this run’s limit and pick up where it stopped.', button: 'Add and continue' })
+  if (has('resume')) options.push({ action: 'resume', label: 'Resume now', detail: 'Don’t wait for the reset.', button: 'Resume now' })
+  if (has('addBudget')) options.push({ action: 'addBudget', label: 'Add to the limit', detail: 'Raise this run’s limit and continue.', button: 'Add and continue' })
   if (has('retry')) {
     const label = kind === 'provider' ? 'Try again' : 'Continue'
     options.push({ action: 'retry', label, detail: kind === 'provider' ? 'Same connection, same model.' : 'Pick up where it stopped.', button: label })
   }
-  if (has('switchModel') && onSwitchModel) options.push({ action: 'switchModel', label: 'Use another model', detail: sessionOpen ? 'Pick one in the box below.' : 'Pick one below; it is used when you continue.', button: 'Switch model' })
-  if (has('skipReview')) options.push({ action: 'skipReview', label: 'Skip review for this change', detail: 'Tell the orchestrator to go ahead without the review step.', button: 'Skip review for this change' })
+  if (has('switchModel') && onSwitchModel) options.push({ action: 'switchModel', label: 'Use another model', detail: sessionOpen ? 'Pick one below.' : 'Pick one below, then continue.', button: 'Switch model' })
+  if (has('skipReview')) options.push({ action: 'skipReview', label: 'Skip review for this change', detail: 'Go ahead without the review step.', button: 'Skip review for this change' })
 
   const choose = options.length > 1
   const chosen = options.find((o) => o.action === picked) ?? options[0]
@@ -122,21 +122,21 @@ export function RunHoldCard({ runId, canContinue, sessionOpen, onAnswer, onShowP
         // A new provider turn before the reset can spend, so it asks first like "Try again": focus on Cancel, in-flight guard.
         return void confirmed(
           'resume',
-          { title: 'Resume now?', body: 'This starts a new turn now instead of waiting for the limit to reset. It can spend, and the run may stop again if the limit has not reset yet. Anything already done is kept.', confirmLabel: 'Resume now', confirmTestId: 'run-hold-confirm' },
+          { title: 'Resume now?', body: 'Starts a new turn before the limit resets, so it can spend and may stop again. Work so far is kept.', confirmLabel: 'Resume now', confirmTestId: 'run-hold-confirm' },
           () => resumeNow(runId)
         )
       case 'addBudget':
         if (parsed === null) return
         return void confirmed(
           'addBudget',
-          { title: `Add ${money(parsed)} to this run?`, body: `This raises this run’s spending limit by ${money(parsed)} and lets it continue, so it can spend up to that much more. Your project limits still apply.`, confirmLabel: `Add ${money(parsed)} and continue`, confirmTestId: 'run-hold-confirm' },
+          { title: `Add ${money(parsed)} to this run?`, body: `The run continues and can spend up to ${money(parsed)} more. Your project limits still apply.`, confirmLabel: `Add ${money(parsed)} and continue`, confirmTestId: 'run-hold-confirm' },
           () => addBudget(runId, parsed)
         )
       case 'retry':
         // A new provider turn spends: ask first, like adding budget. Focus starts on Cancel; the in-flight guard drops a repeat.
         return void confirmed(
           'retry',
-          { title: `${o.label}?`, body: kind === 'provider' ? 'This starts a new turn with the same connection and model, and it can spend. Anything already done is kept.' : 'This picks the run up where it stopped by starting a new turn, and it can spend. Anything already done is kept.', confirmLabel: o.label, confirmTestId: 'run-hold-confirm' },
+          { title: `${o.label}?`, body: kind === 'provider' ? 'Starts a new turn with the same connection and model, so it can spend. Work so far is kept.' : 'Starts a new turn where the run stopped, so it can spend. Work so far is kept.', confirmLabel: o.label, confirmTestId: 'run-hold-confirm' },
           () => retryRun(runId)
         )
       case 'switchModel':
@@ -145,7 +145,7 @@ export function RunHoldCard({ runId, canContinue, sessionOpen, onAnswer, onShowP
       case 'skipReview':
         return void confirmed(
           'skipReview',
-          { title: 'Skip the review for this change?', body: 'The change goes ahead without the review step. Merge review still asks before anything is merged.', confirmLabel: 'Skip review for this change', danger: true, confirmTestId: 'run-hold-confirm' },
+          { title: 'Skip the review for this change?', body: 'The change goes ahead without the review step. Merge review still asks before merging.', confirmLabel: 'Skip review for this change', danger: true, confirmTestId: 'run-hold-confirm' },
           () => skipReview(runId, note.trim() || undefined)
         )
       default:

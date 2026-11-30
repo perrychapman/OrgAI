@@ -137,11 +137,9 @@ export default function McpInstallCard({
       }
       helper={
         unpinned ? (
-          <span className="mcpi-reason-disabled">Only pinned versions can be approved. Runs code on this machine.</span>
-        ) : runOnly ? (
-          spec.transport === 'stdio' ? 'Adding it runs code on this machine until this chat ends.' : 'Adding it connects this chat to that address until the chat ends.'
-        ) : (
-          'Approving runs code on this machine. Scope below decides how long it stays.'
+          <span className="mcpi-reason-disabled">Only pinned versions can be approved.</span>
+        ) : runOnly ? undefined : (
+          'Scope below decides how long it stays.'
         )
       }
       primary={
@@ -173,8 +171,8 @@ export default function McpInstallCard({
 
         <Banner tone="warning">
           {remote
-            ? 'This connects to a remote server that will receive the data the agent sends it.'
-            : 'This runs code on this machine with your permissions. Only approve servers you trust.'}
+            ? 'Connects to a remote server that receives what the agent sends it.'
+            : 'Runs code on this machine with your permissions. Approve only servers you trust.'}
         </Banner>
 
         <div className="mcpi-sec">
@@ -241,9 +239,9 @@ export default function McpInstallCard({
             <legend className="mcpi-label">Scope</legend>
             {(
               [
-                ['run', 'This run only', 'Available until this run ends, then removed.'],
-                ['project', 'This project', 'Saved to this project’s MCP servers and kept for later runs.'],
-                ['library', 'This project and library', 'Saved to your MCP library and enabled for this project.']
+                ['run', 'This run only', 'Removed when this run ends.'],
+                ['project', 'This project', 'Saved for later runs of this project.'],
+                ['library', 'This project and library', 'Saved to your MCP library and enabled here.']
               ] as const
             ).map(([value, name, desc]) => (
               <label key={value} className={`mcpi-radio ${scope === value ? 'on' : ''}`}>

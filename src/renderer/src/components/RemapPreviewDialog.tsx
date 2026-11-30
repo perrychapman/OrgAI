@@ -85,7 +85,7 @@ export default function RemapPreviewDialog({
         </div>
       )}
       {extra}
-      <p className="muted">This preview is computed from your current settings. The result is shown after applying, with Undo.</p>
+      <p className="muted">You can undo after applying.</p>
     </Dialog>
   )
 }
