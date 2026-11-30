@@ -1,9 +1,8 @@
-import type { KeyboardEvent, ReactElement } from 'react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import type { ReactElement } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Project } from '@shared/types'
 import { waitingItems } from '@shared/view/needsYou'
 import { useAppStore } from '../../store/useAppStore'
-import { Button } from '../ui/Button'
 import { KindMark } from '../knowledge/KindMark'
 import { openProjectSettings } from '../../lib/openProjectSettings'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
@@ -12,7 +11,7 @@ import { useNow } from '../dashboard/useDashboardData'
 import { permissionWords, plural, safeSquareColor, teamSummary } from '../../lib/projectHome'
 import { connectionRows, engagementFacts, folderRows, knowledgeHome, latestFiles, purposeOf, recentRuns, type RecentRunIn } from '../../lib/projectHomeEngagement'
 import { HomeLink, HomeSection } from './HomeSection'
-import { openNewRunWith } from './startRun'
+import { HomeDock } from './HomeDock'
 import { useEngagementData, useProjectHistory, useProjectMcp } from './useHomeData'
 
 type Mode = 'team' | 'ask'
@@ -67,8 +66,9 @@ export default function EngagementHome({ project }: { project: Project }): React
   const focusStart = (): void => globalThis.document.querySelector<HTMLTextAreaElement>('[data-testid=eng-start-text]')?.focus()
 
   return (
-    <div className="home-page eng-home" data-testid="engagement-home" data-kind="engagement">
-      <div className="home-scroll">
+    // data-paste-scope: an image pasted anywhere on Home (focus on a tile's button, or nowhere) joins the docked box's draft.
+    <div className="home-page eng-home" data-testid="engagement-home" data-kind="engagement" data-paste-scope="">
+      <div className="home-scroll" data-testid="home-tiles-region">
         <div className="eng-ground">
           <section className="eng-hero" aria-labelledby="eng-hero-h" data-testid="eng-about">
             <div className="eng-hero-main">
@@ -101,13 +101,9 @@ export default function EngagementHome({ project }: { project: Project }): React
             )}
           </section>
 
-          <StartBox project={project} roleCount={team.roleCount} />
-
-          <div className="eng-columns">
-            <div className="eng-col-main">
-              {firstUse && <FirstSteps onStart={focusStart} onNotes={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.contextNotes)} onFolders={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.allowedFolders)} onKnowledge={() => setView('knowledge')} />}
+          <div className="home-tiles">
               {waiting.length > 0 && (
-                <HomeSection title="Waiting on you" className="eng-waiting" testId="eng-waiting" tone="waiting" enter={0} action={<HomeLink onClick={() => setView('inbox')} testId="eng-inbox">Inbox</HomeLink>}>
+                <HomeSection title="Waiting on you" className="eng-waiting" testId="eng-waiting" tone="waiting" size="lead" enter={0} figure={{ value: waiting.length, label: waiting.length === 1 ? 'decision' : 'decisions', testId: 'eng-waiting-count' }} action={<HomeLink onClick={() => setView('inbox')} testId="eng-inbox">Inbox</HomeLink>}>
                   <ul className="eng-rows" aria-label="Decisions waiting">
                     {waiting.map((w) => (
                       <li key={`${w.runId}/${w.key}`} className="eng-ask">
@@ -124,8 +120,10 @@ export default function EngagementHome({ project }: { project: Project }): React
                 </HomeSection>
               )}
 
+              {firstUse && <FirstSteps onStart={focusStart} onNotes={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.contextNotes)} onFolders={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.allowedFolders)} onKnowledge={() => setView('knowledge')} />}
+
               {recent.length > 0 && (
-                <HomeSection title="Recent work" testId="eng-recent" enter={1} action={<HomeLink onClick={() => setView('history')} testId="eng-all-runs">All runs</HomeLink>}>
+                <HomeSection title="Recent work" testId="eng-recent" enter={1} size="wide" action={<HomeLink onClick={() => setView('history')} testId="eng-all-runs">All runs</HomeLink>}>
                   <ul className="eng-rows" aria-label="Recent runs">
                     {recent.map((r) => (
                       <li key={r.id}>
@@ -145,7 +143,7 @@ export default function EngagementHome({ project }: { project: Project }): React
               )}
 
               {files.length > 0 && (
-                <HomeSection title="Latest files" testId="eng-files" enter={2} action={<HomeLink onClick={() => setView('outputs')} testId="eng-all-files">All files</HomeLink>}>
+                <HomeSection title="Latest files" testId="eng-files" enter={2} size="wide" action={<HomeLink onClick={() => setView('outputs')} testId="eng-all-files">All files</HomeLink>}>
                   <ul className="eng-files" aria-label="Latest files">
                     {files.map((f) => (
                       <li key={f.id}>
@@ -159,9 +157,7 @@ export default function EngagementHome({ project }: { project: Project }): React
                   </ul>
                 </HomeSection>
               )}
-            </div>
 
-            <div className="eng-col-side">
               {items !== undefined && items !== null && (
                 <HomeSection title="What the team knows" testId="eng-knowledge" enter={0} action={<HomeLink onClick={() => setView('knowledge')} testId="eng-open-knowledge">Open Knowledge</HomeLink>}>
                   {knowledge ? (
@@ -265,10 +261,10 @@ export default function EngagementHome({ project }: { project: Project }): React
                   </ul>
                 )}
               </HomeSection>
-            </div>
           </div>
         </div>
       </div>
+      <StartDock project={project} roleCount={team.roleCount} />
     </div>
   )
 }
@@ -277,13 +273,13 @@ export default function EngagementHome({ project }: { project: Project }): React
 
 function FirstSteps({ onStart, onNotes, onFolders, onKnowledge }: { onStart: () => void; onNotes: () => void; onFolders: () => void; onKnowledge: () => void }): ReactElement {
   const steps: Array<{ id: string; title: string; text: string; action: string; onClick: () => void }> = [
-    { id: 'start', title: 'Start a piece of work', text: 'Describe what you need in the box above. The team plans it and checks in when it needs you.', action: 'Go to the box', onClick: onStart },
+    { id: 'start', title: 'Start a piece of work', text: 'Describe what you need in the box at the bottom. The team plans it and checks in when it needs you.', action: 'Go to the box', onClick: onStart },
     { id: 'notes', title: 'Add notes', text: 'Background the team should always have: how you like things done, names, dates, constraints.', action: 'Add notes', onClick: onNotes },
     { id: 'folders', title: 'Add reference folders', text: 'Folders of material the team may read but never change.', action: 'Add folders', onClick: onFolders },
     { id: 'knowledge', title: 'See what the team knows', text: 'Knowledge collects what the team learns as it works, and what you tell it.', action: 'Open Knowledge', onClick: onKnowledge }
   ]
   return (
-    <HomeSection title="How to begin" className="eng-first" testId="eng-first-steps" enter={0}>
+    <HomeSection title="How to begin" className="eng-first" testId="eng-first-steps" enter={0} size="wide">
       <p className="eng-first-lead">An engagement is an ongoing piece of work with its own team, notes, files and knowledge. Everything the team does here stays together.</p>
       <ol className="eng-first-list" aria-label="First steps">
         {steps.map((st) => (
@@ -302,26 +298,19 @@ function FirstSteps({ onStart, onNotes, onFolders, onKnowledge }: { onStart: () 
   )
 }
 
-// ---------- "What do you need?" ----------
+// ---------- "What do you need?" (docked at the bottom) ----------
 
-function StartBox({ project, roleCount }: { project: Project; roleCount: number }): ReactElement {
-  const id = useId()
+function StartDock({ project, roleCount }: { project: Project; roleCount: number }): ReactElement {
+  // One-shot for this opening (store newRunMode); never written to New run's sticky Team / Ask choice.
   const [mode, setMode] = useState<Mode>('team')
-  const [text, setText] = useState('')
-  const start = (): void => openNewRunWith(project.id, text, mode)
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault()
-      start()
-    }
-  }
   return (
-    <section className="home-section eng-start glass-strong" aria-labelledby={`${id}-h`} data-testid="eng-start">
-      <div className="eng-start-head">
-        <h2 id={`${id}-h`} className="home-section-title">
-          What do you need?
-        </h2>
-        <div role="group" aria-label="Who does it" className="eng-toggle">
+    <HomeDock
+      projectId={project.id}
+      testId="eng-start"
+      label="What do you need?"
+      mode={mode}
+      modeSwitch={
+        <span role="group" aria-label="Who does it" className="eng-toggle">
           {(
             [
               ['team', 'Whole team'],
@@ -332,31 +321,21 @@ function StartBox({ project, roleCount }: { project: Project; roleCount: number 
               {label}
             </button>
           ))}
-        </div>
-      </div>
-      <label htmlFor={`${id}-t`} className="home-sr">
-        {mode === 'team' ? 'Describe a piece of work' : 'Ask a question'}
-      </label>
-      <textarea
-        id={`${id}-t`}
-        className="eng-start-text"
-        rows={2}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={mode === 'team' ? 'Describe a piece of work. The team plans it and checks in when it needs you.' : 'Ask a question or give a small task. One assistant answers.'}
-        aria-describedby={`${id}-note`}
-        data-testid="eng-start-text"
-      />
-      <div className="eng-start-foot">
-        <span id={`${id}-note`} className="eng-note">
-          {mode === 'team' ? `${plural(roleCount, 'role')} · ${permissionWords(project.permissionMode)}` : "One assistant · works with this engagement's folders, services and skills"}
         </span>
-        <span className="home-spacer" />
-        <Button variant="primary" onClick={start} testId="eng-start-button">
-          Start
-        </Button>
-      </div>
-    </section>
+      }
+      placeholder={mode === 'team' ? 'Describe a piece of work. The team plans it and checks in when it needs you.' : 'Ask a question or give a small task. One assistant answers.'}
+      primaryLabel="Start"
+      primaryTestId="eng-start-button"
+      fieldTestId="eng-start-text"
+      fieldLabel={mode === 'team' ? 'What do you need? Describe a piece of work' : 'What do you need? Ask a question'}
+      note={
+        <>
+          <span className="eng-start-who" data-testid="eng-start-who">
+            {mode === 'team' ? `${plural(roleCount, 'role')} · ${permissionWords(project.permissionMode)}` : "One assistant · works with this engagement's folders, services and skills"}
+          </span>
+          {' · '}Opens New run. Nothing is sent yet.
+        </>
+      }
+    />
   )
 }

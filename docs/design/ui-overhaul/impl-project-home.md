@@ -35,11 +35,46 @@ Area: the Home tab (`view === 'home'`) of a stored project. Boards: `project/Pro
 | connections | `mcp.list(projectId)`: sign-in state and missing secrets only (a server is never called "Connected": it only starts inside a run or by Test) |
 | folders | `project.path`, `allowedDirectories`, `referenceDirectories` |
 
+## Dashboard layout (2026-11-30)
+
+The user asked for Home to be the project's dashboard with the message box at the bottom and image paste. Built:
+
+- `.home-page` is a column: `.home-scroll` (the tile region, the only scroller) and `.home-dock` (`HomeDock.tsx`, `flex:
+  none`, never scrolls away). Tab order follows the DOM: header and tiles, then the box, Attach images, Start, then the
+  code quick starts.
+- Tiles: `HomeSection` is one tile chrome (`.home-tile`) in `.home-tiles`, a grid of aligned columns from the region's
+  container width (1 under 600 px, 2 to 940 px, 3 to 1320 px, 4 above), rows stretch so tiles in a row share a height.
+  `size="lead"` (running now, waiting on you) comes first (`order: -1`), spans two columns where there are two and has a
+  state-coloured inside edge; `size="wide"` spans two (merged lately, scheduled, recent work, latest files, how to begin).
+  Headline figures (`figure` prop, `--text-stat`): to-dos open, team roles (code), decisions waiting (engagement); spend
+  and knowledge keep their existing figure rows, restyled to the same size. Every section, data rule, link and test id
+  is kept; "to-dos" moved its "N open" note into the figure.
+- Code header: the repo strip and git notes stay at the top of the tile region. Engagement header: `.eng-hero` compacted
+  (title at `--text-title`, purpose clamped to three lines, facts as a small grid beside it).
+- The box is the shared `Composer` on `newRunDraftKey(project.id)` with `handoff` (Start and Enter open New run, the draft
+  stays, an empty draft may be handed over), `labelAs="h2"` ("> new run" / "What do you need?"), `pasteAnywhere`, and a
+  one-line note "Opens New run ... Nothing is sent yet." Text and images are the same store draft New run shows, so Start
+  hands over `''` (`draftAfterHandoff` changes nothing) and a quick chip is merged in by `mergeDraftText`; images are
+  never dropped. Engagement Whole team / One assistant sits in Composer's mode slot and stays a one-shot `newRunMode`.
+- Paste: Composer's own textarea handler, plus `pasteAnywhere` (Home and New run, `[data-paste-scope]` on each page root):
+  an image pasted while focus is on a button, a tile or nowhere joins the draft; a paste in another text field, inside a
+  dialog, popover or menu, or a text-only paste is left alone (`lib/composerPaste.ts`, unit tested).
+- Enter: Composer's Enter (Shift+Enter new line) replaces the old Ctrl+Enter; its repeat and `enterDownElsewhere` guards
+  apply, and the New run composer mounts after the press, so the same press cannot send there.
+
+Checked: `lib/projectHome.test.ts` (`draftAfterHandoff`), `lib/composerPaste.test.ts`, `e2e/home-checks.mjs` (box docked
+after scrolling the tiles to the end, tiles per row share a height, synthetic screenshot paste into the box and with focus
+on a tile link, text-only paste not cancelled and a real clipboard text paste landing as text, Start opening New run with
+text and thumbnails, focus in its box and no run started, engagement paste to New run), `e2e/limits-checks.mjs`
+(first use tile under the header, box docked), `e2e/run-start.mjs` section P (New run paste in the box, on a setting
+button, not in the limit field). Not checked: a real OS screenshot on the clipboard (the e2e pastes a synthetic
+`image/png` file item), screen-reader speech, macOS.
+
 ## Behaviour
 
-- Start boxes never start a run. "Start run" / quick chips / Ctrl+Enter, and the engagement "Start", open the New run page
-  with the text added to the existing draft (`mergeDraftText`: nothing lost, nothing doubled). Engagement "One assistant"
-  writes `orgai.newRunMode.<projectId> = 'ask'` (NewRunPage's own key) before opening the page.
+- Start boxes never start a run. "Start run" / quick chips / Enter, and the engagement "Start", open the New run page
+  with the shared draft (see Dashboard layout). Engagement "One assistant" sets the one-shot store `newRunMode` (never the
+  sticky `orgai.newRunMode.<projectId>`) before opening the page.
 - Links: running now Open -> the run; All runs -> History; to-dos -> To-dos tab; team Edit/Open -> Team; Limits ->
   project Settings > Limits; Schedules -> `openSchedules()`; engagement Edit the description -> Settings > Engagement plan
   (`openProjectSettings`); Inbox -> `setView('inbox')`; Review -> `jumpToDecision`; file -> Files tab on that output;
@@ -54,6 +89,7 @@ Area: the Home tab (`view === 'home'`) of a stored project. Boards: `project/Pro
 - "Spend this month" has no limit bar. Corrected: it has a line "of $X a month" when the project has a monthly cap
   (`Project.maxMonthlyUsd` exists now; `lib/projectHome.ts`). A "Limits" link opens the project's Limits pane.
 - The "> new run" box is a real text field (the board draws a placeholder line), and a hint says it opens New run.
+  Since 2026-11-30 it is docked at the bottom of the page, not at the top as on the boards (user request).
 - "to-dos the team left" is "to-dos" (user and team items; "from the team" marks the team's).
 - Team groups come from the chart: a lead with reports heads a group; direct reports without reports share "Direct reports".
 - Engagement mode toggle reads "Whole team" / "One assistant" (task text); the board's "Team / Ask one assistant" is NewRunPage's.

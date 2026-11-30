@@ -1,10 +1,9 @@
-import type { CSSProperties, KeyboardEvent, ReactElement } from 'react'
-import { useId, useMemo, useState } from 'react'
+import type { CSSProperties, ReactElement } from 'react'
+import { useMemo, useState } from 'react'
 import type { Project, TodoItem } from '@shared/types'
 import { waitingItems } from '@shared/view/needsYou'
 import { useAppStore } from '../../store/useAppStore'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { Button } from '../ui/Button'
 import { startSessionFromTodo } from '../../lib/todoStart'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useSchedules } from '../schedules/useSchedules'
@@ -12,6 +11,7 @@ import RunBars from '../schedules/RunBars'
 import '../../styles/schedules.css'
 import { HomeLink, HomeSection } from './HomeSection'
 import { openNewRunWith } from './startRun'
+import { HomeDock } from './HomeDock'
 import { useLiveKey, useMonthOverview, useProjectGit, useProjectHistory, useProjectSpend, useProjectTodos, useScheduleOutcomes } from './useHomeData'
 import {
   QUICK_STARTS,
@@ -30,7 +30,6 @@ import {
 import { healthLines, mergedRows, repoStrip } from '../../lib/projectHomeGit'
 import { BAND_BREATHING_MAX } from '../../lib/dashboardBand'
 import { displayRunName } from '../../lib/orgChange'
-import { modKeyLabel, currentPlatform } from '../../lib/platform'
 import { useNow } from '../dashboard/useDashboardData'
 
 /**
@@ -78,8 +77,9 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
   const runCount = history.filter((h) => h.kind === 'work').length
 
   return (
-    <div className="home-page code-home" data-testid="project-home" data-kind="code">
-      <div className="home-scroll">
+    // data-paste-scope: an image pasted anywhere on Home (focus on a tile's button, or nowhere) joins the docked box's draft.
+    <div className="home-page code-home" data-testid="project-home" data-kind="code" data-paste-scope="">
+      <div className="home-scroll" data-testid="home-tiles-region">
         <div className="home-repo" data-testid="home-repo" role="list" aria-label="Repository">
           {strip.map((it) => (
             <span key={it.key} className="home-repo-item" role="listitem" title={it.title} data-key={it.key}>
@@ -101,81 +101,14 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
         )}
 
         <div className="home-ground">
-          <div className="home-row">
-            <NewRunBox project={project} hasRuns={runCount > 0} />
+          <div className="home-tiles">
             {running && (
-              <HomeSection title="running now" className="home-running" testId="home-running" enter={0} action={<HomeLink onClick={() => void focusRun(project.id, running.runId)} testId="home-running-open" label={`Open the running run`}>Open</HomeLink>}>
+              <HomeSection title="running now" className="home-running" testId="home-running" enter={0} size="lead" tone="working" action={<HomeLink onClick={() => void focusRun(project.id, running.runId)} testId="home-running-open" label={`Open the running run`}>Open</HomeLink>}>
                 <RunningBody run={running} now={now} projectId={project.id} />
-              </HomeSection>
-            )}
-          </div>
-
-          <div className="home-grid">
-            {health.length > 0 && (
-              <HomeSection title="health" testId="home-health" enter={0} note={git?.defaultBranch ? `${git.defaultBranch}` : undefined}>
-                <ul className="home-lines" aria-label="Health">
-                  {health.map((h) => (
-                    <li key={h.key} className="home-line" data-tone={h.tone}>
-                      <span className="home-state-dot" data-tone={h.tone} aria-hidden="true" />
-                      <span className="home-line-main">{h.label}</span>
-                      <span className="home-line-value">{h.value}</span>
-                    </li>
-                  ))}
-                </ul>
-              </HomeSection>
-            )}
-
-            {merged.length > 0 && (
-              <HomeSection title="merged lately" testId="home-merged" enter={1} action={<HomeLink onClick={() => setView('history')} testId="home-all-runs">All runs</HomeLink>}>
-                <ul className="home-rows" aria-label="Recent commits">
-                  {merged.map((m) => (
-                    <li key={m.key} className="home-row-line">
-                      <span className="home-row-title" title={m.subject}>
-                        {m.subject}
-                      </span>
-                      {m.sha && (
-                        <span className="home-sha" title="Commit">
-                          {m.sha.slice(0, 7)}
-                        </span>
-                      )}
-                      {(m.added !== undefined || m.removed !== undefined) && (
-                        <span className="home-diffstat">
-                          {m.added !== undefined && <span className="home-add">+{m.added}</span>}
-                          {m.added !== undefined && m.removed !== undefined && ' '}
-                          {m.removed !== undefined && <span className="home-del">−{m.removed}</span>}
-                        </span>
-                      )}
-                      <span className="home-age">{m.when}</span>
-                    </li>
-                  ))}
-                </ul>
               </HomeSection>
             )}
 
             {todo.open > 0 && <TodosBox rows={todo.rows} open={todo.open} />}
-
-            <HomeSection title="team" testId="home-team" action={<HomeLink onClick={() => setView('team')} testId="home-team-edit">Edit</HomeLink>}>
-              {team.groups.length > 0 && (
-                <ul className="home-groups" aria-label="Groups">
-                  {team.groups.map((g) => (
-                    <li key={g.id} className="home-group">
-                      <span className="home-group-name" title={g.name}>
-                        {g.name}
-                      </span>
-                      <span className="home-squares" aria-hidden="true">
-                        {g.colors.map((c, i) => (
-                          <span key={i} className="home-square" style={{ background: safeSquareColor(c) }} />
-                        ))}
-                      </span>
-                      <span className="home-group-count">{g.count}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <p className="home-summary" data-testid="home-team-line">
-                {teamLine(team.roleCount, project.permissionMode)}
-              </p>
-            </HomeSection>
 
             {spendFailed && (
               <HomeSection title="spend this month" testId="home-spend-section-failed" enter={2}>
@@ -214,8 +147,72 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
               </HomeSection>
             )}
 
+            {health.length > 0 && (
+              <HomeSection title="health" testId="home-health" enter={0} note={git?.defaultBranch ? `${git.defaultBranch}` : undefined}>
+                <ul className="home-lines" aria-label="Health">
+                  {health.map((h) => (
+                    <li key={h.key} className="home-line" data-tone={h.tone}>
+                      <span className="home-state-dot" data-tone={h.tone} aria-hidden="true" />
+                      <span className="home-line-main">{h.label}</span>
+                      <span className="home-line-value">{h.value}</span>
+                    </li>
+                  ))}
+                </ul>
+              </HomeSection>
+            )}
+
+            {merged.length > 0 && (
+              <HomeSection title="merged lately" testId="home-merged" enter={1} size="wide" action={<HomeLink onClick={() => setView('history')} testId="home-all-runs">All runs</HomeLink>}>
+                <ul className="home-rows" aria-label="Recent commits">
+                  {merged.map((m) => (
+                    <li key={m.key} className="home-row-line">
+                      <span className="home-row-title" title={m.subject}>
+                        {m.subject}
+                      </span>
+                      {m.sha && (
+                        <span className="home-sha" title="Commit">
+                          {m.sha.slice(0, 7)}
+                        </span>
+                      )}
+                      {(m.added !== undefined || m.removed !== undefined) && (
+                        <span className="home-diffstat">
+                          {m.added !== undefined && <span className="home-add">+{m.added}</span>}
+                          {m.added !== undefined && m.removed !== undefined && ' '}
+                          {m.removed !== undefined && <span className="home-del">−{m.removed}</span>}
+                        </span>
+                      )}
+                      <span className="home-age">{m.when}</span>
+                    </li>
+                  ))}
+                </ul>
+              </HomeSection>
+            )}
+
+            <HomeSection title="team" testId="home-team" figure={{ value: team.roleCount, label: team.roleCount === 1 ? 'role' : 'roles' }} action={<HomeLink onClick={() => setView('team')} testId="home-team-edit">Edit</HomeLink>}>
+              {team.groups.length > 0 && (
+                <ul className="home-groups" aria-label="Groups">
+                  {team.groups.map((g) => (
+                    <li key={g.id} className="home-group">
+                      <span className="home-group-name" title={g.name}>
+                        {g.name}
+                      </span>
+                      <span className="home-squares" aria-hidden="true">
+                        {g.colors.map((c, i) => (
+                          <span key={i} className="home-square" style={{ background: safeSquareColor(c) }} />
+                        ))}
+                      </span>
+                      <span className="home-group-count">{g.count}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="home-summary" data-testid="home-team-line">
+                {teamLine(team.roleCount, project.permissionMode)}
+              </p>
+            </HomeSection>
+
             {mySchedules.length > 0 && (
-              <HomeSection title="scheduled" testId="home-schedules" enter={3} action={<HomeLink onClick={() => openSchedules()} testId="home-schedules-open">Schedules</HomeLink>}>
+              <HomeSection title="scheduled" testId="home-schedules" enter={3} size="wide" action={<HomeLink onClick={() => openSchedules()} testId="home-schedules-open">Schedules</HomeLink>}>
                 <ul className="home-rows" aria-label="Schedules">
                   {mySchedules.map((s) => (
                     <li key={s.id} className="home-row-line home-sched">
@@ -235,6 +232,25 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
           </div>
         </div>
       </div>
+      <HomeDock
+        projectId={project.id}
+        testId="home-new-run"
+        label="> new run"
+        placeholder="What should the team build or fix?"
+        primaryLabel="Start run"
+        primaryTestId="home-start-run"
+        fieldTestId="home-new-run-text"
+        note="Opens New run with your message and images. Nothing is sent yet."
+        foot={
+          <span className="home-quick" role="group" aria-label="Ways to start">
+            {QUICK_STARTS.filter((q) => runCount > 0 || q !== 'Review my last change').map((q) => (
+              <button key={q} type="button" className="home-quick-chip" onClick={() => openNewRunWith(project.id, q)} data-testid="home-quick">
+                {q}
+              </button>
+            ))}
+          </span>
+        }
+      />
     </div>
   )
 }
@@ -250,58 +266,6 @@ function ScheduleBar({ scheduleId, refreshKey }: { scheduleId: string; refreshKe
   const entries = useScheduleOutcomes(scheduleId, refreshKey)
   if (!entries || entries.length === 0) return null
   return <RunBars state={{ status: 'ok', entries }} testId="home-nightly" />
-}
-
-// ---------- "> new run" ----------
-
-function NewRunBox({ project, hasRuns }: { project: Project; hasRuns: boolean }): ReactElement {
-  const [text, setText] = useState('')
-  const id = useId()
-  const mod = modKeyLabel(currentPlatform())
-  const start = (message: string): void => openNewRunWith(project.id, message)
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault()
-      start(text)
-    }
-  }
-  return (
-    <section className="home-section home-newrun glass" aria-labelledby={`${id}-h`} data-testid="home-new-run">
-      <h2 id={`${id}-h`} className="home-section-title home-prompt-mark">
-        {'> new run'}
-      </h2>
-      <label htmlFor={`${id}-t`} className="home-sr">
-        What should the team build or fix?
-      </label>
-      <textarea
-        id={`${id}-t`}
-        className="home-newrun-text"
-        rows={2}
-        value={text}
-        placeholder="What should the team build or fix?"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        aria-describedby={`${id}-hint`}
-        data-testid="home-new-run-text"
-      />
-      <div className="home-newrun-actions">
-        <span className="home-quick" role="group" aria-label="Ways to start">
-          {QUICK_STARTS.filter((q) => hasRuns || q !== 'Review my last change').map((q) => (
-            <button key={q} type="button" className="home-quick-chip" onClick={() => start(q)} data-testid="home-quick">
-              {q}
-            </button>
-          ))}
-        </span>
-        <span className="home-spacer" />
-        <Button variant="primary" onClick={() => start(text)} testId="home-start-run">
-          Start run
-        </Button>
-      </div>
-      <p id={`${id}-hint`} className="home-hint">
-        Opens the New run page with your message, where you pick a model and send. {mod}+Enter does the same.
-      </p>
-    </section>
-  )
 }
 
 // ---------- running now ----------
@@ -365,7 +329,7 @@ function TodosBox({ rows, open }: { rows: TodoHomeRow[]; open: number }): ReactE
     }
   }
   return (
-    <HomeSection title="to-dos" testId="home-todos" enter={1} note={`${open} open`} action={<HomeLink onClick={() => setView('todos')} testId="home-todos-open">All to-dos</HomeLink>}>
+    <HomeSection title="to-dos" testId="home-todos" enter={1} figure={{ value: open, label: 'open', testId: 'home-todos-count' }} action={<HomeLink onClick={() => setView('todos')} testId="home-todos-open">All to-dos</HomeLink>}>
       <ul className="home-rows" aria-label="Open to-dos">
         {rows.map((r) => (
           <li key={r.id} className="home-row-line">

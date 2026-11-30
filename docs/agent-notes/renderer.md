@@ -144,6 +144,14 @@ fixes that change the notes above".
   `projects.gitSummary`; the nightly bar and the spend section exist; "Spend this month" now has a limit line from the
   project's monthly cap (no bar), because `maxMonthlyUsd` exists. Still not built: "tests passing" and "Dependencies up to date" (not recorded).
   Start boxes never start a run (`mergeDraftText` adds to the draft). A connection is never called "Connected".
+  Dashboard layout (2026-11-30, `impl-project-home.md` "Dashboard layout"): sections are `HomeSection` tiles in the
+  `.home-tiles` grid (1-4 aligned columns from the `home` container width, rows share a height, `size` lead / wide span
+  two, lead first) inside the one scroller `.home-scroll`; the box is `HomeDock`, docked under it, the shared `Composer`
+  on `newRunDraftKey` with `handoff` (Start / Enter open New run, the draft stays, never sends) and `pasteAnywhere`
+  (also on NewRunPage: an image pasted with focus outside any text field, inside `[data-paste-scope]`, joins the draft;
+  rules in `lib/composerPaste.ts`). Checked by `projectHome.test.ts`, `composerPaste.test.ts`, `e2e/home-checks.mjs`,
+  `e2e/limits-checks.mjs` (via `maintenance.mjs`) and `e2e/run-start.mjs` section P with synthetic clipboard events; a
+  real OS screenshot paste and screen-reader speech are unverified.
 - **Files / Knowledge / Usage / History / Schedules / To-dos** (`impl-data.md`): glass tiles; Files sort select
   (`outputs-sort`, `localStorage['orgai.outputsSort.<projectId>']`); Knowledge graph limit above 75 items (the 60 most
   connected, "Show all" kept per project) and the toolbar line "The team is working" with a recorded count while a run of

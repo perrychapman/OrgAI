@@ -8,7 +8,7 @@
 //   1 defaults   2 pick model / effort / permission / goal then Start   3 a start refusal keeps the draft
 //   4 widening on the start page   5 mid-run narrowing   6 mid-run widening, confirm and cancel
 //   7 ended run: saved for the next message   8 mock markers   9 keyboard pass   V sizes x themes
-import { check, cleanup, finish, launch, log, makeFixtureRepo, openProject, projectTab, removeFixture, setReduceMotion, sleep, t } from './lib.mjs'
+import { check, cleanup, finish, launch, log, makeFixtureRepo, openProject, projectTab, removeFixture, setReduceMotion, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E run start (orgai test)'
@@ -283,6 +283,51 @@ try {
     // Once that key is released a fresh Enter is allowed again (checked without sending: only the guard state is read).
     await ta.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })))
     check((await ta.inputValue()) === draft, 'E the draft is kept')
+    await ta.fill('')
+  })
+
+  // ---------- P. images pasted on the New run page ----------
+  // In the box, and anywhere on the page while no other text field has focus (Composer pasteAnywhere); a paste into
+  // another text field and a text-only paste are never taken.
+  await section('paste', async () => {
+    await mainSize(1600, 1000)
+    await reopen()
+    const ta = page.locator('.new-run .composer textarea')
+    const thumbsNow = () => page.locator('.new-run .attach-thumb').count()
+    const paste = (sel, withImage, txt = '') =>
+      page.evaluate(
+        ([s, img, tx]) => {
+          const el = s ? document.querySelector(s) : document.activeElement ?? document.body
+          const dt = new DataTransfer()
+          if (img) dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))], 'shot.png', { type: 'image/png' }))
+          if (tx) dt.setData('text/plain', tx)
+          const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+          el.dispatchEvent(ev)
+          return ev.defaultPrevented
+        },
+        [sel, withImage, txt]
+      )
+    await ta.waitFor({ state: 'visible', timeout: t(10_000) })
+    await paste('.new-run .composer textarea', true)
+    await until(async () => (await thumbsNow()) === 1, 5000)
+    check((await thumbsNow()) === 1, 'P a screenshot pasted into the New run box shows a thumbnail')
+    // Focus on a setting (a button, not a text field): the image still joins the draft.
+    await page.locator(`${START_ROW} button`).first().focus()
+    await paste(null, true)
+    await until(async () => (await thumbsNow()) === 2, 5000)
+    check((await thumbsNow()) === 2, 'P an image pasted with focus on a setting button joins the draft')
+    // Focus in another text field (the spending limit): that field keeps the paste, nothing joins the draft.
+    const limitField = page.locator(`${START_ROW} input`).first()
+    check((await page.locator(`${START_ROW} input`).count()) >= 1, 'P the settings row has a text field (the spending limit)')
+    if (await limitField.count()) {
+      await limitField.focus()
+      const cancelled = await paste(null, true, '5')
+      await sleep(400)
+      check(cancelled === false && (await thumbsNow()) === 2, 'P a paste into another text field is left to that field')
+    }
+    check((await paste('.new-run .composer textarea', false, 'plain words')) === false, 'P a text-only paste into the box is not cancelled')
+    await shot('new-run-pasted-images')
+    while ((await page.locator('.new-run .attach-item').count()) > 0) await page.getByRole('button', { name: 'Remove image 1' }).click()
     await ta.fill('')
   })
 
