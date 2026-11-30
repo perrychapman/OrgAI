@@ -503,13 +503,15 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
             <SettingsSection id={APP_SETTINGS_SECTIONS.notifications} title="Notifications">
               <SettingsCard>
                 <SettingRow
-                  title="Notify me when a run needs attention or finishes"
-                  description="Shown by your operating system while OrgAI is in the background. Choose which kinds below."
+                  id="notifications-row"
+                  title="Show notifications"
+                  description="Shown by your operating system while OrgAI is in the background. Turns every kind below on or off."
                   control={
                     <Switch
                       checked={info.notifications !== false}
-                      label="Notify me when a run needs attention or finishes"
+                      label="Show notifications"
                       testId="notifications-switch"
+                      describedBy={settingDescId('notifications-row')}
                       onChange={(notifications) => patch({ notifications }, true)}
                     />
                   }
@@ -518,10 +520,10 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   [
                     ['notifyApprovals', 'When an agent needs approval', 'A permission, a permission rule or a tool install is waiting.'],
                     ['notifyQuestions', 'When a team asks me something', 'A question, a proposal or a review is waiting, or a plan is blocked.'],
-                    ['notifyTurnEnded', 'When a turn ends', 'The team stopped and is waiting for your reply.'],
-                    ['notifyUsageLimit', 'When a usage limit pauses a run', undefined],
-                    ['notifyRunFinished', 'When a run finishes', undefined],
-                    ['notifyRunFailed', 'When a run fails', undefined],
+                    ['notifyTurnEnded', 'When the team replies and waits for me', 'The team stopped and is waiting for your reply. The run is not done.'],
+                    ['notifyUsageLimit', 'When a usage limit pauses a run', 'The run pauses and continues at the reset.'],
+                    ['notifyRunFinished', 'When a run finishes', 'The whole run or plan is done.'],
+                    ['notifyRunFailed', 'When a run fails', 'A run stopped with an error.'],
                     ['notifyScheduleFindings', 'When a schedule finds something', 'Quiet when there is nothing to report.']
                   ] as const
                 ).map(([key, title, description]) => (
@@ -529,7 +531,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                     key={key}
                     id={`notify-${key}-row`}
                     title={title}
-                    description={info.notifications === false ? 'Turn on notifications above first.' : description}
+                    description={info.notifications === false ? 'Turn on notifications above first. Your choices are kept.' : description}
                     control={
                       <Switch
                         checked={info.notifications !== false && info[key] !== false}

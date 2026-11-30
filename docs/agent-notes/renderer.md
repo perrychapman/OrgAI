@@ -1244,7 +1244,7 @@ One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-set
   captioned "(not saved)"); Enter, Space, click or "Use <mode>" saves; Bypass asks first on every save path
   (`permission-bypass-confirm`). Unattended is the "Recommended" card (the app's own default), not the board's middle one.
   Worktree isolation and merge review moved to Branches (`work-copies-section`).
-- **Runtime-backed rows (all live).** General: Notifications with seven type switches under the master switch (approval, team question, turn ended, usage
+- **Runtime-backed rows (all live).** General: Notifications with seven type switches under the master switch (approval, team question, turn ended (titled "When the team replies and waits for me"), usage
   limit, run finished, run failed, schedule finding; keys `notifyApprovals` ... `notifyScheduleFindings`, missing = on;
   the old `notifyNeedsMe` is never shown or written; checked by `e2e/connections.mjs` ids and a turn-ended save, not by eye
   in both themes) and "Play a sound"; "While OrgAI runs": open at sign-in, close
