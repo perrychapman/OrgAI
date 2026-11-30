@@ -3701,9 +3701,11 @@ export interface RunPlan {
   autoContinues: number
   updatedAt: number
   /**
-   * Plan first ('approve', RunSummary.planning): epoch ms at which the user approved this plan on its set_plan question
-   * card. Set only by set_plan in that mode and kept by update_plan; a replacing set_plan asks again. Main-owned; absent
-   * in every other mode.
+   * Plan first ('approve', RunSummary.planning): epoch ms at which the user approved this plan on its plan card. Main
+   * stamps it when the user approves through RuntimeContext.approvePlan (set_plan, or an update_plan call that adds steps
+   * or changes a step's staff). It is kept while the goal and each step's id, title and staff are unchanged
+   * (sameApprovedPlan in continuation.ts); any other write drops it and no write can introduce one. Only 'approve' runs
+   * read it. Main-owned; absent in every other mode.
    */
   approvedAt?: number
 }

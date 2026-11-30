@@ -570,6 +570,8 @@ answer the card) and logs that.
 - Main owns `approvedAt`: only `RuntimeContext.approvePlan` (the set_plan approval and the update_plan approval) stamps
   it. RunManager's `updatePlan` keeps the stored value while the goal and every step's id, title and staff are
   unchanged (`sameApprovedPlan`, so the driver's `autoContinues` bump keeps it), drops it otherwise and never adds one.
+  A continuation keeps the approved plan's approval (the continued run carries the plan it was approved with; a replacing
+  `set_plan` asks again). Checked by code reading, not by a test.
 - An active plan without `approvedAt` in this mode is no plan to the driver (`drivablePlan`): `nextNudge` and the
   `ContinuationDriver` send at most the one set-plan nudge, never a `continue` or `ready` nudge, and the plan tools
   print no "Ready now" lines for it. A blocked or done plan is left as it is.

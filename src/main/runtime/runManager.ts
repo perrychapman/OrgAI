@@ -2298,6 +2298,7 @@ export class RunManager {
     }
     for (const line of carried?.logs ?? []) emit({ type: 'log', runId: summary.id, level: line.level, message: line.message })
     if (droppedEffort) emit({ type: 'log', runId: summary.id, level: 'warn', message: `This model does not take the ${droppedEffort} effort level, so the run uses its default effort.` })
+    // A continued run carries its plan with the approval it had, because it is the plan the user approved; a replacing set_plan asks again.
     if (carriedPlan && kind === 'work') emit({ type: 'plan.updated', runId: summary.id, plan: { ...structuredClone(carriedPlan), autoContinues: 0 } })
     // Advisory title from the fast model; never awaited, never fails the run.
     // The harness's own resume message is never titled (the continued run's title is carried instead).
@@ -2319,7 +2320,8 @@ export class RunManager {
     // Plan first 'approve': RunPlan.approvedAt is main-owned. Only approvePlan (the user's answer on the plan card) stamps
     // it; updatePlan keeps the stored value while the goal and every step's id, title and staff are unchanged and drops it
     // otherwise, so no other caller can set, carry over or invent an approval. The continuation driver's autoContinues bump
-    // changes none of those, so it keeps the approval.
+    // changes none of those, so it keeps the approval. A continued run carries its plan with the approval it had, because
+    // it is the plan the user approved; a replacing set_plan asks again.
     const storePlan = async (plan: RunPlan, approved: boolean): Promise<void> => {
       const previous = active.record.plan
       const next = structuredClone(plan)
