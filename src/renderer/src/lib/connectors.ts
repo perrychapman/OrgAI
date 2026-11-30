@@ -53,8 +53,8 @@ export function accessWords(v: Pick<ConnectorVariant, 'readOnly'>): string {
 /** One sentence under the variant choice, in plain words. */
 export function variantExplain(v: Pick<ConnectorVariant, 'readOnly'>): string {
   return v.readOnly
-    ? 'Agents can look things up but cannot create, edit or delete anything. This is the safe default.'
-    : 'Agents can also create, edit or delete things in your account. Only pick this if you want them to act for you.'
+    ? 'Agents can look things up but cannot create, edit or delete anything.'
+    : 'Agents can also create, edit or delete things in your account.'
 }
 
 /** The variant to preselect: the connector's default. */
@@ -385,9 +385,9 @@ export function dialogLead(ease: ConnectorEase): string {
     case 'none':
       return 'No sign-in needed.'
     case 'token':
-      return 'Paste a token from the service. It stays encrypted on this computer.'
+      return 'Paste a token. It stays encrypted here.'
     case 'ownApp':
-      return 'About 10 minutes, once. This service needs an app you create yourself.'
+      return 'About 10 minutes, once. Needs an app you create yourself.'
   }
 }
 
@@ -944,7 +944,7 @@ export function customNote(origin: 'kit' | undefined): string {
 
 /** The line on the preset form when the service is already added. */
 export const PRESET_ADDED_NOTE =
-  'Changes apply the next time it is added. The added service keeps its current settings until you remove and add it again.'
+  'Changes apply the next time it is added. Added services keep their settings.'
 
 /** Whether another preset still fits. */
 export function canAddPreset(count: number): boolean {

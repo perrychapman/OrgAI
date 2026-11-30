@@ -60,3 +60,12 @@ built from `lib/usagePage.ts`), so the cuts are in the stacked notes.
 - Knowledge: empty states, the detail placeholder and the run panel empty lines shortened.
 - Assertions updated: `usagePage`, `usageSpend`, `usageEfficiency`, `usagePacing`, `outputVersions` and
   `knowledgePossible` unit tests; `e2e/usage-app.mjs`, `outputs.mjs`, `outputs-versions.mjs`.
+
+### Group B2 (AI providers, Tools and services, skills, import)
+
+Roughly 60 strings shortened and 6 removed across `components/connections`, `connectors`, `mcp`, `skills`, `import`
+and `lib/connectors.ts`: page and section descriptions, empty states, dialog descriptions, field hints in the preset
+form, "stored encrypted" notes (now "Stored encrypted here. Never shown again."), disconnect and remove captions.
+Kept as is: secret, spend and trust facts, `BRIDGED_NOTE`, the "Left empty:" proxy hints, "Values you entered stay"
+(`per-project.mjs` asserts it) and "Until you choose roles" (`skills.mjs`). e2e assertions updated in
+`connections.mjs` (proxies empty state).

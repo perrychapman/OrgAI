@@ -96,7 +96,7 @@ export function UseInProjectDialog({
       open
       onClose={busy ? () => undefined : onClose}
       title={role ? `Add ${info.connector.name} for ${role.name}` : `Use ${info.connector.name} in this project`}
-      description={role ? `${connectorAccess(info)}. Only ${role.name} gets it. You can change this later.` : `${connectorAccess(info)}. Pick which roles may use it. You can change this later.`}
+      description={role ? `${connectorAccess(info)}. Only ${role.name} gets it.` : `${connectorAccess(info)}. Pick which roles may use it.`}
       size="md"
       testId="connector-use-dialog"
       footer={
@@ -335,8 +335,7 @@ function ConnectedServiceRow({
           title={`Stop using ${connector.name} here?`}
           body={
             <p>
-              {loseRoles.length > 0 ? `${loseRoles.map((r) => r.name).join(', ')} will lose ${connector.name} right away.` : 'No roles use it.'} The service
-              stays connected in App settings.
+              {loseRoles.length > 0 ? `${loseRoles.map((r) => r.name).join(', ')} will lose ${connector.name} right away.` : 'No roles use it.'} It stays connected in App settings.
             </p>
           }
           confirmLabel="Unlink service"

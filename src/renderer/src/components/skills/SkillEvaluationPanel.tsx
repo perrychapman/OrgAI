@@ -188,7 +188,7 @@ export default function SkillEvaluationPanel({
         </summary>
         <div className="skill-eval-body">
           {!report ? (
-            <p className="muted">Use Evaluate skills to check this project. It works with suggestions turned off.</p>
+            <p className="muted">Use Evaluate skills to check this project.</p>
           ) : (
             <>
               <p className="muted">

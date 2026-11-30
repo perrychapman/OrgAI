@@ -134,7 +134,7 @@ function Results({
   if (load.state === 'idle')
     return (
       <div className="stack-2">
-        <p className="muted">Type a name or capability to search the registry, or start with one of these.</p>
+        <p className="muted">Search by name or capability, or start here.</p>
         <div className="row gap-2 mcp-suggest">
           {REGISTRY_SUGGESTIONS.map((q) => (
             <Button key={q} size="sm" onClick={() => onSuggest(q)}>
@@ -429,7 +429,7 @@ function Detail({
           ))}
           {missing.length > 0 && (
             <Banner tone="warning">
-              {missing.map((m) => m.name).join(', ')} {missing.length === 1 ? 'is' : 'are'} required and not set. You can add the server now and set it later.
+              {missing.map((m) => m.name).join(', ')} {missing.length === 1 ? 'is' : 'are'} required and not set. You can set it later.
             </Banner>
           )}
         </fieldset>

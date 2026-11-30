@@ -189,7 +189,7 @@ export default function PresetForm({
       open
       onClose={() => void requestClose()}
       title={preset ? `Edit ${clampText(preset.name, 40)}` : 'Add a preset'}
-      description="Describe how to reach the service. Secret values are entered when you add it, never here."
+      description="Secrets are entered when you add the service, never here."
       size="lg"
       testId="preset-form"
       footer={
@@ -227,11 +227,11 @@ export default function PresetForm({
 
         {locked && (
           <p className="muted" data-testid="preset-locked-note">
-            This preset has settings this form cannot edit; they are kept as they are.
+            Some settings here cannot be edited and are kept as they are.
           </p>
         )}
 
-        <Field id={fid('name')} label="Name" hint="Shown on the tile." error={err('name')}>
+        <Field id={fid('name')} label="Name" error={err('name')}>
           {(d) => (
             <Input
               id={fid('name')}
@@ -246,7 +246,7 @@ export default function PresetForm({
             />
           )}
         </Field>
-        <Field id={fid('description')} label="What it does" hint="One line, shown under the name." error={err('description')}>
+        <Field id={fid('description')} label="What it does" hint="One line." error={err('description')}>
           {(d) => (
             <Input
               id={fid('description')}
@@ -267,7 +267,7 @@ export default function PresetForm({
             </div>
           )}
         </Field>
-        <Field id={fid('aliases')} label="Search words (optional)" hint="Other names people might search for, separated by commas." error={err('aliases')}>
+        <Field id={fid('aliases')} label="Search words (optional)" hint="Separated by commas." error={err('aliases')}>
           {(d) => (
             <Input
               id={fid('aliases')}
@@ -303,7 +303,7 @@ export default function PresetForm({
         </div>
         {stdio ? (
           <>
-            <Field id={fid('command')} label="Command" hint="Runs on this computer each time an agent uses it. Pin exact versions." error={err('command')}>
+            <Field id={fid('command')} label="Command" hint="Runs on this computer. Pin exact versions." error={err('command')}>
               {(d) => (
                 <Input
                   id={fid('command')}
@@ -392,7 +392,7 @@ export default function PresetForm({
                 )}
               </Field>
               {!stdio && (
-                <Field id={fid('tokenPrefix')} label="Prefix (optional)" hint="Put before the token, such as Bearer.">
+                <Field id={fid('tokenPrefix')} label="Prefix (optional)" hint="Such as Bearer.">
                   {(d) => (
                     <Input
                       id={fid('tokenPrefix')}
@@ -408,7 +408,7 @@ export default function PresetForm({
                   )}
                 </Field>
               )}
-              <Field id={fid('tokenHelp')} label="Where to get it (optional)" hint="Must start with https://. Shown as a link when someone adds the service." error={err('tokenHelp')}>
+              <Field id={fid('tokenHelp')} label="Where to get it (optional)" hint="Must start with https://." error={err('tokenHelp')}>
                 {(d) => (
                   <Input
                     id={fid('tokenHelp')}
@@ -476,12 +476,12 @@ export default function PresetForm({
               {stdio ? 'Add variable' : 'Add header'}
             </Button>
           </div>
-          <p className="hint">Values here are saved with the preset and travel in a practice kit. Do not put secrets here.</p>
+          <p className="hint">Saved with the preset and shared in a practice kit. No secrets here.</p>
         </fieldset>
 
         <fieldset className="preset-set" data-testid="preset-variants">
           <legend>Access options</legend>
-          <p className="hint">Offer a read-only option first if the service has one. People pick an option when they add the service.</p>
+          <p className="hint">Put a read-only option first if there is one.</p>
           {draft.variants.map((v, i) => {
             const n = v.label.trim() || `option ${i + 1}`
             const e = err(`variant:${v.rid}`)

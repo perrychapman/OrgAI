@@ -468,7 +468,7 @@ try {
     await proxyCard(n).waitFor({ timeout: 10_000 })
   }
   check((await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()) === 2 && (await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 0, 'a fresh profile lists the two built-in tiles')
-  check(/No proxies yet\. Add one to route Claude, GPT and other models through a gateway you run\./.test((await page.locator('[data-testid=proxies-empty]').textContent()) ?? ''), 'the empty state is worded as specced')
+  check(/No proxies yet. Add one to route models through your gateway./.test((await page.locator('[data-testid=proxies-empty]').textContent()) ?? ''), 'the empty state is worded as specced')
   check(/Proxies \(0\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group heading counts 0 proxies')
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.
@@ -617,7 +617,7 @@ try {
   await pickProxy('Mock gateway')
   await mg.locator('[data-testid=proxy-remove-reason]').waitFor({ timeout: 8000 })
   const reason = (await mg.locator('[data-testid=proxy-remove-reason]').textContent()) ?? ''
-  check(reason.includes(NAME) && /will not remove it while they use it/.test(reason), 'Remove names the projects that use the proxy', reason)
+  check(reason.includes(NAME) && /Move those projects to another connection first/.test(reason), 'Remove names the projects that use the proxy', reason)
   check((await mg.locator('[data-testid=proxy-remove]').getAttribute('aria-disabled')) === 'true', 'Remove proxy is inert while a project uses it')
   await mg.locator('[data-testid=proxy-remove]').click({ force: true })
   check((await page.locator('[data-testid=proxy-remove-confirm]').count()) === 0, 'clicking the inert Remove opens nothing')

@@ -156,7 +156,7 @@ function ImportRow({
       {(item.modelReason === 'default' || item.modelReason === 'inherit' || (item.tier && item.modelReason === 'tier') || spend) && (
         <p className="hint import-hints">
           {item.modelReason === 'default' && <span>Not recognised, so the Standard model was used. </span>}
-          {item.modelReason === 'inherit' && <span>Inherit means it uses its parent&apos;s model. </span>}
+          {item.modelReason === 'inherit' && <span>Uses its parent&apos;s model. </span>}
           {item.tier && item.modelReason === 'tier' && <span>Mapped to your {PLAIN_TIER_WORD[item.tier]} model. </span>}
           {spend && <span data-testid="import-spend">{spend}</span>}
         </p>
@@ -209,7 +209,7 @@ function ImportRow({
             {full}
           </pre>
           <p className="hint">
-            {hidden > 0 ? `${hidden} more characters. ` : ''}The full prompt is imported as-is. You can edit it afterwards in the role inspector.
+            {hidden > 0 ? `${hidden} more characters. ` : ''}The full prompt is imported as-is.
           </p>
         </div>
       )}
@@ -614,7 +614,7 @@ export default function ImportAgentsDialog({
                 )}
                 {preview && preview.instructionFiles.length > 0 && (
                   <Banner tone="info">
-                    <span className="mono">{preview.instructionFiles.join(', ')}</span> holds project instructions. The Architect reads them; they do not become roles.
+                    <span className="mono">{preview.instructionFiles.join(', ')}</span> holds project instructions. The Architect reads them. They do not become roles.
                   </Banner>
                 )}
                 {preview && (
@@ -628,8 +628,8 @@ export default function ImportAgentsDialog({
                       </Button>
                     </div>
                     <p className="hint">
-                      Each model becomes one of {mock ? "the connection's tiers (mock adapter)" : `${connectionLabel(preview.connection)}'s tiers`}
-                      {flat ? '; roles without a hierarchy report to the orchestrator' : ''}. Change either below.
+                      Models map to {mock ? "the connection's tiers (mock adapter)" : `${connectionLabel(preview.connection)}'s tiers`}
+                      {flat ? '. Roles without a hierarchy report to the orchestrator' : ''}. Change either below.
                     </p>
                     <ul className="import-roles" aria-busy={loading}>
                       {preview.items.map((item, i) => (

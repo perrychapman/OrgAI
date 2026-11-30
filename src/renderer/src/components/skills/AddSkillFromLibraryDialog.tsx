@@ -117,8 +117,7 @@ export default function AddSkillFromLibraryDialog({
       ) : available.length === 0 && !loadError ? (
         <div className="stack-2" data-testid="skill-link-empty">
           <p className="muted">
-            {all.length === 0 ? 'The skill library is empty.' : 'Every library skill is already in this project.'} Skills you add to the library show up here.
-          </p>
+            {all.length === 0 ? 'The skill library is empty.' : 'Every library skill is already in this project.'}          </p>
           <div>
             <Button size="sm" icon={BookOpen} testId="skill-link-open-library" onClick={onOpenLibrary}>
               Open the skill library

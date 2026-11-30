@@ -139,7 +139,7 @@ export default function SkillImportControls({
           {notice.withoutRoles.length > 0 && (
             <p data-testid="skill-import-no-roles">
               {notice.withoutRoles.length === 1 ? `${notice.withoutRoles[0]} has` : `${notice.withoutRoles.length} skills have`} no roles yet, so no agent loads{' '}
-              {notice.withoutRoles.length === 1 ? 'it' : 'them'}. Choose roles on the {notice.withoutRoles.length === 1 ? 'skill' : 'skills'} below.
+              {notice.withoutRoles.length === 1 ? 'it' : 'them'}. Choose roles below.
             </p>
           )}
           {notice.dropped.length > 0 && (

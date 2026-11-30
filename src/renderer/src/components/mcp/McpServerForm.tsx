@@ -319,8 +319,8 @@ export default function McpServerForm({
         <legend>{transport === 'stdio' ? 'Environment variables' : 'Headers'}</legend>
         {transport !== 'stdio' && (
           <p className="muted" data-testid="mcp-header-guidance">
-            Servers that sign you in with OAuth are authorized from their row after you save, so no header is needed. To use a static token
-            instead, add a secret header named <span className="mono">Authorization</span> with the value <span className="mono">Bearer your-token</span>.
+            OAuth servers are authorized from their row after you save. For a static token, add a secret header
+            <span className="mono"> Authorization</span> with <span className="mono">Bearer your-token</span>.
           </p>
         )}
         {rows.length === 0 && <p className="muted">{transport === 'stdio' ? 'No environment variables.' : 'No headers.'}</p>}
@@ -413,11 +413,10 @@ export default function McpServerForm({
               checked={perSecrets}
               onChange={setPerSecrets}
               testId="mcp-per-project-secrets"
-              description="The library then holds no secret values for this server."
+              description="The library holds no secret values for it."
             />
             <p className="muted" id={`${baseId}-per-h`} data-testid="mcp-per-project-hint">
-              Per project: each project that uses this server enters its own value, for example a client&apos;s own sign-in or address. Projects without it cannot
-              start the server.
+              Each project enters its own value. Projects without one cannot start the server.
             </p>
           </>
         )}
@@ -431,7 +430,7 @@ export default function McpServerForm({
         </fieldset>
       )}
 
-      <p className="muted">{editing ? 'Use Test on the server row to check the saved configuration.' : 'Save first to test.'}</p>
+      <p className="muted">{editing ? 'Test it from the server row.' : 'Save first to test.'}</p>
       {dialog}
     </Dialog>
   )

@@ -134,7 +134,7 @@ export default function SkillLibrarySection(): ReactElement {
           <div className="card-block mcp-empty">
             <Icon icon={BookOpen} size="lg" />
             <strong>No skills yet</strong>
-            <p className="muted">Write a skill here, or add a folder that holds a SKILL.md.</p>
+            <p className="muted">Write a skill, or add a folder with a SKILL.md.</p>
           </div>
         ) : (
           <SettingsGallery
@@ -419,7 +419,7 @@ function LibraryForm({
         onClose={() => void requestClose()}
         size="lg"
         title={editing ? `Edit ${editing.entry.name}` : 'New skill'}
-        description="A skill is a SKILL.md: a name, when to use it, and the instructions."
+        description="A name, when to use it, and the instructions."
         testId="skill-library-form"
         footer={
           <>
