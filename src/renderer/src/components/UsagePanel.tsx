@@ -15,7 +15,7 @@ import { Cost } from './ui/Cost'
 import { Icon } from './ui/Icon'
 import { Button } from './ui/Button'
 
-const LEGACY_NOTE = 'Recorded before usage tracking, so these numbers are approximate.'
+const LEGACY_NOTE = 'Recorded before usage tracking: approximate.'
 
 function Stat({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }): ReactElement {
   return (
@@ -334,7 +334,7 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
       ) : (
         <>
           <p className="panel-note" data-testid="usage-legacy">
-            Run totals are not available for this run. The agents below are approximate.
+            No run totals. Agent figures below are approximate.
           </p>
           <dl className="usage-grid">
             <Stat label="Cost">

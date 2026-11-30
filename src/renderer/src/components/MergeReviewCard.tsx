@@ -45,7 +45,7 @@ export default function MergeReviewCard({ runId, review, onDecide }: Props): Rea
             {review.branch}
           </code>
         }
-        helper="Merge brings these changes into the main checkout. Hold keeps the branch for later (maintenance panel or the orchestrator's retry). Discard deletes it."
+        helper="Merge into the main checkout, hold the branch for later, or discard it."
         primary={
           <Button variant="primary" size="sm" disabled={busy} onClick={() => decide({ behavior: 'merge' })}>
             Merge

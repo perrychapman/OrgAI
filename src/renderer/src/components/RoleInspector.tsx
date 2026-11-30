@@ -137,7 +137,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
       const text =
         res.error === 'save'
           ? `The project could not be saved, so connections still name the old slug "${s.slug}". ${who} keeps its connections.`
-          : `${res.left === 1 ? '1 connection still names' : `${res.left} connections still name`} the old slug "${s.slug}": a role given that slug later would get ${res.left === 1 ? 'it' : 'them'}. Removing ${res.left === 1 ? 'it' : 'them'} from ${shown ? 'this role' : who} and granting again cleans that up.`
+          : `${res.left === 1 ? '1 connection still names' : `${res.left} connections still name`} the old slug "${s.slug}". Remove and grant ${res.left === 1 ? 'it' : 'them'} again on ${shown ? 'this role' : who} to fix this.`
       // One place for the failure, whether or not the user switched role (or project): the view's notice row (review L).
       settleErrorRef.current?.(text)
     })
@@ -204,12 +204,8 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
               id={id('description')}
               value={seeded ? '' : role.description}
               placeholder={SEEDED_DESCRIPTION}
-              aria-describedby={id('description-help')}
               onChange={(v) => patch({ description: v })}
             />
-            <span className="re-hint" id={id('description-help')}>
-              The lead reads this to decide when to hand work over.
-            </span>
           </div>
         </section>
 
@@ -237,7 +233,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
                 </li>
               ))}
             </ul>
-            <span className="re-hint">Reference folders stay read only for every role.</span>
+            <span className="re-hint">Reference folders are read only.</span>
           </section>
         )}
 
@@ -274,7 +270,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
               onChange={(v) => patch({ prompt: v })}
             />
             <span className="re-hint" id={id('prompt-help')}>
-              Responsibilities, the roles it can delegate to and the project brief are added when it runs.
+              Responsibilities, delegates and the brief are added at run time.
             </span>
           </div>
           <div className="field">
@@ -328,7 +324,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
               <>
                 <span className="field-label">Reports to</span>
                 <p className="re-static" data-testid="role-reports-to-root">
-                  Top of the team. It does not report to anyone.
+                  Top of the team.
                 </p>
               </>
             ) : (
@@ -403,7 +399,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
                 }}
               />
               <span className="re-hint" id={id('slug-help')}>
-                Used in .orgai/ files and when a manager starts this role. It follows the name unless you edit it.
+                Follows the name unless you edit it.
               </span>
               {slugError && (
                 <span className="field-error" id={id('slug-error')} role="alert" data-testid="role-slug-error">
@@ -422,7 +418,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
                 onChange={setMustPass}
                 testId="role-must-pass"
                 label={manager ? `${manager.name} must always involve this role before finishing` : 'Its manager must always involve this role before finishing'}
-                description={manager ? `Each time one of ${manager.name}'s agents completes work, it hands the result to this role. Saved on ${manager.name}.` : undefined}
+                description={manager ? `Saved on ${manager.name}.` : undefined}
               />
             )}
             {engagement && ROLE_KNOWLEDGE_WRITE_SUPPORTED && (

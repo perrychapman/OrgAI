@@ -44,3 +44,44 @@ update assertions in the same change. Prefer a test id to a text match when rewr
 ## Implementation notes
 
 (appended by each group)
+
+### Group A: shell, run view, decision cards, canvas, shared copy modules (2026-11-30)
+
+Cut or shortened about 75 strings (roughly 15 removed outright, 60 shortened) across the run view, cards, banners and
+shared copy modules. What changed:
+
+- Run view: the Plan tab empty note, History empty and filtered-empty lines, Run actions tooltips (Interrupt, End
+  session, Org retrospective: the settings path dropped, the spend word kept), the setup-done banner, the run tab "+"
+  tooltip, sessions and permission chip tooltips, Transcript empty note, Usage panel notes, the Trends empty state and
+  hatch note, the account popover mock line and the five-hour line.
+- Cards: Merge review helper, Rule request scope list (the Deny bullet that restated the button is gone), the MCP
+  install card (the helper no longer repeats the warning banner; run-only cards have no helper; shorter scope lines),
+  the always-allow receipt, proposal apply notes (org chart, schedules), the org chart effect line and roster note
+  (`lib/proposalNext.ts`).
+- Run hold card: option details and the four confirmation bodies are two sentences at most; each still says it can
+  spend, that work is kept, and that project limits still apply. The paused text (`lib/runHold.ts`) is two short
+  sentences.
+- Team role editor: the description hint (the placeholder says it), the root's "does not report" clause, the slug
+  hint, the must-involve description (now "Saved on <manager>."); the `aria-describedby` to the deleted hint is gone.
+- Run settings: effort and model help, the bypass and widening confirmation bodies (dropped "Open approval cards stay
+  open" and "Nothing is checked", folded into "skips every prompt and check"), the live permission footer, the rerun
+  note, the model list load error.
+- Banners and misc: offline, sign-in and update banners, command palette no-results, canvas "Applies across the app",
+  office empty state and message log empty state, the canvas fold tooltip, remap preview footer, secret clear dialog,
+  provider auth hints, saved-rule examples, ignored-rules note, `settingsCopy.ts` Learn-more texts, the plan guard line
+  and the engagement worktree states.
+
+- On request from the other groups: `settingsCopy.ts` descriptions (plan guard, five-hour share, subagent depth;
+  keep runs, concurrent subagents and run messaging were already one short line), `roleStaffing.ts` staffing, goal
+  and review lines, `roleConnection.ts` `BRIDGED_NOTE` ("cannot be messaged" kept), `agentImport.ts`
+  `templateChoiceHint`, `weekRecap.ts` `AGENT_TIME_TOOLTIP`, and `secretNotices.ts` vault bodies and
+  `START_OVER_WARNING` (renderer-only text; main imports only `appSecretReason`; the move-aside and outdated-copies
+  facts stay).
+
+Kept on purpose: every spend, permission, irreversibility and "unknown cost" fact; the shared `permissionCopy.ts`
+card sentences and folder trust copy (security-reviewed wording, unit-tested); the Factory Floor fallback notices
+(exact spec copy asserted by `factory-floor.mjs`); live model switch status lines (asserted by `model-switch.mjs`).
+
+Left because a held e2e script asserts them: "Every run in this range: work, setup, Ask and saved chats."
+(`engagement2.mjs`, Trends scope line) and `MAINTENANCE_ENGAGEMENT_LINE` (`engagement.mjs`). The inline setup lead in
+`NewRunPage.tsx` (held file) still has the long wording that `projectKindCopy.ts` `setupLead` now shortens.

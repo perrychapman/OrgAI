@@ -186,22 +186,22 @@ export const PROJECT_REVIEW_OPTIONS: ProjectChoice<ReviewPolicy>[] = [
 /** One-line plain explanations of what each project setting changes. */
 export function projectStaffingText(mode: StaffingMode): string {
   return mode === 'auto'
-    ? "The orchestrator picks each report's tier and effort per task, never above the ceiling set on its role."
-    : "Every agent runs on its role's model and effort exactly as configured."
+    ? "Tier and effort picked per task, never above the role's ceiling."
+    : "Each agent runs exactly as its role is configured."
 }
 export function projectGoalText(goal: StaffingGoal): string {
   return goal === 'speed'
-    ? 'Treats every step as urgent: higher tiers sooner, at a higher cost.'
+    ? 'Higher tiers sooner, at a higher cost.'
     : goal === 'cost'
-      ? 'Treats no step as urgent: the cheapest tier that does the job.'
-      : 'Spends more on the steps that decide how long the run takes and saves on the rest.'
+      ? 'The cheapest tier that does the job.'
+      : 'Spends more only on the steps that set the run’s length.'
 }
 export function projectReviewText(policy: ReviewPolicy): string {
   return policy === 'always'
-    ? 'The orchestrator asks for a review after every change.'
+    ? 'A review after every change.'
     : policy === 'never'
-      ? 'The orchestrator asks for a review only when a required report demands one.'
-      : 'A review is asked for when a role or the brief demands it, the change is sensitive or large, or checks failed once.'
+      ? 'A review only when a required report demands one.'
+      : 'A review when a role or the brief asks, the change is sensitive or large, or checks failed.'
 }
 
 export interface ProjectStaffingView {

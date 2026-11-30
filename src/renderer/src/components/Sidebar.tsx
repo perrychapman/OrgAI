@@ -774,7 +774,7 @@ export default function Sidebar({
             <div className="account-pop">
               <div className="account-pop-title">{account.label}</div>
               {account.title && <p className="account-pop-note">{account.title}</p>}
-              {mockAdapter ? <p className="account-pop-note">Runs use scripted data. No plan limits apply. No spend is tracked.</p> : <UsageMeter current={current} />}
+              {mockAdapter ? <p className="account-pop-note">Scripted runs: no plan limits, no spend tracked.</p> : <UsageMeter current={current} />}
               <Button
                 size="sm"
                 variant="ghost"
@@ -808,7 +808,7 @@ export default function Sidebar({
             label: 'Close',
             icon: X,
             testId: 'nav-run-menu-close',
-            title: 'Ends the run\'s session and hides its tab. It stays in History.',
+            title: 'Ends the session and hides the tab. It stays in History.',
             onSelect: () => void closeRunRow(t.runId)
           }
         ]}

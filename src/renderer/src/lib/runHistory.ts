@@ -290,7 +290,7 @@ export function filesNote(phase: OutputsPhase, count: number): string | null {
 }
 
 /** Shown beside "Run it again": what the new request does and does not take from the old run. */
-export const RERUN_NOT_CARRIED = 'Model, effort, permission mode, goal and images are not carried over: the run uses this project as it is set up now.'
+export const RERUN_NOT_CARRIED = 'Uses the project’s current settings. Model, effort, permission mode, goal and images are not carried over.'
 
 export type RerunPlan = { ok: true; text: string; mode: 'team' | 'ask' } | { ok: false; reason: string }
 
@@ -304,7 +304,7 @@ export function rerunPlan(run: Pick<RunSummary, 'kind' | 'quick' | 'prompt' | 'p
   const text = run.prompt.trim()
   if (!text) return { ok: false, reason: 'This run has no request to repeat.' }
   if (!selectedProjectId) return { ok: false, reason: 'Open the project first.' }
-  if (run.projectId !== selectedProjectId) return { ok: false, reason: 'This run belongs to another project. Open that project to run it again.' }
+  if (run.projectId !== selectedProjectId) return { ok: false, reason: 'Open this run’s project to run it again.' }
   return { ok: true, text, mode: run.team === 'single' ? 'ask' : 'team' }
 }
 

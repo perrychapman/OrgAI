@@ -46,7 +46,7 @@ export function useModelCatalog(open: boolean): ModelCatalog {
         if (!active) return
         setModels(results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])))
         const failed = results.flatMap((result, index) => (result.status === 'rejected' ? [connectionLabel(connected[index].connection.id)] : []))
-        if (failed.length) setError(`Could not load models from ${failed.join(', ')}. Retry loading to see those models.`)
+        if (failed.length) setError(`Could not load models from ${failed.join(', ')}. Retry loading.`)
       })
       .catch((e: unknown) => {
         if (active) setError(`Could not load connections: ${messageOf(e)}`)

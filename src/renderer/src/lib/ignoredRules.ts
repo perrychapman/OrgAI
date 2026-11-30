@@ -6,8 +6,8 @@ import type { IgnoredPermissionRule } from '@shared/types'
 import { hasHidden, showHidden } from './hiddenChars'
 
 export const IGNORED_TITLE = 'Not used'
-export const IGNORED_NOTE = 'OrgAI no longer uses rules this broad or unreadable. They stay in the file until you remove them.'
-export const IGNORED_CUT_TEXT = 'This rule is too long to remove here. Edit the rules file to remove it.'
+export const IGNORED_NOTE = 'OrgAI ignores rules this broad or unreadable. They stay in the file until you remove them.'
+export const IGNORED_CUT_TEXT = 'Too long to remove here. Edit the rules file instead.'
 export const IGNORED_REMOVED = 'Removed the rule.'
 
 /** The list as a safe array: anything that is not an array of rule objects with text becomes []. */

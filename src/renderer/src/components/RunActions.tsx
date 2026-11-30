@@ -64,10 +64,10 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
   }, [canSave, canRetro])
   if (!summary) return null
   if (!sessionOpen && !canRetro && !canSave) return null
-  const interruptHelp = 'Stops the current turn. The session stays open.'
+  const interruptHelp = 'Stops this turn. The session stays open.'
   // Optional: a session never has to be ended to leave it, hide its tab or come back; a new message continues an ended one.
-  const endHelp = 'Optional. Ends the session and stops all of its agents. Hiding the tab of an idle run ends it too; a working run keeps going when hidden.'
-  const retroHelp = `Have the Architect (${setupModel}, set in App settings > General) review this run and revise the org chart where roles struggled. Starts a session (${mock ? 'mock, no tokens' : 'spends tokens'}).`
+  const endHelp = 'Optional. Stops the session and all its agents.'
+  const retroHelp = `The Architect (${setupModel}) reviews this run and revises the org chart. ${mock ? 'Mock, no tokens.' : 'Spends tokens.'}`
   return (
     <div className="run-actions" role="group" aria-label="Run actions" data-testid="run-actions">
       {sessionOpen && (
@@ -87,7 +87,7 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
         </>
       )}
       {canSave && (
-        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' : (promote.reason ?? '')}>
+        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' :(promote.reason ?? '')}>
           {promote.ok ? (
             <Button size="sm" variant="primary" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" title="Save this chat as a project in its folder" onClick={() => setSaving(true)}>
               <span className="run-act-label run-act-collapse">Save as project</span>

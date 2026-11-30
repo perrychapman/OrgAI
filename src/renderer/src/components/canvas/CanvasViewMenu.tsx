@@ -129,7 +129,7 @@ export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFi
         }
         if (plan.hideFinished) {
           rows.push(
-            <div className="canvas-view-row" data-testid="view-fold-row" key="fold" title="Folds finished agents into one node under the agent still shown above them. Turn off to show every agent; turn on again to fold everything back.">
+            <div className="canvas-view-row" data-testid="view-fold-row" key="fold" title="Folds finished agents into one node under their parent.">
               <span className="canvas-view-label" data-testid="view-fold-label" aria-hidden="true">
                 Hide finished agents{fold.checked && fold.hidden ? ` (${fold.hidden})` : ''}
               </span>

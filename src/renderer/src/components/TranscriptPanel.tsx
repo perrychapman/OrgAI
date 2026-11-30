@@ -607,7 +607,7 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
       )}
       {tab === 'transcript' && !(finished && !agent) && (
         <TabPanel idPrefix={idPrefix} id="transcript" value={tab} className={`transcript${agent && !isConversation ? ' timeline' : ''}`}>
-          {!agent && !usingFallback && <p className="panel-note">Select an agent on the chart to read its transcript.</p>}
+          {!agent && !usingFallback && <p className="panel-note">Select an agent to read its transcript.</p>}
           {(agent || usingFallback) && visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
           {feed && lead}
           {rows}

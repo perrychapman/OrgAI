@@ -180,7 +180,7 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       return {
         tag: '',
         title: newLabel,
-        tooltip: virtual ? `${newLabel}: a blank page to start over. The other sessions keep going.` : 'New run: a blank page for a new task. The other runs keep going.',
+        tooltip: virtual ? `${newLabel}. Other sessions keep going.` : 'New run. Other runs keep going.',
         label: draftOnPage ? `${newLabel}. Has an unsent draft.` : newLabel,
         tone: 'none',
         word: '',

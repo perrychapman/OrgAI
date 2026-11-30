@@ -289,8 +289,8 @@ export default function PermissionRulesPanel({ project, onRulesChange }: { proje
             <div className="rule-examples-body">
               <span className="settings-card-hint">
                 {location === 'app'
-                  ? 'A whole tool or all tools of a connected server. These rules take effect in open runs too.'
-                  : 'A command prefix (both forms below), an exact command, a whole tool or all tools of an MCP server. Prefix, exact, whole-tool and server rules take effect in open runs too; other patterns from the next run. A command joined with && needs every step covered.'}
+                  ? 'A whole tool or all tools of a connected server.'
+                  : 'A command prefix, an exact command, a whole tool or an MCP server. Each step of a && command must be covered.'}
               </span>
               <div className="chip-row" role="group" aria-label="Rule examples">
                 {ruleExamples(location).map((ex) => (

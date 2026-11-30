@@ -76,7 +76,7 @@ export function weekRecap(summaries: readonly RecapRun[], _projects: readonly { 
 }
 
 /** The tooltip and description of the Agent time card. Never the same thing as Usage's Wall time. */
-export const AGENT_TIME_TOOLTIP = 'Time agents spent working on your runs this week. Time a run was idle or waiting on you is left out, and parallel agents are not added together. Not the same as Wall time on Usage, which counts the whole time a run was open.'
+export const AGENT_TIME_TOOLTIP = 'Time agents spent working this week, without idle or waiting time. Parallel agents are not added together. Not the same as Wall time on Usage.'
 
 /** The tooltip and description of the Decisions card. */
 export const DECISIONS_TOOLTIP = 'Decision cards agents asked of you in runs that started this week: permissions, questions, proposals.'

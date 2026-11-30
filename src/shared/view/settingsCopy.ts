@@ -19,7 +19,7 @@ export interface SettingCopy {
 export const SETTINGS_COPY = {
   permissionMode: {
     label: 'Permission mode',
-    more: "Unattended lets the model's safety check decide each call and asks only when it is unsure. Saved permission rules never ask. Other modes show approval cards in the live view."
+    more: "Unattended lets the model's safety check decide each call and asks only when unsure. Saved rules never ask. Other modes show approval cards."
   },
   costCap: {
     label: 'Estimated-cost cap per run',
@@ -34,13 +34,13 @@ export const SETTINGS_COPY = {
   isolateWriters: {
     label: 'Isolate writers in worktrees',
     description: 'Writers work in their own git copy.',
-    more: 'When a report finishes, the harness commits its changes and merges them into the main checkout. Conflicts go back to the orchestrator. Needs a git repository.'
+    more: 'A finished report’s changes are committed and merged into the main checkout. Conflicts go back to the orchestrator. Needs git.'
   },
   /** Legacy row only (Permissions > Advanced, shown while autoContinue is false); see config-review spec 4.2. */
   autoContinue: {
     label: 'Keep going until the plan is complete',
     description: 'Re-prompts when plan steps remain.',
-    more: 'It does not nudge while reports are running, a card waits for you or the run is stopping. It stops for real decisions and when you interrupt a turn, until you reply.'
+    more: 'Not while reports run, a card waits or the run is stopping. Stops for real decisions and after you interrupt, until you reply.'
   },
   maxAutoContinues: {
     label: 'Max automatic continues per run',
@@ -48,15 +48,15 @@ export const SETTINGS_COPY = {
   },
   planGuard: {
     label: 'Plan guard',
-    description: 'Uses the everyday tier when the weekly window passes 80%.'
+    description: 'Everyday tier past 80% of the weekly window.'
   },
   windowShare: {
     label: 'Stop at a share of the five-hour window (%)',
-    description: 'Stops a run that uses more than this share.'
+    description: 'Stops a run above this share.'
   },
   maxSubagentDepth: {
     label: 'Max subagent depth',
-    description: '1 means reports cannot create subagents.'
+    description: '1: reports cannot create subagents.'
   },
   maxConcurrentSubagents: {
     label: 'Max concurrent subagents',
@@ -90,8 +90,8 @@ export const CONNECTION_NAME: Readonly<Record<string, string>> = { anthropic: 'A
  * limit pauses until the window resets, and a five-hour stop happens only with the Advanced share set (`maxWindowShare`).
  */
 export const PLAN_GUARD_LINE = {
-  auto: 'Plan guard: automatic. Uses the everyday tier when your weekly window passes 80%.',
-  on: 'Plan guard: on. Uses the everyday tier when your weekly window passes 80%.',
+  auto: 'Plan guard: automatic. Uses the everyday tier past 80% of your weekly window.',
+  on: 'Plan guard: on. Uses the everyday tier past 80% of your weekly window.',
   off: 'Plan guard: off.'
 } as const
 
@@ -131,9 +131,9 @@ export const ISOLATE_WRITERS_STATE = {
   noGit: 'Off: not a git repository.',
   off: 'Off for this project.',
   /** An engagement that opted in (Project.isolateWriters === true). */
-  engagementOn: 'On for this engagement: writers work in separate git copies of the working folder, and OrgAI adds them there.',
+  engagementOn: 'On for this engagement: writers work in separate git copies of the working folder.',
   /** The stored value is on but the folder is not a git repository: say both, never show "Off". */
-  engagementOnNoGit: 'On for this engagement, but the working folder is not a git repository, so writers work in the folder itself.'
+  engagementOnNoGit: 'On for this engagement, but the folder is not a git repository, so writers work in it directly.'
 } as const
 
 /** Run messaging row description by kind: engagements start with it off. */

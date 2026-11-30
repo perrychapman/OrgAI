@@ -1345,7 +1345,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </>
           }
         >
-          {orgChangeRun ? 'Review or adjust the changes on the Team tab.' : 'The Architect is done. Review or adjust what it set up on the Team tab.'}
+          {orgChangeRun ? 'Review the changes on the Team tab.' : 'The Architect is done. Review the team on the Team tab.'}
         </Banner>
       )}
       <ProposalNextNote runId={run.summary.id} />

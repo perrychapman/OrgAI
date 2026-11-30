@@ -49,12 +49,10 @@ export default function ProviderAuthPicker({
               if (v) onChange({ kind: 'apiKey', envVar: v })
             }}
           />
-          <span className="hint">
-            OrgAI never stores the key. It reads it from this variable when a run starts and passes it to the agents as ANTHROPIC_API_KEY.
-          </span>
+          <span className="hint">Never stored. Read from this variable when a run starts.</span>
         </>
       )}
-      {value.kind === 'subscription' && <span className="hint">Uses the account the Claude Code CLI is signed in with (claude auth login).</span>}
+      {value.kind === 'subscription' && <span className="hint">Uses the Claude Code CLI sign-in (claude auth login).</span>}
     </div>
   )
 }

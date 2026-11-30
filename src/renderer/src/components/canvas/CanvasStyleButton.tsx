@@ -28,7 +28,7 @@ function StyleDisclosure({ canvas, onPick }: { canvas: ReturnType<typeof useCanv
       </button>
       {open && (
         <div id={id}>
-          <p>Applies across the app, including Live and Team.</p>
+          <p>Applies across the app.</p>
           <CanvasPresetGroup canvas={canvas} onPick={onPick} variant="compact" label="Graph style" />
         </div>
       )}
@@ -69,7 +69,7 @@ export function StylePanel({ close, withPresentation, heading = 'Canvas style', 
       }} />
       {/* In the Live View menu the seven graph styles fold behind one row (a menu of 450 px would cover the minimap and scroll at 640 px). */}
       {!isScenePresentation(canvas.presentation) && foldStyles && <StyleDisclosure canvas={canvas} onPick={pick} />}
-      {(!foldStyles || isScenePresentation(canvas.presentation)) && <p>Applies across the app, including Live and Team.</p>}
+      {(!foldStyles || isScenePresentation(canvas.presentation)) && <p>Applies across the app.</p>}
       {!isScenePresentation(canvas.presentation) && !foldStyles && <><h4>Graph styles</h4><CanvasPresetGroup canvas={canvas} onPick={pick} variant="compact" label="Graph style" /></>}
       {tail}
       <div className="canvas-style-popover-foot">

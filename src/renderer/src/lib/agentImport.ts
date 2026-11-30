@@ -92,7 +92,7 @@ export function setupChoiceLabel(choice: SetupChoice, count: number, kind: 'code
 /** The hint under the checked template option. */
 export function templateChoiceHint(kind: 'code' | 'engagement'): string {
   return kind === 'engagement'
-    ? 'The setup interview is skipped. Run it later from the Live tab to write the engagement plan.'
+    ? 'The setup interview is skipped. Run it later from the Live tab.'
     : 'The Architect is skipped. Run setup later from the Live tab.'
 }
 

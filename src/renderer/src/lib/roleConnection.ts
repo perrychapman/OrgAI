@@ -138,7 +138,7 @@ export function bridgedLimits(connection: ConnectionId, writer: boolean): string
 
 /** The one-line limit note beside the project's "N run on their own connections" line. */
 export const BRIDGED_NOTE =
-  'Roles on their own connection run as their own session, answer their lead once, cannot be messaged and cannot start roles on a third connection.'
+  'Roles on their own connection answer their lead once, cannot be messaged and cannot start roles on a third connection.'
 
 /** The text under the Runs on select for a pinned role (also what the polite status says when the value changes to it). */
 export function runsOnHintText(connection: ConnectionId, writer: boolean): string {
