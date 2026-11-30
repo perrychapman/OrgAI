@@ -561,6 +561,15 @@ try {
       await page.locator(T('run-planning-picker')).waitFor({ state: 'visible' })
       await focusInside(`${T('run-planning-picker')} input[value=${value}]`)
       await page.keyboard.press('Space')
+      // The help says what is enforced and what is only asked, and never claims more or borrows the permission mode's words.
+      const help = await text(page, T('run-planning-help'))
+      const wantHelp = {
+        thorough: 'The lead is asked to read the project first and write a detailed plan.',
+        approve: 'The lead is asked to only read until you approve its plan. Team members cannot start before that.',
+        quick: 'The lead plans as it starts working.'
+      }[value]
+      check(help === wantHelp, `P ${label}: the help line is exact`, help)
+      check(!/before any change|waits? for your approval|plan only|plan mode|no changes/i.test(help), `P ${label}: the help promises nothing more than is enforced`, help)
       await page.keyboard.press('Escape')
       await page.locator(T('run-planning-picker')).waitFor({ state: 'hidden' })
       check((await text(page, T('run-planning-current'))) === label, `P keyboard picks ${label}`, await text(page, T('run-planning-current')))
@@ -609,6 +618,107 @@ try {
     check(!!quick && quick.planning === undefined, 'P a quick start records no planning', String(quick?.planning))
     check((await page.locator(T('run-meta-planning')).count()) === 0, 'P a quick run shows no planning chip')
     if (quick) await page.evaluate((id) => window.orgai.runs.stop(id), quick.id).catch(() => {})
+
+    // "Plan first, then ask me": the mock's [mock:compact] turn calls set_plan (a goal and two steps), so main asks the
+    // plan on the ordinary question card. Checked: line by line, heading weight, the group's name and description, keyboard.
+    await page.keyboard.press('Control+t')
+    await page.locator(START_ROW).waitFor()
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=approve]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    const before3 = (await runsOf()).length
+    await page.locator('.composer textarea').fill('[mock:compact] approve the plan')
+    await page.locator('.composer .btn.primary').click()
+    const planned = await newestRunAfter(before3)
+    check(!!planned && planned.planning === 'approve', 'P (main) a "Plan first, then ask me" start records planning=approve', String(planned?.planning))
+    const card = page.locator('.decision-card.kind-question')
+    await card.waitFor({ timeout: t(20_000) })
+    const full = card.locator(T('question-full'))
+    check((await full.count()) === 1 && (await full.getAttribute('data-multiline')) === 'true', 'P the plan approval card shows its whole question as a multi-line block')
+    const shape = await page.evaluate(() => {
+      const f = document.querySelector('[data-testid=question-full]')
+      const head = f?.querySelector('.question-full-head')
+      const rest = f?.querySelector('.question-full-rest')
+      const group = document.querySelector('.decision-card.kind-question .question-options')
+      const labelOf = group?.getAttribute('aria-label') ?? ''
+      const described = document.getElementById(group?.getAttribute('aria-describedby') ?? '')
+      const lh = rest ? parseFloat(getComputedStyle(rest).lineHeight) || 16 : 16
+      return {
+        headWeight: head ? Number(getComputedStyle(head).fontWeight) : 0,
+        restWeight: rest ? Number(getComputedStyle(rest).fontWeight) : 0,
+        whiteSpace: rest ? getComputedStyle(rest).whiteSpace : '',
+        restLines: rest ? Math.round(rest.getBoundingClientRect().height / lh) : 0,
+        label: labelOf,
+        describedByFull: described === f,
+        text: rest?.textContent ?? '',
+        headText: head?.textContent ?? ''
+      }
+    })
+    check(shape.whiteSpace === 'pre-line' && shape.restLines >= 4, 'P the goal and each step render on their own lines', JSON.stringify(shape))
+    check(shape.headWeight > shape.restWeight, 'P the first line is heading weight and the rest normal weight', `${shape.headWeight} vs ${shape.restWeight}`)
+    check(/Goal: Read the whole project/.test(shape.text) && /1\. Read everything/.test(shape.text) && /2\. Change it/.test(shape.text), 'P the block holds the goal and both steps', shape.text)
+    check(shape.label === shape.headText && shape.label.length > 0 && shape.label.length <= 120 && shape.describedByFull, 'P the radio group is named by the first line and described by the full text', JSON.stringify({ label: shape.label, d: shape.describedByFull }))
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await sleep(400)
+      await shot(`plan-approval-${theme}-1600`)
+    }
+    await mainSize(1024, 640)
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await sleep(400)
+      await shot(`plan-approval-${theme}-1024`)
+    }
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'P the approval card causes no horizontal overflow at 1024x640')
+    // In the compact tray the plan sits behind Details: it must open from there, by keyboard, and be scrollable.
+    const details = card.locator('.decision-details')
+    if (await details.isVisible().catch(() => false)) {
+      check(!(await full.isVisible()), 'P compact: the plan block is folded until Details is opened')
+      await details.focus()
+      await page.keyboard.press('Enter')
+      await full.waitFor({ state: 'visible', timeout: t(3000) }).catch(() => {})
+      check(await full.isVisible(), 'P compact: Details by keyboard shows the plan block')
+      await shot('plan-approval-details-1024')
+    } else {
+      check(await full.isVisible(), 'P the plan block is visible at 1024x640 without Details')
+    }
+    // Keyboard only: "Ask for changes" with a note first (the radio, Tab to the note, Ctrl+Enter), then "Approve".
+    const choose = async (label, note) => {
+      const ok = await page.evaluate((l) => {
+        const lab = [...document.querySelectorAll('.decision-card.kind-question .question-option')].find((x) => x.querySelector('.question-label')?.textContent === l)
+        const input = lab?.querySelector('input')
+        input?.focus()
+        return document.activeElement === input
+      }, label)
+      check(ok, `P keyboard: the "${label}" radio takes focus`)
+      await page.keyboard.press('Space')
+      if (note) {
+        await page.keyboard.press('Tab')
+        check((await page.evaluate(() => document.activeElement?.tagName)) === 'TEXTAREA', `P keyboard: Tab from "${label}" reaches the note field`)
+        await page.keyboard.type(note)
+      } else {
+        await page.keyboard.press('Tab')
+      }
+      await page.keyboard.press('Control+Enter')
+    }
+    await choose('Ask for changes', 'Add a step to run the tests')
+    await page.waitForFunction(() => !document.querySelector('[data-testid=question-full][data-multiline=true]') || /tests/i.test(document.body.innerText), null, { timeout: t(15_000) }).catch(() => {})
+    const afterChanges = planned ? await getRun(planned.id) : undefined
+    check(!!afterChanges && !afterChanges.plan?.approvedAt, 'P (main) asking for changes does not approve the plan', JSON.stringify(afterChanges?.plan ?? null))
+    if (await card.locator(T('question-full')).count()) {
+      await choose('Approve')
+      if (planned) await page.waitForFunction(async (id) => !!(await window.orgai.runs.get(id))?.plan?.approvedAt, planned.id, { timeout: t(8000), polling: 200 }).catch(() => {})
+    }
+    if (planned) {
+      const done = await getRun(planned.id)
+      check(!!done?.plan?.approvedAt, 'P (main) Approve by keyboard approves the plan', JSON.stringify(done?.plan ?? null))
+      log(`plan run after the card: status ${done?.summary.status}, approvedAt ${done?.plan?.approvedAt ?? 'none'}`)
+      await page.evaluate((id) => window.orgai.runs.stop(id), planned.id).catch(() => {})
+    }
+    await mainSize(1600, 1000)
+    await setTheme('dark')
   })
 
   // ---------- 9. keyboard pass at 1024x640 ----------
@@ -872,3 +982,6 @@ try {
   removeFixture(repo)
 }
 finish('run-start')
+// A run left waiting on a card or a window the app could not close kept the process alive after the last check once;
+// every run above is stopped, and this watchdog (unref'd, so a clean exit is never delayed) ends the process if not.
+setTimeout(() => process.exit(process.exitCode ?? 0), 5000).unref()

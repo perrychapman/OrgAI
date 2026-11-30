@@ -1274,3 +1274,12 @@ One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-set
   compute expected columns from the seeded timestamps and the page's `data-date`, never `14 - 1 - N`, because the map buckets
   by local day and a clock that passes midnight between seeding and reading moves every column (`E2E_MD_FAKE_AFTER_MIDNIGHT=1`
   proves it). Checked: unit tests `activityMap.test.ts` (four zones, midnight) and the dashboard e2e both ways.
+
+## Plan approval card and Planning help (review fixes)
+
+- Planning help (`PLANNING_HELP` in `lib/runSettings.ts`) says only what is enforced: "Plan first" asks the lead to read first and write a detailed plan (asked); "Plan first, then ask me" says team members cannot start before approval (enforced by `planApprovalRefusal`) and the lead is only asked to read until then. Checked: `runSettings.test.ts` exact strings, `e2e/run-start.mjs` section P reads `run-planning-help` per choice.
+- `QuestionCard`: a question with a second non-empty line renders as `.question-full[data-multiline]`: first line heading weight, the rest `white-space: pre-line` normal weight, `overflow-wrap: anywhere`, max-height `min(30cqh, 220px)` and scrolls (focusable `role=group`, so the keyboard can scroll it). Plain React text, no parsing. One-line questions keep the old paragraph and their 300-char group name. For a multi-line question the radiogroup's `aria-label` is the first line (at most 120 chars) and `aria-describedby` points at the block. Checked: run-start P (computed styles, line count, label and description ids); screenshots in both themes at 1600x1000 and 1024x640 (dark 1600, light 1024 and the Details view looked at by hand).
+- Compact tray: the block is folded (`.question-full` hidden) until Details is opened; Details is a native button and opens by Enter. Checked in P at 1024x640.
+- `startRun` in `useAppStore.ts` dropped `planning`, so a Planning choice never reached main (the "(main)" checks in P failed on this tree). It is passed now.
+- Mock: `[mock:compact]` plans a goal and two steps, so a team run started with "Plan first, then ask me" shows the card. P drives "Ask for changes" with a note, then Approve, by keyboard (radio, Space, Tab, Ctrl+Enter) and checks `plan.approvedAt`.
+- run-start.mjs hang after the last section: not reproduced in three clean runs (all exited 0 on their own). P now stops every run it starts, and a 5 s unref'd watchdog ends the process if one is left.

@@ -424,8 +424,8 @@ export const PLANNING_LABEL: Record<PlanningMode, string> = { quick: 'Quick plan
 /** One line per choice. */
 export const PLANNING_HELP: Record<PlanningMode, string> = {
   quick: 'The lead plans as it starts working.',
-  thorough: 'The lead reads the project and writes a detailed plan before any change.',
-  approve: 'The same, and the plan waits for your approval before work starts.'
+  thorough: 'The lead is asked to read the project first and write a detailed plan.',
+  approve: 'The lead is asked to only read until you approve its plan. Team members cannot start before that.'
 }
 
 /** The planning control's title line: it spends planning time, it does not change what the run may do. */

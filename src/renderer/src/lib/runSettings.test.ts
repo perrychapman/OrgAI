@@ -317,6 +317,11 @@ describe('planning choice', () => {
       expect(PLANNING_HELP[m].length).toBeGreaterThan(10)
       expect(`${PLANNING_LABEL[m]} ${PLANNING_HELP[m]}`).not.toMatch(/plan only|plan mode/i)
     }
+    // Say what is enforced (team members wait for approval) and what is only asked (the lead reads first).
+    expect(PLANNING_HELP.thorough).toBe('The lead is asked to read the project first and write a detailed plan.')
+    expect(PLANNING_HELP.approve).toBe('The lead is asked to only read until you approve its plan. Team members cannot start before that.')
+    expect(PLANNING_HELP.thorough).not.toMatch(/before any change/i)
+    expect(PLANNING_HELP.approve).not.toMatch(/waits? for your approval/i)
   })
   it('shows only for a team work run', () => {
     expect(showsPlanningChoice({ ask: false, canChooseMode: true })).toBe(true)

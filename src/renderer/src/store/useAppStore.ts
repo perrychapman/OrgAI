@@ -543,7 +543,7 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd'>): Promise<void>
+  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
@@ -1936,7 +1936,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...(opts?.effort ? { effort: opts.effort } : {}),
       ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
       ...(opts?.excludeRoleIds && opts.excludeRoleIds.length > 0 ? { excludeRoleIds: opts.excludeRoleIds } : {}),
-      ...(opts?.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {})
+      ...(opts?.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
+      ...(opts?.planning ? { planning: opts.planning } : {})
     })
     get().handleEvent({ type: 'run.status', runId: summary.id, status: summary.status })
     set((s) => ({
