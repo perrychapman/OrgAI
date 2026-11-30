@@ -126,7 +126,7 @@ export function ProjectsPicker({
           Clear
         </Button>
       </div>
-      {cleared && filters.projectIds.length === 0 && <p className="usage-picker-hint">Nothing is picked, so every project still counts.</p>}
+      {cleared && filters.projectIds.length === 0 && <p className="usage-picker-hint">None picked: every project counts.</p>}
       {groups.map((g) => {
         const options = filterOptions(g.options, query)
         if (options.length === 0) return null

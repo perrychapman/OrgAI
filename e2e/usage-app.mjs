@@ -759,7 +759,7 @@ try {
     check((await T('usage-pacing-arc').count()) === 1, 'pacing: the dial arc is drawn')
     await shot('pacing-month-dial')
     const cap = clean(await T('usage-pacing-tick-text').innerText().catch(() => ''))
-    check(/^Fill: spend so far/.test(cap) && /(Tick: where .* stood at this point|No tick: nothing to compare with)/.test(cap), 'pacing: the dial caption says what the fill and the tick mean', cap)
+    check(/^Fill: spend so far/.test(cap) && /(Tick: .* at this point|No tick: nothing to compare)/.test(cap), 'pacing: the dial caption says what the fill and the tick mean', cap)
     const tickN = await T('usage-pacing-tick').count()
     check(tickN === 0 || /Tick: where/.test(cap), 'pacing: a tick is drawn only with a previous point named in the caption', `${tickN} | ${cap}`)
   } else skip('pacing dial', `the month state is ${stateB} (${projB}); a projection needs a fifth of the month and priced runs`)

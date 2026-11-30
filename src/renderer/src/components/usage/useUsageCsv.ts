@@ -5,7 +5,7 @@ import { needsClientFold, overviewQuery, type UsageFilters } from '../../lib/usa
 import { usageCsvFileName } from '../../lib/usagePage'
 
 /** Main writes the CSV from the period, kinds and projects; the chips on top are not applied (main owns the quoting, so the renderer builds nothing). */
-export const CSV_FOLD_NOTE = 'The CSV covers the period, kinds and projects; the other filters are not applied.'
+export const CSV_FOLD_NOTE = 'CSV covers period, kinds and projects only.'
 const withFoldNote = (text: string, f: UsageFilters): string => (needsClientFold(f) ? `${text} ${CSV_FOLD_NOTE}` : text)
 
 export interface UsageCsv {

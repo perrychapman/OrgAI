@@ -77,7 +77,7 @@ function RenameDialog({ output, onClose, onDone }: { output: RunOutput; onClose(
       open
       onClose={onClose}
       title="Rename output"
-      description="This changes the name and description OrgAI shows. The file keeps its name."
+      description="The file keeps its own name."
       testId="output-rename-dialog"
       footer={
         <>

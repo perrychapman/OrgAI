@@ -25,7 +25,7 @@ describe('possiblePartialNote', () => {
   it('says the list is partial only when the matcher stopped early', () => {
     expect(possiblePartialNote(undefined)).toBeNull()
     expect(possiblePartialNote(null)).toBeNull()
-    expect(possiblePartialNote({ scannedEntities: 1200, totalEntities: 2000 })).toBe('This list is partial: OrgAI checked 1,200 of 2,000 items before stopping.')
+    expect(possiblePartialNote({ scannedEntities: 1200, totalEntities: 2000 })).toBe('Partial list: checked 1,200 of 2,000 items.')
     expect(possiblePartialNote({ scannedEntities: Number.NaN, totalEntities: 5 })).toBeNull()
   })
 })

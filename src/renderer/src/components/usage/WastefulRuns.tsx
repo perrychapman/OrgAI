@@ -73,7 +73,7 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
           Runs worth a look
         </h2>
         <p className="usage-panel-summary usage-wasteful-note" data-testid="usage-wasteful-note">
-          These are where spend and results diverge most. A long run that did its job can also appear.
+          Where spend and results diverge most.
         </p>
         <div className="usage-panel-controls">
           <label htmlFor={selectId} className="usage-ctl-label">
@@ -177,7 +177,7 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
               </tbody>
             </table>
           </TableWrap>
-          {anyUnknown && <p className="usage-note">Runs that are not priced come after the others, ordered by tokens.</p>}
+          {anyUnknown && <p className="usage-note">Unpriced runs come last, by tokens.</p>}
           {more > 0 && (
             <button type="button" className="btn ghost sm usage-more-btn" data-testid="usage-wasteful-more" onClick={() => {
                 focusAfterMore.current = entries[WASTEFUL_SHOWN]?.row.runId ?? null

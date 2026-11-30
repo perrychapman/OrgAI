@@ -11,7 +11,7 @@ import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 import { Button } from '../ui/Button'
 import '../../styles/outputs-versions.css'
 
-export const EXTERNAL_HINT_TEXT = 'Changes made outside OrgAI by a run are kept as versions too.'
+export const EXTERNAL_HINT_TEXT = 'Changes made outside OrgAI are kept as versions.'
 /** Outputs whose first "Edit in..." this session already showed the hint. */
 const hinted = new Set<string>()
 

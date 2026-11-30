@@ -162,11 +162,11 @@ describe('pacingModel pace and tick', () => {
   it('puts the tick where the previous period stood, as a share of the projection', () => {
     const m = pacingModel(base())
     expect(m.dial?.tick).toBeCloseTo(8 / 20)
-    expect(m.dial?.tickText).toBe('Tick: where the previous 7 days stood at this point, $8.00')
+    expect(m.dial?.tickText).toBe('Tick: the previous 7 days at this point, $8.00')
   })
   it('the dial caption says what the fill and the tick mean', () => {
-    expect(pacingModel(base()).dial?.caption).toBe('Fill: spend so far, $10.00 of the projected $20.00. Tick: where the previous 7 days stood at this point, $8.00.')
-    expect(pacingModel(base({ previous: null })).dial?.caption).toBe('Fill: spend so far, $10.00 of the projected $20.00. No tick: nothing to compare with.')
+    expect(pacingModel(base()).dial?.caption).toBe('Fill: spend so far, $10.00 of $20.00 projected. Tick: the previous 7 days at this point, $8.00.')
+    expect(pacingModel(base({ previous: null })).dial?.caption).toBe('Fill: spend so far, $10.00 of $20.00 projected. No tick: nothing to compare.')
   })
   it('clamps a tick beyond the projection to the end of the dial', () => {
     expect(pacingModel(base({ previous: { usd: 100, exact: true } })).dial?.tick).toBe(1)
@@ -190,7 +190,7 @@ describe('pacingModel pace and tick', () => {
     const t = pacingModel(base()).dial?.text ?? ''
     expect(t).toContain('$10.00 so far of a projected $20.00')
     expect(t).toContain('50 percent')
-    expect(t).toContain('Tick: where the previous 7 days stood at this point, $8.00')
+    expect(t).toContain('Tick: the previous 7 days at this point, $8.00')
   })
   it('a previous period with no runs says so, compares nothing and draws no tick (the tiles say "no prior data")', () => {
     const m = pacingModel(base({ previous: null, previousEmpty: true, previousWords: 'last month' }))

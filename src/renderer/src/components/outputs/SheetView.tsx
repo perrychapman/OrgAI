@@ -127,7 +127,7 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
     <>
       {hasFormulaText ? (
         <p className="output-preview-note" data-testid="output-sheet-formula-note">
-          Shown as text. OrgAI does not calculate formulas.
+          Formulas show as text, not calculated.
         </p>
       ) : null}
       <div ref={scroller} className="output-scroll output-sheet-region" role="group" aria-label={`${sheet.name} cells`} tabIndex={0} data-testid="output-sheet-region" onKeyDown={grid.onKeyDown} aria-activedescendant={grid.cur ? grid.cellId(grid.cur.r, grid.cur.c) : undefined}>

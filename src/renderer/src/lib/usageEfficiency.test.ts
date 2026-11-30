@@ -167,7 +167,7 @@ describe('efficiencySummary', () => {
 
   it('handles empty and legacy-only views', () => {
     expect(efficiencySummary([], names)).toBe('No runs in this view.')
-    expect(efficiencySummary([row({ legacy: true }, { legacy: true })], names)).toContain('before OrgAI measured usage')
+    expect(efficiencySummary([row({ legacy: true }, { legacy: true })], names)).toContain('predate usage measuring')
   })
 })
 
@@ -265,13 +265,13 @@ describe('efficiencyMeasures', () => {
   it('overlap names the multiple and what it means', () => {
     const m = efficiencyMeasures([team(), team(), team()])[1]!
     expect(m.value).toBe('1.8×')
-    expect(m.reading).toBe('Reports overlap 1.8×: the team is working in parallel.')
+    expect(m.reading).toBe('Reports overlap 1.8×: working in parallel.')
     expect(overlapReading(1.0)).toContain('one after another')
     expect(overlapReading(1.3)).toContain('some of the time')
   })
   it('time to first report reads quick, long and very long waits', () => {
     expect(efficiencyMeasures([team(), team(), team()])[2]).toMatchObject({ value: '20 s', reading: 'The lead hands work to reports quickly.' })
-    expect(firstSpawnReading(120_000)).toBe('The lead works 2 min before it hands anything to a report.')
+    expect(firstSpawnReading(120_000)).toBe('The lead works 2 min before handing off.')
     expect(firstSpawnReading(600_000)).toContain('long for a team run')
   })
   it('overlap and first report need runs that used reports', () => {

@@ -98,7 +98,7 @@ export function KnowledgeDetail({
     return (
       <div key={bodyKey} className={bodyClass} data-testid="knowledge-detail-body" id="knowledge-detail-body" tabIndex={-1}>
         <p className="panel-note" data-testid="knowledge-detail-empty">
-          Select an item to see its facts, relations and history.
+          Select an item.
         </p>
       </div>
     )

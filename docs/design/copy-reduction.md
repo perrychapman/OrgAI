@@ -44,3 +44,19 @@ update assertions in the same change. Prefer a test id to a text match when rewr
 ## Implementation notes
 
 (appended by each group)
+
+### Group D: Outputs, Knowledge, Usage
+
+About 45 strings shortened and 5 removed. These pages were already lean (the notes stack on Usage was mostly
+built from `lib/usagePage.ts`), so the cuts are in the stacked notes.
+
+- Usage: truncation, unpriced, partial and legacy notes shortened; the spend panel "No prices are known" note was
+  merged into the spend summary; the "Cost by tier" explainer note was deleted, the other tier and lead notes
+  shortened; Where it went, Runs worth a look and filter hints shortened; pacing caption and efficiency readings
+  shortened. Hover definitions (`usageDefinitions.ts`, `usageEfficiency.ts` definitions) were left as they are.
+- Outputs: the revise dialog hint under the text box now shows only near the length limit (its `aria-describedby`
+  follows), plus shorter empty states, version banner, rename, external edit and formula notes. Delete
+  confirmations were left whole (irreversibility and the Recycle Bin or Trash fact).
+- Knowledge: empty states, the detail placeholder and the run panel empty lines shortened.
+- Assertions updated: `usagePage`, `usageSpend`, `usageEfficiency`, `usagePacing`, `outputVersions` and
+  `knowledgePossible` unit tests; `e2e/usage-app.mjs`, `outputs.mjs`, `outputs-versions.mjs`.

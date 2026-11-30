@@ -393,7 +393,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
         {!loaded ? (
           <p className="panel-note outputs-loading">Looking…</p>
         ) : empty ? (
-          <EmptyState compact icon={FileText} testId="outputs-empty" title="No files yet." description="When agents produce documents, workbooks or diagrams, they appear here." />
+          <EmptyState compact icon={FileText} testId="outputs-empty" title="No files yet." description="Files agents produce appear here." />
         ) : noMatch ? (
           <EmptyState
             compact
@@ -452,7 +452,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
               />
             </>
           ) : (
-            <p className="panel-note outputs-pick">Select a file to see its preview here.</p>
+            <p className="panel-note outputs-pick">Select a file to preview it.</p>
           )}
           <p className="outputs-notice" role="status" data-testid="output-notice">
             {notice}

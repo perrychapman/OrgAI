@@ -379,7 +379,7 @@ export default function RunKnowledge({ runId, projectId }: { runId: string; proj
   } else if (load.graph.nodes.length === 0) {
     body = (
       <p className="panel-note" data-testid="run-knowledge-empty">
-        Nothing recorded yet. Agents add items here as they work.
+        Nothing recorded yet.
       </p>
     )
   } else {
@@ -480,7 +480,7 @@ export default function RunKnowledge({ runId, projectId }: { runId: string; proj
               </>
             ) : (
               <p className="panel-note" data-testid="run-knowledge-recalled-empty">
-                Nothing recalled yet. Items agents look up or are given show here.
+                Nothing recalled yet.
               </p>
             )}
           </section>

@@ -705,7 +705,7 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
             icon={Network}
             testId={empty === 'none' ? 'knowledge-empty' : 'knowledge-empty-runs'}
             title={empty === 'none' ? 'Nothing recorded yet' : 'The team has not recorded anything yet'}
-            description={empty === 'none' ? 'Add a note for the team, or run the team and it records people, systems, decisions and risks here as it works.' : 'Notes you add here are read at the start of every run.'}
+            description={empty === 'none' ? 'Add a note, or run the team to record people, systems, decisions and risks.' : 'Notes are read at the start of every run.'}
             actions={addButtons}
           />
         ) : empty === 'retired' ? (
@@ -715,7 +715,7 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
             compact
             testId="knowledge-neural-only-notes"
             title="Only notes so far"
-            description="Notes show in the list. Items the team records show here."
+            description="Notes show in the list."
             actions={
               <Button
                 size="sm"
