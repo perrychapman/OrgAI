@@ -240,6 +240,30 @@ export function planApprovalRefusal(planning: PlanningMode | undefined, plan: Ru
   return plan && typeof plan.approvedAt === 'number' ? undefined : PLAN_APPROVAL_SPAWN_REFUSAL
 }
 
+/**
+ * Plan first: the plan the harness may drive. In 'approve' mode an active plan without a numeric approvedAt (a
+ * mark_blocked placeholder that was reactivated, or any write that did not come through the approval card) is no plan
+ * at all, so nothing nudges it forward. Every other mode and every approved, blocked or done plan returns as it is.
+ * Pure.
+ */
+export function drivablePlan(planning: PlanningMode | undefined, plan: RunPlan | undefined): RunPlan | undefined {
+  if (planning === 'approve' && plan && plan.status === 'active' && typeof plan.approvedAt !== 'number') return undefined
+  return plan
+}
+
+/**
+ * Plan first: whether a replacement plan is still the plan the user approved. True when the goal and every step's id,
+ * title and staff pick are the same (status, notes, `after` and `paths` may differ). RunManager keeps approvedAt only
+ * over such a write. Pure.
+ */
+export function sameApprovedPlan(approved: RunPlan, next: RunPlan): boolean {
+  if (approved.goal !== next.goal || approved.steps.length !== next.steps.length) return false
+  return approved.steps.every((s, i) => {
+    const n = next.steps[i]
+    return s.id === n.id && s.title === n.title && s.staff?.role === n.staff?.role && s.staff?.tier === n.staff?.tier && s.staff?.effort === n.staff?.effort
+  })
+}
+
 export function limitReachedText(max: number): string {
   return `Automatic continues paused: this run reached its limit of ${max}. Reply to keep going, or raise "Max automatic continues per run" in project settings.`
 }
@@ -366,7 +390,10 @@ export interface NudgeInput {
    * required delegation. With no plan, the turn-1 set-plan nudge is skipped (nothing to plan). Missing = false.
    */
   directAnswerOnly?: boolean
-  /** The run's planning mode (RunSummary.planning); only the set-plan nudge's wording. Missing = 'quick'. */
+  /**
+   * The run's planning mode (RunSummary.planning). Words the set-plan nudge, and in 'approve' an active plan without
+   * approvedAt counts as no plan (drivablePlan). Missing = 'quick'.
+   */
   planning?: PlanningMode
 }
 
@@ -424,7 +451,10 @@ function readyNudge(input: NudgeInput): NudgeDecision {
 }
 
 /** What the harness should tell the orchestrator after a turn ended. Pure. */
-export function nextNudge(input: NudgeInput): NudgeDecision {
+export function nextNudge(rawInput: NudgeInput): NudgeDecision {
+  // Plan first 'approve': an active plan the user never approved is no plan (at most the set-plan nudge, never a
+  // continue or ready nudge that would drive it).
+  const input: NudgeInput = { ...rawInput, plan: drivablePlan(rawInput.planning, rawInput.plan) }
   const blocked = nudgeBlocked(input)
   if (blocked === 'reports are running') {
     // Everything else that blocks a nudge still blocks the ready nudge.
@@ -696,7 +726,9 @@ export class ContinuationDriver {
 
   private async decide(): Promise<{ decision: NudgeDecision; sent: boolean }> {
     if (this.disposed) return { decision: { kind: 'none' }, sent: false }
-    const plan = this.host.getPlan()
+    const stored = this.host.getPlan()
+    // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
+    const plan = drivablePlan(this.host.planning, stored)
     const input: NudgeInput = {
       plan,
       kind: this.host.kind,

@@ -799,11 +799,22 @@ Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" a
 - `RunSummary.planning` ('thorough' / 'approve'; 'quick' is absent): desktop-only start choice, refused on non-work, Chat,
   build, single-assistant and exec runs; carried by continuations, 'approve' becomes 'thorough' on an exec continuation.
   The planning paragraph (`planningText`) rides on the first message's hidden context, so no adapter flag is needed.
-  'approve' puts `set_plan` on a question card; approval stamps `RunPlan.approvedAt`; `update_plan` keeps it.
-  `ctx.planSpawnRefusal` refuses report spawns until then: enforced on the bridge's delegate path and at the adapters'
-  native spawn points (below); root edits before approval are instructed only. Unit tests:
-  `runManager.startChoice.test.ts`, `startOverhaul.test.ts`, `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`,
-  `harnessTools.test.ts`. Live providers unverified.
+  'approve' puts `set_plan` on a question card; approval stamps `RunPlan.approvedAt`. `ctx.planSpawnRefusal` refuses
+  report spawns until then: enforced on the bridge's delegate path and at the adapters' native spawn points (below);
+  root edits before approval are instructed only. Unit tests: `runManager.startChoice.test.ts`,
+  `startOverhaul.test.ts`, `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`, `harnessTools.test.ts`. Live providers
+  unverified.
+- Approval is main-owned (review fixes): only `ctx.approvePlan` (set_plan approval, and the update_plan approval) stamps
+  `approvedAt`; RunManager's `updatePlan` keeps it only while the goal and step ids, titles and staff are unchanged
+  (`sameApprovedPlan`; the driver's `autoContinues` bump keeps it) and never introduces one. In 'approve' mode
+  `update_plan` refuses without an approved plan ("No approved plan: call set_plan"), and a call that adds steps or
+  changes a step's `staff` asks on a change-only card (`planChangeQuestion`) first; Approve applies it and keeps the plan
+  approved, anything else applies nothing. A user's "Ask for changes" note comes back as "REVISE. The user asked for
+  changes:" plus fenced text. An active plan without `approvedAt` is no plan to `nextNudge` / the driver
+  (`drivablePlan`): one set-plan nudge at most, no `continue` / `ready`; the plan tool results print no ready lines for
+  it. Checked by `harnessTools.test.ts`, `continuation.test.ts` and `runManager.startChoice.test.ts` (fake runtime and
+  fake contexts); live providers unverified. The "no ready lines for an unapproved plan" rule in the tool results is a
+  guard no tool path reaches today (update_plan refuses first), so it has no test of its own.
 - Adapter hooks (hook mechanics only; each calls `ctx.planSpawnRefusal?.()` live, directly before the spawn caps, and
   delivers the text like a cap denial; the driver host passes `get planning() { return ctx.run.planning }`):
   Claude denies in the PreToolUse Agent hook (covers background and nested spawns; a SendMessage resume needs an existing

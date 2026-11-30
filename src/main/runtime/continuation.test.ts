@@ -9,6 +9,8 @@ import {
   SET_PLAN_SUMMARY,
   PLAN_APPROVAL_SPAWN_REFUSAL,
   planApprovalRefusal,
+  drivablePlan,
+  sameApprovedPlan,
   setPlanNudgeText,
   continueNudgeText,
   continueSummary,
@@ -123,6 +125,45 @@ describe('nextNudge', () => {
     expect(planApprovalRefusal('approve', undefined)).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
     expect(planApprovalRefusal('approve', plan())).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
     expect(planApprovalRefusal('approve', plan({ approvedAt: 5 }))).toBeUndefined()
+  })
+
+  it("Plan first approve: an active plan without approvedAt is no plan to nudge (at most the one set-plan nudge)", () => {
+    const wide = plan({ steps: [step('p1', 'A', 'pending', { staff: { role: 'engineer' } }), step('p2', 'B', 'pending', { paths: ['b'] })] })
+    const slots = { free: 3, limit: 4 }
+    // Never a continue or a ready nudge for the unapproved plan, with or without reports running.
+    expect(nextNudge(input({ plan: plan(), planning: 'approve' }))).toEqual({ kind: 'none' })
+    expect(nextNudge(input({ plan: wide, planning: 'approve', slots, liveReports: 1 }))).toEqual({ kind: 'none' })
+    expect(nextNudge(input({ plan: wide, planning: 'approve', slots }))).toEqual({ kind: 'none' })
+    // As no plan it earns the one set-plan nudge on the first plan-less turn, then nothing.
+    expect(nextNudge(input({ plan: plan(), planning: 'approve', turnsWithoutPlan: 1 }))).toEqual({ kind: 'set-plan', text: SET_PLAN_NUDGE_APPROVE, summary: SET_PLAN_SUMMARY })
+    expect(nextNudge(input({ plan: plan(), planning: 'approve', turnsWithoutPlan: 2 })).kind).toBe('none')
+    // The same plan in the other modes is driven as before, and an approved one is too.
+    expect(nextNudge(input({ plan: plan(), planning: 'thorough' })).kind).toBe('continue')
+    expect(nextNudge(input({ plan: plan() })).kind).toBe('continue')
+    expect(nextNudge(input({ plan: plan({ approvedAt: 5 }), planning: 'approve' })).kind).toBe('continue')
+    expect(nextNudge(input({ plan: { ...wide, approvedAt: 5 }, planning: 'approve', slots })).kind).toBe('continue')
+    expect(nextNudge(input({ plan: { ...wide, approvedAt: 5 }, planning: 'approve', slots, liveReports: 1 })).kind).toBe('ready')
+    // A blocked or done unapproved plan stays blocked (no set-plan nudge over a user decision).
+    expect(nextNudge(input({ plan: plan({ status: 'blocked' }), planning: 'approve', turnsWithoutPlan: 1 })).kind).toBe('none')
+  })
+
+  it('Plan first: drivablePlan and sameApprovedPlan', () => {
+    const approved = plan({ approvedAt: 5, steps: [step('p1', 'A', 'pending', { staff: { role: 'e', tier: 'deep', effort: 'high' }, after: [], paths: ['a'] }), step('p2', 'B')] })
+    expect(drivablePlan('approve', plan())).toBeUndefined()
+    expect(drivablePlan('approve', approved)).toBe(approved)
+    expect(drivablePlan('thorough', plan())).toBeDefined()
+    expect(drivablePlan(undefined, undefined)).toBeUndefined()
+    const blocked = plan({ status: 'blocked' })
+    expect(drivablePlan('approve', blocked)).toBe(blocked)
+    // Status, note, after and paths may change; goal, step ids, titles and staff may not.
+    const moved = { ...approved, autoContinues: 4, steps: [step('p1', 'A', 'done', { staff: { role: 'e', tier: 'deep', effort: 'high' }, after: ['p2'], paths: ['z'], note: 'n' }), step('p2', 'B', 'in_progress')] }
+    expect(sameApprovedPlan(approved, moved)).toBe(true)
+    expect(sameApprovedPlan(approved, { ...moved, goal: 'other' })).toBe(false)
+    expect(sameApprovedPlan(approved, { ...moved, steps: [...moved.steps, step('p3', 'C')] })).toBe(false)
+    expect(sameApprovedPlan(approved, { ...moved, steps: [moved.steps[0], step('p2', 'B2')] })).toBe(false)
+    expect(sameApprovedPlan(approved, { ...moved, steps: [{ ...moved.steps[0], staff: { role: 'e', tier: 'fast', effort: 'high' } }, moved.steps[1]] })).toBe(false)
+    expect(sameApprovedPlan(approved, { ...moved, steps: [{ ...moved.steps[0], staff: undefined }, moved.steps[1]] })).toBe(false)
+    expect(sameApprovedPlan(approved, { ...moved, steps: [moved.steps[0], { ...moved.steps[1], staff: { role: 'x' } }] })).toBe(false)
   })
 
   it('names the ready set and asks for it to start together when two or more steps are ready', () => {
@@ -302,6 +343,21 @@ describe('ContinuationDriver', () => {
     const d = new ContinuationDriver({ ...host, planning: 'thorough' })
     expect((await d.evaluate()).text).toBe(SET_PLAN_NUDGE_THOROUGH)
     expect(host.nudges[0][0]).toBe(SET_PLAN_NUDGE_THOROUGH)
+  })
+
+  it('Plan first approve: the driver treats an unapproved active plan as no plan and keeps an approved one on a bump', async () => {
+    current = plan()
+    const d = new ContinuationDriver({ ...host, planning: 'approve' })
+    expect((await d.evaluate()).text).toBe(SET_PLAN_NUDGE_APPROVE)
+    expect((await d.evaluate()).kind).toBe('none')
+    expect(host.updatePlan).not.toHaveBeenCalled()
+    expect(current?.autoContinues).toBe(0)
+    // Approved: it continues, and the bump rewrites the plan with the approval still on it.
+    current = plan({ approvedAt: 7 })
+    const e = new ContinuationDriver({ ...host, planning: 'approve' })
+    expect((await e.evaluate()).kind).toBe('continue')
+    expect(current?.autoContinues).toBe(1)
+    expect(current?.approvedAt).toBe(7)
   })
 
   it('asks for a plan once when there is none', async () => {
