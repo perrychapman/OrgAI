@@ -504,7 +504,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
               <SettingsCard>
                 <SettingRow
                   title="Notify me when a run needs attention or finishes"
-                  description="A permission, a question or a review is waiting, or a run ended. Shown by your operating system while OrgAI is in the background."
+                  description="Shown by your operating system while OrgAI is in the background. Choose which kinds below."
                   control={
                     <Switch
                       checked={info.notifications !== false}
@@ -516,8 +516,12 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 />
                 {(
                   [
-                    ['notifyNeedsMe', 'When a team needs me', 'A permission, a question or a review is waiting, a turn ends waiting for your reply, or a plan limit pauses a run.'],
+                    ['notifyApprovals', 'When an agent needs approval', 'A permission, a permission rule or a tool install is waiting.'],
+                    ['notifyQuestions', 'When a team asks me something', 'A question, a proposal or a review is waiting, or a plan is blocked.'],
+                    ['notifyTurnEnded', 'When a turn ends', 'The team stopped and is waiting for your reply.'],
+                    ['notifyUsageLimit', 'When a usage limit pauses a run', undefined],
                     ['notifyRunFinished', 'When a run finishes', undefined],
+                    ['notifyRunFailed', 'When a run fails', undefined],
                     ['notifyScheduleFindings', 'When a schedule finds something', 'Quiet when there is nothing to report.']
                   ] as const
                 ).map(([key, title, description]) => (

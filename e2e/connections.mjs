@@ -714,9 +714,17 @@ try {
     await sound.waitFor({ timeout: 10_000 })
     check((await sound.getAttribute('aria-checked')) === 'false', 'Play a sound starts off')
     check((await page.evaluate(() => document.documentElement.dataset.chimeCount)) === undefined, 'no chime has played with the sound off')
-    for (const id of ['notifyNeedsMe-switch', 'notifyRunFinished-switch', 'notifyScheduleFindings-switch', 'open-at-login-switch', 'keep-awake-switch']) {
+    for (const id of ['notifyApprovals-switch', 'notifyQuestions-switch', 'notifyTurnEnded-switch', 'notifyUsageLimit-switch', 'notifyRunFinished-switch', 'notifyRunFailed-switch', 'notifyScheduleFindings-switch', 'open-at-login-switch', 'keep-awake-switch']) {
       check((await page.locator(`[data-testid=${id}]`).count()) === 1, `General shows ${id}`)
     }
+    check((await page.locator('[data-testid=notifyNeedsMe-switch]').count()) === 0, 'the old combined switch is gone')
+    await page.locator('[data-testid=notifyTurnEnded-switch]').click()
+    await sleep(700)
+    const afterTurn = await page.evaluate(() => window.orgai.settings.get())
+    check(afterTurn.notifyTurnEnded === false && afterTurn.notifyApprovals !== false, 'turning off "When a turn ends" saves false and leaves approvals on')
+    await page.locator('[data-testid=notifyTurnEnded-switch]').click()
+    await sleep(700)
+    check((await page.evaluate(() => window.orgai.settings.get())).notifyTurnEnded !== false, '"When a turn ends" turns back on')
     await page.locator('[data-testid=notifyRunFinished-switch]').click()
     await sleep(700)
     check((await page.evaluate(() => window.orgai.settings.get())).notifyRunFinished === false, 'turning off "When a run finishes" is saved')
