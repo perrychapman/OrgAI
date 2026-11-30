@@ -310,3 +310,48 @@ describe('deleteBranch: deletes', () => {
     expect(git(root, 'for-each-ref "--format=%(refname:short)" refs/remotes')).toContain('origin/worktree-agent-pushed')
   })
 })
+
+describe('a copy that cannot be removed keeps its branch', () => {
+  it('deleteBranch answers not-ok with the reason and deletes nothing', async () => {
+    const copy = addCopy('stuck1')
+    git(root, `worktree lock --reason "mine" ${copy.path}`)
+    const res = await service().deleteBranch('p1', copy.branch)
+    expect(res.ok).toBe(false)
+    expect(res.message).toMatch(/finished copy could not be removed \(it is locked \(mine\)/)
+    expect(existsSync(copy.path)).toBe(true)
+    expect(localBranches()).toContain(copy.branch)
+  })
+
+  it('discardWorktree answers not-ok with the reason instead of throwing, and keeps the branch', async () => {
+    const copy = addCopy('stuck2')
+    git(root, `worktree lock --reason "mine" ${copy.path}`)
+    const res = await service().discardWorktree('p1', copy.branch)
+    expect(res.ok).toBe(false)
+    expect(res.message).toMatch(/could not be removed \(it is locked/)
+    expect(localBranches()).toContain(copy.branch)
+  })
+
+  it('discardWorktree removes a copy the SDK locked when the process it names is gone', async () => {
+    const copy = addCopy('sdk1')
+    // A pid no process has (pid 1 is init on Linux and macOS, alive, so it is not used here).
+    git(root, `worktree lock --reason "claude agent agent-sdk1 (pid 2147483646)" ${copy.path}`)
+    const res = await service().discardWorktree('p1', copy.branch)
+    expect(res.ok).toBe(true)
+    expect(existsSync(copy.path)).toBe(false)
+    expect(localBranches()).toEqual(['main'])
+  })
+
+  it('discardWorktree and deleteBranch keep a copy whose SDK lock names a live process, and its branch', async () => {
+    const copy = addCopy('sdk2')
+    git(root, `worktree lock --reason "claude agent agent-sdk2 (pid ${process.pid})" ${copy.path}`)
+    const discard = await service().discardWorktree('p1', copy.branch)
+    expect(discard.ok).toBe(false)
+    expect(discard.message).toMatch(/may still be running/)
+    const del = await service().deleteBranch('p1', copy.branch)
+    expect(del.ok).toBe(false)
+    expect(del.message).toMatch(/may still be running/)
+    expect(existsSync(copy.path)).toBe(true)
+    expect(git(root, 'worktree list --porcelain')).toMatch(/locked claude agent agent-sdk2/)
+    expect(localBranches()).toContain(copy.branch)
+  })
+})

@@ -189,6 +189,111 @@ describe('keepFailedBranchesDays retention', () => {
   })
 })
 
+describe('sweepMergedCopies (boot sweep of merged, clean copies)', () => {
+  /** A copy that holds nothing the checkout lacks: its one commit (made `daysAgo` days before NOW) is merged into main. */
+  function addMergedCopy(id: string, daysAgo = 10): { path: string; branch: string } {
+    const copy = addCopy(id, daysAgo)
+    git(root, `merge -q --no-ff -m merge-${id} ${copy.branch}`)
+    const t = new Date(NOW - daysAgo * DAY)
+    utimesSync(copy.path, t, t)
+    return copy
+  }
+  /** The stored run that owns an agent's copy: `agent(...)` with the copy's state after a clean merge. */
+  const owner = (id: string, copy: { path: string; branch: string }): AgentInstance => agent(id, 'done', 'merged', copy.path, copy.branch)
+
+  it('removes the clean merged copy an ended run owns, with its branch, keeps one with a commit ahead, and logs', async () => {
+    const merged = addMergedCopy('m1')
+    const ahead = addCopy('m2', 30)
+    const { svc, logs } = fixture({ runs: [run('r1', 'finished', 25)], agents: { r1: [owner('m1', merged), owner('m2', ahead)] } })
+    const res = await svc.sweepMergedCopies()
+    expect(res).toEqual({ copies: 1, folders: 0, foldersWithGit: 0 })
+    expect(existsSync(merged.path)).toBe(false)
+    expect(branches()).not.toContain(merged.branch)
+    expect(existsSync(ahead.path)).toBe(true)
+    expect(branches()).toContain(ahead.branch)
+    expect(logs.some((l) => l.includes(merged.branch))).toBe(true)
+  })
+
+  it('needs no keepFailedBranchesDays setting', async () => {
+    const merged = addMergedCopy('m3')
+    const { svc } = fixture({ days: undefined, runs: [run('r1', 'finished', 5)], agents: { r1: [owner('m3', merged)] } })
+    expect((await svc.sweepMergedCopies()).copies).toBe(1)
+    expect(existsSync(merged.path)).toBe(false)
+  })
+
+  it('keeps a clean merged copy that no stored run of the project names (a Codex copy of another process, the CLI host)', async () => {
+    const merged = addMergedCopy('m7')
+    const { svc } = fixture({ runs: [run('r1', 'finished', 25)], agents: { r1: [] } })
+    expect((await svc.sweepMergedCopies()).copies).toBe(0)
+    expect(existsSync(merged.path)).toBe(true)
+    expect(branches()).toContain(merged.branch)
+  })
+
+  it('keeps a clean merged copy whose run ended less than MERGED_COPY_MIN_IDLE_MS ago, and one whose commit is that young', async () => {
+    const recentRun = addMergedCopy('m8', 10)
+    const recentCommit = addMergedCopy('m9', 0.5)
+    const { svc } = fixture({ runs: [run('r1', 'finished', 0.25), run('r2', 'finished', 5)], agents: { r1: [owner('m8', recentRun)], r2: [owner('m9', recentCommit)] } })
+    expect((await svc.sweepMergedCopies()).copies).toBe(0)
+    expect(existsSync(recentRun.path)).toBe(true)
+    expect(existsSync(recentCommit.path)).toBe(true)
+  })
+
+  it('never touches a project while a run of it is live (RunManager says so, or the stored status is not ended)', async () => {
+    const merged = addMergedCopy('m4')
+    const orphan = join(root, '.claude/worktrees/agent-orphan4')
+    put(orphan, 'a.txt', 'a\n')
+    utimesSync(join(orphan, 'a.txt'), new Date(NOW - 3 * DAY), new Date(NOW - 3 * DAY))
+    utimesSync(orphan, new Date(NOW - 3 * DAY), new Date(NOW - 3 * DAY))
+    const agents = { r1: [owner('m4', merged)] }
+    for (const f of [fixture({ runs: [run('r1', 'finished', 25)], agents, live: true }), fixture({ runs: [run('r1', 'finished', 25), run('r2', 'running', 0)], agents })]) {
+      expect(await f.svc.sweepMergedCopies()).toEqual({ copies: 0, folders: 0, foldersWithGit: 0 })
+    }
+    expect(existsSync(merged.path)).toBe(true)
+    expect(existsSync(orphan)).toBe(true)
+    expect(branches()).toContain(merged.branch)
+  })
+
+  it('stops between copies when a run of the project starts (asked again before each one)', async () => {
+    const a = addMergedCopy('ma')
+    const b = addMergedCopy('mb')
+    let asked = 0
+    const project = { id: 'p1', name: 'Demo', path: root, roles: [] } as unknown as Project
+    const runs = [run('r1', 'finished', 25)]
+    const svc = new MaintenanceService({ get: () => project, list: () => [project], save: (p: Project) => p } as unknown as ProjectStore, undefined, {
+      runs: { list: () => runs, getRecord: () => ({ agents: { ma: owner('ma', a), mb: owner('mb', b) } }) as unknown as RunRecord },
+      // First answer: the up-front check; second: before the first copy; from the third on a run has started.
+      hasLiveRun: () => ++asked > 2,
+      now: () => NOW
+    })
+    expect((await svc.sweepMergedCopies()).copies).toBe(1)
+    expect([existsSync(a.path), existsSync(b.path)].filter(Boolean)).toHaveLength(1)
+  })
+
+  it('removes an old folder without .git, uses the now dependency, and counts one that still has .git', async () => {
+    const old = join(root, '.claude/worktrees/agent-old5')
+    put(old, 'node_modules/x', 'x\n')
+    utimesSync(join(old, 'node_modules'), new Date(NOW - 3 * DAY), new Date(NOW - 3 * DAY))
+    utimesSync(old, new Date(NOW - 3 * DAY), new Date(NOW - 3 * DAY))
+    const young = join(root, '.claude/worktrees/agent-young5')
+    put(young, 'a.txt', 'a\n')
+    utimesSync(young, new Date(NOW - 1000), new Date(NOW - 1000))
+    const withGit = join(root, '.claude/worktrees/agent-git5')
+    put(withGit, '.git', 'gitdir: /nowhere\n')
+    utimesSync(withGit, new Date(NOW - 3 * DAY), new Date(NOW - 3 * DAY))
+    const { svc } = fixture({ runs: [run('r1', 'finished', 25)], agents: {} })
+    expect(await svc.sweepMergedCopies()).toEqual({ copies: 0, folders: 1, foldersWithGit: 1 })
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(young)).toBe(true)
+    expect(existsSync(withGit)).toBe(true)
+  })
+
+  it('skips an engagement (it writes nothing to its folder)', async () => {
+    const merged = addMergedCopy('m6')
+    expect((await fixture({ kind: 'engagement', runs: [run('r1', 'finished', 25)], agents: { r1: [owner('m6', merged)] } }).svc.sweepMergedCopies()).copies).toBe(0)
+    expect(existsSync(merged.path)).toBe(true)
+  })
+})
+
 describe('integrating a leftover copy from maintenance', () => {
   function service(over: Partial<Project>): MaintenanceService {
     const project = { id: 'p1', name: 'Demo', path: root, roles: [], ...over } as unknown as Project

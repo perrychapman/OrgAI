@@ -17,7 +17,9 @@ import {
   localBranchExists,
   removeExcludeLine,
   sameBranchName,
+  sweepMergedAgentCopies,
   UnfinishedGitStateError,
+  WorktreeRemovalError,
   type GateDecision
 } from './runtime/worktrees'
 import { branchNameMatcher, isValidBranchName, REPORT_BRANCH_PREFIX } from './runtime/branchNames'
@@ -98,12 +100,13 @@ export class MaintenanceService {
           }
         : undefined
     const mainBranch = project.mainBranch?.trim()
+    // A leftover copy may belong to a run elsewhere: an SDK lock whose process may be alive keeps the copy (the merge still lands).
     const result = await integrateWorktree(
       root,
       { path: wt.path, branch: wt.branch, status: 'merging' },
       `${wt.lastSubject ?? 'Leftover report'} (integrated from maintenance)`,
       gate,
-      mainBranch ? { mainBranch } : {}
+      { ...(mainBranch ? { mainBranch } : {}), respectLiveAgentLock: true }
     )
     return { ok: result.info.status === 'merged' || result.info.status === 'empty', message: result.message }
   }
@@ -176,12 +179,57 @@ export class MaintenanceService {
     return removed
   }
 
+  /**
+   * Boot sweep of finished leftovers (sweepMergedAgentCopies in runtime/worktrees.ts holds the rules): per code project in
+   * a git repository, the clean copies whose commits are all in the checkout, whose agent an ended stored run of the
+   * project owns, that have been idle for MERGED_COPY_MIN_IDLE_MS (and whose agent lock, if any, is the SDK's with a dead
+   * process), and the empty remains of removed ones. Needs no setting: such a copy holds nothing the checkout lacks except
+   * ignored files. A copy no stored run of this project owns (a Codex copy of another process, the CLI host's, anyone
+   * else's) is never removed. Never while a run of the project is live (stored status other than finished / error, or
+   * RunManager says so, or the stored runs cannot be read), asked again before each copy. A failure of one project is
+   * logged and skipped. Desktop host only (bootstrap.ts).
+   */
+  async sweepMergedCopies(): Promise<{ copies: number; folders: number; foldersWithGit: number }> {
+    const total = { copies: 0, folders: 0, foldersWithGit: 0 }
+    const runs = this.deps.runs
+    if (!runs) return total
+    const now = (this.deps.now ?? Date.now)()
+    for (const project of this.projects.list()) {
+      if (!writesToProjectFolder(project) || !isGitRepo(project.path)) continue
+      try {
+        const live = (): boolean => Boolean(this.deps.hasLiveRun?.(project.id)) || runs.list(project.id).some((s) => !ENDED_RUN.has(s.status))
+        if (live()) continue
+        const ended = endedOwners(runs, runs.list(project.id))
+        const swept = await sweepMergedAgentCopies(project.path, {
+          now,
+          endedRunOf: (agentId, branch) => ended.byBranch.get(branch) ?? ended.byAgent.get(agentId),
+          mayContinue: () => {
+            try {
+              return !live()
+            } catch {
+              return false
+            }
+          }
+        })
+        total.copies += swept.removedCopies.length
+        total.folders += swept.removedFolders.length
+        total.foldersWithGit += swept.foldersWithGit
+        for (const b of swept.removedCopies) this.deps.log?.(`Removed the finished copy ${b} of ${project.name}: merged and clean.`)
+        for (const f of swept.removedFolders) this.deps.log?.(`Removed the empty leftover folder ${f} of ${project.name}.`)
+        for (const p of swept.problems) this.deps.log?.(`Kept a leftover of ${project.name}: ${p}`)
+      } catch (e) {
+        this.deps.log?.(`Leftover sweep skipped ${project.name}: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    return total
+  }
+
   async discardWorktree(projectId: string, branch: string): Promise<MaintenanceResult> {
     const { root, wt } = await this.find(projectId, branch)
     try {
       await discardWorktree(root, wt)
     } catch (e) {
-      if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+      if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
       throw e
     }
     return { ok: true, message: `Discarded ${branch}.` }
@@ -241,7 +289,7 @@ export class MaintenanceService {
       this.deps.log?.(`Deleted the report branch ${branch} of ${project.name}${result.removedCopy ? ' with its finished copy' : ''}.`)
       return { ok: true, message: result.removedCopy ? `Deleted ${branch} and its finished copy.` : `Deleted ${branch}.` }
     } catch (e) {
-      if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+      if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
       throw e
     }
   }
@@ -330,7 +378,7 @@ export class MaintenanceService {
       try {
         for (const w of await inspectPending(root)) await discardWorktree(root, w)
       } catch (e) {
-        if (e instanceof UnfinishedGitStateError) return { ok: false, message: e.message }
+        if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { ok: false, message: e.message }
         throw e
       }
     }
@@ -381,6 +429,32 @@ export class MaintenanceService {
 
     return { ok: true, message: removed.length ? `Removed ${removed.join(', ')}.` : 'Nothing to remove.' }
   }
+}
+
+/**
+ * Which agents (by record key, agent id and recorded worktree branch) the given stored runs name, with the latest end time
+ * (endedAt, else startedAt, as sweepFinishedCopies reads it) of the runs naming each. The caller passes only runs that have
+ * ended. A record that cannot be read names nothing.
+ */
+function endedOwners(runs: MaintenanceRuns, summaries: readonly RunSummary[]): { byAgent: Map<string, number>; byBranch: Map<string, number> } {
+  const byAgent = new Map<string, number>()
+  const byBranch = new Map<string, number>()
+  const note = (map: Map<string, number>, k: string | undefined, at: number): void => {
+    if (!k) return
+    map.set(k, Math.max(map.get(k) ?? at, at))
+  }
+  for (const run of summaries) {
+    if (!ENDED_RUN.has(run.status)) continue
+    const at = run.endedAt ?? run.startedAt
+    if (typeof at !== 'number' || !Number.isFinite(at)) continue
+    const record = runs.getRecord(run.id)
+    for (const [key, agent] of Object.entries(record?.agents ?? {})) {
+      note(byAgent, key, at)
+      note(byAgent, agent.id, at)
+      note(byBranch, agent.worktree?.branch, at)
+    }
+  }
+  return { byAgent, byBranch }
 }
 
 /**
