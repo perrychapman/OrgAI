@@ -82,7 +82,6 @@ export function WhoWorksPanel({
                   {rootName} <span className="nr-who__n">· always</span>
                 </>
               }
-              description="Plans the task and hands parts to the team"
             />
           </li>
           {groups.map((g) => {
@@ -115,7 +114,7 @@ export function WhoWorksPanel({
           </span>
           <span className="nr-who__text">
             <span className="nr-who__name">One assistant</span>
-            <span className="nr-who__sub">No team, no plan. Best for a quick, contained task.</span>
+            <span className="nr-who__sub">No team, no plan.</span>
           </span>
         </div>
       )}

@@ -9,7 +9,6 @@ import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
-import { composerPlaceholder } from '../lib/assistants'
 import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
 
@@ -36,7 +35,7 @@ interface Props {
   settings?: ReactNode
   /** Look of the primary button ("secondary" for a start that skips a recommended step). Default primary. */
   primaryVariant?: 'primary' | 'secondary'
-  /** Use `placeholder` as written, without the appended keyboard hint (the hint line already says it). */
+  /** No effect: the placeholder is always used as written (the hint line says the keys). Kept so callers still compile. */
   plainPlaceholder?: boolean
   /** Notices above the field (continued-by link, blocked session). */
   notices?: ReactNode
@@ -94,8 +93,9 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', plainPlaceholder, notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
-  const fieldPlaceholder = plainPlaceholder ? placeholder : composerPlaceholder(placeholder)
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
+  // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
+  const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
   const setDraft = useAppStore((s) => s.setComposerDraft)
   const text = draft?.text ?? ''

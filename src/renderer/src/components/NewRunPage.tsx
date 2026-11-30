@@ -184,7 +184,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   modeNow.current = { project: project.permissionMode, picked: pickedMode }
   const noun = projectNoun(kind)
   const hasReferences = (project.referenceDirectories?.length ?? 0) > 0
-  const askLead = `One assistant answers here as a conversation. It can use this ${noun}'s folders, services and skills, with the same permissions. No team members start.${hasReferences ? ' It can read the reference folders but not change them.' : ''}`
+  const askLead = `One assistant answers, with no team. It uses this ${noun}'s folders, services and skills under the same permissions.${hasReferences ? ' It can read the reference folders but not change them.' : ''}`
 
   const beginSetup = async (): Promise<void> => {
     setSetupBusy(true)
@@ -252,11 +252,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
           <EmptyState
             title={project.setup?.state === 'pending' ? 'Set this project up with the Architect' : 'Setup is not finished'}
             description={
-              engagement
-                ? projectKindCopy(kind).setupLead
-                : project.setup?.kind === 'new'
-                ? 'The Architect asks a few questions about your idea, then proposes the architecture, the org chart, and the run settings. You approve each one.'
-                : 'The Architect scans the repository, reads the code, and proposes an architecture document, an org chart that fits the work already done, and run settings. You approve each one.'
+              !engagement && project.setup?.kind === 'new'
+                ? 'The Architect asks about your idea, then proposes an architecture, an org chart and run settings. You approve each one.'
+                : projectKindCopy(kind).setupLead
             }
             actions={
               // An open Architect session (setup or org change) is offered instead of a second one (UX re-walk M-new-2).
@@ -374,10 +372,10 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             {canChooseMode && (
               <>
                 <RunSettingsRow surface="start">
-                  <SettingTile label="Model" help={ask ? 'The assistant’s model.' : 'The lead agent. Other roles keep their own.'}>
+                  <SettingTile label="Model" help={ask ? undefined : 'The lead agent. Other roles keep their own.'}>
                     <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
                   </SettingTile>
-                  <SettingTile label="Effort" help="How hard the lead thinks.">
+                  <SettingTile label="Effort">
                     <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
                   </SettingTile>
                   <SettingTile label="Asking you" help={pickedMode === null ? 'From this project’s settings.' : 'Changed for this run only.'}>
@@ -395,21 +393,21 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                     />
                   </SettingTile>
                   {showPlanning && (
-                    <SettingTile label="Planning" help="How much the lead plans before it works.">
+                    <SettingTile label="Planning">
                       <PlanningControl value={planning} onChange={setPlanning} />
                     </SettingTile>
                   )}
                   {showGoal && (
-                    <SettingTile label="Goal" help="Between speed, cost and care.">
+                    <SettingTile label="Goal">
                       <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />
                     </SettingTile>
                   )}
-                  <SettingTile label="Spending limit" help="Pauses and asks at the limit. Can only be lower than the project’s limit.">
+                  <SettingTile label="Spending limit" help="Pauses and asks at the limit. Only lower than the project’s.">
                     <SpendLimitControl value={limitText} onChange={setLimitText} projectCapUsd={project.maxBudgetUsd} />
                   </SettingTile>
                 </RunSettingsRow>
                 <p className="run-settings-note" data-testid="run-settings-note">
-                  These choices apply to this run only. Project settings stay as they are.
+                  Applies to this run only.
                 </p>
               </>
             )}
@@ -464,8 +462,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
         {!needsSetup && !engagement && project.setup?.kind === 'new' && project.setup.state === 'complete' && !project.setup.scaffoldedAt && (
           <section className="new-run-scaffold">
             <p>
-              Setup is complete and the folder is still empty. The org chart can build the initial structure from the approved architecture
-              document.{' '}
+              Setup is complete and the folder is empty. The team can build the initial structure from the approved architecture.{' '}
               {project.permissionMode === 'auto'
                 ? "It goes ahead within the rules: the model's safety check approves each call and asks only when unsure."
                 : project.permissionMode === 'acceptEdits'

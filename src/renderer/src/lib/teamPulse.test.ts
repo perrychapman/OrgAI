@@ -336,15 +336,15 @@ describe('pulseModel: at rest', () => {
     expect(m.nodes).toHaveLength(5)
     expect(m.nodes.every((n) => n.state === 'rest' && n.breath === undefined)).toBe(true)
     expect(m.signals).toHaveLength(0)
-    expect(m.caption.text).toBe('Your team: 5 roles. Nothing is running.')
+    expect(m.caption.text).toBe('Your team: 5 roles.')
   })
 
   it('says role for one role, and folds a big team into the caption', () => {
-    expect(model([], { rest: group('rest:p', [item('solo', null, 'rest')]) }).caption.text).toBe('Your team: 1 role. Nothing is running.')
+    expect(model([], { rest: group('rest:p', [item('solo', null, 'rest')]) }).caption.text).toBe('Your team: 1 role.')
     const big = group('rest:p', [item('r', null, 'rest', 0), ...Array.from({ length: 14 }, (_, i) => item(`x${i}`, 'r', 'rest', i + 1))])
     const m = model([], { rest: big })
     expect(m.nodes).toHaveLength(12)
-    expect(m.caption.text).toBe('Your team: 15 roles, +3 more not drawn. Nothing is running.')
+    expect(m.caption.text).toBe('Your team: 15 roles, +3 more not drawn.')
   })
 
   it('is replaced by the live picture as soon as a run has agents', () => {
