@@ -397,10 +397,41 @@ describe('UI overhaul app settings', () => {
     closeBehavior: 'quit',
     keepAwakeDuringRuns: false,
     notifyNeedsMe: true,
+    notifyApprovals: true,
+    notifyQuestions: true,
+    notifyTurnEnded: true,
+    notifyUsageLimit: true,
     notifyRunFinished: true,
+    notifyRunFailed: true,
     notifyScheduleFindings: true,
     dateFormat: 'd MMM yyyy'
   }
+
+  it('migrates the old notification switches without losing a saved choice', () => {
+    const four = { notifyApprovals: false, notifyQuestions: false, notifyTurnEnded: false, notifyUsageLimit: false }
+    const fourOn = { notifyApprovals: true, notifyQuestions: true, notifyTurnEnded: true, notifyUsageLimit: true }
+    // Old file, needs-me off: the four successors are off, run switches untouched.
+    const a = normalizeSettings({ notifyNeedsMe: false })
+    expect(a).toMatchObject({ ...four, notifyNeedsMe: false, notifyRunFinished: true, notifyRunFailed: true })
+    // Old file, run-finished off: failures follow it, requests stay on.
+    const b = normalizeSettings({ notifyRunFinished: false })
+    expect(b).toMatchObject({ ...fourOn, notifyNeedsMe: true, notifyRunFinished: false, notifyRunFailed: false })
+    // Explicit new values beat the legacy ones; notifyNeedsMe becomes the OR of the four.
+    const c = normalizeSettings({ notifyNeedsMe: false, notifyApprovals: true, notifyRunFinished: false, notifyRunFailed: true })
+    expect(c).toMatchObject({ ...four, notifyApprovals: true, notifyNeedsMe: true, notifyRunFinished: false, notifyRunFailed: true })
+    const d = normalizeSettings({ notifyNeedsMe: true, notifyQuestions: false, notifyTurnEnded: false })
+    expect(d).toMatchObject({ notifyApprovals: true, notifyQuestions: false, notifyTurnEnded: false, notifyUsageLimit: true, notifyNeedsMe: true })
+    // Once explicit, notifyNeedsMe no longer influences them, and normalizing again changes nothing.
+    for (const s of [a, b, c, d]) {
+      expect(normalizeSettings(JSON.parse(JSON.stringify(s)))).toEqual(s)
+      expect(normalizeSettings({ ...s, notifyNeedsMe: !s.notifyNeedsMe })).toMatchObject({
+        notifyApprovals: s.notifyApprovals,
+        notifyQuestions: s.notifyQuestions,
+        notifyTurnEnded: s.notifyTurnEnded,
+        notifyUsageLimit: s.notifyUsageLimit
+      })
+    }
+  })
 
   it('writes explicit contract defaults for settings saved before the fields existed', () => {
     expect(normalizeSettings(null)).toMatchObject(defaults)

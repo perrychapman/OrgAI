@@ -2125,8 +2125,23 @@ export interface AppSettings {
   /** Keep the computer awake (powerSaveBlocker 'prevent-app-suspension') while any run is live. Default false. */
   keepAwakeDuringRuns?: boolean
   /** Per-event OS notifications under the master `notifications` switch. Missing = true. */
+  /**
+   * @deprecated A migration source only, no longer a switch: it seeds notifyApprovals / notifyQuestions / notifyTurnEnded /
+   * notifyUsageLimit when those are missing, and is written as their OR so an older build sharing the data folder behaves.
+   */
   notifyNeedsMe?: boolean
+  /** An agent needs approval (permission, rules or MCP install request). */
+  notifyApprovals?: boolean
+  /** A question, proposal or review is waiting, or a plan blocked. */
+  notifyQuestions?: boolean
+  /** A turn finished and waits for the user's reply (the Architect waiting). */
+  notifyTurnEnded?: boolean
+  /** A run paused at a usage limit. */
+  notifyUsageLimit?: boolean
+  /** A run finished or a plan completed. */
   notifyRunFinished?: boolean
+  /** A run failed. Missing falls back to notifyRunFinished. */
+  notifyRunFailed?: boolean
   notifyScheduleFindings?: boolean
   /** Renderer date format. Missing = 'd MMM yyyy'. Main stores it only. */
   dateFormat?: DateFormatSetting

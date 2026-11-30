@@ -255,8 +255,8 @@ describe('SettingsStore, two sessions', () => {
     const a = new SettingsStore(dataDir, { sync: session(A).sync })
     const b = new SettingsStore(dataDir, { sync: session(B).sync })
     const old = b.get() as unknown as Record<string, unknown>
-    for (const key of ['playSound', 'spendWarnPercent', 'openAtLogin', 'closeBehavior', 'keepAwakeDuringRuns', 'notifyNeedsMe', 'notifyRunFinished', 'notifyScheduleFindings', 'dateFormat']) delete old[key]
-    a.set({ ...a.get(), notifyNeedsMe: false, spendWarnPercent: 90 })
+    for (const key of ['playSound', 'spendWarnPercent', 'openAtLogin', 'closeBehavior', 'keepAwakeDuringRuns', 'notifyNeedsMe', 'notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings', 'dateFormat']) delete old[key]
+    a.set({ ...a.get(), notifyApprovals: false, notifyQuestions: false, notifyTurnEnded: false, notifyUsageLimit: false, spendWarnPercent: 90 })
     b.set({ ...old, displayName: 'Ada' } as Partial<AppSettings>)
     expect(b.get()).toMatchObject({ displayName: 'Ada', notifyNeedsMe: false, spendWarnPercent: 90 })
   })

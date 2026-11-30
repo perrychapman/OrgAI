@@ -42,7 +42,7 @@ vi.mock('electron', () => {
   }
 })
 
-const { Notifier } = await import('./notifications')
+const { Notifier, notifyCategoryEnabled } = await import('./notifications')
 
 const request: RunEvent = {
   type: 'permission.request',
@@ -192,7 +192,7 @@ describe('Notifier', () => {
   })
 
   describe('per-event switches under the master one', () => {
-    const on = { needsMe: true, runFinished: true, scheduleFindings: true }
+    const on = { approvals: true, questions: true, turnEnded: true, usageLimit: true, runFinished: true, runFailed: true, scheduleFindings: true }
     const make = (switches: typeof on, master = true): InstanceType<typeof Notifier> =>
       new Notifier({
         projectOfRun: () => ({ projectId: 'proj', kind: 'work' }),
@@ -206,23 +206,61 @@ describe('Notifier', () => {
     const planBlocked = { type: 'plan.updated', runId: 'run-1', plan: { goal: 'g', status: 'blocked', blockedReason: 'stuck', steps: [], autoContinues: 0 } } as unknown as RunEvent
     const planDone = { type: 'plan.updated', runId: 'run-1', plan: { goal: 'g', status: 'done', summary: 'all done', steps: [], autoContinues: 0 } } as unknown as RunEvent
 
-    it('notifyNeedsMe off silences requests, waiting turns and a blocked plan, not run ends', () => {
-      const n = make({ ...on, needsMe: false })
-      for (const e of [request, idle, planBlocked]) n.handle(e)
-      expect(shown).toEqual([])
-      n.handle(finished)
-      n.handle(failed)
-      n.handle(planDone)
-      expect(shown.map((s) => s.body)).toEqual(['Run finished', 'Run failed: boom', 'Plan complete: all done'])
-    })
+    const rules = { type: 'rules.request', runId: 'run-1', request: { id: 'r1' } } as unknown as RunEvent
+    const mcpInstall = { type: 'mcpInstall.request', runId: 'run-1', request: { id: 'm1' } } as unknown as RunEvent
+    const question = { type: 'question.request', runId: 'run-1', question: { id: 'q1' } } as unknown as RunEvent
+    const proposal = { type: 'proposal.request', runId: 'run-1', proposal: { kind: 'skills' } } as unknown as RunEvent
+    const merge = { type: 'merge.request', runId: 'run-1', review: { id: 'g1' } } as unknown as RunEvent
+    const future = { type: 'thing.request', runId: 'run-1' } as unknown as RunEvent
+    const limit: RunEvent = { type: 'run.status', runId: 'run-1', status: 'paused', autoResume: true } as RunEvent
 
-    it('notifyRunFinished off silences finished, failed and completed-plan notices, not requests', () => {
-      const n = make({ ...on, runFinished: false })
-      for (const e of [finished, failed, planDone]) n.handle(e)
-      expect(shown).toEqual([])
-      n.handle(request)
-      n.handle(idle)
-      expect(shown).toHaveLength(2)
+    // Every event, with the one category it belongs to.
+    const cases: [keyof typeof on, RunEvent[]][] = [
+      ['approvals', [request, rules, mcpInstall]],
+      ['questions', [question, proposal, merge, future, planBlocked]],
+      ['turnEnded', [idle]],
+      ['usageLimit', [limit]],
+      ['runFinished', [finished, planDone]],
+      ['runFailed', [failed]]
+    ]
+    const all = cases.flatMap(([, events]) => events)
+
+    for (const [category, events] of cases) {
+      it(`${category} off silences only its own events`, () => {
+        const off = make({ ...on, [category]: false })
+        for (const e of events) off.handle(e)
+        expect(shown).toEqual([])
+        // Each of the others still shows.
+        const others = all.filter((e) => !events.includes(e))
+        for (const e of others) off.handle(e)
+        expect(shown).toHaveLength(others.length)
+      })
+
+      it(`${category} on shows its events`, () => {
+        const n = make(on)
+        for (const e of events) n.handle(e)
+        expect(shown).toHaveLength(events.length)
+      })
+    }
+
+    it('notifyCategoryEnabled reads each field, and a missing field is on', () => {
+      expect(notifyCategoryEnabled({}, 'approvals')).toBe(true)
+      const map = {
+        approvals: 'notifyApprovals',
+        questions: 'notifyQuestions',
+        turnEnded: 'notifyTurnEnded',
+        usageLimit: 'notifyUsageLimit',
+        runFinished: 'notifyRunFinished',
+        runFailed: 'notifyRunFailed',
+        scheduleFindings: 'notifyScheduleFindings'
+      } as const
+      for (const [category, field] of Object.entries(map) as [keyof typeof map, (typeof map)[keyof typeof map]][]) {
+        expect(notifyCategoryEnabled({}, category)).toBe(true)
+        expect(notifyCategoryEnabled({ [field]: true }, category)).toBe(true)
+        expect(notifyCategoryEnabled({ [field]: false }, category)).toBe(false)
+      }
+      // Only its own field counts; the deprecated combined switch no longer does.
+      expect(notifyCategoryEnabled({ notifyNeedsMe: false }, 'approvals')).toBe(true)
     })
 
     it('notifyScheduleFindings off silences Schedules notices only', () => {
