@@ -1,7 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { scrubControlEnv } from './childEnv'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { devNull, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { gitPath, gitPathSync, pathKey, repoLockRecovery, withRepoLock as repoLock } from './repoLock'
@@ -413,34 +412,21 @@ export function removeExcludeLine(root: string): boolean {
   return true
 }
 
-/** One line of `git worktree list --porcelain`. `locked` is the lock reason ('' when the lock has none); absent when not locked. */
-export interface WorktreeEntry {
-  path: string
-  branch?: string
-  locked?: string
-}
-
-/** Every worktree of the repository (the first entry is the main checkout), or null when git could not list them. */
-async function listWorktreeEntries(root: string): Promise<WorktreeEntry[] | null> {
+/** Every worktree of the repository; the first entry is the main checkout. */
+async function listAllWorktrees(root: string): Promise<{ path: string; branch?: string }[]> {
   const res = await git(root, ['worktree', 'list', '--porcelain'])
-  if (!res.ok) return null
-  const out: WorktreeEntry[] = []
-  let cur: Partial<WorktreeEntry> = {}
+  if (!res.ok) return []
+  const out: { path: string; branch?: string }[] = []
+  let cur: { path?: string; branch?: string } = {}
   for (const line of [...res.out.split(/\r?\n/), '']) {
     if (line.startsWith('worktree ')) cur = { path: line.slice(9).trim() }
     else if (line.startsWith('branch ')) cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, '')
-    else if (line === 'locked' || line.startsWith('locked ')) cur.locked = line.slice(6).trim()
     else if (line === '') {
-      if (cur.path) out.push({ path: cur.path, ...(cur.branch ? { branch: cur.branch } : {}), ...(cur.locked !== undefined ? { locked: cur.locked } : {}) })
+      if (cur.path) out.push({ path: cur.path, ...(cur.branch ? { branch: cur.branch } : {}) })
       cur = {}
     }
   }
   return out
-}
-
-/** Every worktree of the repository; the first entry is the main checkout. */
-async function listAllWorktrees(root: string): Promise<{ path: string; branch?: string }[]> {
-  return (await listWorktreeEntries(root))?.map(({ path, branch }) => ({ path, ...(branch ? { branch } : {}) })) ?? []
 }
 
 async function listAgentWorktrees(root: string): Promise<{ path: string; branch: string }[]> {
@@ -471,191 +457,18 @@ async function evacuateNested(root: string, parentPath: string): Promise<string[
 }
 
 /**
- * How long one `git worktree remove` may run. A finished copy can hold a full dependency folder (node_modules, out), and
- * deleting tens of thousands of small files on Windows takes more than the 60 s every other git call gets; git killed part
- * way leaves a half-deleted tree. The repository lock is held for the whole call, so the bound is finite, not unlimited.
- */
-export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000
-
-/** The reason the Claude Agent SDK writes into the lock of an agent's worktree: `claude agent agent-<id> (pid <n>)`. */
-const AGENT_LOCK_PREFIX = 'claude agent '
-
-/** True when a worktree lock reason is the Agent SDK's own lock on an agent's copy (a user's lock reads differently). */
-export function isAgentLockReason(reason: string): boolean {
-  return reason.startsWith(AGENT_LOCK_PREFIX)
-}
-
-/** The process id an agent lock names ("... (pid 1234)"), or null when the reason is not that shape. */
-export function agentLockPid(reason: string): number | null {
-  if (!isAgentLockReason(reason)) return null
-  const m = /\(pid (\d+)\)\s*$/.exec(reason)
-  const pid = m ? Number(m[1]) : NaN
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : null
-}
-
-/** True while a process with this id exists (signal 0 only tests; EPERM means it exists but is not ours). */
-export function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-const firstLine = (text: string, max = 200): string => text.split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, max) ?? ''
-
-/** Most entries unlinkLinksIn looks at before it gives up (a copy with more than this is not removed on Windows). */
-const LINK_SCAN_MAX_ENTRIES = 500_000
-
-/**
- * Unlink every symlink and junction inside `dir` without following any of them (readdir types, never stat). Git for Windows
- * walks a junction when it removes a worktree and deletes what the junction points to (a copy whose node_modules is a
- * junction to the main checkout's): observed in worktrees.test.ts, where `git worktree remove --force` emptied the junction's
- * target. The links go first, so only the copy's own files are left for git. Null when done, else why it stopped
- * (nothing is then removed).
- */
-function unlinkLinksIn(dir: string): string | null {
-  const stack = [dir]
-  let seen = 0
-  try {
-    while (stack.length) {
-      const cur = stack.pop()!
-      for (const e of readdirSync(cur, { withFileTypes: true })) {
-        if (++seen > LINK_SCAN_MAX_ENTRIES) return `it holds more than ${LINK_SCAN_MAX_ENTRIES} entries, too many to check for links before removing it`
-        const full = join(cur, e.name)
-        if (e.isSymbolicLink()) {
-          try {
-            unlinkSync(full)
-          } catch {
-            rmdirSync(full) // a directory junction on Windows
-          }
-        } else if (e.isDirectory()) stack.push(full)
-      }
-    }
-  } catch (e) {
-    return `its links could not be checked (${firstLine(e instanceof Error ? e.message : String(e))})`
-  }
-  return null
-}
-
-export interface RemoveOutcome {
-  removed: boolean
-  /** Why the copy is still there (first line of git's complaint, a lock, a refused path); absent when removed. */
-  error?: string
-}
-
-/** Thrown by discardWorktree when the copy could not be removed: the branch is kept, nothing else is changed. */
-export class WorktreeRemovalError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorktreeRemovalError'
-  }
-}
-
-const sameSegment = (a: string, b: string): boolean => (process.platform === 'win32' || process.platform === 'darwin' ? a.toLowerCase() === b.toLowerCase() : a === b)
-
-/** True when `dir` is a `.claude/worktrees` folder. */
-function isWorktreesDir(dir: string): boolean {
-  return sameSegment(basename(dir), 'worktrees') && sameSegment(basename(dirname(dir)), '.claude')
-}
-
-/**
- * Null when `path` may be deleted with fs.rm after git gave up on it, else why not. All of these must hold:
- * - it is an absolute path to a real directory (lstat: a symlink, junction or file is refused, so the recursive delete can
- *   never start from a link);
- * - it is the path git listed for the worktree (`listedPath`), or a direct child of a `.claude/worktrees` folder (the
- *   parent is resolved with realpath first, so a link in the parent cannot point it somewhere else);
- * - it is not the main checkout and not a folder that contains it;
- * - no other worktree git lists lives inside it (a nested copy that could not be moved out is not deleted with its parent).
- * fs.rm unlinks a link found inside the tree and never walks it (worktrees.test.ts proves it with a junction).
- */
-export function leftoverDeletionRefusal(path: string, o: { main?: string; listedPath?: string; others?: readonly string[] }): { refusal: string } | { target: string } {
-  if (!isAbsolute(path)) return { refusal: 'the path is not absolute' }
-  let st
-  try {
-    st = lstatSync(path)
-  } catch {
-    return { refusal: 'the folder cannot be read' }
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) return { refusal: 'it is a link or not a folder, so it was not deleted' }
-  let parent: string
-  try {
-    parent = realpathSync.native(dirname(path))
-  } catch {
-    return { refusal: 'its parent folder cannot be resolved' }
-  }
-  const target = join(parent, basename(path))
-  const key = pathKey(target)
-  const listed = o.listedPath !== undefined && pathKey(o.listedPath) === key
-  if (!listed && !isWorktreesDir(parent)) return { refusal: 'it is not an agent copy under .claude/worktrees, so it was not deleted' }
-  if (o.main) {
-    const mk = pathKey(o.main)
-    if (mk === key || mk.startsWith(`${key}/`)) return { refusal: 'it is, or contains, the main checkout, so it was not deleted' }
-  }
-  for (const other of o.others ?? []) {
-    const ok = pathKey(other)
-    if (ok !== key && ok.startsWith(`${key}/`)) return { refusal: `it holds another worktree (${other}), so it was not deleted` }
-  }
-  return { target }
-}
-
-/** Delete a folder fs-wise (what git could not): retries for the Windows file locks that antivirus and indexers hold briefly. */
-async function deleteTree(target: string): Promise<string | null> {
-  try {
-    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-  } catch (e) {
-    return firstLine(e instanceof Error ? e.message : String(e)) || 'the folder could not be deleted'
-  }
-  return existsSync(target) ? 'the folder is still there after deleting it' : null
-}
-
-/**
  * Remove one worktree directory (keeping nested agent worktrees) and prune its record. Through the guarded runner (hooks,
  * fsmonitor and the other program-naming keys off): it runs after a merge, when a test command may have changed the
- * repository's config. Answers what happened and never throws for a git failure: callers decide what a copy left behind
- * means (the merge keeps its result, a discard keeps the branch).
- *
- * The Claude Agent SDK locks an agent's worktree while the agent runs (`locked` reason `claude agent agent-<id> (pid <n>)`),
- * and git refuses to remove a locked one. That lock is released with `git worktree unlock` before the removal; any other lock
- * (the user's own) is respected: nothing is removed and the answer names it. `remove -f -f` is never used.
- *
- * When git fails part way or leaves the folder behind after dropping the record, what is left is deleted with fs.rm
- * under the guards of leftoverDeletionRefusal. When the record is still there, nothing more is touched.
+ * repository's config.
  */
-export async function removeWorktree(root: string, path: string, carried?: readonly string[]): Promise<RemoveOutcome> {
-  const key = pathKey(path)
-  const before = await listWorktreeEntries(root)
-  const entry = before?.find((e, i) => i > 0 && pathKey(e.path) === key)
-  if (entry && entry.locked !== undefined) {
-    if (!isAgentLockReason(entry.locked)) return { removed: false, error: `it is locked${entry.locked ? ` (${firstLine(entry.locked)})` : ''}; unlock it with git worktree unlock first` }
-    const unlocked = await gitGuarded(root, ['worktree', 'unlock', entry.path])
-    if (!unlocked.ok) return { removed: false, error: `its agent lock could not be released (${firstLine(unlocked.err) || 'git refused'})` }
-  }
-  let gitError = ''
+async function removeWorktree(root: string, path: string, carried?: readonly string[]): Promise<void> {
   if (existsSync(path)) {
-    if (!entry) return { removed: false, error: before ? 'git does not list it as a worktree of this repository' : 'git could not list the worktrees' }
     await evacuateNested(root, path)
-    if (process.platform === 'win32') {
-      const stopped = unlinkLinksIn(path)
-      if (stopped) return { removed: false, error: stopped }
-    }
     // After a merge (`carried` given) the removal runs neutral, with the snapshot's line-ending settings: a filter or
     // core.attributesFile in the user's global config cannot change what it writes.
-    const res = await gitGuarded(root, [...(carried ?? []), 'worktree', 'remove', '--force', path], { ...(carried ? { neutral: true } : {}), timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
-    gitError = res.ok ? '' : firstLine(res.err)
+    await gitGuarded(root, [...(carried ?? []), 'worktree', 'remove', '--force', path], carried ? { neutral: true } : {})
   }
   await gitGuarded(root, ['worktree', 'prune'])
-  if (!existsSync(path)) return { removed: true }
-  // The folder is still there. Only when git no longer lists it is it a leftover to delete; a record that is still there
-  // (or a list that cannot be read) means git's removal did not happen, and nothing more is touched.
-  const after = await listWorktreeEntries(root)
-  if (!after) return { removed: false, error: gitError || 'git could not list the worktrees' }
-  if (after.some((e, i) => i > 0 && pathKey(e.path) === key)) return { removed: false, error: gitError || 'git left it registered' }
-  const guard = leftoverDeletionRefusal(path, { main: after[0]?.path, listedPath: entry?.path, others: after.map((e) => e.path) })
-  if ('refusal' in guard) return { removed: false, error: gitError ? `${gitError} (${guard.refusal})` : guard.refusal }
-  const failed = await deleteTree(guard.target)
-  return failed ? { removed: false, error: failed } : { removed: true }
 }
 
 /** Locate the worktree Claude Code created for a subagent, if any. */
@@ -878,16 +691,13 @@ export async function commitPaths(root: string, paths: string[], message: string
 
 /**
  * Remove a worktree and its branch, discarding any work on it. Throws UnfinishedGitStateError, changing nothing, when
- * the worktree's git dir holds an unfinished operation (an index.lock that does not go away, or MERGE_HEAD), and
- * WorktreeRemovalError, with the branch kept, when the copy could not be removed (a lock that is not the SDK's, a
- * folder git and fs.rm could not delete).
+ * the worktree's git dir holds an unfinished operation (an index.lock that does not go away, or MERGE_HEAD).
  */
 export async function discardWorktree(root: string, wt: { path: string; branch: string }): Promise<void> {
   await withRepoLock(root, async () => {
     const refusal = await unfinishedGitStateRefusal([wt.path], `branch ${wt.branch} is kept at ${wt.path}`)
     if (refusal) throw new UnfinishedGitStateError(refusal.message, refusal.files)
-    const removal = await removeWorktree(root, wt.path)
-    if (!removal.removed) throw new WorktreeRemovalError(`The copy of ${wt.branch} at ${wt.path} could not be removed (${removal.error ?? 'unknown reason'}), so the branch was kept.`)
+    await removeWorktree(root, wt.path)
     await git(root, ['branch', '-D', wt.branch])
   })
 }
@@ -1023,13 +833,7 @@ export async function integrateWorktree(
     const head = await git(root, ['rev-parse', 'HEAD'])
     const ahead = await git(root, ['rev-list', '--count', `HEAD..${info.branch}`])
     if (!ahead.ok || ahead.out === '0') {
-      try {
-        await discardWorktree(root, info)
-      } catch (e) {
-        // Nothing to merge either way: the report is settled as empty, with the copy named as left behind (the next start retries).
-        if (e instanceof WorktreeRemovalError) return { info: { ...info, status: 'empty', changedFiles: [] }, message: `The report made no changes. ${e.message} OrgAI removes it at the next start.` }
-        throw e
-      }
+      await discardWorktree(root, info)
       return { info: { ...info, status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
     }
 
@@ -1061,7 +865,7 @@ export async function integrateWorktree(
       try {
         await discardWorktree(root, info)
       } catch (e) {
-        if (e instanceof UnfinishedGitStateError || e instanceof WorktreeRemovalError) return { info: { ...info, status: 'conflict', changedFiles }, message: e.message }
+        if (e instanceof UnfinishedGitStateError) return { info: { ...info, status: 'conflict', changedFiles }, message: e.message }
         throw e
       }
       return { info: { ...info, status: 'removed', changedFiles }, message: `The user discarded ${info.branch}; its changes were deleted.` }
@@ -1156,19 +960,11 @@ async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string
   }
 
   const into = await targetName(root)
-  // The merge landed: whatever the cleanup does, the status stays 'merged'. A copy or branch left behind is said plainly.
-  const removal = await removeWorktree(root, wt, carried)
-  let leftover = ''
-  if (!removal.removed) {
-    // The branch is still checked out in the copy, so `branch -d` would only fail; it is left for the sweep with the copy.
-    leftover = ` The copy at ${wt} could not be removed (${removal.error ?? 'unknown reason'}); OrgAI removes it at the next start.`
-  } else {
-    const del = await gitGuarded(root, ['branch', '-d', info.branch], { neutral: true })
-    if (!del.ok) leftover = ` The branch ${info.branch} could not be deleted (${firstLine(del.err) || 'git refused'}).`
-  }
+  await removeWorktree(root, wt, carried)
+  await gitGuarded(root, ['branch', '-d', info.branch], { neutral: true })
   return {
     info: { ...info, status: 'merged', changedFiles },
-    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
+    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).`
   }
 }
 
@@ -1495,20 +1291,13 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
 export function gitGuarded(
   root: string,
   args: string[],
-  opts: {
-    maxBuffer?: number
-    /** The merge's isolation from the user's own git config and attributes (see NEUTRAL_*). */
-    neutral?: boolean
-    env?: Record<string, string>
-    /** Kill git after this many ms (default 60 s). Only a call that legitimately walks a big tree (a worktree removal) needs more. */
-    timeoutMs?: number
-  } = {}
+  opts: { maxBuffer?: number; /** The merge's isolation from the user's own git config and attributes (see NEUTRAL_*). */ neutral?: boolean; env?: Record<string, string> } = {}
 ): Promise<{ ok: boolean; out: string; err: string }> {
   const bin = gitExecutable()
   if (!bin) return Promise.resolve({ ok: false, out: '', err: 'git was not found on PATH.' })
   const env: NodeJS.ProcessEnv = { ...guardedGitEnv(root), ...(opts.neutral ? NEUTRAL_ENV : {}), ...(opts.env ?? {}) }
   return new Promise((resolve) => {
-    const child = execFile(bin, ['--no-pager', ...HOSTILE_CONFIG_OVERRIDES, ...WRITE_SAFETY_OVERRIDES, ...(opts.neutral ? NEUTRAL_OVERRIDES : []), ...args], { cwd: root, env, windowsHide: true, timeout: opts.timeoutMs ?? 60_000, maxBuffer: opts.maxBuffer ?? 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile(bin, ['--no-pager', ...HOSTILE_CONFIG_OVERRIDES, ...WRITE_SAFETY_OVERRIDES, ...(opts.neutral ? NEUTRAL_OVERRIDES : []), ...args], { cwd: root, env, windowsHide: true, timeout: 60_000, maxBuffer: opts.maxBuffer ?? 1024 * 1024 }, (error, stdout, stderr) => {
       resolve({ ok: !error, out: String(stdout).trim(), err: String(stderr ?? error?.message ?? '').trim() })
     })
     trackChildProcess(child, 'git')
@@ -1578,129 +1367,10 @@ export async function deleteReportBranch(
     if (refusal) throw new UnfinishedGitStateError(refusal.message, refusal.files)
     const onBranch = await currentBranchName(root)
     if (onBranch !== null && sameBranchName(onBranch, branch)) return { ok: false, message: `${branch} is the branch this checkout is on, so it was not deleted.` }
-    if (opts.copyPath) {
-      const removal = await removeWorktree(root, opts.copyPath)
-      if (!removal.removed) return { ok: false, message: `${branch} was not deleted: its finished copy could not be removed (${removal.error ?? 'unknown reason'}).` }
-    }
+    if (opts.copyPath) await removeWorktree(root, opts.copyPath)
     const res = await gitGuarded(root, ['branch', opts.copyPath ? '-D' : '-d', '--', branch])
     if (res.ok) return { ok: true, removedCopy: Boolean(opts.copyPath) }
     const why = /not fully merged/i.test(res.err) ? 'it has commits that are not merged into the current branch' : res.err.split(/\r?\n/)[0]?.slice(0, 200) || 'git refused'
     return { ok: false, message: `${branch} was not deleted: ${why}.${opts.copyPath ? ' Its finished copy was already removed.' : ''}` }
   })
-}
-
-// ---- Sweep of finished leftovers (maintenance.sweepMergedCopies) ----
-
-/** An agent folder git does not list is deleted only when it is older than this (a copy being created right now has no record yet). */
-export const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000
-
-export interface MergedCopiesSweepResult {
-  /** Branches whose finished copy (merged, clean) was removed. */
-  removedCopies: string[]
-  /** Branches whose copy was removed but `git branch -d` refused (the branch stays, it holds nothing the checkout lacks). */
-  branchesKept: string[]
-  /** `agent-*` folders git no longer lists, with no `.git` entry, deleted. */
-  removedFolders: string[]
-  /** `agent-*` folders git does not list that still have a `.git` entry: left alone. */
-  foldersWithGit: number
-  /** Why a copy or folder that looked removable was kept (a failed removal); one line each. */
-  problems: string[]
-}
-
-/**
- * The sweep of one repository, under its lock. Never throws for one entry: each is judged alone and anything unknown
- * keeps it. Pure of Electron; the caller (MaintenanceService) decides which projects may be swept (no live run).
- *
- * 1. A registered agent worktree (branch worktree-agent-*) goes, with `git branch -d` after it, when all hold: its
- *    folder exists, no unfinished git state in it or the checkout, 0 commits ahead of the checkout's HEAD, no change
- *    in it at all (`git status --porcelain` lists untracked files that are not ignored too), and it is not locked, or
- *    locked by the SDK's agent lock whose process id is gone. A lock with another reason, an unreadable reason or a live
- *    process keeps it. Such a copy holds nothing the checkout does not already have.
- * 2. A direct `agent-*` child of <root>/.claude/worktrees that git does not list goes when it has no `.git` entry (what is
- *    left of a removal git already recorded) and its folder is older than ORPHAN_MIN_AGE_MS by mtime. One with a `.git`
- *    entry is only counted.
- */
-export async function sweepMergedAgentCopies(root: string, deps: { now?: number; pidAlive?: (pid: number) => boolean } = {}): Promise<MergedCopiesSweepResult> {
-  const result: MergedCopiesSweepResult = { removedCopies: [], branchesKept: [], removedFolders: [], foldersWithGit: 0, problems: [] }
-  if (!isGitRepo(root)) return result
-  const now = deps.now ?? Date.now()
-  const alive = deps.pidAlive ?? isPidAlive
-  return withRepoLock(root, async () => {
-    const entries = await listWorktreeEntries(root)
-    if (!entries?.length) return result
-    for (const entry of entries.slice(1)) {
-      const branch = entry.branch
-      if (!branch?.startsWith(BRANCH_PREFIX) || !existsSync(entry.path)) continue
-      if (entry.locked !== undefined) {
-        const pid = agentLockPid(entry.locked)
-        if (pid === null || alive(pid)) continue
-      }
-      try {
-        if (await unfinishedGitStateRefusal([root, entry.path], `branch ${branch} is kept`)) continue
-        const ahead = await gitGuarded(root, ['rev-list', '--count', `HEAD..${branch}`])
-        if (!ahead.ok || ahead.out !== '0') continue
-        const status = await gitGuarded(entry.path, ['status', '--porcelain'], { maxBuffer: 4 * 1024 * 1024 })
-        if (!status.ok || status.out !== '') continue
-        const removal = await removeWorktree(root, entry.path)
-        if (!removal.removed) {
-          result.problems.push(`${branch}: ${removal.error ?? 'could not be removed'}`)
-          continue
-        }
-        result.removedCopies.push(branch)
-        // Lowercase d only: git itself refuses a branch that is not merged into HEAD.
-        const del = await gitGuarded(root, ['branch', '-d', '--', branch])
-        if (!del.ok) {
-          result.branchesKept.push(branch)
-          result.problems.push(`${branch}: the branch was kept (${firstLine(del.err) || 'git refused'})`)
-        }
-      } catch (e) {
-        result.problems.push(`${branch}: ${e instanceof Error ? e.message : String(e)}`)
-      }
-    }
-    await sweepOrphanFolders(root, entries, now, result)
-    return result
-  })
-}
-
-/** Part 2 of sweepMergedAgentCopies. `entries` is the worktree list read under the lock (the main checkout first). */
-async function sweepOrphanFolders(root: string, entries: WorktreeEntry[], now: number, result: MergedCopiesSweepResult): Promise<void> {
-  const dir = join(root, '.claude', 'worktrees')
-  let names: string[]
-  try {
-    const st = lstatSync(dir)
-    if (!st.isDirectory() || st.isSymbolicLink()) return
-    names = readdirSync(dir)
-  } catch {
-    return
-  }
-  const listed = new Set(entries.map((e) => pathKey(e.path)))
-  for (const name of names) {
-    if (!name.startsWith('agent-')) continue
-    const full = join(dir, name)
-    try {
-      const st = lstatSync(full)
-      if (st.isSymbolicLink() || !st.isDirectory() || listed.has(pathKey(full))) continue
-      let hasGit = true
-      try {
-        lstatSync(join(full, '.git'))
-      } catch (e) {
-        hasGit = (e as NodeJS.ErrnoException).code !== 'ENOENT'
-      }
-      if (hasGit) {
-        result.foldersWithGit++
-        continue
-      }
-      if (now - st.mtimeMs < ORPHAN_MIN_AGE_MS) continue
-      const guard = leftoverDeletionRefusal(full, { main: entries[0]?.path, others: entries.map((e) => e.path) })
-      if ('refusal' in guard) {
-        result.problems.push(`${name}: ${guard.refusal}`)
-        continue
-      }
-      const failed = await deleteTree(guard.target)
-      if (failed) result.problems.push(`${name}: ${failed}`)
-      else result.removedFolders.push(name)
-    } catch (e) {
-      result.problems.push(`${name}: ${e instanceof Error ? e.message : String(e)}`)
-    }
-  }
 }

@@ -1061,42 +1061,6 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
 - **mainBranch / retention:** merges land on `mainBranch` when it exists (the checkout is switched only when tracked files are
   clean; the branch is never created). `keepFailedBranchesDays` is a desktop-host boot sweep over old conflict / removed /
   errored copies of stored runs, never while a run of the project is live and never one with uncommitted work.
-- **Copies left behind after a merge or discard** (`runtime/worktrees.ts` `removeWorktree`, `leftoverDeletionRefusal`,
-  `sweepMergedAgentCopies`; `MaintenanceService.sweepMergedCopies`; bootstrap `startFinishedCopiesSweep`):
-  - Observed in this repository (Windows, git 2.47, SDK 0.3.331): 45 registered `worktree-agent-*` worktrees, 42 of them
-    fully merged and clean, each with a `.git/worktrees/<id>/locked` file reading `claude agent agent-<id> (pid <n>)`. Reproduced
-    with plain git in a temp repo: `git worktree remove --force` on a locked worktree exits 128 ("cannot remove a locked working
-    tree"), then `git branch -d` fails ("used by worktree"). The old code ignored both results, so a merge said "Merged" with the
-    copy and branch left behind.
-  - Now: the SDK's lock (reason starts `claude agent `) is released with `git worktree unlock` before the removal; any other lock
-    stops the removal and is named. The removal gets 5 minutes (`WORKTREE_REMOVE_TIMEOUT_MS`, repository lock held meanwhile),
-    not 60 s. If git fails or leaves the folder and no longer lists it, the rest is deleted with `fs.rm` under the guards of
-    `leftoverDeletionRefusal`; a record still listed means nothing more is touched. Callers: merge keeps `merged` and appends
-    "could not be removed ... OrgAI removes it at the next start"; discard throws `WorktreeRemovalError` (maintenance answers
-    `ok: false`) and does not run `branch -D`; `deleteReportBranch` answers not ok before deleting the branch; an empty report
-    settles as `empty` with the reason.
-  - Observed by the coordinator removing 41 merged copies of this repository by hand: 38 went cleanly, 3 failed with
-    `error: failed to delete '<path>': Invalid argument`; git had already dropped the record and left the folder from `node_modules`
-    onwards (real directory, not a junction), `.git` gone. That is the "git failed, record gone, folder remains" branch of
-    `removeWorktree`, finished with the guarded `fs.rm`. The cause of git's "Invalid argument" inside `node_modules` is not identified.
-    The fallback is tested with the state git leaves when its removal fails (`validation failed ... .git does not exist`, then prune
-    drops the record), not with that exact "Invalid argument" failure.
-  - Found while testing (Windows, git 2.47): `git worktree remove --force` on a copy whose `node_modules` is a junction follows the
-    junction and deletes what it points to (the test's outside file was gone afterwards). On win32 `removeWorktree` therefore
-    unlinks every symlink and junction inside the copy first (`unlinkLinksIn`, readdir types only, never following; at most 500 000
-    entries, more refuses the removal). The repository's three copies with junctioned `node_modules` are the real exposure; this was
-    observed in a temp repo only.
-  - Boot sweep (`sweepMergedCopies`, desktop host only, after the retention sweep, no setting needed): per code project with no
-    live run and under the repository lock, a registered agent copy goes with `git branch -d` when it has 0 commits ahead of HEAD,
-    `git status --porcelain` is empty, no unfinished git state, and it is unlocked or locked by an SDK lock whose pid is dead
-    (`process.kill(pid, 0)`; a live pid, an unparsable reason or another lock keeps it). An `agent-*` folder under
-    `.claude/worktrees` that git does not list goes only with no `.git` entry and an mtime older than 24 h; ones with `.git` are
-    left and counted in the log line.
-  - Checked by: real-git unit tests in `worktrees.test.ts` (locked merge, user lock, discard keeps branch, half-deleted copy with a
-    junction whose target survives, guard refusals, sweep rules), `maintenance.branches.test.ts`, `maintenance.deleteBranch.test.ts`,
-    `bootstrap.test.ts`. Unverified: removing a copy while a live SDK run still holds its lock (the unlock is trusted to be safe
-    only because the harness removes a copy after the agent finished); `git worktree remove` of a copy whose `node_modules` is a
-    junction (checked on Windows with git 2.47 only); macOS and Linux.
 - **deleteBranch / finishedCopiesSize / gitInfo** (`maintenance.ts`, `projects/gitInfo.ts`; `gitInfo.test.ts`): see the
   rules in ARCHITECTURE.md. `deleteBranch` asks its refusal questions again under the repository lock and compares names
   case-insensitively on Windows and macOS. `branchNamePattern` is validated and `runtime/branchNames.ts branchNameFor` builds a name, but nothing outside
