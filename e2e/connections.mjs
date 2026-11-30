@@ -97,7 +97,6 @@ try {
       check(!(await page.locator('[data-testid=model-prices]').isVisible()) && !(await page.locator('#community-prices-row').isVisible()), `Costs and Model prices are hidden while Connections Advanced is closed at ${w}x${h} ${theme}`)
       await openAdvanced('app-connections')
       check((await page.locator('[data-testid=model-prices]').isVisible()) && (await page.locator('#community-prices-row').isVisible()), `Costs and Model prices show with Connections Advanced open at ${w}x${h} ${theme}`)
-      check((await page.locator('#appsettings-section-costs .settings-section-lead').textContent())?.trim() === 'Where cost estimates come from.', 'Costs lead reads "Where cost estimates come from."')
       await shot(`connections-advanced-${w}x${h}-${theme}`)
       await closeAdvanced('app-connections')
 
@@ -123,7 +122,7 @@ try {
       // N8: the same short names as the project's mode select (lib/settingsCopy.ts PERMISSION_MODE_SHORT).
       const appModes = (await modeSel.locator('option').allTextContents()).map((t) => t.trim())
       check(JSON.stringify(appModes) === JSON.stringify(['Go ahead within the rules', 'Edit freely, ask for commands', 'Ask before risky actions', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
-      check(/Each project can change these\. Existing projects keep their own\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
+      check(/Projects can override these\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
       await shot(`general-${w}x${h}-${theme}`)
       await openAdvanced('app-general')
       for (const name of ['Setup model', 'Tools helper model', 'Skills helper model', 'Chat model', 'Orchestrator starting tier', 'Report starting tier']) {

@@ -43,7 +43,7 @@ export function WorkCopiesSection({ project, patch }: { project: Project; patch:
         : ISOLATE_WRITERS_STATE.engagementOn
     : noGit
       ? isoStored
-        ? 'On, but this folder is not a git repository, so writers work in the folder itself.'
+        ? 'On, but this folder is not a git repository, so writers use the folder itself.'
         : ISOLATE_WRITERS_STATE.off
       : isoStored
         ? ISOLATE_WRITERS_STATE.auto
@@ -63,7 +63,7 @@ export function WorkCopiesSection({ project, patch }: { project: Project; patch:
     <SettingsSection
       id="settings-section-work-copies"
       title={engagement ? 'Separate copies' : 'Where work happens'}
-      description={engagement ? 'For engagement folders that are git repositories.' : 'How the team keeps its changes apart until they are merged.'}
+      description={engagement ? 'For engagement folders that are git repositories.' : undefined}
       testId="work-copies-section"
     >
       <SettingsCard>

@@ -122,7 +122,7 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
             <SettingRow
               title="Accent colour"
               id="accent-title"
-              description="Buttons, selection and the brand colour. Working, waiting and done keep their own colours."
+              description="Working, waiting and done keep their own colours."
               width="select"
               control={
                 <div className="accent-swatches" role="group" aria-label="Accent colour presets">
@@ -184,7 +184,7 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
             />
             <SettingRow
               title="Motion"
-              description="Reduced keeps state changes and drops ambient movement. Your computer's own reduce-motion setting always wins."
+              description="Reduced drops ambient movement. Your computer's reduce-motion setting always wins."
               width="select"
               control={<SegmentedControl label="Motion" value={appearance.reduceMotion} options={MOTION_OPTIONS} onChange={(reduceMotion) => onChange({ reduceMotion })} />}
             />
@@ -195,7 +195,7 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
             <SettingRow
               id="appearance-glass-row"
               title="See-through panels"
-              description="Panels let the background show through. Off uses solid panels, which can be easier to read."
+              description="Off uses solid panels."
               control={
                 <Switch
                   checked={appearance.glass !== false}
@@ -219,7 +219,7 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
             <SettingRow
               id="appearance-dots-row"
               title="Activity dots in the sidebar"
-              description="A coloured dot beside each project while its team works or waits on you. Counts stay either way."
+              description="A dot beside each project while its team works or waits on you."
               control={
                 <Switch
                   checked={appearance.sidebarActivityDots !== false}
@@ -264,7 +264,6 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
             <span className="appearance-preview-btn">Not now</span>
           </div>
         </div>
-        <p className="appearance-preview-note">The preview uses your current colour mode, accent and motion.</p>
       </aside>
     </div>
   )

@@ -83,7 +83,7 @@ export default function TemplatesSection(): ReactElement {
     <SettingsSection
       id={APP_SETTINGS_SECTIONS.templates}
       title="Team templates"
-      description="Teams you saved from a project. Use one when you create a project or on a project's Team tab."
+      description="Teams saved from a project."
       testId="templates-section"
     >
       {/* One polite region for the section, rendered empty before it is used. */}
@@ -99,7 +99,7 @@ export default function TemplatesSection(): ReactElement {
         !templatesError && <div className="skeleton template-skeleton" aria-busy="true" aria-label="Loading the templates" />
       ) : templates.length === 0 ? (
         <p className="card-block template-empty muted" data-testid="templates-empty">
-          No templates yet. On a project's Team tab, choose Templates &gt; Save this team as a template.
+          No templates yet. Save one from a project's Team tab, under Templates.
         </p>
       ) : (
         <SettingsGallery
@@ -118,7 +118,7 @@ export default function TemplatesSection(): ReactElement {
               note: `${saved.length} ${saved.length === 1 ? 'template' : 'templates'}`,
               emptyNote: (
                 <p className="muted template-empty" data-testid="templates-empty">
-                  None yet. On a project's Team tab, choose Templates &gt; Save this team as a template.
+                  None yet.
                 </p>
               )
             }
@@ -146,10 +146,10 @@ export default function TemplatesSection(): ReactElement {
               <div key={t.id} className="template-detail" data-testid="template-detail" data-template={t.id}>
                 <DetailHeader name={t.name} tag={[templateKindLabel(t.kind), t.builtIn ? 'Comes with OrgAI' : savedDateLine(t.updatedAt), usedLine(t.appliedCount)].filter(Boolean).join(' · ')} />
                 {t.description && <DetailNote tone="off">{t.description}</DetailNote>}
-                {t.builtIn && <p className="settings-detail-hint muted">Read only. Duplicate it to make a copy you can change.</p>}
+                {t.builtIn && <p className="settings-detail-hint muted">Read only. Duplicate it to change it.</p>}
                 <DetailChips title={`The team (${roleCountText(t.roleCount)})`} chips={more > 0 ? [...t.roleNames, `and ${more} more`] : t.roleNames} empty="No roles" />
                 <p className="settings-detail-hint muted">
-                  A template keeps the roles and how they report. It does not keep tool or skill access, or secrets. Use it when you create a project, or on a project's Team tab under Templates.
+                  Keeps roles and reporting lines. Not tool or skill access, or secrets.
                 </p>
                 <DetailActions>
                   <Button size="sm" variant="primary" icon={Plus} testId="template-new-project" onClick={openNewProject}>

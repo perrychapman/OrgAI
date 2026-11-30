@@ -103,7 +103,7 @@ export function CliCommandRow(): ReactElement | null {
         title="orgai command"
         description={
           <>
-            Install the orgai command for your terminal with npm. It is a separate app from OrgAI and keeps its own projects and settings.
+            Installs the terminal command with npm. It keeps its own projects and settings.
             <span className="cli-shim-status" data-testid="cli-command-status" data-state={state} role="status">
               {line}
             </span>

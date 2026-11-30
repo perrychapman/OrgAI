@@ -47,7 +47,7 @@ function FinishedCopiesRow({ projectId, rowId }: { projectId: string; rowId: str
     <SettingRow
       id={rowId}
       title="Finished copies on this computer"
-      description="Separate working copies agents leave behind. Work already merged into main is safe there; discard or delete a branch under Branches to remove its copy."
+      description="Copies agents leave behind. Delete a branch under Branches to remove its copy."
       control={
         <span className="settings-quiet" data-testid="finished-copies-size" role="status" aria-describedby={settingDescId(rowId)}>
           {text}
@@ -114,7 +114,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('tests')}
           title="Tests must pass"
-          description="Runs the test command in the finished copy before it is merged. A failing command stops the merge."
+          description="Runs the test command in the finished copy first. A failure stops the merge."
           control={
             <Switch
               checked={project.requireTestsPass === true}
@@ -128,7 +128,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('cmd')}
           title="Test command"
-          description={project.requireTestsPass && !command.trim() ? 'Add a command: while this is empty, merges are refused because there is nothing to run.' : 'One line, run in the finished copy, for example npm test.'}
+          description={project.requireTestsPass && !command.trim() ? 'Merges are refused while this is empty.' : 'Runs in the finished copy, for example npm test.'}
           width="full"
           control={
             <Input
@@ -152,7 +152,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('keep')}
           title="Keep branches of failed runs for"
-          description="So you can look at what went wrong. After that, failed copies are removed when OrgAI starts with no run working."
+          description="Then failed copies are removed when OrgAI starts with no run working."
           width="select"
           control={
             <Select

@@ -67,7 +67,7 @@ export default function KitSection(): ReactElement | null {
     <SettingsSection
       id="appsettings-section-kit"
       title="Practice kit"
-      description="Your skills, custom servers, presets and templates in one file, to move to another computer or share with a colleague. Secret values and sign-ins never go in it."
+      description="Skills, custom servers, presets and templates in one file. Secret values and sign-ins never go in it."
       testId="kit-section"
       actions={
         <>

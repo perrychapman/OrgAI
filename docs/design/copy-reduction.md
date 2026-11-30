@@ -80,3 +80,15 @@ text (asserted by `e2e/schedules.mjs`, `e2e/todos.mjs`, unit tests; shared, not 
 (`e2e/clone-start.mjs`), the "Choose what this project is for." blocker and the brief labels (`e2e/engagement.mjs`), and
 any "Replace" wording on the found-team panel (`e2e/team-files.mjs` asserts its absence). Assertions updated in
 `e2e/dashboard.mjs`, `e2e/team-files.mjs` and `e2e/todos.mjs`.
+
+### Group B1: Settings pages
+
+Files: `views/AppSettingsView.tsx`, `components/settings/*` (General, Appearance, Canvas, Branch rules, Work copies, Limits,
+Permissions and mode cards, Maintenance, Model prices, Engagement plan, Context notes, Allowed folders, CLI row),
+`components/updates/UpdatesSection.tsx`, `components/templates/*`, `components/kit/*`, `lib/settingsMenu.ts` (pane
+subtitles), `lib/updates.ts` (manual-update notes), `lib/cliCommand.ts`. About 45 strings shortened, 12 removed (the
+autosave line, the Appearance preview note, the Costs lead and hints that restated their label). A Keep-awake hint
+was deleted together with its `describedBy`. Held: `FolderTrustSection` and `lib/folderTrust.ts` (gate wording, shared),
+`StaffingSettings` text (`lib/roleStaffing`), and `settingsCopy` strings (group A). `e2e/connections.mjs` assertions for
+the Costs lead and the New projects lead were updated. The Notifications rows were reworked by another run while
+this pass was open; the merge kept that run's rows and wording, so they have not had this pass.

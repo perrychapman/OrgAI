@@ -138,7 +138,7 @@ export function ModelPricesSection({ overrides, onSave }: { overrides: readonly 
   const clear = async (row: ModelPriceInfo): Promise<void> => {
     const ok = await confirm({
       title: `Clear the override for ${row.model}?`,
-      body: 'The model goes back to its proxy or built-in price. Costs already recorded do not change.',
+      body: 'The model goes back to its proxy or built-in price. Recorded costs do not change.',
       confirmLabel: 'Clear override',
       danger: true
     })
@@ -161,7 +161,7 @@ export function ModelPricesSection({ overrides, onSave }: { overrides: readonly 
     <SettingsSection
       id={APP_SETTINGS_SECTIONS.modelPrices}
       title="Model prices"
-      description="USD per million tokens, used to estimate cost when the provider does not report it. An override wins over a proxy price, and a proxy price wins over the built-in table."
+      description="USD per million tokens, for models whose provider reports no cost. Overrides win over proxy prices, then built-in."
       actions={
         <Button icon={Plus} testId="model-price-add" disabled={!!editing} onClick={() => open({ draft: EMPTY_DRAFT })}>
           Add override
@@ -266,7 +266,7 @@ export function ModelPricesSection({ overrides, onSave }: { overrides: readonly 
           <SettingsCard>
             {rows.length === 0 || shown.length === 0 ? (
               <p className="settings-card-note" data-testid="model-prices-empty">
-                {rows.length === 0 ? 'No prices are known yet. Add an override to price a model.' : 'No overrides yet and none of your models are listed. Add an override, or show all prices.'}
+                {rows.length === 0 ? 'No prices yet.' : 'No overrides or models in use. Add an override or show all prices.'}
               </p>
             ) : (
               <table className="model-prices-table">
@@ -321,7 +321,7 @@ export function ModelPricesSection({ overrides, onSave }: { overrides: readonly 
         )}
         {noPrices.map((c) => (
           <p key={c.connection.id} className="settings-card-note" data-testid="model-prices-unreported" data-connection={c.connection.id}>
-            {connectionLabel(c.connection.id)} does not report prices. Costs for these models show as unknown until you set one.
+            {connectionLabel(c.connection.id)} does not report prices. Costs show as unknown until you set one.
           </p>
         ))}
         {rows && rows.length > shown.length && !showAll && (

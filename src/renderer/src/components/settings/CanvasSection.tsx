@@ -118,7 +118,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       id="canvas-backdrop-row"
                       title="Background"
-                      description="The pattern behind your agents. It moves and zooms with the canvas."
+                      description="Moves and zooms with the canvas."
                       width="select"
                       control={
                         <select
@@ -139,7 +139,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Layout"
-                      description="Where each agent sits around the one it reports to."
                       width="select"
                       control={
                         <div data-testid="canvas-layout">
@@ -149,7 +148,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Lines"
-                      description="How reporting lines are drawn. In the radial layout, right angles draw straight."
+                      description="In the radial layout, right angles draw straight."
                       width="select"
                       control={
                         <div data-testid="canvas-edges">
@@ -160,7 +159,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     {styleOptions.length > 1 && (
                       <SettingRow
                         title="Agents as"
-                        description="Name tags, stations and honeycomb tiles fit more agents. Activity and tokens move to the tooltip and side panel."
+                        description="Smaller styles fit more agents. Details move to the tooltip and side panel."
                         width="select"
                         control={
                           <div data-testid="canvas-node-style">
@@ -172,13 +171,12 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       id="canvas-tint-row"
                       title="Accent tint"
-                      description="A soft wash of your accent colour at the top of the canvas."
                       control={<Switch checked={canvas.tint} label="Accent tint" testId="canvas-tint" describedBy={settingDescId('canvas-tint-row')} onChange={(tint) => change({ tint })} />}
                     />
                     <SettingRow
                       id="canvas-minimap-row"
                       title="Minimap"
-                      description="A small map of the whole chart in a corner. Hidden when the canvas is short."
+                      description="Hidden when the canvas is short."
                       control={<Switch checked={canvas.minimap} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => change({ minimap })} />}
                     />
                   </SettingsCard>

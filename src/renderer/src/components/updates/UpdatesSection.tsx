@@ -124,7 +124,7 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
             danger: true,
             confirmTestId: 'updates-install-confirm'
           })
-          if (!ok) return say('Not installed now. The update installs the next time OrgAI quits, or restart and install later.')
+          if (!ok) return say('Not installed now. It installs the next time OrgAI quits.')
           confirmed = n
           res = await installUpdate()
         }
@@ -247,7 +247,7 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
           description={
             state?.capability === 'none'
               ? 'Has no effect in this build.'
-              : 'Checks about 30 seconds after launch, then every six hours. Nothing downloads until you choose to. A downloaded update installs when you restart from here or when OrgAI next quits.'
+              : 'Checks at launch, then every six hours. Nothing downloads until you choose.'
           }
           control={
             <Switch
