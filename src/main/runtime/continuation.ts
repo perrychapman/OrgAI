@@ -1,7 +1,7 @@
-import type { PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
+import type { PlanningMode, PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
 import { effectiveSubagentLimits } from '@shared/defaults'
-import { pathOverlaps, readySteps, type PathOverlap } from '@shared/planGraph'
+import { pathOverlaps, planUsesGraph, readySteps, type PathOverlap } from '@shared/planGraph'
 
 /**
  * Unattended execution, vendor-neutral. The orchestrator keeps a plan with the harness's plan tools
@@ -39,7 +39,17 @@ export function continuationWaitMs(input: { delayMs: number; liveReports: number
   return Math.min(delayMs, Math.max(0, delayMs - elapsed))
 }
 
-export const SET_PLAN_NUDGE = 'Harness: before continuing, call set_plan with the goal and the concrete steps, then start on step 1.'
+export const SET_PLAN_NUDGE = 'Harness: before continuing, call set_plan with the goal and the concrete steps, then start every step that is ready together.'
+/** Plan first ('thorough' / 'approve'): the set-plan nudge never pushes the root to execute before its plan is written. */
+export const SET_PLAN_NUDGE_THOROUGH =
+  'Harness: this run plans first. Finish your read-only investigation, then call set_plan with the goal and every step (after, paths, staff); start steps only once the plan is set.'
+export const SET_PLAN_NUDGE_APPROVE =
+  'Harness: this run plans first. Finish your read-only investigation, then call set_plan with the goal and every step (after, paths, staff); the user approves it before any step starts.'
+
+/** The set-plan nudge for a run's planning mode. Pure. */
+export function setPlanNudgeText(planning: PlanningMode | undefined): string {
+  return planning === 'approve' ? SET_PLAN_NUDGE_APPROVE : planning === 'thorough' ? SET_PLAN_NUDGE_THOROUGH : SET_PLAN_NUDGE
+}
 /** What the user reads in the transcript for SET_PLAN_NUDGE (the full text is the entry's `detail`). */
 export const SET_PLAN_SUMMARY = 'Continuing: asked the orchestrator to write a plan before it works.'
 
@@ -141,13 +151,55 @@ export function describePlanChange(previous: RunPlan | undefined, next: RunPlan)
   return `Plan updated: ${progress}.`
 }
 
-/** The instruction sent to the orchestrator when steps remain. The transcript shows continueSummary instead. */
-export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code'): string {
+/** Most step ids a nudge lists by name; the rest are counted ("and N more"). */
+export const READY_LIST_MAX = 8
+
+/** Ids for a nudge, at most READY_LIST_MAX, then "and N more". */
+function idList(steps: readonly PlanStep[]): string {
+  const shown = steps.slice(0, READY_LIST_MAX).map((s) => s.id).join(', ')
+  return steps.length > READY_LIST_MAX ? `${shown} and ${steps.length - READY_LIST_MAX} more` : shown
+}
+
+/**
+ * A plan's ready steps split: those that name a report (another role) and the root's own or unstaffed ones. A plan that
+ * uses no graph field (planUsesGraph false) has no own ready steps: without after, every pending step reads as ready,
+ * which says nothing about what may run together. Pure.
+ */
+export function readySplit(plan: RunPlan, ownRoles: readonly string[] = []): { reports: PlanStep[]; own: PlanStep[] } {
+  const reports = readyReports(plan, ownRoles)
+  if (!planUsesGraph(plan.steps)) return { reports, own: [] }
+  const ids = new Set(reports.map((s) => s.id))
+  return { reports, own: readySteps(plan).filter((s) => !ids.has(s.id)) }
+}
+
+/**
+ * The "what to do now" sentence of a continue nudge when two or more steps are ready (else undefined): every report
+ * step that fits the free slots goes out together in one message, and the root works on its own ready step meanwhile.
+ * Without `slots` every ready report counts as fitting. Pure.
+ */
+function readyNowText(plan: RunPlan, slots: AgentSlots | undefined, ownRoles: readonly string[] | undefined): string | undefined {
+  const { reports, own } = readySplit(plan, ownRoles)
+  if (reports.length + own.length <= 1) return undefined
+  const free = slots ? Math.max(0, slots.free) : reports.length
+  const fit = reports.slice(0, free)
+  const parts: string[] = []
+  if (fit.length) parts.push(`start the reports for ${idList(fit)} together in one message (calls in one message run together)`)
+  if (reports.length > fit.length) parts.push(`start ${idList(reports.slice(fit.length))} when an agent slot frees up`)
+  if (own.length) parts.push(`${fit.length ? 'work on' : 'do'} ${idList(own)} yourself${fit.length ? ' while they run' : ', together where you can'}`)
+  return `Ready now: ${idList([...reports, ...own])}. Do not take them one by one: ${parts.join('; ')}. Mark steps with update_plan as you go. `
+}
+
+/**
+ * The instruction sent to the orchestrator when steps remain. The transcript shows continueSummary instead. With two or
+ * more ready steps it names them and asks for them to start together (`ready`: the free slots and the root's own role).
+ */
+export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code', ready: { slots?: AgentSlots; ownRoles?: readonly string[] } = {}): string {
   const remaining = remainingSteps(plan)
   const list = remaining.map((s) => `${s.id} ${s.title}${s.status === 'in_progress' ? ' (in progress)' : s.status === 'blocked' ? ' (blocked)' : ''}`).join('; ')
+  const now = readyNowText(plan, ready.slots, ready.ownRoles)
   return (
     `Harness: plan ${finishedCount(plan)} of ${plan.steps.length} done. Remaining: ${list}. ` +
-    'Continue with the next step; mark steps with update_plan as you go. ' +
+    (now ?? 'Continue with the next step; mark steps with update_plan as you go. ') +
     (kind === 'engagement'
       ? 'When all are done, review the deliverables against the brief and call complete_plan. '
       : "When all are done, run the project's verification (build/tests) and call complete_plan. ") +
@@ -173,6 +225,19 @@ export function continueSummary(plan: RunPlan): string {
   if (!step) return `Continuing: ${done}, asked the orchestrator to verify and complete the plan.`
   const title = step.title.length > 80 ? `${step.title.slice(0, 79)}…` : step.title
   return `Continuing: ${done}, next "${title}".`
+}
+
+/** What a report spawn is refused with while a Plan first ('approve') run has no approved plan. */
+export const PLAN_APPROVAL_SPAWN_REFUSAL =
+  'Refused: this run plans first and the user has not approved a plan yet. Call set_plan with the goal and every step (after, paths, staff); reports can start once the user approves it.'
+
+/**
+ * Plan first: the refusal for a report spawn while `planning` is 'approve' and the plan has no approvedAt (no plan, a
+ * mark_blocked placeholder, or one never approved), else undefined. Every other mode never refuses. Pure.
+ */
+export function planApprovalRefusal(planning: PlanningMode | undefined, plan: RunPlan | undefined): string | undefined {
+  if (planning !== 'approve') return undefined
+  return plan && typeof plan.approvedAt === 'number' ? undefined : PLAN_APPROVAL_SPAWN_REFUSAL
 }
 
 export function limitReachedText(max: number): string {
@@ -301,6 +366,8 @@ export interface NudgeInput {
    * required delegation. With no plan, the turn-1 set-plan nudge is skipped (nothing to plan). Missing = false.
    */
   directAnswerOnly?: boolean
+  /** The run's planning mode (RunSummary.planning); only the set-plan nudge's wording. Missing = 'quick'. */
+  planning?: PlanningMode
 }
 
 export interface NudgeDecision {
@@ -329,22 +396,30 @@ export function nudgeBlocked(input: NudgeInput): string | null {
 }
 
 /**
- * The `ready` nudge (decision D7), the one that may fire while reports run: ready steps that name a report, a free slot
- * and a ready set not yet nudged for. Counts against maxAutoContinues like a continue nudge.
+ * The `ready` nudge (decision D7), the one that may fire while reports run and the root is idle: ready steps that name
+ * a report (only with a free slot), and ready steps that are the root's own or unstaffed (the root works on them while
+ * the reports run), for a ready set not yet nudged for. Counts against maxAutoContinues like a continue nudge.
  */
 function readyNudge(input: NudgeInput): NudgeDecision {
   const { plan, slots } = input
-  if (!plan || plan.status !== 'active' || !slots || slots.free < 1) return { kind: 'none' }
-  const ready = readyReports(plan, input.ownRoles)
+  if (!plan || plan.status !== 'active' || !slots) return { kind: 'none' }
+  const split = readySplit(plan, input.ownRoles)
+  const reports = slots.free >= 1 ? split.reports : []
+  const own = split.own
+  const ready = [...reports, ...own]
   if (!ready.length) return { kind: 'none' }
   const signature = readySignature(ready)
   if (signature === input.lastReadySignature) return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
+  const lines: string[] = []
+  if (reports.length) lines.push(readyLine(reports.length > READY_LIST_MAX ? reports.slice(0, READY_LIST_MAX) : reports, slots, true))
+  if (own.length) lines.push(`Your own step${own.length === 1 ? '' : 's'} ${idList(own)} ${own.length === 1 ? 'is' : 'are'} ready: work on ${own.length === 1 ? 'it' : 'them'} yourself while reports run, marking ${own.length === 1 ? 'it' : 'each'} in_progress with update_plan.`)
+  const what = reports.length && own.length ? 'start the reports and work on its own step' : reports.length ? `start ${reports.length === 1 ? 'it' : 'them'}` : `work on ${own.length === 1 ? 'it' : 'them'} while reports run`
   return {
     kind: 'ready',
     readySignature: signature,
-    text: `Harness: ${readyLine(ready, slots, true)}`,
-    summary: `Continuing: ${ready.map((s) => s.id).join(', ')} ready, asked the orchestrator to start ${ready.length === 1 ? 'it' : 'them'}.`
+    text: `Harness: ${lines.join(' ')}`,
+    summary: `Continuing: ${idList(ready)} ready, asked the orchestrator to ${what}.`
   }
 }
 
@@ -358,10 +433,11 @@ export function nextNudge(input: NudgeInput): NudgeDecision {
   if (blocked) return { kind: 'none' }
   const { plan } = input
   if (!plan && input.directAnswerOnly && input.turnsWithoutPlan === 1 && input.liveReports === 0 && input.pendingInteractions === 0) return { kind: 'none' }
-  if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: SET_PLAN_NUDGE, summary: SET_PLAN_SUMMARY } : { kind: 'none' }
+  if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: setPlanNudgeText(input.planning), summary: SET_PLAN_SUMMARY } : { kind: 'none' }
   if (plan.status !== 'active') return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
-  const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind) : finishNudgeText(plan, input.projectKind)
+  const ready = { ...(input.slots ? { slots: input.slots } : {}), ...(input.ownRoles ? { ownRoles: input.ownRoles } : {}) }
+  const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind, ready) : finishNudgeText(plan, input.projectKind)
   return { kind: 'continue', text, summary: continueSummary(plan) }
 }
 
@@ -397,6 +473,8 @@ export interface ContinuationHost {
   delayMs?: number
   /** The run's project kind (projectKindOf(ctx.project)); only changes the nudge wording. Missing = 'code'. */
   projectKind?: ProjectKind
+  /** The run's planning mode (a getter over ctx.run.planning); only the set-plan nudge's wording. Missing = 'quick'. */
+  readonly planning?: PlanningMode
   getPlan(): RunPlan | undefined
   updatePlan(plan: RunPlan): Promise<void>
   /**
@@ -635,7 +713,8 @@ export class ContinuationDriver {
       ...(this.host.ownRoles ? { ownRoles: this.host.ownRoles() } : {}),
       ...(this.lastReadySignature !== undefined ? { lastReadySignature: this.lastReadySignature } : {}),
       ...(this.host.projectKind ? { projectKind: this.host.projectKind } : {}),
-      ...(this.thrashStopped ? { compactionThrash: true } : {})
+      ...(this.thrashStopped ? { compactionThrash: true } : {}),
+      ...(this.host.planning ? { planning: this.host.planning } : {})
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
     const decision = nextNudge(input)

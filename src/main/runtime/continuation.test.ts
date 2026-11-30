@@ -4,7 +4,12 @@ import {
   ContinuationDriver,
   continuationWaitMs,
   SET_PLAN_NUDGE,
+  SET_PLAN_NUDGE_APPROVE,
+  SET_PLAN_NUDGE_THOROUGH,
   SET_PLAN_SUMMARY,
+  PLAN_APPROVAL_SPAWN_REFUSAL,
+  planApprovalRefusal,
+  setPlanNudgeText,
   continueNudgeText,
   continueSummary,
   describePlanChange,
@@ -94,9 +99,65 @@ describe('nextNudge', () => {
     expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, directAnswerOnly: true }))).toEqual({ kind: 'none' })
     expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, directAnswerOnly: false }))).toEqual({ kind: 'set-plan', text: SET_PLAN_NUDGE, summary: SET_PLAN_SUMMARY })
     expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, directAnswerOnly: true, pendingInteractions: 1 })).kind).toBe('none')
-    expect(SET_PLAN_NUDGE).toBe('Harness: before continuing, call set_plan with the goal and the concrete steps, then start on step 1.')
+    expect(SET_PLAN_NUDGE).toBe('Harness: before continuing, call set_plan with the goal and the concrete steps, then start every step that is ready together.')
     expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 2 })).kind).toBe('none')
     expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 0 })).kind).toBe('none')
+  })
+
+  it('Plan first: the set-plan nudge asks to finish investigating and plan, never to start a step early', () => {
+    expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, planning: 'thorough' })).text).toBe(SET_PLAN_NUDGE_THOROUGH)
+    expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, planning: 'approve' })).text).toBe(SET_PLAN_NUDGE_APPROVE)
+    expect(setPlanNudgeText('quick')).toBe(SET_PLAN_NUDGE)
+    expect(setPlanNudgeText(undefined)).toBe(SET_PLAN_NUDGE)
+    for (const t of [SET_PLAN_NUDGE_THOROUGH, SET_PLAN_NUDGE_APPROVE]) {
+      expect(t).toContain('read-only investigation')
+      expect(t).not.toContain('start on step 1')
+    }
+    // A direct answer on turn 1 still needs no plan in these modes.
+    expect(nextNudge(input({ plan: undefined, turnsWithoutPlan: 1, directAnswerOnly: true, planning: 'approve' })).kind).toBe('none')
+  })
+
+  it('Plan first: planApprovalRefusal refuses report spawns only in approve mode without an approved plan', () => {
+    expect(planApprovalRefusal(undefined, undefined)).toBeUndefined()
+    expect(planApprovalRefusal('thorough', undefined)).toBeUndefined()
+    expect(planApprovalRefusal('approve', undefined)).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    expect(planApprovalRefusal('approve', plan())).toBe(PLAN_APPROVAL_SPAWN_REFUSAL)
+    expect(planApprovalRefusal('approve', plan({ approvedAt: 5 }))).toBeUndefined()
+  })
+
+  it('names the ready set and asks for it to start together when two or more steps are ready', () => {
+    const wide = plan({
+      steps: [
+        step('p1', 'Design', 'done'),
+        step('p2', 'API', 'pending', { staff: { role: 'implementer' } }),
+        step('p3', 'UI', 'pending', { staff: { role: 'implementer' } }),
+        step('p4', 'Docs', 'pending'),
+        step('p5', 'Verify', 'pending', { after: ['p2', 'p3', 'p4'] })
+      ]
+    })
+    expect(continueNudgeText(wide, 'code', { slots: { free: 6, limit: 8 }, ownRoles: ['lead'] })).toBe(
+      'Harness: plan 1 of 5 done. Remaining: p2 API; p3 UI; p4 Docs; p5 Verify. ' +
+        'Ready now: p2, p3, p4. Do not take them one by one: start the reports for p2, p3 together in one message (calls in one message run together); work on p4 yourself while they run. Mark steps with update_plan as you go. ' +
+        "When all are done, run the project's verification (build/tests) and call complete_plan. " +
+        'Stop only for a real decision: ask_user, or mark_blocked with the reason.'
+    )
+    expect(continueNudgeText(wide, 'code', { slots: { free: 1, limit: 8 }, ownRoles: ['lead'] })).toContain(
+      'start the reports for p2 together in one message (calls in one message run together); start p3 when an agent slot frees up; work on p4 yourself while they run.'
+    )
+    expect(continueNudgeText(wide, 'code', { slots: { free: 0, limit: 8 }, ownRoles: ['lead'] })).toContain('start p2, p3 when an agent slot frees up; do p4 yourself, together where you can.')
+    // The default input of nextNudge passes slots and own roles through.
+    expect(nextNudge(input({ plan: wide, slots: { free: 6, limit: 8 }, ownRoles: ['lead'] })).text).toContain('Ready now: p2, p3, p4.')
+  })
+
+  it('keeps the one-step wording for a plan with no after, paths or staff (every step reads as ready there)', () => {
+    const flat = plan({ steps: [step('p1', 'A'), step('p2', 'B'), step('p3', 'Verify')] })
+    expect(continueNudgeText(flat)).toContain('Continue with the next step;')
+    expect(nextNudge(input({ plan: flat, liveReports: 1, slots: { free: 6, limit: 8 }, ownRoles: ['lead'] })).kind).toBe('none')
+  })
+
+  it('caps the listed ready ids at 8 and counts the rest', () => {
+    const many = plan({ steps: Array.from({ length: 11 }, (_, i) => step(`p${i + 1}`, `S${i + 1}`, 'pending', { paths: [`f${i}`] })) })
+    expect(continueNudgeText(many)).toContain('Ready now: p1, p2, p3, p4, p5, p6, p7, p8 and 3 more. Do not take them one by one: do p1, p2, p3, p4, p5, p6, p7, p8 and 3 more yourself, together where you can.')
   })
 
   it('stays quiet for finished and blocked plans', () => {
@@ -234,6 +295,13 @@ describe('ContinuationDriver', () => {
     expect(host.told).toEqual([limitReachedText(2)])
     expect(host.logs.filter(([l]) => l === 'warn')).toHaveLength(1)
     expect(host.nudges).toHaveLength(0)
+  })
+
+  it("reads the host's planning mode for the set-plan nudge", async () => {
+    current = undefined
+    const d = new ContinuationDriver({ ...host, planning: 'thorough' })
+    expect((await d.evaluate()).text).toBe(SET_PLAN_NUDGE_THOROUGH)
+    expect(host.nudges[0][0]).toBe(SET_PLAN_NUDGE_THOROUGH)
   })
 
   it('asks for a plan once when there is none', async () => {
@@ -872,26 +940,42 @@ describe('nextNudge: ready', () => {
     mk([step('p1', 'Design', 'done'), step('p2', 'Build API', 'pending', { staff: { role: 'implementer' } }), step('p3', 'Build UI', 'pending', { staff: { role: 'implementer' } }), step('p4', 'Own work', 'pending')], over)
   const ri = (over: Partial<NudgeInput> = {}): NudgeInput => input({ plan: rp(), liveReports: 2, slots: { free: 6, limit: 8 }, ownRoles: ['lead', 'Lead'], ...over })
 
-  it('fires while reports run, naming the ready reports and the free slots', () => {
+  it('fires while reports run, naming the ready reports, the free slots and the root\'s own ready step', () => {
     const d = nextNudge(ri())
     expect(d.kind).toBe('ready')
-    expect(d.readySignature).toBe('p2,p3')
+    expect(d.readySignature).toBe('p2,p3,p4')
     expect(d.text).toBe(
-      'Harness: Ready now: p2 (implementer), p3 (implementer). 6 of 8 agent slots are free. Start them in one message (calls in one message run together), or call update_plan if they should wait.'
+      'Harness: Ready now: p2 (implementer), p3 (implementer). 6 of 8 agent slots are free. Start them in one message (calls in one message run together), or call update_plan if they should wait. ' +
+        'Your own step p4 is ready: work on it yourself while reports run, marking it in_progress with update_plan.'
     )
+    expect(d.summary).toBe('Continuing: p2, p3, p4 ready, asked the orchestrator to start the reports and work on its own step.')
+  })
+
+  it('reports only: the wording is unchanged', () => {
+    const d = nextNudge(ri({ plan: mk([step('p1', 'Design', 'done'), step('p2', 'A', 'pending', { staff: { role: 'implementer' } }), step('p3', 'B', 'pending', { staff: { role: 'implementer' } })]) }))
+    expect(d.readySignature).toBe('p2,p3')
     expect(d.summary).toBe('Continuing: p2, p3 ready, asked the orchestrator to start them.')
+  })
+
+  it("fires for the root's own or unstaffed ready step alone, with wording that says to work on it while reports run", () => {
+    const own = mk([step('p1', 'Report work', 'in_progress', { staff: { role: 'implementer' } }), step('p2', 'Docs', 'pending'), step('p3', 'Mine', 'pending', { staff: { role: 'lead' } })])
+    const d = nextNudge(ri({ plan: own, slots: { free: 0, limit: 8 } }))
+    expect(d.kind).toBe('ready')
+    expect(d.readySignature).toBe('p2,p3')
+    expect(d.text).toBe('Harness: Your own steps p2, p3 are ready: work on them yourself while reports run, marking each in_progress with update_plan.')
+    expect(d.summary).toBe('Continuing: p2, p3 ready, asked the orchestrator to work on them while reports run.')
+    expect(nextNudge(ri({ plan: own, lastReadySignature: 'p2,p3' })).kind).toBe('none')
   })
 
   it('says how many fit when more steps are ready than slots are free', () => {
     expect(nextNudge(ri({ slots: { free: 1, limit: 8 } })).text).toContain('1 of 8 agent slots are free, so only 1 fit now. Start the first 1 in one message')
   })
 
-  it('stays silent without slots info, without a free slot, without ready reports, or for the same set', () => {
+  it('stays silent without slots info, without anything ready, or for the same set; no free slot leaves only own steps', () => {
     expect(nextNudge(ri({ slots: undefined })).kind).toBe('none')
-    expect(nextNudge(ri({ slots: { free: 0, limit: 8 } })).kind).toBe('none')
-    expect(nextNudge(ri({ plan: mk([step('p1', 'a', 'in_progress', { staff: { role: 'implementer' } }), step('p2', 'b', 'pending')]) })).kind).toBe('none')
-    expect(nextNudge(ri({ plan: mk([step('p1', 'a', 'pending', { staff: { role: 'lead' } })]) })).kind).toBe('none')
-    expect(nextNudge(ri({ lastReadySignature: 'p2,p3' })).kind).toBe('none')
+    expect(nextNudge(ri({ slots: { free: 0, limit: 8 } })).readySignature).toBe('p4')
+    expect(nextNudge(ri({ plan: mk([step('p1', 'a', 'in_progress', { staff: { role: 'implementer' } }), step('p2', 'b', 'pending', { after: ['p1'] })]) })).kind).toBe('none')
+    expect(nextNudge(ri({ lastReadySignature: 'p2,p3,p4' })).kind).toBe('none')
     expect(nextNudge(ri({ lastReadySignature: 'p2' })).kind).toBe('ready')
   })
 
@@ -904,7 +988,7 @@ describe('nextNudge: ready', () => {
   it('counts against the limit: at the limit it sends nothing and reports the limit once the set is new', () => {
     const d = nextNudge(ri({ plan: rp({ autoContinues: 40 }) }))
     expect(d).toEqual({ kind: 'none', limitReached: true })
-    expect(nextNudge(ri({ plan: rp({ autoContinues: 40 }), lastReadySignature: 'p2,p3' }))).toEqual({ kind: 'none' })
+    expect(nextNudge(ri({ plan: rp({ autoContinues: 40 }), lastReadySignature: 'p2,p3,p4' }))).toEqual({ kind: 'none' })
   })
 
   it('with no report running the continue decision keeps precedence', () => {

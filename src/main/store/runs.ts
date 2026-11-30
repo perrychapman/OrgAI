@@ -214,6 +214,8 @@ export function normalizeCrashedRunSummary(input: RunSummary, now: number = Date
     else delete r.hold
   }
   if (r.excludedRoleIds !== undefined && (!Array.isArray(r.excludedRoleIds) || r.excludedRoleIds.length > 200 || !r.excludedRoleIds.every((x) => isSafeId(x)))) delete r.excludedRoleIds
+  // Plan first (untrusted file): only the two choices that change a run; 'quick' is never recorded.
+  if (r.planning !== undefined && (r.planning as unknown) !== 'thorough' && (r.planning as unknown) !== 'approve') delete r.planning
   if (r.runBudgetUsd !== undefined && (typeof r.runBudgetUsd !== 'number' || !Number.isFinite(r.runBudgetUsd) || r.runBudgetUsd <= 0)) delete r.runBudgetUsd
   if (!opts.live && r.status !== 'finished' && r.status !== 'error') {
     // What it was doing, from the status as saved: idle (open cards unknown) is 'idle', not 'waiting'; paused gets none.

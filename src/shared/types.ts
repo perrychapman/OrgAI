@@ -3700,6 +3700,12 @@ export interface RunPlan {
   /** How many times the harness re-engaged the orchestrator automatically in this run. */
   autoContinues: number
   updatedAt: number
+  /**
+   * Plan first ('approve', RunSummary.planning): epoch ms at which the user approved this plan on its set_plan question
+   * card. Set only by set_plan in that mode and kept by update_plan; a replacing set_plan asks again. Main-owned; absent
+   * in every other mode.
+   */
+  approvedAt?: number
 }
 
 /** Automatic continues per run when a project sets none. */

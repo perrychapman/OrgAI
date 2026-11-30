@@ -152,3 +152,35 @@ export function readySteps<S extends GraphStepLike>(plan: { steps: readonly S[] 
   const views = stepViews(plan)
   return plan.steps.filter((_, i) => views[i].state === 'ready')
 }
+
+/** How wide the plan is now: unfinished steps, those that can run (ready or running), and those waiting through an explicit `after`. */
+export interface PlanWidth {
+  unfinished: number
+  open: number
+  waitingOnAfter: number
+}
+
+/** Counts for isChain and the plan tools. Pure. */
+export function planWidth(plan: GraphPlanLike): PlanWidth {
+  const views = stepViews(plan)
+  let unfinished = 0
+  let open = 0
+  let waitingOnAfter = 0
+  plan.steps.forEach((s, i) => {
+    const v = views[i]
+    if (v.state === 'finished') return
+    unfinished++
+    if (v.state === 'ready' || v.state === 'running') open++
+    else if (v.state === 'waiting' && v.waitingOn.some((id) => (s.after ?? []).includes(id))) waitingOnAfter++
+  })
+  return { unfinished, open, waitingOnAfter }
+}
+
+/**
+ * A pure chain: at least three unfinished steps, at most one of them ready or running, and every other unfinished step
+ * waits through its own `after` (not only on a shared path, not blocked). Such a plan runs in one dimension. Pure.
+ */
+export function isChain(plan: GraphPlanLike): boolean {
+  const w = planWidth(plan)
+  return w.unfinished >= 3 && w.open <= 1 && w.waitingOnAfter === w.unfinished - w.open
+}

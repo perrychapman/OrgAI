@@ -788,6 +788,24 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   persistence across sessions). Unit-tested; live: Claude SDK facts (sdk-facts.md) and the Codex native-agent probe
   (connections-mcp.md).
 
+## Parallel-first runs and Plan first (2026-11-30)
+
+Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".
+- Continue nudges name the ready set (`continueNudgeText` with slots and own roles; at most 8 ids); the `ready` nudge also
+  fires for the root's own or unstaffed ready steps while reports run (once per signature, counted against
+  `maxAutoContinues`, same blockers). A plan without `after` / `paths` / `staff` keeps the one-step wording, since every
+  pending step reads as ready there. `set_plan` notes a pure chain (`isChain`, `shared/planGraph.ts`) or a plan without
+  graph fields once. Unit tests: `planGraph.test.ts`, `continuation.test.ts`, `harnessTools.test.ts`, `prompts.test.ts`.
+- `RunSummary.planning` ('thorough' / 'approve'; 'quick' is absent): desktop-only start choice, refused on non-work, Chat,
+  build, single-assistant and exec runs; carried by continuations, 'approve' becomes 'thorough' on an exec continuation.
+  The planning paragraph (`planningText`) rides on the first message's hidden context, so no adapter flag is needed.
+  'approve' puts `set_plan` on a question card; approval stamps `RunPlan.approvedAt`; `update_plan` keeps it.
+  `ctx.planSpawnRefusal` refuses report spawns until then: enforced on the bridge's delegate path, not yet at the
+  adapters' native spawn points (adapter change pending), and root edits before approval are instructed only.
+  `ContinuationHost.planning` (the planning-mode set-plan nudge) is likewise not wired by any adapter yet. Unit tests:
+  `runManager.startChoice.test.ts`, `startOverhaul.test.ts`, `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`,
+  `harnessTools.test.ts`. Live providers unverified.
+
 ## Desktop per-run goal
 
 `HostDispatcher.checkRunOverrides` (`src/main/host/dispatcher.ts`) used to drop every override on the desktop surface. It now keeps only a valid `overrides.goal` for `runs:start` (a bad value is refused as bad_request by `startRunArgs`) and passes it with `allowWidening: false`; permission mode, budget, strict delegation and the rest are still dropped. `runs:continue` and `runs:startQuick` still drop all overrides from the desktop (a continuation keeps the run's goal through `continuedOverrides`). Checked by unit tests only (`dispatcherExec.test.ts`).

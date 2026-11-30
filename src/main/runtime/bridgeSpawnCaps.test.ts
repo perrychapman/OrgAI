@@ -561,3 +561,17 @@ describe('the run\'s spending cap reaches a bridged child as what is left, live 
     expect(r.codex.sessions[0]!.ctx.project.maxBudgetUsd).toBe(5)
   })
 })
+
+describe('BridgedSessions.spawn Plan first refusal', () => {
+  it('refuses with the parent context text before any cap, live, and starts nothing until it clears', async () => {
+    const r = rig()
+    let refusal: string | undefined = 'Refused: plan first.'
+    r.parent.planSpawnRefusal = () => refusal
+    await expect(delegate(r, 'oa')).rejects.toThrow('Refused: plan first.')
+    expect(r.codex.sessions).toHaveLength(0)
+    refusal = undefined
+    void delegate(r, 'oa')
+    await tick()
+    expect(r.codex.sessions).toHaveLength(1)
+  })
+})

@@ -122,10 +122,10 @@ describe('plan graph tools', () => {
       expect(text.endsWith(' Ready now: p1 (engineer), p2 (engineer), p3 (engineer). 2 of 8 agent slots are free, so only 2 fit now. Start those in one message: calls in one message run together.')).toBe(true)
     })
 
-    it('steps without staff and steps naming the caller own role are not listed', async () => {
+    it('steps without staff and steps naming the caller own role are not listed as reports; they are the caller own to start', async () => {
       const { set } = setup()
       const text = await set({ goal: 'G', steps: [{ title: 'own work' }, { title: 'lead work', staff: { role: 'lead' } }, { title: 'Lead again', staff: { role: 'Lead' } }, { title: 'review', staff: { role: 'reviewer' } }] })
-      expect(text.endsWith(' Ready now: p4 (reviewer).')).toBe(true)
+      expect(text.endsWith(' Ready now: p4 (reviewer). Yours to start now, beside the reports: p1, p2, p3.')).toBe(true)
     })
 
     it('an overlap is warned about and the later step is not ready', async () => {

@@ -367,6 +367,9 @@ export class BridgedSessions {
     // run's whole record (root session and every bridged child, ended agents included, the root excluded), read live from
     // the parent context. A child this class started that the record does not show yet counts as pending, so parallel
     // delegate calls cannot all pass under a cap.
+    // Plan first with approval: nothing is delegated before the user approved the plan (read live from the parent context).
+    const planRefused = parent.planSpawnRefusal?.()
+    if (planRefused) throw new Error(planRefused)
     const known = new Set(agents.map((a) => a.id))
     const pending: (string | undefined)[] = [...this.children.values()].filter((c) => !c.done && !known.has(c.agentId)).map((c) => c.role.id)
     // Spawns the run's own adapter (or a live child) approved that have no agent yet count too (spawnCapPending): a delegation

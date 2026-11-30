@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { architectRole, mcpAssistantRole, skillAssistantRole } from '@shared/setup'
 import { architectSkillsText } from './prompts'
 import { briefFiles } from './contextPack'
-import { PLAN_BATCHING_TEXT, REPORT_CHECKS_TEXT, bridgedReportMark, bridgedReportText, buildRolePrompt, canWrite, composeFirstMessage, crossRunText, engagementContextText, isArchitectureFile, mcpInstallText, orchestratorIsolationText, orgChangeText, outputsText, peerMessageText, referenceDirectoriesText, reviewPolicyText, singleAssistantText, skillsConfigText, spawnCallText, spawnLimitMark, staffingText, teamSizingText, toolHygieneText, unattendedText } from './prompts'
+import { PLAN_BATCHING_TEXT, PLAN_PARALLEL_TEXT, planningText, REPORT_CHECKS_TEXT, bridgedReportMark, bridgedReportText, buildRolePrompt, canWrite, composeFirstMessage, crossRunText, engagementContextText, isArchitectureFile, mcpInstallText, orchestratorIsolationText, orgChangeText, outputsText, peerMessageText, referenceDirectoriesText, reviewPolicyText, singleAssistantText, skillsConfigText, spawnCallText, spawnLimitMark, staffingText, teamSizingText, toolHygieneText, unattendedText } from './prompts'
 import { orgChart, project } from './testHelpers'
 import { APP_REFERENCE_TOOL, LIST_SCHEDULES_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL, type Role } from '@shared/types'
 import { documentReadText, selfKnowledgeChatText, selfKnowledgeSetupText, selfKnowledgeWorkText, todosText } from './prompts'
@@ -961,6 +961,29 @@ describe('plan calls batched with work', () => {
     expect(buildRolePrompt(roles[0], roles, project(), { isSetup: false, isolation: false })).toContain(PLAN_BATCHING_TEXT)
     expect(buildRolePrompt(roles[0], roles, project(), { isSetup: false, isolation: false, team: 'single' })).not.toContain(PLAN_BATCHING_TEXT)
     expect(buildRolePrompt(roles[1], roles, project(), { isSetup: false, isolation: false })).not.toContain(PLAN_BATCHING_TEXT)
+  })
+
+  it('unattendedText makes the parallel check continuous, for the root with plan nudges only', () => {
+    expect(PLAN_PARALLEL_TEXT).toBe(
+      'At every turn, and whenever a report lands or a step finishes, check the plan for steps that can start now and start all of them at once, within the sizing rule. ' +
+        'Order steps by the results they need, never by the order you wrote them; when you learn a step can be split or no longer needs to wait, update_plan its after.'
+    )
+    expect(unattendedText('code', true)).toContain(`${PLAN_BATCHING_TEXT} ${PLAN_PARALLEL_TEXT} Stop only`)
+    expect(unattendedText('code', false)).not.toContain(PLAN_PARALLEL_TEXT)
+    expect(buildRolePrompt(roles[1], roles, project(), { isSetup: false, isolation: false })).not.toContain(PLAN_PARALLEL_TEXT)
+    // It never tells a lead to hand out tests of its own work.
+    expect(PLAN_PARALLEL_TEXT).not.toMatch(/test/i)
+  })
+
+  it('planningText: the planning phase for thorough and approve, nothing for quick', () => {
+    expect(planningText(undefined)).toBe('')
+    expect(planningText('quick')).toBe('')
+    expect(planningText('thorough')).toBe(
+      'This run plans first, which replaces sending set_plan with your first working tool calls. Before any edit, state-changing command or report, investigate read-only: ' +
+        'the request, the code and docs it touches, the architecture document and what can go wrong. Then call set_plan with every step carrying after (only results it needs), ' +
+        'paths and staff, cut so independent pieces run together, verification last, and carry on with every ready step.'
+    )
+    expect(planningText('approve').endsWith('verification last. The user approves the plan before any step starts; if they ask for changes, revise it and call set_plan again.')).toBe(true)
   })
 })
 
