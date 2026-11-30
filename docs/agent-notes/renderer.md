@@ -914,6 +914,18 @@ and the frontend-design skill is not vendored in `.claude/skills` (only `run-des
 
 - Run staffing controls (`docs/design/orchestration-efficiency.md` 4.7; not driven in the app, unit-tested only): `lib/roleStaffing.ts` (pure) is the one place for the copy and the writes; effective values come from `effectiveRoleStaffing`, `staffingModeOf`, `staffingGoalOf`, `reviewPolicyOf`, nothing is re-derived. Role editor: `components/team/RoleStaffingControls.tsx` under the Model picker in the Model fold (`role-staffing`, `data-kind` root | exact | editable, `role-staffing-line`, `-note`, `-explain`, `role-staffing-mode`, `-min-tier`, `-max-effort`); the mode select's "Follow the project" clears `Role.staffing`, "Always" keeps no bounds, a floor or cap makes the role explicitly automatic; the root and exact-model roles get a line and a sentence but no controls. Project settings: `components/settings/StaffingSettings.tsx` is a "Run staffing" group inside the Limits pane's Advanced settings (it was a section at rest until the 2026-11-10 gate: `e2e/permissions.mjs` allows the pane two tab stops at rest) (`project-staffing`, `project-staffing-goal`, `project-review-policy`, segmented controls); choosing the default writes `undefined`. Import dialog: `import-spend` hint under Model, from the previewed `preview.roles` entry. Kit preview: `kit-role-spend` appears only when a `KitPreviewRole` carries `model` (it does not yet; `KitPreviewRole` has no model, effort or staffing, and `src/shared/types.ts` plus `main/kit/format.ts` `parseTemplate` must add them).
 
+## Run settings row: Planning choice (2026-11-30)
+
+Per-run `PlanningMode` ('quick' | 'thorough' | 'approve', `StartRunInput.planning`, `RunSummary.planning`), a start-surface
+chip after Permission (`runSettings/PlanningControl.tsx`, test ids `run-planning-change` / `run-planning-picker` /
+`run-planning-current`). Words: "Quick plan", "Plan first", "Plan first, then ask me"; never "plan mode" or "plan only"
+(that is the permission mode that forbids changes) and the picker says so. Rules in `lib/runSettings.ts`
+(`showsPlanningChoice`: team work only, hidden for Ask; `planningToSend`: omitted for quick; `planningChipLabel`). Draft
+state lives in NewRunPage, resets on start, on project change and when Ask hides it; not persisted. RunMeta shows a
+`run-meta-planning` fact chip (`data-prio` 6) for thorough / approve only. The approval is main's ordinary question card.
+Checked: typecheck, `runSettings.test.ts` (42 pass). `e2e/run-start.mjs` section P is written; its `(main)` checks need
+the runtime side (`runs:start` accepting `planning`, `RunSummary.planning`). Not verified by eye: both themes, 1024x640.
+
 ## Run settings row: Model, Effort, Permission, Goal (2026-11-10)
 
 Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartRunInput.modelSelection` / `effort` /

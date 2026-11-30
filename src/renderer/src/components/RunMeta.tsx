@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { Bot, CalendarClock, ClipboardList, Clock, Cpu, Database, Ellipsis, Files, Folder, Shield, ShieldAlert, ShieldOff } from 'lucide-react'
-import { metaPermission, modeInForce, modeInForceLabel, permissionModeHelp, permissionModeName, permissionSessionEnded, permissionTone } from '../lib/runSettings'
+import { Bot, CalendarClock, ClipboardList, Clock, Cpu, Database, Ellipsis, Files, Folder, ListChecks, Shield, ShieldAlert, ShieldOff } from 'lucide-react'
+import { PLANNING_HELP, PLANNING_LABEL, planningChipLabel, metaPermission, modeInForce, modeInForceLabel, permissionModeHelp, permissionModeName, permissionSessionEnded, permissionTone } from '../lib/runSettings'
 import '../styles/run-settings.css'
 import '../styles/run-header.css'
 import { outputsCountLabel, outputsOfRuns } from '../lib/outputs'
@@ -282,6 +282,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
   const modelId = summary.modelSelection?.model ?? ''
   const modelCatalog = useAppStore((s) => (summary.modelSelection ? s.models[summary.modelSelection.connection] : undefined))
   const modelLabel = (modelId && modelCatalog?.find((m) => m.id === modelId)?.label) || modelId
+  const planChip = planningChipLabel(summary.planning)
   const lineRef = useRef<HTMLDivElement>(null)
   const fold = useMetaFold(lineRef)
   const moreCount = fold.items.length + (fold.mode ? 1 : 0)
@@ -463,6 +464,12 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
       {summary.team === 'single' && !summary.quick && !isVirtualProjectId(summary.projectId) && (
         <span className="run-meta-item" data-prio="6" data-testid="run-meta-ask">
           Ask · one assistant
+        </span>
+      )}
+      {planChip && (
+        <span className="run-meta-item run-meta-planning" data-prio="6" data-testid="run-meta-planning" data-planning={summary.planning} title={`${PLANNING_LABEL[summary.planning ?? 'quick']}: ${PLANNING_HELP[summary.planning ?? 'quick']}`}>
+          <Icon icon={ListChecks} size="xs" />
+          {planChip}
         </span>
       )}
       <span className="run-meta-more" data-more="">

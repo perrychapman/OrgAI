@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Effort, PermissionMode, Project, StaffingGoal } from '@shared/types'
+import type { Effort, PermissionMode, PlanningMode, Project, StaffingGoal } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
 import { projectConnection, projectKindOf } from '@shared/defaults'
@@ -21,7 +21,8 @@ import Composer from './Composer'
 import type { ComposerSendApi } from './Composer'
 import { goalToSend, selectedGoal, showsGoalChoice } from '../lib/runGoal'
 import { staffingGoalOf } from '@shared/defaults'
-import { EMPTY_RUN_SETTINGS, defaultRunEffort, defaultRunModel, isWideningMode, newRunPermissionChoices, startChoicesToSend, wideningConfirmOptions } from '../lib/runSettings'
+import { PlanningControl } from './runSettings/PlanningControl'
+import { planningToSend, showsPlanningChoice, EMPTY_RUN_SETTINGS, defaultRunEffort, defaultRunModel, isWideningMode, newRunPermissionChoices, startChoicesToSend, wideningConfirmOptions } from '../lib/runSettings'
 import { useConfirm } from './ui/ConfirmDialog'
 import type { RunModel } from '../lib/runSettings'
 import { useAssistantModel } from '../lib/assistantModels'
@@ -148,7 +149,14 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const groups = useMemo(() => teamGroups(project.roles), [project.roles])
   const excluded = useMemo(() => (ask ? [] : validExcluded(groups, offGroups)), [ask, groups, offGroups])
   const limit = parseRunLimit(limitText, project.maxBudgetUsd)
+  const [planning, setPlanning] = useState<PlanningMode>('quick')
+  const showPlanning = showsPlanningChoice({ ask, canChooseMode })
+  // Hidden for Ask and setup-like pages: a choice made before switching there must not ride along.
+  useEffect(() => {
+    if (!showPlanning) setPlanning('quick')
+  }, [showPlanning])
   const resetPicks = (): void => {
+    setPlanning('quick')
     setPickedGoal(null)
     setPickedModel(null)
     setPickedEffort(null)
@@ -350,6 +358,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               ...(sendGoal ? { goal: sendGoal } : {}),
               ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
               ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),
+              ...planningToSend(planning, showPlanning),
               ...choices
             })
             // Started: the next draft begins from the project's defaults again. A refused start throws above and keeps every pick.
@@ -383,6 +392,11 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                       }}
                     />
                   </SettingTile>
+                  {showPlanning && (
+                    <SettingTile label="Planning" help="How much the lead plans before it works.">
+                      <PlanningControl value={planning} onChange={setPlanning} />
+                    </SettingTile>
+                  )}
                   {showGoal && (
                     <SettingTile label="Goal" help="Between speed, cost and care.">
                       <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />

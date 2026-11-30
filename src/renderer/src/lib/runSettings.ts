@@ -4,7 +4,7 @@
  * contract is StartRunInput.modelSelection / effort / permissionMode, RunSummary.rootEffort / permissionMode /
  * permissionModeChosen and runs:setPermissionMode (src/shared/types.ts). Nothing here changes project settings.
  */
-import type { ConnectionId, Effort, ModelTier, ModelRef, PermissionMode, Project, ProviderId, ProviderModel, RunSummary, StaffingGoal, StartRunInput } from '@shared/types'
+import type { ConnectionId, Effort, ModelTier, ModelRef, PermissionMode, PlanningMode, Project, ProviderId, ProviderModel, RunSummary, StaffingGoal, StartRunInput } from '@shared/types'
 import { EFFORTS, isPermissionMode, runPermissionModeChoices } from '@shared/types'
 import { adapterOnConnection, effortOptionsFor, modelFamily, projectConnection, resolveModelSetting, staffingGoalOf } from '@shared/defaults'
 import { showsGoalChoice } from './runGoal'
@@ -416,7 +416,39 @@ export const MODEL_HELP_ASK = 'Model for the assistant.'
 export const LIVE_MODEL_HELP_TEAM = 'Applies to this conversation’s lead agent. Roles set to inherit follow it; other team members keep the models set in the Team tab.'
 export const LIVE_MODEL_HELP_ASSISTANT = 'Applies to this conversation’s lead agent.'
 
+// ---------- Planning ----------
+
+/** Friendly planning names. Never "Plan mode" or "Plan only": those mean the permission mode that forbids changes. */
+export const PLANNING_LABEL: Record<PlanningMode, string> = { quick: 'Quick plan', thorough: 'Plan first', approve: 'Plan first, then ask me' }
+
+/** One line per choice. */
+export const PLANNING_HELP: Record<PlanningMode, string> = {
+  quick: 'The lead plans as it starts working.',
+  thorough: 'The lead reads the project and writes a detailed plan before any change.',
+  approve: 'The same, and the plan waits for your approval before work starts.'
+}
+
+/** The planning control's title line: it spends planning time, it does not change what the run may do. */
+export const PLANNING_NOTE = 'Planning time, not a permission: the run can still make changes once it starts.'
+
+/** RunMeta's fact chip text (null for quick or absent). */
+export function planningChipLabel(planning: PlanningMode | undefined): string | null {
+  if (planning === 'thorough') return 'Plan first'
+  if (planning === 'approve') return 'Plan first, approval'
+  return null
+}
+
+/** Team work runs only: hidden for Ask, the single assistant and anything setup-like (the start page shows no row there). */
+export function showsPlanningChoice(opts: { ask: boolean; canChooseMode: boolean }): boolean {
+  return opts.canChooseMode && !opts.ask
+}
+
 // ---------- What a start sends ----------
+
+/** `planning` for runs:start: omitted for 'quick' (main stores it as absent) and wherever the choice is hidden. */
+export function planningToSend(planning: PlanningMode, shown: boolean): Pick<StartRunInput, 'planning'> {
+  return shown && planning !== 'quick' ? { planning } : {}
+}
 
 export interface RunSettingsDraft {
   /** The user's model pick; null = the default. */
