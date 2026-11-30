@@ -385,7 +385,7 @@ export function dialogLead(ease: ConnectorEase): string {
     case 'none':
       return 'No sign-in needed.'
     case 'token':
-      return 'Paste a token. It stays encrypted here.'
+      return 'Paste a token. It stays encrypted on this computer.'
     case 'ownApp':
       return 'About 10 minutes, once. Needs an app you create yourself.'
   }

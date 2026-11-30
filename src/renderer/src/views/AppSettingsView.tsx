@@ -98,7 +98,7 @@ function SupportRows({ onError }: { onError: (e: string | null) => void }): Reac
       <SettingRow
         id="report-problem-row"
         title="Report a problem"
-        description="Opens a new issue in your browser. Nothing is sent until you submit it."
+        description="Opens a prefilled issue (version, system) in your browser. Nothing is sent until you submit."
         control={
           <Button size="sm" testId="about-report" onClick={() => void window.orgai.about.reportProblem().catch((e: Error) => onError(e.message))}>
             Report
@@ -745,7 +745,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   <SettingRow
                     id="community-prices-row"
                     title="Community price list"
-                    description="Public prices for models with none built in. Your prices win."
+                    description="Fetches public prices for models with none built in. Your prices win."
                     control={
                       <Switch
                         checked={info.communityPrices !== false}

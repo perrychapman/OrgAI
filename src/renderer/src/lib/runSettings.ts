@@ -189,7 +189,7 @@ export function wideningCopy(from: PermissionMode, to: PermissionMode): { title:
   if (to === 'bypassPermissions') {
     return {
       title: 'Let this run act without asking?',
-      body: 'Bypass skips every prompt and check, including shell commands and edits outside the project. Use it only on a folder you can restore.',
+      body: 'Bypass skips every prompt and check, including shell commands and edits outside the project. Open cards still wait. Use it only on a folder you can restore.',
       confirmLabel: 'Use bypass for this run',
       danger: true
     }

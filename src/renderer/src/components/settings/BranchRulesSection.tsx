@@ -47,7 +47,7 @@ function FinishedCopiesRow({ projectId, rowId }: { projectId: string; rowId: str
     <SettingRow
       id={rowId}
       title="Finished copies on this computer"
-      description="Copies agents leave behind. Delete a branch under Branches to remove its copy."
+      description="Copies agents leave behind. Merged work is safe. Delete a branch under Branches to remove its copy."
       control={
         <span className="settings-quiet" data-testid="finished-copies-size" role="status" aria-describedby={settingDescId(rowId)}>
           {text}

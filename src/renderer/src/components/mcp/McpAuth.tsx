@@ -122,7 +122,7 @@ export function AuthorizeControl({
           <div className="field mcp-field">
             <label htmlFor={`${id}-sec`}>Client secret (optional)</label>
             <Input id={`${id}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} onChange={setClientSecret} />
-            <span className="hint">Stored encrypted here. Never shown again.</span>
+            <span className="hint">Encrypted on this computer. Never shown again.</span>
           </div>
         </div>
       )}

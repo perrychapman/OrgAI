@@ -133,3 +133,13 @@ card sentences and folder trust copy (security-reviewed wording, unit-tested); t
 Left because a held e2e script asserts them: "Every run in this range: work, setup, Ask and saved chats."
 (`engagement2.mjs`, Trends scope line) and `MAINTENANCE_ENGAGEMENT_LINE` (`engagement.mjs`). The inline setup lead in
 `NewRunPage.tsx` (held file) still has the long wording that `projectKindCopy.ts` `setupLead` now shortens.
+
+### Review fixes
+
+Reviewer pass restored facts that shortening had dropped: community price list says it fetches; context notes say they
+cost a few tokens; credential hints say "Encrypted on this computer"; the MCP link dialog names credentials and sign-in;
+bypass confirmation says open cards still wait; the report-a-problem row says what is prefilled; tier rows start with
+"Cheapest." and "Most capable."; finished copies say merged work is safe; the secret notice says "computer account"; the
+Revise dialog gained "Send starts work that uses tokens and may cost money." (nothing visible said so before). The
+Accent tint switch lost a `describedBy` pointing at a description that no longer renders; a sweep of every
+`settingDescId(` use found no other dangling reference.

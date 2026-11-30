@@ -73,7 +73,7 @@ const VAULT_PROBLEM: Partial<Record<SecretsStatusResult['state'], (reason?: stri
   }),
   'missing-key': () => ({
     title: "The key to OrgAI's secure storage is not available",
-    body: 'This account cannot reach the key, so saved keys and tokens cannot be read. Sign in to the account that created it, or start over and enter your keys again.'
+    body: 'This computer account cannot reach the key, so saved keys and tokens cannot be read. Sign in to the account that created it, or start over and enter your keys again.'
   }),
   'key-mismatch': () => ({
     title: "OrgAI's secure storage does not open with its key",

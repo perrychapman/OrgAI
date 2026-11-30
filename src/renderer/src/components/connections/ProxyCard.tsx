@@ -377,7 +377,7 @@ export default function ProxyCard({
                 <SecretField
                   name={`API key for ${name}`}
                   state={conn.hasApiKey ? 'set' : 'notSet'}
-                  hint="Stored encrypted here. Never shown again."
+                  hint="Encrypted on this computer. Never shown again."
                   onSave={async (v) => {
                     setInfo(await window.orgai.connections.setSecret({ id, apiKey: v }))
                     setNotice('Key saved. Test and connect to apply.')

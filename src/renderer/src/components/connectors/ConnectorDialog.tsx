@@ -430,7 +430,7 @@ export default function ConnectorDialog({
                 <div className="field">
                   <label htmlFor={`${ids}-sec`}>Client secret{secretOptional ? ' (optional)' : ''}</label>
                   <Input id={`${ids}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientSecret} />
-                  <span className="hint">Stored encrypted here. Never shown again.</span>
+                  <span className="hint">Encrypted on this computer. Never shown again.</span>
                 </div>
               </>
             )}
@@ -440,7 +440,7 @@ export default function ConnectorDialog({
                 <Input id={`${ids}-tok`} data-autofocus mono type="password" value={token} autoComplete="off" spellCheck={false} disabled={busy} onChange={setToken} />
                 <span className="hint">{auth.help}</span>
                 {auth.link && <ExtLink href={auth.link}>Create one</ExtLink>}
-                <span className="hint">Stored encrypted here. Never shown again.</span>
+                <span className="hint">Encrypted on this computer. Never shown again.</span>
               </div>
             )}
 

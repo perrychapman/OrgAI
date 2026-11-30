@@ -98,7 +98,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
           aria-describedby="add-proxy-key-hint"
         />
         <span className="hint" id="add-proxy-key-hint">
-          Stored encrypted here. Never shown again.
+          Encrypted on this computer. Never shown again.
         </span>
       </div>
       {failure && (
