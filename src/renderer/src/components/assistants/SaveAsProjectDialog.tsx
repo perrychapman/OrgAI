@@ -95,7 +95,7 @@ export default function SaveAsProjectDialog({ summary, onClose }: { summary: Run
               </div>
             </div>
           )}
-          <p className="muted">Creates a project with the default team and moves this chat and its earlier turns into it.</p>
+          <p className="muted">Creates a project with the default team and moves this chat into it.</p>
           <p className="muted" data-testid="save-as-project-permissions-note">
             {SAVE_AS_PROJECT_PERMISSIONS_NOTE}
           </p>

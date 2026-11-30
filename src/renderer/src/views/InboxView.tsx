@@ -403,7 +403,7 @@ export default function InboxView(): ReactElement {
             <EmptyState
               icon={InboxIcon}
               title="Nothing is waiting on you"
-              description={workingTeams === 0 ? 'No team has a run going. Anything they need from you shows up here.' : `${workingTeams} ${workingTeams === 1 ? 'team has' : 'teams have'} a run going. Anything they need from you shows up here.`}
+              description={workingTeams === 0 ? 'No team has a run going. Anything they need from you appears here.' : `${workingTeams} ${workingTeams === 1 ? 'team has' : 'teams have'} a run going. Anything they need from you appears here.`}
               actions={
                 <Button variant="secondary" testId="inbox-see-running" onClick={() => setView('projects')}>
                   See what is running

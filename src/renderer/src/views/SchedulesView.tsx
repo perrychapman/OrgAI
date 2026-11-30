@@ -239,7 +239,7 @@ export default function SchedulesView(): ReactElement {
               {failure}
             </Banner>
           )}
-          <p className="schedules-intro muted">{SCHEDULE_UNATTENDED_NOTE} Times are in this computer&apos;s time zone.</p>
+          <p className="schedules-intro muted">{SCHEDULE_UNATTENDED_NOTE} Times use this computer&apos;s time zone.</p>
           {data.error && !data.list ? (
             <EmptyState
               icon={CalendarClock}
@@ -262,7 +262,7 @@ export default function SchedulesView(): ReactElement {
               title="No schedules yet"
               description={
                 <>
-                  A schedule starts a team run or a Chat run at the times you choose. {SCHEDULES_EMPTY_HINT}, or create one here.
+                  {SCHEDULES_EMPTY_HINT}, or create one here.
                 </>
               }
               testId="schedules-empty"

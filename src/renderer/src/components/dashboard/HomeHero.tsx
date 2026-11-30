@@ -93,7 +93,7 @@ export function HomeHero(): ReactElement {
           data-testid="home-task"
           rows={2}
           value={text}
-          placeholder="Describe the task. Your team plans it, splits it up and checks in when it needs you."
+          placeholder="Describe the task."
           aria-describedby={ids.note}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
@@ -135,7 +135,7 @@ export function HomeHero(): ReactElement {
         </div>
         {!chat && (
           <p className="home-hint home-start-note" id={`${ids.note}-start`} data-testid="home-start-note">
-            Opens New run with this message so you can check the team, model and limit. Nothing is sent yet.
+            Opens New run with this message. Nothing is sent yet.
           </p>
         )}
       </div>

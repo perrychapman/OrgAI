@@ -59,7 +59,7 @@ export default function RoleDelegation({
         onChange={(v) => onChange({ canSpawn: v })}
         testId="role-can-delegate"
         label="Can hand work to other roles"
-        description="Turn this off to make it a role that only does the work it is given."
+        description="Off: it only does the work it is given."
       />
       {role.canSpawn && (
         <>
@@ -92,7 +92,7 @@ export default function RoleDelegation({
               </ul>
             ) : (
               <p className="rd-empty" data-testid="role-delegate-empty">
-                No reports yet. Add a role that reports to {role.name || 'this role'} to delegate work.
+                No reports yet. Add a role that reports to {role.name || 'this role'}.
                 {onAddReport && (
                   <>
                     {' '}
@@ -136,7 +136,7 @@ export default function RoleDelegation({
                 </span>
               </summary>
               <div className="stack-2 rd-other-body">
-                <p className="rd-note">Delegating across branches skips the roles in between. Use it only when you mean it.</p>
+                <p className="rd-note">Delegating across branches skips the roles in between.</p>
                 {view.branches.map((g) => {
                   // A branch of one role that heads itself needs no heading: the row is the branch.
                   const single = g.roles.length === 1 && g.roles[0].id === g.head.id

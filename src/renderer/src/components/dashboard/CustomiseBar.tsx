@@ -7,7 +7,7 @@ import { hasDecisionsCard, weekRecap } from '../../lib/weekRecap'
 import { useAllSummaries, useNow } from './useDashboardData'
 
 /** Why Decisions cannot lead yet; the radio is disabled while this is true. */
-export const DECISIONS_UNAVAILABLE = 'Decisions is not drawn yet: no run this week carries decision counts.'
+export const DECISIONS_UNAVAILABLE = 'Decisions is not drawn: no run this week has decision counts.'
 
 /**
  * The Customise bar (shown only while customising): the one-line help, the lead figure of Your week as a captioned radio
@@ -25,7 +25,7 @@ export function CustomiseBar({ focus, onFocus, onReset }: { focus: FocusFigure; 
   const reasonId = useId()
   return (
     <div className="dash-customise-bar motion-fade" id="dash-customise-bar" data-testid="dash-customise-bar">
-      <p>Move, hide or show sections. Changes save as you go.</p>
+      <p>Move, hide or show sections.</p>
       <div className="dash-lead-field">
         <span className="dash-lead-caption" id={captionId} data-testid="dash-lead-caption">
           Lead figure in Your week

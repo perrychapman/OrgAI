@@ -82,7 +82,7 @@ export function useTeamFilesActions(projectId: string): {
     await run('enable', async () => {
       try {
         takeResult(await window.orgai.teamFiles.enable({ projectId }))
-        say('Team files are on again. They were written from the current team.')
+        say('Team files are on again.')
       } catch (e) {
         say(cleanIpcError(e, 'Team files could not be turned on.'))
       }

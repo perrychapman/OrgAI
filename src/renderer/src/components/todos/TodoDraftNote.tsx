@@ -7,7 +7,7 @@ import type { ReactElement } from 'react'
 export default function TodoDraftNote({ id, sendLabel }: { id: string; sendLabel: string }): ReactElement {
   return (
     <p className="muted" id={id} data-testid="todo-draft-note">
-      {`Drafted from your to-do. Nothing is sent until you press ${sendLabel}. The item stays on your list.`}
+      {`Drafted from your to-do. Nothing is sent until you press ${sendLabel}.`}
     </p>
   )
 }

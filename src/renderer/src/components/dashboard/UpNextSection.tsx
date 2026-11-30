@@ -92,7 +92,7 @@ export function UpNextSection(): ReactElement | null {
           <span className="dash-upnext-paused-icon" aria-hidden="true">
             <Icon icon={CirclePause} size="md" />
           </span>
-          <p className="dash-upnext-paused-text">Schedules are paused. Nothing will start until you resume them.</p>
+          <p className="dash-upnext-paused-text">Schedules are paused. Nothing starts until you resume them.</p>
           <Button variant="secondary" size="sm" testId="dash-upnext-resume" onClick={() => void setPaused(false)}>
             Resume schedules
           </Button>

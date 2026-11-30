@@ -262,7 +262,7 @@ export default function ScheduleEditor({
               aria-describedby={err('prompt').describedBy ?? id('prompt-hint')}
             />
             <span className="hint" id={id('prompt-hint')}>
-              Each run starts fresh with these instructions as its first message.
+              Each run starts fresh with these instructions.
             </span>
             {errorText('prompt')}
           </div>
@@ -285,7 +285,7 @@ export default function ScheduleEditor({
                   <label htmlFor={id('project')}>Project</label>
                   {projects.length === 0 ? (
                     <p className="hint" data-testid="schedule-no-projects">
-                      There are no projects yet. Choose Chat, or create a project first.
+                      No projects yet. Choose Chat, or create a project.
                     </p>
                   ) : (
                     <select
@@ -401,7 +401,7 @@ export default function ScheduleEditor({
                   <label htmlFor={id('cron')}>Cron expression</label>
                   <Input id={id('cron')} mono data-testid="schedule-field-cron" value={form.cron} spellCheck={false} autoComplete="off" onChange={(v) => set('cron', v)} invalid={!!problems.timing} aria-describedby={`${id('cron-hint')} ${timingDesc}`} />
                   <span className="hint" id={id('cron-hint')}>
-                    Five fields in local time: minute, hour, day of month, month, day of week. At least 15 minutes apart.
+                    Minute, hour, day of month, month, day of week. Local time, at least 15 minutes apart.
                   </span>
                 </div>
               )}
@@ -516,7 +516,7 @@ export default function ScheduleEditor({
                 aria-describedby={err('budget').describedBy ?? id('budget-hint')}
               />
               <span className="hint" id={id('budget-hint')}>
-                The run stops when it reaches the cap. {form.targetKind === 'team' ? "Empty uses the project's own cap, if any." : 'Empty means no cap of its own.'}
+                {form.targetKind === 'team' ? "Empty uses the project's own cap, if any." : 'Empty means no cap of its own.'}
               </span>
               {errorText('budget')}
             </div>
@@ -525,7 +525,7 @@ export default function ScheduleEditor({
           {!editing && initial?.notKept && (
             <p className="schedule-unattended" data-testid="schedule-not-kept-note">
               {initial.notKept.length > 0 ? `Not carried over from New run: ${initial.notKept.join(', ')}. ` : ''}
-              {initial.single ? 'A schedule cannot hold effort or goal.' : 'A schedule always starts with the whole team, with the project’s own effort and goal.'}
+              {initial.single ? 'A schedule cannot hold effort or goal.' : 'A schedule always starts with the whole team and the project’s own effort and goal.'}
             </p>
           )}
           <p className="schedule-unattended" data-testid="schedule-unattended-note">

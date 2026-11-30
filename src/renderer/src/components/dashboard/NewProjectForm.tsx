@@ -40,19 +40,19 @@ const PROJECT_KIND_CARDS: { value: ProjectKind; title: string; text: string }[] 
   {
     value: 'code',
     title: 'Code project',
-    text: 'Software in a repository. Agents read and change the code, run tests and work in separate copies when several write at once.'
+    text: 'Software in a repository. Agents change the code and run tests.'
   },
   {
     value: 'engagement',
     title: 'Engagement',
-    text: 'Work that is not code: research, analysis and documents. Agents read the material you point them to and write in one working folder.'
+    text: 'Research, analysis and documents. Agents read your material and write in one folder.'
   }
 ]
 
 /** "How they differ" (ui-overhaul NewProject board): plain statements of what the app does for each kind. */
 const KIND_DIFFERENCES: { label: string; code: string; engagement: string }[] = [
-  { label: 'Where the team works', code: 'In your project folder, in separate copies when several write at once', engagement: 'In one working folder; folders you add are read for reference' },
-  { label: 'What it leaves behind', code: 'Code changes you review and merge', engagement: 'Documents in Files, and what the team learns in Knowledge' },
+  { label: 'Where the team works', code: 'Your project folder, in separate copies', engagement: 'One working folder, plus folders read for reference' },
+  { label: 'What it leaves behind', code: 'Code changes you review and merge', engagement: 'Documents in Files, notes in Knowledge' },
   { label: 'Extra tabs', code: 'None', engagement: 'Knowledge' }
 ]
 
@@ -343,11 +343,11 @@ export function NewProjectForm({
   const templateId = templateList.some((t) => t.id === templatePick) ? (templatePick as string) : initialTemplateId(templateList, formKind, readLastTemplateId(window.localStorage))
   const templateGroups = groupTemplatesByKind(templateList, formKind)
   const repoHint = choice === 'team'
-    ? "The team is read from the folder's .orgai files. Review it below, then create the project."
+    ? "The team is read from the folder's .orgai files. Review it below."
     : !hasAgents || choice === 'architect'
-      ? 'The Architect scans it and reads the code before proposing anything. Nothing is modified until you approve.'
+      ? 'The Architect scans it before proposing anything. Nothing is modified until you approve.'
       : choice === 'import'
-        ? 'The agent files are read, not changed. You review the roles before they join the chart.'
+        ? 'The agent files are read, not changed. You review the roles first.'
         : 'Nothing in the folder is modified.'
   const existingId = current?.existingProjectId
   // An existing project opens instead of creating, so a problem in the folder's team never blocks Open.
@@ -695,7 +695,7 @@ export function NewProjectForm({
       {projectKind === 'code' && session.status === 'done' && !cloned && (
         <p className="repo-offer" data-testid="repo-offer">
           <span className="field-msg">
-            You cloned {session.display} to <span className="repo-path">{session.result.path}</span>. It is still there.
+            Cloned {session.display} to <span className="repo-path">{session.result.path}</span>.
           </span>
           <Button size="sm" onClick={useClonedFolder} testId="repo-use-cloned">
             Use the folder you cloned
@@ -711,7 +711,7 @@ export function NewProjectForm({
             <label htmlFor={ids.client}>Who or what it is for (optional)</label>
             <Input id={ids.client} value={client} onChange={setClient} maxLength={PROJECT_CLIENT_MAX_CHARS} data-testid="new-project-client" />
           </div>
-          {pathField('Working folder', examplePath('engagement'), 'Where the team saves what it writes. Your files stay where they are.')}
+          {pathField('Working folder', examplePath('engagement'), 'Where the team saves what it writes.')}
           <div className="field ref-folders">
             <label htmlFor={ids.ref}>Folders the team may read (optional)</label>
             <ul className="ref-folder-list" aria-label="Folders the team may read">
@@ -770,7 +770,7 @@ export function NewProjectForm({
                 id={ids.brief}
                 value={brief}
                 onChange={setBrief}
-                placeholder="What this is for, who it is for, and anything the team must not touch. The setup interview asks about the rest."
+                placeholder="What it is for, who it is for, what the team must not touch."
               />
             </div>
           )}
@@ -820,7 +820,7 @@ export function NewProjectForm({
                     id={ids.brief}
                     value={brief}
                     onChange={setBrief}
-                    placeholder="e.g. the kind of work you mostly do here, areas to leave alone, or team conventions not written down."
+                    placeholder="e.g. areas to leave alone, or conventions not written down."
                   />
                 </div>
               )}
@@ -838,10 +838,10 @@ export function NewProjectForm({
               rows={5}
               value={brief}
               onChange={setBrief}
-              placeholder="Describe the idea, who it is for, and anything you already know you want: stack, constraints, must-haves. The Architect asks about the rest."
+              placeholder="The idea, who it is for, stack, constraints, must-haves."
             />
           </div>
-          {pathField('Folder to create it in', examplePath('new-folder'), 'An empty folder is best. It is created if it does not exist.')}
+          {pathField('Folder to create it in', examplePath('new-folder'), 'Created if it does not exist.')}
         </>
       ) : (
         <>
@@ -855,7 +855,7 @@ export function NewProjectForm({
                 id={ids.brief}
                 value={brief}
                 onChange={setBrief}
-                placeholder="e.g. the kind of work you mostly do here, areas to leave alone, or team conventions not written down."
+                placeholder="e.g. areas to leave alone, or conventions not written down."
               />
             </div>
           )}
@@ -871,7 +871,7 @@ export function NewProjectForm({
               checked={teamArchitect}
               onChange={setTeamArchitect}
               label="Let the Architect review the team instead"
-              description="Skips the files' team and starts the setup interview on this folder."
+              description="Skips the files' team and starts the setup interview."
               testId="team-architect"
             />
           )
@@ -935,14 +935,14 @@ export function NewProjectForm({
                   </label>
                 )
               )}
-            {choice === 'template' && <span className="hint">{templateChoiceHint(formKind)}</span>}            {choice === 'import' && <span className="hint">The project is created first; you review the roles next. Nothing is added until you import.</span>}
+            {choice === 'template' && <span className="hint">{templateChoiceHint(formKind)}</span>}            {choice === 'import' && <span className="hint">Roles are reviewed after the project is created. Nothing is added until you import.</span>}
           </fieldset>
         ) : (
           <Checkbox
             checked={architect}
             onChange={setArchitect}
             label={engagement ? 'Start with the setup interview (recommended)' : 'Set up with the Architect (recommended)'}
-            description={engagement ? 'Turn off to start with the standard engagement team.' : 'Turn off to start with the default roles and skip the interview.'}
+            description={engagement ? 'Off: the standard engagement team.' : 'Off: the default roles, no interview.'}
             testId="architect-setup"
           />
         )}
@@ -975,7 +975,7 @@ export function NewProjectForm({
             )}
           </select>
           <span id={ids.connHint} className="hint" data-testid="new-project-connection-hint">
-            {pickedProxy ? PROXY_TIER_NOTE : 'Roles start on this connection’s models.'}{' '}
+            {pickedProxy ? PROXY_TIER_NOTE : 'Roles use this connection’s models.'}{' '}
             <button
               type="button"
               className="link-btn"
@@ -1015,7 +1015,7 @@ export function NewProjectForm({
 
       {pending && (
         <p id={ids.extrasErr} className="field-msg error" role="alert" data-testid="new-project-extras-error">
-          The project was created, but not everything was saved. {pending.message} Open the project and set the rest in its settings.
+          The project was created, but not everything was saved. {pending.message} Set the rest in its settings.
         </p>
       )}
 

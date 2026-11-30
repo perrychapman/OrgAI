@@ -180,7 +180,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
           id="team-ask-input"
           data-testid="team-ask-input"
           value={form.revision}
-          placeholder="Ask the Architect to change the team, for example: add someone who writes docs"
+          placeholder="Ask the Architect to change the team"
           aria-describedby="team-ask-hint"
           autoComplete="off"
           onChange={form.setRevision}
@@ -196,7 +196,7 @@ function AskBar({ project }: { project: Project }): ReactElement {
         </Button>
       </div>
       <span className="hint team-ask-hint" id="team-ask-hint">
-        {form.liveRunId ? 'A session is open, so this goes to it.' : `The Architect proposes changes and nothing changes until you approve. ${form.cost}`}
+        {form.liveRunId ? 'A session is open, so this goes to it.' : `Nothing changes until you approve. ${form.cost}`}
       </span>
       {form.error && (
         <p className="capability-warn" role="alert" data-testid="team-ask-error">
@@ -626,10 +626,10 @@ function RecommendPane({ project, scope, active, onDesign }: { project: Project;
           }
         }}
         label="Also search outside sources (MCP Registry, anthropics/skills, GitHub)"
-        description="Searches the internet. Results are unverified."
+        description="Searches the internet. Unverified."
         testId="team-include-outside"
       />
-      <p className="hint team-cost">Recommend asks the AI and counts toward your usage. Re-check setup is free.</p>
+      <p className="hint team-cost">Recommend uses the AI and counts toward your usage. Re-check is free.</p>
 
       {working_ && (
         <ul className="team-progress" data-testid="team-progress" aria-label="Progress">
@@ -690,14 +690,14 @@ function RecommendPane({ project, scope, active, onDesign }: { project: Project;
       {empty && !working_ && (
         <div className="team-empty" data-testid="team-empty">
           <p className="rationale">
-            Find tools and skills for your team. I look at this repo, your computer and your library first.
+            Find tools and skills for your team. Looks at this repo, your computer and your library first.
             {summary && summary.evidenceCount > 0 ? ` ${summary.evidenceCount} signal${summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.` : ''}
           </p>
         </div>
       )}
       {result && !empty && shown.length === 0 && gaps.length === 0 && !working_ && (
         <div className="team-empty" data-testid="team-no-match">
-          <p className="rationale">Nothing matched {scopeName}. Add one yourself from What it can use, or describe the need to the Architect.</p>
+          <p className="rationale">Nothing matched {scopeName}. Add one from What it can use, or ask the Architect.</p>
           <Button size="sm" onClick={onDesign}>
             Open the Architect
           </Button>

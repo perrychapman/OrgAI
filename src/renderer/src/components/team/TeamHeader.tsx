@@ -148,7 +148,7 @@ function ThemeMenu({ compact }: { compact: boolean }): ReactElement {
           </button>
           {/* Read as the item's description; hidden from the menu's own children (a menu holds only items). */}
           <p className="team-header-menu-note" id="team-theme-note" aria-hidden="true">
-            Pocket Office and Factory floor show a running team on Work.
+            Pocket Office and Factory floor show a running team.
           </p>
         </div>
       )}

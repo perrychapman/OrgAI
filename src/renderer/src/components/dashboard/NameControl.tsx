@@ -91,7 +91,7 @@ function NameForm({ name, close, onSaved }: { name: string | undefined; close: (
         }}
       />
       <p className="dash-name-hint" id={hintId}>
-        Used for the greeting on the Dashboard. It stays on this computer.
+        Greets you on the Dashboard. Stays on this computer.
       </p>
       {error && (
         <p className="dash-name-error" id={errorId} role="alert" data-testid="dash-name-error">
