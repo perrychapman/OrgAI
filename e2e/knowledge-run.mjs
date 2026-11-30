@@ -279,7 +279,7 @@ try {
   check(await until(async () => clean(await summary.innerText()) === wantSummary), `Context notes summary reads "${wantSummary}"`, clean(await summary.innerText()))
   check((await page.locator('[data-testid=context-note-row]').count()) === 0 && (await page.locator('[data-testid=context-note-add]').count()) === 0, 'the inline notes list and "Add a note" are gone from Settings')
   const lead = clean(await page.locator('[data-testid=context-notes-section] .settings-section-lead').innerText())
-  check(/Agents read and write these notes/.test(lead), 'the description says agents read and write these notes', lead)
+  check(/agents look up and write/i.test(lead), 'the description says agents read and write these notes', lead)
   // A note saved elsewhere refreshes the line through the push event.
   await page.evaluate((id) => window.orgai.engagement.saveNote({ projectId: id, title: 'Glossary', text: 'SAP = the ERP.' }), a.id)
   const notes2 = await page.evaluate((id) => window.orgai.engagement.listNotes(id), a.id)
