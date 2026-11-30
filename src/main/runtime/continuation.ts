@@ -1,4 +1,4 @@
-import type { PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
+import type { PlanningMode, PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
 import { effectiveSubagentLimits } from '@shared/defaults'
 import { pathOverlaps, readySteps, type PathOverlap } from '@shared/planGraph'
@@ -173,6 +173,19 @@ export function continueSummary(plan: RunPlan): string {
   if (!step) return `Continuing: ${done}, asked the orchestrator to verify and complete the plan.`
   const title = step.title.length > 80 ? `${step.title.slice(0, 79)}…` : step.title
   return `Continuing: ${done}, next "${title}".`
+}
+
+/** What a report spawn is refused with while a Plan first ('approve') run has no approved plan. */
+export const PLAN_APPROVAL_SPAWN_REFUSAL =
+  'Refused: this run plans first and the user has not approved a plan yet. Call set_plan with the goal and every step (after, paths, staff); reports can start once the user approves it.'
+
+/**
+ * Plan first: the refusal for a report spawn while `planning` is 'approve' and the plan has no approvedAt (no plan, a
+ * mark_blocked placeholder, or one never approved), else undefined. Every other mode never refuses. Pure.
+ */
+export function planApprovalRefusal(planning: PlanningMode | undefined, plan: RunPlan | undefined): string | undefined {
+  if (planning !== 'approve') return undefined
+  return plan && typeof plan.approvedAt === 'number' ? undefined : PLAN_APPROVAL_SPAWN_REFUSAL
 }
 
 export function limitReachedText(max: number): string {

@@ -1,4 +1,4 @@
-import type { Project, ProjectKind, QuickRunInfo, ReviewPolicy, Role, RunTeam, StaffingGoal } from '@shared/types'
+import type { PlanningMode, Project, ProjectKind, QuickRunInfo, ReviewPolicy, Role, RunTeam, StaffingGoal } from '@shared/types'
 import { effectiveRoleStaffing, projectKindOf, reviewPolicyOf, staffingGoalOf, staffingModeOf } from '@shared/defaults'
 import { ARCHITECT_SLUG } from '@shared/setup'
 import { APP_REFERENCE_TOOL, LIST_SCHEDULES_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL, TODO_TOOL } from '@shared/types'
@@ -469,6 +469,21 @@ export function unattendedText(kind: ProjectKind = 'code', nudges = true): strin
     `${PLAN_BATCHING_TEXT} ` +
     'Stop only for a genuine decision the user must make: ask_user (waits for the answer) or mark_blocked (ends the run\'s automatic continuation with the reason). ' +
     'The harness will remind you of remaining steps whenever a turn ends with work left.'
+  )
+}
+
+/**
+ * Plan first (RunSummary.planning 'thorough' / 'approve'): the planning phase for the root of a team work run, which
+ * replaces PLAN_BATCHING_TEXT's "set_plan with your first working tool calls". RunManager appends it to the run's first
+ * message hidden context (start and continuations), so it reaches every adapter's root. '' for 'quick' or absent.
+ */
+export function planningText(mode: PlanningMode | undefined): string {
+  if (mode !== 'thorough' && mode !== 'approve') return ''
+  return (
+    'This run plans first, which replaces sending set_plan with your first working tool calls. Before any edit, state-changing command or report, investigate read-only: ' +
+    'the request, the code and docs it touches, the architecture document and what can go wrong. Then call set_plan with every step carrying after (only results it needs), ' +
+    'paths and staff, cut so independent pieces run together, verification last' +
+    (mode === 'approve' ? '. The user approves the plan before any step starts; if they ask for changes, revise it and call set_plan again.' : ', and carry on with every ready step.')
   )
 }
 

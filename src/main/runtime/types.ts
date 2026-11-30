@@ -796,6 +796,13 @@ export interface RuntimeContext {
    * list through.
    */
   spawnCapPending?(read: () => readonly (string | undefined)[]): void
+  /**
+   * Plan first ('approve', RunSummary.planning): the refusal text while this run has no plan the user approved
+   * (continuation.ts planApprovalRefusal over ctx.run.planning and ctx.getPlan()), else undefined. Read live at every
+   * report spawn; an adapter refuses the spawn with the text, like a spawnCapRefusal. RunManager sets it on team work runs;
+   * the bridge's delegate path checks it itself. Missing = never refused.
+   */
+  planSpawnRefusal?(): string | undefined
   /** The connection a role's agents run on in this run (defaults.ts roleConnection), for adapters that label agents. Missing = the run's connection. */
   agentConnection?(roleId: string): ConnectionId | undefined
   /**
