@@ -450,6 +450,14 @@ export function orgChangeText(): string {
 export const PLAN_BATCHING_TEXT =
   'Send set_plan with your first working tool calls and complete_plan with your last calls or final answer, never in a turn of their own.'
 
+/**
+ * unattendedText (plan nudges on): the plan is re-read for parallel work at every turn (parallel-first runs). It never
+ * overrides the sizing rule (teamSizingText decides what is handed out, and a lead's own tests stay its own).
+ */
+export const PLAN_PARALLEL_TEXT =
+  'At every turn, and whenever a report lands or a step finishes, check the plan for steps that can start now and start all of them at once, within the sizing rule. ' +
+  'Order steps by the results they need, never by the order you wrote them; when you learn a step can be split or no longer needs to wait, update_plan its after.'
+
 /** Work-run orchestrators work unattended: plan first, keep going, stop only for genuine decisions. */
 export function unattendedText(kind: ProjectKind = 'code', nudges = true): string {
   const last =
@@ -467,6 +475,7 @@ export function unattendedText(kind: ProjectKind = 'code', nudges = true): strin
     `Work unattended. Start every task by calling set_plan with the goal and the concrete steps (${last}). ` +
     'Mark steps with update_plan as you go. Do not stop to ask whether to continue; continue until every step is done, then call complete_plan with a summary. ' +
     `${PLAN_BATCHING_TEXT} ` +
+    `${PLAN_PARALLEL_TEXT} ` +
     'Stop only for a genuine decision the user must make: ask_user (waits for the answer) or mark_blocked (ends the run\'s automatic continuation with the reason). ' +
     'The harness will remind you of remaining steps whenever a turn ends with work left.'
   )

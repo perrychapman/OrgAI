@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanStep } from './types'
-import { normalizePlanPath, pathOverlaps, planUsesGraph, readySteps, stepViews } from './planGraph'
+import { isChain, normalizePlanPath, pathOverlaps, planUsesGraph, planWidth, readySteps, stepViews } from './planGraph'
 
 const step = (id: string, over: Partial<PlanStep> = {}): PlanStep => ({ id, title: `Step ${id}`, status: 'pending', ...over })
 const plan = (steps: PlanStep[]) => ({ steps })
@@ -108,5 +108,23 @@ describe('planUsesGraph', () => {
     expect(planUsesGraph([step('p1', { after: ['p2'] })])).toBe(true)
     expect(planUsesGraph([step('p1', { paths: ['a'] })])).toBe(true)
     expect(planUsesGraph([step('p1', { staff: { role: 'x' } })])).toBe(true)
+  })
+})
+
+describe('planWidth and isChain', () => {
+  it('flags a pure chain by explicit after', () => {
+    const p = plan([step('p1'), step('p2', { after: ['p1'] }), step('p3', { after: ['p2'] })])
+    expect(planWidth(p)).toEqual({ unfinished: 3, open: 1, waitingOnAfter: 2 })
+    expect(isChain(p)).toBe(true)
+  })
+  it('is not a chain with two ready steps, under three unfinished steps, or with no after at all', () => {
+    expect(isChain(plan([step('p1'), step('p2'), step('p3', { after: ['p1', 'p2'] })]))).toBe(false)
+    expect(isChain(plan([step('p1'), step('p2', { after: ['p1'] })]))).toBe(false)
+    expect(isChain(plan([step('p1'), step('p2'), step('p3')]))).toBe(false)
+  })
+  it('does not count finished steps, path-only waits or blocked steps as a chain', () => {
+    expect(isChain(plan([step('p0', { status: 'done' }), step('p1', { status: 'in_progress' }), step('p2', { after: ['p1'] }), step('p3', { after: ['p2'] })]))).toBe(true)
+    expect(isChain(plan([step('p1', { paths: ['a'] }), step('p2', { paths: ['a'] }), step('p3', { paths: ['a'] })]))).toBe(false)
+    expect(isChain(plan([step('p1'), step('p2', { after: ['p1'] }), step('p3', { status: 'blocked' })]))).toBe(false)
   })
 })
