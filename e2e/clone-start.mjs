@@ -3,7 +3,7 @@
 // the e2e data dir, because main refuses a clone inside OrgAI's own data folder (that refusal is driven below too).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { DATA_DIR, TMP, check, checkRadio, finish, findProject, gitSafe, gotoProjects, launch, log, openProjectForm, screenshot, sleep, pickSetup } from './lib.mjs'
+import { DATA_DIR, TMP, check, checkRadio, finish, findProject, gitSafe, gotoProjects, launch, log, openProjectForm, screenshot, sleep, pickSetup, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 delete process.env.ORGAI_MOCK_GH
@@ -207,13 +207,16 @@ try {
     const forkDir = path.join(base, `forkme-${tag}`)
     const result = await textOf('repo-fork-result')
     check(result.includes('Forked to github.com/mock-user/forkme') && result.includes('upstream'), `${tag}: fork result`, result)
-    const remotes = gitSafe(forkDir, ['remote'])
-    check(/upstream/.test(String(remotes.stdout ?? remotes)) && /origin/.test(String(remotes.stdout ?? remotes)), `${tag}: the clone has origin and upstream`, JSON.stringify(remotes))
+    // Wait for the folder and its .git before running git in it; a missing cwd shows up as "spawnSync git ENOENT".
+    const forkOnDisk = await until(() => fs.existsSync(path.join(forkDir, '.git')), 10_000, 100)
+    const remotes = forkOnDisk ? gitSafe(forkDir, ['remote']) : 'ERR folder missing'
+    const forkWhere = forkOnDisk ? '' : ` expected ${forkDir}; the success line says: ${await textOf('repo-cloned-line')}; ${base} holds: ${fs.existsSync(base) ? fs.readdirSync(base).join(', ') : '(gone)'}`
+    check(/upstream/.test(String(remotes)) && /origin/.test(String(remotes)), `${tag}: the clone has origin and upstream`, JSON.stringify(remotes) + forkWhere)
     await layoutOk(`${tag} after fork`)
     await screenshot(page, `clone-start-${tag}-forked`)
     // Closing keeps the folder; dismiss the offer so the next round starts clean.
     await closeForm()
-    check(fs.existsSync(forkDir), `${tag}: closing keeps the folder`)
+    check(fs.existsSync(forkDir), `${tag}: closing keeps the folder`, `${forkDir}; ${base} holds: ${fs.existsSync(base) ? fs.readdirSync(base).join(', ') : '(gone)'}`)
     await openGithub()
     await tid('repo-use-cloned-dismiss').click()
     check((await tid('repo-offer').count()) === 0, `${tag}: the offer can be dismissed`)
