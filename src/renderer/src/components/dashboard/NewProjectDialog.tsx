@@ -20,7 +20,7 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
     if (now.status === 'running' && !now.cancelling) {
       const ok = await confirm({
         title: 'Stop cloning?',
-        body: now.mode === 'fork' ? 'Closing this form stops the clone and removes what it has written. A fork already made stays on your GitHub account.' : 'Closing this form stops the clone and removes what it has written.',
+        body: now.mode === 'fork' ? 'Closing stops the clone and removes what it wrote. A fork already made stays on your GitHub account.' : 'Closing stops the clone and removes what it wrote.',
         confirmLabel: 'Stop and close',
         cancelLabel: 'Keep cloning',
         danger: true,

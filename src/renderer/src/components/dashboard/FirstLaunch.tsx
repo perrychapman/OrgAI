@@ -29,8 +29,8 @@ import '../../styles/onboarding.css'
 type Start = 'project' | 'chat'
 
 const OPTIONS: { value: Start; title: string; text: string }[] = [
-  { value: 'project', title: 'Start a project', text: 'Point OrgAI at a folder. The Architect proposes a team of agents for it.' },
-  { value: 'chat', title: 'Chat now', text: 'Ask a question about OrgAI or your work, or hand over a task. No project needed.' }
+  { value: 'project', title: 'Start a project', text: 'Point OrgAI at a folder. The Architect proposes a team.' },
+  { value: 'chat', title: 'Chat now', text: 'Ask a question or hand over a task. No project needed.' }
 ]
 
 /** Where the setup was when the user left Home (e.g. to sign in); kept for this window only. */
@@ -44,7 +44,7 @@ function useConnectState(): ConnectState {
   const connections = useAppStore((s) => s.connections)
   const defaultConnection = useAppStore((s) => s.defaultConnection)
   const auth = useAppStore((s) => s.auth)
-  if (mock) return { label: 'Mock adapter', ready: true, detail: 'Runs use scripted data. No sign-in is needed and no tokens are spent.' }
+  if (mock) return { label: 'Mock adapter', ready: true, detail: 'Scripted runs. No sign-in, no tokens spent.' }
   const info = connections?.find((c) => c.isDefault) ?? connections?.find((c) => c.connection.id === defaultConnection)
   const id = info?.connection.id ?? defaultConnection ?? 'anthropic'
   const name = connectionLabel(id)
@@ -52,7 +52,7 @@ function useConnectState(): ConnectState {
   if (state === 'connected') return { label: name, ready: true, detail: info?.status.account ? `Connected as ${info.status.account}.` : 'Connected.' }
   if (state === 'connecting') return { label: name, ready: false, detail: 'Connecting…' }
   if (state === undefined) return { label: name, ready: false, detail: 'Checking the connection…' }
-  return { label: name, ready: false, detail: 'Not connected yet. Sign in once in Settings and every team can use it.' }
+  return { label: name, ready: false, detail: 'Not connected. Sign in once for every team.' }
 }
 
 function openConnections(setView: (v: 'appSettings') => void): void {
@@ -214,7 +214,7 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
     if (stage === 1) {
       body = mock ? (
         <p className="welcome-note" data-testid="welcome-mock-note">
-          The mock adapter is on: runs use scripted data, so no sign-in is needed and no tokens are spent.
+          Mock adapter on: scripted runs, no sign-in, no tokens spent.
         </p>
       ) : options.length === 0 ? (
         <p className="welcome-note">Reading your connections…</p>
@@ -285,7 +285,7 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
                 Back
               </Button>
             )}
-            <span className="welcome-actions-note">You can change all of this later in Settings</span>
+            <span className="welcome-actions-note">Changeable later in Settings</span>
             {needsSignIn && (
               <Button testId="welcome-continue-anyway" variant="ghost" onClick={() => void next()}>
                 Continue without it
@@ -348,7 +348,7 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
             </Button>
           </div>
         )}
-        <p className="welcome-foot">Your files stay on this computer. Teams only touch the folders you pick. You can change all of this later in Settings.</p>
+        <p className="welcome-foot">Your files stay on this computer. Changeable later in Settings.</p>
       </div>
 
       <aside className="welcome-aside" aria-label="Getting started">
@@ -380,7 +380,7 @@ function SetupPreview({ work }: { work: WorkKind | null }): ReactElement {
         </span>
         <div>
           <div className="welcome-card-title">Chat</div>
-          <div className="welcome-card-text">One assistant that answers questions and can take on a task. No folder, no team.</div>
+          <div className="welcome-card-text">One assistant. No folder, no team.</div>
         </div>
       </div>
     )
@@ -393,7 +393,7 @@ function SetupPreview({ work }: { work: WorkKind | null }): ReactElement {
         </span>
         <div>
           <div className="welcome-card-title">Orchestrator</div>
-          <div className="welcome-card-text">Plans each task, splits it up and checks in with you when it needs a decision.</div>
+          <div className="welcome-card-text">Plans each task and asks you when it needs a decision.</div>
         </div>
       </div>
       <div className="welcome-edge" aria-hidden="true" />
@@ -402,8 +402,8 @@ function SetupPreview({ work }: { work: WorkKind | null }): ReactElement {
           <div className="welcome-card-title">The team</div>
           <div className="welcome-card-text">
             {work === 'code'
-              ? 'Once you pick a folder, the Architect looks at the code and proposes roles that build, review and test. Nothing is created until you approve.'
-              : 'Once you pick a folder, the Architect reads what is in it and proposes roles. Nothing is created until you approve.'}
+              ? 'The Architect reads the code and proposes roles. Nothing is created until you approve.'
+              : 'The Architect reads the folder and proposes roles. Nothing is created until you approve.'}
           </div>
         </div>
       </div>

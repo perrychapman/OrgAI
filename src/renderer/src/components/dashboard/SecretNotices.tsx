@@ -143,7 +143,7 @@ export function SecretNotices(): ReactElement | null {
     const count = n.keys?.length ?? 0
     const ok = await confirm({
       title: 'Keep these secrets removed?',
-      body: `${count === 1 ? 'The saved secret' : `The ${count} saved secrets`} will be deleted for good. You cannot restore ${count === 1 ? 'it' : 'them'} afterwards, and you would have to enter ${count === 1 ? 'it' : 'them'} again.`,
+      body: `${count === 1 ? 'The saved secret' : `The ${count} saved secrets`} will be deleted for good. You would have to enter ${count === 1 ? 'it' : 'them'} again.`,
       confirmLabel: 'Keep removed',
       danger: true,
       confirmTestId: 'secret-keep-removed-confirm'

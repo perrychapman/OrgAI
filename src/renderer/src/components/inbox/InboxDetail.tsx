@@ -136,7 +136,7 @@ export default function InboxDetail({
               <span>{oneLine(showHidden(item.projectName), 80)}</span>
             </div>
             <h2 className="inbox-panel-title">{item.title}</h2>
-            <p className="inbox-panel-note">The team files in this project changed on disk. Review them on the Team tab, where you can approve or refuse each change.</p>
+            <p className="inbox-panel-note">The team files changed on disk. Approve or refuse each change on the Team tab.</p>
             <div className="inbox-panel-actions">
               <Button variant="primary" size="sm" testId="inbox-team-open" onClick={() => openTeamFilesDecision(item.projectId)} className="inbox-main">
                 Review team changes
@@ -168,7 +168,7 @@ export default function InboxDetail({
             </span>
           </div>
           <h2 className="inbox-panel-title">{item.title}</h2>
-          <p className="inbox-panel-note">{failed ? 'The run stopped with an error. Nothing is waiting on you, but you may want to look.' : 'The run finished. Nothing is waiting on you.'}</p>
+          <p className="inbox-panel-note">{failed ? 'The run stopped with an error. Nothing is waiting on you.' : 'The run finished. Nothing is waiting on you.'}</p>
           {(error || minutes !== null || cost) && (
             <ul className="inbox-facts" aria-label="Run facts">
               {error && (

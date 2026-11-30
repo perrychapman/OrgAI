@@ -142,7 +142,7 @@ export function CapabilityCard({
         {item.kind !== 'skill' && item.target && (
           <div className="capability-command" data-testid="capability-command">
             <div className="capability-command-head">
-              <span className="hint">{runsCode ? 'This exact command is what gets added' : 'This is what gets added'}</span>
+              <span className="hint">{runsCode ? 'This exact command gets added' : 'What gets added'}</span>
               {runsCode && (
                 <Badge tone="danger" testId="capability-runs-code">
                   {runsCodeLabel}
@@ -208,7 +208,7 @@ export function CapabilityCard({
             ))}
           </div>
         </details>
-        {noRole && <p className="hint">Choose a role. Nobody gets it until you do.</p>}
+        {noRole && <p className="hint">Choose a role. Nobody gets it until then.</p>}
         {locationInDetails && item.location && (
           <details className="disclosure capability-details" data-testid="capability-details">
             <summary>Details</summary>

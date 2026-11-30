@@ -140,7 +140,7 @@ try {
   await openPop()
   {
     const t = await popText()
-    check(/^Team files OrgAI keeps this team as plain files in \.orgai\/ in your repository, so it can be reviewed and shared\./.test(t), 'the popover has its heading and explainer', t)
+    check(/^Team files OrgAI keeps this team as plain files in \.orgai\/ so it can be reviewed and shared\./.test(t), 'the popover has its heading and explainer', t)
     check(/Everything is saved and committed\./.test(t), 'the popover says everything is saved and committed', t)
     const w = await popover().evaluate((el) => el.getBoundingClientRect().width)
     check(w <= 360.5 && w > 200, 'the popover is at most 360 px wide', String(w))

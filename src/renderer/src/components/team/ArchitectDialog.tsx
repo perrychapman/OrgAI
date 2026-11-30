@@ -51,7 +51,7 @@ export function useArchitectForm(project: Project): ArchitectForm {
     if (!text && !liveRunId) {
       const ok = await confirm({
         title: 'Review the whole project?',
-        body: `With nothing written, the Architect reviews the ${engagement ? 'engagement' : 'repository'} and revises the ${engagement ? 'plan' : 'architecture document'}, org chart and settings. Starts an org change session ${cost}.`,
+        body: `The Architect reviews the ${engagement ? 'engagement' : 'repository'} and revises the ${engagement ? 'plan' : 'architecture document'}, org chart and settings. Starts an org change session ${cost}.`,
         confirmLabel: 'Start full review'
       })
       if (!ok) return false
@@ -87,13 +87,12 @@ export function useArchitectForm(project: Project): ArchitectForm {
 
 /** The explanation, the textarea, the cost hint and the error line. */
 export function ArchitectFields({ project, form, autoFocus }: { project: Project; form: ArchitectForm; autoFocus?: boolean }): ReactElement {
-  const { liveRunId, engagement, cost } = form
+  const { liveRunId, cost } = form
   return (
     <div className="stack-2 architect-fields">
       <p className="rationale">
-        Say what should change. The Architect reads the {engagement ? 'engagement' : 'repository'} and the current chart, then proposes the revised team. The
-        session opens on Live and nothing changes until you approve.
-        {liveRunId ? ' A session is open, so this goes to it.' : ' Leave it empty for a full review.'}
+        Say what should change. The session opens on Live and nothing changes until you approve.
+        {liveRunId ? ' A session is open, so this goes to it.' : ' Empty means a full review.'}
         {project.setup?.architecturePath ? ` The architecture document at ${project.setup.architecturePath} is revised too.` : ''}
       </p>
       <Textarea
@@ -102,7 +101,7 @@ export function ArchitectFields({ project, form, autoFocus }: { project: Project
         value={form.revision}
         onChange={form.setRevision}
         data-autofocus={autoFocus ? '' : undefined}
-        placeholder='e.g. "Add a database specialist under the orchestrator, make the reviewer check accessibility, and move the researcher to the fast tier."'
+        placeholder='e.g. "Add a database specialist under the orchestrator."'
       />
       <span className="hint">{liveRunId ? 'Empty opens the session.' : `Starts an org change session ${cost}.`}</span>
       {form.error && (

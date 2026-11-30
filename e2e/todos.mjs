@@ -184,7 +184,7 @@ try {
   check(await until(async () => (await note.count()) === 1, 5000), '2 the prefilled draft shows the "Drafted from your to-do" line')
   const sendWord = await sendLabel()
   const noteText = clean(await note.innerText().catch(() => ''))
-  check(noteText === `Drafted from your to-do. Nothing is sent until you press ${sendWord}. The item stays on your list.`, "2 the line names the page's own send button", `${sendWord} | ${noteText}`)
+  check(noteText === `Drafted from your to-do. Nothing is sent until you press ${sendWord}.`, "2 the line names the page's own send button", `${sendWord} | ${noteText}`)
   const noteId = await note.getAttribute('id')
   check(!!noteId && ((await composer.getAttribute('aria-describedby')) ?? '').split(' ').includes(noteId), '2 the message box is described by the line')
   await composer.fill('')

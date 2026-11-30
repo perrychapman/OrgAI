@@ -69,3 +69,14 @@ form, "stored encrypted" notes (now "Stored encrypted here. Never shown again.")
 Kept as is: secret, spend and trust facts, `BRIDGED_NOTE`, the "Left empty:" proxy hints, "Values you entered stay"
 (`per-project.mjs` asserts it) and "Until you choose roles" (`skills.mjs`). e2e assertions updated in
 `connections.mjs` (proxies empty state).
+
+### Group C (app Home, project setup, Team, Inbox, To-dos, Schedules, History, assistants)
+
+About 85 strings shortened and about 8 removed (first-launch steps and cards, New project form hints, placeholders and
+kind cards, clone and fork notes, Team Architect dialog, assistant tray, capability chooser, role delegation, Schedule
+editor hints, Inbox notes, to-do draft note). These pages were already terse from earlier passes, so most edits cut
+the second clause of a hint. Kept on purpose: the schedule notes in `src/shared/view/schedules.ts` and the to-do empty
+text (asserted by `e2e/schedules.mjs`, `e2e/todos.mjs`, unit tests; shared, not edited), the fork preview lines
+(`e2e/clone-start.mjs`), the "Choose what this project is for." blocker and the brief labels (`e2e/engagement.mjs`), and
+any "Replace" wording on the found-team panel (`e2e/team-files.mjs` asserts its absence). Assertions updated in
+`e2e/dashboard.mjs`, `e2e/team-files.mjs` and `e2e/todos.mjs`.

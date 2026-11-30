@@ -1005,7 +1005,7 @@ try {
     check(!!(await until(async () => (await T('dash-upnext-paused').count()) === 1, 5000)) && (await T('dash-upnext-row').count()) === 0 && (await T('dash-upnext-pause').count()) === 0, 'WK Pause all swaps the rows for the paused line', await text('dash-upnext'))
     // The pressed button unmounts: focus goes to its counterpart, never to the body.
     check(!!(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'dash-upnext-resume', 3000, 50)), 'WK after Pause all focus moves to Resume schedules', String(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)))
-    check(/Schedules are paused\. Nothing will start until you resume them\./.test(await text('dash-upnext-paused')), 'WK the paused line reads "Schedules are paused. Nothing will start until you resume them."')
+    check(/Schedules are paused\. Nothing starts until you resume them\./.test(await text('dash-upnext-paused')), 'WK the paused line reads "Schedules are paused. Nothing starts until you resume them."')
     check((await page.evaluate(async () => (await window.orgai.settings.get()).schedulesPaused)) === true && (await liveHas('All schedules paused.')), 'WK Pause all saves the same schedulesPaused setting and announces', await live())
     await T('dash-upnext-resume').click()
     check(!!(await until(async () => (await T('dash-upnext-row').count()) === 1, 5000)) && (await T('dash-upnext-paused').count()) === 0, 'WK Resume schedules brings the row back')

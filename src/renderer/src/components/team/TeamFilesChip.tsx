@@ -144,7 +144,7 @@ export default function TeamFilesChip({ status, busy, message, chipRef, compact,
         {({ close }) => (
           <div className="team-files-pop stack-2">
             <h2 className="team-files-pop-title">Team files</h2>
-            <p className="muted team-files-pop-explainer">OrgAI keeps this team as plain files in .orgai/ in your repository, so it can be reviewed and shared.</p>
+            <p className="muted team-files-pop-explainer">OrgAI keeps this team as plain files in .orgai/ so it can be reviewed and shared.</p>
             <div className="team-files-pop-status stack-1" role="status" aria-live="polite" data-tone={chip.tone}>
               {sentence ? (
                 <p className="team-files-pop-sentence">{sentence}</p>

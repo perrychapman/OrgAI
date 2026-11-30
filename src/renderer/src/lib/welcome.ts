@@ -85,7 +85,7 @@ export function askChoiceFor(mode: PermissionMode | undefined): PermissionMode |
 
 export const WORK_OPTIONS: readonly { kind: WorkKind; name: string; sub: string }[] = [
   { kind: 'code', name: 'Software in a repository', sub: 'A team that writes, reviews and tests code.' },
-  { kind: 'engagement', name: 'Work that is not code', sub: 'A team that researches, analyses and writes documents.' },
+  { kind: 'engagement', name: 'Work that is not code', sub: 'A team that researches and writes.' },
   { kind: 'chat', name: 'Just look around', sub: 'Start with Chat. No project yet.' }
 ]
 
@@ -93,20 +93,20 @@ export const STAGE_TITLES: Record<1 | 2 | 3, { label: string; title: string; sub
   1: {
     label: 'Connect an AI',
     title: 'Connect the AI your teams will use',
-    sub: 'OrgAI does not come with its own AI. It runs teams on a provider you already have.',
-    foot: 'Sign-in happens in Settings and opens in your browser. OrgAI never sees your password.'
+    sub: 'OrgAI runs teams on a provider you already have.',
+    foot: 'Sign-in opens in your browser. OrgAI never sees your password.'
   },
   2: {
     label: 'Your first work',
     title: 'What will you work on first?',
-    sub: 'This decides what kind of team you start with. You can add the other kind any time.',
-    foot: 'Your files stay on this computer. Teams only touch the folders you pick.'
+    sub: 'This sets your first team. You can add the other kind later.',
+    foot: 'Your files stay on this computer.'
   },
   3: {
     label: 'How much to ask',
     title: 'How much should the team ask you?',
-    sub: 'This is the default for new projects. You can change it per project once you trust a team.',
-    foot: 'Whatever you pick, a team never leaves the folders you gave it.'
+    sub: 'The default for new projects. Change it per project later.',
+    foot: 'A team never leaves the folders you gave it.'
   }
 }
 
