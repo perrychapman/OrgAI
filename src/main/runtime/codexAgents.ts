@@ -118,6 +118,8 @@ export interface NetworkOptions {
   /** The run's project as it is now (UI overhaul spawn caps: Project.maxAgentsPerRun); Role.maxConcurrent is read from `roles`. Missing = no total cap. */
   project?: () => Pick<Project, 'maxAgentsPerRun'>
   /** Agents of the run the members do not hold (RuntimeContext.spawnCapAgents: bridged children), read at each spawn. Missing = none. */
+  /** RuntimeContext.planSpawnRefusal: the Plan first refusal text while an 'approve' run has no approved plan. */
+  planRefusal?: () => string | undefined
   extraAgents?: () => Iterable<{ id: string; state: AgentInstance['state']; roleId?: string | null }>
   handles?: HandleNamer
 }
@@ -227,6 +229,9 @@ export class CodexAgentNetwork {
     // UI overhaul caps (one decision for every adapter, spawnCaps.ts). Counted from the members, which hold a spawn from
     // begin() on (parallel calls included) and every bridged report; a parked agent is not live for the role count, as for
     // the concurrency limit above (it waits on its own reports and must not block them).
+    // Plan first ('approve'): RunManager's refusal while the plan has no approval, ahead of the caps.
+    const planRefused = this.opts.planRefusal?.()
+    if (planRefused) return { ok: false, message: planRefused }
     const capped = spawnCapRefusal({
       project: this.opts.project?.() ?? {},
       roles: this.opts.roles,

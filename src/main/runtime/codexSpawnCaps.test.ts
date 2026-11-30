@@ -3,6 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_BRIEF_MAX_CHARS, type AgentInstance, type RunEvent } from '@shared/types'
+const hosts = vi.hoisted(() => ({ list: [] as { planning?: string }[] }))
+vi.mock('./continuation', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./continuation')>()
+  class Spy extends orig.ContinuationDriver {
+    constructor(host: ConstructorParameters<typeof orig.ContinuationDriver>[0]) {
+      super(host)
+      hosts.list.push(host)
+    }
+  }
+  return { ...orig, ContinuationDriver: Spy }
+})
 import { CodexAdapter, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role } from './testHelpers'
@@ -127,6 +138,27 @@ describe('CodexAdapter: spawn caps, brief and stopAgent', () => {
     s.push('turn/completed', turnDone('th-2', 'tu-2'))
     expect((await spawnEng(s, 'c5')).success).toBe(true)
     expect((await spawnEng(s, 'c6')).success).toBe(false)
+  })
+
+  it('Plan first: spawn_report is refused with the refusal text while planSpawnRefusal returns one, then the caps still apply', async () => {
+    let refusal: string | undefined = 'Plan not approved yet.'
+    const { s } = await start(chart(), { maxAgentsPerRun: 1 }, { planSpawnRefusal: () => refusal })
+    const refused = await spawnEng(s, 'c1')
+    expect(refused.success).toBe(false)
+    expect(refused.contentItems[0].text).toBe('Plan not approved yet.')
+    expect(s.of('thread/start')).toHaveLength(1)
+    refusal = undefined
+    expect((await spawnEng(s, 'c2')).success).toBe(true)
+    expect((await spawnEng(s, 'c3', 'helper')).contentItems[0].text).toContain('Agent limit reached')
+  })
+
+  it('Plan first: the continuation driver host reads ctx.run.planning live', async () => {
+    hosts.list.length = 0
+    const { ctx } = await start()
+    const host = hosts.list.at(-1)!
+    expect(host.planning).toBeUndefined()
+    ctx.run = { ...ctx.run, planning: 'approve' }
+    expect(host.planning).toBe('approve')
   })
 
   it('the run total refuses the N+1th agent even after earlier ones ended', async () => {
