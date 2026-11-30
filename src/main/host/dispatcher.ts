@@ -727,7 +727,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     if (chosen.length && ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
     // UI overhaul start choices (roles left out, a per-run spending limit) are the desktop window's alone: the socket, the
     // terminal UI and every other client are refused, never ignored (a limit that silently did not apply would look kept).
-    const overhaul = [...(input.excludeRoleIds !== undefined ? ['excludeRoleIds'] : []), ...(input.maxBudgetUsd !== undefined ? ['maxBudgetUsd'] : [])]
+    const overhaul = [...(input.excludeRoleIds !== undefined ? ['excludeRoleIds'] : []), ...(input.maxBudgetUsd !== undefined ? ['maxBudgetUsd'] : []), ...(input.planning !== undefined ? ['planning'] : [])]
     if (overhaul.length && ctx.surface !== 'desktop') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app only: ${overhaul.join(', ')}.`)
     // Team evolution after the run changes the team: the user's own surfaces only (an agent or another process must never
     // evolve it), and in-process only with 'configure', like org:evolveApply (the pass may apply, roll back or spend a model call).
@@ -743,7 +743,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       ...(input.team === 'single' ? { team: 'single' as const } : {}),
       ...(o.overrides ? { overrides: o.overrides, allowWidening: o.allowWidening } : {}),
       ...(chosen.length || overhaul.length
-        ? { userChoice: { ...choice, ...(input.excludeRoleIds !== undefined ? { excludeRoleIds: input.excludeRoleIds } : {}), ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}) } }
+        ? { userChoice: { ...choice, ...(input.excludeRoleIds !== undefined ? { excludeRoleIds: input.excludeRoleIds } : {}), ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}), ...(input.planning !== undefined ? { planning: input.planning } : {}) } }
         : {}),
       ...(input.evolve !== undefined && input.evolve !== false ? { evolve: input.evolve, ...(input.evolveWindowRuns !== undefined ? { evolveWindowRuns: input.evolveWindowRuns } : {}) } : {})
     })

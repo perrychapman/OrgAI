@@ -83,6 +83,7 @@ import {
   isBuiltinConnectionId,
   isEffort,
   isPermissionMode,
+  isPlanningMode,
   isProxyConnectionId,
   KNOWLEDGE_FACT_MAX_CHARS,
   KNOWLEDGE_LINK_ID_RE,
@@ -1159,6 +1160,8 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
   if (input.permissionMode !== undefined && input.permissionMode !== null && !isPermissionMode(input.permissionMode)) throw badInput('permissionMode is not a known permission mode.')
   const excludeRoleIds = excludeRoleIdsArg(input.excludeRoleIds)
   const maxBudgetUsd = maxBudgetArg(input.maxBudgetUsd)
+  if (input.planning !== undefined && input.planning !== null && !isPlanningMode(input.planning)) throw badInput('planning is not a known planning choice.')
+  const planning = isPlanningMode(input.planning) ? input.planning : undefined
   return {
     projectId: input.projectId,
     prompt: text,
@@ -1172,7 +1175,8 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
     ...(isEffort(input.effort) ? { effort: input.effort } : {}),
     ...(isPermissionMode(input.permissionMode) ? { permissionMode: input.permissionMode } : {}),
     ...(excludeRoleIds ? { excludeRoleIds } : {}),
-    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {})
+    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
+    ...(planning !== undefined ? { planning } : {})
   }
 }
 
