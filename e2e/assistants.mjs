@@ -175,7 +175,15 @@ try {
         await shot(`start-${id}-${w}x${h}-${theme}`)
 
         if (id === 'quick') {
+          check(!(await visible('[data-testid=chat-folder-input]')), `the folder field is collapsed on first load ${tag}`)
+          check(await visible('[data-testid=chat-folder-toggle]'), `chat-folder-toggle is visible ${tag}`)
+          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Works in a private scratch area.'), `the scratch summary shows with the folder collapsed ${tag}`)
+          check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'false', `chat-folder-toggle is aria-expanded=false ${tag}`)
+          await page.locator('[data-testid=chat-folder-toggle]').click()
+          check(await visible('[data-testid=chat-folder-input]'), `the toggle opens the folder field ${tag}`)
           check((await page.locator('[data-testid=chat-folder-input]').getAttribute('placeholder').catch(() => '')) === 'No folder (a scratch area)', `chat-folder-input says "No folder (a scratch area)" ${tag}`)
+          await page.locator('[data-testid=chat-folder-toggle]').click()
+          check(!(await visible('[data-testid=chat-folder-input]')), `the toggle closes an empty folder field ${tag}`)
           const st = await switchState('[data-testid=chat-allow-edits]')
           check(!!st && !st.disabled && !st.checked, `chat-allow-edits is an enabled, unchecked switch for scratch ${tag}`, JSON.stringify(st))
           const edits = await page.locator('[data-testid=chat-allow-edits]').evaluate((el) => ({
@@ -498,6 +506,7 @@ try {
     const chatProject = path.basename(chatRepo)
     await openAssistant('quick')
     const folderInput = page.locator('[data-testid=chat-folder-input]')
+    await page.locator('[data-testid=chat-folder-toggle]').click()
     await folderInput.fill(path.join(TMP, 'orgai-e2e-no-such-folder-xyz'))
     await sleep(900)
     check(await visible('[data-testid=chat-folder-error]'), 'a typed folder that does not exist shows an error')
@@ -510,6 +519,8 @@ try {
     await folderInput.fill(chatRepo)
     await sleep(900)
     check(!(await visible('[data-testid=chat-folder-error]')), 'a valid typed folder clears the error')
+    check(await visible('[data-testid=chat-folder-input]'), 'a typed folder keeps the folder field open')
+    check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'true', 'the toggle reads expanded while a folder is typed')
     check((await switchState('[data-testid=chat-allow-edits]'))?.disabled === false, 'a folder keeps the edits switch enabled')
     const folderSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
     check(folderSummary.startsWith(`Works in ${chatProject}. Reads freely, asks before it changes a file or runs a command.`), 'chat-summary folder + off copy', folderSummary)
