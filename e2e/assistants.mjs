@@ -770,7 +770,9 @@ try {
       check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'Skill assistant run metadata has no "unattended"')
       const card = page.locator('article.decision-card', { has: page.locator('[data-testid=proposal-skill-item]') }).first()
       await card.getByRole('button', { name: 'Approve' }).click()
-      await sleep(2000)
+      // Wait for the card to resolve and the link to appear (a fixed 2 s was too short on the loaded macOS runner).
+      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {})
+      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
       check((await page.locator('[data-testid=proposal-skill-item]').count()) === 0, 'approving the skills proposal resolves the card')
       check(await visible('[data-testid=proposal-next-skills]'), 'an approved library skills proposal leaves a link to the Skill library')
     }
