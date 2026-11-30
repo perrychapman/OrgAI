@@ -451,7 +451,13 @@ describe('Claude: background reports that are not required (split-execution 3.3)
   it('launch to hand-back: root idle while it runs, no nudge, the session busy until the CLI resumes the orchestrator; report text, ledger, staffing, integration', async () => {
     const gate = gateMock()
     const { ctx, session, q, onFinished } = await start({ delegation: gate, autoContinue: true, continuationDelayMs: 0 })
-    await ctx.updatePlan(twoModules())
+    // p2 waits on p1, so the only remaining step is not ready and no own-step nudge fires.
+    await ctx.updatePlan(
+      plan([
+        { id: 'p1', title: 'Module A', status: 'pending', staff: { role: 'engineer' } },
+        { id: 'p2', title: 'Module B', status: 'pending', after: ['p1'] }
+      ])
+    )
     init(q, 1)
     await spawn(q, 't1', { ...wellFormed.engineer, run_in_background: true })
     await started(ctx, q, 'a1', 't1', 'engineer')
@@ -485,6 +491,26 @@ describe('Claude: background reports that are not required (split-execution 3.3)
     expect(session.settlement().quiescent).toBe(false)
     init(q, 2)
     await vi.waitFor(() => expect(session.settlement().quiescent).toBe(true))
+  })
+
+  it('parallel-first: an idle root with its own ready step gets one nudge per ready set while a report runs', async () => {
+    const { ctx, session, q } = await start({ delegation: gateMock(), autoContinue: true, continuationDelayMs: 0 })
+    await ctx.updatePlan(twoModules())
+    init(q, 1)
+    await spawn(q, 't1', { ...wellFormed.engineer, run_in_background: true })
+    await started(ctx, q, 'a1', 't1', 'engineer')
+    await subStart(q, 'a1', 'engineer')
+    await post(q, 't1', launched('a1'))
+    await hooksOf(q, 'Stop')({ ...base(), hook_event_name: 'Stop' }, 'x', {})
+    resultMsg(q, 1)
+    await vi.waitFor(() => expect(q.inputs).toHaveLength(2))
+    expect(JSON.stringify(q.inputs[1])).toContain('Your own step p2 is ready')
+    // The same ready set at a second turn end sends nothing more.
+    init(q, 2)
+    await hooksOf(q, 'Stop')({ ...base(), hook_event_name: 'Stop' }, 'x', {})
+    resultMsg(q, 2)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(q.inputs).toHaveLength(2)
   })
 
   it('a background report that ends without a captured handback keeps the notification\'s report text', async () => {
