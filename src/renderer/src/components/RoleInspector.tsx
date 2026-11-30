@@ -282,9 +282,12 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
           </div>
           {/* Placeholder until main can hand the assembled prompt over (docs/design/team-tab-overhaul.md 1.13). Stays focusable so its reason is read. */}
           <div className="re-preview">
-            <Button size="sm" icon={Eye} inert testId="role-preview-prompt">
+            <Button size="sm" icon={Eye} inert ariaDescribedBy={id('preview-note')} testId="role-preview-prompt">
               Preview final prompt
             </Button>
+            <span className="re-preview-note" id={id('preview-note')}>
+              Not available yet.
+            </span>
           </div>
         </section>
 

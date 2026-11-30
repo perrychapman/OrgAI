@@ -12,8 +12,8 @@ describe('org chart roster notes', () => {
   it('says when the run can use the new roles, per effect', () => {
     expect(orgChartEffectCopy('now')).toContain('can use the new roles now')
     expect(orgChartEffectCopy('after-turn')).toContain('once agents are idle and the session restarts')
-    expect(orgChartEffectCopy('after-turn')).toContain('Removed roles stop at once')
-    expect(orgChartEffectCopy('now')).toContain('Removed roles stop at once')
+    expect(orgChartEffectCopy('after-turn')).toContain('Removed roles start no new agents. Running ones finish')
+    expect(orgChartEffectCopy('now')).toContain('Removed roles start no new agents. Running ones finish')
     expect(orgChartEffectCopy('next-run')).toBeNull()
     expect(orgChartEffectCopy(undefined)).toBeNull()
   })
@@ -25,9 +25,9 @@ describe('org chart roster notes', () => {
   })
   it('words the note by timing and counts deferred roles', () => {
     const now = rosterNextFor(org('now'), roster(), 'p1')
-    expect(now && proposalNextLead(now)).toBe('Org chart saved. This run can use the new roles now. Removed roles stop at once.')
+    expect(now && proposalNextLead(now)).toBe('Org chart saved. This run can use the new roles now. Removed roles start no new agents. Running ones finish.')
     const later = rosterNextFor(org('after-turn'), roster({ deferred: [{ id: 'x', name: 'X', reason: 'r' }] }), 'p1')
-    expect(later && proposalNextLead(later)).toBe('Org chart saved. New and changed roles apply once agents are idle and the session restarts. Removed roles stop at once. 1 role waits for the next run:')
+    expect(later && proposalNextLead(later)).toBe('Org chart saved. New and changed roles apply once agents are idle and the session restarts. Removed roles start no new agents. Running ones finish. 1 role waits for the next run:')
     const only = rosterNextFor(org('now'), roster({ added: [], deferred: [{ id: 'x', name: 'X', reason: 'r' }, { id: 'y', name: 'Y', reason: 's' }] }), 'p1')
     expect(only && proposalNextLead(only)).toBe('Org chart saved. 2 roles wait for the next run:')
   })
