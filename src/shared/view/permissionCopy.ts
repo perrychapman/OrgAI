@@ -306,6 +306,7 @@ export interface ScopeCopy {
   once: string
   /** Absent when the card offers no session or project scope. */
   session?: string
+  /** Absent when no project scope is offered or the project answer would save nothing (no rule, folder or mode switch). */
   project?: string
 }
 
@@ -357,7 +358,8 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
   return {
     once,
     session: oneLine(`Allow for session: ${joinList(session)} until you end this session.`, 400),
-    project: oneLine(`Always allow for project: ${project.length ? joinList(project) : 'saves nothing for later runs, so it works like Allow for session'}.`, 400)
+    // Absent when the project answer would save nothing: the card then offers no "Always allow in this project" at all.
+    project: project.length ? oneLine(`Always allow for project: ${joinList(project)}.`, 400) : undefined
   }
 }
 

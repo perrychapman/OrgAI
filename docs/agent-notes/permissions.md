@@ -43,6 +43,11 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     permissions:add / remove inputs are rebuilt (`permissionRuleArgs`, rule <= 1,000 chars).
   - Mock: `[mock:fatigue]` (compound cd + npm test, a sibling-folder edit with setMode + addDirectories, a repeat
     pre-approved after the session grant); in-project edits are pre-approved in acceptEdits only.
+  - Permission card, project button: `PermissionCard.tsx` renders "Always allow in this project" only when `scopeCopy(...).project`
+    exists (`showProjectButton`); it is absent when the answer would save nothing (a mode-only suggestion outside
+    "Ask before risky actions", or only deny / malformed suggestions), and then no "saves nothing" sentence exists anywhere
+    (the Inbox, Live run and agent focus all render this one card; the TUI keys on `canScope` and is unchanged). Display
+    only: main still narrows. Checked by `permissionCopy.test.ts` and the "only when it saves something" section of `e2e/permissions.mjs`.
   - Verified by unit tests, the mock and e2e/permissions.mjs. Unverified live: additionalDirectories making cds and
     edits free, session setMode / addDirectories from canUseTool, the CLI's per-segment matching agreeing with ours,
     a restarted query picking up new additionalDirectories, Codex writable_roots and its file-approval wire shape.

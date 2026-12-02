@@ -202,6 +202,8 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   const effectText = sessionOnly ? copy.session : projectText ? projectEffectText(projectText) : undefined
   const place2 = location ? plainLocation(location.label) : null
   const showEffect = canScope && !!effectText
+  // "Always allow in this project" only when it saves something (scopeCopy leaves `project` out otherwise).
+  const showProjectButton = !!projectText
   const prior = priorAllowsLine(request.priorAllows)
   const noRule = referenceFolder ? null : noRuleLine(request.toolName, canScope)
   return (
@@ -247,7 +249,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
             <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
               Allow for session
             </Button>
-            {!sessionOnly && (
+            {!sessionOnly && showProjectButton && (
               <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'project' })}>
                 Always allow in this project
               </Button>
