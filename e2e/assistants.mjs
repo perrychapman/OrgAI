@@ -177,7 +177,7 @@ try {
         if (id === 'quick') {
           check(!(await visible('[data-testid=chat-folder-input]')), `the folder field is collapsed on first load ${tag}`)
           check(await visible('[data-testid=chat-folder-toggle]'), `chat-folder-toggle is visible ${tag}`)
-          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Works in a private scratch area.'), `the scratch summary shows with the folder collapsed ${tag}`)
+          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Runs on '), `the scratch summary shows with the folder collapsed ${tag}`)
           check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'false', `chat-folder-toggle is aria-expanded=false ${tag}`)
           await page.locator('[data-testid=chat-folder-toggle]').click()
           check(await visible('[data-testid=chat-folder-input]'), `the toggle opens the folder field ${tag}`)
@@ -193,9 +193,9 @@ try {
             label: el.getAttribute('aria-label') ?? ''
           }))
           check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. You approve each one.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
-          check((await page.locator('[data-testid=chat-asks-line]').innerText().catch(() => '')).trim() === 'It asks before it changes anything.', `chat-asks-line reads "It asks before it changes anything." ${tag}`)
+          check((await page.locator('[data-testid=chat-asks-line]').count()) === 0, `the safety fact is not repeated as a separate asks line ${tag}`)
           const scratchSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-          check(scratchSummary.startsWith('Works in a private scratch area. Asks before it changes a file or runs a command.'), `chat-summary scratch + off copy ${tag}`, scratchSummary)
+          check(/^Runs on .*Counts toward your usage\./.test(scratchSummary) || /^Runs on .*Mock run, no tokens\./.test(scratchSummary), `chat-summary scratch copy ${tag}`, scratchSummary)
           // M6: composer, Start and the trust line are in view without scrolling the page.
           const fit = await page.evaluate(() => {
             const pane = document.querySelector('[data-testid=assistant-start-quick]')
@@ -523,10 +523,10 @@ try {
     check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'true', 'the toggle reads expanded while a folder is typed')
     check((await switchState('[data-testid=chat-allow-edits]'))?.disabled === false, 'a folder keeps the edits switch enabled')
     const folderSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(folderSummary.startsWith(`Works in ${chatProject}. Reads freely, asks before it changes a file or runs a command.`), 'chat-summary folder + off copy', folderSummary)
+    check(folderSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy', folderSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     const onSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(onSummary.startsWith(`Works in ${chatProject}. Ready to make changes; asks before each edit and command.`), 'chat-summary on copy', onSummary)
+    check(onSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy with edits on', onSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     await setSize(1024, 640)
     const fitWithFolder = await page.evaluate(() => {

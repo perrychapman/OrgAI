@@ -163,7 +163,6 @@ export function decisionLocationLabel(summary: Pick<RunSummary, 'projectId' | 'q
 
 // ---------- Start page ----------
 
-export const CHAT_ASKS_LINE = 'It asks before it changes anything.'
 export const CHAT_CHANGES_SWITCH = 'Let it make changes'
 /** The hint under the switch. */
 export function chatChangesHint(scratch: boolean, folder?: string): string {

@@ -98,23 +98,17 @@ export interface ChatSummaryInput {
 /** The muted line on the Chat start page: where it works, what it may do, what runs it, and what it costs. */
 export function chatSummaryLine(i: ChatSummaryInput): string {
   const scratch = i.scratch || !i.folderName
-  const where = scratch ? 'Works in a private scratch area' : `Works in ${showHidden(i.folderName ?? '')}`
   const model = i.model || 'the configured model'
   const runs = `Runs on ${model}${i.connection ? ` via ${i.connection}` : ''}`
   const tail = [runs, i.mock ? 'Mock run, no tokens' : 'Counts toward your usage'].map((s) => `${s}.`).join(' ')
-  const what = i.allowEdits
-    ? `${where}. Ready to make changes; asks before each edit and command.`
-    : scratch
-      ? `${where}. Asks before it changes a file or runs a command.`
-      : `${where}. Reads freely, asks before it changes a file or runs a command.`
-  return `${what} ${tail}`
+  return scratch ? tail : `Works in ${showHidden(i.folderName ?? '')}. ${tail}`
 }
 
 /** Start-page titles and descriptions. */
 export const START_PAGE_COPY: Record<VirtualProjectId, { title: string; description: string }> = {
-  quick: { title: 'Chat with an assistant', description: 'Ask a question or hand over a task. Nothing becomes a project unless you save it.' },
-  harness: { title: 'Set up tools and services', description: 'The Tools helper finds, connects and tests tools and services for your library. Describe what you need.' },
-  skills: { title: 'Write and improve skills', description: 'The Skills helper reviews the skills in your library and writes new ones. Skills for one project start from that project’s Skills section.' }
+  quick: { title: 'Chat with an assistant', description: 'Ask a question or hand over a task.' },
+  harness: { title: 'Set up tools and services', description: 'Find, connect and test tools and services for your library.' },
+  skills: { title: 'Write and improve skills', description: 'Review your library’s skills and write new ones. Project skills start in that project’s Skills section.' }
 }
 
 /** The Chat start page's hint above its example questions (UX self-help rec 1). */
@@ -181,10 +175,4 @@ export function hasRunSidePanel(layout: RunLayout): boolean {
  */
 export function offersSaveAsProject(summary: Pick<RunSummary, 'quick' | 'projectId'>): boolean {
   return !!summary.quick && summary.projectId === QUICK_PROJECT_ID
-}
-
-/** "What next?" + "Enter to send..." without doubled punctuation. */
-export function composerPlaceholder(base: string): string {
-  const t = base.trim().replace(/\.+$/, '')
-  return `${t}${/[?!]$/.test(t) ? '' : '.'} Enter to send, Shift+Enter for a new line.`
 }

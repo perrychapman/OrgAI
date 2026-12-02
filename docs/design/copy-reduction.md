@@ -208,3 +208,26 @@ Architect to change the team", and `e2e/team.mjs` now asserts the hint. L2: the 
 its "Not available yet." note and `aria-describedby` back. L3: `docs/design/permissions.md` matches the current helper
 (one scope line) and the fallback sentence. L4: stale tier-word comment in `ConnectionsPanel.tsx` fixed; the
 `.providers-tier-word` rule in `styles/connections.css` is now unused (CSS held, not edited).
+
+### Chat start, CSS and hold card
+
+- Chat start page: the safety fact is said once where the user decides, in the edits switch hint ("Changes happen in a
+  private scratch folder. You approve each one."). Removed: the "Nothing becomes a project unless you save it." tail of
+  the description, the `chat-asks-line` paragraph (with `CHAT_ASKS_LINE` and `.chat-asks-line`), and the safety
+  sentences of `chatSummaryLine`. The footer line is now "Runs on <model> via <connection>. Counts toward your usage."
+  (a folder chat starts with "Works in <folder>."; a mock run still says "Mock run, no tokens."). The Tools helper and
+  Skills helper descriptions lost their subject ("The Tools helper finds ...") and "Describe what you need". The Run tabs
+  "+" tooltip on a virtual project is "Other sessions keep going." (the label already says "New chat").
+  `composerPlaceholder` had no importer and is deleted with its tests. Assertions updated in `e2e/assistants.mjs` and
+  `assistants.test.ts`.
+- Unused CSS removed after a Grep of `.tsx`, `.ts` and e2e: `.providers-tier-word`, `.eng-first-lead`,
+  `.settings-autosave` (and its media query).
+- Run hold card: the actions row was `position: sticky; bottom: 0` inside the scrolling tray, so it was drawn over the
+  option cards (first option text covered at 1280x800, only heading and one sentence visible at 1024x700). It is now
+  an ordinary last row of the card in `styles/run-hold.css`; the tray scrolls to it. Measured with `[mock:provider-error]`
+  (tray scroller `.frame-tray`): before, the bar top was 754 over the option detail text at 744 to 762 (1280x800) and
+  654 over 689 to 707 (1024x700); after, the bar top is 787 and 732, below the option bottoms (775 and 720). A first try
+  that kept the bar fixed and scrolled the body inside the card was dropped: at 1024x700 the body got 8 px.
+  Screenshots: `%TEMP%\holdshots\before-*.png` and `after-*.png` (dark and light, both sizes).
+- Notifications rows: shorter master and per-kind descriptions, and "Turn on notifications first. Your choices are
+  kept." Every row keeps its description and `aria-describedby`; "The run is not done." stays on the reply row.

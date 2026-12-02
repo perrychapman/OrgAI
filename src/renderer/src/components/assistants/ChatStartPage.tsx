@@ -15,7 +15,7 @@ import TodoDraftNote from '../todos/TodoDraftNote'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Switch } from '../ui/Switch'
-import { CHAT_ASKS_LINE, CHAT_CHANGES_SWITCH, chatChangesHint } from '../../lib/chatPermissions'
+import { CHAT_CHANGES_SWITCH, chatChangesHint } from '../../lib/chatPermissions'
 import Composer from '../Composer'
 import '../../styles/new-run.css'
 
@@ -148,9 +148,6 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
         <div className="assist-start__intro">
           <h2 className="nr-heading">{copy.title}</h2>
           <p className="nr-lead">{copy.description}</p>
-          <p className="nr-lead chat-asks-line" data-testid="chat-asks-line">
-            {CHAT_ASKS_LINE}
-          </p>
         </div>
         <div className="chat-examples" data-testid="chat-examples">
           <p className="muted chat-examples-hint" id={examplesHint}>

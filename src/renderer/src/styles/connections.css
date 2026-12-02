@@ -89,10 +89,6 @@
   font-size: var(--text-body);
   font-weight: var(--weight-semibold);
 }
-.providers-tier-word {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
 .providers-tier-for {
   margin: 0;
   font-size: var(--text-small);

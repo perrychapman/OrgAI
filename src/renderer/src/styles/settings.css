@@ -920,15 +920,6 @@
 .settings-topbar h1 {
   font-family: var(--font-display, inherit);
 }
-.settings-autosave {
-  font-size: var(--text-small);
-  white-space: nowrap;
-}
-@media (max-width: 1100px) {
-  .settings-autosave {
-    display: none;
-  }
-}
 /* The top bar (glass, so its own stacking level) sits above the page below it: the search results drop over the menu and the
    pane, not behind them. */
 .settings-topbar {
