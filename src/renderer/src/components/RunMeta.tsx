@@ -36,7 +36,7 @@ import { quickFolderLabel } from '../lib/assistants'
 import { CHAT_ACCESS_ANNOUNCEMENT, CHAT_ACCESS_LABEL, CHAT_ACCESS_TITLE, chatAccessState } from '../lib/chatPermissions'
 import { useFrameAnnounce } from './layout/CanvasFrame'
 import { isOrgChangeRun, ORG_CHANGE_KIND_LABEL } from '../lib/orgChange'
-import { createFoldGuard, listFolded, type FoldedItem } from '../lib/runMetaFold'
+import { createFoldGuard, foldNeedsMeasure, listFolded, type FoldedItem } from '../lib/runMetaFold'
 
 /** Status chip colour by the shared tone (run-header.css reads data-tone). Words always come with the dot. */
 const STATUS_TONE: Record<RunTone, 'working' | 'waiting' | 'idle' | 'done' | 'failed' | 'stopped'> = {
@@ -97,9 +97,12 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
   const [folded, setFolded] = useState<FoldState>({ items: [], mode: null })
   const guard = useRef(createFoldGuard())
   const lastSig = useRef('')
-  const measure = (): void => {
+  // The line's markup right after the last pass; see foldNeedsMeasure.
+  const settled = useRef<string | null>(null)
+  const measure = (forced = false): void => {
     const el = ref.current
     if (!el) return
+    if (!foldNeedsMeasure(settled.current, el.innerHTML, forced)) return
     const kids = Array.from(el.children) as HTMLElement[]
     const chips = kids.filter((k) => k.hasAttribute('data-prio'))
     const more = kids.find((k) => k.hasAttribute('data-more'))
@@ -139,6 +142,7 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
       // A chip that shows only its icon keeps the "more" button: its words are in the menu's first row.
       if (out.length === 0 && !chips.some((c) => c.getAttribute('data-compact') === 'true')) more?.setAttribute('hidden', '')
     }
+    settled.current = el.innerHTML
     const compactChip = chips.find((c) => c.getAttribute('data-compact') === 'true')
     const next: FoldState = {
       items: listFolded(kids, (k) => out.includes(k), describeChip),
@@ -156,11 +160,12 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
       }
     }
   }
-  useLayoutEffect(measure)
+  useLayoutEffect(() => measure())
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return undefined
-    const ro = new ResizeObserver(() => measure())
+    // A resize changes the answer without changing the markup: always measure then.
+    const ro = new ResizeObserver(() => measure(true))
     ro.observe(el)
     return () => ro.disconnect()
     // eslint-disable-next-line react-hooks/exhaustive-deps

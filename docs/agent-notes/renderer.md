@@ -273,6 +273,21 @@ macOS, live providers.
   (`transition-property: none`): under reduced motion `global.css` gives every element a 0.01 ms transition and with `all`
   and `interpolate-size` it animated width, so the line was measured mid-transition and a chip that did not fit read as
   fitting (found with the permission chip at 1024 px). Folds that keep replacing each other stop after six changes in 200 ms.
+  **A fold pass is expensive, so it runs only on a change** (2026-12-01, "permission cards slow the app"): a pass clears every
+  fold, then folds one chip at a time reading the width after each step, so each pass is several forced layouts of the whole
+  page, and the header re-rendered on every run event (13.5 per second in the mock stress run). `foldNeedsMeasure`
+  (`runMetaFold.ts`) skips the pass while the line's `innerHTML` equals what the last pass left (fold flags included), a resize
+  (ResizeObserver) always measures. Measured in the canvas layout on the mock adapter (a card raised with `ask` plus
+  `background`, a report streaming a step every 300 ms, 3 runs each, medians; `Performance.getMetrics`, CDP profiler, rAF
+  frame gaps): main thread 484 to 283 ms/s with no card, 524 to 269 ms/s with a Bash card, layout 91 to 16 and style 205 to
+  74 ms/s, frame gap p95 28 to 7 ms (about 97 to 137 fps), `measure` self time 2854 to 494 ms per 8 s. The card's own render is not
+  the cost (`PermissionCard` body 0.2 to 0.4 ms/s, 1 ms/s with a 200 KB Write; `previewLines` caps to 8 lines before it
+  matters), nor is `backdrop-filter` on `.decision-card` (blur off: same numbers within noise), nor `useOverflows` (no new
+  ResizeObservers). An open card made each pass dearer (about 17 vs 12 ms per pass in a probed run: the tray is in the same
+  frame grid, so the fold's writes re-lay out the card too); with the passes gone the card adds nothing measurable. The
+  conversation layout never had the cost (about 150 ms/s). Not verified: a real window on a 60 Hz display, live providers,
+  Pocket Office / Factory Floor presentations, the Inbox and Home mounts of the card, a gated project's folder review per
+  card mount.
 - **ProposalNextNote.** Renders in `LiveRunView.tsx` above `.run-body`, never folds, so the result of an approved proposal
   and its one next step are visible without opening anything.
 - **DecisionCard focus rule** (`typingElsewhere`, `DecisionCard.tsx`): a card that mounts while focus is in a text field outside
