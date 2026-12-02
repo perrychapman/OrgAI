@@ -220,7 +220,11 @@ describe('scopeCopy', () => {
   })
   it('switches the mode only from Ask before risky actions', () => {
     const mode: PermissionSuggestion = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
-    expect(scopeCopy([mode], 'auto').project).toBe('Always allow for project: saves nothing for later runs, so it works like Allow for session.')
+    // No project sentence at all (the card drops the button) rather than "saves nothing ... works like Allow for session".
+    const auto = scopeCopy([mode], 'auto')
+    expect(auto.project).toBeUndefined()
+    expect(auto.session).toBe('Allow for session: auto-accepts file edits until you end this session.')
+    expect(JSON.stringify(auto)).not.toContain('saves nothing')
     expect(scopeCopy([mode], 'default').project).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
   })
   it('ignores deny rules and malformed entries', () => {

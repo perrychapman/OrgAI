@@ -209,6 +209,63 @@ try {
     await endRun()
   }
 
+  // ---- "Always allow in this project" only when it saves something ----
+  {
+    await setSize(1600, 1000)
+    await setTheme('dark')
+    // The renderer store only follows saves made through the UI, so a mode is picked on the Permissions mode cards.
+    const pickDefaultMode = async () => {
+      await openPermissionsPane()
+      await page.locator('[data-testid=permission-mode-card][data-mode=default]').click()
+      await sleep(700)
+      check((await findProject(page, NAME))?.permissionMode === 'default', 'the project is on Ask for everything risky for the mode-switch check')
+    }
+    const ALWAYS = (c) => c.getByRole('button', { name: 'Always allow in this project', exact: true })
+    const modeOnly = { type: 'tool', name: 'Edit', input: { file_path: path.join(repo, 'index.js'), old_string: 'a', new_string: 'b' }, ask: true, suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], result: 'File updated.' }
+    const ruled = { type: 'tool', name: 'Bash', input: { command: 'git status --short' }, ask: true, result: '' }
+    // The project is not on "Ask before risky actions": a mode-only suggestion saves nothing, so there is no button and no sentence.
+    const startMode = (await findProject(page, NAME))?.permissionMode
+    check(!!startMode && startMode !== 'default', 'a new project starts off "Ask for everything risky" (mode-only fallback precondition)', String(startMode))
+    writeScript({ delayMs: 250, work: [modeOnly, ruled, { type: 'text', text: 'Done.' }] })
+    await startRun('Always allow only when it saves something')
+    const m1 = await nextCard('')
+    if (!m1) check(false, 'the mode-only card appeared')
+    else {
+      const card = page.locator(CARD).first()
+      check(await card.getByRole('button', { name: 'Allow for session', exact: true }).isVisible(), 'the no-rule card offers Allow for session')
+      check((await ALWAYS(card).count()) === 0, 'the no-rule card has no "Always allow in this project" button')
+      check((await page.locator(`${CARD} [data-testid=perm-scope-project]`).count()) === 0, 'the no-rule card shows no Always allow sentence')
+      check(!/saves nothing/.test(await card.innerText()), 'the no-rule card never says "saves nothing"')
+      const names = await card.locator('.decision-footer button').allInnerTexts()
+      check(names.map((n) => n.trim()).join('|') === 'Allow once|Allow for session|Deny', 'the no-rule card offers Allow once, Allow for session and Deny', names.join('|'))
+      await shot('card-no-project-scope')
+      await answer('Allow once')
+    }
+    // A savable rule keeps the button and its sentence.
+    const m2 = await nextCard(m1)
+    if (!m2) check(false, 'the rule card appeared')
+    else {
+      const card = page.locator(CARD).first()
+      check((await ALWAYS(card).count()) === 1, 'a card with a savable rule offers "Always allow in this project"')
+      check((await page.locator(`${CARD} [data-testid=perm-scope-project]`).count()) === 1, 'a card with a savable rule shows its Always allow sentence')
+      await answer('Allow once')
+    }
+    await sleep(600)
+    await endRun()
+    // On "Ask before risky actions" the same suggestion switches the mode, so the button is back.
+    await pickDefaultMode()
+    writeScript({ delayMs: 250, work: [modeOnly, { type: 'text', text: 'Done.' }] })
+    await startRun('Always allow with a mode switch')
+    const m3 = await nextCard('')
+    if (!m3) check(false, 'the mode-switch card appeared')
+    else {
+      check((await ALWAYS(page.locator(CARD).first()).count()) === 1, 'the mode-switch card offers "Always allow in this project"', m3)
+      await answer('Allow once')
+    }
+    await sleep(600)
+    await endRun()
+  }
+
   // ---- Settings > Permissions ----
   await setSize(1600, 1000)
   for (const theme of ['dark', 'light']) {
