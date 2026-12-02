@@ -105,3 +105,14 @@ button, not in the limit field). Not checked: a real OS screenshot on the clipbo
   and schedules only.
 - Fraunces is not bundled (`--font-serif` falls back to the system serif stack).
 - Not checked: screen reader speech, macOS/Linux, real git data in the screenshots (the call did not exist when this was written).
+
+## Git facts shown once (copy reduction, 2026-12-01)
+
+The code Home strip and the Health block no longer both show uncommitted files, remote state and unmerged branches.
+`gitAttention` in `lib/projectHomeGit.ts` decides: a healthy or neutral fact ("none", "in step", "N ahead", an unmerged
+count under 7 days old) is in the strip only; a fact that needs attention (uncommitted files above 0, behind the remote,
+unmerged branches whose oldest is 7 days or older) is in Health only, as a warn line, and its strip item is left out.
+Facts the repository did not answer (no repository, still loading, a missing field) draw in neither block, never as
+zero or clean. Health keeps its schedule lines and is left out when empty, as before. Unit tests in
+`projectHomeGit.test.ts`; `e2e/home-checks.mjs` asserts no fact is in both. Not checked: real repositories with many
+branches or a remote (the mock fixture has uncommitted work and no remote).

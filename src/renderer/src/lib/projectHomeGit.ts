@@ -101,25 +101,41 @@ export interface StripItem {
   title?: string
 }
 
+/** Unmerged branches need attention once the oldest has waited this many days. */
+export const STALE_BRANCH_DAYS = 7
+
 /**
- * The mono strip under the topbar: branch, default branch, last commit, ahead / behind, uncommitted files, unmerged
- * branches, folder. Each item appears only when the repository answered it (a detached head says so). The folder is
- * always known.
+ * Which git facts need attention. Each fact is shown once: the repo strip carries it while it is fine ("none", "in
+ * step", "2 ahead", a young unmerged count) and Health carries it, with its tone, once it needs attention. A fact the
+ * repository did not answer is neither (never shown as zero or clean).
+ */
+export function gitAttention(git: HomeGit | null | undefined, now: number): { dirty: boolean; behind: boolean; staleBranches: boolean } {
+  return {
+    dirty: (git?.dirtyFiles ?? 0) > 0,
+    behind: (git?.behind ?? 0) > 0,
+    staleBranches: !!git?.unmerged && git.unmerged.count > 0 && git.unmerged.oldestAt !== undefined && ageDays(git.unmerged.oldestAt, now) >= STALE_BRANCH_DAYS
+  }
+}
+
+/**
+ * The mono strip under the topbar: the at-a-glance summary. Branch, default branch, last commit, remote, uncommitted
+ * files, unmerged branches, folder. Each item appears only when the repository answered it (a detached head says so)
+ * and Health does not own it because it needs attention (`gitAttention`). The folder is always known.
  */
 export function repoStrip(git: HomeGit | null | undefined, folder: string, now: number): StripItem[] {
   const items: StripItem[] = []
+  const attention = gitAttention(git, now)
   if (git) {
     items.push({ key: 'branch', label: 'branch', value: git.branch ?? 'detached', mark: 'accent', title: git.branch })
     if (git.defaultBranch && git.defaultBranch !== git.branch) items.push({ key: 'default', label: 'default', value: git.defaultBranch, mark: 'muted', title: git.defaultBranch })
   }
   if (git?.lastMergeAt !== undefined) items.push({ key: 'merge', label: 'last commit', value: relativeTime(git.lastMergeAt, now), mark: 'ok' })
-  if (git?.ahead !== undefined || git?.behind !== undefined) {
+  if ((git?.ahead !== undefined || git?.behind !== undefined) && !attention.behind) {
     const ahead = git.ahead ?? 0
-    const behind = git.behind ?? 0
-    items.push({ key: 'sync', label: 'remote', value: ahead === 0 && behind === 0 ? 'in step' : [ahead > 0 ? `${ahead} ahead` : '', behind > 0 ? `${behind} behind` : ''].filter(Boolean).join(', '), mark: behind > 0 ? 'working' : 'ok' })
+    items.push({ key: 'sync', label: 'remote', value: ahead === 0 ? 'in step' : `${ahead} ahead`, mark: 'ok' })
   }
-  if (git?.dirtyFiles !== undefined) items.push({ key: 'dirty', label: 'uncommitted', value: git.dirtyFiles === 0 ? 'none' : plural(git.dirtyFiles, 'file'), mark: git.dirtyFiles === 0 ? 'ok' : 'working' })
-  if (git?.unmerged) items.push({ key: 'branches', label: 'unmerged', value: String(git.unmerged.count), mark: 'working' })
+  if (git?.dirtyFiles !== undefined && !attention.dirty) items.push({ key: 'dirty', label: 'uncommitted', value: 'none', mark: 'ok' })
+  if (git?.unmerged && !attention.staleBranches) items.push({ key: 'branches', label: 'unmerged', value: git.unmerged.count === 0 ? 'none' : String(git.unmerged.count), mark: git.unmerged.count === 0 ? 'ok' : 'working' })
   items.push({ key: 'folder', label: 'folder', value: folder, mark: 'muted', title: folder })
   return items
 }
@@ -144,29 +160,28 @@ export function oldestText(at: number, now: number): string {
   return d === 0 ? 'oldest today' : `oldest ${plural(d, 'day')}`
 }
 
-/** Only real lines: git facts the repository answered, then the schedules' newest outcomes. Empty = the section is left out. */
+/**
+ * Only what needs attention: git facts `gitAttention` flags (old unmerged branches, uncommitted files, behind the
+ * remote), then the schedules' newest outcomes. Healthy git facts live in the strip. Empty = the section is left out.
+ */
 export function healthLines(git: HomeGit | null | undefined, schedules: readonly Pick<Schedule, 'id' | 'name' | 'lastEntry' | 'consecutiveFailures' | 'state'>[], now: number): HealthLine[] {
   const lines: HealthLine[] = []
-  if (git?.unmerged) {
+  const attention = gitAttention(git, now)
+  if (attention.staleBranches && git?.unmerged) {
     const { count, oldestAt } = git.unmerged
-    lines.push({
-      key: 'unmerged',
-      label: 'Unmerged branches',
-      value: count === 0 ? 'none' : `${count}${oldestAt !== undefined ? `, ${oldestText(oldestAt, now)}` : ''}`,
-      tone: count === 0 ? 'ok' : ageDays(oldestAt ?? now, now) >= 7 ? 'warn' : 'muted'
-    })
+    lines.push({ key: 'unmerged', label: 'Unmerged branches', value: `${count}${oldestAt !== undefined ? `, ${oldestText(oldestAt, now)}` : ''}`, tone: 'warn' })
   }
-  if (git?.dirtyFiles !== undefined) {
-    lines.push({ key: 'dirty', label: 'Changes not committed', value: git.dirtyFiles === 0 ? 'none' : plural(git.dirtyFiles, 'file'), tone: git.dirtyFiles === 0 ? 'ok' : 'warn' })
+  if (attention.dirty && git?.dirtyFiles !== undefined) {
+    lines.push({ key: 'dirty', label: 'Changes not committed', value: plural(git.dirtyFiles, 'file'), tone: 'warn' })
   }
-  if (git?.ahead !== undefined || git?.behind !== undefined) {
-    const ahead = git.ahead ?? 0
-    const behind = git.behind ?? 0
+  if (attention.behind) {
+    const ahead = git?.ahead ?? 0
+    const behind = git?.behind ?? 0
     lines.push({
       key: 'sync',
-      label: git.defaultBranch ? `${git.defaultBranch} and its remote` : 'Branch and its remote',
-      value: ahead === 0 && behind === 0 ? 'in step' : [ahead > 0 ? `${ahead} ahead` : '', behind > 0 ? `${behind} behind` : ''].filter(Boolean).join(', '),
-      tone: behind > 0 ? 'warn' : 'ok'
+      label: git?.defaultBranch ? `${git.defaultBranch} and its remote` : 'Branch and its remote',
+      value: [ahead > 0 ? `${ahead} ahead` : '', `${behind} behind`].filter(Boolean).join(', '),
+      tone: 'warn'
     })
   }
   for (const s of schedules) {

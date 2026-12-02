@@ -135,6 +135,13 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
   const strip = clean(await page.locator('[data-testid=home-repo]').innerText())
   check(strip.includes('folder') && strip.includes(folderName), `${tag}: the repo strip names the folder`, strip)
 
+  // A git fact appears once: what Health lists (uncommitted, remote, unmerged) is not also in the strip.
+  const healthText = (await page.locator('[data-testid=home-health]').count()) ? clean(await page.locator('[data-testid=home-health]').innerText()) : ''
+  for (const [key, re] of [['dirty', /not committed/i], ['sync', /its remote/i], ['branches', /unmerged branches/i]]) {
+    const inStrip = (await page.locator(`[data-testid=home-repo] [data-key=${key}]`).count()) > 0
+    check(!(inStrip && re.test(healthText)), `${tag}: the ${key} fact is in the strip or in Health, not both`, `${strip} | ${healthText}`)
+  }
+
   // Team section from the real chart, with plain permission words; Edit opens Team.
   const teamLine = clean(await page.locator('[data-testid=home-team-line]').innerText())
   check(/^\d+ roles? · .+/.test(teamLine), `${tag}: team line reads "N roles · <permission words>"`, teamLine)
