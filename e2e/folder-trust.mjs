@@ -138,7 +138,13 @@ try {
   const cfg = await textOf('repo-config-line')
   check(/until you allow them in the project's Settings/.test(cfg), 'clone form: agents will not use these settings until allowed', cfg)
   await tid('setup-choice').waitFor()
-  await form.locator('[data-testid=setup-choice] input[value=default]').check({ force: true })
+  // The choice is there before the clone's folder check answers; when it does, the "import" row appears above "default" and the
+  // fieldset rises in, so a forced click aimed at the earlier position can land on another row (CI macOS run 46802965281:
+  // "Clicking the checkbox did not change its state"). Wait for the settled layout, then choose and verify with retries.
+  await form.locator('[data-testid=setup-choice] input[value=import]').waitFor({ state: 'attached', timeout: 15_000 })
+  await page.evaluate(() => document.fonts.ready)
+  await sleep(400)
+  await checkRadio(form.locator('[data-testid=setup-choice] input[value=default]'), 'the default chart choice')
   const mock = tid('use-mock')
   if ((await mock.count()) && !(await mock.isChecked())) await form.locator('label.checkbox', { hasText: 'Use the mock adapter' }).click()
   await tid('new-project-submit').click()

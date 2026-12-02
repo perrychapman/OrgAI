@@ -15,6 +15,7 @@ import {
   cloneTarget,
   destinationFieldProblem,
   effectiveMode,
+  followFolder,
   forkAvailability,
   forkPreview,
   forkResultLines,
@@ -151,16 +152,20 @@ export function RepoStartPanel({
   }, [sourceText])
   const parse = parsed && parsed.text === sourceText ? parsed.result : null
 
-  // The folder name follows the repository until the user types one.
+  // The folder name follows the repository until the user types one, and never changes while the field has the cursor
+  // (a late answer would land under the caret and a typed name would come out as "<derived><typed>"). Blur applies it.
+  // `frozenFolder` is what the field showed when it took focus; it also holds the display while an update is already queued.
+  const [frozenFolder, setFrozenFolder] = useState<string | null>(null)
+  // A disabled or removed field fires no blur: the clone step locks the fieldset and the result replaces the field.
+  const folderGone = running || (adopted && session.status === 'done')
   useEffect(() => {
-    if (fields.folderEdited) return
-    if (!sourceText) {
-      if (fields.folder) onFields({ folder: '' })
-      return
-    }
-    if (parse?.ok && parse.suggestedFolder !== fields.folder) onFields({ folder: parse.suggestedFolder })
+    if (folderGone) setFrozenFolder(null)
+  }, [folderGone])
+  useEffect(() => {
+    const patch = followFolder(fields, { sourceText, parse: parsed, editing: frozenFolder !== null })
+    if (patch) onFields(patch)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parse, sourceText, fields.folderEdited])
+  }, [parsed, sourceText, fields.folderEdited, frozenFolder])
 
   const fork = forkAvailability(tools, parse)
   const mode = effectiveMode(fields.mode, fork)
@@ -388,7 +393,9 @@ export function RepoStartPanel({
             <Input
               id={ids.folder}
               mono
-              value={fields.folder}
+              value={frozenFolder !== null && !fields.folderEdited ? frozenFolder : fields.folder}
+              onFocus={(e) => setFrozenFolder(e.currentTarget.value)}
+              onBlur={() => setFrozenFolder(null)}
               onChange={(folder) => edit({ folder, folderEdited: true })}
               onKeyDown={onEnter}
               maxLength={255}
