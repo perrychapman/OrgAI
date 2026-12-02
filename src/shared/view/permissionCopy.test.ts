@@ -227,6 +227,10 @@ describe('scopeCopy', () => {
     expect(auto.session).toBe('Allow for session: auto-accepts file edits until you end this session.')
     expect(JSON.stringify(auto)).not.toContain('saves nothing')
     expect(scopeCopy([mode], 'default').project).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
+    // An unknown mode (real project missing from the store) keeps the button with wording that promises no save; virtual projects pass no flag.
+    expect(scopeCopy([mode], undefined, true).project).toBe("Always allow for project: may switch this project's permission mode.")
+    expect(scopeCopy([mode], undefined).project).toBeUndefined()
+    expect(scopeCopy([mode], 'auto', true).project).toBeUndefined()
   })
   it('ignores deny rules and malformed entries', () => {
     const deny: PermissionSuggestion = { type: 'addRules', behavior: 'deny', destination: 'session', rules: [{ toolName: 'Bash' }] }

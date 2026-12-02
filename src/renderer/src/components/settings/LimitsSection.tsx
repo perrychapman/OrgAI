@@ -213,7 +213,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     <SettingRow
       id={row('cost')}
       title={copy.costCap.label}
-      description="Stops a run at this estimated cost. Blank or 0: no cap. On a plan it is a safety cap, not money billed."
+      description="Pauses a run session at this estimated cost. Unknown price also stops it. Blank or 0: no cap. On a plan it is a safety cap, not money billed."
       width="number"
       control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={`${desc('cost')} ${leadId}`} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
     />

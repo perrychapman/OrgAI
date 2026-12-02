@@ -315,7 +315,7 @@ export interface ScopeCopy {
  * run. Project: rules saved to the project's rules file, folders added to its allowed folders, and an edit in a project
  * on "Ask before risky actions" switches it to "Edit freely, ask for commands" (the renderer's permissionWords titles).
  */
-export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode): ScopeCopy {
+export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode, modeUnknown = false): ScopeCopy {
   const once = 'Allow once: this call only.'
   const list = (suggestions ?? []).filter((s) => s && typeof s === 'object')
   if (!list.length) return { once }
@@ -342,6 +342,8 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
       session.push('auto-accepts file edits')
       // Main switches the project's mode only from "Ask before risky actions";in other modes the switch is session-only.
       if (projectMode === 'default') project.push('switches this project to Edit freely, ask for commands')
+      // The project's mode is not known here: main decides, so the wording promises no particular save.
+      else if (projectMode === undefined && modeUnknown) project.push("may switch this project's permission mode")
     } else {
       session.push(oneLine(`uses permission mode ${mode}`, 60))
     }

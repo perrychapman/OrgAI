@@ -218,14 +218,14 @@ try {
       await openPermissionsPane()
       await page.locator('[data-testid=permission-mode-card][data-mode=default]').click()
       await sleep(700)
-      check((await findProject(page, NAME))?.permissionMode === 'default', 'the project is on Ask for everything risky for the mode-switch check')
+      check((await findProject(page, NAME))?.permissionMode === 'default', 'the project is on Ask before risky actions for the mode-switch check')
     }
     const ALWAYS = (c) => c.getByRole('button', { name: 'Always allow in this project', exact: true })
     const modeOnly = { type: 'tool', name: 'Edit', input: { file_path: path.join(repo, 'index.js'), old_string: 'a', new_string: 'b' }, ask: true, suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], result: 'File updated.' }
     const ruled = { type: 'tool', name: 'Bash', input: { command: 'git status --short' }, ask: true, result: '' }
     // The project is not on "Ask before risky actions": a mode-only suggestion saves nothing, so there is no button and no sentence.
     const startMode = (await findProject(page, NAME))?.permissionMode
-    check(!!startMode && startMode !== 'default', 'a new project starts off "Ask for everything risky" (mode-only fallback precondition)', String(startMode))
+    check(!!startMode && startMode !== 'default', 'a new project does not start on "Ask before risky actions" (mode-only fallback precondition)', String(startMode))
     writeScript({ delayMs: 250, work: [modeOnly, ruled, { type: 'text', text: 'Done.' }] })
     await startRun('Always allow only when it saves something')
     const m1 = await nextCard('')
@@ -236,6 +236,9 @@ try {
       check((await ALWAYS(card).count()) === 0, 'the no-rule card has no "Always allow in this project" button')
       check((await page.locator(`${CARD} [data-testid=perm-scope-project]`).count()) === 0, 'the no-rule card shows no Always allow sentence')
       check(!/saves nothing/.test(await card.innerText()), 'the no-rule card never says "saves nothing"')
+      // The glance carries the session sentence when there is no project sentence (compact hides the helper), and it shows once.
+      check(await reallyVisible(`${CARD} [data-testid=perm-scope-session]`), 'the no-rule card shows the session sentence in the glance')
+      check(((await card.innerText()).match(/until you end this session/g) ?? []).length === 1, 'the session sentence appears once on the no-rule card')
       const names = await card.locator('.decision-footer button').allInnerTexts()
       check(names.map((n) => n.trim()).join('|') === 'Allow once|Allow for session|Deny', 'the no-rule card offers Allow once, Allow for session and Deny', names.join('|'))
       await shot('card-no-project-scope')

@@ -56,6 +56,12 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     project's `permissionMode` for a run of that project (`selectors.ts`), unknown for another project's run. The sent
     payload and the other keys are unchanged. Checked by `decisions.test.ts` and `DecisionTray.test.tsx`; the
     rules-request card ("Always grant these rules for the project (saved to permission rules)?") is unchanged.
+  - Permission card, glance and unknown mode (review fixes 4): with no project button the glance carries the session sentence
+    (`perm-scope-session`, also in compact where the helper is hidden) and the helper under the buttons then shows the once line, so
+    the session sentence appears once. "Allow for session" shows only when `copy.session` exists (a deny-only or malformed suggestion
+    gets Allow once and Deny; main's `applyAllowScope` would still return those suggestions to the session for a session answer, so
+    the button was never useful). A real project missing from the renderer store passes `modeUnknown` to `scopeCopy`: a mode-only
+    card keeps its project button with "may switch this project's permission mode" (main decides); virtual projects never do.
   - Verified by unit tests, the mock and e2e/permissions.mjs. Unverified live: additionalDirectories making cds and
     edits free, session setMode / addDirectories from canUseTool, the CLI's per-segment matching agreeing with ours,
     a restarted query picking up new additionalDirectories, Codex writable_roots and its file-approval wire shape.

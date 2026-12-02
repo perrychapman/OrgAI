@@ -715,21 +715,26 @@ try {
       check((await page.locator(`[data-testid=${id}]`).count()) === 1, `General shows ${id}`)
     }
     check((await page.locator('[data-testid=notifyNeedsMe-switch]').count()) === 0, 'the old combined switch is gone')
-    const descOk = () => page.evaluate(() => ['notifications', 'notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => {
-      const el = document.querySelector(`[data-testid=${k === 'notifications' ? 'notifications-switch' : k + '-switch'}]`)
-      const id = el?.getAttribute('aria-describedby')
-      // "When a run finishes" and "When a run fails" have no description (the title says it): no reference to dangle.
-      if (!id) return !!el && (k === 'notifyRunFinished' || k === 'notifyRunFailed')
-      return !!document.getElementById(id)
-    }))
+    const descOk = (masterOff) => page.evaluate((off) => {
+      const masterId = document.querySelector('[data-testid=notifications-switch]')?.getAttribute('aria-describedby')
+      return ['notifications', 'notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => {
+        const el = document.querySelector(`[data-testid=${k === 'notifications' ? 'notifications-switch' : k + '-switch'}]`)
+        const ids = (el?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+        // "When a run finishes" and "When a run fails" have no description of their own: none with the master on,
+        // and with it off every kind switch also points at the master row's explanation.
+        if (!ids.length) return !!el && !off && (k === 'notifyRunFinished' || k === 'notifyRunFailed')
+        if (off && k !== 'notifications' && !ids.includes(masterId)) return false
+        return ids.every((id) => !!document.getElementById(id))
+      })
+    }, masterOff)
     const keptOk = () => page.evaluate(async () => {
       const s = await window.orgai.settings.get()
       return ['notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => (document.querySelector(`[data-testid=${k}-switch]`)?.getAttribute('aria-checked') === 'true') === (s[k] !== false))
     })
-    check(await descOk(), 'all eight notification switches describe themselves (master on)')
+    check(await descOk(false), 'all eight notification switches describe themselves (master on)')
     await page.locator('[data-testid=notifications-switch]').click()
     await sleep(700)
-    check(await descOk(), 'all eight notification switches describe themselves (master off)')
+    check(await descOk(true), 'all eight notification switches describe themselves (master off: every kind also points at the master explanation)')
     check(await keptOk(), 'master off: each kind switch still shows the saved choice (kept, disabled)')
     check((await page.locator('[data-testid=notifyApprovals-switch]').isDisabled()) && (await page.locator('#notify-notifyApprovals-row-desc').innerText()).includes('permission'), 'master off: kind switches are disabled and keep their own description')
     await page.locator('[data-testid=notifications-switch]').click()
