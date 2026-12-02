@@ -231,8 +231,8 @@ These supersede the earlier text above where they differ (idle label, "+" tab, S
   `aria-describedby` to a separate hint).
 - M3/M4 copy: `assistantModeLabel`: "Waiting for your answer" while a card is open, else idle "Your turn. Reply, ask a
   follow-up, or end the session." (`ASSISTANT_IDLE_LABEL`), else "Reply to the assistant" (`speaksAsAssistant` covers
-  virtual projects, single-agent chats and project-scope Skill assistant runs). `composerPlaceholder` drops doubled
-  punctuation ("What next? Enter to send..."). RunMeta shows "unattended" only on real projects' work runs, and the MCP
+  virtual projects, single-agent chats and project-scope Skill assistant runs). the placeholder no longer repeats the
+  keyboard hint (`composerPlaceholder` was deleted, copy reduction 2026-12-01). RunMeta shows "unattended" only on real projects' work runs, and the MCP
   assistant's `buildWorkspace` folder (`run-meta-workspace`, full path in the title). The "+" tab and the draft tab of
   a virtual project read "New chat" / "New session".
 - M6: `.new-run` is a size container; under 560 px of height the hero glyph goes and gaps tighten; Team and the edits
@@ -272,11 +272,10 @@ CLAUDE.md "Chat asks"). The renderer follows the walk's "What the ask path shoul
   and Deny only (no "Always allow for project" or its sentence; main keeps a project grant on the run there).
   `PermissionRuleRequest` has no `maxScope` yet, so the renderer reads the run summary.
 - Start page: the switch `chat-allow-edits` is the shared `ui/Switch` "Let it make changes", enabled for scratch too
-  (hint through aria-describedby: "Changes happen in a private scratch folder. You approve each one." / "Changes happen
-  in <folder>. You approve each one."); `chat-asks-line` "It asks before it changes anything." under the description;
-  `chat-summary` "Works in a private scratch area. Asks before it changes a file or runs a command." / "Works in <name>.
-  Reads freely, asks before it changes a file or runs a command." / with the switch on "... Ready to make changes; asks
-  before each edit and command.".
+  (hint through aria-describedby: "Changes happen in a private scratch folder. Changes and commands ask you first." /
+  "Reads <folder> freely. Changes and commands ask you first."); `chat-asks-line` was removed (copy reduction
+  2026-12-01); `chat-summary` (`chatSummaryLine`) "[Works in <name>. ]Runs on <model> via <connection>. Counts toward
+  your usage." (or "Mock run, no tokens.").
 - RunMeta chip `run-meta-access[data-state=asks|edits|session]`: "asks first", "edits allowed", "changes allowed this
   session" (title explains). 'session' comes from store `RunState.sessionChanges`, set when `permission.resolved`
   carries scope 'session' (or 'project') for a write or command tool (`QUICK_WRITE_TOOLS`) on a quick run; live only (a

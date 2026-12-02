@@ -441,10 +441,11 @@ try {
       const c = document.querySelector('.composer')
       const cs = c ? getComputedStyle(c) : null
       const inner = c ? Math.round(c.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) : 0
-      return { inner, hintShown: !!h && getComputedStyle(h).display !== 'none' && h.getBoundingClientRect().width > 0, label: l?.textContent ?? '', labelW: l ? Math.round(l.getBoundingClientRect().width) : 0, scroll: l ? l.scrollWidth - l.clientWidth : 0 }
+      const x = document.querySelector('.composer .composer-hint-extra')
+      return { inner, hintShown: !!h && getComputedStyle(h).display !== 'none' && h.getBoundingClientRect().width > 0, hintText: h?.textContent ?? '', extraShown: !!x && getComputedStyle(x).display !== 'none', label: l?.textContent ?? '', labelW: l ? Math.round(l.getBoundingClientRect().width) : 0, scroll: l ? l.scrollWidth - l.clientWidth : 0 }
     })
-    // The composer container query hides the hint at 560 px and under; at 1024 with the panel open the composer is ~584 px.
-    check(hint.hintShown === (hint.inner > 560), 'the composer hint is hidden exactly when the composer is 560 px or narrower (1024x640, panel open)', JSON.stringify(hint))
+    // The composer container query keeps the keyboard part of the hint at 560 px and under and hides only the paste part.
+    check(hint.hintShown && /Enter to send/.test(hint.hintText) && hint.extraShown === (hint.inner > 560), 'the composer hint always says Enter sends; the paste part hides at 560 px or narrower (1024x640, panel open)', JSON.stringify(hint))
     check(/^Replying to /.test(hint.label.trim()) && hint.scroll <= 1, '"Replying to" is shown whole next to the hidden hint', JSON.stringify(hint))
   }
   // Side panel resize on a live run at 1024 (sidebar is a rail here): pointer drag to the max keeps the canvas >= 360 px.

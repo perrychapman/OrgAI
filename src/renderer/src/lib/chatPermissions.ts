@@ -166,8 +166,8 @@ export function decisionLocationLabel(summary: Pick<RunSummary, 'projectId' | 'q
 export const CHAT_CHANGES_SWITCH = 'Let it make changes'
 /** The hint under the switch. */
 export function chatChangesHint(scratch: boolean, folder?: string): string {
-  if (scratch || !folder) return 'Changes happen in a private scratch folder. You approve each one.'
-  return oneLine(`Changes happen in ${showHidden(folder)}. You approve each one.`, 160)
+  if (scratch || !folder) return 'Changes happen in a private scratch folder. Changes and commands ask you first.'
+  return oneLine(`Reads ${showHidden(folder)} freely. Changes and commands ask you first.`, 160)
 }
 /** Save as project: grants never carry over. */
 export const SAVE_AS_PROJECT_PERMISSIONS_NOTE = 'Permissions you gave this chat do not carry over.'

@@ -192,7 +192,7 @@ try {
             hint: document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim() ?? '',
             label: el.getAttribute('aria-label') ?? ''
           }))
-          check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. You approve each one.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
+          check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. Changes and commands ask you first.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
           check((await page.locator('[data-testid=chat-asks-line]').count()) === 0, `the safety fact is not repeated as a separate asks line ${tag}`)
           const scratchSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
           check(/^Runs on .*Counts toward your usage\./.test(scratchSummary) || /^Runs on .*Mock run, no tokens\./.test(scratchSummary), `chat-summary scratch copy ${tag}`, scratchSummary)

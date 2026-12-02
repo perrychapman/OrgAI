@@ -239,3 +239,18 @@ strings; no CSS change.
   Screenshots: `%TEMP%\holdshots\before-*.png` and `after-*.png` (dark and light, both sizes).
 - Notifications rows: shorter master and per-kind descriptions, and "Turn on notifications first. Your choices are
   kept." Every row keeps its description and `aria-describedby`; "The run is not done." stays on the reply row.
+
+### Review fixes 3 (2026-12-01)
+
+- M1: `chatChangesHint` again says what the user can rely on: folder "Reads <folder> freely. Changes and commands ask you
+  first.", scratch "Changes happen in a private scratch folder. Changes and commands ask you first." The same helper in
+  `ScheduleEditor.tsx` is still true there: a schedule's ask run starts through the same quick-run path and its
+  changes and commands become cards in the Needs you inbox. Tests: `chatPermissions.test.ts`, `e2e/assistants.mjs`.
+- M2: the composer hint is split in `Composer.tsx` (`HintText`): below 560 px of composer width the keyboard part
+  ("Enter to send · Shift+Enter for a new line") stays and takes its own line, "paste or drop images" is hidden
+  (`.composer-hint-extra`, `styles/run.css`); `aria-describedby` still resolves. The one-line fold under an expanded
+  proposal in a compact tray still hides the whole mode row (unchanged, deliberate).
+- L1: stale `composerPlaceholder`, `chat-asks-line` and old `chat-summary` text replaced in ARCHITECTURE.md,
+  `assistants-ui.md` and `assistants-skills.md`.
+- L2: `repoStrip` shows "in step" only when both `ahead` and `behind` are known; ahead-only shows "N ahead" when above 0,
+  otherwise the item is left out. Unit tests added.

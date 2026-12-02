@@ -68,6 +68,11 @@ describe('repoStrip', () => {
       ['folder', '/w']
     ])
   })
+  it('says "in step" only when both sides answered', () => {
+    expect(kv({ branch: 'main', ahead: 0 }).map((i) => i[0])).not.toContain('sync')
+    expect(kv({ branch: 'main', behind: 0 }).map((i) => i[0])).not.toContain('sync')
+    expect(kv({ branch: 'main', ahead: 3 })).toContainEqual(['sync', '3 ahead'])
+  })
   it('ahead only is healthy and stays in the strip', () => {
     expect(kv({ branch: 'main', ahead: 2, behind: 0 })).toContainEqual(['sync', '2 ahead'])
   })
