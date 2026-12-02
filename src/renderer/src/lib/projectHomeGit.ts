@@ -130,9 +130,10 @@ export function repoStrip(git: HomeGit | null | undefined, folder: string, now: 
     if (git.defaultBranch && git.defaultBranch !== git.branch) items.push({ key: 'default', label: 'default', value: git.defaultBranch, mark: 'muted', title: git.defaultBranch })
   }
   if (git?.lastMergeAt !== undefined) items.push({ key: 'merge', label: 'last commit', value: relativeTime(git.lastMergeAt, now), mark: 'ok' })
-  if ((git?.ahead !== undefined || git?.behind !== undefined) && !attention.behind) {
-    const ahead = git.ahead ?? 0
-    items.push({ key: 'sync', label: 'remote', value: ahead === 0 ? 'in step' : `${ahead} ahead`, mark: 'ok' })
+  // "in step" needs both sides answered; a single known side shows only what it says (ahead), or nothing.
+  if (git && !attention.behind && git.ahead !== undefined) {
+    if (git.ahead > 0) items.push({ key: 'sync', label: 'remote', value: `${git.ahead} ahead`, mark: 'ok' })
+    else if (git.behind !== undefined) items.push({ key: 'sync', label: 'remote', value: 'in step', mark: 'ok' })
   }
   if (git?.dirtyFiles !== undefined && !attention.dirty) items.push({ key: 'dirty', label: 'uncommitted', value: 'none', mark: 'ok' })
   if (git?.unmerged && !attention.staleBranches) items.push({ key: 'branches', label: 'unmerged', value: git.unmerged.count === 0 ? 'none' : String(git.unmerged.count), mark: git.unmerged.count === 0 ? 'ok' : 'working' })

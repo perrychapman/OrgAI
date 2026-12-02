@@ -656,9 +656,13 @@
   min-height: 32px;
   max-height: 32px;
 }
-/* A narrow composer drops the hint so "Replying to <agent>" stays whole. */
+/* A narrow composer keeps the keyboard part of the hint (Enter sends) and drops the paste part; the hint wraps to its own line so "Replying to <agent>" stays whole. */
 @container composer (max-width: 560px) {
   .composer-hint {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+  .composer-hint-extra {
     display: none;
   }
 }

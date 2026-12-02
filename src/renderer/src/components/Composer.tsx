@@ -14,6 +14,18 @@ import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
 
+/** The keyboard part stays in a narrow composer; the paste and drop part is hidden there (run.css). */
+function HintText({ hint }: { hint: string }): ReactElement {
+  const at = hint.indexOf(' · paste')
+  if (at < 0) return <span className="composer-hint-text">{hint}</span>
+  return (
+    <span className="composer-hint-text">
+      {hint.slice(0, at)}
+      <span className="composer-hint-extra">{hint.slice(at)}</span>
+    </span>
+  )
+}
+
 /** After a handoff (Home opened New run), Enter in any composer does nothing for this long: a quick second Enter never sends. */
 export const HANDOFF_ENTER_HOLD_MS = 600
 let enterHeldUntil = 0
@@ -250,7 +262,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           {modeSwitch}
           <span className="composer-hint" id={hintId}>
             <Icon icon={CircleHelp} size="xs" />
-            <span className="composer-hint-text">{hint ?? HINT}</span>
+            <HintText hint={hint ?? HINT} />
           </span>
         </div>
         {settings && <div className="composer-settings">{settings}</div>}

@@ -86,8 +86,8 @@ describe('captions and copy', () => {
     expect(decisionLocationLabel({ projectId: 'p1' }, [{ id: 'p1', name: 'Alpha' }])).toBe('Alpha')
   })
   it('hint and title', () => {
-    expect(chatChangesHint(true)).toBe('Changes happen in a private scratch folder. You approve each one.')
-    expect(chatChangesHint(false, 'notes-app')).toBe('Changes happen in notes-app. You approve each one.')
+    expect(chatChangesHint(true)).toBe('Changes happen in a private scratch folder. Changes and commands ask you first.')
+    expect(chatChangesHint(false, 'notes-app')).toBe('Reads notes-app freely. Changes and commands ask you first.')
     expect(runOnlyInstallTitle('mock-notes')).toBe('Add a server: mock-notes')
   })
 })
