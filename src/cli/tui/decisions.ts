@@ -34,7 +34,7 @@ import {
   upsertAction
 } from '../../shared/view/mcpProposal'
 import { pinnedVersionOf } from '../../shared/view/mcpVersion'
-import { collapseRules, noRuleLine, permissionOffer, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
+import { collapseRules, noRuleLine, permissionOffer, projectScopeSentence, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
 import { orgChartAppliesNow, orgChartCardDiff, orgChartCardLines,orgChartSummaryLine } from './orgChartCard'
 import { graphemes, graphemeWidth, textWidth, truncateEnd } from './panes/text'
 import { sanitizeTty } from './sanitizeTty'
@@ -106,15 +106,27 @@ export function secretSlotsFor(card: TrayCard): SecretSlotView[] {
 
 // ---------- Bindings ----------
 
+/**
+ * What "Always allow for project" would do on a permission card, as one sentence, or undefined when the card cannot
+ * offer it: main's `maxScope` is below 'project' (restricted runs, reference folders) or no mode of the project would
+ * make the answer save a rule, add a folder or switch the mode. Display only: main narrows an answer the same way.
+ */
+function projectSentence(card: Extract<TrayCard, { kind: 'permission' }>): string | undefined {
+  const c = card.card
+  if (c.maxScope === 'once' || c.maxScope === 'session') return undefined
+  if (!permissionOffer(c).canScope) return undefined
+  const s = projectScopeSentence(Array.isArray(c.suggestions) ? c.suggestions : undefined, card.projectMode)
+  return s ? oneText(s, 400) : undefined
+}
+
 export function bindingsFor(card: TrayCard): TrayBinding[] {
   switch (card.kind) {
     case 'permission': {
       const offer = permissionOffer(card.card)
       const out: TrayBinding[] = [{ key: 'y', label: 'Allow once', act: 'allow-once' }]
-      if (offer.canScope) {
-        out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
-        out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
-      }
+      if (offer.canScope) out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
+      // "Always allow" only when it saves or switches something (what the desktop card shows; src/shared/view/permissionCopy.ts).
+      if (projectSentence(card)) out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
       out.push({ key: 'n', label: 'Deny', act: 'deny', text: 'optional' })
       out.push({ key: 'v', label: 'Full view', act: 'view' })
       return out
@@ -163,8 +175,11 @@ export function bindingsFor(card: TrayCard): TrayBinding[] {
 /** The confirmation question of a two-step binding. */
 export function confirmQuestion(card: TrayCard, b: TrayBinding): string {
   switch (b.act) {
-    case 'allow-project':
-      return 'Always allow for project (saved to permission rules)?'
+    case 'allow-project': {
+      // The sentence says what will be saved or switched ("... stops asking for ... in this project"); a mode switch is named as one.
+      const sentence = card.kind === 'permission' ? projectSentence(card) : undefined
+      return sentence ? `${sentence.replace(/\.$/, '')}?` : 'Always allow for project?'
+    }
     case 'grant-project':
       return 'Always grant these rules for the project (saved to permission rules)?'
     case 'discard':

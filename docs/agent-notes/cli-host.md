@@ -400,7 +400,12 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     TERM=dumb is inline) and holds SIGINT / SIGTSTP / SIGCONT while the pager owns the terminal (`suspendForChild`);
     `session.ts` `TuiConnection` owns the one shared client and every reconnect replacement (streams `keepClient: () =>
     true`), 'configure' only on a separate per-call connection for createProject. `DecisionTray` sends the exact 5.3
-    payloads (revise `feedback`, rules deny `message`) with a 750 ms swap guard; `pager.ts` spawns the absolute path,
+    payloads (revise `feedback`, rules deny `message`) with a 750 ms swap guard; its permission card offers `a` "Always
+    allow for project" only when `projectScopeSentence` (shared `permissionCopy.ts`) has a sentence and main's `maxScope`
+    is not 'once' / 'session', and that sentence is the confirmation question (cut with an ellipsis so "a/y to confirm"
+    stays on the row); `TrayCard.projectMode` comes from the open project (`selectors.ts`, only for a run of that project),
+    unknown otherwise, then a mode switch reads "may switch" (checked by `decisions.test.ts`, `DecisionTray.test.tsx`;
+    the project record can be stale if another session changed its mode, main still narrows); `pager.ts` spawns the absolute path,
     shell-free; while the pager or a stop owns the terminal the App drops notifications, renders the last shown state,
     defers resizes to resume and Ink's stdout is wrapped in `terminal.ts` `gateWrites`. `orgai [--] <prompt>` aims the
     composer at a new run first (`App.tsx` `startLaunchRun`; never a runs:send to a focused live run, `--team` kept).

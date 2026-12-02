@@ -22,6 +22,7 @@ import {
   ruleChip,
   ruleInfo,
   ruleSubject,
+  projectScopeSentence,
   rulesApplyInMode,
   scopeCopy
 } from './permissionCopy'
@@ -344,5 +345,23 @@ describe('allowed folders', () => {
     expect(droppedFolders(['/a', '/a'], ['/a'])).toEqual([])
     expect(droppedFolders(['rel'], undefined)).toEqual(['rel'])
     expect(droppedFolderNotice('rel')).toBe("rel was not saved: must be an absolute folder, not a drive root, not OrgAI's data folder, not the working folder or a folder inside or containing it, and not the same folder as one already listed.")
+  })
+})
+
+describe('projectScopeSentence', () => {
+  const mode: PermissionSuggestion = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
+  it('is the scopeCopy project sentence when the mode is known', () => {
+    expect(projectScopeSentence([rules('Bash(npm test:*)')], 'auto')).toBe(scopeCopy([rules('Bash(npm test:*)')], 'auto').project)
+    expect(projectScopeSentence([mode], 'default')).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
+    expect(projectScopeSentence([mode], 'acceptEdits')).toBeUndefined()
+  })
+  it('words the mode switch as a maybe when the mode is unknown', () => {
+    expect(projectScopeSentence([mode])).toBe('Always allow for project: may switch this project to Edit freely, ask for commands.')
+    expect(projectScopeSentence([mode, rules('Bash(npm test:*)')])).toContain('may switch this project to Edit freely')
+  })
+  it('keeps a rule sentence exact when the mode is unknown and is absent without anything to save', () => {
+    expect(projectScopeSentence([rules('Bash(npm test:*)')])).toBe('Always allow for project: stops asking for "npm test" commands in this project.')
+    expect(projectScopeSentence(undefined)).toBeUndefined()
+    expect(projectScopeSentence([{ type: 'setMode', mode: 'plan', destination: 'session' }])).toBeUndefined()
   })
 })

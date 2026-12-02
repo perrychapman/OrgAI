@@ -174,7 +174,7 @@ describe('inline approval selection', () => {
   })
 
   it('still requires the explicit second confirmation for a persistent grant', async () => {
-    const h = await mount({ cards: [tray('permission', 'p', permission('p'))], compact: true })
+    const h = await mount({ cards: [tray('permission', 'p', permission('p'))], compact: true, width: 130 })
     h.clock.t += 1000
     await h.press(named('right'))
     await h.press(named('right'))
@@ -182,7 +182,7 @@ describe('inline approval selection', () => {
     await h.press(named('enter'))
     await h.press(named('enter'))
     expect(h.calls).toHaveLength(0)
-    expect(h.frame()).toContain('saved to permission rules')
+    expect(h.frame()).toContain('stops asking for "npm test" commands in this project')
     await h.press('y')
     expect(h.calls[0]?.call.payload).toMatchObject({ decision: { behavior: 'allow', scope: 'project' } })
     h.unmount()
@@ -244,15 +244,43 @@ describe('DecisionTray: card-swap guard', () => {
 
 describe('DecisionTray: two-step confirmations', () => {
   it("'a' sends nothing until confirmed, then sends allow project", async () => {
-    const h = await mount({ cards: [tray('permission', 'a', permission('a'))] })
+    const h = await mount({ cards: [tray('permission', 'a', permission('a'))], width: 130 })
     h.clock.t += 1000
     await h.press('a')
     expect(h.calls).toHaveLength(0)
-    expect(h.frame()).toContain('Always allow for project (saved to permission rules)? a/y to confirm | Esc cancels')
+    expect(h.frame()).toContain('Always allow for project: stops asking for "npm test" commands in this project? a/y to confirm | Esc cancels')
     await h.press('a')
     expect(h.calls).toHaveLength(1)
     expect(h.calls[0].call).toEqual({ channel: 'runs:decide', payload: { runId: RUN, requestId: 'a', expectedRevision: 1, decision: { behavior: 'allow', scope: 'project' } } })
     h.unmount()
+  })
+
+  it('a long question gives way so the confirming keys stay visible', async () => {
+    const h = await mount({ cards: [tray('permission', 'a', permission('a'))], width: 70 })
+    h.clock.t += 1000
+    await h.press('a')
+    const line = h.frame().split('\n').find((l) => l.includes('to confirm')) ?? ''
+    expect(line).toContain('Always allow for project: stops aski')
+    expect(line).toContain('...')
+    expect(line).toContain('a/y to confirm | Esc cancels')
+    h.unmount()
+  })
+
+  it('a mode-only card names the mode switch, not a saved rule, and offers no a off "default"', async () => {
+    const modeOnly = { type: 'setMode', mode: 'acceptEdits', destination: 'session' } as const
+    const onDefault = await mount({ cards: [{ ...tray('permission', 'a', permission('a', { suggestions: [modeOnly], ruleLabels: [] })), projectMode: 'default' } as TrayCard], width: 130 })
+    onDefault.clock.t += 1000
+    await onDefault.press('a')
+    expect(onDefault.frame()).toContain('Always allow for project: switches this project to Edit freely, ask for commands? a/y to confirm')
+    expect(onDefault.frame()).not.toContain('saved to permission rules')
+    onDefault.unmount()
+    const elsewhere = await mount({ cards: [{ ...tray('permission', 'b', permission('b', { suggestions: [modeOnly], ruleLabels: [] })), projectMode: 'auto' } as TrayCard], width: 130 })
+    elsewhere.clock.t += 1000
+    await elsewhere.press('a')
+    expect(elsewhere.calls).toHaveLength(0)
+    expect(elsewhere.frame()).not.toContain('to confirm')
+    expect(elsewhere.frame()).not.toContain('a Always allow for project')
+    elsewhere.unmount()
   })
 
   it('y confirms too; Esc cancels', async () => {
