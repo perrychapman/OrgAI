@@ -855,7 +855,7 @@ try {
   // Efficiency: exactly four measures, each with a reading.
   const eff = await T('usage-eff-item').evaluateAll((els) => els.map((e) => ({ signal: e.getAttribute('data-signal'), reading: (e.querySelector('[data-testid=usage-eff-reading]')?.textContent ?? '').trim(), value: (e.querySelector('[data-testid=usage-eff-value]')?.textContent ?? '').trim() })))
   check(eff.length === 4 && JSON.stringify(eff.map((e) => e.signal).sort()) === JSON.stringify(['cost-per-run', 'first-spawn', 'no-result', 'overlap']), 'efficiency: four measures (cost per run, overlap, first spawn, no result)', JSON.stringify(eff.map((e) => e.signal)))
-  check(eff.every((e) => e.reading.length > 8 && e.value.length > 0), 'efficiency: each measure has a value and a one-line reading', JSON.stringify(eff))
+  check(eff.every((e) => e.value.length > 0 && (e.reading.length > 8 || e.value === 'Too few runs')), 'efficiency: each measure has a value and a one-line reading (or says Too few runs; the heading line says why)', JSON.stringify(eff))
   check(!eff.some((e) => /\$0(\.0+)?(?![\d.])/.test(`${e.value} ${e.reading}`)), 'efficiency: no value or reading shows $0')
 
   // Runs worth a look: reasons.

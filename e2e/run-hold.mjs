@@ -39,6 +39,17 @@ try {
     await sleep(300)
     await shot(`provider-${theme}`)
   }
+  // The primary action is the card's last row and must be on screen at rest (no scrolling) at both window sizes.
+  for (const [w, h] of [[1280, 800], [1024, 700]]) {
+    await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
+    await sleep(900)
+    const m = await page.evaluate(() => {
+      const bb = (el) => { const b = el?.getBoundingClientRect(); return b && { t: Math.round(b.top), b: Math.round(b.bottom) } }
+      const tray = document.querySelector('[data-testid=run-hold]').closest('.frame-tray')
+      return { tray: bb(tray), card: bb(document.querySelector('[data-testid=run-hold]')), primary: bb(document.querySelector('[data-testid=run-hold] .run-hold-actions .btn.primary')), scrolls: tray.scrollHeight > tray.clientHeight + 1 }
+    })
+    check(!!m.primary && !!m.tray && m.primary.t >= m.tray.t && m.primary.b <= m.tray.b, `the primary action is inside the tray's visible box at rest (${w}x${h})`, JSON.stringify(m))
+  }
   // A confirmation must name what an action does before it spends.
   const add = hold.getByRole('button', { name: /Add and continue/ })
   if ((await add.count()) > 0) {

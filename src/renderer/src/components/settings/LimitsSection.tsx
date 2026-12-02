@@ -79,7 +79,7 @@ function AgentsPerRunRow({ project, patch, rowId }: { project: Project; patch: (
       <SettingRow
         id={rowId}
         title="Limit how many agents one run starts"
-        description="Counts every agent a run starts. Continuing an ended run starts a new count."
+        description="Continuing an ended run starts a new count."
         control={
           <Switch
             checked={on}
@@ -158,7 +158,7 @@ function SpendWarnRow(): ReactElement {
     <SettingRow
       id="spend-warn-row"
       title="Warn me at"
-      description={error ?? 'A notice when spending reaches this share of a limit. Applies to every project.'}
+      description={error ?? 'Applies to every project.'}
       width="select"
       control={
         <Select
@@ -213,7 +213,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     <SettingRow
       id={row('cost')}
       title={copy.costCap.label}
-      description="Stops a run session at this estimated API cost (on a plan, a safety cap, not money billed). Blank or 0: no cap. Unknown price also stops it."
+      description="Stops a run at this estimated cost. Blank or 0: no cap. On a plan it is a safety cap, not money billed."
       width="number"
       control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={`${desc('cost')} ${leadId}`} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
     />
@@ -330,7 +330,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
         id="settings-section-period-limits"
         title="Limits"
         leadId={leadId}
-        description="Every limit counts at estimated API prices. Day and month limits count every run and schedule in this project. New runs do not start once one is reached. Blank or 0: no limit. A run whose model has no known price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
+        description="Limits use estimated API prices. Day and month limits count every run and schedule in this project, and new runs do not start once one is reached. Blank or 0: no limit. A run with an unknown price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
         testId="period-limits-section"
       >
         {limitsCard}

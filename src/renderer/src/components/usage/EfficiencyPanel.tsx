@@ -61,9 +61,11 @@ function Measure({ m, index, onPick }: { m: EfficiencyMeasure; index: number; on
           {m.value}
         </span>
       )}
-      <p id={`${id}-d`} className="usage-eff-read" data-testid="usage-eff-reading" title={m.basis}>
-        {m.reading}
-      </p>
+      {m.value !== null && (
+        <p id={`${id}-d`} className="usage-eff-read" data-testid="usage-eff-reading" title={m.basis}>
+          {m.reading}
+        </p>
+      )}
     </li>
   )
 }
@@ -95,6 +97,11 @@ export default function EfficiencyPanel({ data, onPickSignal, announce, arriving
         <h2 id="usage-efficiency-h" tabIndex={-1}>
           Efficiency
         </h2>
+        {data.rows.length > 0 && measures.some((m) => m.value === null) && (
+          <p className="usage-panel-summary" data-testid="usage-eff-need">
+            Needs at least three runs.
+          </p>
+        )}
       </div>
       {data.rows.length === 0 ? (
         <p className="usage-note">No runs in this view.</p>

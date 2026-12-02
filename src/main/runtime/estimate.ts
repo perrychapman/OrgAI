@@ -76,7 +76,7 @@ export function estimateRun(runs: readonly RunSummary[], query: RunEstimateQuery
       sampleRuns: comparable.length,
       costUsd: null,
       minutes: null,
-      note: 'Not enough finished runs of this kind with a known cost to estimate yet.'
+      note: 'Not enough finished runs to estimate.'
     }
   }
   const costs = comparable.map((r) => knownRunCostUsd(r) as number)

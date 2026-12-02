@@ -504,7 +504,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <SettingRow
                   id="notifications-row"
                   title="Show notifications"
-                  description="Shown while OrgAI is in the background. Turns every kind below on or off."
+                  description={info.notifications === false ? 'Off. Your choices below are kept for when you turn it on.' : 'Shown while OrgAI is in the background. Turns every kind below on or off.'}
                   control={
                     <Switch
                       checked={info.notifications !== false}
@@ -519,10 +519,10 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                   [
                     ['notifyApprovals', 'When an agent needs approval', 'A permission, rule or tool install is waiting.'],
                     ['notifyQuestions', 'When a team asks me something', 'A question, a proposal or a review is waiting, or a plan is blocked.'],
-                    ['notifyTurnEnded', 'When the team replies and waits for me', 'Waiting for your reply. The run is not done.'],
+                    ['notifyTurnEnded', 'When the team replies and waits for me', 'The run is not done.'],
                     ['notifyUsageLimit', 'When a usage limit pauses a run', 'It continues at the reset.'],
-                    ['notifyRunFinished', 'When a run finishes', 'The whole run or plan is done.'],
-                    ['notifyRunFailed', 'When a run fails', 'It stopped with an error.'],
+                    ['notifyRunFinished', 'When a run finishes', undefined],
+                    ['notifyRunFailed', 'When a run fails', undefined],
                     ['notifyScheduleFindings', 'When a schedule finds something', 'Quiet when there is nothing to report.']
                   ] as const
                 ).map(([key, title, description]) => (
@@ -530,14 +530,15 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                     key={key}
                     id={`notify-${key}-row`}
                     title={title}
-                    description={info.notifications === false ? 'Turn on notifications first. Your choices are kept.' : description}
+                    description={description}
                     control={
                       <Switch
-                        checked={info.notifications !== false && info[key] !== false}
+                        // Off at the master keeps the saved choice on show (dimmed, disabled), so "kept" is visible.
+                        checked={info[key] !== false}
                         disabled={info.notifications === false}
                         label={title}
                         testId={`${key}-switch`}
-                        describedBy={settingDescId(`notify-${key}-row`)}
+                        describedBy={description ? settingDescId(`notify-${key}-row`) : undefined}
                         onChange={(v) => patch({ [key]: v }, true)}
                       />
                     }

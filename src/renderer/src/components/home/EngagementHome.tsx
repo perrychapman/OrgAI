@@ -263,7 +263,7 @@ export default function EngagementHome({ project }: { project: Project }): React
           </div>
         </div>
       </div>
-      <StartDock project={project} roleCount={team.roleCount} />
+      <StartDock project={project} />
     </div>
   )
 }
@@ -297,7 +297,7 @@ function FirstSteps({ onStart, onNotes, onFolders }: { onStart: () => void; onNo
 
 // ---------- "What do you need?" (docked at the bottom) ----------
 
-function StartDock({ project, roleCount }: { project: Project; roleCount: number }): ReactElement {
+function StartDock({ project }: { project: Project }): ReactElement {
   // One-shot for this opening (store newRunMode); never written to New run's sticky Team / Ask choice.
   const [mode, setMode] = useState<Mode>('team')
   return (
@@ -327,10 +327,16 @@ function StartDock({ project, roleCount }: { project: Project; roleCount: number
       fieldLabel={mode === 'team' ? 'What do you need? Describe a piece of work' : 'What do you need? Ask a question'}
       note={
         <>
-          <span className="eng-start-who" data-testid="eng-start-who">
-            {mode === 'team' ? `${plural(roleCount, 'role')} · ${permissionWords(project.permissionMode)}` : "One assistant · works with this engagement's folders, services and skills"}
-          </span>
-          {' · '}Opens New run. Nothing is sent yet.
+          {/* The Team tile above already says the roles and how they act; only the one-assistant mode needs its own line. */}
+          {mode === 'ask' && (
+            <>
+              <span className="eng-start-who" data-testid="eng-start-who">
+                One assistant · works with this engagement’s folders, services and skills
+              </span>
+              {' · '}
+            </>
+          )}
+          Opens New run. Nothing is sent yet.
         </>
       }
     />
