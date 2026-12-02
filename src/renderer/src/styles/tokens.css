@@ -556,9 +556,10 @@
   --radius-xl: 16px;
   --radius-full: 999px;
 
-  /* Typography (spec 4.4). System stacks for now; bundled fonts arrive in a later brief. */
-  --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, 'JetBrains Mono', monospace;
+  /* Typography (spec 4.4). Inter and JetBrains Mono are bundled (assets/fonts, loaded in global.css) so Windows and macOS
+     draw the same faces; the system entries are fallbacks while a face loads. */
+  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', Consolas, ui-monospace, 'SF Mono', Menlo, monospace;
   /* UI overhaul: headings (Space Grotesk, bundled under assets/fonts when present, else the fallback) and engagement
      headings (serif). */
   --font-display: 'Space Grotesk', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -186,6 +186,24 @@ describe('ui overhaul tokens (docs/design/ui-overhaul)', () => {
   it('defines the display and serif stacks', () => {
     expect(css).toMatch(/--font-display:\s*'Space Grotesk'/)
     expect(css).toMatch(/--font-serif:/)
+  })
+
+  it('puts the bundled Inter and JetBrains Mono first in the sans and mono stacks', () => {
+    expect(css).toMatch(/--font-sans:\s*'Inter'/)
+    expect(css).toMatch(/--font-mono:\s*'JetBrains Mono'/)
+  })
+
+  it('every @font-face url points at a bundled file with a PROVENANCE row', () => {
+    const globalCss = readFileSync(join(__dirname, 'global.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const fontsDir = join(__dirname, '..', 'assets', 'fonts')
+    const provenance = readFileSync(join(fontsDir, 'PROVENANCE.md'), 'utf8')
+    const urls = [...globalCss.matchAll(/@font-face\s*\{[^}]*?url\(\s*['"]?([^'")]+)['"]?\s*\)/g)].map((m) => m[1])
+    expect(urls.length).toBeGreaterThanOrEqual(4)
+    for (const u of urls) {
+      const file = u.split('/').pop() as string
+      expect(existsSync(join(fontsDir, file)), file).toBe(true)
+      expect(provenance, file).toContain(`\`${file}\``)
+    }
   })
 
   // Glass over the brightest point of the ambient ground (the violet corner, unblurred: a worst case).
