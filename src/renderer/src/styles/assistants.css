@@ -125,9 +125,6 @@
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
 }
-.chat-asks-line {
-  margin: 0;
-}
 .chat-folder-actions {
   display: inline-flex;
   gap: var(--space-1h);

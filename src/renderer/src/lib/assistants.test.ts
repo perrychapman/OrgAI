@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { QuickRunInfo } from '@shared/types'
 import { ASSISTANT_ORDER, offersRetro, promoteNameError, canPromote, chatSummaryLine, displayProject, locationLabel, newSessionLabel, promoteName, quickFolderLabel, runKindLabel } from './assistants'
-import { assistantModeLabel, composerPlaceholder, hasRunSidePanel,isSingleAgentRun, offersSaveAsProject, runLayoutFor, speaksAsAssistant } from './assistants'
+import { assistantModeLabel,hasRunSidePanel,isSingleAgentRun, offersSaveAsProject, runLayoutFor, speaksAsAssistant } from './assistants'
 
 describe('run layout', () => {
   it('single-agent runs default to the conversation', () => {
@@ -99,10 +99,10 @@ describe('assistants', () => {
   })
   it('summarises a chat', () => {
     expect(chatSummaryLine({ scratch: true, allowEdits: false, model: 'Everyday tier', connection: 'Anthropic' })).toBe(
-      'Works in a private scratch area. Asks before it changes a file or runs a command. Runs on Everyday tier via Anthropic. Counts toward your usage.'
+      'Runs on Everyday tier via Anthropic. Counts toward your usage.'
     )
     const line = chatSummaryLine({ scratch: false, folderName: 'api', allowEdits: true, model: '', mock: true })
-    expect(line).toContain('Works in api. Ready to make changes; asks before each edit and command.')
+    expect(line).toContain('Works in api. Runs on the configured model.')
     expect(line).toContain('Mock run, no tokens.')
   })
   it('names the new-session button', () => {
@@ -146,24 +146,14 @@ describe('speaksAsAssistant', () => {
   })
 })
 
-describe('composerPlaceholder', () => {
-  it('does not double punctuation after ? or !', () => {
-    expect(composerPlaceholder('What next?')).toBe('What next? Enter to send, Shift+Enter for a new line.')
-    expect(composerPlaceholder('Go!')).toBe('Go! Enter to send, Shift+Enter for a new line.')
-  })
-  it('adds a period otherwise', () => {
-    expect(composerPlaceholder('Your reply')).toBe('Your reply. Enter to send, Shift+Enter for a new line.')
-  })
-})
-
 describe('assistants edge cases', () => {
   it('names a missing quick info Scratch', () => {
     expect(quickFolderLabel(undefined)).toBe('Scratch')
   })
   it('a scratch chat never claims edits, and a folder chat without a name falls back to scratch wording', () => {
-    expect(chatSummaryLine({ scratch: true, allowEdits: true, model: 'M' })).toContain('Works in a private scratch area. Ready to make changes; asks before each edit and command.')
-    expect(chatSummaryLine({ scratch: false, allowEdits: false, model: 'M' })).toContain('Works in a private scratch area.')
-    expect(chatSummaryLine({ scratch: false, folderName: 'api', allowEdits: false, model: '' })).toContain('Works in api. Reads freely, asks before it changes a file or runs a command. Runs on the configured model.')
+    expect(chatSummaryLine({ scratch: true, allowEdits: true, model: 'M' })).toBe('Runs on M. Counts toward your usage.')
+    expect(chatSummaryLine({ scratch: false, allowEdits: false, model: 'M' })).not.toContain('Works in')
+    expect(chatSummaryLine({ scratch: false, folderName: 'api', allowEdits: false, model: '' })).toContain('Works in api. Runs on the configured model.')
   })
   it('a quick run with a blank title proposes Chat, and no quick info cannot be promoted', () => {
     expect(promoteName({ quick: quick({ scratch: true }), title: '   ' })).toBe('Chat')
