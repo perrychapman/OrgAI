@@ -39,11 +39,8 @@
   color: var(--text-primary);
 }
 .team-header-count {
-  /* Shrinks and ends in an ellipsis before it can run under the buttons. */
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* Whole or gone, never "4 ...": it does not shrink; the "in N groups" text and the container rule below give way first. */
+  flex: 0 0 auto;
   font-size: var(--text-small);
   color: var(--text-secondary);
   white-space: nowrap;
@@ -69,7 +66,9 @@
   padding-inline: var(--space-2);
 }
 /* A narrow header: under 560 px the count goes (it is in the title's tooltip). */
-@container teamhdr (max-width: 560px) {
+/* Between HEADER_COMPACT_BELOW (800, labels return) and ~1000 the labelled buttons plus the title leave under 39 px (Inter:
+   "4 roles" at 984 px overlapped them by 2): the count goes rather than shrink to "4 ...". */
+@container teamhdr (max-width: 560px), teamhdr (min-width: 800px) and (max-width: 1000px) {
   .team-header-count {
     display: none;
   }

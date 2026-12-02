@@ -714,6 +714,8 @@
   }
   .side-header .tabs-list.compact .tabs-tab {
     font-size: var(--text-small);
+    /* Six tabs (with Agents and Files) are 18 px too wide for a 270 px dock in Inter: less padding, never a cut word. */
+    padding-inline: var(--space-0h);
   }
 }
 /* "Show thinking" sits at the end of the title line (it used to take a 30 px row of its own under the agent details). */

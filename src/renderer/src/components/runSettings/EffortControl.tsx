@@ -11,7 +11,7 @@ import '../../styles/run-settings.css'
 /** Live run: the effort the run started with. It cannot change during a run, so this is text, not a control. */
 export function EffortReadOnly({ effort }: { effort: Effort | undefined }): ReactElement {
   return (
-    <span className="run-chip run-chip--static" data-testid="run-effort-readonly">
+    <span className="run-chip run-chip--static" data-testid="run-effort-readonly" title={`Effort: ${effort ? EFFORT_LABEL[effort] : EFFORT_UNSET_LABEL}`}>
       <span className="run-chip__label">Effort:</span>
       <span className="run-chip__value">{effort ? EFFORT_LABEL[effort] : EFFORT_UNSET_LABEL}</span>
       <span className="sr-only">. Set when the run started; it cannot change during a run.</span>
