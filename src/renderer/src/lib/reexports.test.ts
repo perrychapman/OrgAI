@@ -83,7 +83,8 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
     'PERMISSION_MODE_TRADEOFF', 'REFERENCE_EFFECT', 'REFERENCE_EFFECT_TOOL', 'RULE_FORMAT_HINT',
     'SINGLE_SLASH_REASON', 'allowedFolderDraftProblem', 'checkRuleDraft', 'collapseRules', 'droppedFolderNotice',
     'droppedFolders', 'isAbsolutePath', 'isInsidePath', 'mcpServerOf', 'noRuleLine', 'normalizePath', 'parentPath',
-    'pathKey', 'permissionLocation', 'permissionOffer', 'referenceEffect', 'referenceLocation', 'relativePath',
+    'pathKey', 'permissionLocation', 'permissionOffer', 'projectScopeSentence', 'referenceEffect', 'referenceLocation',
+    'relativePath',
     'resolvePath', 'ruleChip', 'ruleInfo', 'ruleSubject', 'rulesApplyInMode', 'scopeCopy'
   ],
   roleServices: [
