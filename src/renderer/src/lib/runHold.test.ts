@@ -96,6 +96,16 @@ describe('holdOf with summary.hold', () => {
     expect(h?.title).toBe("Can't reach Anthropic")
     expect(h?.facts).toContainEqual({ label: 'Last answer', value: 'Timed out' })
     expect(h?.actions).toEqual(['retry', 'switchModel'])
+    // Connection and last worked are one fact, not two tiles.
+    expect(h?.facts.filter((f) => f.label === 'Connection' || f.label === 'Last worked')).toHaveLength(1)
+    expect(h?.facts[0]?.value).toMatch(/^Anthropic, last worked /)
+  })
+  it('provider: the generic first sentence is dropped, the way out stays', () => {
+    const error = 'The provider could not be reached or answered with an error.'
+    const h = holdOf({ ...base, hold: mk({ kind: 'provider', reason: `${error} Retry, or choose another model.`, provider: { connection: 'anthropic', error }, actions: ['retry'] }) }, null)
+    expect(h?.text).toBe('Retry, or choose another model.')
+    const auth = 'The provider did not accept the sign-in for this connection.'
+    expect(holdOf({ ...base, hold: mk({ kind: 'provider', reason: `${auth} Sign in again, then retry.`, provider: { error: auth }, actions: ['retry'] }) }, null)?.text).toBe(`${auth} Sign in again, then retry.`)
   })
   it('agent-failed: agent name and cost', () => {
     const h = holdOf({ ...base, hold: mk({ kind: 'agent-failed', failed: { agentId: 'a1', name: 'Reviewer', costUsd: 0.5 }, actions: ['retry', 'skipReview'] }) }, null)

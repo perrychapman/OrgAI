@@ -718,12 +718,20 @@ try {
     const descOk = () => page.evaluate(() => ['notifications', 'notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => {
       const el = document.querySelector(`[data-testid=${k === 'notifications' ? 'notifications-switch' : k + '-switch'}]`)
       const id = el?.getAttribute('aria-describedby')
-      return !!id && !!document.getElementById(id)
+      // "When a run finishes" and "When a run fails" have no description (the title says it): no reference to dangle.
+      if (!id) return !!el && (k === 'notifyRunFinished' || k === 'notifyRunFailed')
+      return !!document.getElementById(id)
     }))
+    const keptOk = () => page.evaluate(async () => {
+      const s = await window.orgai.settings.get()
+      return ['notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => (document.querySelector(`[data-testid=${k}-switch]`)?.getAttribute('aria-checked') === 'true') === (s[k] !== false))
+    })
     check(await descOk(), 'all eight notification switches describe themselves (master on)')
     await page.locator('[data-testid=notifications-switch]').click()
     await sleep(700)
     check(await descOk(), 'all eight notification switches describe themselves (master off)')
+    check(await keptOk(), 'master off: each kind switch still shows the saved choice (kept, disabled)')
+    check((await page.locator('[data-testid=notifyApprovals-switch]').isDisabled()) && (await page.locator('#notify-notifyApprovals-row-desc').innerText()).includes('permission'), 'master off: kind switches are disabled and keep their own description')
     await page.locator('[data-testid=notifications-switch]').click()
     await sleep(700)
     await page.locator('[data-testid=notifyTurnEnded-switch]').click()

@@ -32,7 +32,7 @@ export function CustomBadge({ info }: { info: ConnectorInfo }): ReactElement {
 }
 
 /** One service in the gallery: logo, name, one line, and one badge plus one button. */
-export function ConnectorTile({ info, onOpen, selected }: { info: ConnectorInfo; onOpen: () => void; selected?: boolean }): ReactElement {
+export function ConnectorTile({ info, onOpen, selected, easeInTitle }: { info: ConnectorInfo; onOpen: () => void; selected?: boolean; easeInTitle?: boolean }): ReactElement {
   const def = info.connector
   const isCustom = isCustomConnector(info)
   const ease = infoEase(info)
@@ -58,8 +58,8 @@ export function ConnectorTile({ info, onOpen, selected }: { info: ConnectorInfo;
           </span>
           {isCustom && <CustomBadge info={info} />}
         </span>
-        {/* A "Sign in" status badge would repeat the "Sign in" button below it. */}
-        {!(available && ease === 'signIn') && <span className="connector-meta">
+        {/* A "Sign in" status badge would repeat the "Sign in" button below it; under "Needs a token" or "Needs your own app" the section title already says the method. */}
+        {!(available && (ease === 'signIn' || easeInTitle)) && <span className="connector-meta">
           {available ? (
             <span data-ease={ease} data-testid="connector-ease-wrap">
               <EaseBadge ease={ease} />

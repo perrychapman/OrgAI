@@ -71,7 +71,14 @@
   /* The tray is a container too: the decision chips follow its width, not the frame's (it can sit beside the stage). */
   container-type: inline-size;
   container-name: tray;
-  background: var(--surface-1);
+  /* Scroll cue with no script: a soft shadow on the edge that still has content beyond it. The two "local" layers move with
+     the content and cover the "scroll" shadow once that edge is reached, so a tray that fits shows no shadow at all. */
+  background:
+    linear-gradient(var(--surface-1) 30%, transparent) center top / 100% var(--space-6) local no-repeat,
+    linear-gradient(transparent, var(--surface-1) 70%) center bottom / 100% var(--space-6) local no-repeat,
+    linear-gradient(color-mix(in srgb, var(--text-primary) 16%, transparent), transparent) center top / 100% var(--space-2) scroll no-repeat,
+    linear-gradient(transparent, color-mix(in srgb, var(--text-primary) 16%, transparent)) center bottom / 100% var(--space-2) scroll no-repeat,
+    var(--surface-1);
   border-top: 1px solid var(--border-default);
 }
 .frame-footer {
@@ -95,6 +102,10 @@
 }
 /* The question's options are the action: while one is open the stage may shrink to 36% of the frame. */
 .frame-grid:has(> .frame-tray .decision-card[data-inline='true']) {
+  --stage-min: 36cqh;
+}
+/* The hold card's primary action is its last row: while one is shown the stage may drop to 36% so that row is on screen at rest. */
+.frame-grid:has(> .frame-tray .run-hold) {
   --stage-min: 36cqh;
 }
 /* In a short frame, keep all question choices above the card's action footer. */

@@ -290,7 +290,7 @@ export function filesNote(phase: OutputsPhase, count: number): string | null {
 }
 
 /** Shown beside "Run it again": what the new request does and does not take from the old run. */
-export const RERUN_NOT_CARRIED = 'Uses the project’s current settings. Model, effort, permission mode, goal and images are not carried over.'
+export const RERUN_NOT_CARRIED = 'Model, effort, permission mode, goal and images are not carried over.'
 
 export type RerunPlan = { ok: true; text: string; mode: 'team' | 'ask' } | { ok: false; reason: string }
 

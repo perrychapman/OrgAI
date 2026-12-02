@@ -53,7 +53,9 @@ export interface HoldExtras {
 type SummaryFields = Pick<RunSummary, 'status' | 'pausedUntil' | 'pauseReason' | 'autoResume' | 'error'> & { hold?: MainRunHold }
 type PlanFields = Pick<RunPlan, 'status' | 'blockedReason'>
 
-const SAFE = 'Nothing is lost while it waits'
+/** The provider hold's generic error sentence from main (runtime/runHold.ts providerHold); the card title says the same. */
+const GENERIC_PROVIDER_ERROR = 'The provider could not be reached or answered with an error.'
+const SAFE ='Nothing is lost while it waits'
 const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const day = (at: number): string => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
@@ -118,8 +120,10 @@ function fromHold(h: MainRunHold, summary: SummaryFields, now: number): RunHoldV
     case 'provider': {
       const p = h.provider
       const facts: HoldFact[] = []
-      if (p?.connection) facts.push({ label: 'Connection', value: connectionLabel(p.connection) })
-      if (p?.lastOkAt) facts.push({ label: 'Last worked', value: day(p.lastOkAt) })
+      // One line for both ("Anthropic, last worked Dec 1, 08:42 PM"): two tiles cost a row of the short tray for no gain.
+      if (p?.connection && p.lastOkAt) facts.push({ label: 'Connection', value: `${connectionLabel(p.connection)}, last worked ${day(p.lastOkAt)}` })
+      else if (p?.connection) facts.push({ label: 'Connection', value: connectionLabel(p.connection) })
+      else if (p?.lastOkAt) facts.push({ label: 'Last worked', value: day(p.lastOkAt) })
       // The intro sentence is often the same text as the provider's answer; show it once.
       if (p?.error && !h.reason.toLowerCase().includes(p.error.trim().toLowerCase())) facts.push({ label: 'Last answer', value: p.error })
       // "Last worked" and "Since" are the same time when the run stopped on its first failure.
@@ -129,7 +133,8 @@ function fromHold(h: MainRunHold, summary: SummaryFields, now: number): RunHoldV
         word: 'Waiting',
         tone: 'waiting',
         title: p?.connection ? `Can't reach ${connectionLabel(p.connection)}` : "Can't reach the provider",
-        text: h.reason,
+        // The title already says it could not be reached: the generic first sentence is dropped, the way out stays.
+        text: p?.error && h.reason.startsWith(`${p.error} `) && p.error === GENERIC_PROVIDER_ERROR ? h.reason.slice(p.error.length + 1) : h.reason,
         facts,
         safe: SAFE,
         actions: h.actions

@@ -144,7 +144,7 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
 
   // Team section from the real chart, with plain permission words; Edit opens Team.
   const teamLine = clean(await page.locator('[data-testid=home-team-line]').innerText())
-  check(/^\d+ roles? · .+/.test(teamLine), `${tag}: team line reads "N roles · <permission words>"`, teamLine)
+  check(/^[A-Z][^·]+\.$/.test(teamLine), `${tag}: team line reads the permission words once, without the role count`, teamLine)
 
   // To-dos: only with open items; Run fills the New run box (never sends).
   check((await page.locator('[data-testid=home-todos]').count()) === 0, `${tag}: no to-do section while the list is empty`)

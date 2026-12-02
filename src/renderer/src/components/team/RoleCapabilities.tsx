@@ -186,18 +186,7 @@ export default function RoleCapabilities({
         <h3 className="side-section-title role-capabilities-title" id="role-capabilities-title">
           What it can use
         </h3>
-        <button
-          type="button"
-          className="link-btn ri-edit"
-          data-testid="role-use-edit"
-          aria-label={`Edit what ${role.name || 'this role'} can use`}
-          onClick={() => {
-            setEditingTools(true)
-            window.requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-testid=role-tool-group-read]')?.focus())
-          }}
-        >
-          Edit
-        </button>
+        {/* The Tools row below has the one Edit button; a second one in the header did the same thing. */}
       </div>
       {(chips.length > 0 || cannotEditFiles(role.tools)) && (
         <ul className="ri-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">

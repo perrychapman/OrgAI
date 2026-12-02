@@ -92,7 +92,10 @@ try {
   // method badge, ordering, filters, ranked search, live count, roving focus
   const easeText = async (id) => ((await tile(id).locator('[data-testid=connector-ease]').textContent()) ?? '').trim()
   check((await tile('notion').locator('[data-testid=connector-ease]').count()) === 0 && (await tile('notion').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'Notion shows the "Sign in" button and no duplicate method badge')
-  if ((await tile('gmail').count()) === 1) check((await easeText('gmail')) === 'Needs your own app', 'Gmail shows "Needs your own app"')
+  if ((await tile('gmail').count()) === 1) {
+    const grp = await tile('gmail').evaluate((el) => ({ group: el.closest('[data-testid=connector-group]')?.getAttribute('data-group'), title: el.closest('[data-testid=connector-group]')?.querySelector('.connector-group-title')?.textContent ?? '', badge: el.querySelectorAll('[data-testid=connector-ease]').length }))
+    check(grp.group === 'ownApp' && /Needs your own app/.test(grp.title) && grp.badge === 0, 'Gmail sits under "Needs your own app" without repeating it as a tile badge', JSON.stringify(grp))
+  }
   if ((await tile('deepwiki').count()) === 1) check((await easeText('deepwiki')) === 'No sign-in needed', 'DeepWiki shows "No sign-in needed"')
   check((await tile('github').locator('[data-testid=connector-action]').textContent())?.trim() === 'Add token', 'token tiles say "Add token"')
   check((await tile('notion').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'one-click tiles say "Sign in"')

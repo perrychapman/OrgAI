@@ -266,7 +266,7 @@ export function ConnectorGallery(): ReactElement {
                     )}
                     <ul className="connector-grid">
                       {s.items.map((info) => (
-                        <ConnectorTile key={info.connector.id} info={info} selected={info.connector.id === shown?.connector.id} onOpen={() => setOpenId(info.connector.id)} />
+                        <ConnectorTile key={info.connector.id} info={info} easeInTitle={(s.key === 'token' || s.key === 'ownApp') && !!s.title} selected={info.connector.id === shown?.connector.id} onOpen={() => setOpenId(info.connector.id)} />
                       ))}
                     </ul>
                   </section>

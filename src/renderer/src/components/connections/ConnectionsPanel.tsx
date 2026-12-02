@@ -340,10 +340,12 @@ function TierTable({ info, roleCounts }: { info: ConnectionInfo; roleCounts: Par
                     {t.automatic ? <span className="providers-tier-auto"> (automatic)</span> : null}
                   </dd>
                 </div>
-                <div>
-                  <dt>Roles</dt>
-                  <dd>{roles === 0 ? 'None' : `${roles} ${roles === 1 ? 'role' : 'roles'}`}</dd>
-                </div>
+                {roles > 0 && (
+                  <div>
+                    <dt>Roles</dt>
+                    <dd>{`${roles} ${roles === 1 ? 'role' : 'roles'}`}</dd>
+                  </div>
+                )}
               </dl>
             </li>
           )

@@ -239,3 +239,39 @@ strings; no CSS change.
   Screenshots: `%TEMP%\holdshots\before-*.png` and `after-*.png` (dark and light, both sizes).
 - Notifications rows: shorter master and per-kind descriptions, and "Turn on notifications first. Your choices are
   kept." Every row keeps its description and `aria-describedby`; "The run is not done." stays on the reply row.
+
+### QA walk 2 fixes (2026-12-01)
+
+Fixes for `docs/design/ux-review-copy-reduction-2.md`.
+
+- Run hold card: the primary action was below the tray's fold at both sizes. Fixed by making the card fit, not by moving
+  the action: DOM and keyboard order stay options, amount or note field, hint or error, then actions (the action applies
+  the chosen option, so a bar above the list would read backwards). Changes: provider Connection and Last worked are one
+  fact ("Anthropic, last worked ..."), the generic first sentence of the provider reason is dropped (the title says it;
+  "Retry, or choose another model." stays; an auth failure keeps its full text), card padding and gaps use the next
+  smaller tokens, tighter fact and option tiles, and `.frame-grid:has(> .frame-tray .run-hold)` lets the stage drop to
+  36% like an open question (`styles/layout.css`). The tray also gets a no-script scroll shadow on any edge with more
+  content (`.frame-tray` layered backgrounds), so a tray that still scrolls says so. Measured with
+  `[mock:provider-error]` (tray, card bottom, primary button bottom, in viewport px): 1280x800 before tray 512 to 800,
+  card 838, button 795 to 821, tray scrolls 50 px; after tray 510 to 800, card 788, button 749 to 775, no scroll.
+  1024x700 before tray 457 to 700, card 783, button 740 to 766, scrolls 95 px; after tray 410 to 700, card 688, button
+  649 to 675, no scroll. The usage-limit card measures the same. A budget card with the amount field is taller and may
+  still scroll a little (the shadow shows it); not measured. `e2e/run-hold.mjs` asserts the button is inside the tray at
+  both sizes.
+- Notifications, master off: the sentence is said once on the master row ("Off. Your choices below are kept for when
+  you turn it on."); each kind row keeps its own description and its switch shows the saved choice (disabled).
+  "When a run finishes" and "When a run fails" lost their descriptions (the title says it), so those two switches have
+  no `aria-describedby`. "Play a sound" stays enabled on purpose: it is a renderer chime (`useAttentionSound`) that
+  follows `playSound` and a new waiting decision only; it never reads the notifications setting.
+- Code Home: the Health card no longer repeats the branch (the strip has it); the Spend tile drops "no run this month"
+  under "No spend yet"; the Team tile line is the permission words only (the heading figure has the count). Engagement
+  dock note drops the roles and mode (the Team tile has them); the one-assistant line stays in Ask mode.
+- Team role editor: the header "Edit" link next to "What it can use" is gone; the Tools row keeps the one Edit button
+  ("Edit tools for <role>").
+- Still wordy: Limits lead, per-run row, "Warn me at" and the agent-count row shortened ("unknown price" stays in the
+  lead and the lead is still linked from the limit inputs); efficiency rows say "Too few runs" with one heading line
+  "Needs at least three runs."; the Tier table shows Roles only when a role uses the tier; tiles under "Needs a token"
+  and "Needs your own app" drop the method badge the section title says; Run it again note says only what is not carried
+  over; the New run "not enough finished runs" note is "Not enough finished runs to estimate." Not done: the Usage hero
+  "No runs in ... to compare." line (`e2e/usage-app.mjs` asserts it and the tile chip), the "Model tiers on <name>" heading
+  line, and the Usage chart hint (screen reader only).

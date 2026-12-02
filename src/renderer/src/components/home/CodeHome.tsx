@@ -22,7 +22,7 @@ import {
   runningLine,
   runningNow,
   safeSquareColor,
-  teamLine,
+  permissionWords,
   teamSummary,
   type RunningNowIn,
   type TodoHomeRow
@@ -139,7 +139,7 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
                   <span className="home-figure" title={spend.title} data-testid="home-spend-figure">
                     {spend.text}
                   </span>
-                  <span className="home-figure-note">{spend.empty ? 'no run this month' : `${spend.runs === 1 ? '1 run' : `${spend.runs} runs`} this month`}</span>
+                  {!spend.empty && <span className="home-figure-note">{spend.runs === 1 ? '1 run' : `${spend.runs} runs`} this month</span>}
                 </div>
                 {(spend.limitText || spend.projectionText) && <p className="home-summary">{[spend.limitText, spend.projectionText].filter(Boolean).join(' · ')}</p>}
                 {spend.typicalText && <p className="home-summary">A typical run costs {spend.typicalText}.</p>}
@@ -148,7 +148,7 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
             )}
 
             {health.length > 0 && (
-              <HomeSection title="health" testId="home-health" enter={0} note={git?.defaultBranch ? `${git.defaultBranch}` : undefined}>
+              <HomeSection title="health" testId="home-health" enter={0}>
                 <ul className="home-lines" aria-label="Health">
                   {health.map((h) => (
                     <li key={h.key} className="home-line" data-tone={h.tone}>
@@ -207,7 +207,11 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
                 </ul>
               )}
               <p className="home-summary" data-testid="home-team-line">
-                {teamLine(team.roleCount, project.permissionMode)}
+                {(() => {
+                  // The heading figure already says how many roles; the line says how they act.
+                  const words = permissionWords(project.permissionMode)
+                  return words.charAt(0).toUpperCase() + words.slice(1) + '.'
+                })()}
               </p>
             </HomeSection>
 
