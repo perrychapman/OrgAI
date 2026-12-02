@@ -1206,6 +1206,11 @@
      the label of a shorter chip draw over the next one. */
   min-width: auto;
 }
+/* The read-only Effort and Goal chips end in an ellipsis too (full text in the title) instead of being cut by the row's
+   scroll edge: a floor that holds the label and a few letters of the value. */
+.run-body[data-dock='open'] .live-composer-bar .run-settings-row > .run-chip--static {
+  min-width: calc(var(--space-16) * 2);
+}
 /* The model is the chip that matters most: it gives up room last, and keeps enough to name the model. */
 .run-body[data-dock='open'] .live-composer-bar .run-settings-row > .live-model-switch {
   flex-shrink: 1;

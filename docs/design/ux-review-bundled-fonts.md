@@ -57,6 +57,7 @@ auto-height text are not counted; see "Benign re-wraps").
 - Repro: ORGAI_MOCK=1, create a code project, start a run, Allow once, wait for the reports to finish, 1024x640.
 - Shots: `live-run-transcript-small-dark-default-NEW.png` vs `-OLD.png`.
 - Fix hint: let the tab row scroll with a visible affordance, or shorten "Transcript" or drop the tab padding at dock width < 300.
+- Fixed 2026-12-01: in the dock container rule (max-width 340, transcript.css) the compact tabs also take `padding-inline: var(--space-0h)`. Measured at 1024x640 default, dark and light: strip scrollWidth 289 -> 271 = clientWidth 271, Logs right edge 1014 of 1020. Large text still overflows (303 vs 271): the strip scrolls horizontally (already overflow-x auto, tabs stay keyboard reachable), Logs is partly cut at scroll position 0. Checked with a throwaway Playwright script on the mock; e2e/run-hold.mjs passes.
 
 ### S2. Team header count truncated to "4 ..." when the side panel is open
 
@@ -67,12 +68,14 @@ auto-height text are not counted; see "Benign re-wraps").
 - Repro: Team tab, open the Catalog tab of the side panel at 1600x1000.
 - Shots: `team-canvas-large-NEW.png` vs `-OLD.png`; measurements from `walk6.mjs`.
 - Fix hint: `flex-shrink: 0` and `white-space: nowrap` on `.team-header-count` (the title and count are pinned, the toolbar buttons to the right should yield first).
+- Fixed 2026-12-01: `.team-header-count` no longer shrinks or ellipsizes (`flex: 0 0 auto`); the container rule that hides it also applies from 800 to 1000 px of header, where the labelled buttons collide with it (at 984 px it overlapped them by 2 px). Measured at 1600x1000 with a panel open (header 984 px): count hidden, 327 px free before the buttons (was 25 px wide, "4 ..."); at 1024x640 (header 584) "4 roles" shows 39/39 px with 159 px free. The closed-panel 1600 header (about 1368 px) was not measured; by the rule it shows the count in full. The 1000 px bound was not re-measured at large text. e2e/team.mjs passes.
 
 ## Findings: minor (regression)
 
 All are cosmetic; the text is still reachable, nothing overlaps.
 
 1. Composer "Effort" chip clips its value: "Model defau" (old "Model default"). Live run composer, 1024x640, dark and light, default text. `live-run-transcript-small-dark-default-NEW.png`.
+   Fixed 2026-12-01: in the open dock the static Effort and Goal chips get a floor (`min-width: calc(var(--space-16) * 2)`, run.css) so the value ends in an ellipsis, and Effort has a title with the full value. Measured at 1024x640, dark and light, default and large: chip 128 px, value 78 px in 71 px (default), 91 in 66 (large), title "Effort: Model default". The row still scrolls for the chips to its right (by design). e2e/run-hold.mjs passes.
 2. Run header folds one chip earlier: the permission-mode chip "Go ahead within the rules" collapses to its shield icon and the "..." overflow count goes from 4 to 5. 1024x640, default text (all themes). The fold is by design, the new font just reaches it sooner. Same screenshot pair.
 3. Dock stats line wraps: "claude-opus-4-5  4.0k in / 151 out  $0.00789  34s  idle" now breaks cost onto a second line (two lines vs. old one-and-a-bit). 1024x640. Same pair.
 4. Org-chart node subtitle (mono) ellipsizes earlier: "orchestrator · opus-4..." and "implementer-1" clipped in the 76 px span (`rf__node-mock-report-1`). Live run canvas, both sizes and themes, default text. `live-run-small-dark-default.png`.
