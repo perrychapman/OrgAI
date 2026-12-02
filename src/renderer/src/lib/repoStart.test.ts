@@ -13,6 +13,7 @@ import {
   effectiveMode,
   emptyRepoFields,
   folderNameProblem,
+  followFolder,
   forkAvailability,
   forkPreview,
   forkResultLines,
@@ -296,6 +297,56 @@ describe('setupChoiceAnnouncement', () => {
   it('stays quiet when nothing changed', () => {
     expect(setupChoiceAnnouncement({ found: null, hasAgents: false, hadAgents: null, afterClone: false })).toBeNull()
     expect(setupChoiceAnnouncement({ found: 'x', hasAgents: true, hadAgents: true, afterClone: false })).toBeNull()
+  })
+})
+
+describe('followFolder (the folder name follows the address)', () => {
+  const parseOf = (text: string, suggestedFolder: string): { text: string; result: RepoSourceParse } => ({ text, result: { ...gh, suggestedFolder } as RepoSourceParse })
+  /** What the form does with a patch: a shallow merge into the fields. */
+  const apply = <T extends object>(fields: T, patch: object | null): T => (patch ? { ...fields, ...patch } : fields)
+
+  it('follows the address while the user has not typed a folder', () => {
+    const fields = emptyRepoFields('C:\\p')
+    const patch = followFolder(fields, { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: false })
+    expect(patch).toEqual({ folder: 'forkme' })
+    expect(apply(fields, patch).folder).toBe('forkme')
+    // Nothing to do once it already shows the name.
+    expect(followFolder(apply(fields, patch), { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: false })).toBeNull()
+  })
+
+  it('keeps a name typed before the parse lands, and never joins the two', () => {
+    const typed = { ...emptyRepoFields(), folder: 'forkme-1600-dark', folderEdited: true }
+    expect(followFolder(typed, { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: false })).toBeNull()
+    // The field has the cursor but nothing was typed yet: the late answer waits, it does not land under the caret.
+    expect(followFolder(emptyRepoFields(), { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: true })).toBeNull()
+    // Blur ends the editing: an untouched field takes the name then.
+    expect(followFolder(emptyRepoFields(), { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: false })).toEqual({ folder: 'forkme' })
+  })
+
+  it('drops an answer for an address that is no longer current: only the last parse applies', () => {
+    let fields = emptyRepoFields()
+    // The address went a/one, then a/two. The slow answer for a/one arrives after the one for a/two.
+    const two = parseOf('a/two', 'two')
+    const one = parseOf('a/one', 'one')
+    fields = apply(fields, followFolder(fields, { sourceText: 'a/two', parse: two, editing: false }))
+    expect(fields.folder).toBe('two')
+    expect(followFolder(fields, { sourceText: 'a/two', parse: one, editing: false })).toBeNull()
+    expect(followFolder(fields, { sourceText: 'a/two', parse: null, editing: false })).toBeNull()
+  })
+
+  it('does not follow a refused address, and empties the name when the address is cleared', () => {
+    const refused = { text: 'x', result: { ok: false, problem: 'Not a repository.' } as RepoSourceParse }
+    expect(followFolder(emptyRepoFields(), { sourceText: 'x', parse: refused, editing: false })).toBeNull()
+    const shown = { ...emptyRepoFields(), folder: 'forkme' }
+    expect(followFolder(shown, { sourceText: '', parse: null, editing: false })).toEqual({ folder: '' })
+    expect(followFolder({ ...shown, folderEdited: true }, { sourceText: '', parse: null, editing: false })).toBeNull()
+  })
+
+  it('writes the folder and nothing else, so a late answer cannot reset the mode, the source or the parent', () => {
+    const fields = { ...emptyRepoFields('C:\\p'), source: 'o/forkme', mode: 'fork' as const }
+    const patch = followFolder(fields, { sourceText: 'o/forkme', parse: parseOf('o/forkme', 'forkme'), editing: false })
+    expect(Object.keys(patch ?? {})).toEqual(['folder'])
+    expect(apply(fields, patch)).toEqual({ ...fields, folder: 'forkme' })
   })
 })
 

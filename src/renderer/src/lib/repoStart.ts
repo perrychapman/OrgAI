@@ -26,7 +26,25 @@ export function emptyRepoFields(parent = ''): RepoFields {
   return { source: '', mode: 'clone', parent, folder: '', folderEdited: false }
 }
 
-export const LAST_CLONE_PARENT_KEY = 'orgai.lastCloneParent'
+/**
+ * What the folder name field should become because of the address, or null for no change. The name follows the
+ * repository only while the user has not typed one, and never while the field is being edited (a value that changes
+ * under the caret turns a typed name into "<derived><typed>": CI run 46802965281, macOS). Only the parse of the address
+ * that is current counts; an answer for an earlier address is dropped. The patch holds the folder and nothing else, so
+ * the mode, the setup choice and the kind are never touched by a late answer.
+ */
+export function followFolder(
+  fields: Pick<RepoFields, 'folder' | 'folderEdited'>,
+  input: { sourceText: string; parse: { text: string; result: RepoSourceParse } | null; editing: boolean }
+): Pick<RepoFields, 'folder'> | null {
+  if (fields.folderEdited || input.editing) return null
+  if (!input.sourceText) return fields.folder ? { folder: '' } : null
+  const { parse } = input
+  if (!parse || parse.text !== input.sourceText || !parse.result.ok) return null
+  return parse.result.suggestedFolder !== fields.folder ? { folder: parse.result.suggestedFolder } : null
+}
+
+export const LAST_CLONE_PARENT_KEY ='orgai.lastCloneParent'
 
 type ParentStorage = Pick<Storage, 'getItem' | 'setItem'>
 
