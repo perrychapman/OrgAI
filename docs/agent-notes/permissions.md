@@ -46,8 +46,16 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
   - Permission card, project button: `PermissionCard.tsx` renders "Always allow in this project" only when `scopeCopy(...).project`
     exists (`showProjectButton`); it is absent when the answer would save nothing (a mode-only suggestion outside
     "Ask before risky actions", or only deny / malformed suggestions), and then no "saves nothing" sentence exists anywhere
-    (the Inbox, Live run and agent focus all render this one card; the TUI keys on `canScope` and is unchanged). Display
+    (the Inbox, Live run and agent focus all render this one card). Display
     only: main still narrows. Checked by `permissionCopy.test.ts` and the "only when it saves something" section of `e2e/permissions.mjs`.
+  - Terminal UI card (`src/cli/tui/decisions.ts`): key `a` follows the same rule through `projectScopeSentence`
+    (`permissionCopy.ts`: `scopeCopy(...).project` with a known mode; with an unknown mode a mode switch reads "may
+    switch") and is also hidden when `maxScope` is 'session' or 'once'. The confirmation question is that sentence
+    ("Always allow for project: stops asking for "npm test" commands in this project?", "... switches this project to
+    Edit freely, ask for commands?"), no longer "(saved to permission rules)". `TrayCard.projectMode` is the open
+    project's `permissionMode` for a run of that project (`selectors.ts`), unknown for another project's run. The sent
+    payload and the other keys are unchanged. Checked by `decisions.test.ts` and `DecisionTray.test.tsx`; the
+    rules-request card ("Always grant these rules for the project (saved to permission rules)?") is unchanged.
   - Verified by unit tests, the mock and e2e/permissions.mjs. Unverified live: additionalDirectories making cds and
     edits free, session setMode / addDirectories from canUseTool, the CLI's per-segment matching agreeing with ours,
     a restarted query picking up new additionalDirectories, Codex writable_roots and its file-approval wire shape.

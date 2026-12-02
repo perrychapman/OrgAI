@@ -144,6 +144,75 @@ describe('bindingsFor', () => {
     expect(bs.find((b) => b.key === 'n')?.text).toBe('optional')
   })
 
+  describe('permission: "a" Always allow for project', () => {
+    const modeOnly = { type: 'setMode', mode: 'acceptEdits', destination: 'session' } as const
+    const modeCard = (extra: Partial<TrayCard> = {}, req: Partial<PermissionRequest> = {}): TrayCard =>
+      tray('permission', permission({ suggestions: [modeOnly], ruleLabels: [], ...req }), 1, extra)
+    const a = (c: TrayCard) => bindingsFor(c).find((b) => b.key === 'a')
+    const ask = (c: TrayCard): string => confirmQuestion(c, a(c) as NonNullable<ReturnType<typeof a>>)
+
+    it('is offered for a savable rule on any project mode, and the question names the rule', () => {
+      for (const projectMode of [undefined, 'default', 'acceptEdits', 'auto', 'plan'] as const) {
+        const c = tray('permission', permission(), 1, projectMode ? { projectMode } : {})
+        expect(a(c)?.twoStep).toBe(true)
+        expect(ask(c)).toBe('Always allow for project: stops asking for "npm test" commands in this project?')
+      }
+      expect(ask(tray('permission', permission()))).not.toContain('saved to permission rules')
+    })
+
+    it('is offered for a mode-only card on "default", and the question names the mode switch', () => {
+      const c = modeCard({ projectMode: 'default' })
+      expect(keys(c)).toEqual(['y', 's', 'a', 'n', 'v'])
+      expect(ask(c)).toBe('Always allow for project: switches this project to Edit freely, ask for commands?')
+    })
+
+    it('is not offered for a mode-only card on any other mode (s and the rest stay)', () => {
+      for (const projectMode of ['acceptEdits', 'auto', 'dontAsk', 'plan', 'bypassPermissions'] as const) {
+        expect(keys(modeCard({ projectMode }))).toEqual(['y', 's', 'n', 'v'])
+      }
+    })
+
+    it('keeps a mode-only card with an unknown mode but does not promise the switch', () => {
+      const c = modeCard()
+      expect(keys(c)).toEqual(['y', 's', 'a', 'n', 'v'])
+      expect(ask(c)).toBe('Always allow for project: may switch this project to Edit freely, ask for commands?')
+    })
+
+    it('names a mode switch and a rule together, mode first', () => {
+      const c = tray('permission', permission({ suggestions: [modeOnly, ...(permission().suggestions ?? [])] }), 1, { projectMode: 'default' })
+      expect(ask(c)).toBe('Always allow for project: switches this project to Edit freely, ask for commands and stops asking for "npm test" commands in this project?')
+    })
+
+    it('is not offered when main limits the scope to session or once', () => {
+      expect(keys(tray('permission', permission({ maxScope: 'session' })))).toEqual(['y', 's', 'n', 'v'])
+      expect(keys(tray('permission', permission({ maxScope: 'once' })))).toEqual(['y', 's', 'n', 'v'])
+      expect(keys(modeCard({ projectMode: 'default' }, { maxScope: 'session' }))).not.toContain('a')
+    })
+
+    it('is not offered for deny-only or malformed suggestions', () => {
+      const deny = { type: 'addRules', behavior: 'deny', destination: 'session', rules: [{ toolName: 'Bash' }] }
+      expect(keys(tray('permission', permission({ suggestions: [deny as never] })))).not.toContain('a')
+      expect(keys(tray('permission', permission({ suggestions: [null as never, 'x' as never, {} as never] })))).not.toContain('a')
+      expect(keys(tray('permission', permission({ suggestions: 'nope' as never })))).not.toContain('a')
+    })
+
+    it('does not offer a key under a reference folder', () => {
+      expect(keys(tray('permission', permission({ referenceFolder: '/ref' })))).not.toContain('a')
+    })
+
+    it('clears hidden characters out of the rule text in the question', () => {
+      const evil = permission({ suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: 'ls‮\u001b[31m:*' }] }] })
+      const q = ask(tray('permission', evil))
+      expect(q).not.toContain('‮')
+      expect(q).not.toContain('\u001b')
+    })
+
+    it('does not change what a is sent as', () => {
+      const c = tray('permission', permission(), 1, { projectMode: 'default' })
+      expect(decisionFor(c, { kind: 'permission', act: 'allow-project' }).payload).toMatchObject({ decision: { behavior: 'allow', scope: 'project' } })
+    })
+  })
+
   it('permission: only y and n under a reference folder or without suggestions', () => {
     expect(keys(tray('permission', permission({ referenceFolder: '/ref' })))).toEqual(['y', 'n', 'v'])
     expect(keys(tray('permission', permission({ suggestions: [], ruleLabels: [] })))).toEqual(['y', 'n', 'v'])

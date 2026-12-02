@@ -364,6 +364,18 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
 }
 
 /**
+ * The "Always allow for project" sentence for a surface that may not know the project's permission mode (the terminal
+ * UI knows it only for a run of the project it has open). With a known mode this is `scopeCopy(...).project`. With an
+ * unknown mode a card whose project answer includes the mode switch keeps its sentence, but the switch is worded "may
+ * switch" (main makes it only from "Ask before risky actions"), so it never promises what main may not do. Absent when
+ * no mode could make the project answer save or switch anything.
+ */
+export function projectScopeSentence(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode): string | undefined {
+  if (projectMode) return scopeCopy(suggestions, projectMode).project
+  return scopeCopy(suggestions, 'default').project?.replace('switches this project to Edit freely', 'may switch this project to Edit freely')
+}
+
+/**
  * A card's rule chip: the label from main, whether it approves a whole tool, and whether it is broad (a whole tool or
  * every tool of an MCP server, "All tools of <server>"); broad chips get the attention tone.
  */

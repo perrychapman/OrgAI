@@ -39,7 +39,7 @@ import {
 } from './decisions'
 import { UNFOCUSED_HINT } from './keymap'
 import { styleFor, type Seg } from './panes/lines'
-import { truncateEnd } from './panes/text'
+import { textWidth, truncateEnd } from './panes/text'
 import { asciiOnly, glyphs, separatorFor, toneColor } from './theme'
 import { NEXT_CARDS_MAX, PROPOSAL_CARD_MAX_WIDTH } from './trayLayout'
 import type { DecisionTrayProps, InputEvent, KeyEvent, TrayCard } from './types'
@@ -575,7 +575,9 @@ export function DecisionTray(props: DecisionTrayProps & { compact?: boolean }) {
     const m = st.mode
     if (m.t === 'confirm' && top) {
       const keys = m.binding.key === 'y' ? 'y' : `${m.binding.key}/y`
-      return `${confirmQuestion(top, m.binding)} ${keys} to confirm${env.dumbTerminal ? ' (then Enter)' : ''}${sep}Esc cancels`
+      const tail = ` ${keys} to confirm${env.dumbTerminal ? ' (then Enter)' : ''}${sep}Esc cancels`
+      // A long question (a rule sentence) gives way, so the keys that answer it stay on the one row.
+      return `${truncateEnd(confirmQuestion(top, m.binding), Math.max(12, width - textWidth(tail) - 2), ell)}${tail}`
     }
     if (m.t === 'text') {
       const note = m.binding.act !== 'revise' && m.binding.act !== 'custom'

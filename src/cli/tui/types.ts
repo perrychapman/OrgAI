@@ -426,6 +426,11 @@ export type TrayCard = {
   projectKind?: ProjectKind
   /** The open project's saved roles, when this card's run belongs to it: what an org chart card without a run baseline is compared with. */
   savedRoles?: readonly Role[]
+  /**
+   * The open project's permission mode, when this card's run belongs to it (absent: unknown). Only the wording of
+   * "Always allow for project" reads it; main narrows the answer from the stored project whatever is shown.
+   */
+  projectMode?: PermissionMode
   /** Arrival order (TuiState.cardSeq at arrival). */
   arrivedSeq: number
   /** The agent the card is about (every card kind carries one) and its sanitized label. */
