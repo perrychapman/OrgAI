@@ -208,3 +208,11 @@ Architect to change the team", and `e2e/team.mjs` now asserts the hint. L2: the 
 its "Not available yet." note and `aria-describedby` back. L3: `docs/design/permissions.md` matches the current helper
 (one scope line) and the fallback sentence. L4: stale tier-word comment in `ConnectionsPanel.tsx` fixed; the
 `.providers-tier-word` rule in `styles/connections.css` is now unused (CSS held, not edited).
+
+### Code Home git facts (2026-12-01)
+
+The code Home stat strip and Health block repeated uncommitted files, remote state and unmerged branches. Now the strip
+owns healthy facts (`none`, `in step`, `N ahead`, a young unmerged count) and Health owns the ones that need attention
+(uncommitted files, behind the remote, unmerged branches 7 days or older); an attention fact leaves the strip. Logic in
+`lib/projectHomeGit.ts` (`gitAttention`), tests in `projectHomeGit.test.ts`, assertion in `e2e/home-checks.mjs`. No new
+strings; no CSS change.

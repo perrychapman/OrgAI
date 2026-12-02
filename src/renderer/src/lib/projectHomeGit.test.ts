@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { healthLines, mergedRows, nightlyBars, nightlySummary, normalizeGit, oldestText, repoStrip, shortAge } from './projectHomeGit'
+import { gitAttention, healthLines, mergedRows, nightlyBars, nightlySummary, normalizeGit, oldestText, repoStrip, shortAge } from './projectHomeGit'
 
 const NOW = new Date(2026, 10, 22, 12, 0).getTime()
 const H = 3_600_000
@@ -49,25 +49,53 @@ describe('normalizeGit', () => {
 })
 
 describe('repoStrip', () => {
+  const kv = (g: Parameters<typeof repoStrip>[0]) => repoStrip(g, '/w', NOW).map((i) => [i.key, i.value])
   it('always has the folder and adds the git facts it knows', () => {
     expect(repoStrip(null, 'C:\\Code\\app', NOW).map((i) => i.key)).toEqual(['folder'])
-    const items = repoStrip({ branch: 'main', lastMergeAt: NOW - 2 * H, unmerged: { count: 3 } }, '/work/app', NOW)
-    expect(items.map((i) => [i.key, i.value])).toEqual([
+    expect(kv({ branch: 'main', lastMergeAt: NOW - 2 * H, unmerged: { count: 3 } })).toEqual([
       ['branch', 'main'],
       ['merge', '2 h ago'],
       ['branches', '3'],
-      ['folder', '/work/app']
-    ])
-  })
-  it('says detached, the default branch, remote and uncommitted files only when answered', () => {
-    const items = repoStrip({ defaultBranch: 'main', ahead: 2, behind: 0, dirtyFiles: 0 }, '/w', NOW)
-    expect(items.map((i) => [i.key, i.value])).toEqual([
-      ['branch', 'detached'],
-      ['default', 'main'],
-      ['sync', '2 ahead'],
-      ['dirty', 'none'],
       ['folder', '/w']
     ])
+  })
+  it('clean repo: every healthy fact is in the strip', () => {
+    expect(kv({ branch: 'main', ahead: 0, behind: 0, dirtyFiles: 0, unmerged: { count: 0 } })).toEqual([
+      ['branch', 'main'],
+      ['sync', 'in step'],
+      ['dirty', 'none'],
+      ['branches', 'none'],
+      ['folder', '/w']
+    ])
+  })
+  it('ahead only is healthy and stays in the strip', () => {
+    expect(kv({ branch: 'main', ahead: 2, behind: 0 })).toContainEqual(['sync', '2 ahead'])
+  })
+  it('uncommitted changes and behind move to Health, not repeated in the strip', () => {
+    const keys = kv({ branch: 'main', ahead: 1, behind: 2, dirtyFiles: 4 }).map((i) => i[0])
+    expect(keys).not.toContain('dirty')
+    expect(keys).not.toContain('sync')
+  })
+  it('an old unmerged count moves to Health; a young one stays', () => {
+    expect(kv({ branch: 'm', unmerged: { count: 1, oldestAt: NOW - 9 * D } }).map((i) => i[0])).not.toContain('branches')
+    expect(kv({ branch: 'm', unmerged: { count: 1, oldestAt: NOW - 2 * D } }).map((i) => i[0])).toContain('branches')
+  })
+  it('says detached and the default branch only when answered', () => {
+    expect(kv({ defaultBranch: 'main' }).slice(0, 2)).toEqual([['branch', 'detached'], ['default', 'main']])
+  })
+  it('no git repository or still loading: only the folder, never a zero or "clean"', () => {
+    expect(kv(null)).toEqual([['folder', '/w']])
+    expect(kv(undefined)).toEqual([['folder', '/w']])
+    expect(kv({}).map((i) => i[0])).not.toContain('dirty')
+  })
+})
+
+describe('gitAttention', () => {
+  it('flags only what the repository said', () => {
+    expect(gitAttention(null, NOW)).toEqual({ dirty: false, behind: false, staleBranches: false })
+    expect(gitAttention({}, NOW)).toEqual({ dirty: false, behind: false, staleBranches: false })
+    expect(gitAttention({ dirtyFiles: 1, behind: 3, unmerged: { count: 2, oldestAt: NOW - 8 * D } }, NOW)).toEqual({ dirty: true, behind: true, staleBranches: true })
+    expect(gitAttention({ unmerged: { count: 2 } }, NOW).staleBranches).toBe(false)
   })
 })
 
@@ -77,21 +105,16 @@ describe('health lines', () => {
     expect(healthLines(null, [], NOW)).toEqual([])
     expect(healthLines({ branch: 'main' }, [sch('a', undefined)], NOW)).toEqual([])
   })
-  it('words the git facts with tones', () => {
-    const lines = healthLines({ defaultBranch: 'main', unmerged: { count: 3, oldestAt: NOW - 2 * D }, dirtyFiles: 4, ahead: 1, behind: 2 }, [], NOW)
+  it('is empty for a clean repo and for a young unmerged count (the strip owns those)', () => {
+    expect(healthLines({ unmerged: { count: 0 }, dirtyFiles: 0, ahead: 0, behind: 0 }, [], NOW)).toEqual([])
+    expect(healthLines({ unmerged: { count: 3, oldestAt: NOW - 2 * D }, ahead: 2, behind: 0 }, [], NOW)).toEqual([])
+  })
+  it('words the git facts that need attention, all warn', () => {
+    const lines = healthLines({ defaultBranch: 'main', unmerged: { count: 3, oldestAt: NOW - 9 * D }, dirtyFiles: 4, ahead: 1, behind: 2 }, [], NOW)
     expect(lines.map((l) => [l.key, l.value, l.tone])).toEqual([
-      ['unmerged', '3, oldest 2 days', 'muted'],
+      ['unmerged', '3, oldest 9 days', 'warn'],
       ['dirty', '4 files', 'warn'],
       ['sync', '1 ahead, 2 behind', 'warn']
-    ])
-    expect(healthLines({ unmerged: { count: 1, oldestAt: NOW - 9 * D } }, [], NOW)[0].tone).toBe('warn')
-  })
-  it('says clean states as ok', () => {
-    const lines = healthLines({ unmerged: { count: 0 }, dirtyFiles: 0, ahead: 0, behind: 0 }, [], NOW)
-    expect(lines.map((l) => [l.value, l.tone])).toEqual([
-      ['none', 'ok'],
-      ['none', 'ok'],
-      ['in step', 'ok']
     ])
   })
   it('adds a line per schedule that has run, failures bad', () => {
