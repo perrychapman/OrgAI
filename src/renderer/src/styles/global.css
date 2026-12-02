@@ -45,6 +45,32 @@
   font-display: swap;
 }
 
+/* Inter (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: body text via --font-sans. Upright and italic variable files. */
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/InterVariable-Italic.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* JetBrains Mono (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: code text via --font-mono. Upright only; italic is synthesized. */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/JetBrainsMono-Variable.ttf') format('truetype');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -87,6 +113,14 @@ h2,
 h3 {
   font-family: var(--font-display);
   letter-spacing: -0.01em;
+}
+
+/* Bare code elements follow the mono token (every existing code/pre/kbd rule is class-scoped and wins over this). */
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
 }
 
 ::selection {

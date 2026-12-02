@@ -95,7 +95,10 @@ this section says what the code does (checked by reading it on dev 2026-11-23). 
 below, "Live run view (UI overhaul)". Fixes after the first pass (walk findings, review rounds) are listed under "Later
 fixes that change the notes above".
 
-- **Foundation.** Glass tokens, the new palette, bundled Space Grotesk and the `data-glass` / `data-text-size` /
+- **Foundation.** Glass tokens, the new palette, bundled fonts (Space Grotesk headings, Inter body, JetBrains Mono code; local files in
+  `assets/fonts` with `PROVENANCE.md`, `@font-face` in `global.css`, so Windows and macOS draw the same faces; checked by
+  `tokens.test.ts`, the build and `document.fonts.check` in the built app on Windows; macOS rendering is unverified on a
+  Mac) and the `data-glass` / `data-text-size` /
   `data-density` / `data-activity-dots` switches are in `.orgai/ARCHITECTURE.md` "Theme layer". Shared pieces: `ui/Chip`
   (native `aria-pressed` button, class `ui-chip`), `Banner live`, `SettingsGallery`, `.kbd-hint`, motion classes
   `.motion-pulse / -breathe / -flow-v / -flow-h / -sheen / -lift / -rise`. Known limit: the tray's breathing dot stops

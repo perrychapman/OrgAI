@@ -40,6 +40,9 @@ What is bundled and loaded. Exactly one font file ships: `assets/fonts/SpaceGrot
 the 700 the UA gives `h3` and `strong`) are real instances of it; probing 400/500/600/700 gives four different renderings, so there
 is no faux bold. Everything else is the machine's own fonts:
 
+- Note 2026-12-01: the stacks below changed after this audit. `--font-sans` now starts with the bundled `'Inter'` and then
+  `'Segoe UI Variable Text'`; `--font-mono` starts with the bundled `'JetBrains Mono'` and gained macOS fallbacks; bare
+  `code, pre, kbd, samp` follow `--font-mono`. The measurements here describe the system stacks before that change.
 - `--font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif`. On this Windows 11 machine the first entry
   matches nothing (probe: `'Segoe UI Variable'` alone resolves to no face, while `'Segoe UI Variable Text'`, `Display` and `Small`
   do). So all 12 and 13 px text is drawn in the static Segoe UI Regular and Segoe UI Semibold cuts, never the variable optical-size
