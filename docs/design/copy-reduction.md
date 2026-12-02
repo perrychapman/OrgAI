@@ -107,7 +107,7 @@ shared copy modules. What changed:
   the always-allow receipt, proposal apply notes (org chart, schedules), the org chart effect line and roster note
   (`lib/proposalNext.ts`).
 - Run hold card: option details and the four confirmation bodies are two sentences at most; each still says it can
-  spend, that work is kept, and that project limits still apply. The paused text (`lib/runHold.ts`) is two short
+  spend and that work is kept; only the Add body (and the amount hint) also says project limits still apply. The paused text (`lib/runHold.ts`) is two short
   sentences.
 - Team role editor: the description hint (the placeholder says it), the root's "does not report" clause, the slug
   hint, the must-involve description (now "Saved on <manager>."); the `aria-describedby` to the deleted hint is gone.
@@ -257,6 +257,9 @@ strings; no CSS change.
 
 ### QA walk 2 fixes (2026-12-01)
 
+- Deliberate exception to "What not to change": `src/main/runtime/estimate.ts` (the run estimate sentence, "From your last
+  N similar runs ... Time is wall-clock time.") was shortened although it is main-process text.
+
 Fixes for `docs/design/ux-review-copy-reduction-2.md`.
 
 - Run hold card: the primary action was below the tray's fold at both sizes. Fixed by making the card fit, not by moving
@@ -290,3 +293,22 @@ Fixes for `docs/design/ux-review-copy-reduction-2.md`.
   over; the New run "not enough finished runs" note is "Not enough finished runs to estimate." Not done: the Usage hero
   "No runs in ... to compare." line (`e2e/usage-app.mjs` asserts it and the tile chip), the "Model tiers on <name>" heading
   line, and the Usage chart hint (screen reader only).
+
+### Review fixes 4 (2026-12-01)
+
+- M2: `PermissionCard.tsx` shows the session sentence in the glance (`perm-scope-session`) whenever there is no project
+  sentence, so compact mode, which hides the helper, still says what "Allow for session" does. The helper then shows the
+  once line, so the session sentence appears once. Tests: `e2e/permissions.mjs` no-rule card.
+- L1: a real project missing from the renderer store passes `modeUnknown` to `scopeCopy`; a mode-only card keeps "Always
+  allow in this project" with "may switch this project's permission mode". Virtual projects never get it. Test:
+  `permissionCopy.test.ts`.
+- L2: "Allow for session" needs a session sentence in both branches. Main's `applyAllowScope` returns the suggestions for a
+  session answer even when they only deny; unchanged.
+- L3: each Notifications kind switch describes itself with its own row description plus, with notifications off, the master
+  row's. `e2e/connections.mjs` checks every id resolves in both states.
+- L4: the per-run cost row reads "Pauses a run session at this estimated cost. Unknown price also stops it. Blank or 0: no
+  cap." (the per-run cap holds the session; the hold card can add budget).
+- L5: the hold confirmation bodies paragraph above is corrected (only Add says project limits apply).
+- L6: (a) `estimate.ts` named as an exception; (b) `e2e/permissions.mjs` messages use "Ask before risky actions"; (c) left
+  alone: the sticky `.decision-stepper` has no fixed height, so a token-only offset for the top scroll cue of `.frame-tray`
+  is not possible without script.

@@ -538,7 +538,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                         disabled={info.notifications === false}
                         label={title}
                         testId={`${key}-switch`}
-                        describedBy={description ? settingDescId(`notify-${key}-row`) : undefined}
+                        describedBy={[description ? settingDescId(`notify-${key}-row`) : '', info.notifications === false ? settingDescId('notifications-row') : ''].filter(Boolean).join(' ') || undefined}
                         onChange={(v) => patch({ [key]: v }, true)}
                       />
                     }

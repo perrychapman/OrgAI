@@ -195,11 +195,15 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   )
   const copy = useMemo(() => {
     if (sessionOnly) return sessionScopeCopy(request.suggestions, !!place)
-    return scopeCopy(canScope ? request.suggestions : undefined, project?.permissionMode)
-  }, [canScope, sessionOnly, place, request.suggestions, project?.permissionMode])
+    // A real project that is not in the store: its mode is unknown, so a mode-only card keeps its project button.
+    const modeUnknown = !project && !!projectId && !isVirtualProjectId(projectId)
+    return scopeCopy(canScope ? request.suggestions : undefined, project?.permissionMode, modeUnknown)
+  }, [canScope, sessionOnly, place, request.suggestions, project, projectId])
   const chips = canScope ? [...new Set(request.ruleLabels ?? [])].map(ruleChip).filter((c) => c.text) : []
   const projectText = (copy as { project?: string }).project
-  const effectText = sessionOnly ? copy.session : projectText ? projectEffectText(projectText) : undefined
+  // With no project button there is no project sentence, so the glance carries the session sentence (compact hides the helper).
+  const sessionGlance = sessionOnly || !projectText
+  const effectText = sessionGlance ? copy.session : projectEffectText(projectText as string)
   const place2 = location ? plainLocation(location.label) : null
   const showEffect = canScope && !!effectText
   // "Always allow in this project" only when it saves something (scopeCopy leaves `project` out otherwise).
@@ -228,7 +232,8 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         <>
           <ul className="decision-scopes" data-testid="perm-scopes">
             {/* The session line carries the extra fact; with no scope buttons, "this call only" is the only line. */}
-            {canScope && copy.session ? <li>{copy.session}</li> : <li>{copy.once}</li>}
+            {/* When the glance already shows the session sentence, it is not repeated here. */}
+            {canScope && copy.session && !sessionGlance ? <li>{copy.session}</li> : <li>{copy.once}</li>}
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (
@@ -244,7 +249,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </Button>
       }
       secondary={
-        canScope && (!sessionOnly || copy.session) ? (
+        canScope && !!copy.session ? (
           <>
             <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
               Allow for session
@@ -292,11 +297,11 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         {project && <FolderTrustCardLine project={project} />}
         {showEffect && (
           <div className="perm-effect">
-            <p className="perm-effect-text" data-testid={sessionOnly ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
+            <p className="perm-effect-text" data-testid={sessionGlance ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
               {effectText}
             </p>
             {chips.length > 0 && (
-              <ul className="perm-rule-chips" aria-label={sessionOnly ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
+              <ul className="perm-rule-chips" aria-label={sessionGlance ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
                 {chips.map((c) => (
                   <li
                     key={c.text}
