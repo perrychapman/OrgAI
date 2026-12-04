@@ -14,16 +14,18 @@
  * - Never on a headless (exec) run, a trust-restricted run or a run that cannot grant rules; never for OrgAI's own
  *   harness tools, the spawn tools or the agent-network tools.
  * - The rules are the narrowest existing suggestion (chooseSuggestions with no provider suggestions); every rule must be
- *   valid, not blanket, not too broad and not destructive. One exception, ASKABLE_FLAGGED_PREFIXES: `git push`, which the
- *   card shows flagged (RunManager flags it) because it is the GitHub action users most need and the narrowest rule there
- *   is. If any rule is refused, no card (a partial set would not cover the call).
+ *   valid, not blanket, not too broad and not destructive. One exception (plainPushRule): an EXACT rule for a plain
+ *   `git push [<remote> [<branch>]]` (no flags, refspecs, URLs or paths), which the card shows flagged (RunManager flags
+ *   it). Never a `git push` prefix rule: it would cover --force, --mirror, --delete, any URL and --receive-pack=<cmd>.
+ *   If any rule is refused, no card (a partial set would not cover the call).
  * - No loops, no fatigue: one card per rule set per run, a denied set is never asked again, at most one open card per
  *   agent, and at most DENIED_CALL_CARD_CAP cards per run.
  * - The provider's reason text is untrusted: control characters and escape sequences stripped, one line, bounded, and
- *   shown quoted as the provider's note, never as OrgAI's own words.
+ *   shown quoted as the provider's note, never as OrgAI's own words. The agent's command is agent-controlled: it is
+ *   cleaned the same way and always shown in quotes as the agent's command.
  */
-import { allowRuleStrings, chooseSuggestions, isBlanketAllowRule, isUnsafeAllowRule, segmentRulePrefix, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
-import { SHELL_TOOLS, isFreeCd, isValidRule, mcpServerOfRule, shellRulesFor, splitCommand, unwrapShellCommand } from './ruleMatch'
+import { allowRuleRefusal, allowRuleStrings, chooseSuggestions, isBlanketAllowRule, isUnsafeAllowRule, segmentRulePrefix, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
+import { SHELL_TOOLS, isFreeCd, isValidRule, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand } from './ruleMatch'
 
 /** Cards this harness raises for auto mode denials in one run; after that it only notes them. */
 export const DENIED_CALL_CARD_CAP = 12
@@ -31,6 +33,12 @@ export const DENIED_CALL_CARD_CAP = 12
 export const DENIAL_REASON_MAX = 200
 /** Longest call summary on a card or row (characters, after cleaning). */
 export const CALL_SUMMARY_MAX = 120
+/** Longest deny note from the user passed on to the agent and its lead (characters, after cleaning). */
+export const DENY_NOTE_MAX = 300
+/** Longest input field a PreToolUse sighting keeps (characters); a longer one keeps no rule (sightingOf). */
+export const SIGHTING_FIELD_MAX = 4096
+/** The only input fields a sighting keeps: the ones the rule, gate and summary code reads. Never file contents. */
+export const SIGHTING_FIELDS = ['command', 'url', 'file_path', 'notebook_path', 'path', 'pattern', 'query'] as const
 
 /**
  * Reason types that get a card. 'classifier' only. 'asyncAgent' (a background report's ask auto-denied because it has
@@ -39,9 +47,6 @@ export const CALL_SUMMARY_MAX = 120
  * a standing rule granted from a harness card would turn that per-call check into a blanket allow for later calls.
  */
 export const AUTO_DENIAL_REASON_TYPES: ReadonlySet<string> = new Set(['classifier'])
-
-/** Shell prefixes the card may offer although isUnsafeAllowRule flags them (the card shows them flagged). */
-export const ASKABLE_FLAGGED_PREFIXES: ReadonlySet<string> = new Set(['git push'])
 
 /** Tools that never get a card: spawning, agent messaging and session control (the harness tools go by prefix). */
 const OWN_TOOLS: ReadonlySet<string> = new Set([
@@ -74,13 +79,18 @@ export interface DeniedCallRun {
   suggest: SuggestOptions | null
   /** True when a deny gate that runs before every allow path (self-control) refuses this call; it never gets a card. */
   gateDenies?: (toolName: string, input: unknown) => boolean
+  /**
+   * The run is held for the user (interrupt, window-share cap, usage limit): no card is raised and no turn started; the
+   * quiet row says so.
+   */
+  held?: boolean
 }
 
 export type DeniedCallDecision =
   /** Not a denial OrgAI answers (another reason type, a run that cannot ask, its own tools): nothing is written. */
   | { kind: 'skip'; why: 'reason-type' | 'run' | 'own-tool' }
   /** A classifier denial with no card: one quiet harness row on the agent says why. */
-  | { kind: 'note'; why: 'no-rule' | 'cap' | 'denied' | 'asked' | 'open'; text: string }
+  | { kind: 'note'; why: 'no-rule' | 'cap' | 'denied' | 'asked' | 'open' | 'held'; text: string }
   /** Raise a card with these rules and this reason line. */
   | { kind: 'card'; key: string; rules: string[]; reason: string; summary: string }
 
@@ -114,23 +124,79 @@ export function cleanOneLine(text: unknown, max: number): string {
   return `${s.slice(0, Math.max(0, max - 1)).trimEnd()}…`
 }
 
-/** A bounded one-line summary of the call: `Bash: git push origin dev`, `WebFetch: https://x`, or the tool name. */
+/**
+ * A bounded one-line summary of the call with the agent's text quoted as data: `Bash "git push origin dev"`,
+ * `WebFetch "https://x"`, or the tool name alone. Double quotes inside the agent's text become single quotes, so the
+ * quote cannot be closed early.
+ */
 export function deniedCallSummary(toolName: string, input: unknown): string {
-  const tool = cleanOneLine(toolName, 80) || 'a tool'
+  const tool = cleanOneLine(toolName, 80).replace(/"/g, "'") || 'a tool'
   const i = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
   const detail = [i.command, i.url, i.file_path, i.notebook_path, i.path, i.pattern, i.query].find((v) => typeof v === 'string' && v.trim())
-  const text = detail ? `${tool}: ${cleanOneLine(detail, CALL_SUMMARY_MAX)}` : tool
-  return cleanOneLine(text, CALL_SUMMARY_MAX + 10)
+  return detail ? `${tool} "${cleanOneLine(detail, CALL_SUMMARY_MAX).replace(/"/g, "'")}"` : tool
 }
 
-/** The rule set's dedupe key (sorted, one per line). */
+/**
+ * The input a PreToolUse sighting keeps: only SIGHTING_FIELDS that are strings (never Write / Edit contents). A field
+ * longer than SIGHTING_FIELD_MAX is cut and `oversize` set: the adapter then offers no rule (a cut command or path is
+ * not the call), only the quiet row.
+ */
+export function sightingOf(input: unknown): { input: Record<string, string>; oversize: boolean } {
+  const i = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const out: Record<string, string> = {}
+  let oversize = false
+  for (const k of SIGHTING_FIELDS) {
+    const v = i[k]
+    if (typeof v !== 'string') continue
+    if (v.length > SIGHTING_FIELD_MAX) oversize = true
+    out[k] = v.slice(0, SIGHTING_FIELD_MAX)
+  }
+  return { input: out, oversize }
+}
+
+/**
+ * One rule's comparison form: trimmed, and a shell prefix rule written `X *` or `X:*` as `X:*` (the matcher reads both
+ * the same, ruleMatch.ts rulePrefix).
+ */
+export function normalizeRule(rule: string): string {
+  const r = rule.trim()
+  const m = /^(Bash|PowerShell)\((.*)\)$/.exec(r)
+  if (!m) return r
+  const prefix = rulePrefix(m[2])
+  return prefix !== null ? `${m[1]}(${prefix}:*)` : `${m[1]}(${m[2].trim()})`
+}
+
+/** The rule set's dedupe key (normalised, sorted, one per line). */
 export function ruleSetKey(rules: readonly string[]): string {
-  return [...new Set(rules)].sort().join('\n')
+  return [...new Set(rules.map(normalizeRule))].sort().join('\n')
 }
 
-function askableFlagged(rule: string): boolean {
-  const m = /^(?:Bash|PowerShell)\((.*):\*\)$/.exec(rule.trim())
-  return !!m && ASKABLE_FLAGGED_PREFIXES.has(m[1].trim())
+/** A git remote name: letters, digits, `_` and inner `-` only (no path, URL, `+`, `:`, `=`, `.` or leading `-`). */
+const PUSH_REMOTE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/
+/** A branch name: like a remote, plus inner `/` and `.` (never leading, doubled or after a `/`), no trailing `/` or `.`. */
+const PUSH_BRANCH = /^[A-Za-z0-9_](?:[A-Za-z0-9_-]|[/.](?=[A-Za-z0-9_]))*$/
+
+/**
+ * The exact push command of a plain push segment (`git push`, `git push origin`, `git push origin feature/x`), else
+ * null. Words are split on single spaces only: any other whitespace, a flag (`-f`, `--force`, `--mirror`, `--delete`,
+ * `--receive-pack=<cmd>`, `--exec=<cmd>`), a refspec (`a:b`, `:b`, `+b`), a URL or path remote, quoting, escapes or a
+ * third word refuses it. The rule offered is the exact command (ruleMatch.ts matches exact rules by body === segment),
+ * so it never covers the same push with a flag added or to another remote.
+ */
+export function plainPushCommand(segment: string): string | null {
+  const s = segment.trim()
+  const words = s.split(' ')
+  if (words.some((w) => !w) || words[0] !== 'git' || words[1] !== 'push' || words.length > 4) return null
+  const [, , remote, branch] = words
+  if (remote !== undefined && !PUSH_REMOTE.test(remote)) return null
+  if (branch !== undefined && !PUSH_BRANCH.test(branch)) return null
+  return s
+}
+
+/** True for `Bash(<plain push>)` / `PowerShell(<plain push>)`: the one flagged rule an auto mode card may offer. */
+export function isPlainPushRule(rule: string): boolean {
+  const m = /^(?:Bash|PowerShell)\((.*)\)$/.exec(rule.trim())
+  return !!m && m[1] === m[1].trim() && plainPushCommand(m[1]) === m[1]
 }
 
 /** True when a rule may be offered on an auto mode card. */
@@ -138,12 +204,12 @@ function offerable(rule: string): boolean {
   if (!isValidRule(rule) || isBlanketAllowRule(rule) || tooBroadRuleRefusal(rule) !== null) return false
   // Never the harness's own server, wholesale or by tool.
   if (/^mcp__orgai(?:__|$)/i.test(rule.trim()) || mcpServerOfRule(rule) === 'orgai') return false
-  return !isUnsafeAllowRule(rule) || askableFlagged(rule)
+  return !isUnsafeAllowRule(rule) || isPlainPushRule(rule)
 }
 
 /**
  * Shell rules for the command: the usual per-segment prefixes (shellRuleContents through chooseSuggestions), else the
- * same with an askable flagged prefix (`git push`) allowed for its segments. All or nothing, and the set must cover the
+ * same with an exact rule for each plain push segment (plainPushCommand). All or nothing, and the set must cover the
  * command under the matcher (shellRulesFor), so a granted set always lets this exact call through the hook.
  */
 function shellCandidates(toolName: string, command: string, opts: SuggestOptions): string[] {
@@ -154,14 +220,10 @@ function shellCandidates(toolName: string, command: string, opts: SuggestOptions
   for (const segment of splitCommand(unwrapShellCommand(command))) {
     if (!segment) return []
     if (isFreeCd(segment, shellOpts)) continue
-    let prefix = segmentRulePrefix(toolName, segment)
-    if (!prefix) {
-      const words = segment.trim().split(/\s+/)
-      const flagged = `${words[0] ?? ''} ${words[1] ?? ''}`
-      if (!ASKABLE_FLAGGED_PREFIXES.has(flagged)) return []
-      prefix = flagged
-    }
-    const rule = `${toolName}(${prefix}:*)`
+    const prefix = segmentRulePrefix(toolName, segment)
+    const push = prefix ? null : plainPushCommand(segment)
+    if (!prefix && !push) return []
+    const rule = prefix ? `${toolName}(${prefix}:*)` : `${toolName}(${push})`
     if (!out.includes(rule)) out.push(rule)
   }
   if (!out.length) return []
@@ -183,16 +245,19 @@ export function deniedCallRules(toolName: string, input: unknown, opts: SuggestO
   return rules
 }
 
-/** The card's reason line: OrgAI's words, then the provider's note quoted as data. */
+/**
+ * The card's reason line: OrgAI's words, the agent's command quoted and labelled as the agent's, then the provider's note
+ * quoted as data. `summary` is deniedCallSummary's (its agent text is already quoted).
+ */
 export function deniedCallReason(agentName: string, summary: string, providerReason?: string): string {
-  const who = cleanOneLine(agentName, 60) || 'An agent'
+  const who = cleanOneLine(agentName, 60).replace(/"/g, "'") || 'An agent'
   const note = cleanOneLine(providerReason, DENIAL_REASON_MAX).replace(/"/g, "'")
-  return `Auto mode blocked this call. ${who} needs it to continue: ${summary}.${note ? ` Auto mode's note (provider text, not OrgAI's): "${note}"` : ''}`
+  return `Auto mode blocked this call. ${who} asked to run ${summary} (the agent's command, quoted as written).${note ? ` Auto mode's note (provider text, not OrgAI's): "${note}"` : ''}`
 }
 
 /** Per-run state: which rule sets were asked, denied or are open, and how many cards were raised. */
 export class DeniedCallLedger {
-  /** Rule set key -> 'open' | 'granted' | 'denied'. */
+  /** Rule set key (ruleSetKey) -> 'open' | 'granted' | 'denied'. */
   readonly sets = new Map<string, 'open' | 'granted' | 'denied'>()
   /** Agent id -> the key of its open card. */
   readonly openByAgent = new Map<string, string>()
@@ -211,17 +276,24 @@ export class DeniedCallLedger {
     if (this.openByAgent.get(agentId) === key) this.openByAgent.delete(agentId)
   }
 
-  /** The state of the card whose rules include every one of `rules` (an agent's own request for them), if any. */
+  /**
+   * Whether an agent's own request_permission_rules for `rules` repeats a card OrgAI raised: the state of a set equal to
+   * the request (any state), else of an open or granted set that contains every requested rule. Never because the
+   * request is a subset of a denied set: a narrower request after a denial is a new question for the user. Rules are
+   * compared normalised (normalizeRule: `Bash(npm test *)` is `Bash(npm test:*)`).
+   */
   stateCovering(rules: readonly string[]): 'open' | 'granted' | 'denied' | undefined {
-    const want = [...new Set(rules.map((r) => r.trim()))]
+    const want = [...new Set(rules.map(normalizeRule).filter(Boolean))]
     if (!want.length) return undefined
-    let found: 'open' | 'granted' | 'denied' | undefined
+    const equal = this.sets.get(ruleSetKey(want))
+    if (equal) return equal
+    let found: 'open' | 'granted' | undefined
     for (const [key, state] of this.sets) {
+      if (state === 'denied') continue
       const have = new Set(key.split('\n'))
       if (!want.every((r) => have.has(r))) continue
-      // A denial wins over anything else, then an open card.
-      if (state === 'denied') return 'denied'
-      if (state === 'open' || !found) found = state
+      if (state === 'open') return 'open'
+      found = state
     }
     return found
   }
@@ -235,7 +307,10 @@ export function decideDeniedCall(call: DeniedCall, run: DeniedCallRun, ledger: D
     return { kind: 'skip', why: 'own-tool' }
   }
   const summary = deniedCallSummary(call.toolName, call.toolInput)
-  const blocked = `Auto mode blocked ${summary}.`
+  const blocked = `Auto mode blocked the agent's call ${summary}.`
+  if (run.held) {
+    return { kind: 'note', why: 'held', text: `${blocked} The run is paused for you, so OrgAI did not ask; add a rule in the rules panel if the call is needed.` }
+  }
   const rules = run.suggest && !run.gateDenies?.(call.toolName, call.toolInput) ? deniedCallRules(call.toolName, call.toolInput, run.suggest) : []
   if (!rules.length) return { kind: 'note', why: 'no-rule', text: `${blocked} No rule could be offered for it, so OrgAI did not ask.` }
   const key = ruleSetKey(rules)
@@ -252,23 +327,48 @@ export function decideDeniedCall(call: DeniedCall, run: DeniedCallRun, ledger: D
   return { kind: 'card', key, rules, summary, reason: deniedCallReason(call.agentName ?? '', summary, call.reason) }
 }
 
+export type DeniedCallAnswer = { behavior: 'grant'; scope: 'run' | 'project' } | { behavior: 'deny'; message?: string }
+
+/** The user's deny note as quoted data (one line, at most DENY_NOTE_MAX, double quotes turned single), or ''. */
+export function denyNoteText(answer: DeniedCallAnswer): string {
+  if (answer.behavior !== 'deny') return ''
+  const note = cleanOneLine(answer.message, DENY_NOTE_MAX).replace(/"/g, "'")
+  return note ? ` The user's note: "${note}"` : ''
+}
+
+/**
+ * Where a grant is in force, truthfully. A run grant: "this run only". A project grant: RunManager writes the rules to
+ * the settings file, but a rule allowRuleRefusal refuses (a plain push rule: isUnsafeAllowRule classes `git push` as
+ * destructive) is dropped on every later read (listRules / readableRule), so it is in force for this run only.
+ */
+export function grantScopeText(rules: readonly string[], scope: 'run' | 'project'): string {
+  const listed = rules.join(', ')
+  if (scope === 'run') return `${listed} (this run only)`
+  const kept = rules.filter((r) => allowRuleRefusal(r) === null)
+  const runOnly = rules.filter((r) => allowRuleRefusal(r) !== null)
+  const runOnlyText = `${runOnly.join(', ')}, granted for this run (OrgAI does not keep push rules for a project)`
+  if (!runOnly.length) return `${listed} (saved for this project)`
+  if (!kept.length) return runOnlyText
+  return `${kept.join(', ')} (saved for this project) and ${runOnlyText}`
+}
+
 /** The harness message for the agent that was blocked, once the user answered its card. */
-export function deniedCallAnswerText(rules: readonly string[], summary: string, decision: { behavior: 'grant'; scope: 'run' | 'project' } | { behavior: 'deny'; message?: string }): string {
+export function deniedCallAnswerText(rules: readonly string[], summary: string, decision: DeniedCallAnswer): string {
   const listed = rules.join(', ')
   if (decision.behavior === 'grant') {
-    return `Harness: auto mode blocked your call (${summary}). The user allowed ${listed} ${decision.scope === 'project' ? '(saved for this project)' : '(this run only)'}. Retry the blocked call now.`
+    return `Harness: auto mode blocked your call ${summary}. The user allowed ${grantScopeText(rules, decision.scope)}. Retry the blocked call now.`
   }
   return (
-    `Harness: auto mode blocked your call (${summary}) and the user denied ${listed}. Do not retry the call or work around the denial; ` +
-    'find another route, or report the block (mark_blocked if you are the orchestrator, a message to your lead otherwise).'
+    `Harness: auto mode blocked your call ${summary} and the user denied ${listed}. Do not retry the call or work around the denial; ` +
+    `find another route, or report the block (mark_blocked if you are the orchestrator, a message to your lead otherwise).${denyNoteText(decision)}`
   )
 }
 
 /** The harness message to the orchestrator about a report's card, once the user answered it. */
-export function deniedCallLeadText(agentName: string, rules: readonly string[], summary: string, granted: boolean): string {
-  const who = cleanOneLine(agentName, 60) || 'A report'
+export function deniedCallLeadText(agentName: string, rules: readonly string[], summary: string, decision: DeniedCallAnswer): string {
+  const who = cleanOneLine(agentName, 60).replace(/"/g, "'") || 'A report'
   const listed = rules.join(', ')
-  return granted
-    ? `Harness: auto mode blocked a call by ${who} (${summary}); the user allowed ${listed}. ${who} is told at its next step; if it already reported back, the call can be retried now (by it through SendMessage, or by another agent).`
-    : `Harness: auto mode blocked a call by ${who} (${summary}) and the user denied ${listed}. Do not retry it or work around the denial; find another route or report the block.`
+  return decision.behavior === 'grant'
+    ? `Harness: auto mode blocked the call ${summary} by ${who}; the user allowed ${grantScopeText(rules, decision.scope)}. ${who} is told at its next step; if it already reported back, the call can be retried now (by it through SendMessage, or by another agent).`
+    : `Harness: auto mode blocked the call ${summary} by ${who} and the user denied ${listed}. Do not retry it or work around the denial; find another route or report the block.${denyNoteText(decision)}`
 }

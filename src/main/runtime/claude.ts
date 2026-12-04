@@ -32,7 +32,7 @@ import {
   type SDKUserMessage,
   type Query
 } from '@anthropic-ai/claude-agent-sdk'
-import { DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall } from './deniedCalls'
+import { DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall, sightingOf } from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
 import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
@@ -1585,7 +1585,7 @@ export class ClaudeSession implements RuntimeSession {
    * DENIED_CALL_SIGHTINGS kept). The SDK's permission_denied message names the reason type but not the input; this
    * supplies the input, the agent and its cwd for the card's rule.
    */
-  private deniedSightings = new Map<string, { toolName: string; input: Record<string, unknown>; agentId: string; cwd: string }>()
+  private deniedSightings = new Map<string, { toolName: string; input: Record<string, string>; oversize: boolean; agentId: string; cwd: string }>()
   /** Which auto mode rule sets were asked, answered or are open in this run, and how many cards were raised. */
   private deniedLedger = new DeniedCallLedger()
   /** Report agent id -> answers to its auto mode cards, delivered as PreToolUse additionalContext on its next call. */
@@ -3345,8 +3345,13 @@ export class ClaudeSession implements RuntimeSession {
         headless: !!this.ctx.run.overrides?.execMode,
         trustRestricted: isTrustRestrictedRun(this.ctx.run),
         canAsk: typeof this.ctx.requestPermissionRules === 'function',
-        suggest: seen ? this.suggestOptions(toolName, cwd) : null,
-        gateDenies: (tool, input) => this.selfControlled(tool, input, cwd)
+        // A cut field (sightingOf) is not the call: no rule, only the quiet row.
+        suggest: seen && !seen.oversize ? this.suggestOptions(toolName, cwd) : null,
+        gateDenies: (tool, input) => this.selfControlled(tool, input, cwd),
+        // Held for the user (interrupt, window-share cap; the same test every harness notice uses, holdNotice) or on a
+        // usage limit (RunManager's limitHold; the session ends at the next result): a card would be an open decision
+        // on a paused run, so the quiet row only.
+        held: this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
       },
       this.deniedLedger
     )
@@ -3383,7 +3388,7 @@ export class ClaudeSession implements RuntimeSession {
     const granted = d?.behavior === 'grant'
     this.deniedLedger.answered(agentId, key, granted)
     if (this.ending || this.abort.signal.aborted) return
-    const decision: PermissionRuleDecision = granted ? d : { behavior: 'deny' }
+    const decision: PermissionRuleDecision = granted ? d : { behavior: 'deny', ...(d && 'message' in d && typeof d.message === 'string' ? { message: d.message } : {}) }
     const text = deniedCallAnswerText(rules, summary, decision)
     const short = granted ? `Allowed ${rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${rules.join(', ')}: the call auto mode blocked stays blocked.`
     const tell = (message: string, row: string): void => {
@@ -3398,7 +3403,7 @@ export class ClaudeSession implements RuntimeSession {
     this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
     if (a && a.state !== 'done' && a.state !== 'error') this.deniedAnswers.set(agentId, [...(this.deniedAnswers.get(agentId) ?? []), text])
     const name = a?.name ?? 'A report'
-    tell(deniedCallLeadText(name, rules, summary, granted), `${name}: ${short}`)
+    tell(deniedCallLeadText(name, rules, summary, decision), `${name}: ${short}`)
   }
 
   /** PreToolUse refusal for an agent's request_permission_rules that an auto mode card already covers, else undefined. */
@@ -3728,8 +3733,10 @@ export class ClaudeSession implements RuntimeSession {
       if (harness) return hookAllow('OrgAI harness tool')
       // Every deny gate above let this call through: should auto mode's classifier deny it next, the permission_denied
       // message finds the input here (permissionDenied). Spawns returned above and never get an auto mode card.
+      // Only the capped fields the rule and summary code reads (sightingOf), never Write / Edit contents; PostToolUse
+      // drops the sighting of a call that ran.
       if (this.deniedSightings.size >= DENIED_CALL_SIGHTINGS) this.deniedSightings.delete(this.deniedSightings.keys().next().value!)
-      this.deniedSightings.set(input.tool_use_id, { toolName: input.tool_name, input: toolInput, agentId, cwd: hookCwd })
+      this.deniedSightings.set(input.tool_use_id, { toolName: input.tool_name, ...sightingOf(toolInput), agentId, cwd: hookCwd })
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
       // grants), an edit whose every file is inside the chat's folder (quick/sessionEdits.ts; never .git, .claude, other
       // protected folders or config files, judged lexically and by real path) needs no card once the user answered
@@ -3792,6 +3799,8 @@ export class ClaudeSession implements RuntimeSession {
     const postToolUse: HookCallback = async (raw) => {
       const input = raw as PostToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      // The call ran: auto mode did not block it, so its sighting is not needed (deniedSightings).
+      this.deniedSightings.delete(input.tool_use_id)
       const gated = this.gatedSkillCalls.get(input.tool_use_id)
       if (gated) {
         this.gatedSkillCalls.delete(input.tool_use_id)

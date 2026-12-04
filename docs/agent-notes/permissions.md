@@ -126,7 +126,10 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     0.3.331 `sdk.d.ts`), which carries `decision_reason_type`, `decision_reason`, `agent_id` and `tool_use_id` but no
     input. The input, agent and cwd come from the call's PreToolUse sighting (`deniedSightings`, newest 200, keyed by
     tool_use id), recorded only after every PreToolUse deny gate let the call through (spawns and harness tools are
-    never recorded). No sighting: no rule is offered. The `PermissionDenied` hook is not used: it lacks the reason type,
+    never recorded). A sighting keeps only `sightingOf`'s fields (command, url, file_path, notebook_path, path, pattern,
+    query; strings only, never Write / Edit contents), each at most 4096 chars; a longer one is cut and marks the
+    sighting `oversize`, which offers no rule. PostToolUse deletes the sighting of a call that ran. No sighting: no rule
+    is offered. The `PermissionDenied` hook is not used: it lacks the reason type,
     and blocking in it for a user answer would rely on hook timeouts nobody has verified. So the card is raised
     asynchronously; the denial reaches the model as usual and the answer follows. Checked from the typings only; that
     the CLI emits the message for classifier denials in OrgAI's setup (canUseTool present) is UNVERIFIED live, and the
@@ -140,35 +143,70 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     session-control tools, or a call the self-control gate refuses. Rules: `chooseSuggestions` with no provider
     suggestions (per-segment shell prefixes, `mcp__<server>` for user-configured servers, exact tool rules for
     agent-installed ones, the bare name for other tools, never an edit rule); every rule must be valid, not blanket, not
-    too broad and not destructive, except `git push` (`ASKABLE_FLAGGED_PREFIXES`), offered as `Bash(git push:*)` and
-    shown flagged by RunManager; the set must cover the command under the matcher. Otherwise no card.
+    too broad and not destructive. One exception (review fix 2026-12-04, High): a plain push gets an EXACT rule
+    (`plainPushCommand` / `isPlainPushRule`): `git push`, `git push <remote>` or `git push <remote> <branch>`, words
+    split on single spaces, the remote letters / digits / `_` / inner `-` only, the branch the same plus inner `/` and
+    `.` (never leading, doubled or trailing). Anything else (a flag such as `-f`, `--force`, `--force-with-lease`,
+    `--mirror`, `--delete`, `--receive-pack=<cmd>`, `--exec=<cmd>`; a refspec `a:b`, `:b`, `+b`; a URL or path remote;
+    quoting, escapes, odd spacing, a third word) gets no card. Never a `git push` prefix rule: `Bash(git push:*)` would
+    cover all of those. Exact rules match by body === segment (ruleMatch.ts), so a granted `Bash(git push origin dev)`
+    never allows `git push origin dev --force` or `git push other dev`. RunManager shows the rule flagged. The set must
+    cover the command under the matcher. Otherwise no card.
   - Fatigue limits: one card per rule set per run, a denied set is never asked again, one open card per agent,
     `DENIED_CALL_CARD_CAP` 12 cards per run. A classifier denial with no card writes one quiet harness row on the agent
-    ("Auto mode blocked Bash: rm -rf build. No rule could be offered for it, so OrgAI did not ask.", or the denied /
-    already asked / card open / cap variants). An agent's own `request_permission_rules` for rules an auto mode card
-    covers is refused at PreToolUse (open: wait for the answer; denied: do not retry; granted: retry).
-  - Card text: "Auto mode blocked this call. <agent> needs it to continue: <tool>: <command, one line, at most 120
-    chars>. Auto mode's note (provider text, not OrgAI's): "<reason>"". The provider reason is untrusted: ANSI / OSC
-    sequences, C0 / C1 controls, zero-width and bidi characters removed, one line, at most 200 chars, double quotes
-    turned into single ones. One info log line per raised card ("Asked the user about a call auto mode blocked for
-    <agent>: <rules>").
+    ("Auto mode blocked the agent's call Bash "rm -rf build". No rule could be offered for it, so OrgAI did not ask.",
+    or the denied / already asked / card open / cap / held variants). An agent's own `request_permission_rules` is
+    refused at PreToolUse (`stateCovering`) only when its set equals a set an auto mode card asked about (open: wait;
+    denied: do not retry; granted: retry) or is a subset of an open or granted set; never because it is a subset of a
+    denied set (a narrower request after a denial is a new question for the user). Rules are compared normalised
+    (`normalizeRule`: `Bash(npm test *)` is `Bash(npm test:*)`, trimmed).
+  - Held runs: while the session is held for the user (interrupt, window-share cap; the same test every harness notice
+    uses), on a usage limit (the adapter's `limited`, RunManager's `limitHold`) or ending, no card is raised and no turn
+    started; the quiet row says "The run is paused for you, so OrgAI did not ask; add a rule in the rules panel if the
+    call is needed." An answer to a card raised before the hold goes through `holdNotice` (kept for the user's next
+    message), as before.
+  - Card text: "Auto mode blocked this call. <agent> asked to run <tool> "<command, one line, at most 120 chars>" (the
+    agent's command, quoted as written). Auto mode's note (provider text, not OrgAI's): "<reason>"". The agent's
+    command and the provider reason are untrusted: ANSI / OSC sequences, C0 / C1 controls, zero-width and bidi
+    characters removed, one line, bounded (command 120, reason 200 chars), double quotes turned into single ones so the
+    quote cannot be closed early. Every harness message quotes the command the same way (`<tool> "<command>"`). One info
+    log line per raised card ("Asked the user about a call auto mode blocked for <agent>: <rules>").
   - Answer: a grant is a run (or project) rule that RunManager puts in `allowedRules()` before the promise resolves, so
     the retried call is allowed by the PreToolUse rule allow, after every deny gate (self-control, build config,
     reference folders, MCP grants, Skill gate...). The root gets a harness message (`notifyOrchestrator`; held runs keep
     it for the user's next message): "The user allowed <rules> (this run only). Retry the blocked call now." or "...
-    denied ... Do not retry the call or work around the denial". A report gets the same text as PreToolUse
-    `additionalContext` on its next tool call (UNVERIFIED live that it reaches the subagent; SubagentStart and
-    PostToolUse additionalContext are verified, sdk-facts.md) plus a row, and its orchestrator a harness message.
-  - Checked by `deniedCalls.test.ts` (every rule above, sanitising), `claude.test.ts` "auto mode denials" (fake
-    query: card for classifier, none for mode / rule / asyncAgent / missing type, exec runs or no requestPermissionRules,
-    quiet rows, dedupe and no re-ask after deny, the agent's own re-ask refused, the cap, a report's answer on its next
-    call, grant then PreToolUse allow, and granted rules never letting an `orgai` command or a control-file path past
-    the self-control gate), `mock.test.ts` "[mock:auto-denied]" and the auto mode section of `e2e/permissions.mjs`.
-    Live Claude behaviour (whether and when the CLI sends the message, the model retrying after the harness message,
-    hook additionalContext on a subagent's call) is UNVERIFIED; no smoke script was run (it would spend tokens).
+    denied ... Do not retry the call or work around the denial ... The user's note: "<note>"" (the user's deny message,
+    cleaned to one line, at most 300 chars, quotes made single; left out when empty). A report gets the same text as
+    PreToolUse `additionalContext` on its next tool call (UNVERIFIED live that it reaches the subagent; SubagentStart
+    and PostToolUse additionalContext are verified, sdk-facts.md) plus a row, and its orchestrator a harness message
+    with the same scope wording and note.
+  - Scope of a push grant: the rules card has no scope cap (`PermissionRuleRequest` has no `maxScope`), so the user may
+    answer "for this project". RunManager.decideRules then writes the exact push rule to the settings file, but
+    `isUnsafeAllowRule` classes `git push` as destructive, so `readableRule` / `listRules` drop it on every later read:
+    it is in force for this run only. The answer text says so (`grantScopeText`): "granted for this run (OrgAI does not
+    keep push rules for a project)"; other rules in the same set say "(saved for this project)". OPEN: a `maxScope` on
+    rule cards (shared types, RunManager, renderer and TUI cards) so a push card offers run scope only and nothing is
+    written to the file; routed by the lead, not done in the adapter.
+  - Checked by `deniedCalls.test.ts` (every rule above: plain push forms get the exact rule, 37 flag / refspec / URL /
+    path / quoting / spacing forms get none, a granted exact rule never covers `--force` or another remote, stateCovering
+    equal / subset / normalised, held note, sightings capped, scope and deny-note texts, sanitising), `claude.test.ts`
+    "auto mode denials" (fake query: exact card, grant then PreToolUse allow of that push only, project answer worded as
+    run only, the held run raising no card and pushing no input, sightings without Write contents, cut and dropped at
+    PostToolUse, none for mode / rule / asyncAgent / missing type, exec runs or no requestPermissionRules, quiet rows,
+    dedupe and no re-ask after deny with the user's note passed on, the agent's own re-ask refused, the cap, a report's
+    answer on its next call, and granted rules never letting an `orgai` command or a control-file path past the
+    self-control gate), `mock.test.ts` "[mock:auto-denied]" and the auto mode section of `e2e/permissions.mjs`.
+    `e2e/permissions.mjs` covers the card and grant mechanics only: the mock waits for the answer and retries itself,
+    while the real adapter does not wait (the denial reaches the model at once) and depends on the model acting on the
+    later harness message. Live Claude behaviour (whether and when the CLI sends the message, the model retrying after
+    the harness message, hook additionalContext on a subagent's call) is UNVERIFIED; no smoke script was run (it would
+    spend tokens).
   - Mock: `[mock:auto-denied]` (work runs, default script): the root's `git push origin dev` is blocked
-    (`MOCK_AUTO_DENIED_MESSAGE`), the same decision raises the card; grant: retry runs and a second push runs at once;
-    deny: the second push is blocked again with the "did not ask again" row. Deviation: the mock waits for the answer.
+    (`MOCK_AUTO_DENIED_MESSAGE`), the same decision raises the card with the exact rule `Bash(git push origin dev)`;
+    grant: the retry runs and the second, identical push runs at once; deny: the second push is blocked again with the
+    "did not ask again" row. Either way the last step, `git push origin dev --force` (`MOCK_AUTO_DENIED_FORCE_COMMAND`),
+    is blocked with the "No rule could be offered" row and never prints `MOCK_AUTO_DENIED_FORCE_RESULT`. Deviation: the
+    mock waits for the answer.
 
 - UI overhaul facts on the permission request (`docs/design/ui-overhaul/impl-runtime.md`; unit-tested, live providers
   unverified):
