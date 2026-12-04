@@ -31,7 +31,9 @@ const L = `${R}lib/`
 
 // Script groups used by several rules.
 const KNOWLEDGE = ['knowledge', 'knowledge-graph', 'knowledge-run']
-const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides', 'outputs-pane']
+// e2e/outputs-pane.mjs is run by hand (`npm run e2e:outputs-pane`) until its timing-sensitive checks are hardened;
+// three local runs each failed one different check out of about 1,240 (docs/design/outputs-viewer.md, open items).
+const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides']
 const USAGE = ['usage', 'usage-app']
 const PROJECT_FORM = ['dashboard', 'layout', 'engagement', 'engagement2', 'clone-start', 'import', 'team-files', 'project-connection']
 const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'model-switch', 'org-change', 'menu', 'usage']
