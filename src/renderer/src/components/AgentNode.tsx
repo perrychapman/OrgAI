@@ -16,6 +16,7 @@ import { DELEGATION_BADGE_LABEL, delegationBadges, type DelegationBadgeKind } fr
 import { activeRun, useAppStore } from '../store/useAppStore'
 import { connectionTag, connectionTagTitle } from '../lib/roleConnection'
 import { agentStaffingView, assignmentOf } from '../lib/runStaffing'
+import { modelLabel } from '../lib/assistantModels'
 
 /** `arrived`: new since the canvas was shown (pops in once). `breathe`: its phase slot when it is one of the first 12 working nodes. */
 export type AgentFlowNode = Node<{ agent: AgentInstance; color: string; isRoot: boolean; arrived?: boolean; breathe?: number }, 'agent'>
@@ -67,12 +68,15 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
     return () => clearInterval(t)
   }, [live])
 
-  const shortModel = agent.model ? agent.model.replace(/^claude-/, '').replace(/-\d{8}$/, '') : ''
   // While the agent streams text, its first words stand in for the activity line.
   const partial = useAppStore((s) => activeRun(s)?.partial[agent.id])
   const streaming = partial !== undefined
   // A provider tag only when this agent runs on another connection than its run (set by main on every agent).
   const runConnection = useAppStore((s) => activeRun(s)?.summary.connection)
+  // The model as people read it (catalog label of the agent's connection, else its friendly name); the exact id is the title.
+  const modelCatalog = useAppStore((s) => s.models[agent.connection ?? runConnection ?? 'anthropic'])
+  const shortModel = agent.model ? modelLabel(agent.model, modelCatalog) : ''
+  const modelTip = agent.model && shortModel !== agent.model ? agent.model : undefined
   const onTag = connectionTag(agent.connection, runConnection)
   const onTitle = onTag && agent.connection && runConnection ? connectionTagTitle(agent.connection, runConnection, 'run') : (onTag ?? undefined)
   // Resolved tier and effort from the run's newest assignment for this agent; nothing for the orchestrator or older runs.
@@ -118,7 +122,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   const compactTip = [
     label,
     label === agent.name ? '' : agent.name,
-    [agent.handle ? '' : agent.roleSlug, shortModel].filter(Boolean).join(' · '),
+    [agent.handle ? '' : agent.roleSlug, shortModel, modelTip ? `(${modelTip})` : ''].filter(Boolean).join(' · '),
     activity,
     staffing ? `${staffing.label}: ${staffing.reason}` : '',
     worktreeText,
@@ -182,7 +186,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
           {!compact && (
             <div className="sub">
               <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>{agent.handle ?? agent.roleSlug}</span>
-              {shortModel && <span>· {shortModel}</span>}
+              {shortModel && <span title={modelTip}>· {shortModel}</span>}
               {staffing && (
                 <span className="agent-staffing-chip" data-testid="agent-staffing" title={`${staffing.reason}\nModel: ${staffing.model}`}>
                   {staffing.label}

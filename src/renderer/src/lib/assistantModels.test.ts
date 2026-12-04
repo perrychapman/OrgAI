@@ -24,7 +24,9 @@ describe('modelDisplayName', () => {
     expect(modelDisplayName('deep')).toBe('Deep tier')
     expect(modelDisplayName('opus')).toBe('Deep tier')
     expect(modelDisplayName('gpt-x', catalog)).toBe('GPT X')
-    expect(modelDisplayName('gpt-5')).toBe('gpt-5')
+    expect(modelDisplayName('gpt-5')).toBe('GPT-5')
+    expect(modelDisplayName('qwen38')).toBe('qwen38')
+    expect(modelDisplayName('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5')
   })
 })
 
@@ -32,7 +34,9 @@ describe('assistant model lines (ux-review-config-2 N5)', () => {
   it('names the tier with the model it resolves to on the default connection', () => {
     const on = { id: 'anthropic' as const, tierModels: { everyday: 'sonnet' } }
     expect(assistantModelLabel('everyday', on)).toBe('Everyday tier (sonnet)')
-    expect(assistantModelLabel('gpt-5')).toBe('gpt-5')
+    expect(assistantModelLabel('gpt-5')).toBe('GPT-5')
+    const px = { id: 'px_1' as const, tierModels: { everyday: 'openai/gpt-5.1-codex' } }
+    expect(assistantModelLabel('everyday', px)).toBe('Everyday tier (GPT-5.1 Codex)')
     expect(assistantModelLabel('')).toBe('the configured model')
     expect(runsOnText(assistantModelLabel('everyday', on), 'Anthropic')).toBe('Runs on Everyday tier (sonnet) via Anthropic')
     expect(runsOnText('Deep tier')).toBe('Runs on Deep tier')
@@ -101,7 +105,7 @@ describe('modelSettingGroups', () => {
 
 describe('modelSettingDescription', () => {
   it('shows what a tier resolves to on each usable connection', () => {
-    expect(modelSettingDescription('deep', sources)).toBe('Deep → Anthropic: opus · OpenAI: gpt-x')
+    expect(modelSettingDescription('deep', sources)).toBe('Deep → Anthropic: opus · OpenAI: GPT X')
   })
   it('names the connection of a concrete model', () => {
     expect(modelSettingDescription('gpt-y', sources)).toBe('OpenAI only.')

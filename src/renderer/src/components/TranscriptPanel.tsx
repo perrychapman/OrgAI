@@ -23,6 +23,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
+import { friendlyModelName } from '@shared/modelNames'
 import { isRunWindow } from '../lib/runKnowledge'
 import '../styles/knowledge-run.css'
 import { useAppStore, useRunIndexes, type LogLine, type SideTab } from '../store/useAppStore'
@@ -575,7 +576,7 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
       )}
       {agent && tab === 'transcript' && (
         <div className="agent-meta" aria-label="Agent details">
-          <span>{agent.model ?? 'model unknown'}</span>
+          <span title={agent.model && friendlyModelName(agent.model) !== agent.model ? agent.model : undefined}>{agent.model ? friendlyModelName(agent.model) : 'model unknown'}</span>
           {connectionTag(agent.connection, runConnection) && (
             <span data-testid="agent-connection" data-connection={agent.connection} title={connectionTagTitle(agent.connection!, runConnection!, 'run')}>
               Runs on {connectionTag(agent.connection, runConnection)}

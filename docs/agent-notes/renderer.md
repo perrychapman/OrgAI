@@ -1044,6 +1044,18 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   stage a mid-reply refusal; the decision is unit-tested). Popover focus-in on first open is now asserted by run-start
   section 9 (it was a NOTE).
 
+## Friendly model names in the renderer (2026-12-03)
+
+- Model text reads the catalog label of the relevant connection when the model is loaded, else `friendlyModelName(id)`
+  (`@shared/modelNames`; bare aliases such as `sonnet` and admin aliases such as `qwen38` stay as written). One helper,
+  `modelLabel(id, catalog)` in `lib/assistantModels.ts`. Changed: `modelDisplayName` and the tier labels and
+  descriptions in `assistantModels.ts` ("Everyday tier (Claude Sonnet 4.5)"), the live agent node (`AgentNode`, exact id
+  in the title), `roleChipLabel` (org chart chip; the id was already its title), `RunMeta` fallback, the agent details
+  line in `TranscriptPanel` (exact id in the title). Left as ids on purpose: the Exact model selects, tier mapping
+  editor, price tables, usage Models and Staffing panels (the id is the record). Saved values, `value`s, keys, test ids
+  and search haystacks are unchanged. Checked by `assistantModels.test.ts`, `roleModels.test.ts` and e2e `team`,
+  `run-start`; screen-reader speech and live proxies unverified.
+
 ## Mid-run roster (2026-11-18)
 
 An org chart a work run proposes and the user approves is usable in that run. The store keeps `RunState.roster`
