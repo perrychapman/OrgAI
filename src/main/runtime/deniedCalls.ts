@@ -17,6 +17,9 @@
  *   valid, not blanket, not too broad and not destructive. One exception (plainPushRule): an EXACT rule for a plain
  *   `git push [<remote> [<branch>]]` (no flags, refspecs, URLs or paths), which the card shows flagged (RunManager flags
  *   it). Never a `git push` prefix rule: it would cover --force, --mirror, --delete, any URL and --receive-pack=<cmd>.
+ *   The push rule also needs PushFacts, read by the adapter in the push's folder, that keep the push plain
+ *   (plainPushTarget: a configured remote with no pushurl / push refspec / mirror / receivepack, no pushInsteadOf, a
+ *   plain upstream for the forms without a branch); otherwise the quiet row says OrgAI could not confirm it.
  *   If any rule is refused, no card (a partial set would not cover the call).
  * - No loops, no fatigue: one card per rule set per run, a denied set is never asked again, at most one open card per
  *   agent, and at most DENIED_CALL_CARD_CAP cards per run.
@@ -25,7 +28,8 @@
  *   cleaned the same way and always shown in quotes as the agent's command.
  */
 import { allowRuleRefusal, allowRuleStrings, chooseSuggestions, isBlanketAllowRule, isUnsafeAllowRule, segmentRulePrefix, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
-import { SHELL_TOOLS, isFreeCd, isValidRule, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand } from './ruleMatch'
+import { posix, win32 } from 'node:path'
+import { SHELL_TOOLS, cdTarget, hasUnicodeSpace, isFreeCd, isValidRule, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand } from './ruleMatch'
 
 /** Cards this harness raises for auto mode denials in one run; after that it only notes them. */
 export const DENIED_CALL_CARD_CAP = 12
@@ -84,13 +88,18 @@ export interface DeniedCallRun {
    * quiet row says so.
    */
   held?: boolean
+  /**
+   * The repository facts for the call's plain pushes, read by the adapter in plainPushDir's folder (pushFacts.ts).
+   * Missing or null (not read, not a repository, git missing, timeout): no push rule is offered, only the quiet row.
+   */
+  pushFacts?: PushFacts | null
 }
 
 export type DeniedCallDecision =
   /** Not a denial OrgAI answers (another reason type, a run that cannot ask, its own tools): nothing is written. */
   | { kind: 'skip'; why: 'reason-type' | 'run' | 'own-tool' }
   /** A classifier denial with no card: one quiet harness row on the agent says why. */
-  | { kind: 'note'; why: 'no-rule' | 'cap' | 'denied' | 'asked' | 'open' | 'held'; text: string }
+  | { kind: 'note'; why: 'no-rule' | 'push-unconfirmed' | 'cap' | 'denied' | 'asked' | 'open' | 'held'; text: string }
   /** Raise a card with these rules and this reason line. */
   | { kind: 'card'; key: string; rules: string[]; reason: string; summary: string }
 
@@ -178,19 +187,192 @@ const PUSH_BRANCH = /^[A-Za-z0-9_](?:[A-Za-z0-9_-]|[/.](?=[A-Za-z0-9_]))*$/
 
 /**
  * The exact push command of a plain push segment (`git push`, `git push origin`, `git push origin feature/x`), else
- * null. Words are split on single spaces only: any other whitespace, a flag (`-f`, `--force`, `--mirror`, `--delete`,
+ * null. The segment must be printable ASCII with no leading or trailing space (review M1: JavaScript's trim() drops
+ * U+00A0 and other Unicode spaces a shell keeps in a word, so `git push origin<U+00A0>` is refused, not trimmed).
+ * Words are split on single spaces only: any other whitespace, a flag (`-f`, `--force`, `--mirror`, `--delete`,
  * `--receive-pack=<cmd>`, `--exec=<cmd>`), a refspec (`a:b`, `:b`, `+b`), a URL or path remote, quoting, escapes or a
  * third word refuses it. The rule offered is the exact command (ruleMatch.ts matches exact rules by body === segment),
  * so it never covers the same push with a flag added or to another remote.
  */
 export function plainPushCommand(segment: string): string | null {
-  const s = segment.trim()
+  if (typeof segment !== 'string' || !/^[\x20-\x7e]+$/.test(segment)) return null
+  const s = segment.replace(/^ +| +$/g, '')
+  if (s !== segment) return null
   const words = s.split(' ')
   if (words.some((w) => !w) || words[0] !== 'git' || words[1] !== 'push' || words.length > 4) return null
   const [, , remote, branch] = words
   if (remote !== undefined && !PUSH_REMOTE.test(remote)) return null
   if (branch !== undefined && !PUSH_BRANCH.test(branch)) return null
   return s
+}
+
+/**
+ * What the adapter read, read-only, from the repository a plain push runs in (pushFacts.ts gathers it; review M2): a
+ * plain push is only as narrow as the repository's git config (a remote's pushurl, push refspecs, mirror or
+ * receivepack, a pushInsteadOf, push.default matching all change what `git push origin` does).
+ */
+export interface PushFacts {
+  /** The directory the facts were read in: plainPushDir's answer for the call. */
+  dir: string
+  /** The effective config entries git printed (normal scopes, includes followed), keys as git prints them. */
+  config: ReadonlyArray<readonly [string, string]>
+  /** The checked-out branch (short name), or null when HEAD is detached. */
+  branch: string | null
+}
+
+/** Where a confirmed plain push goes: the remote name and its URL as host and path only (pushUrlDisplay). */
+export interface PushTarget {
+  remote: string
+  url: string
+}
+
+/** Longest push URL shown on a card (characters, after cleaning). */
+export const PUSH_URL_MAX = 160
+
+/** push.default values that push the current branch at most; `matching` (every same-named branch) and unknown refuse. */
+const ONE_BRANCH_PUSH_DEFAULTS: ReadonlySet<string> = new Set(['simple', 'current', 'upstream', 'tracking', 'nothing'])
+
+/**
+ * A remote URL as host and path only, cleaned and bounded: no userinfo (credentials), port, query or fragment. A local
+ * path shows as itself. Null when it cannot be read (then the push is not confirmed).
+ */
+export function pushUrlDisplay(url: string): string | null {
+  const raw = url.trim()
+  if (!raw || raw.includes('::')) return null
+  let shown: string
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(raw)) {
+    let u: URL
+    try {
+      u = new URL(raw)
+    } catch {
+      return null
+    }
+    shown = `${u.hostname}${u.pathname}`
+  } else if (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('/') || raw.startsWith('.') || raw.startsWith('\\')) {
+    shown = raw
+  } else {
+    // scp-like `[user@]host:path` (git reads it so when no slash comes before the first colon).
+    const m = /^(?:[^@/:]*@)?([^/:@]+):(.*)$/.exec(raw)
+    if (m) shown = `${m[1]}/${m[2].replace(/^\/+/, '')}`
+    else if (!raw.includes('@')) shown = raw
+    else return null
+  }
+  const clean = cleanOneLine(shown, PUSH_URL_MAX).replace(/"/g, "'")
+  return clean || null
+}
+
+/**
+ * Where a plain push (plainPushCommand's answer) goes when the repository's config keeps it plain, else null (no card).
+ * Null when: no facts; any `url.*.pushInsteadOf`, or a `url.*.insteadOf` that rewrites the remote's URL; push
+ * submodule recursion; the remote word is not a configured remote (exactly one `remote.<name>.url`); that remote has a
+ * mirror, push, pushurl, receivepack or vcs setting or a remote-helper URL (`x::y`); and for `git push` or
+ * `git push <remote>` (no branch word) a detached HEAD, push.default `matching` (or unknown), or an upstream that is not
+ * a configured remote plus `refs/heads/<plain branch>` (and, for a bare `git push`, a pushRemote / pushDefault setting).
+ */
+export function plainPushTarget(push: string, facts: PushFacts | null | undefined): PushTarget | null {
+  if (!facts || plainPushCommand(push) !== push) return null
+  const [, , remoteWord, branchWord] = push.split(' ')
+  const entries = facts.config
+  const all = (key: string): string[] => entries.filter(([k]) => k === key).map(([, v]) => v)
+  const last = (key: string): string | undefined => all(key).at(-1)
+  const has = (key: string): boolean => entries.some(([k]) => k === key)
+  if (entries.some(([k]) => /^url\..*\.pushinsteadof$/i.test(k))) return null
+  // Submodule recursion (on-demand / only) pushes other repositories too. A key with no value reads as true.
+  const recurse = last('push.recursesubmodules')
+  if (recurse !== undefined && !['check', 'no', 'false', 'off', '0'].includes(recurse.toLowerCase())) return null
+  const subRecurse = last('submodule.recurse')
+  if (subRecurse !== undefined && !['no', 'false', 'off', '0'].includes(subRecurse.toLowerCase())) return null
+  const configured = (name: string): boolean => PUSH_REMOTE.test(name) && all(`remote.${name}.url`).length === 1
+  let name = remoteWord
+  if (branchWord === undefined) {
+    // Pushes the current branch to its upstream (or a same-named branch): it must read as plain.
+    const b = facts.branch
+    if (!b || !PUSH_BRANCH.test(b)) return null
+    const mode = (last('push.default') ?? 'simple').toLowerCase()
+    if (!ONE_BRANCH_PUSH_DEFAULTS.has(mode)) return null
+    const upstreamRemote = all(`branch.${b}.remote`)
+    const merge = all(`branch.${b}.merge`)
+    if (upstreamRemote.length !== 1 || !configured(upstreamRemote[0]) || merge.length !== 1) return null
+    const ref = /^refs\/heads\/(.+)$/.exec(merge[0])
+    if (!ref || !PUSH_BRANCH.test(ref[1])) return null
+    if (name === undefined) {
+      if (has(`branch.${b}.pushremote`) || has('remote.pushdefault')) return null
+      name = upstreamRemote[0]
+    }
+  }
+  if (name === undefined || !configured(name)) return null
+  for (const v of ['mirror', 'push', 'pushurl', 'receivepack', 'vcs']) if (has(`remote.${name}.${v}`)) return null
+  const url = all(`remote.${name}.url`)[0]
+  for (const [k, v] of entries) if (/^url\..*\.insteadof$/i.test(k) && v && url.startsWith(v)) return null
+  const shown = pushUrlDisplay(url)
+  return shown ? { remote: name, url: shown } : null
+}
+
+/** First words that can change the directory, environment or git setup a later push in the same command runs with. */
+const PUSH_CONTEXT_WORDS: ReadonlySet<string> = new Set([
+  'cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'push-location', 'pop-location', 'export', 'set', 'setx', 'unset',
+  'source', '.', 'alias', 'eval', 'exec', 'env', 'declare', 'typeset', 'local', 'readonly', 'shopt', 'builtin', 'command',
+  'set-item', 'si', 'new-item', 'ni', 'set-variable', 'sv', 'new-variable', 'nv', 'remove-item', 'ri'
+])
+/** git verbs that leave the remote, upstream, branch and config of a later push alone. */
+const PUSH_SAFE_GIT_VERBS: ReadonlySet<string> = new Set(['add', 'commit', 'status', 'diff', 'log', 'show', 'fetch', 'merge', 'rebase', 'tag', 'stash', 'rm', 'mv', 'restore', 'rev-parse'])
+
+/** True when a segment before a push may change where or how it pushes (directory, environment, git config, branch). */
+function changesPushContext(segment: string): boolean {
+  const words = segment.trim().split(/\s+/)
+  const raw = words[0] ?? ''
+  // An assignment (`GIT_DIR=/x`, `$env:GIT_DIR = 'x'`) before the program's base name is taken.
+  if (!raw || raw.includes('=') || raw.startsWith('$')) return true
+  const first = raw.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase()
+  if (!first || PUSH_CONTEXT_WORDS.has(first)) return true
+  if (first === 'git') return !PUSH_SAFE_GIT_VERBS.has(words[1] ?? '')
+  return false
+}
+
+/** Each plain push segment of a shell command with the directory it runs in (null when that cannot be told). */
+function pushSegments(toolName: string, command: string, opts: SuggestOptions): { push: string; dir: string | null }[] {
+  const platform = opts.platform ?? process.platform
+  const p = platform === 'win32' ? win32 : posix
+  const shell = opts.shell ?? (toolName === 'PowerShell' ? 'powershell' : 'bash')
+  const start = opts.effectiveCwd ?? opts.cwd
+  let cur: string | null = start && p.isAbsolute(start) ? p.resolve(start) : null
+  const out: { push: string; dir: string | null }[] = []
+  for (const segment of splitCommand(unwrapShellCommand(command))) {
+    const push = plainPushCommand(segment)
+    if (push) {
+      out.push({ push, dir: cur })
+      continue
+    }
+    if (cur === null) continue
+    const target = cdTarget(segment, platform)
+    if (target !== null && isFreeCd(segment, { ...opts, shell })) {
+      let t = target
+      const msys = platform === 'win32' && shell !== 'powershell' ? /^\/([a-zA-Z])(?:\/(.*))?$/.exec(t) : null
+      if (msys) t = `${msys[1].toUpperCase()}:\\${(msys[2] ?? '').replace(/\//g, '\\')}`
+      cur = p.resolve(cur, t)
+      continue
+    }
+    if (changesPushContext(segment)) cur = null
+  }
+  return out
+}
+
+/**
+ * The directory every plain push of this shell call runs in, for the adapter to read PushFacts there: undefined when the
+ * call has no plain push segment (no facts needed), null when it cannot be told (pushes in different folders, a
+ * directory, environment or git setup change before a push, no absolute cwd), else the folder.
+ */
+export function plainPushDir(toolName: string, input: unknown, opts: SuggestOptions | null): string | null | undefined {
+  if (!SHELL_TOOLS.has(toolName)) return undefined
+  const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined
+  if (typeof command !== 'string' || !command.trim()) return undefined
+  // Never offered at all (deniedCallOffer, review M1): nothing to read.
+  if (hasUnicodeSpace(command)) return undefined
+  if (!opts) return null
+  const pushes = pushSegments(toolName, command, opts)
+  if (!pushes.length) return undefined
+  const dir = pushes[0].dir
+  return dir !== null && pushes.every((x) => x.dir === dir) ? dir : null
 }
 
 /** True for `Bash(<plain push>)` / `PowerShell(<plain push>)`: the one flagged rule an auto mode card may offer. */
@@ -207,52 +389,86 @@ function offerable(rule: string): boolean {
   return !isUnsafeAllowRule(rule) || isPlainPushRule(rule)
 }
 
+/** What can be offered for a call: the rules (all or nothing), where its plain pushes go, and whether a push was refused. */
+interface DeniedCallOffer {
+  rules: string[]
+  targets: PushTarget[]
+  /** Every segment had a candidate rule but a plain push could not be confirmed against the repository (PushFacts). */
+  unconfirmedPush: boolean
+}
+
+const NO_OFFER: DeniedCallOffer = { rules: [], targets: [], unconfirmedPush: false }
+
 /**
  * Shell rules for the command: the usual per-segment prefixes (shellRuleContents through chooseSuggestions), else the
- * same with an exact rule for each plain push segment (plainPushCommand). All or nothing, and the set must cover the
- * command under the matcher (shellRulesFor), so a granted set always lets this exact call through the hook.
+ * same with an exact rule for each plain push segment (plainPushCommand) whose repository config keeps it plain
+ * (plainPushTarget on facts read in that push's folder). All or nothing, and the set must cover the command under the
+ * matcher (shellRulesFor), so a granted set always lets this exact call through the hook.
  */
-function shellCandidates(toolName: string, command: string, opts: SuggestOptions): string[] {
-  const derived = allowRuleStrings(chooseSuggestions(toolName, { command }, undefined, false, opts))
-  if (derived.length) return derived
+function shellCandidates(toolName: string, command: string, opts: SuggestOptions, facts: PushFacts | null | undefined): DeniedCallOffer {
   const shellOpts = { ...opts, shell: opts.shell ?? (toolName === 'PowerShell' ? ('powershell' as const) : ('bash' as const)) }
+  const derived = allowRuleStrings(chooseSuggestions(toolName, { command }, undefined, false, opts))
+  if (derived.length) return shellRulesFor(command, derived, shellOpts) ? { ...NO_OFFER, rules: derived } : NO_OFFER
   const out: string[] = []
   for (const segment of splitCommand(unwrapShellCommand(command))) {
-    if (!segment) return []
+    if (!segment) return NO_OFFER
     if (isFreeCd(segment, shellOpts)) continue
     const prefix = segmentRulePrefix(toolName, segment)
     const push = prefix ? null : plainPushCommand(segment)
-    if (!prefix && !push) return []
+    if (!prefix && !push) return NO_OFFER
     const rule = prefix ? `${toolName}(${prefix}:*)` : `${toolName}(${push})`
     if (!out.includes(rule)) out.push(rule)
   }
-  if (!out.length) return []
-  return shellRulesFor(command, out, shellOpts) ? out : []
+  if (!out.length || !shellRulesFor(command, out, shellOpts)) return NO_OFFER
+  const targets: PushTarget[] = []
+  let unconfirmedPush = false
+  for (const { push, dir } of pushSegments(toolName, command, opts)) {
+    if (!out.includes(`${toolName}(${push})`)) continue
+    const target = dir !== null && facts && facts.dir === dir ? plainPushTarget(push, facts) : null
+    if (!target) unconfirmedPush = true
+    else if (!targets.some((t) => t.remote === target.remote && t.url === target.url)) targets.push(target)
+  }
+  return { rules: out, targets, unconfirmedPush }
 }
 
-/** The narrowest offerable rules for the call, or [] when none can be offered. */
-export function deniedCallRules(toolName: string, input: unknown, opts: SuggestOptions): string[] {
-  let rules: string[]
+/** The offer for the call (deniedCallRules' answer plus push targets and whether a push was unconfirmed). */
+function deniedCallOffer(toolName: string, input: unknown, opts: SuggestOptions, pushFacts?: PushFacts | null): DeniedCallOffer {
+  let offer: DeniedCallOffer
   if (SHELL_TOOLS.has(toolName)) {
     const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined
-    if (typeof command !== 'string' || !command.trim()) return []
-    rules = shellCandidates(toolName, command, opts)
+    if (typeof command !== 'string' || !command.trim()) return NO_OFFER
+    // Non-ASCII whitespace (review M1): no shell rule ever matches it (ruleMatch.ts), so nothing is offered.
+    if (hasUnicodeSpace(command)) return NO_OFFER
+    offer = shellCandidates(toolName, command, opts, pushFacts)
   } else {
-    rules = allowRuleStrings(chooseSuggestions(toolName, input, undefined, false, opts))
+    offer = { ...NO_OFFER, rules: allowRuleStrings(chooseSuggestions(toolName, input, undefined, false, opts)) }
   }
-  rules = [...new Set(rules.map((r) => r.trim()))]
-  if (!rules.length || !rules.every(offerable)) return []
-  return rules
+  const rules = [...new Set(offer.rules.map((r) => r.trim()))]
+  if (!rules.length || !rules.every(offerable)) return NO_OFFER
+  if (offer.unconfirmedPush) return { ...NO_OFFER, unconfirmedPush: true }
+  return { ...offer, rules }
 }
 
 /**
- * The card's reason line: OrgAI's words, the agent's command quoted and labelled as the agent's, then the provider's note
- * quoted as data. `summary` is deniedCallSummary's (its agent text is already quoted).
+ * The narrowest offerable rules for the call, or [] when none can be offered. A plain push rule needs `pushFacts` read
+ * in the push's folder (plainPushDir) that keep it plain (plainPushTarget); without them no push rule is offered.
  */
-export function deniedCallReason(agentName: string, summary: string, providerReason?: string): string {
+export function deniedCallRules(toolName: string, input: unknown, opts: SuggestOptions, pushFacts?: PushFacts | null): string[] {
+  return deniedCallOffer(toolName, input, opts, pushFacts).rules
+}
+
+/**
+ * The card's reason line: OrgAI's words, the agent's command quoted and labelled as the agent's, where a plain push goes
+ * (remote name and URL host and path from the repository's config, quoted), then the provider's note quoted as data.
+ * `summary` is deniedCallSummary's (its agent text is already quoted).
+ */
+export function deniedCallReason(agentName: string, summary: string, providerReason?: string, pushTargets: readonly PushTarget[] = []): string {
   const who = cleanOneLine(agentName, 60).replace(/"/g, "'") || 'An agent'
   const note = cleanOneLine(providerReason, DENIAL_REASON_MAX).replace(/"/g, "'")
-  return `Auto mode blocked this call. ${who} asked to run ${summary} (the agent's command, quoted as written).${note ? ` Auto mode's note (provider text, not OrgAI's): "${note}"` : ''}`
+  const where = pushTargets.length
+    ? ` The push goes to ${pushTargets.map((t) => `remote "${cleanOneLine(t.remote, 60).replace(/"/g, "'")}" at "${cleanOneLine(t.url, PUSH_URL_MAX).replace(/"/g, "'")}"`).join(' and ')} (read from the repository's git config).`
+    : ''
+  return `Auto mode blocked this call. ${who} asked to run ${summary} (the agent's command, quoted as written).${where}${note ? ` Auto mode's note (provider text, not OrgAI's): "${note}"` : ''}`
 }
 
 /** Per-run state: which rule sets were asked, denied or are open, and how many cards were raised. */
@@ -311,7 +527,11 @@ export function decideDeniedCall(call: DeniedCall, run: DeniedCallRun, ledger: D
   if (run.held) {
     return { kind: 'note', why: 'held', text: `${blocked} The run is paused for you, so OrgAI did not ask; add a rule in the rules panel if the call is needed.` }
   }
-  const rules = run.suggest && !run.gateDenies?.(call.toolName, call.toolInput) ? deniedCallRules(call.toolName, call.toolInput, run.suggest) : []
+  const offer = run.suggest && !run.gateDenies?.(call.toolName, call.toolInput) ? deniedCallOffer(call.toolName, call.toolInput, run.suggest, run.pushFacts) : NO_OFFER
+  const { rules } = offer
+  if (offer.unconfirmedPush) {
+    return { kind: 'note', why: 'push-unconfirmed', text: `${blocked} OrgAI could not confirm this is a plain push to a configured remote (from the repository's git config), so it did not ask.` }
+  }
   if (!rules.length) return { kind: 'note', why: 'no-rule', text: `${blocked} No rule could be offered for it, so OrgAI did not ask.` }
   const key = ruleSetKey(rules)
   const listed = rules.join(', ')
@@ -324,7 +544,7 @@ export function decideDeniedCall(call: DeniedCall, run: DeniedCallRun, ledger: D
   if (ledger.raised >= DENIED_CALL_CARD_CAP) {
     return { kind: 'note', why: 'cap', text: `${blocked} OrgAI has asked about ${DENIED_CALL_CARD_CAP} blocked calls in this run and stopped asking; add a rule in the rules panel if the call is needed.` }
   }
-  return { kind: 'card', key, rules, summary, reason: deniedCallReason(call.agentName ?? '', summary, call.reason) }
+  return { kind: 'card', key, rules, summary, reason: deniedCallReason(call.agentName ?? '', summary, call.reason, offer.targets) }
 }
 
 export type DeniedCallAnswer = { behavior: 'grant'; scope: 'run' | 'project' } | { behavior: 'deny'; message?: string }

@@ -24,6 +24,7 @@ import {
   type PermissionUpdate,
   type PreToolUseHookInput,
   type PostToolUseHookInput,
+  type PostToolUseFailureHookInput,
   type SessionStartHookInput,
   type SubagentStartHookInput,
   type SubagentStopHookInput,
@@ -32,7 +33,8 @@ import {
   type SDKUserMessage,
   type Query
 } from '@anthropic-ai/claude-agent-sdk'
-import { DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall, sightingOf } from './deniedCalls'
+import { AUTO_DENIAL_REASON_TYPES, DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall, plainPushDir, sightingOf, type PushFacts } from './deniedCalls'
+import { gatherPushFacts } from './pushFacts'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
 import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
@@ -1590,6 +1592,12 @@ export class ClaudeSession implements RuntimeSession {
   private deniedLedger = new DeniedCallLedger()
   /** Report agent id -> answers to its auto mode cards, delivered as PreToolUse additionalContext on its next call. */
   private deniedAnswers = new Map<string, string[]>()
+  /**
+   * Auto mode denials are decided one at a time in arrival order: a plain push first reads the repository's facts
+   * (pushFacts.ts, async), and the decision plus ledger.opened then run in one synchronous step, so two denials for the
+   * same rule set arriving together still raise one card.
+   */
+  private deniedQueue: Promise<void> = Promise.resolve()
   /** The harness tools of this run, bound once (prepare()); a restart re-serves the same tools. */
   private harnessTools: HarnessTool[] = []
   /** Harness tool name -> audience, for the PreToolUse MCP gate. */
@@ -3332,26 +3340,45 @@ export class ClaudeSession implements RuntimeSession {
    * rule allow applies after every deny gate, so it never opens a path those gates close.
    */
   private permissionDenied(msg: SDKPermissionDeniedMessage): void {
+    // Taken at once (a later PostToolUse / PostToolUseFailure cannot remove it while facts are read).
     const seen = this.deniedSightings.get(msg.tool_use_id)
     this.deniedSightings.delete(msg.tool_use_id)
+    this.deniedQueue = this.deniedQueue
+      .then(() => this.decideDenied(msg, seen))
+      .catch((e) => this.log('warn', `Could not handle a call auto mode blocked: ${(e as Error)?.message ?? String(e)}`))
+  }
+
+  /**
+   * One denial, in arrival order (deniedQueue). A shell call with a plain push first reads the repository's facts in the
+   * push's folder (pushFacts.ts: read-only git, 2 s timeout); the decision and ledger.opened then run synchronously.
+   */
+  private async decideDenied(msg: SDKPermissionDeniedMessage, seen: { toolName: string; input: Record<string, string>; oversize: boolean; agentId: string; cwd: string } | undefined): Promise<void> {
     const sdkAgent = seen?.agentId ?? msg.agent_id ?? ROOT_ID
     const agentId = this.agents.has(sdkAgent) ? sdkAgent : ROOT_ID
     const toolName = seen?.toolName ?? msg.tool_name
-    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     const cwd = seen?.cwd ?? this.agentCwd(agentId)
+    // A cut field (sightingOf) is not the call: no rule, only the quiet row.
+    const suggest = seen && !seen.oversize ? this.suggestOptions(toolName, cwd) : null
+    // Only for a classifier denial that may get a card: never read a repository for a denial OrgAI does not answer.
+    // Held for the user (interrupt, window-share cap; the same test every harness notice uses, holdNotice) or on a
+    // usage limit (RunManager's limitHold; the session ends at the next result): a card would be an open decision on a
+    // paused run, so the quiet row only. Read again after the facts, which may take up to the git timeout.
+    const held = (): boolean => this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
+    let pushFacts: PushFacts | null = null
+    const answerable = !!msg.decision_reason_type && AUTO_DENIAL_REASON_TYPES.has(msg.decision_reason_type)
+    const pushDir = suggest && answerable && !held() ? plainPushDir(toolName, seen?.input, suggest) : undefined
+    if (typeof pushDir === 'string') pushFacts = await gatherPushFacts(pushDir)
+    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     const decision = decideDeniedCall(
       { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName },
       {
         headless: !!this.ctx.run.overrides?.execMode,
         trustRestricted: isTrustRestrictedRun(this.ctx.run),
         canAsk: typeof this.ctx.requestPermissionRules === 'function',
-        // A cut field (sightingOf) is not the call: no rule, only the quiet row.
-        suggest: seen && !seen.oversize ? this.suggestOptions(toolName, cwd) : null,
+        suggest,
+        pushFacts,
         gateDenies: (tool, input) => this.selfControlled(tool, input, cwd),
-        // Held for the user (interrupt, window-share cap; the same test every harness notice uses, holdNotice) or on a
-        // usage limit (RunManager's limitHold; the session ends at the next result): a card would be an open decision
-        // on a paused run, so the quiet row only.
-        held: this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
+        held: held()
       },
       this.deniedLedger
     )
@@ -3733,8 +3760,8 @@ export class ClaudeSession implements RuntimeSession {
       if (harness) return hookAllow('OrgAI harness tool')
       // Every deny gate above let this call through: should auto mode's classifier deny it next, the permission_denied
       // message finds the input here (permissionDenied). Spawns returned above and never get an auto mode card.
-      // Only the capped fields the rule and summary code reads (sightingOf), never Write / Edit contents; PostToolUse
-      // drops the sighting of a call that ran.
+      // Only the capped fields the rule and summary code reads (sightingOf), never Write / Edit contents; PostToolUse and
+      // PostToolUseFailure drop the sighting of a call that ran.
       if (this.deniedSightings.size >= DENIED_CALL_SIGHTINGS) this.deniedSightings.delete(this.deniedSightings.keys().next().value!)
       this.deniedSightings.set(input.tool_use_id, { toolName: input.tool_name, ...sightingOf(toolInput), agentId, cwd: hookCwd })
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
@@ -3954,9 +3981,20 @@ export class ClaudeSession implements RuntimeSession {
       return { ...out, hookSpecificOutput: { ...prior, additionalContext: notes.join('\n\n') } }
     }
 
+    // Review L1 (2026-12-04): a call that ran and failed reaches PostToolUseFailure instead of PostToolUse; it was not
+    // blocked by auto mode either, so its sighting goes too (deniedSightings). That the CLI never fires this hook for a
+    // permission denial is from the typings ("excludes permission-prompt time") and sdk-facts.md check 16 (a deny-rule
+    // denial fired no hook); a classifier denial is UNVERIFIED live. Nothing else happens here.
+    const postToolUseFailure: HookCallback = async (raw) => {
+      const input = raw as PostToolUseFailureHookInput
+      if (typeof input.tool_use_id === 'string') this.deniedSightings.delete(input.tool_use_id)
+      return {}
+    }
+
     return {
       PreToolUse: [{ hooks: [preToolUseWithAnswers], ...(this.ctx.project.askBeforeStrongerModel === true ? { timeout: STRONGER_MODEL_HOOK_TIMEOUT_S } : {}) }],
       PostToolUse: [{ hooks: [postToolUse] }],
+      PostToolUseFailure: [{ hooks: [postToolUseFailure] }],
       SubagentStart: [{ hooks: [subagentStart] }],
       SubagentStop: [{ hooks: [subagentStop] }],
       Stop: [{ hooks: [stop] }],

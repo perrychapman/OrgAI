@@ -17,7 +17,7 @@ import { defaultRoles } from '@shared/defaults'
 import type { AgentInstance, Effort, ModelTier, RunPlan } from '@shared/types'
 import { staffingBrief, type StaffingProfile, type StaffingProfileEntry } from '../store/staffingProfile'
 import type { MockStep } from './mock'
-import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOCK_AUTO_DENIED_FORCE_COMMAND, MOCK_AUTO_DENIED_MESSAGE } from './mock'
+import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOCK_AUTO_DENIED_FORCE_COMMAND, MOCK_AUTO_DENIED_MESSAGE, MOCK_PUSH_REMOTE_SHOWN } from './mock'
 import { harnessToolsFor } from './harnessTools'
 import { z } from 'zod'
 
@@ -1814,6 +1814,9 @@ describe('mock [mock:auto-denied] (deniedCalls.ts, reference for the Claude adap
     expect(req.reason.startsWith(`Auto mode blocked this call. Lead asked to run Bash "${MOCK_AUTO_DENIED_COMMAND}" (the agent's command, quoted as written).`)).toBe(true)
     expect(req.reason).toContain(`"Pushing to a remote branch is outside the task"`)
     expect(req.reason).not.toContain('\u001b')
+    // The stub repository facts say plain: the card names the remote's host and path, never its credentials.
+    expect(req.reason).toContain(`The push goes to remote "origin" at "${MOCK_PUSH_REMOTE_SHOWN}" (read from the repository's git config).`)
+    expect(req.reason).not.toContain('mock-token')
     expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, 'Pushed to origin/dev.', 'Pushed to origin/dev.', MOCK_AUTO_DENIED_MESSAGE])
     expect(systemRows(blocks)).toContain(`Allowed Bash(${MOCK_AUTO_DENIED_COMMAND}): the call auto mode blocked can be retried.`)
     expect(systemRows(blocks)).toContain(forceRow)
@@ -1846,5 +1849,24 @@ describe('mock [mock:auto-denied] (deniedCalls.ts, reference for the Claude adap
     const { requestPermissionRules, blocks } = await play({ behavior: 'deny' }, { allowedRules: () => [`Bash(${MOCK_AUTO_DENIED_COMMAND})`] })
     expect(requestPermissionRules).not.toHaveBeenCalled()
     expect(results(blocks)).toEqual(['Pushed to origin/dev.', 'Pushed to origin/dev.', MOCK_AUTO_DENIED_MESSAGE])
+  })
+
+  it("facts that are not plain (autoDeniedPush 'not-plain': origin has a pushurl) give the quiet row and no card", async () => {
+    const requestPermissionRules = vi.fn(async () => ({ behavior: 'grant' as const, scope: 'run' as const }))
+    const ctx = fakeCtx({ autoContinue: false, prompt: 'Ship it', allowedRules: () => [], requestPermissionRules })
+    const work: MockStep[] = [
+      { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_COMMAND }, autoDenied: true, autoDeniedPush: 'not-plain', result: 'Pushed to origin/dev.' },
+      { type: 'text', text: 'done' }
+    ]
+    const session = await new MockAdapter({ script: { delayMs: 0, work } }).start(ctx)
+    for (let i = 0; i < 300 && !ctx.events.some((e) => e.type === 'run.status' && e.status === 'idle'); i++) await new Promise((r) => setTimeout(r, 10))
+    await session.stop()
+    await session.finished
+    const blocks = ctx.events.flatMap((e) => (e.type === 'transcript' && e.entry.agentId === ROOT_AGENT_ID ? [e.entry.block] : []))
+    expect(requestPermissionRules).not.toHaveBeenCalled()
+    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE])
+    expect(systemRows(blocks)).toContain(
+      `Auto mode blocked the agent's call Bash "${MOCK_AUTO_DENIED_COMMAND}". OrgAI could not confirm this is a plain push to a configured remote (from the repository's git config), so it did not ask.`
+    )
   })
 })

@@ -692,6 +692,23 @@ export function isFreeCd(segment: string, opts: MatchOptions | undefined, allowR
 }
 
 /**
+ * Non-ASCII whitespace JavaScript's `trim()` and `\s` treat as space but a shell does not split on: NEL, no-break
+ * space, Ogham space mark, the U+2000-U+200A spaces, line and paragraph separators, narrow no-break space, medium
+ * mathematical space, ideographic space and BOM. `git push origin<U+00A0>` trims to `git push origin`, yet the shell
+ * passes the remote word `origin<U+00A0>` (a local path to git). Built from code points, so the source stays plain ASCII.
+ */
+const UNICODE_SPACE = new RegExp(
+  `[${[[0x85], [0xa0], [0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f], [0x205f], [0x3000], [0xfeff]]
+    .map((r) => r.map((c) => String.fromCharCode(92) + 'u' + c.toString(16).padStart(4, '0')).join('-'))
+    .join('')}]`
+)
+
+/** True when the text holds non-ASCII whitespace (UNICODE_SPACE): no shell rule matches such a command or is such a rule. */
+export function hasUnicodeSpace(text: string): boolean {
+  return UNICODE_SPACE.test(text)
+}
+
+/**
  * The rules that cover every segment of the command (deduplicated), or null when any segment is uncovered
  * or contains shell syntax the matcher refuses. Free `cd` segments need no rule; a command made only of them is
  * covered by FREE_CD_LABEL.
@@ -701,6 +718,10 @@ export function shellRulesFor(command: string, rules: readonly string[], opts?: 
   // Control, zero-width, bidi and other invisible characters (reviewer-3 L3): a covered command must read as what runs.
   // A tab is plain whitespace to the shell and the splitter (reviewer-4 L-4).
   if (hiddenCharProblem('command', command.replace(/\t/g, ' ')) !== null) return null
+  // Non-ASCII whitespace (review M1, 2026-12-04): the splitter's trim() would drop it, the shell keeps it in a word.
+  // Refused like a hidden character, in the command and in a rule (a rule holding one never matches).
+  if (hasUnicodeSpace(command)) return null
+  if (rules.some(hasUnicodeSpace)) rules = rules.filter((r) => !hasUnicodeSpace(r))
   const cmd = unwrapShellCommand(command)
   if (!cmd) return null
   // A command that touches a reference folder (read-only client material) is never covered by a rule or free: not even
