@@ -9,6 +9,7 @@ import type { OutputReviseResult, RunOutput } from '@shared/types'
 import { useAppStore, useRunIndexes } from '../../store/useAppStore'
 import { canOpenOutput, canReviseFallback, currentProvenance, editBlockedReason, externalAppName, isEditableKind, outputMetaLine, provenanceLine } from '../../lib/outputs'
 import { cleanIpcError } from '../../lib/ipcError'
+import { hasRegionTool } from '../../lib/outputNotes'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { HIDDEN_SHOWN_TITLE } from '../../lib/teamFound'
 import { runTag } from '../../lib/runLabels'
@@ -324,7 +325,15 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved, toolsStar
           <span className="output-primary-label">{reviseLabel}</span>
         </Button>
       )}
-      {ctx.surface === 'pane' && markTools !== undefined ? markTools : <NoteTools />}
+      {/* In the pane the mark-up strip replaces the "Mark an area" group; Add note stays for a text, cell or block selection. */}
+      {ctx.surface === 'pane' && markTools !== undefined ? (
+        <>
+          {!hasRegionTool(output.kind) && <NoteTools />}
+          {markTools}
+        </>
+      ) : (
+        <NoteTools />
+      )}
       {expand}
       <OutputActions
         output={output}

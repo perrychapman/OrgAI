@@ -142,14 +142,10 @@ try {
     const tab = page.locator('[data-testid=side-tab-outputs]')
     await tab.waitFor({ state: 'visible', timeout: 8000 })
     if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
-    await page.locator('[data-testid=run-outputs-list], [data-testid=output-detail]').first().waitFor({ timeout: 8000 })
-    const back = page.locator('[data-testid=run-output-back]')
-    if (await back.count()) {
-      await back.click()
-      await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: 5000 })
-    }
+    // The Files tab is a list; Show opens the deck in the output pane beside the chat (outputs-viewer.md 1.2).
+    await page.locator('[data-testid=run-outputs-list]').first().waitFor({ timeout: 8000 })
     await page.locator('[data-testid=run-output-row]').filter({ hasText: 'Client deck' }).first().locator('[data-testid=run-output-show]').click()
-    await page.locator('[data-testid=output-detail-heading]', { hasText: 'Client deck' }).first().waitFor({ timeout: 8000 })
+    await page.locator('#output-detail-heading', { hasText: 'Client deck' }).first().waitFor({ timeout: 8000 })
   }
 
   // `panel` = the detail column: the stage, Previous / Next, the counter and the caption only (the filmstrip and the speaker
@@ -263,7 +259,7 @@ try {
       await noScroll(`${label} panel`)
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-panel`)
       // The Larger view: vertical strip, fidelity caption, focus on the selected thumb.
-      await detail.locator('[data-testid=output-detail-expand]').click()
+      await detail.locator('[data-testid=output-detail-expand], [data-testid=output-pane-expand]').click()
       const dlg = page.locator('[data-testid=output-dialog]')
       await dlg.waitFor({ state: 'visible', timeout: 5000 })
       await sleep(400)
