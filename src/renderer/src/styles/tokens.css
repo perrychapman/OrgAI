@@ -68,6 +68,7 @@
   --accent-text: #b6acff;
   --accent-soft: color-mix(in oklab, var(--accent) 20%, transparent);
   --accent-soft-border: color-mix(in oklab, var(--accent) 40%, transparent);
+  --mark-highlight: rgb(255 214 64 / 0.4);
   --focus-ring: var(--accent-text);
 
   --success: #34c08a;
@@ -243,6 +244,7 @@
   --accent-text: #4a3bd0;
   --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
   --accent-soft-border: color-mix(in oklab, var(--accent) 30%, transparent);
+  --mark-highlight: rgb(255 196 0 / 0.45);
   --focus-ring: var(--accent-text);
 
   --success: #12a06f;
@@ -408,6 +410,7 @@
     --accent-text: #4a3bd0;
     --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
     --accent-soft-border: color-mix(in oklab, var(--accent) 30%, transparent);
+    --mark-highlight: rgb(255 196 0 / 0.45);
     --focus-ring: var(--accent-text);
 
     --success: #12a06f;

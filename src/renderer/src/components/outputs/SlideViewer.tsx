@@ -18,6 +18,8 @@ import {
 import { useOutputDetail } from './outputDetailContext'
 import { useOutputView } from './previewStatus'
 import RegionLayer, { useRegionKeys } from './RegionLayer'
+import InkLayer from './pane/InkLayer'
+import { toolHint } from './pane/useInkTool'
 import SlideStage from './SlideStage'
 import SlideStrip from './SlideStrip'
 import '../../styles/outputs-slides.css'
@@ -84,7 +86,7 @@ export default function SlideViewer({ size, slides, truncatedSlides }: SlideView
     if (!shown) return
     const n = ctxRef.current?.notes?.find((x) => x.id === shown)
     const a = n?.anchor
-    const target = a?.type === 'slide' ? a.slide : a?.type === 'region' ? a.slide : undefined
+    const target = a?.type === 'slide' ? a.slide : a?.type === 'region' || a?.type === 'ink' ? a.slide : undefined
     if (!target) return
     const i = slides.findIndex((s) => s.n === target)
     if (i >= 0) setIndex(i)
@@ -118,6 +120,9 @@ export default function SlideViewer({ size, slides, truncatedSlides }: SlideView
 
   const truncated = truncatedSlidesLine(truncatedSlides)
   const notesId = 'slide-notes-body'
+  // While a tool is on, the stage also says which one and how to use it by keyboard (its name stays).
+  const toolText = ctx && ctx.mode === 'preview' ? toolHint(ctx.regionTool) : null
+  const toolHintId = `slide-tool-hint-${surface}`
   const slideLabel = slide.title ? `${slideCounter(slide.n, count)}: ${slide.title}` : slideCounter(slide.n, count)
 
   return (
@@ -130,6 +135,7 @@ export default function SlideViewer({ size, slides, truncatedSlides }: SlideView
           role="group"
           aria-roledescription="slide"
           aria-label={slideLabel}
+          aria-describedby={toolText ? toolHintId : undefined}
           tabIndex={0}
           style={{ ['--slide-aspect' as string]: String(slideAspect(size)) }}
           onKeyDown={onStageKey}
@@ -137,8 +143,14 @@ export default function SlideViewer({ size, slides, truncatedSlides }: SlideView
           <SlideStage slide={slide} size={size}>
             <div className="slide-region-host">
               <RegionLayer slide={slide.n} naturalW={size.w} naturalH={size.h} labelsIn={labelsIn} />
+              <InkLayer slide={slide.n} naturalW={size.w} naturalH={size.h} labelsIn={labelsIn} />
             </div>
           </SlideStage>
+          {toolText && (
+            <p id={toolHintId} className="sr-only" data-testid="tool-hint">
+              {toolText}
+            </p>
+          )}
         </div>
         <div className="slide-bar">
           <IconButton icon={ChevronLeft} label="Previous slide" size="sm" disabled={at === 0} onClick={() => stepButton(at - 1)} testId="slide-prev" />
