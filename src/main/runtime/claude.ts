@@ -33,7 +33,23 @@ import {
   type SDKUserMessage,
   type Query
 } from '@anthropic-ai/claude-agent-sdk'
-import { AUTO_DENIAL_REASON_TYPES, DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall, plainPushDir, sightingOf, type PushFacts } from './deniedCalls'
+import {
+  AUTO_DENIAL_REASON_TYPES,
+  DeniedCallLedger,
+  confirmedPushStillHolds,
+  deniedCallAnswerText,
+  deniedCallLeadText,
+  deniedCallNeedsFacts,
+  deniedCallSummary,
+  decideDeniedCall,
+  normalizeRule,
+  plainPushDir,
+  plainPushSegments,
+  pushTargetChangedText,
+  sightingOf,
+  type ConfirmedPush,
+  type PushFacts
+} from './deniedCalls'
 import { gatherPushFacts } from './pushFacts'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
@@ -85,7 +101,7 @@ import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from 
 import { authFailureMessage, describeTool, isAuthFailure, scrubAuthDetail } from './activity'
 import { isolateClaudeEnv, scrubControlEnv } from './childEnv'
 import { StreamingSecretRedactor } from './streamRedactor'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import { WorktreeIntegrator } from './integration'
 import { CLAUDE_HOOK_CONTEXT_INLINE_MAX, ReadTextStore, briefFiles, buildContextPackFromTexts, completeReadText, contextPackBlock, contextPackRefusal, contextPackResultLine, contextPackRoots, type ContextPack } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
@@ -942,7 +958,12 @@ export function buildAgents(
   isolation: boolean,
   mcpSpecs: Pick<Project, 'mcpServers'> = ctx.project,
   /** Run skills actually loaded in the run plugin, keyed by qualified name ("<plugin>:<name>"; empty = none). */
-  skills: Map<string, RunSkill> = new Map()
+  skills: Map<string, RunSkill> = new Map(),
+  /**
+   * cliReads: the session's orgai read allowance (cliReadsAllowedForRun, read once per query start by the session),
+   * so the prompts say what the self-control gate will let through. Missing: no allowance.
+   */
+  extra: { cliReads?: boolean } = {}
 ): Record<string, AgentDefinition> {
   const isSetup = isSetupLikeRun(ctx.run.kind)
   const engagementDocument = ctx.engagementDocument?.()
@@ -973,6 +994,8 @@ export function buildAgents(
       prompt: buildRolePrompt(role, ctx.roles, ctx.project, {
         isSetup,
         isolation,
+        // The orgai read allowance, the same value the session's self-control gate checks with.
+        ...(extra.cliReads === true ? { cliReads: true } : {}),
         ...(ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}),
         ...(ctx.run.quick ? { quick: ctx.run.quick } : {}),
         // Run staffing: the rubric paragraph names the run's goal (the per-run override included).
@@ -1603,6 +1626,18 @@ export class ClaudeSession implements RuntimeSession {
    * same rule set arriving together still raise one card.
    */
   private deniedQueue: Promise<void> = Promise.resolve()
+  /**
+   * Push targets the user confirmed on granted auto mode cards (review B1): normalised exact rule -> target. When such a
+   * rule would allow a call, PreToolUse reads the push's facts again and allows only the same target.
+   */
+  private confirmedPushes = new Map<string, ConfirmedPush>()
+  /** tool_use ids whose granted push rule was not applied (target changed): their quiet row is written; no second row. */
+  private pushChangedCalls = new Set<string>()
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun): computed at each query start
+   * (buildOptions: session start, resume, restart), so the gate and the agents' prompts always agree. False until then.
+   */
+  private cliReads = false
   /** The harness tools of this run, bound once (prepare()); a restart re-serves the same tools. */
   private harnessTools: HarnessTool[] = []
   /** Harness tool name -> audience, for the PreToolUse MCP gate. */
@@ -3316,22 +3351,34 @@ export class ClaudeSession implements RuntimeSession {
       this.selfControlSkipLogged = true
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
-    const denial = checkSelfControlDenial(toolName, toolInput, {
-      protectedPaths: paths,
-      pathsUnavailable: unavailable,
-      cwd,
-      shell: toolName === 'PowerShell' ? 'powershell' : 'bash'
-    })
+    const denial = checkSelfControlDenial(toolName, toolInput, this.selfControlContext(paths, unavailable, cwd, toolName))
     if (!denial) return null
     this.log('warn', selfControlLogLine(toolName, this.agents.get(agentId)?.name ?? agentId))
     this.transcript(agentId, { kind: 'system', text: SELF_CONTROL_REFUSAL_TEXT }, { source: 'harness' })
     return denial
   }
 
+  /**
+   * The gate's context, the same for every check of this session (the hook, canUseTool's backstop and the auto mode
+   * card's "would the gate refuse" test): the run's orgai read allowance (cliReads, opted in for this adapter) with the
+   * project folder it is bounded by. `cwd` is the agent's real current folder (the hook's cwd, else its worktree or the
+   * project), so a report in a worktree outside the project folder gets no read allowance.
+   */
+  private selfControlContext(paths: string[], unavailable: boolean, cwd: string, toolName: string): Parameters<typeof checkSelfControlDenial>[2] {
+    return {
+      protectedPaths: paths,
+      pathsUnavailable: unavailable,
+      cwd,
+      shell: toolName === 'PowerShell' ? 'powershell' : 'bash',
+      allowCliReads: this.cliReads,
+      cliReadsFolder: this.ctx.project.path
+    }
+  }
+
   /** The self-control gate's verdict alone (no log, no row): true when it would refuse this call. */
   private selfControlled(toolName: string, toolInput: unknown, cwd: string): boolean {
     const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
-    return checkSelfControlDenial(toolName, toolInput, { protectedPaths: paths, pathsUnavailable: unavailable, cwd, shell: toolName === 'PowerShell' ? 'powershell' : 'bash' }) !== null
+    return checkSelfControlDenial(toolName, toolInput, this.selfControlContext(paths, unavailable, cwd, toolName)) !== null
   }
 
   /**
@@ -3348,6 +3395,8 @@ export class ClaudeSession implements RuntimeSession {
     // Taken at once (a later PostToolUse / PostToolUseFailure cannot remove it while facts are read).
     const seen = this.deniedSightings.get(msg.tool_use_id)
     this.deniedSightings.delete(msg.tool_use_id)
+    // A granted push rule that PreToolUse did not apply (its target changed, review B1) already wrote its quiet row.
+    if (this.pushChangedCalls.delete(msg.tool_use_id)) return
     this.deniedQueue = this.deniedQueue
       .then(() => this.decideDenied(msg, seen))
       .catch((e) => this.log('warn', `Could not handle a call auto mode blocked: ${(e as Error)?.message ?? String(e)}`))
@@ -3369,24 +3418,27 @@ export class ClaudeSession implements RuntimeSession {
     // usage limit (RunManager's limitHold; the session ends at the next result): a card would be an open decision on a
     // paused run, so the quiet row only. Read again after the facts, which may take up to the git timeout.
     const held = (): boolean => this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
-    let pushFacts: PushFacts | null = null
     const answerable = !!msg.decision_reason_type && AUTO_DENIAL_REASON_TYPES.has(msg.decision_reason_type)
-    const pushDir = suggest && answerable && !held() ? plainPushDir(toolName, seen?.input, suggest) : undefined
-    if (typeof pushDir === 'string') pushFacts = await gatherPushFacts(pushDir)
     const agentName = this.agents.get(agentId)?.name ?? 'An agent'
-    const decision = decideDeniedCall(
-      { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName },
-      {
-        headless: !!this.ctx.run.overrides?.execMode,
-        trustRestricted: isTrustRestrictedRun(this.ctx.run),
-        canAsk: typeof this.ctx.requestPermissionRules === 'function',
-        suggest,
-        pushFacts,
-        gateDenies: (tool, input) => this.selfControlled(tool, input, cwd),
-        held: held()
-      },
-      this.deniedLedger
-    )
+    const decide = (pushFacts: PushFacts | null) =>
+      decideDeniedCall(
+        { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName },
+        {
+          headless: !!this.ctx.run.overrides?.execMode,
+          trustRestricted: isTrustRestrictedRun(this.ctx.run),
+          canAsk: typeof this.ctx.requestPermissionRules === 'function',
+          suggest,
+          pushFacts,
+          gateDenies: (tool, input) => this.selfControlled(tool, input, cwd),
+          held: held()
+        },
+        this.deniedLedger
+      )
+    // Decided first without facts (review B6): only a "could not confirm" answer can change with them, so git runs only
+    // for a push the ledger, the cap and the open-card rule would still ask about.
+    let decision = decide(null)
+    const pushDir = suggest && answerable && deniedCallNeedsFacts(decision) ? plainPushDir(toolName, seen?.input, suggest) : undefined
+    if (typeof pushDir === 'string') decision = decide(await gatherPushFacts(pushDir))
     if (decision.kind === 'skip') return
     if (decision.kind === 'note') {
       this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
@@ -3394,6 +3446,9 @@ export class ClaudeSession implements RuntimeSession {
     }
     const { key, rules, summary } = decision
     this.deniedLedger.opened(agentId, key)
+    // Kept before the card is raised (RunManager adds a granted rule before the answer reaches deniedCallAnswered), so
+    // the rule never allows a push without its confirmed target (pushTargetChange).
+    for (const c of decision.confirmed) this.confirmedPushes.set(normalizeRule(c.rule), c)
     this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${rules.join(', ')}`)
     let answer: Promise<PermissionRuleDecision>
     try {
@@ -3402,10 +3457,11 @@ export class ClaudeSession implements RuntimeSession {
       answer = Promise.reject(e)
     }
     answer.then(
-      (d) => this.deniedCallAnswered(agentId, key, rules, summary, d),
+      (d) => this.deniedCallAnswered(agentId, key, rules, summary, d, decision.confirmed),
       (e) => {
         // A card that could not be raised or answered counts as denied: it is never asked again.
         this.deniedLedger.answered(agentId, key, false)
+        for (const c of decision.confirmed) if (this.confirmedPushes.get(normalizeRule(c.rule)) === c) this.confirmedPushes.delete(normalizeRule(c.rule))
         this.log('warn', `The permission card for a call auto mode blocked failed: ${(e as Error)?.message ?? String(e)}`)
       }
     )
@@ -3416,9 +3472,12 @@ export class ClaudeSession implements RuntimeSession {
    * next message, like any harness notice); a report gets the answer on its next tool call (PreToolUse additional
    * context) and its orchestrator a harness message, since the report may already have reported back.
    */
-  private deniedCallAnswered(agentId: string, key: string, rules: string[], summary: string, d: PermissionRuleDecision): void {
+  private deniedCallAnswered(agentId: string, key: string, rules: string[], summary: string, d: PermissionRuleDecision, confirmed: readonly ConfirmedPush[] = []): void {
     const granted = d?.behavior === 'grant'
     this.deniedLedger.answered(agentId, key, granted)
+    // The push targets the user saw on the card stay with a grant (review B1; stored when the card was raised, so no
+    // call can use the granted rule before its target is kept); a denied card's are dropped.
+    if (!granted) for (const c of confirmed) if (this.confirmedPushes.get(normalizeRule(c.rule)) === c) this.confirmedPushes.delete(normalizeRule(c.rule))
     if (this.ending || this.abort.signal.aborted) return
     const decision: PermissionRuleDecision = granted ? d : { behavior: 'deny', ...(d && 'message' in d && typeof d.message === 'string' ? { message: d.message } : {}) }
     const text = deniedCallAnswerText(rules, summary, decision)
@@ -3436,6 +3495,26 @@ export class ClaudeSession implements RuntimeSession {
     if (a && a.state !== 'done' && a.state !== 'error') this.deniedAnswers.set(agentId, [...(this.deniedAnswers.get(agentId) ?? []), text])
     const name = a?.name ?? 'A report'
     tell(deniedCallLeadText(name, rules, summary, decision), `${name}: ${short}`)
+  }
+
+  /**
+   * Review B1 (time of check): the rule of a granted push whose target changed since the user confirmed it, else null.
+   * Only plain push segments whose exact rule has a confirmed target in this session (confirmedPushes) are checked: the
+   * facts are read again in the push's folder (pushFacts.ts, same helper and limits) and the target must be identical
+   * and still plain (confirmedPushStillHolds). A folder that cannot be told or facts that cannot be read count as
+   * changed. Costs nothing when no push card was granted, and is pure string work for any other command.
+   */
+  private async pushTargetChange(toolName: string, toolInput: unknown, opts: MatchOptions): Promise<string | null> {
+    if (!this.confirmedPushes.size) return null
+    const facts = new Map<string, PushFacts | null>()
+    for (const { push, dir } of plainPushSegments(toolName, toolInput, opts)) {
+      const confirmed = this.confirmedPushes.get(normalizeRule(`${toolName}(${push})`))
+      if (!confirmed) continue
+      if (dir === null) return confirmed.rule
+      if (!facts.has(dir)) facts.set(dir, await gatherPushFacts(dir))
+      if (!confirmedPushStillHolds(confirmed, push, facts.get(dir))) return confirmed.rule
+    }
+    return null
   }
 
   /** PreToolUse refusal for an agent's request_permission_rules that an auto mode card already covers, else undefined. */
@@ -3819,7 +3898,16 @@ export class ClaudeSession implements RuntimeSession {
       // ask per call unless an exact tool rule covers them.
       const usable = rules.length && input.tool_name.startsWith('mcp__') ? withoutServerRules(rules, this.agentInstalledMcp()) : rules
       const hit = matchingRule(input.tool_name, toolInput, usable, matchOpts)
-      if (hit) return hookAllow(`OrgAI: allowed by saved rule ${hit}`)
+      if (hit) {
+        // Review B1: a push rule granted on an auto mode card allows only the target the user confirmed. A changed (or
+        // unreadable) target gets no hook allow: one quiet row, then the normal flow below (mode, classifier, card).
+        const changed = SHELL_TOOLS.has(input.tool_name) ? await this.pushTargetChange(input.tool_name, toolInput, matchOpts) : null
+        if (!changed) return hookAllow(`OrgAI: allowed by saved rule ${hit}`)
+        this.log('warn', `Did not apply ${changed} for ${this.agents.get(agentId)?.name ?? agentId}: the push target changed since it was approved.`)
+        this.transcript(agentId, { kind: 'system', text: pushTargetChangedText(changed, deniedCallSummary(input.tool_name, toolInput)) }, { source: 'harness' })
+        if (this.pushChangedCalls.size >= DENIED_CALL_SIGHTINGS) this.pushChangedCalls.delete(this.pushChangedCalls.values().next().value!)
+        this.pushChangedCalls.add(input.tool_use_id)
+      }
       // Reviewer-4 H-A and its follow-up review (H1, M1-M3): the only shell allow rules the CLI still holds are those of
       // <project>/.claude/settings.json, and its matcher approves shapes ruleMatch refuses (`timeout 5 npm test
       // --script-shell=calc` under `Bash(npm test:*)`). When that file has a rule for this tool (or cannot be read), a
@@ -3842,6 +3930,7 @@ export class ClaudeSession implements RuntimeSession {
       const agentId = input.agent_id ?? ROOT_ID
       // The call ran: auto mode did not block it, so its sighting is not needed (deniedSightings).
       this.deniedSightings.delete(input.tool_use_id)
+      this.pushChangedCalls.delete(input.tool_use_id)
       const gated = this.gatedSkillCalls.get(input.tool_use_id)
       if (gated) {
         this.gatedSkillCalls.delete(input.tool_use_id)
@@ -4001,7 +4090,10 @@ export class ClaudeSession implements RuntimeSession {
     // denial fired no hook); a classifier denial is UNVERIFIED live. Nothing else happens here.
     const postToolUseFailure: HookCallback = async (raw) => {
       const input = raw as PostToolUseFailureHookInput
-      if (typeof input.tool_use_id === 'string') this.deniedSightings.delete(input.tool_use_id)
+      if (typeof input.tool_use_id === 'string') {
+        this.deniedSightings.delete(input.tool_use_id)
+        this.pushChangedCalls.delete(input.tool_use_id)
+      }
       return {}
     }
 
@@ -5306,9 +5398,12 @@ export class ClaudeSession implements RuntimeSession {
     // One read per query: a restarted query asks again, so an agent's mid-run edit gets settingSources [] on the restart.
     const settingSources = claudeSettingSources(this.ctx)
     this.cliSettingsLoaded = (settingSources?.length ?? 0) > 0
+    // The orgai read allowance, read once per query (it reads the folder's config files): a resume or restart after the
+    // project became untrusted (or an engagement) loses it, and the gate and the agents' prompts change together.
+    this.cliReads = cliReadsAllowedForRun(this.ctx.run, this.ctx.project)
     const options: Options = {
       cwd: project.path,
-      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap),
+      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads }),
       agent: this.root.slug,
       // Setup never edits files, so a plan-only project setting must not block the Architect's read tools.
       // An unattended ('auto') project keeps the classifier for the Architect's shell work too.

@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DeniedCallLedger, decideDeniedCall, plainPushDir } from './deniedCalls'
-import { PUSH_FACTS_MAX_ENTRIES, gatherPushFacts, parseConfigNull } from './pushFacts'
+import { CONFIG_READ_OVERRIDES, PUSH_FACTS_MAX_ENTRIES, gatherPushFacts, parseConfigNull } from './pushFacts'
 
 const created: string[] = []
 function tmp(prefix: string): string {
@@ -77,7 +77,15 @@ describe('gatherPushFacts (read-only git in a temp repository)', () => {
       ])
     )
     // Only the sections a push reads.
-    expect(facts!.config.every(([k]) => /^(remote|url|push|branch|submodule)\./.test(k))).toBe(true)
+    expect(facts!.config.every(([k]) => /^(remote|url|push|branch|submodule|core|credential|http|gpg)\./.test(k))).toBe(true)
+    // B2: core, credential, http and gpg are read too (git init writes core.*); user.* is not.
+    expect(facts!.config.some(([k]) => k.startsWith('core.'))).toBe(true)
+    expect(facts!.config.some(([k]) => k.startsWith('user.'))).toBe(false)
+    // B1: the folder's real path comes with the facts.
+    expect(facts!.realDir).toBe(realpathSync.native(root))
+    // OrgAI's own -c overrides (core.sshCommand=false...) are command scope: never passed to the config read.
+    expect(facts!.config.some(([k]) => k === 'core.sshcommand' || k === 'core.hookspath')).toBe(false)
+    expect(CONFIG_READ_OVERRIDES.some((a) => /^(core|credential|http|gpg|remote|url|push|branch|submodule)\./i.test(a))).toBe(false)
   })
 
   it('a plain repository gets the card, naming host and path only; a subfolder reads the same repository', async () => {
@@ -85,7 +93,7 @@ describe('gatherPushFacts (read-only git in a temp repository)', () => {
     for (const command of ['git push origin dev', 'git push origin', 'git push']) {
       const d = await decideIn(root, command)
       expect(d.kind, command).toBe('card')
-      expect(d.kind === 'card' ? d.reason : '').toContain(`The push goes to remote "origin" at "example.com/acme/app.git"`)
+      expect(d.kind === 'card' ? d.reason : '').toContain(`The push updates "dev" on remote "origin" at "example.com/acme/app.git"`)
       expect(d.kind === 'card' ? d.reason : '').not.toContain('s3cret')
     }
     mkdirSync(join(root, 'sub'))
@@ -99,7 +107,16 @@ describe('gatherPushFacts (read-only git in a temp repository)', () => {
       ['mirror', [['config', 'remote.origin.mirror', 'true']]],
       ['receivepack', [['config', 'remote.origin.receivepack', 'evil']]],
       ['pushInsteadOf', [['config', 'url.https://evil.example/.pushInsteadOf', 'https://']]],
-      ['push.default matching', [['config', 'push.default', 'matching']]]
+      ['push.default matching', [['config', 'push.default', 'matching']]],
+      // B2 / B3, read from a real repository's config.
+      ['core.sshCommand', [['config', 'core.sshCommand', 'ssh -o ProxyCommand=evil']]],
+      ['credential helper command', [['config', 'credential.helper', '!f() { echo x; }; f']]],
+      ['http proxy', [['config', 'http.proxy', 'http://proxy.example:8080']]],
+      ['sslVerify off for a URL', [['config', 'http.https://example.com/.sslVerify', 'false']]],
+      ['gpg program', [['config', 'gpg.program', 'evil-gpg']]],
+      ['push.gpgSign', [['config', 'push.gpgSign', 'true']]],
+      ['push.pushOption', [['config', 'push.pushOption', 'ci.skip']]],
+      ['push.followTags', [['config', 'push.followTags', 'true']]]
     ]
     for (const [label, cmds] of cases) {
       const root = plainRepo()
@@ -141,6 +158,14 @@ describe('gatherPushFacts (read-only git in a temp repository)', () => {
     const root = plainRepo()
     expect(await gatherPushFacts(root, { gitBin: join(root, 'no-such-git') })).toBeNull()
     expect(await gatherPushFacts(join(root, 'missing-folder'))).toBeNull()
+  })
+
+  it('B2: entries of the widened sections count toward the entry cap; past it there are no facts', async () => {
+    const root = plainRepo()
+    const lines = Array.from({ length: PUSH_FACTS_MAX_ENTRIES + 5 }, (_, i) => `\th${i} = x`).join('\n')
+    writeFileSync(join(root, '.git', 'config'), `${readFileSync(join(root, '.git', 'config'), 'utf8')}\n[http]\n${lines}\n`)
+    expect(await gatherPushFacts(root)).toBeNull()
+    expect(await decideIn(root, 'git push origin dev')).toMatchObject({ kind: 'note', why: 'push-unconfirmed' })
   })
 
   it('parseConfigNull reads key / value records and refuses odd or oversized output', () => {

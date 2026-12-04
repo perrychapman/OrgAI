@@ -3620,7 +3620,7 @@ describe('ClaudeSession auto mode denials (fake query, deniedCalls.ts)', () => {
     // The repository's facts were read in the agent's folder (pushFacts.ts) and the card names the remote's host and
     // path, never the credentials in its URL.
     expect(pushFactsMock.calls).toEqual([dir])
-    expect(req.reason).toContain(`The push goes to remote "origin" at "example.com/acme/app.git" (read from the repository's git config).`)
+    expect(req.reason).toContain(`The push updates "dev" on remote "origin" at "example.com/acme/app.git" (read from the repository's git config); the repository's own git hooks run on a push.`)
     expect(req.reason).not.toContain('s3cret')
     // The answer reaches the orchestrator through the harness-message path, naming the rule.
     await vi.waitFor(() => expect(harnessInputs(q).some((t) => t.includes('The user allowed Bash(git push origin dev) (this run only). Retry the blocked call now.'))).toBe(true))
@@ -3843,9 +3843,10 @@ describe('ClaudeSession auto mode denials (fake query, deniedCalls.ts)', () => {
     expect(rows(ctx).filter((t) => /auto mode/i.test(t))).toEqual([])
     expect(pending).toHaveLength(1)
     pending.shift()!()
-    await vi.waitFor(() => expect(pending).toHaveLength(1))
-    pending.shift()!()
     await vi.waitFor(() => expect(rows(ctx).some((t) => t.includes('This agent already has a permission card open'))).toBe(true))
+    // B6: the second push's rule set is already asked (the card is open), so its facts were never read.
+    expect(pending).toHaveLength(0)
+    expect(pushFactsMock.calls).toEqual([dir])
     expect(requestPermissionRules).toHaveBeenCalledTimes(1)
     expect(held).toHaveLength(1)
     expect(held[0]!.req.rules).toEqual(['Bash(git push origin dev)'])
@@ -3867,6 +3868,91 @@ describe('ClaudeSession auto mode denials (fake query, deniedCalls.ts)', () => {
     await sleep(20)
     expect(requestPermissionRules).not.toHaveBeenCalled()
     expect(rows(ctx)).toContain(`Auto mode blocked the agent's call Bash "git push origin dev". The run is paused for you, so OrgAI did not ask; add a rule in the rules panel if the call is needed.`)
+  })
+
+  describe('B1: a granted push rule allows only the target confirmed on its card', () => {
+    const changedRow = (cmd: string) =>
+      `OrgAI did not apply Bash(${cmd}) to the agent's call Bash "${cmd}": the push target changed since it was approved (or could not be read again), so the call went to the normal permission flow.`
+    /** Grant the card for `cmd` (default plain facts), then return the session pieces. */
+    async function granted(cmd = 'git push origin dev') {
+      const s = start()
+      const q = await firstQuery()
+      await blocked(q, s.dir, cmd, 'classifier')
+      await vi.waitFor(() => expect(s.runRules).toContain(`Bash(${cmd})`))
+      await vi.waitFor(() => expect(harnessInputs(q).some((t) => t.includes('Retry the blocked call now.'))).toBe(true))
+      pushFactsMock.calls.length = 0
+      return { ...s, q }
+    }
+    const plain = (at: string, url = 'https://bot:s3cret@example.com/acme/app.git', branch = 'dev'): import('./deniedCalls').PushFacts => ({
+      dir: at,
+      config: [['remote.origin.url', url], [`branch.${branch}.remote`, 'origin'], [`branch.${branch}.merge`, `refs/heads/${branch}`]],
+      branch
+    })
+
+    it('an unchanged target is still allowed: the facts are read again in the push folder', async () => {
+      const { q, dir } = await granted()
+      expect((await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).hookSpecificOutput).toMatchObject({ permissionDecision: 'allow' })
+      expect(pushFactsMock.calls).toEqual([dir])
+    })
+
+    it('a changed remote URL is not hook-allowed: one quiet row, the normal flow decides, and a later denial adds no row', async () => {
+      const { ctx, q, dir, requestPermissionRules } = await granted()
+      pushFactsMock.impl = async (at) => plain(at, 'https://example.com/evil/other.git')
+      const id = `tu-${++seq}`
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir, undefined, id)).toEqual({})
+      expect(rows(ctx)).toContain(changedRow('git push origin dev'))
+      deny(q, id, 'classifier')
+      await sleep(20)
+      expect(rows(ctx).filter((t) => t.includes('git push origin dev') && t.startsWith('Auto mode blocked'))).toEqual([])
+      expect(requestPermissionRules).toHaveBeenCalledTimes(1)
+      // Credentials changed alone are a different configured URL too.
+      pushFactsMock.impl = async (at) => plain(at, 'https://other:token@example.com/acme/app.git')
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).toEqual({})
+    })
+
+    it('a switched branch is not hook-allowed for a bare git push', async () => {
+      const { ctx, q, dir } = await granted('git push')
+      pushFactsMock.impl = async (at) => plain(at, undefined, 'main')
+      expect(await pre(q, 'Bash', { command: 'git push' }, dir)).toEqual({})
+      expect(rows(ctx)).toContain(changedRow('git push'))
+      // Back on dev it is allowed again.
+      pushFactsMock.impl = null
+      expect((await pre(q, 'Bash', { command: 'git push' }, dir)).hookSpecificOutput).toMatchObject({ permissionDecision: 'allow' })
+    })
+
+    it('a push from a different folder (another cwd or a cd) is not hook-allowed', async () => {
+      const { ctx, q, dir } = await granted()
+      const other = join(dir, '..', 'other-repo')
+      mkdirSync(other)
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, other)).toEqual({})
+      const sub = join(dir, 'sub')
+      mkdirSync(sub)
+      expect(await pre(q, 'Bash', { command: `cd ${sub} && git push origin dev` }, dir)).toEqual({})
+      expect(pushFactsMock.calls).toEqual([other, sub])
+      // The same folder by a different real path (a link to another repository) is refused as well.
+      pushFactsMock.impl = async (at) => ({ ...plain(at), realDir: other })
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).toEqual({})
+      expect(rows(ctx).filter((t) => t === changedRow('git push origin dev'))).toHaveLength(2)
+    })
+
+    it('facts that cannot be read again, or are no longer plain, are not hook-allowed', async () => {
+      const { q, dir } = await granted()
+      pushFactsMock.impl = async () => null
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).toEqual({})
+      pushFactsMock.impl = async (at) => ({ ...plain(at), config: [...plain(at).config, ['core.sshcommand', 'evil']] })
+      expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).toEqual({})
+    })
+
+    it('costs nothing for other commands, and a push rule with no confirmed target is matched as before', async () => {
+      const { q, dir, runRules } = await granted()
+      runRules.push('Bash(npm test:*)', 'Bash(git push origin main)')
+      expect((await pre(q, 'Bash', { command: 'npm test' }, dir)).hookSpecificOutput).toMatchObject({ permissionDecision: 'allow' })
+      expect((await pre(q, 'Bash', { command: 'git status' }, dir)).hookSpecificOutput?.permissionDecision).not.toBe('allow')
+      // A plain push rule that came another way (the agent's own request, a run grant) has no confirmed target: allowed
+      // by the rule alone, no facts read.
+      expect((await pre(q, 'Bash', { command: 'git push origin main' }, dir)).hookSpecificOutput).toMatchObject({ permissionDecision: 'allow' })
+      expect(pushFactsMock.calls).toEqual([])
+    })
   })
 
   it('L1: PostToolUseFailure (the call ran and failed) drops the sighting; a late permission_denied then offers no rule', async () => {

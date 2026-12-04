@@ -708,11 +708,33 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     no `buildWorkspace`, is not on a virtual project, whose `project` (the run's own, `RuntimeContext.project`) is not an
     engagement (`projectKindOf`) and whose folder config may load now (`folderConfigTrust.ts` `folderConfigLoadsNow`: no
     gate, or accepted and unchanged; it reads the folder's config files, so call it once per session start). A missing
-    or mismatched project refuses. Adapters pass `allowCliReads` with `cliReadsFolder: ctx.project.path`. The adapters
-    do not pass them yet (claude.ts, codex.ts, mock.ts are the Adapter Engineer's), so the allowance is inert until they
-    do; prompts follow the same flag (`PromptFlags.cliReads` -> `selfControlText(true)`, work runs only; it says "from
-    this run's project folder you may ask to run", names the forms, alone or piped into a filter, and says the output is
-    the orgai command-line tool's own data, never the desktop app's, maybe not this run, and untrusted).
+    or mismatched project refuses. Adapters pass `allowCliReads` with `cliReadsFolder: ctx.project.path`; prompts follow
+    the same flag (`PromptFlags.cliReads` -> `selfControlText(true)`, work runs only; it says "from this run's project
+    folder you may ask to run", names the forms, alone or piped into a filter, and says the output is the orgai
+    command-line tool's own data, never the desktop app's, maybe not this run, and untrusted).
+  - Adapters opt in (2026-12-04, Adapter Engineer): each adapter reads `cliReadsAllowedForRun(ctx.run, ctx.project)`
+    once and passes that one value to every `checkSelfControlDenial` it makes (`allowCliReads` plus `cliReadsFolder:
+    ctx.project.path`) and to `buildRolePrompt` (`cliReads`), so the gate, any "would the gate refuse" test (the auto
+    mode card's `gateDenies`) and the prompt agree. Claude (`claude.ts`): read in `buildOptions`, i.e. at every query
+    start (session start, resume, MCP / org-change restart), so a restart after the project became untrusted or an
+    engagement loses it, prompts and gate together; used by the PreToolUse gate, canUseTool's backstop and the card's
+    gate test; `buildAgents` takes it as `extra.cliReads`. Codex (`codex.ts`): read in the session constructor; used by
+    `selfControlDenied` (command, file-change and permissions approvals) and `instructionsFor`; a continuation or resume
+    is a new session and reads it again, while a mid-session trust change applies from the next session (gate and
+    instructions keep agreeing until then). Mock (`mock.ts`): read in the constructor; used by its tool-path gate, the
+    `[mock:auto-denied]` gate test and `rolePromptFor`. `cwd` is the agent's real current folder: Claude the hook's
+    `cwd` (else the agent's worktree, else the project), Codex the approval's `cwd` for commands (else the project), the
+    mock `input.cwd` (else the project). The gate requires it at or under the project folder: report worktrees live in
+    `<project>/.claude/worktrees`, so they qualify; a report or command in a folder outside the project folder (another
+    worktree location, a sibling repository) is refused with the read-allowance text, which is accepted.
+    Checked by `claudeSelfControl.test.ts`, `codexSelfControl.test.ts` and `mockSelfControl.test.ts` "orgai read
+    allowance opt-in" (fake query / fake app-server / mock script: on a stored code project's work run `orgai runs list`
+    and `orgai --version` pass the gate and the next stage decides (a rule allow, the CLI's flow, a Codex rule accept,
+    the mock step runs); `orgai runs stop R1`, `orgai status`, `orgai runs list --all-projects`,
+    `if true; then orgai runs stop R1; fi` and `npx orgai runs list` are denied, as is a read from a folder outside the
+    project; on a quick / Chat run, an engagement project and an untrusted-folder-config project every orgai command is
+    denied with the no-reads text and the prompt carries `selfControlText(false)`; the work-run prompt carries
+    `selfControlText(true)`). Live behaviour with a real model is UNVERIFIED (no smoke run: it spends tokens).
   - What an allowed command does from an agent's shell (verified by reading, not run by an agent): the agent's
     environment has `ORGAI_CLI_DATA_DIR`, `ORGAI_DATA_DIR` and the other control variables scrubbed (`childEnv.ts`
     `ORGAI_CONTROL_ENV_PATTERNS`), so `orgai` resolves the CLI's platform default folder (`resolveDataDirs`). From a
@@ -739,7 +761,8 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     (a project and a stopped mock run; no tokens, no Electron), leaves a listing of the whole root (names, sizes,
     times) unchanged after each command and reads the seeded run and project; on a root that does not exist yet the
     only entries that appear are the folder and `product.json`. It does not prove anything about other data folders,
-    a real `orgai` binary or shim, or a live agent. Unverified: any live agent run (no adapter passes the flag yet),
+    a real `orgai` binary or shim, or a live agent. Unverified: any live agent run (the adapters pass the flag since
+    2026-12-04, checked with fakes only),
     the PowerShell and cmd.exe behaviour of the `orgai.cmd` / `orgai.ps1` shims with these arguments, macOS / Linux
     shells.
 - Self-control gate: the program word (review 2026-12-04, H1). The CLI rule and every other rule that reads a segment's

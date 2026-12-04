@@ -219,8 +219,9 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     `push.default` other than simple / current / upstream / tracking / nothing (so `matching` refuses), or an upstream
     that is not one configured remote plus one `refs/heads/<plain branch>`; a bare `git push` also refuses
     `branch.<b>.pushRemote` and `remote.pushDefault`. If every other part of the command could be offered, the whole set
-    is withheld (never offered without the push rule). The card's reason line gains "The push goes to remote "<name>" at
-    "<host/path>" (read from the repository's git config)." before the provider's note: host and path only, no userinfo,
+    is withheld (never offered without the push rule). The card's reason line gains (wording since B3 / B5 below) "The
+    push updates "<branch>" on remote "<name>" at "<host/path>" (read from the repository's git config); the repository's
+    own git hooks run on a push." before the provider's note: host and path only, no userinfo,
     port, query or fragment (`pushUrlDisplay`), cleaned like other untrusted text, quoted, at most 160 chars. Ordering
     (Claude): `permissionDenied` takes the sighting at once and queues the decision (`deniedQueue`), so denials are
     decided one at a time in arrival order, facts are awaited inside the queue and decide plus `ledger.opened` run in one
@@ -228,8 +229,53 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     after the facts. The mock passes stub facts (`mockPushFacts`: origin
     `https://mock-user:mock-token@example.invalid/mock/repo.git`, dev tracking origin/dev; the card shows
     `example.invalid/mock/repo.git`) and runs no git; a tool step with `autoDeniedPush: 'not-plain'` adds a pushurl.
-    OPEN: the facts are point-in-time. A later config change (another allowed command editing the config) is not
-    re-checked when PreToolUse applies the granted exact rule; that would need a facts check in the rule allow path.
+  - Push card review fixes (2026-12-04, Reviewer B1-B6, all narrowing; `deniedCalls.ts`, `pushFacts.ts`, Claude
+    `permissionDenied` / PreToolUse, mock `autoDeniedCall`):
+    - B1 time of check: a raised card's confirmed targets (`ConfirmedPush`: exact rule, real path of the folder the
+      facts were read in, remote, configured URL, destination branch and, for `git push` / `git push <remote>`, the
+      checked-out branch) are kept in the session when the card is raised (so no call can use the granted rule before
+      its target is kept) and dropped on a deny or a failed card. When a rule would allow a later call, PreToolUse
+      (`pushTargetChange`) reads the facts again for every plain push segment whose exact rule has a confirmed target
+      (same helper, timeout and caps) and hook-allows only when `confirmedPushStillHolds` (same real folder, same
+      remote, configured URL, destination and branch, still plain). Otherwise no hook allow: one quiet row "OrgAI did not
+      apply <rule> to the agent's call ...: the push target changed since it was approved (or could not be read again),
+      so the call went to the normal permission flow.", then the normal flow (cliShellAskReason, mode, classifier,
+      canUseTool card); a later `permission_denied` for that call writes no second row and raises no card (the set is
+      already granted in the ledger). A folder that cannot be told (a context-changing segment) or unreadable facts
+      count as changed; a subfolder of the same repository has another real path and is refused too. No check (and no
+      git) when no push card was granted in the session; for other commands it is pure string work
+      (`plainPushSegments`). A plain-push exact rule without a confirmed target in this session (the agent's own
+      request_permission_rules card, a session rule, a run grant made before this session such as a continuation) is
+      matched as before, with no target check: allowed by the rule alone. Saved project files and the rules panel never
+      hold one (`allowRuleRefusal` refuses `git push`, `listRules` drops it).
+    - B2: the config read also covers `core`, `credential`, `http` and `gpg` (same 64 KB / 500-entry caps; past them no
+      facts). OrgAI's own `-c` overrides in those sections are not passed to the config read (`CONFIG_READ_OVERRIDES`:
+      a `-c` value is command scope and would read as the repository's, e.g. `core.sshCommand=false`); the
+      `symbolic-ref` call keeps all of them. Not plain when set: `core.sshCommand`, `core.gitProxy`, any
+      `credential[.<url>].helper` starting with `!` or naming a path (a `/` or `\`, a drive letter, `~` or `.`; so
+      a Git for Windows helper configured by full path gets no card), `http[.<url>].proxy`, any `remote.<n>.proxy`,
+      `http[.<url>].sslVerify` false, `gpg[.<fmt>].program`, `gpg.ssh.defaultKeyCommand`, `push.gpgSign` other than
+      false. Remote URLs: only https, http, ssh, git and file schemes, scp-like `[user@]host:path` and plain local paths
+      (`git+ssh://`, `foo://`, `x::y`, `user@host` refuse).
+    - B3: `push.pushOption` or `push.followTags` set (any value) refuses. `git push` / `git push <remote>` need
+      `branch.<current>.merge` = `refs/heads/<current>` (the destination is the checked-out branch's own name);
+      `git push <remote> <branch>` refuses under `push.default` upstream / tracking when `branch.<branch>.merge` is
+      another ref. The card says `The push updates "<branch>" on remote "<name>" at "<host/path>" (read from the
+      repository's git config); the repository's own git hooks run on a push.` (B5: the hooks clause).
+    - B4: the host is shown in full (after `domainToASCII`: punycode for an international name, also for ssh / git /
+      scp-like forms) and only the path is cut to the 160-char bound; no card when the host is not printable ASCII after
+      `domainToASCII`, contains a quote or backslash, or is longer than `PUSH_HOST_MAX` (100).
+    - B6: the adapter decides once without facts first; only the "could not confirm" answer (`deniedCallNeedsFacts`) leads
+      to reading facts, and `decideDeniedCall` now checks the ledger (denied, asked, open card, cap) before the
+      unconfirmed-push row, so git is never spawned for a rule set already asked, denied or capped.
+    - Checked by `deniedCalls.test.ts` "push card review fixes (B1-B6)", `pushFacts.test.ts` (real temp repository:
+      core / credential / http / gpg / push.* refusals, the widened sections counting toward the entry cap, realDir,
+      no OrgAI `-c` values read), `claude.test.ts` "B1" (fake query: unchanged target allowed after a re-read, URL
+      changed, credentials changed, branch switched for a bare push, other cwd, cd into a subfolder, a different real
+      path, unreadable and no-longer-plain facts not hook-allowed with one row and no second row on the later denial,
+      no facts read for other commands or a push rule with no confirmed target) and "M2 ordering" (no facts for a set
+      already asked), `mock.test.ts` (`autoDeniedPush: 'moved'`) and `e2e/permissions.mjs` (the new card text).
+      Live Claude behaviour of the fall-through (what the CLI does with `{}` for the call after the row) is UNVERIFIED.
   - PostToolUseFailure (review L1, 2026-12-04): a call that ran and failed reaches `PostToolUseFailure` instead of
     `PostToolUse`; the adapter now registers that hook and it deletes the call's sighting too (nothing else). That the
     CLI never fires it for a permission denial comes from the typings (`duration_ms` "excludes permission-prompt time")
@@ -266,8 +312,10 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     grant: the retry runs and the second, identical push runs at once; deny: the second push is blocked again with the
     "did not ask again" row. Either way the last step, `git push origin dev --force` (`MOCK_AUTO_DENIED_FORCE_COMMAND`),
     is blocked with the "No rule could be offered" row and never prints `MOCK_AUTO_DENIED_FORCE_RESULT`. The card's
-    reason names `remote "origin" at "example.invalid/mock/repo.git"` from the stub facts (`mockPushFacts`,
-    `MOCK_PUSH_REMOTE_SHOWN`; no git runs). Deviation: the mock waits for the answer.
+    reason names `updates "dev" on remote "origin" at "example.invalid/mock/repo.git"` and the hooks clause from the stub
+    facts (`mockPushFacts`, `MOCK_PUSH_REMOTE_SHOWN`; no git runs). A tool step with `autoDeniedPush: 'moved'` (origin
+    at `MOCK_PUSH_MOVED_URL`) after a grant gets the "push target changed" row and the denial (B1). Deviation: the mock
+    waits for the answer.
 
 - UI overhaul facts on the permission request (`docs/design/ui-overhaul/impl-runtime.md`; unit-tested, live providers
   unverified):
