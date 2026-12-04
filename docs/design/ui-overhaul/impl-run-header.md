@@ -62,7 +62,7 @@ details popover while the dock is hidden or a rail. The line wraps to two rows b
 | Was (toolbar chip / dock row) | Now |
 | --- | --- |
 | Running | drawer status chip (unchanged words) |
-| 20s | "Running for 20s" (working), "Open for 20s" (session idle or waiting on you), "Ran for 20s" (ended) |
+| 20s | "Running for 20s" (working), "Open for 20s" (session idle or waiting on you), "Ran for 1m 4s" (ended); live, seconds only in the first minute, then "Running for 12 min" (exact time in the title) |
 | $0.3035 | "Cost $0.3035"; unpriced "Cost unknown" |
 | 1 agent | "1 agent" |
 | 1 working 1 ready | unchanged |
@@ -90,6 +90,15 @@ button). A chip there that opens a dock tab shows the dock and focus lands on th
 **Deviations.** The canvas toolbar is now the one slot that sits over the stage (CanvasFrame's rule was "nothing floats
 over the canvas"); `role="toolbar"` is kept without arrow-key roving (as before). Over the conversation layout the drawer
 takes a 44 px band above the strip (status and the layout toggle only).
+
+**Measured** (`npm run bench:renderer`, mock, 3 runs, medians, this machine). Idle Live: 23 to 24 ms/s of main thread,
+12.4 style recalcs/s, 1 layout/s, against 5.8 / 4.5 / 0 in `perf-benchmark-renderer.md`. The difference is the wall-time
+chip now on screen: at 1600 with the dock open the old toolbar had it folded into "more" (display none); with the clock
+chips hidden in this build idle Live read 10.5 ms/s, 4.75 recalcs/s, 0 layouts/s (one run). A 1 Hz visible clock costs
+about 12 ms/s (1.2 percent of one core); v0.1.8, whose clock was visible, read 11.2 ms/s. To bound it, the live clock shows
+seconds only for the first minute (1 s tick) and whole minutes after (15 s tick), and "Started" ticks every 15 s (its
+words change by the minute). The bench's run is under a minute old, so it measures the 1 s phase. Stream: busy 7.7 s,
+layout 2.7 s (baseline 7.5 s / 2.8 s): no change.
 
 **Open.** Screen reader speech of the drawer and the popover; glass-off contrast of the drawer over a busy chart;
 forced colors; a deep tree at 1024 under the drawer (the fit inset covers the fitted view, not a user's pan); the

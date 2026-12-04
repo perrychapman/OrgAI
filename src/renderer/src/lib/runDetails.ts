@@ -32,6 +32,24 @@ export function wallTimeLabel(duration: string, phase: boolean | 'working' | 'op
   return p === 'working' ? `Running for ${duration}` : p === 'open' ? `Open for ${duration}` : `Ran for ${duration}`
 }
 
+/**
+ * A live run's elapsed time as the details line shows it: "45s" in the first minute, then whole minutes ("12 min"), then
+ * hours and minutes ("1h 5m"). The exact figure stays in the chip's title.
+ */
+export function liveDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} min`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
+}
+
+/** How often the live wall time must refresh to stay exact at the precision liveDuration shows. */
+export function wallTickMs(elapsedMs: number): number {
+  return elapsedMs < 60_000 ? 1000 : 15_000
+}
+
 /** "42k in, 5 out": both figures, formatted by the caller (formatTokens). */
 export function tokensLabel(inText: string, outText: string): string {
   return `${inText} in, ${outText} out`

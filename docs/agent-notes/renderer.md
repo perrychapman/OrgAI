@@ -295,6 +295,10 @@ macOS, live providers.
   (`variant="list"`, visible labels `.run-meta-key`, nothing folds) render it; `detailsOmit` drops model and permission where
   the composer's settings row shows them. Its announcements are `RunMetaAnnouncer`, rendered once in the drawer. A run with
   the dock closed and the popover shut has no `[data-testid=run-meta]` in the DOM; `run-meta-status` is the readiness signal.
+  The live wall time shows seconds only in its first minute (1 s tick), then whole minutes (15 s tick, `liveDuration`,
+  `wallTickMs`); "Started" ticks every 15 s. Bench (2026-12-04): idle Live 23 ms/s, 12.4 recalcs/s, 1 layout/s with the
+  clock on screen in the dock (it was folded away at 1600 before: 5.8 / 4.5 / 0; clocks hidden in this build: 10.5 / 4.75
+  / 0); streaming unchanged. Details in `impl-run-header.md` "Canvas drawer".
   Checked by `e2e/canvas-drawer.mjs` (both sizes and themes, scenes, conversation, keyboard) and unit tests; screen reader
   speech, glass-off contrast over a busy chart and forced colors were not looked at.
 - **Run header** (`RunTabs`, `RunMeta`, `RunActions`; `run-header.css`, `run-tabs.css`). Since the canvas drawer the line

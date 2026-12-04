@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_STATE_WORD, CANVAS_DRAWER_KEY, agentStateWord, detailsOmit, readDrawerCollapsed, stepsLabel, tokensLabel, wallTimeLabel, writeDrawerCollapsed } from './runDetails'
+import { AGENT_STATE_WORD, CANVAS_DRAWER_KEY, agentStateWord, detailsOmit, liveDuration, wallTickMs, readDrawerCollapsed, stepsLabel, tokensLabel, wallTimeLabel, writeDrawerCollapsed } from './runDetails'
 
 describe('run details wording', () => {
   it('names every agent state in plain words', () => {
@@ -21,6 +21,15 @@ describe('run details wording', () => {
     expect(wallTimeLabel('20s', 'open')).toBe('Open for 20s')
     expect(wallTimeLabel('20s', 'working')).toBe('Running for 20s')
     expect(wallTimeLabel('20s', 'ended')).toBe('Ran for 20s')
+  })
+
+  it('live duration: seconds for a minute, then minutes, then hours; the tick follows the precision', () => {
+    expect(liveDuration(45_400)).toBe('45s')
+    expect(liveDuration(12 * 60_000 + 59_000)).toBe('12 min')
+    expect(liveDuration(65 * 60_000)).toBe('1h 5m')
+    expect(liveDuration(-1)).toBe('')
+    expect(wallTickMs(59_999)).toBe(1000)
+    expect(wallTickMs(60_000)).toBe(15_000)
   })
 
   it('tokens and steps', () => {

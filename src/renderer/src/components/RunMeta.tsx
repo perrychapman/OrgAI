@@ -38,7 +38,7 @@ import { CHAT_ACCESS_ANNOUNCEMENT, CHAT_ACCESS_LABEL, CHAT_ACCESS_TITLE, chatAcc
 import { useFrameAnnounce } from './layout/CanvasFrame'
 import { isOrgChangeRun, ORG_CHANGE_KIND_LABEL } from '../lib/orgChange'
 import { createFoldGuard, listFolded, type FoldedItem } from '../lib/runMetaFold'
-import { stepsLabel, wallTimeLabel } from '../lib/runDetails'
+import { liveDuration, stepsLabel, wallTickMs, wallTimeLabel } from '../lib/runDetails'
 
 /** Status chip colour by the shared tone (run-header.css reads data-tone). Words always come with the dot. */
 const STATUS_TONE: Record<RunTone, 'working' | 'waiting' | 'idle' | 'done' | 'failed' | 'stopped'> = {
@@ -291,19 +291,23 @@ function useNow(intervalMs: number): number {
  * every second while live and every 30 s after, as the line did. Both stay direct children of the line (the fold reads them).
  */
 function WallTimeChip({ startedAt, endedAt, working }: { startedAt: number; endedAt?: number; working: boolean }): ReactElement | null {
-  const now = useNow(endedAt ? 30_000 : 1000)
+  // Seconds only in the first minute (1 s tick); after that whole minutes on a 15 s tick (lib/runDetails.ts liveDuration):
+  // the line is on screen in the dock now, and a 1 Hz text change costs a style recalc and a layout every second.
+  const now = useNow(endedAt ? 30_000 : wallTickMs(Date.now() - startedAt))
   const wallMs = (endedAt ?? now) - startedAt
   if (wallMs < 0) return null
   return (
-    <span className="run-meta-item run-meta-wall" data-prio="4" data-testid="run-meta-wall" title={endedAt ? 'Wall time' : 'Wall time so far'}>
+    <span className="run-meta-item run-meta-wall" data-prio="4" data-testid="run-meta-wall" title={`${endedAt ? 'Wall time' : 'Wall time so far'}: ${formatDuration(wallMs)}`}>
       <Icon icon={Clock} size="xs" />
-      {wallTimeLabel(formatDuration(wallMs), endedAt ? 'ended' : working ? 'working' : 'open')}
+      {wallTimeLabel(endedAt ? formatDuration(wallMs) : liveDuration(wallMs), endedAt ? 'ended' : working ? 'working' : 'open')}
     </span>
   )
 }
 
 function StartedChip({ startedAt, live }: { startedAt: number; live: boolean }): ReactElement {
-  const now = useNow(live ? 1000 : 30_000)
+  // relativeTime has minute steps ("just now" under 45 s): a 15 s tick is exact enough and, now that the line is on screen
+  // in the dock, saves 14 of every 15 re-renders.
+  const now = useNow(live ? 15_000 : 30_000)
   return (
     <span className="run-meta-item run-meta-started" data-prio="10" title={new Date(startedAt).toLocaleString()}>
       Started {relativeTime(startedAt, now)}
