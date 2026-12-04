@@ -17,6 +17,11 @@ export interface AutoOpenOptions {
   /** True while the user is working in the pane (then arrivals never replace what is shown). */
   engaged(): boolean
   onStatus(text: string): void
+  /**
+   * True when an automatic open would have to move focus (takeover while focus is inside the stage, which then goes
+   * inert): the arrival only counts on the toggle instead, so an automatic open never moves focus (2.4).
+   */
+  openWouldMoveFocus(): boolean
 }
 
 export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
@@ -72,6 +77,14 @@ export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
           if (decision === 'strip') burst.current = step.burst
           break
         case 'open':
+          if (optsRef.current.openWouldMoveFocus()) {
+            st.noteOutputPaneArrival(runId, [o.id])
+            break
+          }
+          burst.current = step.burst
+          st.openOutputPane(runId, o.id, { by: 'auto' })
+          optsRef.current.onStatus(AUTO_OPEN_STATUS)
+          break
         case 'switch':
           burst.current = step.burst
           st.openOutputPane(runId, o.id, { by: 'auto' })

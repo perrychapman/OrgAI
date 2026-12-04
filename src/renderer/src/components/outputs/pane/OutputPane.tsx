@@ -104,6 +104,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const focusAt = useRef(0)
   const opener = useRef<HTMLElement | null>(null)
   const { stage, body, el: stageEl } = useStageSize(anchor)
+  const stageRef = useRef<HTMLElement | null>(null)
+  stageRef.current = stageEl
 
   useEffect(() => {
     if (eligible && !loaded) void loadOutputs(projectId)
@@ -207,6 +209,11 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     list: loaded ? list : undefined,
     enabled: eligible,
     engaged,
+    openWouldMoveFocus: () => {
+      if (modeRef.current !== 'takeover' || !stageRef.current) return false
+      const a = document.activeElement
+      return a instanceof HTMLElement && stageRef.current.contains(a) && !a.closest('.frame-stage-overlay')
+    },
     onStatus: (text) => say(text === AUTO_OPEN_STATUS && modeRef.current === 'takeover' ? AUTO_OPEN_STATUS_TAKEOVER : text)
   })
   // The detail holds the shown version itself when an agent version arrives while engaged (5.4); the banner follows.

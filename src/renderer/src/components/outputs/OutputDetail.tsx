@@ -440,11 +440,12 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   // during render (a state update React applies before committing), so no effect ever sees the new version as viewed.
   const holdRef = useRef(holdOnUpdate)
   holdRef.current = holdOnUpdate
-  const prevCurrent = useRef(current)
+  // React's "adjust state when a prop changes" pattern (state, not a ref, so StrictMode's double render is safe).
+  const [prevCurrent, setPrevCurrent] = useState(current)
   const [held, setHeld] = useState<{ arrived: number; viewed: number } | null>(null)
-  if (prevCurrent.current !== current) {
-    const was = prevCurrent.current
-    prevCurrent.current = current
+  if (prevCurrent !== current) {
+    const was = prevCurrent
+    setPrevCurrent(current)
     const byAgent = !output.current || output.current.source === 'agent'
     if (current > was && viewing === null && byAgent && holdRef.current?.()) {
       setViewing(was)
