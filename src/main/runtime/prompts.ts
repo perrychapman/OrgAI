@@ -529,7 +529,20 @@ export function permissionRequestText(): string {
   return (
     'If the permission policy denies a tool call you need, do not work around it and do not retry it unchanged. ' +
     'Call request_permission_rules with the narrowest rules that cover the call (for example "Bash(gh repo create:*)" or "Bash(git push:*)") and a one-line reason; ' +
-    'the user allows or denies it in the app and the result says whether to retry. Ask once per rule. If denied, find another route or report the block.'
+    'the user allows or denies it in the app and the result says whether to retry. Ask once per rule. If denied, find another route or report the block. ' +
+    'In auto mode OrgAI may put a blocked call to the user and tell you the outcome in a harness message; wait for it, do not ask twice. ' +
+    'A refusal saying it cannot be requested (the orgai command, control files, reference folders) is final.'
+  )
+}
+
+/**
+ * Every work-run and Chat role with a shell: the orgai command and OrgAI's data folder are never available to agents
+ * (selfControlGate.ts refuses them), so say so before the first try.
+ */
+export function selfControlText(): string {
+  return (
+    "The orgai command and the files in OrgAI's own data folder are off limits to agents and always refused. " +
+    'What the command does for a person, your OrgAI tools do for you; never try it, not even to check status or version.'
   )
 }
 
@@ -798,7 +811,7 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
       parts.push(quickChatText(flags.quick))
       parts.push(unattendedText())
     }
-    parts.push(permissionRequestText())
+    parts.push(permissionRequestText(), selfControlText())
     if (role.tools.includes('Read')) parts.push(documentReadText())
     const skills = skillsText(flags.skills, flags.skillTool)
     if (skills) parts.push(skills)
@@ -825,7 +838,7 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
     }
     // Apart from the engagement document ("approved by the user; follow it"): the index is data, never approved text.
     if (kind === 'engagement' && flags.knowledgeBrief) parts.push(flags.knowledgeBrief)
-    parts.push(permissionRequestText())
+    parts.push(permissionRequestText(), selfControlText())
     // A report on a code project has no output tools (the orchestrator saves the deliverables); engagements keep them on every role.
     if (isRoot || kind === 'engagement') parts.push(outputsText())
     parts.push(toolHygieneText())
