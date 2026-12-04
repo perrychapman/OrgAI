@@ -69,6 +69,11 @@
  *   with one absolute `Sheet!$A$1[:$B$2]` body and no other attribute pass; `_xlnm._FilterDatabase` (hidden, per
  *   sheet; exceljs would make it a visible global name) is removed before writing because Excel rebuilds it from
  *   the sheet's autoFilter. Test: "defined names".
+ * - workbook `calcPr` calculation settings: exceljs writes only `calcId` and `fullCalcOnLoad` back, so the probe compares
+ *   calcMode, iterate, iterateCount, iterateDelta, fullPrecision and refMode (absent = Excel's default) between the
+ *   original and the unedited round trip and refuses when one would change (manual calculation, iteration, "precision
+ *   as displayed" and R1C1 style would silently alter results). `fullCalcOnLoad` is OrgAI's own and expected.
+ *   Test: "refuses a workbook whose calculation settings would change".
  * - styles `colors/indexedColors` (a custom palette: exceljs drops it, indexed colors would shift).
  *   Named cell styles other than Normal are flattened into plain cell formats: a note.
  * - sheet protection: an operation that changes a protected sheet is refused (never override the user's lock).
@@ -427,6 +432,35 @@ interface Inspection {
   notes: string[]
   /** `_xlnm._FilterDatabase` names to remove from the loaded workbook (exceljs would make them visible and global). */
   dropFilterNames: boolean
+  /** The attributes of the original workbook's calcPr (empty when it has none), compared with the round trip. */
+  calcPr: Record<string, string>
+}
+
+/**
+ * calcPr settings that change what a formula computes or how Excel recalculates, with Excel's defaults. exceljs 4.4.0
+ * writes only `calcId` and `fullCalcOnLoad` and drops the rest, so a workbook that sets one of these would silently
+ * change its results after an edit (manual calculation switched to automatic, iterative calculation off, rounding
+ * "as displayed" turned into full precision, R1C1 reference style lost). `fullCalcOnLoad` is OrgAI's own setting.
+ */
+const CALC_SETTINGS: Array<{ attr: string; fallback: string; kind: 'text' | 'bool' | 'number' }> = [
+  { attr: 'calcMode', fallback: 'auto', kind: 'text' },
+  { attr: 'iterate', fallback: '0', kind: 'bool' },
+  { attr: 'iterateCount', fallback: '100', kind: 'number' },
+  { attr: 'iterateDelta', fallback: '0.001', kind: 'number' },
+  { attr: 'fullPrecision', fallback: '1', kind: 'bool' },
+  { attr: 'refMode', fallback: 'A1', kind: 'text' }
+]
+
+function calcValue(attrs: Record<string, string>, s: (typeof CALC_SETTINGS)[number]): string {
+  const raw = (attrs[s.attr] ?? s.fallback).trim()
+  if (s.kind === 'bool') return raw === '1' || raw.toLowerCase() === 'true' ? '1' : '0'
+  if (s.kind === 'number') return String(Number(raw))
+  return raw
+}
+
+/** The calcPr settings whose value would differ between the original workbook and what exceljs writes back. */
+function calcPrLost(before: Record<string, string>, after: Record<string, string>): string[] {
+  return CALC_SETTINGS.filter((s) => calcValue(before, s) !== calcValue(after, s)).map((s) => s.attr)
 }
 
 async function inspectPackage(zip: JSZip): Promise<Inspection & { sheets: SheetRef[]; sheetXml: string[] }> {
@@ -511,15 +545,20 @@ async function inspectPackage(zip: JSZip): Promise<Inspection & { sheets: SheetR
   }
 
   b.throwIfAny()
-  return { notes: [...notes], dropFilterNames, sheets, sheetXml }
+  const calcPr = wbRoot.children.find((c) => c.name === 'calcPr')?.attrs ?? {}
+  return { notes: [...notes], dropFilterNames, calcPr, sheets, sheetXml }
 }
 
 /**
  * Compare what exceljs writes back for the UNEDITED workbook with the original sheets (everything outside sheetData):
  * an element path that disappears is a blocker (or a note for the hint elements), an attribute that disappears is a note.
  */
-async function compareRoundTrip(original: { sheets: SheetRef[]; sheetXml: string[] }, written: JSZip, notes: string[]): Promise<void> {
+async function compareRoundTrip(original: { sheets: SheetRef[]; sheetXml: string[]; calcPr: Record<string, string> }, written: JSZip, notes: string[]): Promise<void> {
   const wbRoot = parse(await textOf(written, 'xl/workbook.xml'), 'workbook settings')
+  const lostCalc = calcPrLost(original.calcPr, wbRoot.children.find((c) => c.name === 'calcPr')?.attrs ?? {})
+  if (lostCalc.length) {
+    refuse(`OrgAI's editor would change this workbook's calculation setting${lostCalc.length === 1 ? '' : 's'} (${lostCalc.join(', ')}), which would change what its formulas compute. ${WHAT_NEXT}`, lostCalc)
+  }
   const outSheets = await sheetParts(written, wbRoot)
   if (outSheets.length !== original.sheets.length) refuse(`OrgAI's editor cannot keep all of this workbook's sheets. ${WHAT_NEXT}`)
   const b = new Blockers()

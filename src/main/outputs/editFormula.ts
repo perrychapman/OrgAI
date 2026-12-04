@@ -6,80 +6,140 @@
  * A string cell is never a formula (editXlsx writes it as plain text even when it starts with "="); this file only
  * governs the explicit `{ formula }` form. The aim is that an agent-written formula can only compute from cells of
  * this workbook: it cannot reach the network, start a program, load an add-in, read a file, or leak where the file
- * lives. Why each class is refused (for the security Reviewer):
+ * lives.
  *
- *  - Network fetch / data leaving the workbook: WEBSERVICE (HTTP GET of an agent-chosen URL, with cell data in the
- *    query string), FILTERXML (parses what WEBSERVICE returned), IMAGE (fetches a picture from a URL), STOCKHISTORY
- *    and the other connected data functions (STOCKHISTORY, TRANSLATE, DETECTLANGUAGE: send cell text to Microsoft
- *    services), COPILOT and PY (cloud services; PY runs Python in Microsoft's cloud), every CUBE* function (queries
- *    an OLAP / data-model connection, which can be a remote server), RTD (real-time data: loads a COM server by
- *    ProgID), HYPERLINK (a clickable URL or file path whose text is chosen by the agent; the user is one click from a
- *    phishing link or a local file).
- *  - Code execution / add-in reach: CALL, REGISTER, REGISTER.ID (call functions in any DLL), EXEC, RUN, EVALUATE
- *    (evaluates text as a formula or macro), the XLM file functions FOPEN FREAD FREADLN FWRITE FWRITELN FCLOSE FILES
- *    DIRECTORY, DDE (the function form), and any `_xll.` name (a function exported by an Excel add-in DLL). The
+ * ## Why an allowlist of function names (for the security Reviewer)
+ *
+ * The first version refused a list of dangerous functions. A denylist fails the way the Reviewer found: Microsoft 365
+ * has functions that read a local path, a UNC path or a URL (IMPORTTEXT, IMPORTCSV) and the list did not know them;
+ * any function Microsoft adds later is allowed by default; and the literal checks below (a path, a URL, a file name
+ * inside the formula text) are bypassed when the text is not literal: a text cell A1 holding `\\host\share\x.csv` and
+ * `IMPORTTEXT(A1)`, or `"C"&":\..."`, or `INDIRECT(...)` building a reference from text. `fullCalcOnLoad` is set, so
+ * Excel calculates on open with no click. So the gate is now default deny: a name directly before `(` (whitespace
+ * allowed) outside string literals, quoted sheet names and structured-reference brackets must be a built-in Excel
+ * worksheet function on BUILTIN_FUNCTIONS below, case-insensitive, with or without the `_xlfn.` / `_xlws.` /
+ * `_xlfn._xlws.` prefixes Excel writes for newer functions. Anything else refuses: "calls X, which OrgAI does not
+ * allow in formulas". That includes names defined in the workbook and LAMBDA / LET locals called as functions
+ * (`LET(f,LAMBDA(x,x),f(1))` refuses: simplest and safe; the agent can compute in cells instead), `_xll.` add-in
+ * functions, and names that merely look like a function. Names used without `(` (a defined name as a value, a LET
+ * variable, a sheet or table name) are not calls and pass; `_xll.` is refused wherever it appears.
+ *
+ * What each group left OFF the list would reach (none of them is on it):
+ *  - Network and data leaving the workbook: WEBSERVICE (HTTP GET of an agent-chosen URL with cell data in the query
+ *    string), FILTERXML (parses what WEBSERVICE returned), IMAGE (fetches a picture), IMPORTTEXT / IMPORTCSV and every
+ *    other IMPORT* (read a file by local path, UNC path or URL: a UNC path leaks the user's NTLM hash, a local path
+ *    reads any text file into the sheet, which the agent then reads back), STOCKHISTORY / STOCKSERIES and FIELDVALUE
+ *    (online data services), TRANSLATE / DETECTLANGUAGE / COPILOT (send cell text to Microsoft services), PY (Python
+ *    in Microsoft's cloud), every CUBE* function (an OLAP / data-model connection, possibly remote), RTD (loads a COM
+ *    server by ProgID), SQL.REQUEST (an ODBC query), EUROCONVERT (an add-in), HYPERLINK (a clickable URL or file path
+ *    whose text the agent chooses: the user is one click from a phishing link or a local file).
+ *  - File system: the XLM file functions FOPEN FREAD FREADLN FWRITE FWRITELN FCLOSE FILES DIRECTORY, and IMPORT*.
+ *  - Code execution and add-ins: CALL, REGISTER, REGISTER.ID (call functions in any DLL), EXEC, RUN, EVALUATE (evaluates
+ *    text as a formula or macro), DDE (function form) and any `_xll.` name (a function exported by an add-in DLL). The
  *    classic "=cmd|' /c calc'!A1" is dynamic data exchange: the `|` operator names a DDE server and topic, so any `|`
  *    is refused everywhere, inside string literals too (a literal can be pasted into another formula later).
- *  - Path disclosure: INFO (directory, system, OS version), CELL("filename") (full path of the workbook, so the user's
- *    folder names reach whoever the workbook is sent to).
+ *  - Text turned into references or code: INDIRECT builds a reference (including an external workbook or path
+ *    reference) from a string, which defeats every literal check here; EVALUATE likewise. OFFSET, INDEX and CHOOSE
+ *    take numbers, not text, and stay.
+ *  - Path disclosure: INFO (directory, system, OS version) is off the list; CELL is on it only in the form
+ *    CELL("<type>"...) with a plain string literal from {address, col, color, contents, format, parentheses, prefix,
+ *    protect, row, type, width} followed by `,` or `)`. CELL("filename") returns the full path of the workbook, so the
+ *    user's folder names would reach whoever the workbook is sent to; a type that is a reference (CELL(A1)), a
+ *    concatenation (CELL("file"&"name")) or a short form is refused because the checker cannot know its value.
+ *
+ * ## Other checks, kept as a second line (they still catch literal paths and references)
  *  - External workbook references: `[1]Sheet1!A1`, `[Book.xlsx]S!A1`, `'C:\x\[Book.xlsx]S'!A1` make Excel open or ask
- *    to update links to another file (which may be a UNC / WebDAV path that leaks the user's NTLM hash). A `[` that
- *    starts a reference token and is not a structured reference (`[@Col]`, `[#Headers]`, `[[#This Row],[Col]]`), and
- *    any `[` or path character inside a quoted sheet name, is refused. Structured references of this workbook's
- *    tables (`Table1[Col]`, `Table1[[#This Row],[Col]]`) stay allowed.
+ *    to update links to another file (which may be a UNC / WebDAV path). A `[` that starts a reference token and is
+ *    not a structured reference (`[@Col]`, `[#Headers]`, `[[#This Row],[Col]]`), and any `[` or path character inside
+ *    a quoted sheet name, is refused. Structured references of this workbook's tables stay allowed.
  *  - File paths and URLs anywhere, string literals included: `://`, `\\`, a drive prefix `X:\` or `X:/`, and
  *    workbook / data file names (.xls .xlsx .xlsm .xlsb .xla .xlam .csv .txt). A literal "http://..." is harmless
  *    alone, but it is the form an attack on a later edit takes, and an agent has no reason to write one.
  *  - Control and hidden characters (hiddenCharIn: C0 / C1 controls, zero-width, bidi) and a length over
  *    EDIT_DOCUMENT_FORMULA_MAX_CHARS are refused: a formula must be one honest line that a person can read.
  *
- * Function names are matched case-insensitively, with or without the `_xlfn.` / `_xlws.` prefixes Excel writes for
- * newer functions, when directly followed (whitespace allowed) by `(` outside string literals, quoted sheet names and
- * structured-reference brackets. Not parsed: the full Excel grammar. The scanner only tracks string literals ("..."
- * with "" escapes), quoted names ('...' with '' escapes) and bracket groups, which is enough to place those checks.
+ * ## How the list was compiled
+ * From memory of Excel's built-in worksheet function catalogue (math and trig, statistical, compatibility, text,
+ * logical, date and time, financial, engineering, lookup and reference, information, database, and the dynamic-array /
+ * LET / LAMBDA family through Microsoft 365 2025), not copied from a vendor file or checked against a current Excel.
+ * Unverified: that every name is spelled as Excel spells it, that the list is complete (a legitimate new function may
+ * be refused until added: the failure is a refusal the user can see, never a silent pass), that every entry is free of
+ * outside reach in a Microsoft 365 build newer than the author's knowledge, and that Excel never accepts a call syntax
+ * the scanner does not see as `name (`. Names are matched on letters (Unicode), digits, `_`, `.` and `\`.
+ * `_xlfn.` auto-prefixing of new functions (XLOOKUP, FILTER ...) is not done by editXlsx, so those may show #NAME?
+ * until the user re-enters the cell; a prefix written by the agent is accepted.
  *
- * Checked by editFormula.test.ts (every refusal and the allowed shapes). Unverified: a real Excel opening any of
- * these; the list is the author's knowledge of Excel, not a vendor list, and `_xlfn.` auto-prefixing of new functions
- * (XLOOKUP, FILTER ...) is not done, so those may show #NAME? until the user re-enters the cell.
+ * Not parsed: the full Excel grammar. The scanner only tracks string literals ("..." with "" escapes), quoted names
+ * ('...' with '' escapes) and bracket groups, which is enough to place those checks.
+ *
+ * Checked by editFormula.test.ts (every refusal and the allowed shapes). Unverified: a real Excel opening any of these.
  */
 import { EDIT_DOCUMENT_FORMULA_MAX_CHARS } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
 
-/** Functions refused by name (upper case, prefix-free); CUBE* is matched by prefix. */
-const REFUSED_FUNCTIONS: Record<string, string> = {
-  WEBSERVICE: 'fetches data from the network',
-  FILTERXML: 'parses data fetched from the network',
-  HYPERLINK: 'builds a clickable link or file path',
-  IMAGE: 'fetches a picture from a web address',
-  STOCKHISTORY: 'fetches data from an online service',
-  RTD: 'loads a real-time data server',
-  DDE: 'talks to another program (dynamic data exchange)',
-  CALL: 'calls code in a DLL',
-  REGISTER: 'loads code from a DLL',
-  'REGISTER.ID': 'loads code from a DLL',
-  EXEC: 'starts a program',
-  RUN: 'runs a macro',
-  EVALUATE: 'evaluates text as a formula',
-  INFO: 'reveals the computer and folder the workbook is on',
-  'SQL.REQUEST': 'queries an outside database',
-  PY: 'runs code in an online service',
-  COPILOT: 'sends cell text to an online service',
-  TRANSLATE: 'sends cell text to an online service',
-  DETECTLANGUAGE: 'sends cell text to an online service',
-  FOPEN: 'opens a file',
-  FREAD: 'reads a file',
-  FREADLN: 'reads a file',
-  FWRITE: 'writes a file',
-  FWRITELN: 'writes a file',
-  FCLOSE: 'closes a file',
-  FILES: 'lists files',
-  DIRECTORY: 'lists folders'
-}
+const words = (s: string): string[] => s.split(/\s+/).filter(Boolean)
+
+/** Built-in Excel worksheet functions a formula may call (upper case, prefix-free). Everything else is refused. */
+export const BUILTIN_FUNCTIONS: ReadonlySet<string> = new Set([
+  // Math and trigonometry
+  ...words(`ABS ACOS ACOSH ACOT ACOTH AGGREGATE ARABIC ASIN ASINH ATAN ATAN2 ATANH BASE CEILING CEILING.MATH CEILING.PRECISE
+    COMBIN COMBINA COS COSH COT COTH CSC CSCH DECIMAL DEGREES EVEN EXP FACT FACTDOUBLE FLOOR FLOOR.MATH FLOOR.PRECISE GCD INT
+    ISO.CEILING LCM LN LOG LOG10 MDETERM MINVERSE MMULT MOD MROUND MULTINOMIAL MUNIT ODD PI POWER PRODUCT QUOTIENT RADIANS
+    RAND RANDARRAY RANDBETWEEN ROMAN ROUND ROUNDDOWN ROUNDUP SEC SECH SERIESSUM SEQUENCE SIGN SIN SINH SQRT SQRTPI SUBTOTAL
+    SUM SUMIF SUMIFS SUMPRODUCT SUMSQ SUMX2MY2 SUMX2PY2 SUMXMY2 TAN TANH TRUNC`),
+  // Statistical
+  ...words(`AVEDEV AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV CHISQ.DIST
+    CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST CONFIDENCE.NORM CONFIDENCE.T CORREL COUNT COUNTA COUNTBLANK COUNTIF
+    COUNTIFS COVARIANCE.P COVARIANCE.S DEVSQ EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT F.TEST FISHER FISHERINV FORECAST
+    FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT FORECAST.LINEAR FREQUENCY GAMMA GAMMA.DIST
+    GAMMA.INV GAMMALN GAMMALN.PRECISE GAUSS GEOMEAN GROWTH HARMEAN HYPGEOM.DIST INTERCEPT KURT LARGE LINEST LOGEST
+    LOGNORM.DIST LOGNORM.INV MAX MAXA MAXIFS MEDIAN MIN MINA MINIFS MODE.MULT MODE.SNGL NEGBINOM.DIST NORM.DIST NORM.INV
+    NORM.S.DIST NORM.S.INV PEARSON PERCENTILE.EXC PERCENTILE.INC PERCENTRANK.EXC PERCENTRANK.INC PERMUT PERMUTATIONA PHI
+    POISSON.DIST PROB QUARTILE.EXC QUARTILE.INC RANK.AVG RANK.EQ RSQ SKEW SKEW.P SLOPE SMALL STANDARDIZE STDEV.P STDEV.S
+    STDEVA STDEVPA STEYX T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TREND TRIMMEAN VAR.P VAR.S VARA VARPA WEIBULL.DIST
+    Z.TEST`),
+  // Compatibility (pre-2010 names)
+  ...words(`BETADIST BETAINV BINOMDIST CHIDIST CHIINV CHITEST CONFIDENCE COVAR CRITBINOM EXPONDIST FDIST FINV FTEST GAMMADIST
+    GAMMAINV HYPGEOMDIST LOGINV LOGNORMDIST MODE NEGBINOMDIST NORMDIST NORMINV NORMSDIST NORMSINV PERCENTILE PERCENTRANK
+    POISSON QUARTILE RANK STDEV STDEVP TDIST TINV TTEST VAR VARP WEIBULL ZTEST`),
+  // Text
+  ...words(`ARRAYTOTEXT ASC BAHTTEXT CHAR CLEAN CODE CONCAT CONCATENATE DBCS DOLLAR ENCODEURL EXACT FIND FINDB FIXED JIS LEFT
+    LEFTB LEN LENB LOWER MID MIDB NUMBERVALUE PHONETIC PROPER REGEXEXTRACT REGEXREPLACE REGEXTEST REPLACE REPLACEB REPT
+    RIGHT RIGHTB SEARCH SEARCHB SUBSTITUTE T TEXT TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TRIM UNICHAR UNICODE UPPER VALUE
+    VALUETOTEXT`),
+  // Logical, LET / LAMBDA and its helpers
+  ...words(`AND BYCOL BYROW FALSE IF IFERROR IFNA IFS ISOMITTED LAMBDA LET MAKEARRAY MAP NOT OR REDUCE SCAN SWITCH TRUE XOR`),
+  // Date and time
+  ...words(`DATE DATEDIF DATEVALUE DAY DAYS DAYS360 EDATE EOMONTH HOUR ISOWEEKNUM MINUTE MONTH NETWORKDAYS NETWORKDAYS.INTL
+    NOW SECOND TIME TIMEVALUE TODAY WEEKDAY WEEKNUM WORKDAY WORKDAY.INTL YEAR YEARFRAC`),
+  // Financial
+  ...words(`ACCRINT ACCRINTM AMORDEGRC AMORLINC COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD CUMIPMT CUMPRINC DB DDB
+    DISC DOLLARDE DOLLARFR DURATION EFFECT FV FVSCHEDULE INTRATE IPMT IRR ISPMT MDURATION MIRR NOMINAL NPER NPV ODDFPRICE
+    ODDFYIELD ODDLPRICE ODDLYIELD PDURATION PMT PPMT PRICE PRICEDISC PRICEMAT PV RATE RECEIVED RRI SLN SYD TBILLEQ
+    TBILLPRICE TBILLYIELD VDB XIRR XNPV YIELD YIELDDISC YIELDMAT`),
+  // Engineering
+  ...words(`BESSELI BESSELJ BESSELK BESSELY BIN2DEC BIN2HEX BIN2OCT BITAND BITLSHIFT BITOR BITRSHIFT BITXOR COMPLEX CONVERT
+    DEC2BIN DEC2HEX DEC2OCT DELTA ERF ERF.PRECISE ERFC ERFC.PRECISE GESTEP HEX2BIN HEX2DEC HEX2OCT IMABS IMAGINARY
+    IMARGUMENT IMCONJUGATE IMCOS IMCOSH IMCOT IMCSC IMCSCH IMDIV IMEXP IMLN IMLOG10 IMLOG2 IMPOWER IMPRODUCT IMREAL IMSEC
+    IMSECH IMSIN IMSINH IMSQRT IMSUB IMSUM IMTAN OCT2BIN OCT2DEC OCT2HEX`),
+  // Lookup and reference, dynamic arrays (INDIRECT and HYPERLINK are deliberately absent; CELL is handled apart)
+  ...words(`ADDRESS ANCHORARRAY AREAS CHOOSE CHOOSECOLS CHOOSEROWS COLUMN COLUMNS DROP EXPAND FILTER FORMULATEXT GETPIVOTDATA
+    GROUPBY HLOOKUP HSTACK INDEX LOOKUP MATCH OFFSET PERCENTOF PIVOTBY ROW ROWS SINGLE SORT SORTBY TAKE TOCOL TOROW
+    TRANSPOSE UNIQUE VLOOKUP VSTACK WRAPCOLS WRAPROWS XLOOKUP XMATCH`),
+  // Information (INFO is deliberately absent)
+  ...words(`ERROR.TYPE ISBLANK ISERR ISERROR ISEVEN ISFORMULA ISLOGICAL ISNA ISNONTEXT ISNUMBER ISODD ISREF ISTEXT N NA SHEET
+    SHEETS TYPE`),
+  // Database
+  ...words(`DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT DSTDEV DSTDEVP DSUM DVAR DVARP`)
+])
+
+/** The first argument of CELL(...) that is safe: a plain text literal naming a property that does not leave the workbook. */
+const CELL_SAFE_TYPES: ReadonlySet<string> = new Set(words('address col color contents format parentheses prefix protect row type width'))
 
 /** The Excel prefixes for functions newer than 2007 (and web / dynamic array ones), removed before matching a name. */
 const FN_PREFIX = /^(?:_xl(?:fn|ws)\.)+/i
 
-const NAME_CHAR = /[A-Za-z0-9_.\\]/
+const NAME_CHAR = /[\p{L}\p{N}_.\\]/u
 /** Characters Excel does not allow in a sheet name; a quoted name holding one is a file path or an external reference. */
 const NOT_IN_SHEET_NAME = /[\\/:*?[\]]/
 const FILE_NAME = /\.(?:xlsx|xlsm|xlsb|xls|xlam|xla|csv|txt)(?![A-Za-z0-9])/i
@@ -172,7 +232,7 @@ function scan(s: string): string | null {
       i = j + 1
       continue
     }
-    if (/[A-Za-z_\\]/.test(ch)) {
+    if (/[\p{L}_\\]/u.test(ch)) {
       let j = i
       while (j < n && NAME_CHAR.test(s[j])) j++
       const word = s.slice(i, j)
@@ -181,12 +241,15 @@ function scan(s: string): string | null {
       if (/^_xll\./i.test(word)) return 'uses an add-in function'
       if (s[k] === '(') {
         const name = word.replace(FN_PREFIX, '').toUpperCase()
-        if (name.startsWith('CUBE')) return `calls ${name}, which queries an outside data source`
-        const why = REFUSED_FUNCTIONS[name]
-        if (why) return `calls ${name}, which ${why}`
         if (name === 'CELL') {
-          const arg = /^\(\s*"([^"]*)"/.exec(s.slice(k))
-          if (arg && arg[1].toLowerCase() === 'filename') return 'calls CELL("filename"), which reveals the workbook\'s folder'
+          // Only a plain text literal naming a safe property; a reference or a concatenation could hide "filename".
+          const arg = /^\(\s*"([^"]*)"\s*[,)]/.exec(s.slice(k))
+          if (!arg) return 'calls CELL, which OrgAI allows only with a plain text type such as "address" or "row"'
+          const type = arg[1].toLowerCase()
+          if (type === 'filename') return 'calls CELL("filename"), which reveals the workbook\'s folder'
+          if (!CELL_SAFE_TYPES.has(type)) return `calls CELL with the type "${arg[1].slice(0, 20)}", which OrgAI does not allow in formulas`
+        } else if (!BUILTIN_FUNCTIONS.has(name)) {
+          return `calls ${name.length > 40 ? `${name.slice(0, 40)}...` : name}, which OrgAI does not allow in formulas`
         }
       }
       i = j
