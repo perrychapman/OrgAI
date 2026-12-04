@@ -407,3 +407,41 @@ New `e2e/output-pane.mjs` (in e2e:free; mock data through `ORGAI_MOCK_SCRIPT`, t
 ## 13. Not verified
 
 Everything here is from reading code; nothing was built or run. In particular unverified: the stage widths and pane sizes at both window sizes, that the `FrameStage` overlay slot does not disturb `FrameStage`'s height contract (`stageShown()` reads `.frame-stage` clientHeight), pointer capture and coalesced events on the slide stage, ink contrast, screen-reader speech, Electron pointer-event behaviour with a pen or touch, macOS and Linux.
+
+(Section 13 is the spec-time list; what was then built and checked is below.)
+
+## Implementation notes (2026-12-04, renderer)
+
+Built in the renderer only; the contract (ink anchor, caps, `openOutputsBesideChat`) was landed by the Runtime Lead first.
+
+### Where things live
+
+- `components/outputs/pane/`: `OutputPane.tsx` (shell, phases, width, takeover, focus, live region; `OutputPaneToggle`), `useOutputPaneAutoOpen.ts` (snapshot plus live arrivals), `PaneBanners.tsx` (stale and new-files strips), `openOutputPane.ts` (`openOutputInPane` for the transcript and RunMeta), `MarkTools.tsx`, `PaneMarksBar.tsx`, `MarkDraft.tsx`, `MarksTray.tsx`, `AskTeamBar.tsx`, `InkLayer.tsx`, `useInkTool.ts`.
+- Pure: `lib/outputPane.ts` (`paneMode`, `paneWidth`, `paneWidthBounds`, `burstStep`, `decideAutoOpen`, copy), `lib/outputInk.ts`, `lib/outputMarks.ts`; `lib/outputNotes.ts` gained `inkBounds` and `inkWords` (the 4.7 grid words, used by `anchorDescription` for 'ink').
+- `OutputDetail` takes `surface: 'pane'` and pane slots (`headEnd`, `toolsStart`, `markTools`, `banners`, `footer`), `announceTo`, `onContext`, `holdOnUpdate` / `onHeld`; the context (`outputDetailContext.ts`) gained `markMode`, `draft` and the widened `RegionTool`. `FrameStage` takes `overlay`. Store: `outputPaneByChain` with `openOutputPane`, `closeOutputPane`, `noteOutputPaneArrival` (memory only, cleaned on project delete). Styles: `output-pane.css`, `output-marks.css`, `output-ink.css`, token `--mark-highlight`.
+
+### Deviations from the text above
+
+- 3.2 / 4.6.3 / open question 2: no `MARK_DEFAULT_TEXT`. Main accepts empty text for a non-'whole' anchor and tells the agent the user marked without a comment, so Keep mark sends the trimmed comment, possibly ''.
+- 4.4: the caps are the contract's `OUTPUT_NOTE_INK_STROKES_MAX` (32) and `OUTPUT_NOTE_INK_POINTS_MAX` (4096); points are rounded to `OUTPUT_NOTE_INK_DECIMALS` (4), not 3. Labels (open question 3): `labels` holds the shape texts under the strokes' bounding box, filled like region labels (diagrams and slides; images have none). A stroke shorter than 0.004 in total length is dropped as a tap. Starting ink with another tool or on another slide while a draft exists is refused ("Keep or discard the current mark first."). Erasing the last draft stroke says "Mark discarded.". Drafts draw at 0.85 opacity, not dashed.
+- 4.1: the tool buttons and Close are plain `icon-btn` buttons, not `IconButton` (the wrapper has no `aria-pressed` / `aria-describedby`, and uses its label as the tooltip where Close needs "Close (Esc)"). In the pane, Add note stays beside the strip for text, docx and sheet kinds (Select then Add note, as the spec's Select row says); drawing kinds have only the strip.
+- 2.6: the setting row sits in Appearance under "Panels and text", next to Activity dots (there is no "Run view" group).
+- 2.2: the "N more files arrived" strip counts only previewable kinds; a pdf or other file raises the toggle count while the pane is closed (consistent with 2.1 rule 4) and is never offered by the strip's Show.
+- 2.4: the visible status line clears after 8 s and clamps to two lines (it is spoken once through `output-pane-live`). In takeover the auto-open sentence is "Opened over the canvas. Choose Files to reach it, or press Escape inside it to close it." (the canvas is inert, so "Tab from the canvas" would be wrong). When a takeover begins while focus is inside the stage (an automatic open, or a window resize), focus would fall to the page as the stage goes inert, so it moves to the pane heading and the pane says so: the one case where opening moves focus.
+- 3: the incoming body fade is built; the outgoing 80 ms fade is not. The detail is keyed by output id, so a cross-fade needs two bodies mounted at once (two previews, two notes fetches, two drawing viewports with pointer capture) for 80 ms; the incoming fade alone carries the change cue. Closing is a CSS transition with a 200 ms fallback timer; opening sets `data-entered` two frames after mount.
+- 1.3 / 6.1: the preview gives way first (floor 96 px). The marks bar never leaves the stage: the Marks list shrinks and scrolls inside it, the draft card and the Ask the team row keep their size, and on a very short stage (a tall decision card at 1024x640) the pane body scrolls with the marks bar sticky at its bottom. The spec's "collapse to the summary line under 160 px" is replaced by this shrink-and-scroll.
+- 5.4: the stale banner is decided inside `OutputDetail` in the render that brings the new version (`holdOnUpdate`, an agent's version only, never the user's own save), so marks, drafts and Ask the team stay on the viewed version; reading the version afterwards was too late (Reviewer H1).
+- 5.5 / open question 4: leaving the conversation (chain key change or unmount) with a draft keeps it as a note; a continuation in the same chain keeps the draft in place (Reviewer M4).
+- 5.6: with no decision button in the tray, a run reported 'held' is sent to anyway, so main answers with its own sentence (the usage-limit case); with one, the held sentence and "Go to the question" (`runMenuAction('go-to-decision')`, the Ctrl+. handler) show.
+- 1.2: History's "N outputs" still opens the Files tab, not the pane. Where no eligible pane is mounted, `openOutputInPane` falls back to the Files tab.
+- Test ids added beyond 6.3: `mark-keep-dialog` (`mark-keep-keep|discard|cancel`), `pane-marks-bar`, `marks-tray-wrap`, `marks-tray-summary`, `marks-tray-empty`, `marks-tray-missing`, `marks-tray-error`, `mark-row-description`, `mark-row-comment`, `mark-row-sent`, `mark-row-remove-confirm`, `mark-draft-help`, `mark-tool-erase-hint`, `ask-team-bar`, `ask-team-problem`, `ask-team-choose`, `tool-hint`, `output-pane-empty-title`. Moved: in the pane the heading's test id is `output-pane-title` (its id stays `output-detail-heading`), Larger view is `output-pane-expand`, `output-live` is not mounted (`output-pane-live` instead). Removed: `run-output-back`, `run-output-stepbar`, `run-outputs[data-mode=detail|split]`.
+
+### Checks
+
+- Unit: `lib/outputPane.test.ts` (560 / 200 rules, drag bounds, bursts, every `decideAutoOpen` branch), `lib/outputInk.test.ts`, `lib/outputMarks.test.ts`, `styles/tokens.test.ts` (`--mark-highlight` in every theme); the renderer suite passes.
+- e2e (Windows, mock adapter): `outputs.mjs`, `outputs-notes.mjs` (region notes now through the strip and mark card), `outputs-slides.mjs`, `outputs-versions.mjs` pass at 1024x640 and 1600x1000 in both themes; `outputs-pane.mjs` covers section 11 (results and measured widths in its log; see the agent notes).
+- Reviewer: one High (H1, stale banner) and four Mediums (M1 focus on remount, M2 focus lost at takeover, M3 unmeasured stage, M4 duplicate auto-kept note) fixed; open Lows: L2 (a run switch to another chain shows that chain's newest file during the 200 ms close), L5 (no keyboard path to erase part of a draft; Discard or Remove drop the whole mark, as specified), L6 (covered controls stay in the Tab order in beside mode, open question 10), L7 (Ask the team's held check queries `.frame-tray button` document-wide).
+
+### Still unverified
+
+Highlighter and pen contrast on real drawings in both themes (`--mark-highlight` is `rgb(255 214 64 / 0.4)` dark, `rgb(255 196 0 / 0.45)` light, not measured), screen-reader speech, a real pen or touch, the glass blur's cost over the Factory Floor, macOS and Linux.
