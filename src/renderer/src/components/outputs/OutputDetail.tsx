@@ -2,13 +2,14 @@
 // tabs Preview / Versions / Notes, the action toolbar and the body. It owns the shared state (version, mode, tab, dirty
 // guard, selection, live text) and provides it to everything below and to the Larger view (OutputViewer).
 // Shared by the run side tab and the project tab.
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Maximize2, MessageSquareQuote, Pencil, SquarePen } from 'lucide-react'
 import type { OutputReviseResult, RunOutput } from '@shared/types'
 import { useAppStore, useRunIndexes } from '../../store/useAppStore'
 import { canOpenOutput, canReviseFallback, currentProvenance, editBlockedReason, externalAppName, isEditableKind, outputMetaLine, provenanceLine } from '../../lib/outputs'
 import { cleanIpcError } from '../../lib/ipcError'
+import { hasRegionTool } from '../../lib/outputNotes'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { HIDDEN_SHOWN_TITLE } from '../../lib/teamFound'
 import { runTag } from '../../lib/runLabels'
@@ -20,6 +21,7 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Tabs, panelDomId, tabDomId, type TabItem } from '../ui/Tabs'
 import ExtBadge from './ExtBadge'
+import OutputKindIcon from './OutputKindIcon'
 import { ClampText } from '../proposals/ClampText'
 import OutputActions from './OutputActions'
 import OutputPreview from './OutputPreview'
@@ -39,6 +41,8 @@ import {
   type OutputDetailMode,
   type OutputDetailTab,
   type OutputDetailValue,
+  type MarkDraftValue,
+  type MarkMode,
   type OutputSelection,
   type RegionTool,
   type ReviseInit
@@ -56,6 +60,25 @@ export interface OutputDetailProps {
   autoFocus?: boolean
   /** The run side tab's panel is narrower than the wide split: say once ever (a saved flag) how to get more room. */
   narrowHint?: boolean
+  /** 'pane' = inside the output pane beside the chat (docs/design/outputs-viewer.md); default 'detail'. */
+  surface?: 'detail' | 'pane'
+  /**
+   * Pane only. Elements rendered inside this detail's context (they may call useOutputDetail): `headEnd` at the end of
+   * the title row (Close), `toolsStart` at the start of the action row (the stepper), `markTools` in place of the
+   * Add note menu (the mark-up strip), `banners` under the status lines, `footer` under the body (the marks bar).
+   */
+  pane?: { headEnd?: ReactNode; toolsStart?: ReactNode; markTools?: ReactNode; banners?: ReactNode; footer?: ReactNode }
+  /** Pane only: speak through the pane's own live region instead of this detail's `output-live` (which is then not mounted). */
+  announceTo?: (text: string) => void
+  /** Called with the context value whenever it changes (the pane reads draft, tool and version for its rules). */
+  onContext?: (value: OutputDetailValue) => void
+  /**
+   * Pane only (outputs-viewer.md 5.4): asked when an agent's new version arrives while the current one is shown. True
+   * keeps the view on the version that was shown (decided in the same render, so marks and drafts never move to the new
+   * version), and `onHeld(arrived, viewed)` is called once after it.
+   */
+  holdOnUpdate?: () => boolean
+  onHeld?: (arrived: number, viewed: number) => void
 }
 
 /** localStorage flag: the narrow-panel hint was shown once (it never comes back). */
@@ -137,13 +160,46 @@ function GuardDialog({ title, onChoose }: { title: string; onChoose(choice: 'sav
   )
 }
 
+/** "Keep this mark?" with Keep mark / Discard / Cancel (outputs-viewer.md 5.5). */
+function KeepDraftDialog({ description, onChoose }: { description: string; onChoose(choice: 'keep' | 'discard' | 'cancel'): void }): ReactElement {
+  return (
+    <Dialog
+      open
+      onClose={() => onChoose('cancel')}
+      title="Keep this mark?"
+      size="sm"
+      testId="mark-keep-dialog"
+      footer={
+        <>
+          <Button autoFocusDialog testId="mark-keep-cancel" onClick={() => onChoose('cancel')}>
+            Cancel
+          </Button>
+          <Button variant="danger" testId="mark-keep-discard" onClick={() => onChoose('discard')}>
+            Discard
+          </Button>
+          <Button variant="primary" testId="mark-keep-keep" onClick={() => onChoose('keep')}>
+            Keep mark
+          </Button>
+        </>
+      }
+    >
+      <p>{description}. It has not been kept yet.</p>
+    </Dialog>
+  )
+}
+
+/** Keeps a draft as a note (outputs:noteAdd). The comment may be empty for a mark (main tells the agent so). Throws main's error. */
+export async function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<void> {
+  await window.orgai.outputs.noteAdd({ projectId: output.projectId, outputId: output.id, version, anchor: draft.anchor, text: draft.text.trim() })
+}
+
 /** The version beside the title. The panel shows it as text (switching is on the Versions tab); the Larger view has the select. */
 function VersionSelect(): ReactElement | null {
   const ctx = useOutputDetail()
   if (!ctx) return null
   const list = ctx.versions
   const total = ctx.output.versionCount ?? list?.length ?? 1
-  if (ctx.surface === 'detail' || !list || list.length < 2) {
+  if (ctx.surface !== 'viewer' || !list || list.length < 2) {
     return (
       <span className="output-version-solo" data-testid="output-version-solo">
         {total > 1 ? `v${ctx.version} of ${total}` : `v${ctx.version}`}
@@ -192,7 +248,7 @@ function OldVersionBanner(): ReactElement | null {
 }
 
 /** The action toolbar (section 7). While the Larger view is open the panel keeps only its Larger view button (the focus return). */
-function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved }: { edit: ExternalEdit; onOpenLarger(): void; collapsed: boolean; onNotice?: (t: string) => void; onRemoved?: (id: string) => void }): ReactElement | null {
+function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved, toolsStart, markTools }: { edit: ExternalEdit; onOpenLarger(): void; collapsed: boolean; onNotice?: (t: string) => void; onRemoved?: (id: string) => void; toolsStart?: ReactNode; markTools?: ReactNode }): ReactElement | null {
   const ctx = useOutputDetail()
   if (!ctx) return null
   const { output } = ctx
@@ -224,7 +280,7 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved }: { edit:
       className="output-icon-only"
       ariaLabel="Larger view"
       title="Larger view (opens the output in a large window)"
-      testId="output-detail-expand"
+      testId={ctx.surface === 'pane' ? 'output-pane-expand' : 'output-detail-expand'}
       onClick={onOpenLarger}
     >
       {null}
@@ -233,6 +289,7 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved }: { edit:
   if (collapsed) {
     return (
       <div className="output-detail-toolbar" role="group" aria-label="Output actions">
+        {toolsStart}
         {expand}
       </div>
     )
@@ -254,6 +311,7 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved }: { edit:
   }
   return (
     <div className="output-detail-toolbar" role="group" aria-label="Output actions">
+      {toolsStart}
       {primary === 'edit' && (
         <Button variant="secondary" size="sm" icon={Pencil} testId="output-edit" onClick={() => void ctx.setMode('edit')}>
           <span className="output-primary-label">Edit</span>
@@ -274,7 +332,15 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved }: { edit:
           <span className="output-primary-label">{reviseLabel}</span>
         </Button>
       )}
-      <NoteTools />
+      {/* In the pane the mark-up strip replaces the "Mark an area" group; Add note stays for a text, cell or block selection. */}
+      {ctx.surface === 'pane' && markTools !== undefined ? (
+        <>
+          {!hasRegionTool(output.kind) && <NoteTools />}
+          {markTools}
+        </>
+      ) : (
+        <NoteTools />
+      )}
       {expand}
       <OutputActions
         output={output}
@@ -320,7 +386,7 @@ function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, 
   if (ctx.mode === 'compare') return <ComparePanel onClose={onCloseCompare} />
   if (ctx.mode === 'edit') return <OutputEditor onClose={onCloseEditor} />
   if (ctx.tab === 'versions') return <VersionsPanel />
-  if (ctx.tab === 'notes' && ctx.surface === 'detail') return <NotesPanel variant="tab" />
+  if (ctx.tab === 'notes' && ctx.surface !== 'viewer') return <NotesPanel variant="tab" />
   if (output.missing === true) return null
   return (
     <OutputPreview
@@ -344,7 +410,7 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
     { id: 'preview', label: 'Preview', testId: 'output-tab-preview' },
     { id: 'versions', label: 'Versions', count: versions, countLabel: `${versions} ${versions === 1 ? 'version' : 'versions'}`, testId: 'output-tab-versions' }
   ]
-  if (ctx.surface === 'detail') tabs.push({ id: 'notes', label: 'Notes', count: open, countLabel: `${open} open ${open === 1 ? 'note' : 'notes'}`, testId: 'output-tab-notes' })
+  if (ctx.surface !== 'viewer') tabs.push({ id: 'notes', label: 'Notes', count: open, countLabel: `${open} open ${open === 1 ? 'note' : 'notes'}`, testId: 'output-tab-notes' })
   return (
     <div className="output-detail-tabs" data-testid="output-detail-tabs">
       <Tabs tabs={tabs} value={ctx.tab === 'notes' && ctx.surface === 'viewer' ? 'preview' : ctx.tab} onChange={(id) => ctx.setTab(id as OutputDetailTab)} label="Output views" idPrefix={idPrefix} compact />
@@ -352,7 +418,7 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
   )
 }
 
-export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint }: OutputDetailProps): ReactElement {
+export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint, surface = 'detail', pane, announceTo, onContext, holdOnUpdate, onHeld }: OutputDetailProps): ReactElement {
   const heading = useRef<HTMLHeadingElement>(null)
   const [larger, setLarger] = useState(false)
   const [full, setFull] = useState(false)
@@ -370,6 +436,27 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
 
   // ---- shared state ----
   const [viewing, setViewing] = useState<number | null>(null)
+  // A new agent version while the current one is shown: the pane may hold the view on the shown version (5.4). Decided
+  // during render (a state update React applies before committing), so no effect ever sees the new version as viewed.
+  const holdRef = useRef(holdOnUpdate)
+  holdRef.current = holdOnUpdate
+  // React's "adjust state when a prop changes" pattern (state, not a ref, so StrictMode's double render is safe).
+  const [prevCurrent, setPrevCurrent] = useState(current)
+  const [held, setHeld] = useState<{ arrived: number; viewed: number } | null>(null)
+  if (prevCurrent !== current) {
+    const was = prevCurrent
+    setPrevCurrent(current)
+    const byAgent = !output.current || output.current.source === 'agent'
+    if (current > was && viewing === null && byAgent && holdRef.current?.()) {
+      setViewing(was)
+      setHeld({ arrived: current, viewed: was })
+    }
+  }
+  const onHeldRef = useRef(onHeld)
+  onHeldRef.current = onHeld
+  useEffect(() => {
+    if (held) onHeldRef.current?.(held.arrived, held.viewed)
+  }, [held])
   const version = viewing !== null && viewing !== current ? viewing : current
   const [tab, setTabState] = useState<OutputDetailTab>('preview')
   const [mode, setModeState] = useState<OutputDetailMode>('preview')
@@ -377,6 +464,15 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const [dirty, setDirtyState] = useState(false)
   const [selection, setSelection] = useState<OutputSelection | null>(null)
   const [regionTool, setRegionTool] = useState<RegionTool>('off')
+  const [markMode, setMarkMode] = useState<MarkMode>('select')
+  const [draft, setDraftState] = useState<MarkDraftValue | null>(null)
+  const draftRef = useRef<MarkDraftValue | null>(null)
+  const setDraft = useCallback((d: MarkDraftValue | null): void => {
+    draftRef.current = d
+    setDraftState(d)
+  }, [])
+  const [keeping, setKeeping] = useState<MarkDraftValue | null>(null)
+  const keepResolve = useRef<((c: 'keep' | 'discard' | 'cancel') => void) | null>(null)
   const [shownNote, setShownNote] = useState<string | null>(null)
   const [live, setLive] = useState('')
   const [revise, setRevise] = useState<ReviseInit | null>(null)
@@ -389,7 +485,13 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   modeRef.current = mode
   const title = output.title.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤﻿]/g, '').trim() || 'this output'
 
+  const announceToRef = useRef(announceTo)
+  announceToRef.current = announceTo
   const announce = useCallback((text: string): void => {
+    if (announceToRef.current) {
+      announceToRef.current(text)
+      return
+    }
     setLive((prev) => (prev === text ? `${text} ` : text))
   }, [])
   const setDirty = useCallback((d: boolean): void => {
@@ -400,7 +502,35 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     saveRef.current = save
   }, [])
 
+  // A mark draft (pane only) asks "Keep this mark?" first; Keep calls noteAdd, and a failure keeps the draft (5.5).
+  const reloadNotes = notesRead.reload
+  const guardDraft = useCallback(async (): Promise<boolean> => {
+    const d = draftRef.current
+    if (!d) return true
+    const choice = await new Promise<'keep' | 'discard' | 'cancel'>((resolve) => {
+      keepResolve.current?.('cancel')
+      keepResolve.current = resolve
+      setKeeping(d)
+    })
+    keepResolve.current = null
+    setKeeping(null)
+    if (choice === 'cancel') return false
+    if (choice === 'keep') {
+      try {
+        await keepDraft(output, version, d)
+      } catch {
+        announce('Could not keep this mark. Try again.')
+        return false
+      }
+      announce('Mark kept.')
+      reloadNotes()
+    } else announce('Mark discarded.')
+    setDraft(null)
+    return true
+  }, [output, version, announce, setDraft, reloadNotes])
+
   const guard = useCallback(async (): Promise<boolean> => {
+    if (!(await guardDraft())) return false
     if (!dirtyRef.current) return true
     const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
       guardResolve.current?.('cancel')
@@ -421,13 +551,14 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     dirtyRef.current = false
     setDirtyState(false)
     return true
-  }, [output.id])
+  }, [output.id, guardDraft])
 
   useEffect(() => {
     activeGuard = guard
     return () => {
       if (activeGuard === guard) activeGuard = null
       guardResolve.current?.('cancel')
+      keepResolve.current?.('cancel')
     }
   }, [guard])
 
@@ -484,7 +615,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const value = useMemo<OutputDetailValue>(
     () => ({
       output,
-      surface: 'detail',
+      surface,
       version,
       currentVersion: current,
       isCurrent: version === current,
@@ -506,15 +637,24 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
       setSelection,
       regionTool,
       setRegionTool,
+      markMode,
+      setMarkMode,
+      draft,
+      setDraft,
       shownNote,
       showNote,
       announce,
       openRevise
     }),
-    [output, version, current, setVersion, versionsRead.data, versionsRead.reload, notesRead.data, notesRead.reload, tab, setTab, mode, compare, setMode, dirty, setDirty, registerSave, guard, selection, regionTool, shownNote, showNote, announce, openRevise]
+    [output, version, current, setVersion, versionsRead.data, versionsRead.reload, notesRead.data, notesRead.reload, tab, setTab, mode, compare, setMode, dirty, setDirty, registerSave, guard, selection, regionTool, markMode, draft, setDraft, shownNote, showNote, announce, openRevise, surface]
   )
 
   const external = useExternalEdit(output, versionsRead.data, announce)
+  const onContextRef = useRef(onContext)
+  onContextRef.current = onContext
+  useEffect(() => {
+    onContextRef.current?.(value)
+  }, [value])
 
   // markOutputSeen: the user is looking at the current version. Only while the detail is really on screen: a pane folded
   // to its rail (1024x640) keeps the detail mounted but hidden, and the "New" badge must stay until it is seen.
@@ -645,7 +785,14 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     <OutputDetailContext.Provider value={value}>
       <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} aria-labelledby="output-detail-heading">
         <div className="output-detail-head">
-          <h3 id="output-detail-heading" ref={heading} data-testid="output-detail-heading" tabIndex={-1} className="output-detail-heading">
+          {surface === 'pane' && <OutputKindIcon kind={output.kind} />}
+          <h3
+            id="output-detail-heading"
+            ref={heading}
+            data-testid={surface === 'pane' ? 'output-pane-title' : 'output-detail-heading'}
+            tabIndex={-1}
+            className="output-detail-heading"
+          >
             {showHidden(output.title)}
             {hasHidden(output.title) && (
               <Badge tone="attention" title={HIDDEN_SHOWN_TITLE}>
@@ -655,6 +802,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             <ExtBadge fileName={output.fileName} />
           </h3>
           {!larger && !missing && versionRow}
+          {pane?.headEnd}
         </div>
         {hint && !larger && (
           <p className="output-detail-hint" data-testid="output-wide-hint">
@@ -694,17 +842,19 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           <>
             {status}
             <OldVersionBanner />
+            {pane?.banners}
           </>
         )}
         <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
-          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} />
+          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
         </BarRow>
         {!larger && (
           <div className="output-detail-body" role="tabpanel" id={panelId} aria-labelledby={labelId}>
             <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" />
           </div>
         )}
-        {!larger && (
+        {!larger && pane?.footer}
+        {!larger && !announceTo && (
           <p className="sr-only" role="status" data-testid="output-live">
             {live}
           </p>
@@ -735,6 +885,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
         />
       )}
       {guarding && <GuardDialog title={title} onChoose={(c) => guardResolve.current?.(c)} />}
+      {keeping && <KeepDraftDialog description={keeping.description} onChoose={(c) => keepResolve.current?.(c)} />}
       {revise && (
         <ReviseDialog
           output={output}

@@ -17,6 +17,7 @@ import { useOutputRevisions } from './useOutputData'
 import NoteComposer from './NoteComposer'
 import { focusAfterUnlessMoved } from '../../lib/laterFocus'
 import '../../styles/outputs-notes.css'
+import '../../styles/output-marks.css'
 
 export interface NotesPanelProps {
   /** 'tab' inside the detail (S3), 'drawer' in the Larger view (S4). */
@@ -163,7 +164,7 @@ function Panel({ ctx, variant }: { ctx: OutputDetailValue; variant: 'tab' | 'dra
             </div>
           </div>
         ) : (
-          <p className="output-note-body output-note-text">{n.text}</p>
+          <p className={`output-note-body output-note-text${n.text ? '' : ' output-note-nocomment'}`}>{n.text || 'No comment'}</p>
         )}
         <p className="output-note-meta">
           <span>You · {noteStamp(n.createdAt)}</span>

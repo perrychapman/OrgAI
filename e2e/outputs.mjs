@@ -182,23 +182,13 @@ async function openRunOutputsTab() {
   const tab = page.locator('[data-testid=side-tab-outputs]')
   await tab.waitFor({ state: 'visible', timeout: t(8000) })
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
-  await page.locator('[data-testid=run-outputs-list], [data-testid=run-outputs-empty], [data-testid=output-detail]').first().waitFor({ timeout: t(8000) })
-  // A detail left open from an earlier visit (a narrow panel shows it instead of the list): back to the list.
-  const back = page.locator('[data-testid=run-output-back]')
-  if (await back.count()) {
-    await back.click()
-    await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: t(5000) })
-  }
+  // The Files tab is the list only; a shown output opens in the output pane beside the chat (outputs-viewer.md 1.2).
+  await page.locator('[data-testid=run-outputs-list], [data-testid=run-outputs-empty]').first().waitFor({ timeout: t(8000) })
 }
 const runRow = (kind) => page.locator(`[data-testid=run-output-row][data-kind=${kind}]`)
 let rowControlsChecked = false
 /** Show one output of the run side tab and wait for its detail. */
 async function showRunOutput(kind) {
-  const back = page.locator('[data-testid=run-output-back]')
-  if (await back.count()) {
-    await back.click()
-    await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: t(5000) })
-  }
   if (!rowControlsChecked) {
     rowControlsChecked = true
     // M7: a row is its own open target; More is its one visible control (no Show button beside it).
@@ -211,6 +201,8 @@ async function showRunOutput(kind) {
   await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: t(8000) })
 }
 const detail = () => page.locator('[data-testid=output-detail]').first()
+/** Larger view: `output-pane-expand` in the run's output pane, `output-detail-expand` on the project tab. */
+const EXPAND = '[data-testid=output-detail-expand], [data-testid=output-pane-expand]'
 let hintChecked = false
 
 /** Zoom of the diagram in `scope` (the detail, or the Larger view): buttons, keys, limits, drawing size. */
@@ -268,7 +260,8 @@ async function zoomChecks(label) {
 
 /** Larger view: opens a near-window dialog with the same preview and actions, zoom works there, Esc returns focus. */
 async function largerViewChecks(label) {
-  const btn = detail().locator('[data-testid=output-detail-expand]')
+  const btn = detail().locator(EXPAND)
+  const btnId = (await btn.count()) === 1 ? await btn.getAttribute('data-testid') : null
   check((await btn.count()) === 1 && (await btn.getAttribute('aria-label')) === 'Larger view', `${label}: the detail has a Larger view button`)
   const inlineW = await detail().locator('[data-testid=diagram-viewport]').first().evaluate((el) => el.getBoundingClientRect().width)
   await btn.click()
@@ -296,12 +289,12 @@ async function largerViewChecks(label) {
   await snap(`${label}-larger`)
   await page.keyboard.press('Escape')
   await dlg.waitFor({ state: 'hidden', timeout: t(5000) })
-  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-detail-expand'), `${label}: Esc closes the Larger view and focus returns to its button`)
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === btnId), `${label}: Esc closes the Larger view and focus returns to its button`)
   await btn.click()
   await dlg.waitFor({ state: 'visible', timeout: t(5000) })
   await dlg.getByRole('button', { name: 'Close dialog' }).click()
   await dlg.waitFor({ state: 'hidden', timeout: t(5000) })
-  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-detail-expand'), `${label}: the close button returns focus to Larger view too`)
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === btnId), `${label}: the close button returns focus to Larger view too`)
 }
 
 /** Run side tab: rows, previews, chip. */
@@ -388,14 +381,15 @@ async function runSideChecks(label, wide) {
   check(/flowchart/.test(src) && /Client/.test(src), `${label}: the diagram source shows the text`, src.slice(0, 80))
   await detail().locator('[data-testid=diagram-mode]').getByText('Diagram', { exact: true }).click()
   // One way into the Larger view (ux-review-outputs-usability H1): the detail's Larger view, never a second "Open large".
-  check((await detail().locator('[data-testid=output-open-large]').count()) === 0 && (await detail().locator('[data-testid=output-detail-expand]').count()) === 1, `${label}: a diagram in the panel has one way into the Larger view`)
+  check((await detail().locator('[data-testid=output-open-large]').count()) === 0 && (await detail().locator(EXPAND).count()) === 1, `${label}: a diagram in the panel has one way into the Larger view`)
   const panelBar = await detail().locator('[data-testid=diagram-toolbar]').first().evaluate((bar) => ({
     primary: bar.querySelectorAll('.btn.primary').length,
     extras: ['diagram-overview-toggle', 'diagram-light-toggle', 'diagram-copy-source', 'diagram-export'].filter((t) => { const el = bar.querySelector(`[data-testid=${t}]`); return !!el && !el.closest('[popover]') }).length,
     more: bar.querySelectorAll('[data-testid=diagram-more]').length
   }))
   check(panelBar.primary === 0 && panelBar.extras === 0 && panelBar.more === 1, `${label}: the panel's diagram toolbar keeps mode and zoom, the rest in More`, JSON.stringify(panelBar))
-  const toolbarCount = await detail().locator('[data-testid=output-detail-toolbar], .output-detail-toolbar').first().evaluate((bar) => Array.from(bar.querySelectorAll('button, select, a[href]')).filter((el) => !el.closest('[popover]') && el.getClientRects().length > 0).length)
+  // In the output pane the action row also carries the stepper and the mark-up strip (one Tab stop); those are not actions.
+  const toolbarCount = await detail().locator('[data-testid=output-detail-toolbar], .output-detail-toolbar').first().evaluate((bar) => Array.from(bar.querySelectorAll('button, select, a[href]')).filter((el) => !el.closest('[popover], [data-testid=output-stepper], [data-testid=mark-tools]') && el.getClientRects().length > 0).length)
   check(toolbarCount <= 4, `${label}: the detail toolbar shows at most four controls`, String(toolbarCount))
   await noScroll(`${label}: diagram preview`)
   await zoomChecks(label)
@@ -450,8 +444,8 @@ async function transcriptChecks(label) {
   const budget = (await outputsOf()).find((o) => o.title === 'Budget')
   const row = rows.filter({ hasText: 'Budget' }).first()
   await row.locator('[data-testid=output-write-show]').click()
-  const ok = await until(async () => (await page.locator('[data-testid=side-tab-outputs]').getAttribute('aria-selected')) === 'true' && (await page.locator('[data-testid=output-detail]').first().getAttribute('data-id')) === budget?.id)
-  check(ok, `${label}: a transcript row's Show opens that item in the Outputs side tab`)
+  const ok = await until(async () => (await page.locator('[data-testid=output-pane][data-state=open]').getAttribute('data-output-id').catch(() => null)) === budget?.id)
+  check(ok, `${label}: a transcript row's Show opens that item in the output pane`)
 }
 
 /** The project Outputs tab: list, filters, keyboard. */
@@ -696,13 +690,8 @@ const diagramScript = {
 let project2
 
 async function showByTitle(title) {
-  const back = page.locator('[data-testid=run-output-back]')
-  if (await back.count()) {
-    await back.click()
-    await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: t(5000) })
-  }
   await page.locator('[data-testid=run-output-row]').filter({ hasText: title }).first().locator('[data-testid=run-output-show]').click()
-  await page.locator('[data-testid=output-detail-heading]', { hasText: title }).first().waitFor({ timeout: t(8000) })
+  await page.locator('#output-detail-heading', { hasText: title }).first().waitFor({ timeout: t(8000) })
 }
 const rectOf = (loc) => loc.evaluate((el) => {
   const r = el.getBoundingClientRect()
@@ -840,7 +829,7 @@ async function diagramChecks(label, full) {
   if (!full) return
   // Larger view of the tiny diagram: plain wheel zooms, overview, Full window and Esc order, split live editing, export.
   await showByTitle('Tiny map')
-  await detail().locator('[data-testid=output-detail-expand]').click()
+  await detail().locator(EXPAND).click()
   const dlg = page.locator('[data-testid=output-dialog]')
   await dlg.waitFor({ state: 'visible', timeout: t(5000) })
   const dvp = dlg.locator('[data-testid=diagram-viewport]').first()

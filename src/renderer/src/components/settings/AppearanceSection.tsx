@@ -230,6 +230,20 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
                 />
               }
             />
+            <SettingRow
+              id="appearance-outputs-beside-row"
+              title="Open new files beside the chat"
+              description="When a team makes a file, show it next to the conversation. You can always open files from the Files tab."
+              control={
+                <Switch
+                  checked={appearance.openOutputsBesideChat !== false}
+                  label="Open new files beside the chat"
+                  testId="setting-open-outputs-beside-chat"
+                  describedBy={settingDescId('appearance-outputs-beside-row')}
+                  onChange={(openOutputsBesideChat) => onChange({ openOutputsBesideChat })}
+                />
+              }
+            />
           </SettingsCard>
         </SettingsSection>
       </div>

@@ -1,0 +1,288 @@
+/* The output pane's mark-up pieces (docs/design/outputs-viewer.md 4, 6): the tool strip, the mark card, the Marks list and
+   Ask the team. Tokens only, so both themes follow. Nothing here moves: state is carried by words, borders and fills, never
+   by motion, and never by colour alone. */
+
+/* ---------- tool strip ---------- */
+.mark-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0h);
+  flex: none;
+  min-width: 0;
+}
+.mark-tool[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.mark-tool[aria-pressed='true']:hover:not([aria-disabled='true']) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+/* A tool that does not work on this file stays focusable so its reason can be heard; it only looks off. */
+.mark-tool[aria-disabled='true'],
+.mark-tool[aria-disabled='true']:hover {
+  background: transparent;
+  color: var(--text-disabled);
+  cursor: default;
+}
+.mark-tool[aria-disabled='true'][aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-border);
+}
+@media (forced-colors: active) {
+  .mark-tool[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* ---------- marks bar ---------- */
+.pane-marks-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.pane-marks-bar:empty {
+  display: none;
+}
+
+/* ---------- mark card ---------- */
+.mark-draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  min-width: 0;
+}
+.mark-draft-description {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mark-draft-label,
+.ask-team-label {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.mark-draft .textarea {
+  min-height: 56px;
+  max-height: 120px;
+}
+.mark-draft-help,
+.mark-draft-error {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.mark-draft-help.is-problem,
+.mark-draft-error {
+  color: var(--danger-text);
+}
+.mark-draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* ---------- Marks list ---------- */
+.marks-tray-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.marks-tray-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 0;
+  min-width: 0;
+}
+.marks-tray-toggle {
+  flex: none;
+}
+.marks-tray-chevron {
+  display: inline-flex;
+}
+.marks-tray-chevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+.marks-tray-summary {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.marks-tray {
+  min-width: 0;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.marks-tray[hidden] {
+  display: none;
+}
+.marks-tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.marks-tray-empty,
+.marks-tray-note,
+.marks-tray-error {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+}
+.marks-tray-error {
+  color: var(--danger-text);
+}
+.mark-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2);
+  padding: var(--space-1h) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.mark-row[aria-current='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.mark-row-pin {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.mark-row[data-status='sent'] .mark-row-pin {
+  background: var(--bg-elev);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.mark-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 0;
+}
+.mark-row-description,
+.mark-row-comment {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  overflow-wrap: anywhere;
+}
+.mark-row-description {
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.mark-row-sent {
+  margin-left: var(--space-2);
+  vertical-align: middle;
+}
+.mark-row-comment {
+  color: var(--text-secondary);
+  max-height: 4.5em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.mark-row-comment.is-empty {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+.mark-row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-0h);
+}
+.mark-row-actions .btn[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+/* A mark kept without a comment: the Notes panel says so in muted text instead of an empty line. */
+.output-note-nocomment {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+/* ---------- Ask the team ---------- */
+.ask-team {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.ask-team:empty {
+  display: none;
+}
+.ask-team-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 0;
+}
+.ask-team-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ask-team-row .textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--control-md);
+  max-height: 96px;
+}
+.ask-team-action {
+  flex: none;
+}
+.ask-team-status,
+.ask-team-refused,
+.ask-team-problem {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ask-team-problem {
+  color: var(--danger-text);
+}
+.ask-team-refused {
+  color: var(--text-primary);
+}
+.ask-team-link {
+  vertical-align: baseline;
+}
