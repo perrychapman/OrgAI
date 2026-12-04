@@ -16,6 +16,8 @@ export interface AutoOpenOptions {
   enabled: boolean
   /** True while the user is working in the pane (then arrivals never replace what is shown). */
   engaged(): boolean
+  /** The rule OutputDetail used to hold the shown output's version (unsent marks or the editor); same answer here. */
+  holdsShown(): boolean
   onStatus(text: string): void
   /**
    * True when an automatic open would have to move focus (takeover while focus is inside the stage, which then goes
@@ -63,7 +65,7 @@ export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
       const pane = useAppStore.getState().outputPaneByChain[chainKey] ?? EMPTY_OUTPUT_PANE
       const step = burstStep(burst.current, now)
       const decision = decideAutoOpen(
-        { setting, closedByUser: pane.closedByUser, open: pane.open, shownId: pane.shownId, engaged: pane.open && optsRef.current.engaged() },
+        { setting, closedByUser: pane.closedByUser, open: pane.open, shownId: pane.shownId, engaged: pane.open && (pane.shownId === o.id ? optsRef.current.holdsShown() : optsRef.current.engaged()) },
         { outputId: o.id, kind: o.kind, at: o.updatedAt ?? o.createdAt },
         step.fresh,
         now
