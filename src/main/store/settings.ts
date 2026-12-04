@@ -59,7 +59,8 @@ export function normalizeAppearance(raw: unknown): NormalizedAppearanceSettings 
     glass: typeof r.glass === 'boolean' ? r.glass : (d.glass ?? true),
     textSize: oneOf(['small', 'default', 'large'] as const, r.textSize, d.textSize ?? 'default'),
     density: oneOf(['comfortable', 'compact'] as const, r.density, d.density ?? 'comfortable'),
-    sidebarActivityDots: typeof r.sidebarActivityDots === 'boolean' ? r.sidebarActivityDots : (d.sidebarActivityDots ?? true)
+    sidebarActivityDots: typeof r.sidebarActivityDots === 'boolean' ? r.sidebarActivityDots : (d.sidebarActivityDots ?? true),
+    openOutputsBesideChat: typeof r.openOutputsBesideChat === 'boolean' ? r.openOutputsBesideChat : (d.openOutputsBesideChat ?? true)
   }
 }
 

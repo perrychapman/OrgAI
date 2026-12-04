@@ -2002,6 +2002,8 @@ export interface AppearanceSettings {
   density?: 'comfortable' | 'compact'
   /** Activity dots beside projects in the sidebar. Missing = true. */
   sidebarActivityDots?: boolean
+  /** Open an output in a side viewer beside the conversation (a display preference only). Missing = true. */
+  openOutputsBesideChat?: boolean
 }
 
 /** DEFAULT_APPEARANCE and normalizeAppearance guarantee the new fields; legacy input literals stay valid. */
@@ -8869,7 +8871,10 @@ export const OUTPUT_VERSIONS_MAX = 100
 export const OUTPUT_VERSIONS_BYTES_MAX = 500 * 1024 * 1024
 /** OutputVersion.label length (a user name for a version; a named version is never pruned). */
 export const OUTPUT_VERSION_LABEL_MAX_CHARS = 60
-/** OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). */
+/**
+ * OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). A note whose anchor is not
+ * 'whole' may have empty text (a mark with no comment); a 'whole' note needs 1..this.
+ */
 export const OUTPUT_NOTE_TEXT_MAX = 2000
 /** Notes per output (all versions together). */
 export const OUTPUT_NOTES_MAX = 500
@@ -8976,6 +8981,7 @@ export interface OutputNote {
   outputId: string
   version: number
   anchor: OutputNoteAnchor
+  /** The user's comment; '' = a mark with no comment (only when the anchor is not 'whole'). */
   text: string
   status: OutputNoteStatus
   createdAt: number

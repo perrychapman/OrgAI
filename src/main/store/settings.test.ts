@@ -310,7 +310,8 @@ describe('appearance', () => {
       glass: true,
       textSize: 'default',
       density: 'comfortable',
-      sidebarActivityDots: true
+      sidebarActivityDots: true,
+      openOutputsBesideChat: true
     })
     expect(normalizeAppearance({ theme: 'sepia', accent: 'purple', canvas: { pattern: 'stars', tint: 'yes', edges: 3, layout: 'spiral', nodeStyle: 'blob' }, reduceMotion: 'always' })).toEqual(DEFAULT_APPEARANCE)
     expect(normalizeAppearance({ theme: 'system', accent: '#AbC' })).toMatchObject({ theme: 'system', accent: '#aabbcc' })
@@ -386,6 +387,18 @@ describe('UI overhaul appearance fields', () => {
       density: 'comfortable',
       sidebarActivityDots: true
     })
+  })
+})
+
+describe('openOutputsBesideChat', () => {
+  it('is true when missing, keeps a boolean and drops anything else', () => {
+    expect(normalizeAppearance({}).openOutputsBesideChat).toBe(true)
+    expect(DEFAULT_APPEARANCE.openOutputsBesideChat).toBe(true)
+    expect(normalizeAppearance({ openOutputsBesideChat: false }).openOutputsBesideChat).toBe(false)
+    expect(normalizeAppearance({ openOutputsBesideChat: true }).openOutputsBesideChat).toBe(true)
+    for (const junk of ['false', 0, 1, null, {}, []]) expect(normalizeAppearance({ openOutputsBesideChat: junk }).openOutputsBesideChat).toBe(true)
+    const saved = normalizeAppearance({ openOutputsBesideChat: false })
+    expect(normalizeAppearance(JSON.parse(JSON.stringify(saved)))).toEqual(saved)
   })
 })
 
