@@ -390,9 +390,6 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 - MCP:
   - Claude runs set `strictMcpConfig`, so only the project's enabled servers plus run-scoped installs load (this
     also stops plugin-declared MCP servers).
-  - Claude runs pin `mcpServersDelivery: 'argv'` (2026-12-04, SDK 0.3.333 defaults to stdin 'initialize', which needs
-    Claude Code 2.1.326+): the `${ORGAI_MCP_*}` placeholder scheme and the `claudeBinary.ts` env-override binary are
-    checked for argv only. Unit-tested on the fake query (`claude.test.ts`); 'initialize' is unverified live.
   - Mid-run installs (2026-11-02): `request_mcp_install`'s result follows the adapter hook's `McpAttachResult`
     (`harnessTools.ts`: `{ prefix, availability: 'now' | 'after-idle', tools? }`). 'now' (mock) says "Its tools are
     available now as mcp__<name>__<tool>..." (tool names `datum`-quoted, at most 20); 'after-idle' (Claude, Codex) says
