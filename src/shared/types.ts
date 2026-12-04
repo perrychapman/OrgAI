@@ -8877,6 +8877,13 @@ export const OUTPUT_NOTES_MAX = 500
 export const OUTPUT_NOTE_QUOTE_MAX_CHARS = 400
 export const OUTPUT_NOTE_LABELS_MAX = 20
 export const OUTPUT_NOTE_LABEL_MAX_CHARS = 80
+/** Ink anchors (pen / highlighter drawn on a drawing kind): strokes per note (each at least 1 point) and points per note, all strokes together. Refused past them. */
+export const OUTPUT_NOTE_INK_STROKES_MAX = 32
+export const OUTPUT_NOTE_INK_POINTS_MAX = 4096
+/** Ink point coordinates are clamped to 0..1 and rounded to this many decimals. */
+export const OUTPUT_NOTE_INK_DECIMALS = 4
+/** Kinds an ink anchor may sit on: drawings (slides, images, svg, diagrams). Never docx, sheets or text kinds. */
+export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'image', 'svg', 'mermaid']
 /** OutputReviseInput.instruction length, no hidden characters (prose). */
 export const OUTPUT_REVISE_TEXT_MAX = 4000
 /** Revision requests kept per output (oldest dropped). */
@@ -8954,6 +8961,12 @@ export type OutputNoteAnchor =
   /** A whole slide (1-based). */
   | { type: 'slide'; slide: number }
   | { type: 'whole' }
+  /**
+   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx). Each stroke is a
+   * list of [x, y] points, fractions 0..1 of the drawing (clamped, 4 decimals); at most OUTPUT_NOTE_INK_STROKES_MAX
+   * strokes and OUTPUT_NOTE_INK_POINTS_MAX points in all, each stroke at least 1 point. labels as for 'region'.
+   */
+  | { type: 'ink'; slide?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
 
 export type OutputNoteStatus = 'open' | 'resolved' | 'sent'
 

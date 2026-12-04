@@ -2,8 +2,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { OUTPUT_NOTES_MAX, OUTPUT_NOTE_LABELS_MAX, OUTPUT_NOTE_LABEL_MAX_CHARS, OUTPUT_NOTE_QUOTE_MAX_CHARS, OUTPUT_NOTE_TEXT_MAX, OUTPUT_REVISIONS_MAX } from '@shared/types'
-import { addNote, checkRevisionRequest, cleanAnchor, cleanNoteText, newNoteId, newRevisionId, notesFile, readNotes, readRevisions, removeNote, revisionsFile, updateNote, writeNotes, writeRevisions } from './notes'
+import {
+  OUTPUT_NOTES_MAX,
+  OUTPUT_NOTE_INK_POINTS_MAX,
+  OUTPUT_NOTE_INK_STROKES_MAX,
+  OUTPUT_NOTE_LABELS_MAX,
+  OUTPUT_NOTE_LABEL_MAX_CHARS,
+  OUTPUT_NOTE_QUOTE_MAX_CHARS,
+  OUTPUT_NOTE_TEXT_MAX,
+  OUTPUT_REVISIONS_MAX
+} from '@shared/types'
+import { INK_KIND_REFUSAL, addNote, checkAnchorKind, checkRevisionRequest, cleanAnchor, cleanNoteText, newNoteId, newRevisionId, notesFile, readNotes, readRevisions, removeNote, revisionsFile, updateNote, writeNotes, writeRevisions } from './notes'
 
 let data: string
 beforeEach(() => {
@@ -75,6 +84,69 @@ describe('anchors', () => {
   })
 })
 
+describe('ink anchors', () => {
+  it('rebuilds an ink anchor: clamps to 0..1, rounds to 4 decimals, drops unknown keys', () => {
+    expect(cleanAnchor({ type: 'ink', tool: 'pen', slide: 2, strokes: [[[0.123456, 1.5], [-3, 0.5]], [[0.2, 0.2]]], labels: ['A'], evil: 1 })).toEqual({
+      type: 'ink',
+      tool: 'pen',
+      slide: 2,
+      strokes: [[[0.1235, 1], [0, 0.5]], [[0.2, 0.2]]],
+      labels: ['A']
+    })
+    expect(cleanAnchor({ type: 'ink', tool: 'highlighter', strokes: [[[0, 0]]] })).toEqual({ type: 'ink', tool: 'highlighter', strokes: [[[0, 0]]] })
+  })
+  const one = [[0.1, 0.1]]
+  it.each([
+    [{ type: 'ink', tool: 'marker', strokes: [one] }],
+    [{ type: 'ink', strokes: [one] }],
+    [{ type: 'ink', tool: 'pen' }],
+    [{ type: 'ink', tool: 'pen', strokes: [] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[]] }],
+    [{ type: 'ink', tool: 'pen', strokes: 'x' }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[NaN, 0]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[0, Infinity]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[0, -Infinity]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[['0.1', 0]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[0.1]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[0.1, 0.2, 0.3]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[[0.1, 0.2], 0.3]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[{ 0: 0.1, 1: 0.2, length: 2 }]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [0.1, 0.2] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[0.1, 0.2]] }],
+    [{ type: 'ink', tool: 'pen', strokes: Array.from({ length: 10_000 }, () => one) }],
+    [{ type: 'ink', tool: 'pen', strokes: Array.from({ length: OUTPUT_NOTE_INK_STROKES_MAX + 1 }, () => one) }],
+    [{ type: 'ink', tool: 'pen', strokes: [Array.from({ length: OUTPUT_NOTE_INK_POINTS_MAX + 1 }, () => [0.5, 0.5])] }],
+    [{ type: 'ink', tool: 'pen', slide: 0, strokes: [one] }],
+    [{ type: 'ink', tool: 'pen', strokes: [one], labels: 'a' }]
+  ])('refuses the hostile ink anchor %#', (a) => {
+    expect(() => cleanAnchor(a)).toThrow(/not valid/)
+  })
+  it('accepts exactly the caps', () => {
+    const strokes = Array.from({ length: OUTPUT_NOTE_INK_STROKES_MAX }, () => Array.from({ length: OUTPUT_NOTE_INK_POINTS_MAX / OUTPUT_NOTE_INK_STROKES_MAX }, () => [0.5, 0.5]))
+    const a = cleanAnchor({ type: 'ink', tool: 'pen', strokes })
+    if (a.type !== 'ink') throw new Error('type')
+    expect(a.strokes.flat()).toHaveLength(OUTPUT_NOTE_INK_POINTS_MAX)
+  })
+  it('cleans and caps labels like region labels', () => {
+    const a = cleanAnchor({ type: 'ink', tool: 'pen', strokes: [one], labels: [...Array.from({ length: 30 }, () => `x\n${'y'.repeat(200)}`), 5] })
+    if (a.type !== 'ink') throw new Error('type')
+    expect(a.labels).toHaveLength(OUTPUT_NOTE_LABELS_MAX)
+    expect(a.labels![0]).not.toMatch(/\n/)
+    expect(a.labels![0].length).toBeLessThanOrEqual(OUTPUT_NOTE_LABEL_MAX_CHARS)
+  })
+  it('allows ink only on drawing kinds', () => {
+    const ink = cleanAnchor({ type: 'ink', tool: 'pen', strokes: [one] })
+    for (const k of ['pptx', 'image', 'svg', 'mermaid'] as const) expect(() => checkAnchorKind(ink, k)).not.toThrow()
+    for (const k of ['docx', 'xlsx', 'csv', 'text', 'markdown', 'json', 'pdf', 'other'] as const) expect(() => checkAnchorKind(ink, k)).toThrow(INK_KIND_REFUSAL)
+    expect(() => checkAnchorKind({ type: 'whole' }, 'docx')).not.toThrow()
+  })
+  it('addNote refuses ink on a sheet and stores it on a deck', () => {
+    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'ink', tool: 'pen', strokes: [one] }, text: 'x' }, 1, 'xlsx')).toThrow(INK_KIND_REFUSAL)
+    const n = addNote(data, 'p1', OID, { version: 1, anchor: { type: 'ink', tool: 'highlighter', slide: 3, strokes: [one] }, text: 'x' }, 1, 'pptx')
+    expect(readNotes(data, 'p1', OID).items[0].anchor).toEqual(n.note.anchor)
+  })
+})
+
 describe('note text', () => {
   it('accepts line breaks, refuses empty, long and hidden characters', () => {
     expect(cleanNoteText('one\ntwo')).toBe('one\ntwo')
@@ -89,7 +161,7 @@ describe('note text', () => {
 
 describe('notes file', () => {
   it('adds, updates, resolves, removes and caps', () => {
-    const a = addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'Fix this' }, 100)
+    const a = addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'Fix this' }, 100, 'docx')
     expect(a.note).toMatchObject({ status: 'open', version: 1, outputId: OID, createdAt: 100 })
     expect(a.note.id).toMatch(/^note_[0-9a-f]{16}$/)
     const u = updateNote(data, 'p1', OID, a.note.id, { status: 'resolved' }, 200)
@@ -106,7 +178,7 @@ describe('notes file', () => {
   it('refuses past the cap', () => {
     const notes = Array.from({ length: OUTPUT_NOTES_MAX }, () => ({ id: newNoteId(), outputId: OID, version: 1, anchor: { type: 'whole' as const }, text: 't', status: 'open' as const, createdAt: 1 }))
     writeNotes(data, 'p1', OID, notes)
-    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'x' }, 1)).toThrow(/already has/)
+    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'x' }, 1, 'docx')).toThrow(/already has/)
   })
   it('drops junk notes on read and refuses writes to an unreadable file without touching it', () => {
     writeNotes(data, 'p1', OID, [])
@@ -115,7 +187,7 @@ describe('notes file', () => {
     expect(readNotes(data, 'p1', OID).items.map((n) => n.text)).toEqual(['ok'])
     writeFileSync(file, '{ nope')
     expect(readNotes(data, 'p1', OID).state).toBe('unreadable')
-    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'x' }, 1)).toThrow(/could not be read/)
+    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'x' }, 1, 'docx')).toThrow(/could not be read/)
     expect(() => removeNote(data, 'p1', OID, 'note_ffffffffffffffff')).toThrow(/could not be read/)
     expect(readFileSync(file, 'utf8')).toBe('{ nope')
     writeFileSync(file, JSON.stringify({ version: 2, notes: [] }))

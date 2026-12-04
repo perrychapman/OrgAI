@@ -988,7 +988,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const e = entryOf(projectId, input.outputId)
       if (!versionExists(e, input.version)) throw new Error(NO_VERSION)
       if (e.kind === 'pdf' || e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
-      const { note, all } = addNote(dataDir, projectId, e.id, input, now())
+      const { note, all } = addNote(dataDir, projectId, e.id, input, now(), e.kind)
       syncOpenCount(projectId, e.id, all)
       return note
     },

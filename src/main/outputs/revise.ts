@@ -16,7 +16,7 @@ import type { OutputNote, OutputNoteAnchor, OutputReviseInput, OutputReviseOptio
 import { fenceDatum, fencedBlock } from '../../shared/knowledgeIndex'
 import { runIndexMap, runTag } from '../../shared/view/runLabels'
 import { log } from '../log'
-import { cleanAnchor } from './notes'
+import { checkAnchorKind, cleanAnchor } from './notes'
 import type { OutputsServiceApi } from './api'
 
 /** What the revise code needs of RunManager (all of it public there). */
@@ -97,6 +97,34 @@ export function describeAnchor(anchor: OutputNoteAnchor): { where: string; data:
       return {
         where: `${anchor.slide ? `slide ${anchor.slide}, ` : ''}a ${anchor.shape === 'ellipse' ? 'round' : 'box'} area at ${pct(anchor.x)} across and ${pct(anchor.y)} down, ${pct(anchor.w)} wide and ${pct(anchor.h)} tall`,
         data
+      }
+    }
+    case 'ink': {
+      // Numbers only in `where`; the strokes were rebuilt by cleanAnchor (finite, 0..1). Labels are document text: data.
+      let x1 = 1
+      let y1 = 1
+      let x2 = 0
+      let y2 = 0
+      let points = 0
+      for (const s of anchor.strokes) {
+        for (const [x, y] of s) {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+          x1 = Math.min(x1, x)
+          y1 = Math.min(y1, y)
+          x2 = Math.max(x2, x)
+          y2 = Math.max(y2, y)
+          points++
+        }
+      }
+      const pct = (n: number): string => `${Math.round(Math.min(1, Math.max(0, n)) * 100)}%`
+      const n = anchor.strokes.length
+      const what = anchor.tool === 'highlighter' ? `${n} highlighter stroke${n === 1 ? '' : 's'}` : `${n} pen stroke${n === 1 ? '' : 's'}`
+      const box = points
+        ? `from ${pct(x1)} to ${pct(x2)} across and ${pct(y1)} to ${pct(y2)} down (left ${pct(x1)}, top ${pct(y1)}, ${pct(x2 - x1)} wide, ${pct(y2 - y1)} tall)`
+        : 'with no readable points'
+      return {
+        where: `${anchor.slide ? `slide ${anchor.slide}, ` : ''}${what} the user drew ${box}`,
+        data: (anchor.labels ?? []).map((l) => `label: ${l}`)
       }
     }
     case 'slide':
@@ -254,6 +282,7 @@ export async function reviseOutput(deps: ReviseDeps, input: OutputReviseInput): 
     if (!input.anchor || input.anchor.type === 'whole') return { refused: 'Select something first.' }
     try {
       anchor = cleanAnchor(input.anchor)
+      checkAnchorKind(anchor, output.kind)
     } catch (e) {
       return { refused: messageOf(e) }
     }
