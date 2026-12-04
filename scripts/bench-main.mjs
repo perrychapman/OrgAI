@@ -203,7 +203,9 @@ function floodScript(steps) {
   }
   work.push({ type: 'finish', id: 'bench-r1', result: 'Done one.' }, { type: 'finish', id: 'bench-r2', result: 'Done two.' }, { type: 'text', text: 'Bench flood finished.' })
   const file = path.join(WORK, `flood-${steps}.json`)
-  fs.writeFileSync(file, JSON.stringify({ delayMs: 0, work }))
+  // delayMs 1: the mock yields to the event loop between steps (with 0 the whole run is one blocked stretch and the
+  // event-loop histogram has no samples), so loop delay shows the cost of one step; CPU per event is the throughput.
+  fs.writeFileSync(file, JSON.stringify({ delayMs: 1, work }))
   return file
 }
 
@@ -266,7 +268,7 @@ async function coldStart(name, makeDataDir) {
     await close(app)
     rmrf(dir)
     const syncCalls = Object.entries(st.fs).filter(([k]) => k.endsWith('Sync')).reduce((s, [, v]) => s + v, 0)
-    reps.push({ ...startup, syncFsCalls: syncCalls, fsWrites: Object.values(st.fsWrites).reduce((a, b) => a + b, 0), cpuMs: st.cpuUserMs + st.cpuSystemMs, rssMB: mem.rssMB, heapUsedMB: mem.heapUsedMB, fsTop: topN(st.fs, 12), writesTop: topN(st.fsWrites, 12), timerFires: st.timerFires, sendCount: st.sendCount, ipcTop: ipcTop(st.ipc, 10) })
+    reps.push({ ...startup, syncFsCalls: syncCalls, fsWrites: Object.values(st.fsWrites).reduce((a, b) => a + b, 0), cpuMs: st.cpuUserMs + st.cpuSystemMs, rssMB: mem.rssMB, heapUsedMB: mem.heapUsedMB, fsTop: topN(st.fs, 12), pkgsTop: topN(st.pkgs, 15), writesTop: topN(st.fsWrites, 12), timerFires: st.timerFires, sendCount: st.sendCount, ipcTop: ipcTop(st.ipc, 10) })
     log(`${name} rep ${i + 1}: ready ${startup.appReadyMs} window ${startup.windowCreatedMs} firstIpc ${startup.firstIpcAnsweredMs} shell ${startup.wallRendererShellMs} syncFs ${syncCalls}`)
   }
   const keys = ['processStartLagMs', 'probeLoadedMs', 'appReadyMs', 'windowCreatedMs', 'firstIpcAnsweredMs', 'firstLoadMs', 'wallFirstWindowMs', 'wallRendererShellMs', 'syncFsCalls', 'fsWrites', 'cpuMs', 'rssMB', 'heapUsedMB']
@@ -602,6 +604,17 @@ async function main() {
     }
     log(`${name} done in ${((performance.now() - t0) / 1000).toFixed(0)} s`)
     save()
+  }
+  // One unmeasured launch first: the first start of a freshly installed electron.exe is scanned by the OS (measured 25 s
+  // on Windows) and fills the file cache, which would otherwise land in the first cold-start repetition only.
+  try {
+    const warm = freshDir('warmup')
+    const { app } = await launch(warm)
+    await sleep(1000)
+    await close(app)
+    rmrf(warm)
+  } catch (e) {
+    log('warm-up launch failed:', e?.message)
   }
   await guard('cold-empty', () => coldStart('cold-empty', () => freshDir('cold-empty')))
   let seed = null

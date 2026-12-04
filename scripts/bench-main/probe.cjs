@@ -40,6 +40,13 @@ function install() {
       const c = cur()
       const key = (isPromise ? 'promises.' : '') + name
       c.fs[key] = (c.fs[key] ?? 0) + 1
+      // Module loading shows as reads under node_modules: count them by package (which dependency loads at startup).
+      if ((name === 'readFileSync' || name === 'realpathSync') && typeof args[0] === 'string') {
+        const m = /node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(args[0])
+        const pkg = m ? m[1].replace(/\\/g, '/') : /[\\/]out[\\/]/.test(args[0]) ? '(app out/)' : '(other)'
+        c.pkgs ??= {}
+        c.pkgs[pkg] = (c.pkgs[pkg] ?? 0) + 1
+      }
       if (WRITE_FNS.has(name) && name !== 'open' && name !== 'openSync') {
         const k = classify(args[0])
         c.fsWrites[k] = (c.fsWrites[k] ?? 0) + 1
@@ -191,7 +198,7 @@ function install() {
       if (!c) return null
       const end = c.t1 ?? now()
       const cpu = c.cpuEnd ?? process.cpuUsage(c.cpuStart)
-      const out = { fs: c.fs, fsWrites: c.fsWrites, fsWriteBytes: c.fsWriteBytes, timers: c.timers, timerFires: c.timerFires, ipc: c.ipc, sends: c.sends, sendCount: c.sendCount, sendBytes: c.sendBytes, wallMs: end - c.t0, cpuUserMs: cpu.user / 1000, cpuSystemMs: cpu.system / 1000 }
+      const out = { pkgs: c.pkgs ?? {}, fs: c.fs, fsWrites: c.fsWrites, fsWriteBytes: c.fsWriteBytes, timers: c.timers, timerFires: c.timerFires, ipc: c.ipc, sends: c.sends, sendCount: c.sendCount, sendBytes: c.sendBytes, wallMs: end - c.t0, cpuUserMs: cpu.user / 1000, cpuSystemMs: cpu.system / 1000 }
       if ((name ?? phase.name) === phase.name) out.eventLoop = { minMs: eld.min / 1e6, meanMs: eld.mean / 1e6, p50Ms: eld.percentile(50) / 1e6, p99Ms: eld.percentile(99) / 1e6, maxMs: eld.max / 1e6 }
       return out
     },

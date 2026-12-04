@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, posix, win32 } from 'node:path'
 import { canonicalDeep, isInside } from '../quick/scratch'
+import { canonicalDeepThisTurn } from './realPathTurn'
 import { SHELL_TOOLS, segmentWords, splitCommand, unwrapShellCommand } from './ruleMatch'
 
 /**
@@ -384,7 +385,8 @@ function realOf(s: CheckState, abs: string): string {
   let real = abs
   if (!isUncLike(abs)) {
     try {
-      real = canonicalDeep(abs)
+      // Shared with controlProtectedPaths, which the adapters call just before the check (realPathTurn.ts).
+      real = canonicalDeepThisTurn(abs)
     } catch {
       // Unresolvable: the lexical spelling alone.
     }

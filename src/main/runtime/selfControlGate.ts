@@ -113,7 +113,7 @@
  * keyring service name passed through a variable or built by code at run time is not seen.
  */
 import { join, posix, resolve, win32 } from 'node:path'
-import { canonicalDeep } from '../quick/scratch'
+import { canonicalDeepThisTurn } from './realPathTurn'
 import { LEGACY_SECRETS_FILE, VAULT_FILE } from '../store/vaultTypes'
 import {
   classTest,
@@ -185,7 +185,8 @@ export function controlProtectedPaths(dataDir: string, runtimeSocketDir?: string
   for (const f of extras.vaultKeyFiles ?? []) if (typeof f === 'string' && f !== '') roots.push(f)
   const out: string[] = []
   for (const p of roots) {
-    for (const spelling of [resolve(p), canonicalDeep(p)]) if (!out.includes(spelling)) out.push(spelling)
+    // canonicalDeepThisTurn: the gate's check right after reads the same paths again (realPathTurn.ts).
+    for (const spelling of [resolve(p), canonicalDeepThisTurn(p)]) if (!out.includes(spelling)) out.push(spelling)
   }
   return out
 }
