@@ -152,6 +152,13 @@ export interface ReferenceCheckOptions {
    * first. Ignored in reference mode.
    */
   prefixed?: readonly PrefixProtection[]
+  /**
+   * The real-path memo (absolute path -> canonicalDeep spelling) to use instead of a fresh one per check. The self-control
+   * gate passes one Map per `checkSelfControlDenial` call so the protected paths' real spellings are read from disk once
+   * per tool call, not once per command spelling, target or search root (perf-benchmark-main.md). Never keep one across
+   * calls: a later call must see links created since.
+   */
+  realCache?: Map<string, string>
 }
 
 /** A folder whose direct children are protected by base-name prefix (ReferenceCheckOptions.prefixed). */
@@ -955,7 +962,7 @@ function scanReferenceTouch(
     home: opts.home ?? homedir(),
     refs: entries,
     real: platform === process.platform,
-    cache: new Map(),
+    cache: opts.realCache ?? new Map(),
     words: 0,
     parts: 0,
     definite: opts.mode === 'self-control',
@@ -1001,7 +1008,7 @@ function refEntries(p: PathModule, refs: readonly string[], prefixed: readonly P
 }
 
 /** A definite-mode CheckState over `refs` (absolute ones only) and `opts.prefixed`, or null when none is usable. */
-function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'>): CheckState | null {
+function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'>): CheckState | null {
   if (!Array.isArray(refs)) return null
   const platform = opts.platform ?? process.platform
   const p: PathModule = platform === 'win32' ? win32 : posix
@@ -1014,7 +1021,7 @@ function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions
     home: opts.home ?? homedir(),
     refs: entries,
     real: platform === process.platform,
-    cache: new Map(),
+    cache: opts.realCache ?? new Map(),
     words: 0,
     parts: 0,
     definite: true,
@@ -1067,7 +1074,7 @@ export function pathAtOrUnder(
   target: unknown,
   refs: readonly string[],
   cwd: string | undefined,
-  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'> = {}
+  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'> = {}
 ): string | null {
   const s = definiteState(refs, opts)
   if (!s) return null
@@ -1088,7 +1095,7 @@ export function searchReaches(
   pattern: string | undefined,
   refs: readonly string[],
   cwd: string | undefined,
-  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'> = {}
+  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'> = {}
 ): string | null {
   const s = definiteState(refs, opts)
   if (!s) return null
