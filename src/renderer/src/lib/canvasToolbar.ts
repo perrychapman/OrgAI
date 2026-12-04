@@ -15,9 +15,10 @@ export const AGENT_HANDFUL = 5
 /**
  * The canvas drawer (docs/design/ui-overhaul/impl-run-header.md "Canvas drawer") floats at the stage's top-left: its
  * collapse button and the run status chip are always drawn (status never folds), so they come off the room first.
- * The status chip is capped by CSS at 3 x --space-16 (192 px); a usual word ("Running", "Needs you") is about 100 px.
+ * The status chip is capped by CSS at 3 x --space-16 (192 px), and the plan counts it at that cap so the drawer's body
+ * (which never shrinks) always fits; a usual word ("Running", "Needs you") leaves the rest as slack.
  */
-export const DRAWER_FIXED = 28 + 4 + 132
+export const DRAWER_FIXED = 28 + 4 + 192
 /** The drawer's own padding and its margin from the frame's left and right edges. */
 export const DRAWER_INSET = 2 * 12 + 2 * 4
 /** The All / Working / Waiting group and Zoom out / Zoom in are drawn in the row only in a frame this wide (the 1100 px the earlier container query used); below it they sit in the View menu. */

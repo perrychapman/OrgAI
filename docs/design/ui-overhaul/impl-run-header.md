@@ -10,9 +10,10 @@ Boards: Run, RunLight, Scale, Engagement. Code: `RunTabs`, `RunMeta`, `RunAction
   because the strip sits above the view root). The strip is a stacking context now, so it takes `z-index: var(--z-popover)`
   to keep the "+n" menu above the panel. Tab dots: working is cyan (`--working`, pulse stops under reduced motion and
   Pause motion), done green, waiting amber, failed red; the word stays in each tab's accessible name. Keyboard behaviour is untouched.
-- **Chips (RunMeta).** Status chip first (dot and word, `data-testid=run-meta-status`, pulse `motion-pulse`, waiting
-  `motion-breathe`), then agents, cost (unknown reads "Cost unknown", never `$0`), time, files ("N files"), permission,
-  model (friendly label, exact id in the title and for screen readers), plan steps and the rest.
+- **Chips (RunMeta).** Superseded by "Canvas drawer" below: status is the drawer's chip (dot and word,
+  `data-testid=run-meta-status`, pulse `motion-pulse`, waiting `motion-breathe`); the line (agents, cost: unknown reads "Cost
+  unknown", never `$0`; time, files "N files", permission, model with the exact id in its title, plan steps and the rest)
+  lives in the conversation dock.
 - **Fold.** Chips that do not fit fold into a "more" menu (`data-testid=run-meta-more`) instead of being cut. `data-prio`
   says what goes first (highest number); status never folds. Folded chips stay in the DOM, and the menu buttons call the
   original button, so every control is still reachable. This replaces the container-query drops in layout.css, outputs.css
@@ -25,13 +26,82 @@ Boards: Run, RunLight, Scale, Engagement. Code: `RunTabs`, `RunMeta`, `RunAction
   All four remain, names and test ids unchanged.
 - **FinishedList / DoneGroupNode.** Glass rows; the done and failed badges carry an icon as well as colour.
 
+## Canvas drawer (2026-12-04, user request from a live work run)
+
+The user asked: keep the canvas bar minimal, give it the same floating style as the other canvas bars, make it a drawer
+that minimizes and expands at the top-left, holding only what is about the canvas; put the run's stats in the
+transcript's own header with plain-word names. Baseline walk: `docs/design/ux-review-run-toolbar.md` (ux-baseline; H1 to
+H3, M1 to M4 folded in below).
+
+**Reference surface.** The plan strip (`canvas-chrome.css .plan-strip`): `--glass`, `--glass-line`, `--radius-lg`, the
+glass blur, inset by the footer's `--space-1h` / `--space-3`. The drawer uses the same tokens and inset, plus `--elev-1` so
+it separates from a busy chart. (The Factory Floor's controls are a second floating surface but use `--glass-strong` and
+`--elev-2`; the plan strip is the one the user pointed at.)
+
+**What the drawer holds**, left to right: the collapse toggle; the run status (dot and word, never folds); while the dock
+is not open, Run details (an info button with a popover); the scene switch (Org chart / Pocket Office / Factory floor);
+find and the Show filter (more than five agents); zoom and fit; View (styling options); the layout toggle (Show
+conversation / Show agents); while the dock is closed, Conversation (with its unread dot). Which controls show and in what
+form stays `lib/canvasToolbar.ts`, now planned against the drawer's fixed part (toggle and the status chip at its 192 px
+cap) instead of the old 256 / 150 px meta floor.
+
+**Collapsed.** A handle at the top-left: the toggle (chevron, "Canvas tools", `aria-expanded=false`, title "Show canvas
+tools"), the status chip, and Conversation while the dock is closed (so a user who hid both still has the way back and
+the unread cue). The choice is kept for every run in `localStorage['orgai.canvasDrawer']` (like the dock's own choice in
+`orgai.sidePanel.run`); no motion: collapse and expand snap, so reduced motion and Pause motion need nothing.
+
+**Placement.** Over the org chart the chart runs under the drawer, and a fit keeps the chart's top below it (top padding
+floor). Over Pocket Office, the Factory Floor, the conversation and the one-agent view, whose own controls run along the
+stage's top edge (Find a person / worker, the Show filter, the tabs), the stage starts under the drawer, so it never covers
+them or the DOM mirrors. In a compact frame with an expanded proposal it returns to the toolbar row above the tray.
+
+**Where the stats went, and their words.** The run details (`RunMeta`) moved to the conversation: the dock's header between
+"R107 Conversation" and the tabs when the dock is open; the strip above the tabs in the conversation layout; and the Run
+details popover while the dock is hidden or a rail. The line wraps to two rows before anything folds into "more".
+
+| Was (toolbar chip / dock row) | Now |
+| --- | --- |
+| Running | drawer status chip (unchanged words) |
+| 20s | "Running for 20s" (working), "Open for 20s" (session idle or waiting on you), "Ran for 20s" (ended) |
+| $0.3035 | "Cost $0.3035"; unpriced "Cost unknown" |
+| 1 agent | "1 agent" |
+| 1 working 1 ready | unchanged |
+| 0/3 steps | "Plan: 0 of 3 steps" (opens the Plan tab, showing the dock first) |
+| Started just now | unchanged |
+| Fable 5.2 | popover only, "Model: Fable 5.2" with the exact id in the title and for screen readers |
+| Go ahead within the rules | popover only, "Permission: Go ahead within the rules" |
+| claude-fable-5-2 (dock row) | lead agent: dropped (the composer's model switch shows it); other agents "Model: Sonnet 4.6", exact id in the title |
+| 42k in / 5 out | "Tokens: 42k in, 5 out" |
+| $0.3035 20s (dock row) | lead agent: dropped (the line above has the whole run's cost and time); other agents "Cost $x", "Running for 20s" |
+| thinking | "Status: Thinking" (also Starting, Using a tool, Waiting for you, Handing off work, Idle, Done, Failed) |
+
+**No fact twice, none lost.** Model and permission mode are left out of the dock line and the stage strip whenever the
+composer's settings row shows them right there (`detailsOmit`); they appear in the popover when the user's Hide took the
+composer too, and in the line when the composer has no settings row (a superseded run) or no permission control (a run
+that can only start anew). Goal stays the composer's. Every other chip (files, knowledge recorded, revision, sessions,
+schedule, setup kind, Chat folder and access, MCP workspace, auto-continues, Ask, planning, team files) moved with the
+line, same test ids; the "more" menu keeps its test ids. The baseline's H1 (two scopes with no label) is answered by the
+split: the line is the whole run; the row under the tabs is one agent (lead agent: tokens and status only).
+
+**Narrow windows.** Under 900 px with no saved choice the dock is a rail, so the line is not drawn; the drawer's Run details
+button lists every fact with a label (keyboard: Enter opens, focus goes to the first chip button, Escape returns to the
+button). A chip there that opens a dock tab shows the dock and focus lands on that tab.
+
+**Deviations.** The canvas toolbar is now the one slot that sits over the stage (CanvasFrame's rule was "nothing floats
+over the canvas"); `role="toolbar"` is kept without arrow-key roving (as before). Over the conversation layout the drawer
+takes a 44 px band above the strip (status and the layout toggle only).
+
+**Open.** Screen reader speech of the drawer and the popover; glass-off contrast of the drawer over a busy chart;
+forced colors; a deep tree at 1024 under the drawer (the fit inset covers the fitted view, not a user's pan); the
+compact-frame proposal state was not driven.
+
 ## Deviations
 
 - The title is the selected tab's name (14 px display), not a separate 17 px heading: the board's heading row does not exist
   in the app (tabs hold run names). Project name, kind chip and section nav are the app shell's.
 - The model chip repeats `LiveModelSwitch`; the chip is read-only.
-- At 1600 px with the dock open the toolbar shares its row with the canvas chrome, so the chips get about 340 px and
-  model, time and permission fold; they are all in the "more" menu.
+- (Before the canvas drawer) at 1600 px with the dock open the toolbar shared its row with the canvas chrome, so the chips
+  got about 340 px and model, time and permission folded. The line now has the dock's width and two rows.
 - The board's "Pause" and "End run" map to Interrupt turn and End session.
 
 ## Not verified

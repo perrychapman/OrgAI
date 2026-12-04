@@ -110,11 +110,16 @@ const NEUTRAL_ROLE_TOKEN = '--text-tertiary'
  */
 function fitOpts(o: { duration: number }): FitViewOptions {
   const style = document.querySelector('.frame-stage .agent-node[data-style]')?.getAttribute('data-style') as CanvasNodeStyle | null | undefined
+  const stage = document.querySelector('.frame-stage')
+  // The canvas drawer floats over the chart's top-left ('over'): the fit keeps the chart below it (read on demand, at fit time).
+  const drawer = document.querySelector('.frame-toolbar-float[data-float="over"]')
+  const topInset = stage && drawer ? drawer.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + 8 : 0
   return fitOptions({
-    stageHeight: document.querySelector('.frame-stage')?.clientHeight ?? 1000,
+    stageHeight: stage?.clientHeight ?? 1000,
     radial: !!document.querySelector('.frame-stage .react-flow[data-layout="radial"]'),
     nodeStyle: style ?? undefined,
-    duration: o.duration
+    duration: o.duration,
+    topInset
   })
 }
 
@@ -416,7 +421,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     field?.focus({ preventScroll: true })
   }, [])
   const focusDockButton = useCallback((): void => {
-    bodyRef.current?.querySelector<HTMLElement>('[data-testid="dock-show"]')?.focus({ preventScroll: true })
+    const target = bodyRef.current?.querySelector<HTMLElement>('[data-testid="dock-show"]') ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="canvas-drawer-toggle"]')
+    target?.focus({ preventScroll: true })
   }, [])
   useEffect(() => {
     if (dockState !== 'open' || !focusAfterShow.current) return
@@ -1324,8 +1330,21 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const permissionControl = sendMode !== 'new'
   const lineOmit = detailsOmit({ composerShown: true, settingsRow, permissionControl })
   const popoverOmit = detailsOmit({ composerShown: !dockHidden, settingsRow, permissionControl })
+  // A chip in the Run details popover that opens a dock tab (plan, outputs) shows the dock; the popover then unmounts with
+  // focus in it, so focus lands on the tab the chip selected (unless the chip's own path already moved it).
+  const revealFromDetails = (): void => {
+    if (!dockClosed) return
+    showDock(false)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active.isConnected) return
+        bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')?.focus({ preventScroll: true })
+      })
+    )
+  }
   const runDetails = (where: 'line' | 'list'): ReactElement => (
-    <RunMeta run={run} project={project} agentCount={totalAgents} variant={where} omit={where === 'line' ? lineOmit : popoverOmit} onReveal={() => showDock(false)} />
+    <RunMeta run={run} project={project} agentCount={totalAgents} variant={where} omit={where === 'line' ? lineOmit : popoverOmit} onReveal={revealFromDetails} />
   )
   // The drawer floats over the org chart; over a scene, the conversation or the one-agent view (each has its own controls
   // along its top edge) the stage starts under it, so it never covers them (impl-run-header.md "Canvas drawer").
@@ -1437,27 +1456,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   layout={{ conversation, onToggle: toggleRunLayout }}
                 />
               )}
-              {toolbar.dockShow !== 'none' && (
-                <>
-                  <span className="toolbar-sep" aria-hidden="true" />
-                  <button
-                    type="button"
-                    className="btn sm dock-show"
-                    data-testid="dock-show"
-                    data-unread={dockUnread ? 'true' : undefined}
-                    data-form={toolbar.dockShow}
-                    aria-expanded={false}
-                    aria-label={toolbar.dockShow === 'icon' ? (dockUnread ? 'Conversation (new)' : 'Conversation') : undefined}
-                    title={toolbar.dockShow === 'icon' ? 'Show the conversation' : undefined}
-                    onClick={(e) => showDock(e.detail === 0)}
-                  >
-                    {dockUnread && <span className="dock-unread motion-breathe" aria-hidden="true" />}
-                    <MessageSquare size={14} aria-hidden="true" />
-                    {toolbar.dockShow === 'label' && 'Conversation'}
-                    {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
-                  </button>
-                </>
-              )}
               {toolbar.layoutToggle === 'inline' && (
                 <>
                   {toolbar.dockShow === 'none' && (toolbar.view !== 'none' || toolbar.zoom !== 'none') && <span className="toolbar-sep" aria-hidden="true" />}
@@ -1472,6 +1470,29 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               )}
             </div>
             </div>
+            {/* Outside the collapsible body: while the dock is closed the way back to the conversation (and its unread cue)
+                shows even on the collapsed handle, and the dock's Hide can always hand focus to it. */}
+            {toolbar.dockShow !== 'none' && (
+              <>
+                <span className="toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="btn sm dock-show"
+                  data-testid="dock-show"
+                  data-unread={dockUnread ? 'true' : undefined}
+                  data-form={toolbar.dockShow}
+                  aria-expanded={false}
+                  aria-label={toolbar.dockShow === 'icon' ? (dockUnread ? 'Conversation (new)' : 'Conversation') : undefined}
+                  title={toolbar.dockShow === 'icon' ? 'Show the conversation' : undefined}
+                  onClick={(e) => showDock(e.detail === 0)}
+                >
+                  {dockUnread && <span className="dock-unread motion-breathe" aria-hidden="true" />}
+                  <MessageSquare size={14} aria-hidden="true" />
+                  {toolbar.dockShow === 'label' && 'Conversation'}
+                  {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
+                </button>
+              </>
+            )}
           </FrameToolbar>
           <FrameStage>
             {conversation ? (

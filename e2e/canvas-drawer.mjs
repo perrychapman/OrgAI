@@ -132,6 +132,12 @@ try {
     await page.keyboard.press('Escape')
     await sleep(200)
     check(await page.locator(T('run-details')).evaluate((el) => el === document.activeElement), 'Escape closes the popover and focus returns to Run details')
+    // Collapsed with the dock hidden: the handle still carries the way back to the conversation (review F1).
+    await page.locator(T('canvas-drawer-toggle')).click()
+    await sleep(200)
+    check(await page.locator(`${T('canvas-drawer')} ${T('dock-show')}`).isVisible(), 'collapsed with the dock hidden, the handle keeps the Conversation button')
+    await shot('1600-collapsed-dock-hidden')
+    await page.locator(T('canvas-drawer-toggle')).click()
     await page.locator(T('dock-show')).click()
     await sleep(t(600))
   } else check(false, 'the dock Hide button was found')
