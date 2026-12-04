@@ -663,6 +663,17 @@
   color: var(--text-secondary);
 }
 
+/* The run details line (RunMeta, impl-run-header.md "Canvas drawer") between the dock's title and its tabs: one row of
+   chips; what does not fit folds into its "more" menu. Block level, so its width is the column's, never its chips'. */
+.side-run-details {
+  display: block;
+  min-width: 0;
+  padding-block: var(--space-0h);
+}
+.side-run-details > .run-meta {
+  width: 100%;
+}
+
 /* Side-panel header: name and role once, then the compact underline tabs under them. */
 .side-header.side-header-col {
   flex-direction: column;

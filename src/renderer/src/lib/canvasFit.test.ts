@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fitOptions, legacyFitPadding } from './canvasFit'
+import { fitOptions, insetPadding, legacyFitPadding } from './canvasFit'
 
 describe('legacyFitPadding', () => {
   it('turns a React Flow 12 padding into the per-side percentage v13 expects', () => {
@@ -30,5 +30,20 @@ describe('fitOptions', () => {
   })
   it('a short radial card stage takes the larger floor', () => {
     expect(fitOptions({ stageHeight: 250, radial: true, nodeStyle: 'card', duration: 0 }).minZoom).toBe(0.8)
+  })
+})
+
+describe('insetPadding: the canvas drawer floats over the chart top-left', () => {
+  it('keeps the plain percentage when it already clears the drawer', () => {
+    expect(insetPadding('10%', 1000, 44)).toBe('10%')
+    expect(insetPadding('10%', 300, 0)).toBe('10%')
+    expect(insetPadding('10%', 300, undefined)).toBe('10%')
+  })
+  it('raises only the top side to the drawer in a short stage', () => {
+    expect(insetPadding('10%', 300, 43.2)).toEqual({ top: '44px', right: '10%', bottom: '10%', left: '10%' })
+  })
+  it('fitOptions passes the inset through', () => {
+    expect(fitOptions({ stageHeight: 400, radial: true, duration: 0, topInset: 48 }).padding).toEqual({ top: '48px', right: '5.36%', bottom: '5.36%', left: '5.36%' })
+    expect(fitOptions({ stageHeight: 900, radial: false, duration: 0, topInset: 48 }).padding).toBe('10%')
   })
 })

@@ -499,7 +499,8 @@ try {
         const g3 = await geo()
         check(g3.panel > 640, 'the panel can be dragged wider than 640 px in a large window', JSON.stringify(g3))
         check(Math.abs(g3.gap) <= 2 && g3.stage >= 279 && g3.composerInPanel, 'a wide panel: canvas meets it, keeps 280 px, composer sits under the panel content', JSON.stringify(g3))
-        const tb = await page.evaluate(() => { const t = document.querySelector('.frame-toolbar'); return t ? t.scrollWidth - t.clientWidth : 0 })
+        // The toolbar is now a floating drawer (its own scrollWidth reads 2 px over its clientWidth): it must stay inside the canvas frame.
+        const tb = await page.evaluate(() => { const t = document.querySelector('.frame-toolbar')?.getBoundingClientRect(); const f = document.querySelector('.frame-grid')?.getBoundingClientRect(); return t && f ? Math.max(0, t.right - f.right, f.left - t.left) : 0 })
         check(tb <= 1, 'the canvas toolbar does not overflow at a narrow canvas width', String(tb))
         await shot('side-panel-wide-1800')
         await handle.dblclick()

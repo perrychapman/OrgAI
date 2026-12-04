@@ -733,6 +733,17 @@ button.run-meta-item:focus-visible {
   background: var(--surface-1);
   border-bottom: 1px solid var(--border-default);
 }
+/* The run details line (RunMeta) above the tabs, on the same 90ch column; the transcript's toolbar in this layout. */
+.run-stage-details {
+  display: block;
+  max-width: 90ch;
+  min-width: 0;
+  margin-inline: auto;
+  padding-top: var(--space-2);
+}
+.run-stage-details > .run-meta {
+  width: 100%;
+}
 /* The strip lines up with the 90ch reading column under it; "Show thinking" sits at its right end. */
 .run-stage-tabs-row {
   display: flex;

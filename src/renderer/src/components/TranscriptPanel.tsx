@@ -32,7 +32,8 @@ import { parsePeerNote, type PeerNote } from '../lib/peerNotes'
 import { formatElapsed, formatTokens } from '../lib/layout'
 import { agentStaffingView, assignmentOf } from '../lib/runStaffing'
 import { Cost } from './ui/Cost'
-import { agentCostInput } from '../lib/cost'
+import { agentCostInput, costView } from '../lib/cost'
+import { agentStateWord, tokensLabel, wallTimeLabel } from '../lib/runDetails'
 import { connectionTag, connectionTagTitle } from '../lib/roleConnection'
 import { RunTabBody, useRunTabs } from './RunDetailTabs'
 import { Markdown } from './Markdown'
@@ -79,6 +80,8 @@ interface Props {
    * the panel renders as if `agent` and `feed` were these (header "Conversation").
    */
   fallback?: { agent: AgentInstance | undefined; feed: FeedItem[] }
+  /** The run details line (RunMeta), drawn in the header under the title on every tab; panel variant only. */
+  details?: ReactNode
 }
 
 const TOOL_ICONS: Record<ToolKind, LucideIcon> = {
@@ -326,7 +329,7 @@ function SelfHelpRowView({ row, arrive }: { row: SelfHelpRow; arrive?: boolean }
   )
 }
 
-export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback }: Props): ReactElement {
+export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback, details }: Props): ReactElement {
   const usingFallback = !agentProp && !finished && !!fallback
   const agent = usingFallback ? fallback.agent : agentProp
   const feed = usingFallback ? fallback.feed : feedProp
@@ -565,6 +568,7 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
             </span>
           )}
         </div>
+        {details && <div className="side-run-details">{details}</div>}
         <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label={`Run ${runTag(index)} details`} idPrefix={idPrefix} compact />
       </div>
       <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} />
@@ -574,22 +578,38 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
         </TabPanel>
       )}
       {agent && tab === 'transcript' && (
-        <div className="agent-meta" aria-label="Agent details">
-          <span title={agent.model && friendlyModelName(agent.model) !== agent.model ? agent.model : undefined}>{agent.model ? friendlyModelName(agent.model) : 'model unknown'}</span>
+        // Plain words with a label each (impl-run-header.md "Canvas drawer"). For the conversation (the lead agent) the run
+        // details line above already has the model (composer), cost and time for the whole conversation, so this row
+        // keeps what only the lead agent has: its tokens and what it is doing now.
+        <div className="agent-meta" data-testid="agent-meta" role="group" aria-label={isConversation ? 'Lead agent' : 'Agent details'}>
+          {!isConversation && (
+            <span data-testid="agent-meta-model" title={agent.model ? `Model ${agent.model}` : undefined}>
+              Model: {agent.model ? friendlyModelName(agent.model) : 'unknown'}
+              {agent.model && friendlyModelName(agent.model) !== agent.model && <span className="sr-only"> ({agent.model})</span>}
+            </span>
+          )}
           {connectionTag(agent.connection, runConnection) && (
             <span data-testid="agent-connection" data-connection={agent.connection} title={connectionTagTitle(agent.connection!, runConnection!, 'run')}>
               Runs on {connectionTag(agent.connection, runConnection)}
             </span>
           )}
-          <span title="Input and output tokens">
-            {formatTokens(agent.inputTokens)} in / {formatTokens(agent.outputTokens)} out
+          <span data-testid="agent-meta-tokens" title={isConversation ? 'Input and output tokens of the lead agent' : 'Input and output tokens'}>
+            Tokens: {tokensLabel(formatTokens(agent.inputTokens), formatTokens(agent.outputTokens))}
           </span>
-          <Cost value={agentCostInput(agent)} hideEmpty labelled />
-          <span>{formatElapsed(agent.startedAt, agent.endedAt)}</span>
-          <span>{agent.state}</span>
+          {!isConversation && !costView(agentCostInput(agent)).empty && (
+            <span data-testid="agent-meta-cost">
+              {/* "Cost $0.12"; unpriced reads "Cost unknown", never $0. */}
+              {costView(agentCostInput(agent)).kind !== 'unknown' && 'Cost '}
+              <Cost value={agentCostInput(agent)} labelled />
+            </span>
+          )}
+          {!isConversation && formatElapsed(agent.startedAt, agent.endedAt) && <span data-testid="agent-meta-time">{wallTimeLabel(formatElapsed(agent.startedAt, agent.endedAt), !agent.endedAt)}</span>}
+          <span data-testid="agent-meta-state" data-state={agent.state}>
+            Status: {agentStateWord(agent.state)}
+          </span>
           {agent.worktree && (
             <span title={agent.worktree.path}>
-              {agent.worktree.branch} · {agent.worktree.status}
+              Branch: {agent.worktree.branch} · {agent.worktree.status}
             </span>
           )}
         </div>

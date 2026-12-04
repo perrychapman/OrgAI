@@ -416,9 +416,9 @@ try {
         await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
         await sleep(500)
       }
-      check(!!m.toolbar && !!m.strip && m.toolbar.t >= m.strip.b - 0.5 && Math.abs(m.toolbar.b - m.toolbar.t - 32) <= 1.5, `canvas toolbar is 32 px and sits under the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.toolbar]))
+      check(!!m.toolbar && !!m.strip && m.toolbar.t >= m.strip.b - 0.5 && m.toolbar.b - m.toolbar.t >= 28 && m.toolbar.b - m.toolbar.t <= 48, `canvas drawer is a floating bar (28-48 px) under the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.toolbar]))
       check(!!m.tabs && !!m.strip && m.tabs.l >= m.strip.l - 0.5 && m.tabs.r <= m.strip.r + 0.5, `run tabs live inside the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.tabs]))
-      check(!!m.stage && !!m.toolbar && m.stage.t >= m.toolbar.b - 0.5, `stage sits under the toolbar at ${w}x${h} ${theme}`, JSON.stringify([m.toolbar, m.stage]))
+      check(!!m.stage && !!m.toolbar && m.toolbar.l >= m.stage.l - 0.5 && m.toolbar.r <= m.stage.r + 0.5 && m.toolbar.t >= m.stage.t - 0.5 && m.toolbar.b <= m.stage.b + 0.5, `the floating drawer sits inside the stage area at ${w}x${h} ${theme}`, JSON.stringify([m.toolbar, m.stage]))
       // A run in the conversation layout has no panel at all. On the canvas the conversation dock is open when the run
       // view has room (900 px) and folds to the rail otherwise; either way the composer stays on screen (checked above,
       // and in e2e/run-start.mjs section 11). Only the user's own Hide hides it.

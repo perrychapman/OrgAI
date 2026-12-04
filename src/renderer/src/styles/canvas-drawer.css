@@ -1,0 +1,112 @@
+/* ---------- Canvas drawer (docs/design/ui-overhaul/impl-run-header.md "Canvas drawer") ----------
+   The run view's canvas toolbar is a rounded glass bar at the stage's top-left, the same surface as the plan strip at the
+   bottom of the stage (canvas-chrome.css .plan-strip: --glass, --glass-line, --radius-lg, the blur) and inset from the
+   frame's edges by the plan strip's footer padding (--space-1h top, --space-3 left). It holds only what is about the
+   canvas: the run status, the Run details button while the dock is off screen, the scene switch, find and filter, zoom
+   and fit, View, and the conversation buttons. Collapsed it is a handle: the toggle and the status chip.
+   It is the one slot that sits over the stage. Over the org chart ('over') the chart runs under it; over a scene, the
+   conversation or the one-agent view ('above'), whose own controls run along the stage's top edge, the stage starts below
+   it. Nothing here transitions: collapse and expand snap, so reduced motion and Pause motion need no rule of their own. */
+
+.frame-grid:has(> .frame-toolbar-float) {
+  position: relative;
+  /* Height of the drawer (a 28 px control plus 2 px padding and the 1 px border, top and bottom) and its top inset. */
+  --canvas-drawer-h: calc(var(--control-sm) + 2 * var(--space-0h) + 2px);
+  --canvas-drawer-clear: calc(var(--canvas-drawer-h) + 2 * var(--space-1h));
+}
+
+.frame-toolbar.frame-toolbar-float {
+  position: absolute;
+  top: var(--space-1h);
+  left: var(--space-3);
+  z-index: var(--z-canvas-overlay);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-3));
+  height: var(--canvas-drawer-h);
+  padding: var(--space-0h) var(--space-1);
+  gap: var(--space-1);
+  flex-wrap: nowrap;
+  /* Clip, with room for the 2 px focus ring at its 2 px offset (ui.css): hidden would cut the ring's top and bottom. */
+  overflow: clip;
+  overflow-clip-margin: var(--space-1);
+  border: 1px solid var(--glass-line, var(--border-default));
+  border-radius: var(--radius-lg);
+  background: var(--glass, var(--surface-1));
+  -webkit-backdrop-filter: var(--glass-blur, none);
+  backdrop-filter: var(--glass-blur, none);
+  box-shadow: var(--elev-1);
+}
+/* The stage is its own stacking context, so nothing on it (React Flow's raised nodes, a scene's overlay rows) can paint over
+   the drawer. */
+.frame-grid:has(> .frame-toolbar-float) > .frame-stage {
+  isolation: isolate;
+}
+/* 'above': a transparent top border moves every child of the stage, absolutely placed ones included, below the drawer;
+   the stage's own background still paints under it, so the surface stays one piece. */
+.frame-grid:has(> .frame-toolbar-float[data-float='above']) > .frame-stage {
+  border-top: var(--canvas-drawer-clear) solid transparent;
+}
+/* The toolbar row is empty now (the drawer is out of flow): it collapses to 0. The tray still keeps its share. */
+/* Compact frame with an expanded proposal: the stage row is 0 and the tray starts at the top of the frame. The drawer
+   goes back into the toolbar row there, so it never sits over the proposal's heading. */
+.frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) > .frame-toolbar-float {
+  position: static;
+  grid-area: toolbar;
+  margin: var(--space-1h) var(--space-3) 0;
+}
+
+/* The body never shrinks (its trailing controls would be clipped yet still take focus): lib/canvasToolbar.ts plans it to
+   fit beside the status chip at the chip's widest; only the status word ends in an ellipsis. */
+.canvas-drawer-body {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.canvas-drawer-body[hidden] {
+  display: none;
+}
+.frame-toolbar-float .canvas-drawer-body > .canvas-chrome-start {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.frame-toolbar-float .frame-toolbar-end {
+  margin-left: 0;
+}
+/* The status chip in the drawer: the same pill as before (run-header.css), never folded; a long word ends in an ellipsis. */
+.frame-toolbar-float > .run-meta-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+.canvas-drawer-toggle,
+.frame-toolbar-float > .dock-show {
+  flex: none;
+}
+/* No width rules of its own: lib/canvasToolbar.ts decides every control's form and place (the scene switch is 'none'
+   below about 320 px of frame, and App settings > Canvas keeps it). */
+
+/* The Run details popover: the run's facts as one labelled list (RunMeta variant="list"). */
+.popover-panel.run-details-panel {
+  width: min(22rem, calc(100vw - var(--space-4)));
+}
+.run-details-panel .run-meta[data-variant='list'] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-0h);
+  padding: var(--space-1);
+  overflow: visible;
+  white-space: normal;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+
+@media (forced-colors: active) {
+  .frame-toolbar.frame-toolbar-float {
+    border: 1px solid CanvasText;
+  }
+}

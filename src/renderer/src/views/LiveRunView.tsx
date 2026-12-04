@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   MarkerType,
@@ -48,7 +48,11 @@ import ChatStartPage from '../components/assistants/ChatStartPage'
 import McpAssistantStartPage from '../components/assistants/McpAssistantStartPage'
 import SkillAssistantStartPage from '../components/assistants/SkillAssistantStartPage'
 import McpInstallCard from '../components/McpInstallCard'
-import { Maximize, MessageSquare, Network, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Info, Maximize, MessageSquare, Network, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { Icon } from '../components/ui/Icon'
+import { Popover } from '../components/ui/Popover'
+import { detailsOmit, readDrawerCollapsed, writeDrawerCollapsed } from '../lib/runDetails'
+import '../styles/canvas-drawer.css'
 import { Banner } from '../components/ui/Banner'
 import { IconButton } from '../components/ui/IconButton'
 import PermissionCard from '../components/PermissionCard'
@@ -58,7 +62,7 @@ import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitl
 import { projectKindOf } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
 import RunActions from '../components/RunActions'
-import RunMeta from '../components/RunMeta'
+import RunMeta, { RunMetaAnnouncer, RunStatusChip } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
 import { activeRun, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
@@ -107,11 +111,16 @@ const NEUTRAL_ROLE_TOKEN = '--text-tertiary'
  */
 function fitOpts(o: { duration: number }): FitViewOptions {
   const style = document.querySelector('.frame-stage .agent-node[data-style]')?.getAttribute('data-style') as CanvasNodeStyle | null | undefined
+  const stage = document.querySelector('.frame-stage')
+  // The canvas drawer floats over the chart's top-left ('over'): the fit keeps the chart below it (read on demand, at fit time).
+  const drawer = document.querySelector('.frame-toolbar-float[data-float="over"]')
+  const topInset = stage && drawer ? drawer.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + 8 : 0
   return fitOptions({
-    stageHeight: document.querySelector('.frame-stage')?.clientHeight ?? 1000,
+    stageHeight: stage?.clientHeight ?? 1000,
     radial: !!document.querySelector('.frame-stage .react-flow[data-layout="radial"]'),
     nodeStyle: style ?? undefined,
-    duration: o.duration
+    duration: o.duration,
+    topInset
   })
 }
 
@@ -393,6 +402,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // The feed is off screen (hidden, or the narrow-window rail that the toolbar button can still open).
   const dockClosed = dockHidden || (dockState === 'rail' && dockReport.auto && !dockReport.noRoom)
   const [dockShowRequest, setDockShowRequest] = useState(0)
+  // The canvas drawer (top-left of the stage): the user's collapse choice is kept for every run (lib/runDetails.ts).
+  const [drawerCollapsed, setDrawerCollapsed] = useState(() => readDrawerCollapsed(typeof window === 'undefined' ? undefined : window.localStorage))
+  const drawerBodyId = `canvas-drawer-${useId().replace(/:/g, '')}`
   // Focus follows a show only when the user asked by keyboard (the button was activated with Enter or Space).
   const focusAfterShow = useRef(false)
   const showDock = (byKeyboard: boolean): void => {
@@ -410,7 +422,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     field?.focus({ preventScroll: true })
   }, [])
   const focusDockButton = useCallback((): void => {
-    bodyRef.current?.querySelector<HTMLElement>('[data-testid="dock-show"]')?.focus({ preventScroll: true })
+    const target = bodyRef.current?.querySelector<HTMLElement>('[data-testid="dock-show"]') ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="canvas-drawer-toggle"]')
+    target?.focus({ preventScroll: true })
   }, [])
   useEffect(() => {
     if (dockState !== 'open' || !focusAfterShow.current) return
@@ -1304,11 +1317,46 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     agentView: !!focusAgentId,
     agentCount: counts.all,
     dockClosed,
+    detailsOffScreen: sidePanel && dockState !== 'open',
     earlierToLoad,
     canFold: agents.length > 1 || chain.earlier.length > 0,
     frameWidth
   }
   const toolbar = planToolbar(toolbarInput)
+  // The run details (RunMeta) live with the conversation: the dock's header while it is open, the stage strip in the
+  // conversation layout, and the drawer's Run details popover while the dock is off screen. Model and permission mode are
+  // left out wherever the composer's settings row shows them (lib/runDetails.ts).
+  const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
+  const settingsRow = !successor
+  const permissionControl = sendMode !== 'new'
+  // In the dock (about 370 px) the composer's settings row clips its Permission control off screen (ux-review-canvas-drawer
+  // H1), so the dock line keeps the permission mode, a safety cue; the wide conversation layout's row shows it whole.
+  const lineOmit = ((o) => (sidePanel ? { ...o, permission: false } : o))(detailsOmit({ composerShown: true, settingsRow, permissionControl }))
+  const popoverOmit = detailsOmit({ composerShown: !dockHidden, settingsRow, permissionControl })
+  // A chip in the Run details popover that opens a dock tab (plan, outputs) shows the dock; the popover then unmounts with
+  // focus in it, so focus lands on the tab the chip selected (unless the chip's own path already moved it).
+  const revealFromDetails = (): void => {
+    if (!dockClosed) return
+    showDock(false)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active.isConnected) return
+        bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')?.focus({ preventScroll: true })
+      })
+    )
+  }
+  const runDetails = (where: 'line' | 'list'): ReactElement => (
+    <RunMeta run={run} project={project} agentCount={totalAgents} variant={where} omit={where === 'line' ? lineOmit : popoverOmit} onReveal={revealFromDetails} />
+  )
+  // The drawer floats over the org chart; over a scene, the conversation or the one-agent view (each has its own controls
+  // along its top edge) the stage starts under it, so it never covers them (impl-run-header.md "Canvas drawer").
+  const drawerPlace: 'over' | 'above' = !conversation && !focusAgentId && !isScenePresentation(options.presentation) ? 'over' : 'above'
+  const toggleDrawer = (): void => {
+    const next = !drawerCollapsed
+    writeDrawerCollapsed(window.localStorage, next)
+    setDrawerCollapsed(next)
+  }
   const loadEarlier = (): void => {
     if (loadingEarlier) return
     setLoadingEarlier(true)
@@ -1353,8 +1401,39 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <div className="run-body" ref={bodyRef} data-layout={layout} data-side-panel={sidePanel ? undefined : 'none'} data-dock={dockState}>
 
         <CanvasFrame frameRef={canvasRef} announcement={arrival}>
-          <FrameToolbar dense label="Canvas toolbar">
-            <RunMeta run={run} project={project} agentCount={agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)} />
+          <FrameToolbar dense float={drawerPlace} collapsed={drawerCollapsed} label="Canvas toolbar">
+            <RunMetaAnnouncer run={run} />
+            <button
+              type="button"
+              className="icon-btn size-sm canvas-drawer-toggle"
+              data-testid="canvas-drawer-toggle"
+              aria-label="Canvas tools"
+              aria-expanded={!drawerCollapsed}
+              aria-controls={drawerBodyId}
+              title={drawerCollapsed ? 'Show canvas tools' : 'Hide canvas tools'}
+              onClick={toggleDrawer}
+            >
+              <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
+            </button>
+            <RunStatusChip run={run} project={project} />
+            <div className="canvas-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
+            <span className="toolbar-sep" aria-hidden="true" />
+            {toolbar.details && (
+              <Popover
+                trigger={<Icon icon={Info} size="sm" />}
+                triggerLabel="Run details"
+                triggerTitle="Run details: time, cost, agents, plan and more"
+                triggerClassName="icon-btn size-sm run-details-trigger"
+                label="Run details"
+                role="group"
+                placement="bottom-start"
+                className="run-details-panel"
+                testId="run-details-panel"
+                triggerTestId="run-details"
+              >
+                {runDetails('list')}
+              </Popover>
+            )}
             {toolbar.scene !== 'none' && (
               <div className="canvas-chrome-start">
                 <CanvasThemeMenu compact={toolbar.scene === 'compact'} />
@@ -1381,27 +1460,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   layout={{ conversation, onToggle: toggleRunLayout }}
                 />
               )}
-              {toolbar.dockShow !== 'none' && (
-                <>
-                  <span className="toolbar-sep" aria-hidden="true" />
-                  <button
-                    type="button"
-                    className="btn sm dock-show"
-                    data-testid="dock-show"
-                    data-unread={dockUnread ? 'true' : undefined}
-                    data-form={toolbar.dockShow}
-                    aria-expanded={false}
-                    aria-label={toolbar.dockShow === 'icon' ? (dockUnread ? 'Conversation (new)' : 'Conversation') : undefined}
-                    title={toolbar.dockShow === 'icon' ? 'Show the conversation' : undefined}
-                    onClick={(e) => showDock(e.detail === 0)}
-                  >
-                    {dockUnread && <span className="dock-unread motion-breathe" aria-hidden="true" />}
-                    <MessageSquare size={14} aria-hidden="true" />
-                    {toolbar.dockShow === 'label' && 'Conversation'}
-                    {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
-                  </button>
-                </>
-              )}
               {toolbar.layoutToggle === 'inline' && (
                 <>
                   {toolbar.dockShow === 'none' && (toolbar.view !== 'none' || toolbar.zoom !== 'none') && <span className="toolbar-sep" aria-hidden="true" />}
@@ -1415,6 +1473,30 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 </>
               )}
             </div>
+            </div>
+            {/* Outside the collapsible body: while the dock is closed the way back to the conversation (and its unread cue)
+                shows even on the collapsed handle, and the dock's Hide can always hand focus to it. */}
+            {toolbar.dockShow !== 'none' && (
+              <>
+                <span className="toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="btn sm dock-show"
+                  data-testid="dock-show"
+                  data-unread={dockUnread ? 'true' : undefined}
+                  data-form={toolbar.dockShow}
+                  aria-expanded={false}
+                  aria-label={toolbar.dockShow === 'icon' ? (dockUnread ? 'Conversation (new)' : 'Conversation') : undefined}
+                  title={toolbar.dockShow === 'icon' ? 'Show the conversation' : undefined}
+                  onClick={(e) => showDock(e.detail === 0)}
+                >
+                  {dockUnread && <span className="dock-unread motion-breathe" aria-hidden="true" />}
+                  <MessageSquare size={14} aria-hidden="true" />
+                  {toolbar.dockShow === 'label' && 'Conversation'}
+                  {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
+                </button>
+              </>
+            )}
           </FrameToolbar>
           <FrameStage overlay={<OutputPane runId={runId} projectId={project.id} />}>
             {conversation ? (
@@ -1425,6 +1507,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   logs={run.logs ?? []}
                   conversation={conversationFeed}
                   thinking={{ checked: stageThinking, onChange: setStageThinking }}
+                  details={runDetails('line')}
                   onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
                 />
               </div>
@@ -1585,6 +1668,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               logs={run.logs ?? []}
               finished={finishedGroup}
               fallback={{ agent: rootAgent, feed }}
+              details={dockState === 'open' ? runDetails('line') : undefined}
             />
             {usesScenePalette(options.presentation) && selectedAgent && (messages ?? []).some(message => message.from === selectedAgent.id || message.to === selectedAgent.id) && <section className="office-inspector-messages" tabIndex={0} aria-label="Office messages"><h3>Office messages</h3>{(messages ?? []).filter(message => message.from === selectedAgent.id || message.to === selectedAgent.id).map((message, i) => <p key={i}><strong>{agentLookup.get(message.from)?.name ?? message.from} to {message.to ? agentLookup.get(message.to)?.name ?? message.to : 'team'}</strong><br />{message.text}</p>)}</section>}
           </div>

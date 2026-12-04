@@ -278,12 +278,38 @@ macOS, live providers.
 - **AgentFocus.** One agent on the stage (org chart layout), from "Open agent view" or a double click; Escape or "Back to
   chart" closes and focus returns to the opener (found by test id after a re-mount). Shows Time (`formatElapsed`, "so far"
   while working); message and stop one agent go through `runActions` (live `stopTask` / `turn/interrupt` unverified).
-- **Run header** (`RunTabs`, `RunMeta`, `RunActions`; `run-header.css`, `run-tabs.css`). **Fold order** (`useMetaFold`,
+- **Canvas drawer and run details** (2026-12-04, spec `docs/design/ui-overhaul/impl-run-header.md` "Canvas drawer";
+  `LiveRunView`, `FrameToolbar float`, `styles/canvas-drawer.css`, `lib/runDetails.ts`, `lib/canvasToolbar.ts`). The run
+  view's canvas toolbar is a floating glass bar at the stage's top-left (`[data-testid=canvas-drawer]`, role toolbar
+  "Canvas toolbar", `data-float` over | above, `data-collapsed`): toggle `canvas-drawer-toggle` (native button "Canvas
+  tools", `aria-expanded`, `aria-controls` the `canvas-drawer-body`, choice in localStorage `orgai.canvasDrawer`), the
+  status chip `RunStatusChip` (`run-meta-status`, never folds, shown collapsed), then the body (Run details popover
+  `run-details` / `run-details-panel` while the dock is not open, scene switch, find / filter, zoom, View, layout toggle)
+  and, outside the body so the collapsed handle keeps it, the Conversation button `dock-show`. It is absolutely placed in
+  `.frame-grid` (the toolbar row collapses to 0); the stage is `isolation: isolate`. 'over' (org chart) lets the chart run
+  under it and the fit keeps a top inset (`canvasFit.ts` `insetPadding`); 'above' (Pocket Office, Factory Floor,
+  conversation, one-agent view) gives the stage a transparent `border-top` of `--canvas-drawer-clear`, which moves even
+  absolutely placed children below it. A compact frame with an expanded proposal puts it back in the toolbar row. The plan
+  counts the status chip at its 192 px cap; the body never shrinks. `RunMeta` is no longer in the toolbar: the dock header
+  (`.side-run-details`, only while `data-dock=open`), the conversation layout's strip (`.run-stage-details`) and the popover
+  (`variant="list"`, visible labels `.run-meta-key`, nothing folds) render it; `detailsOmit` drops the model where the composer's
+  settings row shows it, and the permission mode only in the conversation layout (the dock-width composer row clips it). Its announcements are `RunMetaAnnouncer`, rendered once in the drawer. A run with
+  the dock closed and the popover shut has no `[data-testid=run-meta]` in the DOM; `run-meta-status` is the readiness signal.
+  The live wall time shows seconds only in its first minute (1 s tick), then whole minutes (15 s tick, `liveDuration`,
+  `wallTickMs`); "Started" ticks every 15 s. Bench (2026-12-04): idle Live 23 ms/s, 12.4 recalcs/s, 1 layout/s with the
+  clock on screen in the dock (it was folded away at 1600 before: 5.8 / 4.5 / 0; clocks hidden in this build: 10.5 / 4.75
+  / 0); streaming unchanged. Details in `impl-run-header.md` "Canvas drawer".
+  Checked by `e2e/canvas-drawer.mjs` (both sizes and themes, scenes, conversation, keyboard) and unit tests; screen reader
+  speech, glass-off contrast over a busy chart and forced colors were not looked at.
+- **Run header** (`RunTabs`, `RunMeta`, `RunActions`; `run-header.css`, `run-tabs.css`). Since the canvas drawer the line
+  lives in the dock header and wraps to two rows (`data-rows="2"`, overflow read downwards by `overflows()`; `stillHolds`
+  always takes the full pass on a two-row line with anything folded, tabular figures keep the wall time's width) and status
+  is the drawer's, not a chip of the line. **Fold order** (`useMetaFold`,
   `data-prio`, highest number first, ties the later chip): fact chips fold first; then chips that hold a button (a count
   that opens a tab, a link), which stay reachable from the "more" menu (`run-meta-more`) because the menu button calls the
   original and keeps its test id; then, when only status, permission mode and cost are left, the status word shortens to an
   ellipsis (`data-squeeze`), the permission mode (`data-compactable`) shortens to its icon (words stay in its name and title)
-  and only then does cost fold. Status (`data-prio` 0) and the permission mode never fold. `impl-run-header.md` said cost
+  and only then does cost fold. Status (formerly `data-prio` 0, now in the drawer) and the permission mode never fold. `impl-run-header.md` said cost
   folds second to last; the permission mode now shortens first. **Transitions are off on the meta row**
   (`transition-property: none`): under reduced motion `global.css` gives every element a 0.01 ms transition and with `all`
   and `interpolate-size` it animated width, so the line was measured mid-transition and a chip that did not fit read as

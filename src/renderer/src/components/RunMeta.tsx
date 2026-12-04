@@ -38,6 +38,7 @@ import { CHAT_ACCESS_ANNOUNCEMENT, CHAT_ACCESS_LABEL, CHAT_ACCESS_TITLE, chatAcc
 import { useFrameAnnounce } from './layout/CanvasFrame'
 import { isOrgChangeRun, ORG_CHANGE_KIND_LABEL } from '../lib/orgChange'
 import { createFoldGuard, listFolded, type FoldedItem } from '../lib/runMetaFold'
+import { liveDuration, stepsLabel, wallTickMs, wallTimeLabel } from '../lib/runDetails'
 
 /** Status chip colour by the shared tone (run-header.css reads data-tone). Words always come with the dot. */
 const STATUS_TONE: Record<RunTone, 'working' | 'waiting' | 'idle' | 'done' | 'failed' | 'stopped'> = {
@@ -104,6 +105,14 @@ function foldKey(el: HTMLElement): string {
     .join('|')
 }
 
+/**
+ * Whether the line holds more than it shows. A one-row line (nowrap) overflows sideways; a two-row line (data-rows="2",
+ * flex-wrap with a max-height of two chip rows: the dock header) overflows downwards.
+ */
+function overflows(el: HTMLElement): boolean {
+  return el.hasAttribute('data-rows') ? el.scrollHeight > el.clientHeight + 1 : el.scrollWidth > el.clientWidth + 1
+}
+
 /** The line, its chips and the elements inside box-less wrappers: everything whose size can change the answer. */
 function observeLine(ro: ResizeObserver, el: HTMLElement): void {
   ro.observe(el)
@@ -125,7 +134,7 @@ function observeLine(ro: ResizeObserver, el: HTMLElement): void {
  * finite because the line's width never depends on its content (flex: 1 1 0 in the toolbar). Keep it that way.
  * A folded chip stays in the DOM (display none) so its button can still be activated from the menu.
  */
-function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
+function useMetaFold(ref: RefObject<HTMLDivElement | null>, enabled = true): FoldState {
   const [folded, setFolded] = useState<FoldState>({ items: [], mode: null })
   const guard = useRef(createFoldGuard())
   const lastSig = useRef('')
@@ -143,12 +152,15 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
    * width, that chip no longer folded): false, and the full pass runs.
    */
   const stillHolds = (el: HTMLElement): boolean => {
-    if (el.scrollWidth > el.clientWidth + 1) return false
+    if (overflows(el)) return false
     const kids = Array.from(el.children) as HTMLElement[]
     const foldedNow = kids.filter((k) => k.hasAttribute('data-folded'))
     const shortened = el.hasAttribute('data-squeeze') || kids.some((k) => k.hasAttribute('data-compact'))
     if (foldedNow.length === 0) return !shortened
     if (shortened) return false
+    // A two-row line has no one "room left" to compare with: the full pass decides (chips use tabular figures, so the 1 s
+    // wall time rarely changes a chip's size and wakes the observer).
+    if (el.hasAttribute('data-rows')) return false
     const last = lastFolded.current
     if (!last || !foldedNow.includes(last as HTMLElement)) return false
     const need = natural.current.get(last)
@@ -185,7 +197,7 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
       c.classList.contains('run-meta-wrap') ? Array.from(c.children).reduce((s, k) => s + k.getBoundingClientRect().width, 0) : c.getBoundingClientRect().width
     for (const c of chips) natural.current.set(c, widthOf(c))
     const out: HTMLElement[] = []
-    if (el.scrollWidth > el.clientWidth + 1) {
+    if (overflows(el)) {
       more?.removeAttribute('hidden')
       const order = chips
         .map((c, i) => ({ c, i, p: Number(c.getAttribute('data-prio')) }))
@@ -196,15 +208,15 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
         .sort((a, b) => a.g - b.g || b.p - a.p || b.i - a.i)
       let squeezed = false
       for (const x of order) {
-        if (el.scrollWidth <= el.clientWidth + 1) break
+        if (!overflows(el)) break
         // Status, the permission mode and cost are what is left: first a long status word shortens to an ellipsis, then the
         // permission mode shortens to its icon (words stay in its name and title), and only then does cost fold.
         if (x.p <= 2 && !squeezed) {
           squeezed = true
           el.setAttribute('data-squeeze', '')
-          if (el.scrollWidth <= el.clientWidth + 1) break
+          if (!overflows(el)) break
           chips.filter((c) => c.hasAttribute('data-compactable')).forEach((c) => c.setAttribute('data-compact', 'true'))
-          if (el.scrollWidth <= el.clientWidth + 1) break
+          if (!overflows(el)) break
         }
         // The permission mode is safety information: it never folds.
         if (x.c.hasAttribute('data-compactable')) continue
@@ -238,7 +250,7 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
   // watches the elements as they are now (React may have replaced or added some).
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || !enabled) return
     if (foldKey(el) === lastKey.current) return
     if (ro.current) {
       ro.current.disconnect()
@@ -248,7 +260,7 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
   })
   useEffect(() => {
     const el = ref.current
-    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    if (!el || !enabled || typeof ResizeObserver === 'undefined') return undefined
     // The line resized or a chip's size changed (its text grew, a word was added): the answer may differ.
     const observer = new ResizeObserver(() => measure(true))
     ro.current = observer
@@ -278,20 +290,24 @@ function useNow(intervalMs: number): number {
  * (docs/design/perf-benchmark-renderer.md F2). Wall time ticks each second while the run is live; "Started" refreshes
  * every second while live and every 30 s after, as the line did. Both stay direct children of the line (the fold reads them).
  */
-function WallTimeChip({ startedAt, endedAt }: { startedAt: number; endedAt?: number }): ReactElement | null {
-  const now = useNow(endedAt ? 30_000 : 1000)
+function WallTimeChip({ startedAt, endedAt, working }: { startedAt: number; endedAt?: number; working: boolean }): ReactElement | null {
+  // Seconds only in the first minute (1 s tick); after that whole minutes on a 15 s tick (lib/runDetails.ts liveDuration):
+  // the line is on screen in the dock now, and a 1 Hz text change costs a style recalc and a layout every second.
+  const now = useNow(endedAt ? 30_000 : wallTickMs(Date.now() - startedAt))
   const wallMs = (endedAt ?? now) - startedAt
   if (wallMs < 0) return null
   return (
-    <span className="run-meta-item run-meta-wall" data-prio="4" title={endedAt ? 'Wall time' : 'Wall time so far'}>
+    <span className="run-meta-item run-meta-wall" data-prio="4" data-testid="run-meta-wall" title={`${endedAt ? 'Wall time' : 'Wall time so far'}: ${formatDuration(wallMs)}`}>
       <Icon icon={Clock} size="xs" />
-      {formatDuration(wallMs)}
+      {wallTimeLabel(endedAt ? formatDuration(wallMs) : liveDuration(wallMs), endedAt ? 'ended' : working ? 'working' : 'open')}
     </span>
   )
 }
 
 function StartedChip({ startedAt, live }: { startedAt: number; live: boolean }): ReactElement {
-  const now = useNow(live ? 1000 : 30_000)
+  // relativeTime has minute steps ("just now" under 45 s): a 15 s tick is exact enough and, now that the line is on screen
+  // in the dock, saves 14 of every 15 re-renders.
+  const now = useNow(live ? 15_000 : 30_000)
   return (
     <span className="run-meta-item run-meta-started" data-prio="10" title={new Date(startedAt).toLocaleString()}>
       Started {relativeTime(startedAt, now)}
@@ -300,20 +316,31 @@ function StartedChip({ startedAt, live }: { startedAt: number; live: boolean }):
 }
 
 /**
- * The run's metadata line in the canvas toolbar, drawn as chips (UI overhaul Run board): status (dot and word), model,
- * cost, wall time, files, then the permission mode, plan steps, agents and the rest. Chips that do not fit fold into a
- * "more" menu from the least useful end (data-prio, see useMetaFold); none is cut silently.
+ * The run's status, dot and word (never colour alone), in the canvas drawer. It is the one fact that never folds: the
+ * collapsed drawer still shows it. `data-testid=run-meta-status` is kept from the old header line.
  */
-export default function RunMeta({ run, project, agentCount }: { run: RunState; project: Project; agentCount: number }): ReactElement {
-  const summaries = useProjectSummaries()
-  const setSideTab = useAppStore((s) => s.setSideTab)
+export function RunStatusChip({ run, project }: { run: RunState; project: Project }): ReactElement {
+  const status = statusOfRun(run, project, needsYou(run))
+  const statusWord = statusText(status)
+  return (
+    <span className="run-meta-item run-meta-status" data-testid="run-meta-status" data-tone={STATUS_TONE[status.tone]} title={status.note && status.note !== statusWord ? `${statusWord}: ${status.note}` : statusWord}>
+      <span className={`run-status-dot${status.tone === 'is-running' ? ' motion-pulse' : status.tone === 'warn' ? ' motion-breathe' : ''}`} aria-hidden="true" />
+      <span className="run-meta-status-word">{statusWord}</span>
+    </span>
+  )
+}
+
+/**
+ * The run details' polite announcements, made through the canvas frame's one live line: Chat access turning to
+ * "session", the note under the run header, new outputs. Rendered once per run view inside the CanvasFrame (the drawer),
+ * so they are said whether the details line is on screen (the dock), in a closed popover, or not drawn at all.
+ */
+export function RunMetaAnnouncer({ run }: { run: RunState }): null {
   const { summary } = run
-  // The wall time and "Started" chips tick on their own (ClockChips): the line re-renders only for real changes.
-  const live = !summary.endedAt
   // The Chat access chip. Turning to 'session' is announced once, never on mount.
   const announce = useFrameAnnounce()
   const accessState = summary.quick ? chatAccessState(summary.quick, !!run.sessionChanges) : null
-  // Keyed by run: RunMeta is not remounted on a tab switch, so another run's state must never count as a change.
+  // Keyed by run: the announcer is not remounted on a tab switch, so another run's state must never count as a change.
   const lastAccess = useRef({ runId: summary.id, state: accessState })
   useEffect(() => {
     const prev = lastAccess.current
@@ -331,6 +358,42 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
     if (prev.runId === summary.id && rosterNote && prev.note !== rosterNote) announce?.(rosterNote)
     lastRoster.current = { runId: summary.id, note: rosterNote }
   }, [summary.id, rosterNote, announce])
+  useOutputAnnouncements(summary.id)
+  return null
+}
+
+/**
+ * The run's details, drawn as chips with plain-word labels (docs/design/ui-overhaul/impl-run-header.md "Canvas drawer"):
+ * wall time, cost, files, agents, plan steps and the rest; model and permission mode only when the composer's settings
+ * row is not on screen to show them (`omit`). Status is not here: it is the drawer's (RunStatusChip).
+ * `variant="line"` (the conversation dock's header, the conversation stage's strip) is one row: chips that do not fit fold
+ * into a "more" menu from the least useful end (data-prio, see useMetaFold); none is cut silently.
+ * `variant="list"` (the canvas drawer's Run details popover) lists every chip as a row with its label; nothing folds.
+ */
+export default function RunMeta({
+  run,
+  project,
+  agentCount,
+  variant = 'line',
+  omit,
+  onReveal
+}: {
+  run: RunState
+  project: Project
+  agentCount: number
+  variant?: 'line' | 'list'
+  /** Shows the conversation dock when a chip opens one of its tabs (plan, outputs) while the dock is off screen. */
+  onReveal?: () => void
+  /** Facts the composer's settings row shows on screen right now (lib/runDetails.ts detailsOmit). */
+  omit?: { model?: boolean; permission?: boolean }
+}): ReactElement {
+  const summaries = useProjectSummaries()
+  const setSideTab = useAppStore((s) => s.setSideTab)
+  const { summary } = run
+  const list = variant === 'list'
+  // The wall time and "Started" chips tick on their own (ClockChips): the line re-renders only for real changes.
+  const live = !summary.endedAt
+  const accessState = summary.quick ? chatAccessState(summary.quick, !!run.sessionChanges) : null
   // The host's run usage is the truth; before the first run.usage event the strip total can lag the agent costs.
   const agentCosts = sumCosts(Object.values(run.agents).map(agentCostInput))
   const own =
@@ -366,13 +429,13 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
   // A run window cannot reach the project's Knowledge tab: the run's own Knowledge side tab opens instead (spec 3.3).
   const openRecorded = (runId: string): void => {
     if (isRunWindow()) {
+      onReveal?.()
       useAppStore.getState().openRunKnowledge(runId)
       revealKnowledgeTab()
     } else useAppStore.getState().openKnowledgeItem({ projectId: project.id })
   }
   // What the conversation produced (docs/design/outputs.md section 6): every member run, every agent.
   const outputCount = useAppStore((s) => (run.summary.kind === 'work' && !summary.quick ? outputsOfRuns(s.outputsByProject[project.id], chain.map((m) => m.id)).length : 0))
-  useOutputAnnouncements(summary.id)
   // A revise request this window sent to any run of the chain, still waiting for the team's version (outputs-2 7).
   const revising = useAppStore((s) => {
     for (const m of chain) {
@@ -392,7 +455,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
     kind: summary.kind
   })
   // An ended run shows what its next message uses, as the composer's chip does ("Next message: Plan only").
-  const metaPerm = metaPermission(summary, project)
+  const metaPerm = omit?.permission ? null : metaPermission(summary, project)
   const metaMode = metaPerm?.mode ?? null
   const metaNext = metaPerm?.next ?? false
   const metaPrefix = metaNext ? 'Next message: ' : ''
@@ -401,32 +464,32 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
   const metaTone = metaMode ? permissionTone(metaEnded ? metaMode : modeInForce(summary, metaMode)) : null
   const metaLabel = metaMode ? (metaEnded ? permissionModeName(metaMode) : modeInForceLabel(summary, metaMode)) : ''
   const scheduleName = showHidden(summary.scheduleName ?? '').trim() || 'Scheduled run'
-  // Status (dot and word, never colour alone) and the model with its exact id in the title.
-  const status = statusOfRun(run, project, needsYou(run))
-  const statusWord = statusText(status)
-  const modelId = summary.modelSelection?.model ?? ''
+  // The model with its exact id in the title, unless the composer's model switch is on screen.
+  const modelId = omit?.model ? '' : (summary.modelSelection?.model ?? '')
   const modelCatalog = useAppStore((s) => (summary.modelSelection ? s.models[summary.modelSelection.connection] : undefined))
   const modelLabel = (modelId && modelCatalog?.find((m) => m.id === modelId)?.label) || friendlyModelName(modelId)
   const planChip = planningChipLabel(summary.planning)
+  const costKnown = costView(cost).kind !== 'unknown'
   const lineRef = useRef<HTMLDivElement>(null)
-  const fold = useMetaFold(lineRef)
+  const fold = useMetaFold(lineRef, !list)
   const moreCount = fold.items.length + (fold.mode ? 1 : 0)
+  // The label each fact carries in the list (the popover); the line keeps it in the chip's title and accessible name.
+  const key = (word: string): ReactElement | null => (list ? <span className="run-meta-key">{word}</span> : null)
   return (
-    <div className="run-meta" data-testid="run-meta" ref={lineRef}>
-      <span className="run-meta-item run-meta-status" data-prio="0" data-testid="run-meta-status" data-tone={STATUS_TONE[status.tone]} title={status.note && status.note !== statusWord ? `${statusWord}: ${status.note}` : statusWord}>
-        <span className={`run-status-dot${status.tone === 'is-running' ? ' motion-pulse' : status.tone === 'warn' ? ' motion-breathe' : ''}`} aria-hidden="true" />
-        <span className="run-meta-status-word">{statusWord}</span>
-      </span>
+    <div className="run-meta" data-testid="run-meta" data-variant={variant} data-rows={list ? undefined : '2'} ref={lineRef}>
       {modelId && (
         <span className="run-meta-item run-meta-model" data-prio="5" data-testid="run-meta-model" title={`Model ${modelId} via ${connectionLabel(summary.modelSelection?.connection)}${modelLabel !== modelId ? ` (${modelLabel})` : ''}`}>
           <Icon icon={Cpu} size="xs" />
+          {key('Model')}
           <span className="run-meta-model-name">{modelLabel}</span>
           {modelLabel !== modelId && <span className="sr-only"> ({modelId})</span>}
         </span>
       )}
-      <WallTimeChip startedAt={summary.startedAt} endedAt={summary.endedAt} />
+      <WallTimeChip startedAt={summary.startedAt} endedAt={summary.endedAt} working={summary.status === 'running' || summary.status === 'starting'} />
       {showCost && (
-        <span className="run-meta-item run-meta-cost" data-prio="2">
+        <span className="run-meta-item run-meta-cost" data-prio="2" data-testid="run-meta-cost">
+          {/* "Cost $0.30"; an unpriced run reads "Cost unknown" (never $0), so the word is not doubled. */}
+          {costKnown && <span className="run-meta-cost-word">Cost </span>}
           <Cost value={cost} labelled />
         </span>
       )}
@@ -496,6 +559,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           }`}
         >
           <Icon icon={metaTone === 'danger' ? ShieldOff : metaTone ? ShieldAlert : Shield} size="xs" />
+          {key('Permission')}
           <span className="run-meta-permission-text">
             {metaPrefix}
             {metaLabel}
@@ -509,7 +573,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
       {(counts.working > 0 || counts.ready > 0) && (
         <span className="run-meta-item run-meta-staffing" data-prio="7" data-testid="run-meta-staffing" title="Agents working now and plan steps ready to start">
           {counts.working > 0 && <span data-testid="run-meta-working">{counts.working} working</span>}
-          {counts.ready > 0 && <span data-testid="run-meta-ready">{counts.ready} ready</span>}
+          {counts.ready > 0 && <span data-testid="run-meta-ready">{counts.ready} step{counts.ready === 1 ? '' : 's'} ready</span>}
         </span>
       )}
       {recorded > 0 && (
@@ -526,7 +590,10 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           data-prio="4"
           data-testid="run-meta-outputs"
           title={outputsCountLabel(outputCount)}
-          onClick={(e) => openOutputInPane(summary.id, null, e.detail === 0)}
+          onClick={(e) => {
+            onReveal?.()
+            openOutputInPane(summary.id, null, e.detail === 0)
+          }}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-outputs-count">{outputCount}</span>
@@ -541,7 +608,10 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           data-prio="5"
           data-testid="run-meta-revision"
           title={chipLabel(showHidden(revising.title))}
-          onClick={(e) => openOutputInPane(summary.id, revising.outputId, e.detail === 0)}
+          onClick={(e) => {
+            onReveal?.()
+            openOutputInPane(summary.id, revising.outputId, e.detail === 0)
+          }}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-revision-text">{chipLabel(showHidden(revising.title))}</span>
@@ -558,11 +628,15 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           type="button"
           className={`run-meta-item run-meta-steps ${run.plan.status}`}
           data-prio="5"
+          data-testid="run-meta-steps"
           title={`Plan ${run.plan.status === 'active' ? 'in progress' : run.plan.status}: ${shortPrompt(run.plan.goal, 300)}. Click to open the plan.`}
-          onClick={() => setSideTab('plan')}
+          onClick={() => {
+            onReveal?.()
+            setSideTab('plan')
+          }}
         >
           <Icon icon={ClipboardList} size="xs" />
-          {progress.done}/{progress.total} steps
+          Plan: {stepsLabel(progress.done, progress.total)}
           {run.plan.status === 'done' && <span className="sr-only"> (plan done)</span>}
           {run.plan.status === 'blocked' && <span className="sr-only"> (plan blocked)</span>}
         </button>
@@ -584,6 +658,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           {planChip}
         </span>
       )}
+      {!list && (
       <span className="run-meta-more" data-more="">
         <Popover
           trigger={
@@ -646,6 +721,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           )}
         </Popover>
       </span>
+      )}
     </div>
   )
 }

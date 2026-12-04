@@ -1,5 +1,6 @@
 /**
- * Which controls the run canvas toolbar shows for a run state, and in what form (docs/design/canvas-toolbar-declutter.md).
+ * Which controls the run canvas toolbar (the floating canvas drawer) shows for a run state, and in what form
+ * (docs/design/canvas-toolbar-declutter.md, docs/design/ui-overhaul/impl-run-header.md "Canvas drawer").
  * Pure: no store, no React, no DOM. `planToolbar` is the one place that decides; the toolbar renders the plan.
  *
  * Rules, in order: a control that does not apply is not drawn; a rare option lives in the one View menu; what stays
@@ -11,13 +12,17 @@
 /** Up to this many agents (the whole run, earlier sessions included) the filter and Find are not drawn: five names fit in the chart. */
 export const AGENT_HANDFUL = 5
 
-/** Room taken by the run header's status, cost, permission and "more" chips at the start of the row. run-header.css keeps 256 from 800 px. */
-export const META_FLOOR = 256
-/** The meta row shrinks (and folds into "more") below 800 px; status and "more" still need about this much. */
-export const META_FLOOR_NARROW = 150
+/**
+ * The canvas drawer (docs/design/ui-overhaul/impl-run-header.md "Canvas drawer") floats at the stage's top-left: its
+ * collapse button and the run status chip are always drawn (status never folds), so they come off the room first.
+ * The status chip is capped by CSS at 3 x --space-16 (192 px), and the plan counts it at that cap so the drawer's body
+ * (which never shrinks) always fits; a usual word ("Running", "Needs you") leaves the rest as slack.
+ */
+export const DRAWER_FIXED = 28 + 4 + 192
+/** The drawer's own padding and its margin from the frame's left and right edges. */
+export const DRAWER_INSET = 2 * 12 + 2 * 4
 /** The All / Working / Waiting group and Zoom out / Zoom in are drawn in the row only in a frame this wide (the 1100 px the earlier container query used); below it they sit in the View menu. */
 export const FILTER_MIN_FRAME = 1100
-const ROW_PADDING = 24
 const GAP = 6
 
 /** Estimated widths in px of each form of a control (measured in the built app, 28 px icon buttons). */
@@ -33,7 +38,8 @@ export const WIDTHS = {
   dockLabel: 111,
   dockIcon: 36,
   layoutToggle: 28,
-  loadEarlier: 150
+  loadEarlier: 150,
+  details: 28
 } as const
 
 export type SceneForm = 'full' | 'compact' | 'none'
@@ -50,6 +56,11 @@ export interface ToolbarInput {
   agentCount: number
   /** The conversation dock is hidden or the narrow-window rail: the feed is not on screen. */
   dockClosed: boolean
+  /**
+   * The run details are not on screen (the dock is not open: hidden, the narrow-window rail, or a rail for want of room)
+   * and the drawer offers its Run details button. Defaults to `dockClosed`.
+   */
+  detailsOffScreen?: boolean
   /** Earlier sessions still to load (scenes only). */
   earlierToLoad: number
   /** Hide finished agents applies: more than one agent or an earlier session. */
@@ -72,6 +83,8 @@ export interface ToolbarPlan {
   layoutToggle: Place
   dockShow: 'label' | 'icon' | 'none'
   loadEarlier: boolean
+  /** The Run details button (a popover with the facts the dock's header shows): only while the dock is off screen. */
+  details: boolean
   /** The step of the narrow ladder this plan is at (0 = everything in its richest form). */
   level: number
 }
@@ -94,6 +107,7 @@ function build(i: ToolbarInput, level: number, roomyFrame: boolean): ToolbarPlan
     layoutToggle: i.dockClosed && canvasChrome ? 'view' : 'inline',
     dockShow: i.dockClosed ? (level >= 2 ? 'icon' : 'label') : 'none',
     loadEarlier: canvasChrome && i.scene && i.earlierToLoad > 0,
+    details: i.detailsOffScreen ?? i.dockClosed,
     level
   }
 }
@@ -101,6 +115,7 @@ function build(i: ToolbarInput, level: number, roomyFrame: boolean): ToolbarPlan
 /** The room the plan's inline controls take, estimated. */
 export function planWidth(p: ToolbarPlan): number {
   const parts: number[] = []
+  if (p.details) parts.push(WIDTHS.details)
   if (p.scene === 'full') parts.push(WIDTHS.sceneFull)
   if (p.scene === 'compact') parts.push(WIDTHS.sceneCompact)
   if (p.find === 'inline') parts.push(WIDTHS.find)
@@ -116,12 +131,16 @@ export function planWidth(p: ToolbarPlan): number {
   return parts.reduce((n, w) => n + w + GAP, 0)
 }
 
-/** The plan for a run state: the richest form whose controls leave the meta row its floor. */
+/** The room the drawer's optional controls have in a frame this wide (after its inset, collapse button and status). */
+export function drawerRoom(frameWidth: number): number {
+  return frameWidth - DRAWER_INSET - DRAWER_FIXED
+}
+
+/** The plan for a run state: the richest form whose controls fit in the drawer beside its status. */
 export function planToolbar(input: ToolbarInput): ToolbarPlan {
   if (input.frameWidth === null) return build(input, 0, true)
   const roomy = input.frameWidth >= FILTER_MIN_FRAME
-  const floor = input.frameWidth >= 800 ? META_FLOOR : META_FLOOR_NARROW
-  const room = input.frameWidth - ROW_PADDING - floor
+  const room = drawerRoom(input.frameWidth)
   for (let level = 0; level < LAST_LEVEL; level++) {
     const plan = build(input, level, roomy)
     if (planWidth(plan) <= room) return plan
@@ -132,6 +151,7 @@ export function planToolbar(input: ToolbarInput): ToolbarPlan {
 /** The ids of every control drawn in the row itself at rest (not the ones inside the View menu), in reading order. */
 export function restControls(p: ToolbarPlan): string[] {
   const ids: string[] = []
+  if (p.details) ids.push('details')
   if (p.scene !== 'none') ids.push('scene')
   if (p.find === 'inline') ids.push('find')
   if (p.filter === 'inline') ids.push('filter')
