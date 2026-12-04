@@ -1,4 +1,5 @@
 import { adapterForFamily, builtinModels, defaultTierModels, tierForModel } from '@shared/defaults'
+import { friendlyModelName } from '@shared/modelNames'
 import { MODEL_TIERS, isBuiltinConnectionId } from '@shared/types'
 import { sanitizeModelPrice } from '../runtime/pricing'
 import type { AdapterModelInfo } from '../runtime/types'
@@ -94,7 +95,8 @@ export function makeDiscoveredModel(connection: ConnectionId, m: DiscoveredModel
   const tier = m.tier ?? inferTier(m.id, family)
   return {
     id: m.id,
-    label: m.label?.trim() || m.id,
+    // An explicit provider label wins (Codex model/list, the Claude SDK list); otherwise a readable name derived from the id.
+    label: m.label?.trim() || friendlyModelName(m.id).slice(0, 200) || m.id,
     connection,
     family,
     adapter: adapterForFamily(family),
@@ -107,6 +109,45 @@ export function makeDiscoveredModel(connection: ConnectionId, m: DiscoveredModel
     ...(upstream ? { upstream } : {}),
     ...(ownedBy ? { ownedBy } : {})
   }
+}
+
+/** The part of an id that tells it from a same-named one: its route ("bedrock", "openrouter/anthropic", "us"), else its date. */
+function idRoute(id: string): { route: string; date: string } {
+  const s = id.trim()
+  const slash = s.lastIndexOf('/')
+  const tail = s.slice(slash + 1)
+  const region = /^(us-gov|us|eu|apac|global|jp|au|ca|ap)\./i.exec(tail)?.[1]
+  const date = /(?:^|[-@])(\d{8})(?:$|[-:@])/.exec(tail)?.[1] ?? ''
+  return { route: slash > 0 ? s.slice(0, slash) : (region ?? ''), date }
+}
+
+/**
+ * Make derived labels unique within one discovery result. Models whose label differs from their id and that share a
+ * label get their route or date appended in parentheses ("Claude Sonnet 4.5 (bedrock)"), then route and date, then
+ * their raw id when that is still not unique. Explicit provider labels are the caller's business: pass only the models
+ * whose labels were derived (all of a proxy list). Ids never change. Pure.
+ */
+export function uniqueModelLabels(models: ProviderModel[]): ProviderModel[] {
+  const count = (list: readonly ProviderModel[]): Map<string, number> => {
+    const c = new Map<string, number>()
+    for (const m of list) c.set(m.label, (c.get(m.label) ?? 0) + 1)
+    return c
+  }
+  const dupes = count(models)
+  if (![...dupes.values()].some((n) => n > 1)) return models
+  const labelled = (m: ProviderModel, pick: (r: { route: string; date: string }) => string): ProviderModel => {
+    const q = pick(idRoute(m.id))
+    return q ? { ...m, label: `${m.label} (${q})`.slice(0, 200) } : m
+  }
+  const step = (list: ProviderModel[], base: ProviderModel[], pick: (r: { route: string; date: string }) => string): ProviderModel[] => {
+    const c = count(list)
+    return list.map((m, i) => (m.label !== m.id && (c.get(m.label) ?? 0) > 1 ? labelled(base[i]!, pick) : m))
+  }
+  const pass1 = step(models, models, (r) => r.route || r.date)
+  const c1 = count(pass1)
+  const pass2 = pass1.map((m, i) => (m.label !== m.id && (c1.get(m.label) ?? 0) > 1 ? labelled(models[i]!, (r) => [r.route, r.date].filter(Boolean).join(' ')) : m))
+  const c2 = count(pass2)
+  return pass2.map((m, i) => ((c2.get(m.label) ?? 0) > 1 && models[i]!.label !== models[i]!.id ? { ...m, label: m.id.slice(0, 200) } : m))
 }
 
 /**

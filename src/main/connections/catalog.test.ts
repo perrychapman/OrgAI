@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderModel } from '@shared/types'
-import { autoFillTierModels, classifyFamily, inferTier, makeDiscoveredModel, openaiDiscoveredTier, suggestTierModels, tierFromDescription } from './catalog'
+import { autoFillTierModels, classifyFamily, inferTier, makeDiscoveredModel, openaiDiscoveredTier, suggestTierModels, tierFromDescription, uniqueModelLabels } from './catalog'
 
 describe('classifyFamily', () => {
   it('recognizes dotted AWS ids without changing the request id or inventing metadata', () => {
@@ -55,7 +55,7 @@ describe('makeDiscoveredModel', () => {
   it('builds a discovered model with adapter, tier and context window', () => {
     expect(makeDiscoveredModel('litellm', { id: 'claude-opus-4-5', litellmProvider: 'anthropic', contextWindow: 200000 })).toEqual({
       id: 'claude-opus-4-5',
-      label: 'claude-opus-4-5',
+      label: 'Claude Opus 4.5',
       connection: 'litellm',
       family: 'claude',
       adapter: 'claude',
@@ -66,6 +66,41 @@ describe('makeDiscoveredModel', () => {
     const g = makeDiscoveredModel('openai', { id: 'gpt-5', family: 'openai', label: 'GPT-5' })
     expect(g).toMatchObject({ adapter: 'codex', label: 'GPT-5', tier: 'deep' })
     expect(g.contextWindow).toBeUndefined()
+  })
+  it('an explicit label wins over the derived one; the id is never changed', () => {
+    expect(makeDiscoveredModel('litellm', { id: 'claude-opus-4-5', label: '  House Opus ' })).toMatchObject({ id: 'claude-opus-4-5', label: 'House Opus' })
+    expect(makeDiscoveredModel('litellm', { id: 'team-fast', label: '   ' })).toMatchObject({ id: 'team-fast', label: 'team-fast' })
+    expect(makeDiscoveredModel('litellm', { id: 'bedrock/anthropic.claude-3-5-haiku-20241022-v1:0' })).toMatchObject({
+      id: 'bedrock/anthropic.claude-3-5-haiku-20241022-v1:0',
+      label: 'Claude Haiku 3.5',
+      tier: 'fast'
+    })
+  })
+})
+
+describe('uniqueModelLabels', () => {
+  const mk = (ids: string[]): ProviderModel[] => ids.map((id) => makeDiscoveredModel('litellm', { id }))
+  it('leaves a list without collisions alone', () => {
+    const list = mk(['claude-opus-5', 'gpt-5', 'team-fast'])
+    expect(uniqueModelLabels(list)).toBe(list)
+  })
+  it('appends the route to colliding labels', () => {
+    const out = uniqueModelLabels(mk(['bedrock/claude-sonnet-4-5', 'vertex_ai/claude-sonnet-4-5', 'gpt-5']))
+    expect(out.map((m) => m.label)).toEqual(['Claude Sonnet 4.5 (bedrock)', 'Claude Sonnet 4.5 (vertex_ai)', 'GPT-5'])
+    expect(out.map((m) => m.id)).toEqual(['bedrock/claude-sonnet-4-5', 'vertex_ai/claude-sonnet-4-5', 'gpt-5'])
+  })
+  it('tells a dated id from an undated one and regions apart', () => {
+    expect(uniqueModelLabels(mk(['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'])).map((m) => m.label)).toEqual(['Claude Sonnet 4.5', 'Claude Sonnet 4.5 (20250929)'])
+    expect(uniqueModelLabels(mk(['us.anthropic.claude-opus-5-v1:0', 'eu.anthropic.claude-opus-5-v1:0'])).map((m) => m.label)).toEqual(['Claude Opus 5 (us)', 'Claude Opus 5 (eu)'])
+  })
+  it('uses route and date, then the raw id, when one qualifier is not enough', () => {
+    const both = uniqueModelLabels(mk(['bedrock/claude-opus-5-20250101', 'bedrock/claude-opus-5-20250202']))
+    expect(both.map((m) => m.label)).toEqual(['Claude Opus 5 (bedrock 20250101)', 'Claude Opus 5 (bedrock 20250202)'])
+    const raw = uniqueModelLabels(mk(['claude-opus-5', 'claude_opus_5', 'x/claude-opus-5', 'y/claude-opus-5', 'y/claude-opus-5@latest']))
+    expect(new Set(raw.map((m) => m.label)).size).toBe(raw.length)
+    // a pair no qualifier separates ends on their raw ids
+    const same = uniqueModelLabels(mk(['a/claude-opus-5', 'a/claude-opus-5@latest']))
+    expect(same.map((m) => m.label)).toEqual(['a/claude-opus-5', 'a/claude-opus-5@latest'])
   })
 })
 
