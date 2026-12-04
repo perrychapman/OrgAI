@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, RunEvent } from '@shared/types'
-import { READ_DOCUMENT_TOOL } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, READ_DOCUMENT_TOOL } from '@shared/types'
 import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, offerableByRealPath, type CodexServerLike } from './codex'
 import { CodexRpcError } from './codexAppServer'
 import { folderTrustEntry } from './codexProtocol'
@@ -1022,6 +1022,33 @@ describe('CodexAdapter session', () => {
     ])
     await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-o', namespace: null, tool: 'engagement_context', arguments: {} })
     expect(other.mock.calls[0]![1]).not.toHaveProperty('cwd')
+  })
+
+  it('edit_document callers carry the role and the working folder like read_document', async () => {
+    const seen: { args: unknown; caller: unknown }[] = []
+    vi.mocked(harnessToolsFor).mockImplementationOnce((c, h) => [
+      ...harnessToolsActual.harnessToolsFor(c, h).filter((t) => t.name !== EDIT_DOCUMENT_TOOL),
+      {
+        name: EDIT_DOCUMENT_TOOL,
+        description: 'stub',
+        audience: 'all',
+        inputSchema: z.object({ path: z.string(), operations: z.array(z.unknown()) }),
+        call: async (a: unknown, caller?: unknown) => (seen.push({ args: a, caller }), 'edited')
+      }
+    ])
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Look' } })
+    const ops = [{ op: 'append_markdown', markdown: 'x' }]
+    const root = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-e1', namespace: null, tool: EDIT_DOCUMENT_TOOL, arguments: { path: 'a.docx', operations: ops } })
+    expect(root.contentItems[0].text).toBe('edited')
+    await s.ask('item/tool/call', { threadId: 'th-2', turnId: 'tu-2', callId: 'c-e2', namespace: null, tool: EDIT_DOCUMENT_TOOL, arguments: { path: 'a.docx', operations: ops } })
+    expect(seen).toEqual([
+      { args: { path: 'a.docx', operations: ops }, caller: { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir } },
+      { args: { path: 'a.docx', operations: ops }, caller: { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir } }
+    ])
   })
 
   it('steers the running turn when a message arrives mid-turn, and falls back to a new turn', async () => {
