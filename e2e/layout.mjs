@@ -2,7 +2,7 @@
 // long repository path (no horizontal page scroll, sidebar visible, empty state shown), screenshots, and deletes them.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, checkRadio, cleanup, endSession, openAppSettings, projectTab, teamPanelTab, runRecordsDir, createProject, gotoProjects, openProjectForm, deleteProject, findProject, finish, launch, log, makeFixtureRepo, openProject, openViewMenu, removeFixture, sleep, until } from './lib.mjs'
+import { TMP, check, checkRadio, cleanup, endSession, openAppSettings, projectTab, teamPanelTab, runRecordsDir, createProject, gotoProjects, openProjectForm, deleteProject, findProject, finish, launch, log, makeFixtureRepo, openProject, openViewMenu, removeFixture, sleep, t, until } from './lib.mjs'
 
 // The scripted mock adapter (no tokens) is opt-in via this env var; the app child inherits it.
 process.env.ORGAI_MOCK = '1'
@@ -296,10 +296,11 @@ try {
   await page.reload()
   await page.waitForSelector('.sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
-  await sleep(800)
+  // The newest run is opened by an async restore after the reload: wait for its tab, then read, rather than read once after a pause.
+  await page.locator('.run-tab[aria-selected="true"]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.new-run').count()) === 0 && (await page.locator('.run-tab[aria-selected="true"]').count()) === 1, 'a project with history opens on its newest run, not the empty state')
   await projectTab(page, 'History').click()
-  await sleep(500)
+  await page.locator('.run-row').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.run-row').count()) >= 1, 'run appears in the History tab after reload')
   if ((await page.locator('.run-row button.run-open').count()) > 0) await page.locator('.run-row button.run-open').first().click()
   else await projectTab(page, 'Live').click()
@@ -307,6 +308,7 @@ try {
   await page.locator('[data-testid=side-tab-transcript], .side .tabs button:has-text("Transcript")').first().click()
   await sleep(500)
   const reopenedThumb = page.locator('.entry.user .entry-thumb').first()
+  await reopenedThumb.waitFor({ state: 'attached', timeout: t(10_000) }).catch(() => {})
   check((await reopenedThumb.count()) >= 1, 'reopened run transcript still shows the image thumbnail')
   const loaded = await reopenedThumb.evaluate((el) => {
     const img = el.tagName === 'IMG' ? el : el.querySelector('img')
