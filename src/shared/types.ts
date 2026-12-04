@@ -2647,7 +2647,11 @@ export interface RunUsage {
   models: ModelUsageEntry[]
   /** Per role. */
   roles: RoleUsage[]
-  /** endedAt (or now while live) minus startedAt, ms. */
+  /**
+   * From startedAt to the run's effective end, ms. The effective end is endedAt (or now while live) minus the trailing quiet
+   * stretch (see trailingIdleMs). A usage without trailingIdleMs (saved before 2026-12-03 and not yet corrected) still runs to
+   * endedAt / now.
+   */
   wallMs: number
   turns: number
   toolCalls: number
@@ -2676,8 +2680,18 @@ export interface RunUsage {
   decisions?: number
   /** Time held on a usage limit (from the provider's limit report until the user's next send or the run's end), ms. */
   limitHoldMs: number
-  /** Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user), ms. */
+  /**
+   * Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user) between turns, ms: only idle
+   * stretches that ended because work picked up again. The trailing stretch is not in it (trailingIdleMs).
+   */
   idleMs: number
+  /**
+   * The trailing quiet stretch left out of wallMs, idleMs, waitingMs and limitHoldMs, ms (finite, >= 0): the idle interval
+   * still open now, or closed only because the run ended or paused (End session, quit, finish). When work resumes it becomes
+   * ordinary idle time again. Present, even as 0, on every usage computed under this rule, so its presence marks a usage as
+   * already adjusted; absent on older stored usages (corrected from the record once: runUsage.adjustStoredUsage).
+   */
+  trailingIdleMs?: number
   /** See AgentUsage.legacy: computed from a record saved before usage tracking. */
   legacy?: true
   /** Skills loaded in the run (skill.used events), most loaded first. Missing = none (or a run before skills existed). */
@@ -2700,7 +2714,8 @@ export interface RunUsage {
  * Timing shape of a run that used reports (docs/design/orchestration-efficiency.md 4.2 and 7). Computed by runUsage.ts
  * from the agents' startedAt / endedAt. "Reports" here are the root's DIRECT reports only (agents whose parentId is the
  * root agent's id), so a lead's own subtree is never double counted. Absent on a run where no direct report started
- * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs.
+ * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs (both exclude the trailing quiet stretch,
+ * and tailMs / afterLastReportMs end where the run's effective end does, not at endedAt).
  */
 export interface RunEfficiency {
   /** Direct reports that started. */
