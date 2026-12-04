@@ -241,6 +241,17 @@ describe('ui overhaul tokens (docs/design/ui-overhaul)', () => {
   }
 })
 
+describe('output ink token (docs/design/outputs-viewer.md 4.4)', () => {
+  it('every theme block defines a translucent --mark-highlight', () => {
+    for (const set of [dark, light, system]) expect(set).toContain('--mark-highlight')
+    for (const body of [darkBody, lightBody, systemBody]) {
+      const [, alpha] = rgba(value(body, '--mark-highlight'))
+      expect(alpha).toBeGreaterThan(0)
+      expect(alpha).toBeLessThan(0.8)
+    }
+  })
+})
+
 describe('tokens.css', () => {
   it('defines a non-trivial theme token set', () => {
     expect(dark.length).toBeGreaterThan(40)

@@ -4,6 +4,8 @@ import type { SlideBox } from '@shared/types'
 import { boxesIntersect, visibleFraction } from '../../../lib/outputNotes'
 import { useOutputDetail } from '../outputDetailContext'
 import RegionLayer, { useRegionKeys } from '../RegionLayer'
+import InkLayer from '../pane/InkLayer'
+import { toolHint } from '../pane/useInkTool'
 import type { PanZoom } from './usePanZoom'
 
 /**
@@ -56,6 +58,7 @@ export interface PanZoomSurfaceProps {
 export function PanZoomSurface({ pz, title, kind, hint, describedBy, children, overlay, stale, paper, data, testId = 'diagram-viewport' }: PanZoomSurfaceProps): ReactElement {
   const uid = useId()
   const hintId = `${uid}-hint`
+  const toolHintId = `${uid}-tool`
   const [focused, setFocused] = useState(false)
   const { view, natural } = pz
   const ctx = useOutputDetail()
@@ -84,6 +87,8 @@ export function PanZoomSurface({ pz, title, kind, hint, describedBy, children, o
     [kind]
   )
   const regionKeys = useRegionKeys({ labelsIn })
+  // While a tool is on, the viewport also says which one and how to use it by keyboard (its name stays).
+  const toolText = drawing && ctx ? toolHint(ctx.regionTool) : null
   const bind: PanZoom['bind'] = {
     ...pz.bind,
     onPointerDown: (e) => {
@@ -116,7 +121,7 @@ export function PanZoomSurface({ pz, title, kind, hint, describedBy, children, o
         role="group"
         aria-roledescription={kind === 'diagram' ? 'diagram viewer' : 'image viewer'}
         aria-label={title}
-        aria-describedby={[describedBy, hintId].filter(Boolean).join(' ')}
+        aria-describedby={[describedBy, hintId, toolText ? toolHintId : undefined].filter(Boolean).join(' ')}
         tabIndex={0}
         data-mode={pz.mode}
         data-k={view.k.toFixed(4)}
@@ -146,11 +151,17 @@ export function PanZoomSurface({ pz, title, kind, hint, describedBy, children, o
         >
           {children}
           {natural && <RegionLayer naturalW={natural.w} naturalH={natural.h} labelsIn={kind === 'diagram' ? labelsIn : undefined} />}
+          {natural && <InkLayer naturalW={natural.w} naturalH={natural.h} labelsIn={kind === 'diagram' ? labelsIn : undefined} />}
         </div>
       </div>
       <p id={hintId} className="sr-only">
         {hint}
       </p>
+      {toolText && (
+        <p id={toolHintId} className="sr-only" data-testid="tool-hint">
+          {toolText}
+        </p>
+      )}
       {focused && (
         <p className="pz-hint" data-testid="diagram-hint" aria-hidden="true">
           {hint}
