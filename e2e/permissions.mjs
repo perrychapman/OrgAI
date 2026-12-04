@@ -6,8 +6,9 @@
 // folder added by typed path survives a reload, a relative path gets the "was not saved" notice, and the rules panel
 // refuses `Edit` and accepts both prefix forms. A guarded [mock:fatigue] section SKIPs when the runtime has no such
 // marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`, OrgAI raises the rules
-// card itself ("Auto mode blocked", the exact rule Bash(git push origin dev), never a prefix, the remote's host and path
-// from the mock's stub repository facts and never its credentials); allowing lets the retry and
+// card itself ("Auto mode blocked", the exact rule Bash(git push origin dev), never a prefix, the branch it updates and
+// the remote's host and path from the mock's stub repository facts, never its credentials, and that the repository's git
+// hooks run); allowing lets the retry and
 // the identical second push through but not `git push origin dev --force`; denying does not ask again. Card and grant
 // mechanics only: the mock waits for the answer, the real adapter does not (it relies on the model acting on a harness
 // message, unverified live).
@@ -862,8 +863,10 @@ try {
     check(grantCard.includes('Bash(git push origin dev)'), 'the auto mode card offers the exact rule Bash(git push origin dev)', grantCard.slice(0, 300))
     check(!grantCard.includes('Bash(git push:*)'), 'the auto mode card never offers a git push prefix rule', grantCard.slice(0, 300))
     check(!/\u001b|\[31m|\[0m/.test(grantCard), 'the provider note on the card has no escape codes', grantCard.slice(0, 300))
-    // The mock's stub repository facts (mockPushFacts) say plain: the card names the remote's host and path only.
-    check(grantCard.includes('The push goes to remote "origin" at "example.invalid/mock/repo.git"'), 'the auto mode card names where the push goes (host and path)', grantCard.slice(0, 400))
+    // The mock's stub repository facts (mockPushFacts) say plain: the card names the destination branch and the remote's
+    // host and path only, and says the repository's own git hooks run on a push.
+    check(grantCard.includes('The push updates "dev" on remote "origin" at "example.invalid/mock/repo.git"'), 'the auto mode card names what the push updates (branch, remote, host and path)', grantCard.slice(0, 400))
+    check(grantCard.includes("the repository's own git hooks run on a push"), 'the auto mode card says the repository git hooks run', grantCard.slice(0, 500))
     check(!grantCard.includes('mock-token') && !grantCard.includes('mock-user'), 'the card never shows the credentials in the remote URL', grantCard.slice(0, 400))
     await shot('auto-denied-card')
     await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()

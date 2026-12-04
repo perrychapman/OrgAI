@@ -184,7 +184,7 @@ export function offerableByRealPath(dir: string, opts: Parameters<typeof isOffer
 }
 import { tmpdir } from 'node:os'
 import { scrubControlEnv } from './childEnv'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import type { ResolvedMcpServer } from './types'
 import { agentBriefOf } from './spawnCaps'
 
@@ -397,6 +397,13 @@ class CodexSession implements RuntimeSession {
   private staffedModel = new Map<string, string>()
   private setupLike: boolean
   private isolation: boolean
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun), read once when the session starts (it
+   * reads the folder's config files): the self-control gate and every thread's instructions use this one value. A
+   * continuation or resume is a new session, so it is read again then; a mid-session trust change applies from the next
+   * session (the gate and the prompts keep agreeing until then).
+   */
+  private cliReads: boolean
   private harness: HarnessTool[] = []
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
@@ -530,7 +537,8 @@ class CodexSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.setupLike = isSetupLikeRun(ctx.run.kind)
-    this.isolation = !this.setupLike && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
+    this.cliReads = cliReadsAllowedForRun(ctx.run, ctx.project)
+    this.isolation =!this.setupLike && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
     // Explicit project limits win; otherwise derived from the roles this run actually has (effectiveSubagentLimits).
     const limits = effectiveSubagentLimits({ ...ctx.project, roles: ctx.roles })
     this.staffing = new StaffingBook({
@@ -1012,7 +1020,11 @@ class CodexSession implements RuntimeSession {
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
     const shell = process.platform === 'win32' ? 'powershell' : 'bash'
-    const hit = checks.find((c) => checkSelfControlDenial(c.toolName, c.input, { protectedPaths, pathsUnavailable: unavailable, cwd, shell }))
+    // The run's orgai read allowance (cliReads, opted in for this adapter) bounded by the project folder: `cwd` is the
+    // command's own folder (an approval's cwd), so a report whose worktree is outside the project folder gets none.
+    const hit = checks.find((c) =>
+      checkSelfControlDenial(c.toolName, c.input, { protectedPaths, pathsUnavailable: unavailable, cwd, shell, allowCliReads: this.cliReads, cliReadsFolder: this.ctx.project.path })
+    )
     if (!hit) return false
     this.log('warn', selfControlLogLine(hit.label ?? hit.toolName, this.agents.get(agentId)?.name ?? agentId))
     this.transcript(agentId, { kind: 'system', text: SELF_CONTROL_REFUSAL_TEXT }, { source: 'harness' })
@@ -1251,7 +1263,7 @@ class CodexSession implements RuntimeSession {
     // Constant for the run (RunManager computes it once), so every thread's instructions carry the same index.
     const knowledgeBrief = this.ctx.knowledgeBrief?.()
     // spawnFiles: spawn_report takes `files` (contextPack.ts); only where a pack can be inlined (contextPackRefusal).
-    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, isolation: this.isolation, ...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
+    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
     const { names } = this.toolsFor(role, isRoot)
     const notes = codexToolNotes(names, { renamedPlanTool: names.includes('orgai_update_plan'), nativeRule: !this.nativeAgentsOff })
     const parts = [base]

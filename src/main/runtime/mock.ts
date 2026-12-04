@@ -10,7 +10,7 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgeSpawnRe
 import { datum, harnessToolsFor, isBlockingHarnessTool, type BackgroundReport, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolAudience, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
 import { agentInstalledServers, mcpCallDenial, rolesGrantedServer, withoutServerRules } from './mcpGrants'
 import { hostChangeNotice } from './hostConfigNotice'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import {
   REFERENCE_EDIT_TOOLS,
   commandReferenceTouch,
@@ -44,7 +44,20 @@ import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
-import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText, plainPushDir, type PushFacts } from './deniedCalls'
+import {
+  DeniedCallLedger,
+  confirmedPushStillHolds,
+  decideDeniedCall,
+  deniedCallAnswerText,
+  deniedCallNeedsFacts,
+  deniedCallSummary,
+  normalizeRule,
+  plainPushDir,
+  plainPushSegments,
+  pushTargetChangedText,
+  type ConfirmedPush,
+  type PushFacts
+} from './deniedCalls'
 
 /**
  * A scripted, token-free provider. It plays a script of steps and emits the same normalized RunEvents a
@@ -64,9 +77,12 @@ import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText, plainPushDir,
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
  * MOCK_AUTO_DENIED_REASON with an ANSI colour code) and OrgAI raises the request_permission_rules card itself through
  * deniedCalls.ts, as the Claude adapter does: the exact rule `Bash(git push origin dev)`, reason "Auto mode blocked this
- * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). The push goes to
- * remote "origin" at "example.invalid/mock/repo.git" (read from the repository's git config). Auto mode's note
- * (...)" (stub repository facts, mockPushFacts: no git runs; the URL's userinfo never shows). Granted: the answer row, a retry that runs, then the same push that runs at once under the rule. Denied: the
+ * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). The push updates
+ * "dev" on remote "origin" at "example.invalid/mock/repo.git" (read from the repository's git config); the repository's
+ * own git hooks run on a push. Auto mode's note (...)" (stub repository facts, mockPushFacts: no git runs; the URL's
+ * userinfo never shows). Granted: the answer row, a retry that runs, then the same push that runs at once under the
+ * rule (its confirmed target is checked again on stub facts, review B1; a step with autoDeniedPush 'moved' instead
+ * gets the "push target changed" row and the denial). Denied: the
  * answer row (with the user's deny note, if any), then the second push is blocked again and gets the quiet "You denied
  * ... so OrgAI did not ask again." row, no second card. Then `git push origin dev --force` is blocked with the "No rule
  * could be offered" row in both cases. Ends with MOCK_AUTO_DENIED_DONE. Deviation: the mock waits for the answer.
@@ -252,9 +268,11 @@ export type MockStep =
       /**
        * The repository facts the mock hands deniedCalls.ts for a plain push on an `autoDenied` step (the Claude adapter
        * reads them with pushFacts.ts): 'plain' (default, mockPushFacts: origin with one URL, no push settings) or
-       * 'not-plain' (origin also has a pushurl), which gets the "could not confirm" quiet row and no card.
+       * 'not-plain' (origin also has a pushurl), which gets the "could not confirm" quiet row and no card, or 'moved'
+       * (origin points elsewhere): a push rule granted on a card for 'plain' facts is then not applied (review B1: the
+       * "push target changed" row, then the classifier's denial; no card, no retry).
        */
-      autoDeniedPush?: 'plain' | 'not-plain'
+      autoDeniedPush?: MockPushKind
     }
   /** Set an agent's state (and activity) as written, for states a script cannot otherwise rest in (starting, idle, error). */
   | { type: 'agentState'; agent: string; state: AgentInstance['state']; activity?: string }
@@ -666,13 +684,20 @@ export const MOCK_PUSH_REMOTE_URL = 'https://mock-user:mock-token@example.invali
 /** How the card shows MOCK_PUSH_REMOTE_URL. */
 export const MOCK_PUSH_REMOTE_SHOWN = 'example.invalid/mock/repo.git'
 
+/** The origin URL of mockPushFacts 'moved' (a granted push rule then no longer allows the push, review B1). */
+export const MOCK_PUSH_MOVED_URL = 'https://example.invalid/mock/moved.git'
+
+/** Stub repository kinds for mockPushFacts. */
+export type MockPushKind = 'plain' | 'not-plain' | 'moved'
+
 /**
  * The stub repository facts the mock passes for a plain push (no git is run): origin with one URL, the current branch
- * dev tracking origin/dev, nothing else. 'not-plain' adds a pushurl, which makes the push unconfirmed.
+ * dev tracking origin/dev, nothing else. 'not-plain' adds a pushurl, which makes the push unconfirmed; 'moved' is plain
+ * but origin points at MOCK_PUSH_MOVED_URL (a target other than a card confirmed for 'plain').
  */
-export function mockPushFacts(dir: string, kind: 'plain' | 'not-plain' = 'plain'): PushFacts {
+export function mockPushFacts(dir: string, kind: MockPushKind = 'plain'): PushFacts {
   const config: Array<[string, string]> = [
-    ['remote.origin.url', MOCK_PUSH_REMOTE_URL],
+    ['remote.origin.url', kind === 'moved' ? MOCK_PUSH_MOVED_URL : MOCK_PUSH_REMOTE_URL],
     ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
     ['branch.dev.remote', 'origin'],
     ['branch.dev.merge', 'refs/heads/dev']
@@ -1779,6 +1804,13 @@ export class MockSession implements RuntimeSession {
   private sessionRules = new Set<string>()
   /** Auto mode cards of this run (deniedCalls.ts), as the Claude adapter keeps them. */
   private deniedLedger = new DeniedCallLedger()
+  /** Push targets confirmed on raised / granted auto mode cards (review B1), as the Claude adapter keeps them. */
+  private confirmedPushes = new Map<string, ConfirmedPush>()
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun), read once at session start (it reads the
+   * folder's config files); the gate and rolePromptFor use this one value. A continuation is a new session.
+   */
+  private cliReads = false
   /** A setMode acceptEdits granted for the rest of this session (the CLI's session permission mode). */
   private sessionAcceptEdits = false
   /** Folders granted for the rest of this session (addDirectories). */
@@ -1796,6 +1828,7 @@ export class MockSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.isSetup = isSetupLikeRun(ctx.run.kind)
+    this.cliReads = cliReadsAllowedForRun(ctx.run, ctx.project)
     this.staffing = new StaffingBook({
       project: ctx.project,
       rootTier: root.tier ?? settingTier(root.model),
@@ -2581,6 +2614,8 @@ export class MockSession implements RuntimeSession {
     return buildRolePrompt(role, this.ctx.roles, this.ctx.project, {
       isSetup: this.isSetup,
       isolation: false,
+      // The orgai read allowance, the same value this session's self-control gate checks with.
+      ...(this.cliReads ? { cliReads: true } : {}),
       ...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}),
       ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}),
       ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}),
@@ -3083,44 +3118,59 @@ export class MockSession implements RuntimeSession {
     const opts = this.safeMatchOptions(step.name)
     const saved = isTrustRestrictedRun(this.ctx.run) ? [] : this.ctx.savedRules ? this.ctx.savedRules() : listRules(this.ctx.project.path)
     const rules = [...new Set([...(this.ctx.allowedRules?.() ?? saved), ...this.sessionRules])]
-    if (opts && matchingRule(step.name, input, rules, opts) !== undefined) return this.toolRan(agentId, id, step, input)
+    const pushKind = step.autoDeniedPush ?? 'plain'
+    let targetChanged = false
+    if (opts && matchingRule(step.name, input, rules, opts) !== undefined) {
+      // Review B1, as the Claude PreToolUse: a push rule granted on a card allows only its confirmed target; the facts
+      // are "read" again (mockPushFacts for this step) and a changed target gets the quiet row, then the classifier.
+      const changed = this.mockPushTargetChange(step.name, input, opts, pushKind)
+      if (!changed) return this.toolRan(agentId, id, step, input)
+      targetChanged = true
+      this.transcript(agentId, { kind: 'system', text: pushTargetChangedText(changed, deniedCallSummary(step.name, input)) }, { source: 'harness' })
+    }
     this.transcript(agentId, { kind: 'tool_result', toolUseId: id, content: MOCK_AUTO_DENIED_MESSAGE, isError: true })
     this.setState(agentId, 'thinking', 'Thinking…')
-    if (retry) return
+    if (retry || targetChanged) return
     const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     const installed = agentInstalledServers(this.liveMcpServers(), this.ctx.project.mcpServers, this.addedMcpServers.map((x) => x.name))
     const userMcpServers = [...new Set(this.liveMcpServers().filter((s) => s.enabled && s.name !== 'orgai' && !installed.has(s.name)).map((s) => s.name))]
     const suggest = opts ? { ...opts, userMcpServers } : null
     // A plain push needs the repository's facts in the push's folder (the Claude adapter reads them with pushFacts.ts);
     // the mock passes stub facts (mockPushFacts) and runs no git.
-    const pushDir = plainPushDir(step.name, input, suggest)
-    const decision = decideDeniedCall(
-      { toolName: step.name, toolInput: input, reasonType: 'classifier', reason: MOCK_AUTO_DENIED_REASON, agentId, agentName },
-      {
-        headless: !!this.ctx.run.overrides?.execMode,
-        trustRestricted: isTrustRestrictedRun(this.ctx.run),
-        canAsk: typeof this.ctx.requestPermissionRules === 'function',
-        suggest,
-        pushFacts: typeof pushDir === 'string' ? mockPushFacts(pushDir, step.autoDeniedPush ?? 'plain') : null,
-        gateDenies: (tool, i) => {
-          const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
-          return checkSelfControlDenial(tool, i, { protectedPaths: paths, pathsUnavailable: unavailable, cwd: this.ctx.project.path, shell: tool === 'PowerShell' ? 'powershell' : 'bash' }) !== null
-        }
-      },
-      this.deniedLedger
-    )
+    // As the Claude adapter: decided without facts first (review B6), facts only when they can change the answer.
+    const decide = (pushFacts: PushFacts | null) =>
+      decideDeniedCall(
+        { toolName: step.name, toolInput: input, reasonType: 'classifier', reason: MOCK_AUTO_DENIED_REASON, agentId, agentName },
+        {
+          headless: !!this.ctx.run.overrides?.execMode,
+          trustRestricted: isTrustRestrictedRun(this.ctx.run),
+          canAsk: typeof this.ctx.requestPermissionRules === 'function',
+          suggest,
+          pushFacts,
+          gateDenies: (tool, i) => {
+            const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
+            return checkSelfControlDenial(tool, i, this.selfControlContext(paths, unavailable, this.ctx.project.path, tool)) !== null
+          }
+        },
+        this.deniedLedger
+      )
+    let decision = decide(null)
+    const pushDir = deniedCallNeedsFacts(decision) ? plainPushDir(step.name, input, suggest) : undefined
+    if (typeof pushDir === 'string') decision = decide(mockPushFacts(pushDir, pushKind))
     if (decision.kind === 'skip') return
     if (decision.kind === 'note') {
       this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
       return
     }
     this.deniedLedger.opened(agentId, decision.key)
+    for (const c of decision.confirmed) this.confirmedPushes.set(normalizeRule(c.rule), c)
     this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${decision.rules.join(', ')}`)
     this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
     const answer = await this.untilStopped(this.ctx.requestPermissionRules!({ agentId, rules: decision.rules, reason: decision.reason }).catch(() => ({ behavior: 'deny' as const })))
     if (answer === STOPPED) return
     const granted = answer.behavior === 'grant'
     this.deniedLedger.answered(agentId, decision.key, granted)
+    if (!granted) for (const c of decision.confirmed) if (this.confirmedPushes.get(normalizeRule(c.rule)) === c) this.confirmedPushes.delete(normalizeRule(c.rule))
     const a = this.agents.get(agentId)
     if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
     const text = deniedCallAnswerText(decision.rules, decision.summary, granted ? answer : { behavior: 'deny', ...('message' in answer && typeof answer.message === 'string' ? { message: answer.message } : {}) })
@@ -3137,6 +3187,20 @@ export class MockSession implements RuntimeSession {
       return
     }
     return this.autoDeniedCall(agentId, retryId, step, input, true)
+  }
+
+  /**
+   * Same as the Claude adapter's pushTargetChange (review B1): the rule of a granted push whose target is not the one
+   * confirmed on its card, else null. The mock reads no git: the step's stub facts (mockPushFacts) stand in.
+   */
+  private mockPushTargetChange(toolName: string, input: Record<string, unknown>, opts: MatchOptions, kind: MockPushKind): string | null {
+    if (!this.confirmedPushes.size) return null
+    for (const { push, dir } of plainPushSegments(toolName, input, opts)) {
+      const confirmed = this.confirmedPushes.get(normalizeRule(`${toolName}(${push})`))
+      if (!confirmed) continue
+      if (dir === null || !confirmedPushStillHolds(confirmed, push, mockPushFacts(dir, kind))) return confirmed.rule
+    }
+    return null
   }
 
   /** A tool call that ran: its result, then the step's `writeContent` (written for real) and `onAllow` text. */
@@ -3186,6 +3250,22 @@ export class MockSession implements RuntimeSession {
   private selfControlSkipLogged = false
 
   /**
+   * The gate's context for every check of this session (the tool path and the auto mode card's "would the gate refuse"
+   * test), as the Claude adapter builds it: the orgai read allowance (cliReads) bounded by the project folder. The
+   * mock's cwd is input.cwd, else the project folder.
+   */
+  private selfControlContext(paths: string[], unavailable: boolean, cwd: string, toolName: string): Parameters<typeof checkSelfControlDenial>[2] {
+    return {
+      protectedPaths: paths,
+      pathsUnavailable: unavailable,
+      cwd,
+      shell: toolName === 'PowerShell' ? 'powershell' : 'bash',
+      allowCliReads: this.cliReads,
+      cliReadsFolder: this.ctx.project.path
+    }
+  }
+
+  /**
    * Same as the Claude adapter's selfControlDenial: SELF_CONTROL_DENIAL_MESSAGE for a call that runs the orgai command
    * or opens OrgAI's control files (logged as a warning), else null. The cwd is input.cwd, else the project folder. An
    * empty or unreadable protected list denies shell commands (SELF_CONTROL_UNCHECKED_MESSAGE, review M2) and leaves
@@ -3198,12 +3278,7 @@ export class MockSession implements RuntimeSession {
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
     const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : this.ctx.project.path
-    const denial = checkSelfControlDenial(toolName, input, {
-      protectedPaths: paths,
-      pathsUnavailable: unavailable,
-      cwd,
-      shell: toolName === 'PowerShell' ? 'powershell' : 'bash'
-    })
+    const denial = checkSelfControlDenial(toolName, input, this.selfControlContext(paths, unavailable, cwd, toolName))
     if (!denial) return null
     this.log('warn', selfControlLogLine(toolName, this.agents.get(agentId)?.name ?? agentId))
     return denial

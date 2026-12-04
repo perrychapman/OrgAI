@@ -6,7 +6,8 @@ import type { PermissionMode, RunEvent } from '@shared/types'
 import { CodexAdapter, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { SELF_CONTROL_REFUSAL_TEXT, controlProtectedPaths } from './selfControlGate'
-import { fakeCtx, project } from './testHelpers'
+import { fakeCtx, project, runSummary } from './testHelpers'
+import { selfControlText } from './prompts'
 import type { RuntimeContext, RuntimeSession } from './types'
 
 /** A scripted app-server (the codex.test.ts pattern, reduced): answers requests, lets the test push and ask. */
@@ -184,6 +185,42 @@ describe('CodexAdapter self-control gate (fake app-server)', () => {
     expect(config).toContain('A')
     expect(config).not.toMatch(/ORGAI_DATA_DIR|ELECTRON_RUN_AS_NODE|ORGAI_SECRET_T/)
     expect(Object.keys(s.options.env ?? {})).not.toContain('ORGAI_SECRET_T')
+  })
+
+  describe('orgai read allowance opt-in (cliReadsAllowedForRun)', () => {
+    const denied = ['orgai runs stop R1', 'orgai status', 'orgai runs list --all-projects', 'if true; then orgai runs stop R1; fi', 'npx orgai runs list']
+    const rules = () => ['Bash(orgai runs list)', 'Bash(orgai --version)']
+    const instructions = (s: FakeServer): string =>
+      String((s.requests.find((r) => r.method === 'thread/start')?.params as { developerInstructions?: unknown } | undefined)?.developerInstructions ?? '')
+
+    it('a stored code project run: the read forms reach the rules (accepted), the rest are declined, and the instructions name the reads', async () => {
+      const { ctx, s, repo } = await started('default', { allowedRules: rules })
+      // Not declined by the gate: the run's rules decide next and accept them.
+      expect(await s.ask('item/commandExecution/requestApproval', cmd('orgai runs list', repo))).toEqual({ decision: 'accept' })
+      expect(await s.ask('item/commandExecution/requestApproval', cmd('orgai --version', repo))).toEqual({ decision: 'accept' })
+      expect(rows(ctx.events)).toHaveLength(0)
+      for (const command of denied) expect(await s.ask('item/commandExecution/requestApproval', cmd(command, repo)), command).toEqual({ decision: 'decline' })
+      expect(rows(ctx.events)).toHaveLength(denied.length)
+      // The command's own folder must be at or under the project: outside it (a worktree elsewhere) the read is declined.
+      expect(await s.ask('item/commandExecution/requestApproval', cmd('orgai runs list', base))).toEqual({ decision: 'decline' })
+      expect(ctx.requestPermission).not.toHaveBeenCalled()
+      expect(instructions(s)).toContain(selfControlText(true))
+    })
+
+    for (const [label, over] of [
+      ['a quick (Chat) run', { run: runSummary({ quick: { folder: '/x', team: 'single', allowEdits: false, gitRepo: false } }) }],
+      ['an engagement project', { kind: 'engagement' as const }],
+      ['a project whose folder config is untrusted', { folderConfigTrust: { state: 'untrusted' as const } }]
+    ] as const) {
+      it(`${label}: every orgai command is declined and the instructions carry the no-reads sentence`, async () => {
+        const repo = join(base, 'repo')
+        const ctxOver: Partial<RuntimeContext> = 'run' in over ? { run: over.run } : { project: project({ path: repo, isolateWriters: false, permissionMode: 'default', ...over }) }
+        const { ctx, s } = await started('default', { allowedRules: rules, ...ctxOver })
+        for (const command of ['orgai runs list', 'orgai --version', ...denied]) expect(await s.ask('item/commandExecution/requestApproval', cmd(command, repo)), command).toEqual({ decision: 'decline' })
+        expect(rows(ctx.events)).toHaveLength(denied.length + 2)
+        expect(instructions(s)).toContain(selfControlText(false))
+      })
+    }
   })
 
   it('a file change with no usable path is not denied by the gate', async () => {
