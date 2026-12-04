@@ -355,7 +355,12 @@ async function runSideChecks(label, wide) {
   const want = at < 5 ? at + 1 : at - 1
   check(await until(async () => clean(await page.locator('[data-testid=output-position]').innerText()) === `${want} of 5`), `${label}: a step moves the counter`, clean(await page.locator('[data-testid=output-position]').innerText()))
   check((await detail().getAttribute('data-kind')) !== 'xlsx' && order.length === 5, `${label}: the detail shows the neighbouring output`, await detail().getAttribute('data-kind'))
-  check((await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === (at < 5 ? 'output-next' : 'output-prev'), `${label}: focus stays on the step button`)
+  // The detail remounts for the neighbouring output, so focus is on the page body for a frame or two until the pane puts it back
+  // on the button (OutputPane.show, two animation frames): wait for that, not for a fixed time.
+  const stepFocus = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
+  const stepWant = at < 5 ? 'output-next' : 'output-prev'
+  await until(async () => (await stepFocus()) === stepWant, 3000, 50)
+  check((await stepFocus()) === stepWant, `${label}: focus stays on the step button`, String(await stepFocus()))
   // Alt+Left / Alt+Right inside the detail step back and land on the heading.
   await detail().locator('#output-detail-heading').focus()
   await page.keyboard.press(at < 5 ? 'Alt+ArrowLeft' : 'Alt+ArrowRight')
@@ -1112,6 +1117,13 @@ try {
   await startRun()
   check(await until(async () => (await outputsOf()).length >= 5, 60_000), 'the run produced five outputs', String((await outputsOf()).length))
   await sleep(1500)
+  // The run goes on after its fifth output (the mock's report asks to edit a file): a decision card that arrives later takes
+  // focus when it mounts (DecisionCard), which landed in the middle of the first size's step check on CI Windows (run
+  // 47395245764: "focus stays on the step button"). Let the run reach its waiting or finished state before any check reads focus.
+  await until(
+    async () => (await page.locator('.decision-card').count()) > 0 || !/^running|^starting/i.test(clean(await page.locator('[data-testid=run-meta-status]').first().innerText().catch(() => ''))),
+    60_000
+  )
 
   const combos = [
     { w: 1600, h: 1000, theme: 'dark' },
