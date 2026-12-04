@@ -502,7 +502,8 @@ try {
     check((await text(page, T('run-effort-readonly'))).includes('Medium'), '2 (live row) run-effort-readonly says Medium', await text(page, T('run-effort-readonly')))
     check((await text(page, T('run-permission-current'))) === MODE_NAME.plan, '2 (live row) the live permission chip says Plan only', await text(page, T('run-permission-current')))
     check((await text(page, T('run-goal-readonly'))).includes('Faster'), '2 (live row) run-goal-readonly says Faster', await text(page, T('run-goal-readonly')))
-    check((await page.locator(`${T('run-meta-permission')}[data-mode=plan]`).count()) === 1, '2 (live row) RunMeta shows run-meta-permission[data-mode=plan]')
+    // RunMeta omits the mode chip while the composer's settings row shows it, so the row carries the mode.
+    check(/Plan only/.test(await text(page, T('run-permission-current'))) && (await page.locator(LIVE_ROW).count()) === 1, '2 (live row) the composer settings row shows Plan only (RunMeta omits the mode chip there)')
     await shot('live-after-start')
     // The next draft starts from the defaults again.
     await page.keyboard.press('Control+t')
@@ -797,7 +798,7 @@ try {
     const i = logs.findIndex((m) => m === 'Mock session permission mode: plan.')
     check(i >= 0 && logs.slice(i + 1).some((m) => /^Permission mode set to .+ for this run\.$/.test(m)), '5 (merged mock) the mock logs its mode, then "Permission mode set to <label> for this run."', logs.filter((m) => /ermission/.test(m)).join(' | '))
     check((await text(v, T('run-permission-current'))) === MODE_NAME.plan, '5 (merged mock) the chip shows Plan only', await text(v, T('run-permission-current')))
-    check((await v.locator(`${T('run-meta-permission')}[data-mode=plan]`).count()) === 1, '5 (merged mock) RunMeta shows run-meta-permission[data-mode=plan]')
+    check(/Plan only/.test(await text(v, `${LIVE_ROW} ${T('run-permission-current')}`)), '5 (merged mock) the composer settings row shows Plan only (RunMeta omits the mode chip there)')
     check(await v.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '5 (live row) the live window has no horizontal overflow at 1024x640')
     await v.screenshot({ path: 'e2e/shots/run-start-live-narrowed-1024.png' })
     await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
@@ -901,8 +902,11 @@ try {
     await waitStatus(ended.id, ['finished'])
     const ev = await openRunWindow(ended)
     // The permission chip never folds into the "more" menu: it is visible (icon at least) at the run window's default width.
-    await ev.locator(T('run-meta-permission')).waitFor({ state: 'visible', timeout: t(10_000) })
-    check(/^Next message:\s*Plan only/.test(await text(ev, T('run-meta-permission'))) && (await ev.locator(T('run-meta-permission')).getAttribute('data-next')) === 'true', '10 an ended run\'s RunMeta reads "Next message: Plan only", like the chip', await text(ev, T('run-meta-permission')))
+    // RunMeta omits the mode while the composer's settings row shows it, so the composer chip carries "Next message: Plan only".
+    await ev.locator(T('run-permission-current')).waitFor({ state: 'visible', timeout: t(10_000) })
+    const permChip = await text(ev, `${LIVE_ROW} ${T('run-permission-current')}`)
+    const permRow = await text(ev, LIVE_ROW)
+    check(/Plan only/.test(permChip) && /Next message:\s*Plan only/.test(permRow), '10 an ended run\'s composer chip reads "Next message: Plan only"', permRow.slice(0, 200))
 
     await page.evaluate((id) => window.orgai.runs.stop(id), ended.id).catch(() => {})
   })
