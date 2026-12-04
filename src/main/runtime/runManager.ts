@@ -202,7 +202,7 @@ import { keepsHostBusy, runActivityState, type RunActivityState } from './runAct
 import { countsAsDenial, fullPolicy, policyAction, type PolicyDecisions } from './decisionPolicy'
 import { DecisionIndex } from './decisionIndex'
 import { cancelPending, cleanProposalDecision, emptyPending, listPending, proposalEffect, proposalOutcome, type PendingCardMaps } from './pendingCards'
-import { addRules, addRulesReport, isBlanketAllowRule, isUnsafeAllowRule, listRules, tooBroadRuleRefusal } from './permissionRules'
+import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isUnsafeAllowRule, listRules, tooBroadRuleRefusal } from './permissionRules'
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
@@ -5815,8 +5815,8 @@ export class RunManager {
   /**
    * Answer a request_permission_rules card. A grant is in force before the agent's tool call returns: run
    * scope adds the rules to the run (allowedRules), project scope also saves them to the settings file. The user
-   * chose the rules knowingly, so flagged destructive rules are saved too; blanket rules and too-broad shell prefixes
-   * (tooBroadRuleRefusal) stay run grants.
+   * chose the rules knowingly, but blanket rules, too-broad shell prefixes and destructive rules (allowRuleRefusal, the
+   * check permissions:add uses) stay run grants and are never written to the file.
    */
   decideRules(runId: string, requestId: string, decision: PermissionRuleDecision, opts: DecisionOptions = {}): DecisionOutcome {
     const active = this.runs.get(runId)
@@ -5834,12 +5834,24 @@ export class RunManager {
       if (scope === 'project') {
         // A blanket rule (bare Bash / Edit / Write ...) stays a run grant; it is never written to the file.
         // A too-broad shell prefix (tooBroadRuleRefusal, the wording permissions:add uses) also stays on the run (M-2).
-        const savable = rules.filter((r) => !isBlanketAllowRule(r) && tooBroadRuleRefusal(r) === null)
+        // A destructive rule (isUnsafeAllowRule, e.g. git push) is refused by allowRuleRefusal, the same check
+        // permissions:add uses, and listRules drops it on every later read: writing it would leave a live allow for a
+        // plain Claude Code session in that folder that OrgAI never honours. It stays a run grant too.
+        const savable = rules.filter((r) => !isBlanketAllowRule(r) && allowRuleRefusal(r) === null)
         const blanket = rules.filter(isBlanketAllowRule)
         if (blanket.length) this.broadcast({ type: 'log', runId, level: 'warn', message: `Not saved for the project (too broad): ${blanket.join(', ')}. It applies to this run only.` })
+        const unsafe = rules.filter((r) => !isBlanketAllowRule(r) && isUnsafeAllowRule(r))
         for (const r of rules) {
-          const refusal = isBlanketAllowRule(r) ? null : tooBroadRuleRefusal(r)
+          const refusal = isBlanketAllowRule(r) || isUnsafeAllowRule(r) ? null : tooBroadRuleRefusal(r)
           if (refusal) this.broadcast({ type: 'log', runId, level: 'warn', message: `Not saved for the project: ${refusal} It applies to this run only.` })
+        }
+        if (unsafe.length) {
+          this.broadcast({
+            type: 'log',
+            runId,
+            level: 'warn',
+            message: `Kept to this run, not saved for the project (OrgAI does not keep destructive or unbounded allow rules): ${unsafe.join(', ')}.`
+          })
         }
         try {
           if (savable.length) addRules(active.rulesTarget ?? active.projectPath, savable)
@@ -5847,6 +5859,8 @@ export class RunManager {
           clean = { behavior: 'grant', scope: 'run' }
           this.broadcast({ type: 'log', runId, level: 'warn', message: `Could not save the rules to the project (${(e as Error).message}); they apply to this run only.` })
         }
+        // Nothing was written: say so (scope 'project' only when at least one rule was saved).
+        if (!savable.length) clean = { behavior: 'grant', scope: 'run' }
       }
       this.broadcast({
         type: 'log',

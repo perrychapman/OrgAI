@@ -1064,10 +1064,65 @@ describe('RunManager with the mock adapter', () => {
       const req = await waitFor(isType('rules.request'))
       m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
       await waitFor(isType('run.status', (e) => e.status === 'idle'))
-      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
       // Bash(gh:*) covers every gh verb: like permissions:add, it is never saved for the project (reviewer-4 M-2).
-      expect(saved.permissions.allow).toEqual(['Bash(git push:*)'])
+      // Bash(git push:*) is destructive (allowRuleRefusal), so nothing here is saved.
+      expect(existsSync(join(p.path, '.claude', 'settings.local.json'))).toBe(false)
       expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Not saved for the project: "Bash\(gh:\*\)" would allow far more than one command.*It applies to this run only/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'log' && /Kept to this run, not saved for the project.*Bash\(git push:\*\)/.test(e.message))).toBe(true)
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'run' })
+      await m.stop(run.id)
+    })
+
+    const rulesScript = (rules: string[], command: string): MockScript => ({
+      work: [
+        { type: 'harness', name: 'request_permission_rules', args: { rules, reason: 'Publish the repo' } },
+        { type: 'tool', name: 'Bash', input: { command }, ask: true, result: 'published' }
+      ]
+    })
+
+    it('a project answer for a destructive rule alone writes nothing, resolves run, logs run-only and still allows it in the run', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(git push origin dev)'], 'git push origin dev'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      expect(existsSync(join(p.path, '.claude', 'settings.local.json'))).toBe(false)
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'run' })
+      expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Kept to this run.*Bash\(git push origin dev\)/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'log' && /Allowed Bash\(git push origin dev\) for this run/.test(e.message))).toBe(true)
+      // Still in force for the run: the retried call ran without a permission card.
+      expect(events.some((e) => e.type === 'permission.request')).toBe(false)
+      expect(events.filter(isType('transcript')).some((e) => e.entry.block.kind === 'tool_result' && e.entry.block.content === 'published')).toBe(true)
+      await m.stop(run.id)
+    })
+
+    it('a mixed project answer saves only the safe rule and names the run-only one', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(gh repo view:*)', 'Bash(git push origin dev)'], 'git push origin dev'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
+      expect(saved.permissions.allow).toEqual(['Bash(gh repo view:*)'])
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'project' })
+      expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Kept to this run.*Bash\(git push origin dev\)/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'permission.request')).toBe(false)
+      await m.stop(run.id)
+    })
+
+    it('a safe project set is saved and resolves project, with no run-only warning', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(gh repo view:*)'], 'gh repo view'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
+      expect(saved.permissions.allow).toEqual(['Bash(gh repo view:*)'])
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'project' })
+      expect(events.some((e) => e.type === 'log' && /Kept to this run/.test(e.message))).toBe(false)
       expect(events.filter(isType('transcript')).some((e) => e.entry.block.kind === 'tool_result' && /GRANTED \(saved for this project\)/.test(String(e.entry.block.content)))).toBe(true)
       await m.stop(run.id)
     })
