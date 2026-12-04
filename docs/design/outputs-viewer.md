@@ -420,6 +420,10 @@ Built in the renderer only; the contract (ink anchor, caps, `openOutputsBesideCh
 - Pure: `lib/outputPane.ts` (`paneMode`, `paneWidth`, `paneWidthBounds`, `burstStep`, `decideAutoOpen`, copy), `lib/outputInk.ts`, `lib/outputMarks.ts`; `lib/outputNotes.ts` gained `inkBounds` and `inkWords` (the 4.7 grid words, used by `anchorDescription` for 'ink').
 - `OutputDetail` takes `surface: 'pane'` and pane slots (`headEnd`, `toolsStart`, `markTools`, `banners`, `footer`), `announceTo`, `onContext`, `holdOnUpdate` / `onHeld`; the context (`outputDetailContext.ts`) gained `markMode`, `draft` and the widened `RegionTool`. `FrameStage` takes `overlay`. Store: `outputPaneByChain` with `openOutputPane`, `closeOutputPane`, `noteOutputPaneArrival` (memory only, cleaned on project delete). Styles: `output-pane.css`, `output-marks.css`, `output-ink.css`, token `--mark-highlight`.
 
+### The canvas drawer (added with the merge of the drawer, 2026-12-04)
+
+The run view's toolbar is now a floating drawer at the stage's top-left (`impl-run-header.md` "Canvas drawer"). Section 1's "never covers the toolbar" still holds, as a rule on the overlay: over the org chart `.frame-stage-overlay` starts at `--canvas-drawer-clear` (`canvas-drawer.css`), so the pane is a layer below the drawer and loses one drawer height; over a scene, the conversation or the one-agent view the stage already starts under the drawer. The stage is never resized for it. The RunMeta Files and revision chips open the pane without showing the dock (3.4: it needs none) and fall back to the Files tab, which does need it, only when no eligible pane is mounted (`outputPaneAvailable`). `e2e/outputs-pane.mjs` `geometry()` checks the pane against the drawer, expanded and collapsed, in each dock state.
+
 ### Deviations from the text above
 
 - 3.2 / 4.6.3 / open question 2: no `MARK_DEFAULT_TEXT`. Main accepts empty text for a non-'whole' anchor and tells the agent the user marked without a comment, so Keep mark sends the trimmed comment, possibly ''.

@@ -55,6 +55,20 @@ floor). Over Pocket Office, the Factory Floor, the conversation and the one-agen
 stage's top edge (Find a person / worker, the Show filter, the tabs), the stage starts under the drawer, so it never covers
 them or the DOM mirrors. In a compact frame with an expanded proposal it returns to the toolbar row above the tray.
 
+**The output pane and the drawer** (`docs/design/outputs-viewer.md`; the pane is an overlay over the stage). Rule: the pane
+never intersects the drawer, in every dock state (open, hidden, rail, widened takeover, reset), pane mode (beside,
+takeover) and drawer state (expanded, collapsed). Over a scene, the conversation or the one-agent view ('above') the stage
+already starts under the drawer, so the overlay does too. Over the org chart ('over') the stage runs under the drawer, so
+`canvas-drawer.css` starts `.frame-stage-overlay` at `--canvas-drawer-clear` (drawer height plus both insets): the pane
+gives up one drawer height of its own and the drawer's collapse toggle, status, Conversation button and the rest stay
+reachable beside or above it. Why this and not moving the drawer into the toolbar row while a pane is open: that would
+resize the stage and the chart, which the pane's spec forbids (nothing moves or resizes when it opens), and the drawer would
+jump on every auto-open. In the compact frame with an expanded proposal the drawer is in the toolbar row already, so the
+overlay starts at 0 there. `e2e/outputs-pane.mjs` `geometry()` checks it at both sizes and themes in each dock state, with
+the drawer expanded and collapsed, and that every drawer control is the topmost element at its centre. The Files and
+revision chips of the run line open the pane without showing the dock (the pane needs none); only the Files-tab fallback
+(no eligible pane) calls `onReveal`. The status chip carries `data-run-status` (the run's status) for scripts.
+
 **Where the stats went, and their words.** The run details (`RunMeta`) moved to the conversation: the dock's header between
 "R107 Conversation" and the tabs when the dock is open; the strip above the tabs in the conversation layout; and the Run
 details popover while the dock is hidden or a rail. The line wraps to two rows before anything folds into "more".

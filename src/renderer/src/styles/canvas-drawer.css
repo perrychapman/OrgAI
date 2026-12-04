@@ -47,6 +47,14 @@
 .frame-grid:has(> .frame-toolbar-float[data-float='above']) > .frame-stage {
   border-top: var(--canvas-drawer-clear) solid transparent;
 }
+/* The output pane (output-pane.css, an overlay filling the stage) never covers the drawer. 'above' already starts the stage
+   under it (the border above takes the overlay with it: absolute `inset` is measured from the padding box). 'over' lets the
+   chart run under the drawer, so the overlay, and with it the pane, starts at the drawer's clearance: the pane is a layer
+   over the chart, and the drawer's toggle, Conversation and the rest stay reachable in every dock state and pane mode,
+   expanded or collapsed. Nothing moves or resizes (the stage keeps its box); the pane gives up one drawer height. */
+.frame-grid:has(> .frame-toolbar-float[data-float='over']) > .frame-stage > .frame-stage-overlay {
+  top: var(--canvas-drawer-clear);
+}
 /* The toolbar row is empty now (the drawer is out of flow): it collapses to 0. The tray still keeps its share. */
 /* Compact frame with an expanded proposal: the stage row is 0 and the tray starts at the top of the frame. The drawer
    goes back into the toolbar row there, so it never sits over the proposal's heading. */
@@ -54,6 +62,10 @@
   position: static;
   grid-area: toolbar;
   margin: var(--space-1h) var(--space-3) 0;
+}
+/* ...and then the overlay has no drawer to clear. */
+.frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) > .frame-stage > .frame-stage-overlay {
+  top: 0;
 }
 
 /* The body never shrinks (its trailing controls would be clipped yet still take focus): lib/canvasToolbar.ts plans it to
