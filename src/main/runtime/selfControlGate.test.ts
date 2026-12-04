@@ -3386,7 +3386,13 @@ describe('H1: reserved words, redirects and headers before the program word (rev
     "echo 'orgai runs stop R1' | exec -c sh",
     'coproc orgai repeat 2 true',
     'for a b do orgai runs stop R1; done',
-    "if [[ $x == ']]' ]] orgai runs stop R1"
+    "if [[ $x == ']]' ]] orgai runs stop R1",
+    // Second recheck (H-1): a candidate word is read as a whole command, not only by name.
+    "exec -c bash -c 'orgai runs stop R1'",
+    "setsid -c sh -c 'orgai runs stop R1'",
+    "watch -c sh -c 'orgai runs stop R1'",
+    '<~/.local/bin/orgai setsid -c sh -s status',
+    "if [[ $x == ']]' ]] sh -c 'orgai runs stop R1'"
   ]
   const PS_CLI: readonly string[] = [
     'if ($true) { orgai runs stop R1 }',

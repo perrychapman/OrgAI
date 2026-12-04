@@ -2360,16 +2360,25 @@ function segmentRunsCli(segment: string, depth: number, budget: CliBudget, check
 /** `find -exec` / `-execdir` / `-ok` / `-okdir` and `fd -x` / `-X` / `--exec` / `--exec-batch`: the command they run. */
 const FIND_EXEC: Readonly<Record<string, RegExp>> = { find: /^-(?:exec|execdir|ok|okdir)$/, gfind: /^-(?:exec|execdir|ok|okdir)$/, fd: /^(?:-x|-X|--exec|--exec-batch)$/, fdfind: /^(?:-x|-X|--exec|--exec-batch)$/ }
 
-function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget, check: CliCheck): boolean {
+function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget, check: CliCheck, noCandidates = false): boolean {
   if (!words.length) return false
   const skippedValues: number[] = []
-  const at = programIndex(words, skippedValues)
-  // A word read as a wrapper option's value may be the program when that option is really a flag (`xargs -p orgai`,
-  // `exec -c orgai`): checked as one too (fail closed). Each check reads the segment again, so past MAX_PROGRAM_CANDIDATES
-  // the command is unchecked (linear cost).
+  const at = programIndex(words, noCandidates ? undefined : skippedValues)
+  // A word read as a wrapper option's value (or a coproc name, or the word after a later `]]`) may be the program when
+  // that option is really a flag (`xargs -p orgai`, `exec -c bash -c '...'`): the rest of the segment from it is read as
+  // a command of its own, with every rule, after the redirects written before it (review recheck H-1). Those readings
+  // collect no candidates again, and past MAX_PROGRAM_CANDIDATES the command is unchecked (linear cost).
   if (skippedValues.length > MAX_PROGRAM_CANDIDATES) return (budget.limited = true)
-  for (const k of skippedValues) if (custodianCall(words, k)) return secretHit(budget)
-  for (const k of skippedValues) if (programIsCli(words[k], check)) return true
+  for (const k of skippedValues) {
+    const before: string[] = []
+    for (let j = 0; j < k; j++) {
+      const r = LEAD_REDIRECT.exec(words[j])
+      if (!r) continue
+      before.push(words[j])
+      if (r[0] === words[j] && j + 1 < k) before.push(words[++j])
+    }
+    if (wordsRunCli([...before, ...words.slice(k)], depth, budget, check, true)) return true
+  }
   const inlineCode = inlineCodeArgIndices(words, at)
   // Inline code is not a script path, but a path to the CLI package or a CLI folder inside it still is (PR 70 review H3).
   for (const idx of inlineCode) if (inlineCodeNamesCli(words[idx], check)) return true
