@@ -3185,9 +3185,10 @@ function searchDenied(
   refs: readonly string[],
   ctx: SelfControlContext,
   platform: NodeJS.Platform,
-  prefixed: readonly PrefixProtection[]
+  prefixed: readonly PrefixProtection[],
+  realCache: Map<string, string>
 ): boolean {
-  const opts = { platform, home: ctx.home, prefixed }
+  const opts = { platform, home: ctx.home, prefixed, realCache }
   const root = typeof input.path === 'string' && input.path ? input.path : ctx.cwd
   const pattern = typeof input.pattern === 'string' && input.pattern ? input.pattern : undefined
   // A search rooted AT or UNDER a protected path is denied whatever its filter (ripgrep searches a named file whatever
@@ -3403,6 +3404,9 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
     const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
     const platform = ctx.platform ?? process.platform
     const prefixed = vaultPrefixProtections(refs, platform)
+    // One real-path memo for this call (ReferenceCheckOptions.realCache): every command spelling, target and search root
+    // below reads each protected path's real spelling once. Created per call, so the next call reads the disk again.
+    const realCache = new Map<string, string>()
     if (shellTool) {
       const command = i.command
       if (typeof command !== 'string' || !command.trim()) return null
@@ -3425,7 +3429,7 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
         const variants = pathScanVariants(t.text)
         if (variants === 'limit') return SELF_CONTROL_UNCHECKED_MESSAGE
         for (const spelling of [t.text, ...variants]) {
-          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed })
+          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed, realCache })
           if (scan === 'touch') return SELF_CONTROL_DENIAL_MESSAGE
           if (scan === 'limit') limited = true
         }
@@ -3433,9 +3437,9 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
       return limited ? SELF_CONTROL_UNCHECKED_MESSAGE : null
     }
     if (!FILE_TOOLS.has(toolName) || !refs.length) return null
-    if (toolName === 'Glob' || toolName === 'Grep') return searchDenied(toolName, i, refs, ctx, platform, prefixed) ? SELF_CONTROL_DENIAL_MESSAGE : null
+    if (toolName === 'Glob' || toolName === 'Grep') return searchDenied(toolName, i, refs, ctx, platform, prefixed, realCache) ? SELF_CONTROL_DENIAL_MESSAGE : null
     for (const target of fileTargets(i)) {
-      if (pathAtOrUnder(target, refs, ctx.cwd, { platform, home: ctx.home, prefixed })) return SELF_CONTROL_DENIAL_MESSAGE
+      if (pathAtOrUnder(target, refs, ctx.cwd, { platform, home: ctx.home, prefixed, realCache })) return SELF_CONTROL_DENIAL_MESSAGE
     }
     return null
   } catch {

@@ -380,3 +380,42 @@ describe('localDrivePathOf (review round 2)', () => {
     }
   })
 })
+
+describe('realCache (one real-path memo per self-control gate call, perf-benchmark-main.md)', () => {
+  it('fills the memo with the real spellings it read and reuses it across checks', () => {
+    const realCache = new Map<string, string>()
+    const target = join(work, 'notes.md')
+    expect(pathAtOrUnder(target, [ref], undefined, { realCache })).toBeNull()
+    // The target's and the protected folder's real spellings were read once and kept.
+    expect(realCache.get(target)).toBe(target)
+    expect(realCache.get(ref)).toBe(ref)
+    const size = realCache.size
+    expect(searchReaches(work, undefined, [ref], undefined, { realCache })).toBeNull()
+    expect(commandControlScan(`cat ${target}`, work, [ref], { realCache })).toBeNull()
+    // Nothing new to read for the same paths.
+    expect([...realCache.keys()].filter((k) => k === target || k === ref)).toHaveLength(2)
+    expect(realCache.size).toBeGreaterThanOrEqual(size)
+  })
+
+  it('answers from the memo it is given (so a memo must never outlive its call)', () => {
+    // A memo that says the work folder really is the protected one: the check believes it, as it would a link.
+    const realCache = new Map<string, string>([[join(work, 'notes.md'), join(ref, 'notes.md')]])
+    expect(pathAtOrUnder(join(work, 'notes.md'), [ref], undefined, { realCache })).toBe(ref)
+    // Without the memo the disk is read and the path is outside.
+    expect(pathAtOrUnder(join(work, 'notes.md'), [ref], undefined)).toBeNull()
+  })
+
+  it('gives the same answers with and without a shared memo', () => {
+    const cases: [string, string | undefined][] = [
+      [join(ref, 'sub', 'a.txt'), undefined],
+      [join(work, 'b.txt'), undefined],
+      ['sub/a.txt', ref],
+      ['../client-material/x', work]
+    ]
+    const shared = new Map<string, string>()
+    for (const [target, cwd] of cases) {
+      expect(pathAtOrUnder(target, [ref], cwd, { realCache: shared }), target).toBe(pathAtOrUnder(target, [ref], cwd))
+      expect(commandControlScan(`cat ${target}`, cwd ?? work, [ref], { realCache: shared }), target).toBe(commandControlScan(`cat ${target}`, cwd ?? work, [ref]))
+    }
+  })
+})
