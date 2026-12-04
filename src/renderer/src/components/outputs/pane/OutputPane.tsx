@@ -112,12 +112,22 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   // ---- the pane's one live region and its visible status line ----
   const [live, setLive] = useState('')
   const [status, setStatus] = useState('')
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const say = useCallback((text: string): void => {
     setStatus(text)
+    // The visible line goes after a while (the live region has said it once); the next sentence replaces it anyway.
+    if (statusTimer.current) clearTimeout(statusTimer.current)
+    statusTimer.current = setTimeout(() => setStatus(''), 8000)
     // Cleared first so the same sentence twice is heard twice.
     setLive('')
     requestAnimationFrame(() => setLive(text))
   }, [])
+  useEffect(
+    () => () => {
+      if (statusTimer.current) clearTimeout(statusTimer.current)
+    },
+    []
+  )
 
   // ---- motion phases (open: transform + opacity from the right; close: shorter, eased in) ----
   const [phase, setPhase] = useState<Phase>(pane.open ? 'open' : 'closed')
