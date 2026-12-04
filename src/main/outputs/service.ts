@@ -612,7 +612,9 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       mkdirSync(join(root, name), { recursive: true })
       writeFileSync(join(root, name, basename(real)), bytes, { flag: 'wx' })
     } catch (e) {
-      throw new Error(`OrgAI could not keep a copy of the file before editing it, so nothing was written: ${(e as Error).message}`)
+      // The fs message holds the data folder's path: log it, never hand it to the agent (review L-a).
+      log.warn(`outputs: edit backup failed in project ${projectId}: ${(e as Error).message}`)
+      throw new Error('OrgAI could not keep a copy of the file before editing it, so nothing was written.')
     }
     try {
       const all = readdirSync(root).filter((d) => /^\d{15}-[0-9a-f]{8}$/.test(d)).sort()

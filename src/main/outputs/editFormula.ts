@@ -22,7 +22,12 @@
  * allow in formulas". That includes names defined in the workbook and LAMBDA / LET locals called as functions
  * (`LET(f,LAMBDA(x,x),f(1))` refuses: simplest and safe; the agent can compute in cells instead), `_xll.` add-in
  * functions, and names that merely look like a function. Names used without `(` (a defined name as a value, a LET
- * variable, a sheet or table name) are not calls and pass; `_xll.` is refused wherever it appears.
+ * variable, a sheet or table name) are not calls and pass, with two exceptions (Reviewer recheck H): Excel calls a
+ * built-in passed by name to MAP / REDUCE / SCAN / BYROW / BYCOL / MAKEARRAY / GROUPBY / PIVOTBY (`MAP(A1,WEBSERVICE)`,
+ * written to the file as `_xleta.WEBSERVICE`), so a `_xleta.` name must be on the list (CELL never) and a bare name on
+ * BARE_DENY (every function below that reaches outside, runs code, discloses paths or turns text into references, plus
+ * IMPORT*, CUBE*, STOCK*) refuses wherever it appears. `_xll.` is refused wherever it appears. Non-standard spaces and
+ * fullwidth parentheses are refused so a call cannot hide from the scanner.
  *
  * What each group left OFF the list would reach (none of them is on it):
  *  - Network and data leaving the workbook: WEBSERVICE (HTTP GET of an agent-chosen URL with cell data in the query
@@ -138,6 +143,23 @@ const CELL_SAFE_TYPES: ReadonlySet<string> = new Set(words('address col color co
 
 /** The Excel prefixes for functions newer than 2007 (and web / dynamic array ones), removed before matching a name. */
 const FN_PREFIX = /^(?:_xl(?:fn|ws)\.)+/i
+/** Every prefix Excel writes before a function name, eta-reduced lambdas (`_xleta.`) included. */
+const FN_PREFIX_ANY = /^(?:_xl(?:fn|ws|eta)\.)+/i
+
+/**
+ * Names refused even without "(" after them, because Excel calls a function passed by name (eta-reduced lambdas in
+ * MAP, REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY, GROUPBY, PIVOTBY): every outside-reaching, code-running, path-disclosing or
+ * text-to-reference function this module keeps off BUILTIN_FUNCTIONS. A workbook name spelled like one of them is
+ * refused too (a false refusal, never a silent pass).
+ */
+const BARE_DENY: ReadonlySet<string> = new Set(
+  words(`WEBSERVICE FILTERXML IMAGE INDIRECT INFO CELL HYPERLINK RTD CALL REGISTER REGISTER.ID EVALUATE EXEC RUN DDE
+    FIELDVALUE TRANSLATE DETECTLANGUAGE COPILOT PY SQL.REQUEST EUROCONVERT FOPEN FREAD FREADLN FWRITE FWRITELN FCLOSE FILES
+    DIRECTORY`)
+)
+const BARE_DENY_PREFIX = /^(?:IMPORT|CUBE|STOCK)/
+/** Whitespace Excel might accept between a name and "(" but the scanner does not skip, and fullwidth parentheses (Reviewer L-c). */
+const ODD_SPACE_OR_PAREN = /[   -   　（）﹙﹚]/
 
 const NAME_CHAR = /[\p{L}\p{N}_.\\]/u
 /** Characters Excel does not allow in a sheet name; a quoted name holding one is a file path or an external reference. */
@@ -158,6 +180,7 @@ export function formulaProblem(f: unknown): string | null {
   if (body.length > EDIT_DOCUMENT_FORMULA_MAX_CHARS) return `is longer than ${EDIT_DOCUMENT_FORMULA_MAX_CHARS} characters`
   const hidden = hiddenCharIn(body)
   if (hidden) return `contains a hidden or control character (${hidden})`
+  if (ODD_SPACE_OR_PAREN.test(body)) return 'contains a non-standard space or parenthesis; use plain spaces and ( )'
   if (body.includes('|')) return 'contains "|", which Excel reads as a call to another program (DDE)'
   if (body.includes('://') || body.includes('\\\\') || /(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]/.test(body)) return 'contains a web address or file path'
   const file = FILE_NAME.exec(body)
@@ -239,6 +262,15 @@ function scan(s: string): string | null {
       let k = j
       while (k < n && s[k] === ' ') k++
       if (/^_xll\./i.test(word)) return 'uses an add-in function'
+      if (s[k] !== '(') {
+        // A function passed by name (eta-reduced: MAP(A1,WEBSERVICE), GROUPBY(..., _xleta.SUM)) is called by Excel
+        // without a "(" in the text (Reviewer recheck H): a name marked _xleta. must be on the list (CELL never), and a
+        // bare name that is a known outside-reaching or text-to-reference function refuses.
+        const bare = word.replace(FN_PREFIX_ANY, '').toUpperCase()
+        const eta = /(^|\.)_xleta\./i.test(`.${word}`)
+        if (eta && (bare === 'CELL' || !BUILTIN_FUNCTIONS.has(bare))) return `passes ${bare.slice(0, 40)} as a function, which OrgAI does not allow in formulas`
+        if (BARE_DENY.has(bare) || BARE_DENY_PREFIX.test(bare)) return `names ${bare.slice(0, 40)}, which OrgAI does not allow in formulas`
+      }
       if (s[k] === '(') {
         const name = word.replace(FN_PREFIX, '').toUpperCase()
         if (name === 'CELL') {
