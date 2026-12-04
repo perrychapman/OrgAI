@@ -635,7 +635,8 @@ export const DEFAULT_APPEARANCE: NormalizedAppearanceSettings = {
   glass: true,
   textSize: 'default',
   density: 'comfortable',
-  sidebarActivityDots: true
+  sidebarActivityDots: true,
+  openOutputsBesideChat: true
 }
 
 export type CanvasPresetId = 'blueprint' | 'constellation' | 'subway' | 'mission-control' | 'paper' | 'hive'

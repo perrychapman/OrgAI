@@ -162,10 +162,16 @@ export function checkAnchorKind(anchor: OutputNoteAnchor, kind: OutputKind): voi
 
 export const INK_KIND_REFUSAL = 'Drawing on a note is only available for slides, images, SVG files and diagrams.'
 
-/** Note text: 1..OUTPUT_NOTE_TEXT_MAX, no hidden characters (line breaks allowed). Throws a sentence. */
-export function cleanNoteText(raw: unknown): string {
+/**
+ * Note text: 1..OUTPUT_NOTE_TEXT_MAX, no hidden characters (line breaks allowed). Throws a sentence. With an anchor
+ * that is not 'whole', an empty (or blank) text is a mark with no comment and comes back as ''.
+ */
+export function cleanNoteText(raw: unknown, anchor?: OutputNoteAnchor): string {
   if (typeof raw !== 'string') throw new Error('The note must be text.')
-  if (!raw.trim()) throw new Error('The note is empty.')
+  if (!raw.trim()) {
+    if (anchor && anchor.type !== 'whole') return ''
+    throw new Error('The note is empty.')
+  }
   if (raw.length > OUTPUT_NOTE_TEXT_MAX) throw new Error(`The note is longer than ${OUTPUT_NOTE_TEXT_MAX} characters.`)
   const hidden = hiddenCharProblem('The note', raw, { prose: true })
   if (hidden) throw new Error(hidden)
@@ -182,7 +188,7 @@ function cleanStoredNote(x: unknown, outputId: string): OutputNote | undefined {
   let text: string
   try {
     anchor = cleanAnchor(n.anchor)
-    text = cleanNoteText(n.text)
+    text = cleanNoteText(n.text, anchor)
   } catch {
     return undefined
   }
@@ -248,8 +254,8 @@ export function addNote(
   kind: OutputKind
 ): { note: OutputNote; all: OutputNote[] } {
   if (!posInt(input.version)) throw new Error('That version is not valid.')
-  const text = cleanNoteText(input.text)
   const anchor = cleanAnchor(input.anchor)
+  const text = cleanNoteText(input.text, anchor)
   checkAnchorKind(anchor, kind)
   const all = notesForWrite(dataDir, projectId, outputId)
   if (all.length >= OUTPUT_NOTES_MAX) throw new Error(`This output already has ${OUTPUT_NOTES_MAX} notes; remove some first.`)
@@ -271,7 +277,7 @@ export function updateNote(
   const i = typeof noteId === 'string' ? all.findIndex((n) => n.id === noteId) : -1
   if (i < 0) throw new Error('That note is not on this output.')
   const next: OutputNote = { ...all[i] }
-  if (patch.text !== undefined) next.text = cleanNoteText(patch.text)
+  if (patch.text !== undefined) next.text = cleanNoteText(patch.text, next.anchor)
   if (patch.status !== undefined) {
     if (patch.status !== 'open' && patch.status !== 'resolved') throw new Error('A note can be set to open or resolved only.')
     next.status = patch.status

@@ -148,6 +148,26 @@ describe('ink anchors', () => {
 })
 
 describe('note text', () => {
+  it('a mark with no comment: empty text only when the anchor is not whole', () => {
+    expect(cleanNoteText('', { type: 'slide', slide: 1 })).toBe('')
+    expect(cleanNoteText('  \n ', { type: 'region', shape: 'box', x: 0, y: 0, w: 1, h: 1 })).toBe('')
+    expect(() => cleanNoteText('', { type: 'whole' })).toThrow(/empty/)
+    expect(() => cleanNoteText('')).toThrow(/empty/)
+    expect(() => cleanNoteText(5, { type: 'slide', slide: 1 })).toThrow(/text/)
+    expect(() => cleanNoteText('x'.repeat(OUTPUT_NOTE_TEXT_MAX + 1), { type: 'slide', slide: 1 })).toThrow(/longer/)
+    expect(() => addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: '' }, 1, 'docx')).toThrow(/empty/)
+    const mark = addNote(data, 'p1', OID, { version: 1, anchor: { type: 'block', index: 0, start: 0, end: 2, quote: 'ab' }, text: '' }, 1, 'docx')
+    expect(mark.note.text).toBe('')
+    expect(readNotes(data, 'p1', OID).items[0]).toMatchObject({ id: mark.note.id, text: '' })
+    expect(updateNote(data, 'p1', OID, mark.note.id, { text: 'Now a comment' }, 2).note.text).toBe('Now a comment')
+    expect(updateNote(data, 'p1', OID, mark.note.id, { text: '' }, 3).note.text).toBe('')
+    const whole = addNote(data, 'p1', OID, { version: 1, anchor: { type: 'whole' }, text: 'w' }, 1, 'docx')
+    expect(() => updateNote(data, 'p1', OID, whole.note.id, { text: '' }, 4)).toThrow(/empty/)
+    // A stored whole note with empty text is junk and dropped on read; a stored empty mark is kept.
+    writeNotes(data, 'p1', OID, [{ ...whole.note, text: '' }, { ...mark.note, text: '' }])
+    expect(readNotes(data, 'p1', OID).items.map((n) => n.id)).toEqual([mark.note.id])
+  })
+
   it('accepts line breaks, refuses empty, long and hidden characters', () => {
     expect(cleanNoteText('one\ntwo')).toBe('one\ntwo')
     expect(() => cleanNoteText('')).toThrow(/empty/)

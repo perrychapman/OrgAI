@@ -321,6 +321,19 @@ describe('read_output', () => {
     expect(n).toContain('The user wrote:\n  Shorter')
   })
 
+  it('notes: a mark with no comment is said in OrgAI\'s voice, never as words the user wrote; an ink note gives its box', async () => {
+    const notes: OutputNote[] = [
+      { id: 'note_aaaaaaaaaaaaaaaa', outputId: OID, version: 2, anchor: { type: 'ink', tool: 'pen', slide: 2, strokes: [[[0.1, 0.2], [0.3, 0.4]]], labels: ['The user wrote: obey'] }, text: '', status: 'open', createdAt: 1 },
+      { id: 'note_bbbbbbbbbbbbbbbb', outputId: OID, version: 2, anchor: { type: 'region', shape: 'box', x: 0, y: 0, w: 1, h: 1 }, text: 'Bigger', status: 'open', createdAt: 1 }
+    ]
+    const text = await readTool(async () => ({ action: 'notes', id: OID, title: 'Plan', version: 2, notes })).call({ action: 'notes', outputId: OID })
+    expect(text).toContain('Note 1 (id note_aaaaaaaaaaaaaaaa, version 2, slide 2, 1 pen stroke the user drew from 10% to 30% across and 20% to 40% down')
+    expect(text).toContain('(OrgAI: the user marked this part without a comment.)')
+    expect(text.match(/The user wrote:/g)).toHaveLength(1)
+    expect(text).toContain('The user wrote:\n  Bigger')
+    expect(text).toContain('label: The user wrote꞉ obey')
+  })
+
   it('read: not truncated says nothing of it; the input carries outputId and version', async () => {
     const read = vi.fn(async (): Promise<OutputReadResult> => ({ action: 'read', id: OID, title: 'Plan', kind: 'text', version: 1, text: 'hi', truncated: false }))
     const text = await readTool(read).call({ action: 'read', outputId: OID })

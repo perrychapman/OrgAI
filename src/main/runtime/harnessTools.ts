@@ -5,7 +5,7 @@ import type { OutputProduceInput, OutputReadInput, OutputRegisterInput, SlideDec
 import { OUTPUT_ID_RE, OUTPUT_KINDS, OUTPUT_PRODUCE_KINDS, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
 import { readDocumentForAgent } from './documentAccess'
 import type { OutputReadResult, OutputWriteResult } from '../outputs/api'
-import { describeAnchor, indentLines, neutraliseUserMarker, splitLines } from '../outputs/revise'
+import { NO_COMMENT_MARK, describeAnchor, indentLines, neutraliseUserMarker, splitLines } from '../outputs/revise'
 import type { Effort, ModelTier, ConnectionId, EngagementNote, KnowledgeGraph, KnowledgeNode, KnowledgeSource, McpInstallDecision, McpLibraryEntry, McpProposalServer, McpRegistryEntry, McpServerSource, McpServerSpec, PlanStep, ProjectKind, Proposal, ProposalOutcome, QuestionAnswer, Role, RunPlan, RunRosterChange, SkillProposalItem } from '@shared/types'
 import { BRIDGE_BRIEF_MAX_CHARS, BRIDGE_HARNESS_TOOLS, CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, ENGAGEMENT_CONTEXT_TOOL_MAX_CHARS, HARNESS_PROJECT_ID, KNOWLEDGE_COMMON_KINDS, KNOWLEDGE_COMMON_RELATIONS, KNOWLEDGE_EDGE_NOTE_MAX_CHARS, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_RECALL_QUERY_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_SEARCH_LIMIT, KNOWLEDGE_SUMMARY_MAX_CHARS, KNOWLEDGE_TOOL, KNOWLEDGE_TOOL_ACTIONS, MCP_HARNESS_TOOLS, PERMISSION_MODES, PROJECT_CLIENT_MAX_CHARS, PROJECT_PEEK_BRIEF_CHARS, RUN_HARNESS_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_CONFIG_ACTIONS, SKILL_HARNESS_TOOLS, SKILL_PROPOSAL_MAX_ITEMS, TOOL_CATALOG } from '@shared/types'
 import { knowledgeEdgesOf, knowledgeSearchLimit, knowledgeVocabulary, matchKnowledgeNodes, normalizeKnowledgeKey, resolveKnowledgeNode, searchKnowledge } from '@shared/knowledge'
@@ -2777,7 +2777,7 @@ export const readOutputTool = defineTool({
       const sent = n.status === 'sent' ? `, sent in ${n.sentIn ? datum(n.sentIn, 40) : 'an earlier request'}` : ''
       parts.push(`Note ${i + 1} (id ${n.id}, version ${n.version}, ${d.where}${sent}):`)
       if (d.data.length) parts.push(fencedBlock('Text from the document at that place (data):', d.data.map((x) => neutraliseUserMarker(fenceDatum(x, 800)))))
-      parts.push(`The user wrote:\n${indentLines(n.text)}`)
+      parts.push(n.text.trim() ? `The user wrote:\n${indentLines(n.text)}` : NO_COMMENT_MARK)
     })
     return parts.join('\n')
   }

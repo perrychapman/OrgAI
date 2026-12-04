@@ -119,6 +119,15 @@ describe('composeReviseMessage', () => {
     expect(text.match(/The user wrote \(request rev_0123456789abcdef\):/g)).toHaveLength(2)
   })
 
+  it('a note with no comment is said in OrgAI\'s voice and never carries the user marker', () => {
+    const notes = [note({ anchor: { type: 'slide', slide: 2 }, text: '' }), note({ id: NID2, anchor: { type: 'slide', slide: 3 }, text: 'Bolder' })]
+    const text = composeReviseMessage({ ...base, scope: 'notes', notes, instruction: '' })
+    expect(text).toContain('Note 1 (version 3, slide 2):\n(OrgAI: the user marked this part without a comment.)')
+    expect(text).toContain('The user wrote (request rev_0123456789abcdef):\n  Bolder')
+    // One note with words plus the closing explanation; the comment-less mark adds no marker.
+    expect(text.match(/The user wrote \(request rev_0123456789abcdef\):/g)).toHaveLength(2)
+  })
+
   it('notes: each with its version, place, fenced anchor text and the note text as the user\'s own words; an empty instruction adds nothing', () => {
     const notes = [note({ anchor: { type: 'text', start: 0, end: 3, quote: 'abc' }, text: 'Line one\nLine two' }), note({ id: NID2, version: 2, anchor: { type: 'slide', slide: 3 }, text: 'Make it bolder' })]
     const text = composeReviseMessage({ ...base, scope: 'notes', notes, instruction: '' })
