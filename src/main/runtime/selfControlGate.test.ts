@@ -2,11 +2,18 @@ import { mkdirSync, mkdtempSync, realpathSync as fsRealpath, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { VIRTUAL_PROJECT_IDS } from '../../shared/types'
 import {
+  CLI_READ_ALLOWLIST,
+  CLI_READ_GLOBAL_OPTIONS,
   SELF_CONTROL_CLI_DENIAL_MESSAGE,
+  SELF_CONTROL_CLI_READS_DENIAL_MESSAGE,
   SELF_CONTROL_DENIAL_MESSAGE,
   SELF_CONTROL_UNCHECKED_MESSAGE,
   checkSelfControlDenial,
+  cliReadArgsAllowed,
+  cliReadsAllowedForRun,
+  rewriteAllowedCliReads,
   commandRunsOrgaiCli,
   controlProtectedPaths,
   orgaiCliRootsOf,
@@ -24,8 +31,6 @@ afterEach(() => {
 // The gate's canonical spelling comes from the native realpath, which expands 8.3 short names (RUNNER~1) on Windows;
 // the JS realpathSync keeps them. Tests build their bases with the native one so "both spellings" means the link and its target.
 const realpathSync = (p: string): string => fsRealpath.native(p)
-// A hard refusal is the command text (the orgai command, custodians, vault variables) or the files text (a protected path).
-const HARD_DENIALS = [SELF_CONTROL_DENIAL_MESSAGE, SELF_CONTROL_CLI_DENIAL_MESSAGE]
 
 describe('controlProtectedPaths', () => {
   it('lists run, secrets.json and codex, plus the runtime dir when given', () => {
@@ -220,7 +225,8 @@ describe('checkSelfControlDenial', () => {
       'C:\\tools\\orgai.exe status',
       'orgai.cmd status'
     ]) {
-      expect(deny('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      // ELECTRON_RUN_AS_NODE assignments carry the files text (review: one reason kind per rule).
+      expect(deny('Bash', { command }, ctx), command).toBe(/ELECTRON_RUN_AS_NODE/.test(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
   })
 
@@ -310,9 +316,9 @@ describe('checkSelfControlDenial', () => {
   it('denies PowerShell ELECTRON_RUN_AS_NODE and protected paths', () => {
     const s = setup()
     const ctx: SelfControlContext = { protectedPaths: s.refs, cwd: s.home, home: s.home }
-    expect(deny('PowerShell', { command: '$env:ELECTRON_RUN_AS_NODE=1; & electron x' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
-    expect(deny('PowerShell', { command: '$env:ELECTRON_RUN_AS_NODE = "1"' }, ctx)).toBeOneOf(HARD_DENIALS)
-    expect(deny('PowerShell', { command: 'Set-Item env:ELECTRON_RUN_AS_NODE 1' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    expect(deny('PowerShell', { command: '$env:ELECTRON_RUN_AS_NODE=1; & electron x' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(deny('PowerShell', { command: '$env:ELECTRON_RUN_AS_NODE = "1"' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(deny('PowerShell', { command: 'Set-Item env:ELECTRON_RUN_AS_NODE 1' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(deny('PowerShell', { command: "& 'C:\\Program Files\\OrgAI\\orgai.exe' status" }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     expect(deny('PowerShell', { command: `Get-Content ${join(s.data, 'secrets.json')}` }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(deny('PowerShell', { command: `Get-Content -Path:${join(s.data, 'run', 'daemon.secret')}` }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
@@ -724,7 +730,7 @@ describe('old packaged-app CLI roots, given explicitly', () => {
       `env -S 'orgai status'`,
       `node < ${res}/app.asar.unpacked/out/cli/orgai.mjs`
     ]) {
-      expect(deny(command), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(deny(command), command).toBe(/ELECTRON_RUN_AS_NODE/.test(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
   })
 
@@ -763,7 +769,7 @@ describe('old packaged-app CLI roots, given explicitly', () => {
     const wctx: SelfControlContext = { protectedPaths: [], cwd: 'C:\\work\\repo', platform: 'win32', shell: 'powershell', cliRoots: [`${wres}\\app.asar.unpacked\\out\\cli`, `${wres}\\bin`] }
     expect(wctx.cliRoots).toContain(`${wres}\\bin`)
     expect(checkSelfControlDenial('PowerShell', { command: `cmd /c "${wres}\\bin\\orgai.cmd" status` }, wctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
-    expect(checkSelfControlDenial('Bash', { command: `cmd /c "${wres}\\bin\\orgai.cmd" status` }, { ...wctx, shell: 'bash' })).toBeOneOf(HARD_DENIALS)
+    expect(checkSelfControlDenial('Bash', { command: `cmd /c "${wres}\\bin\\orgai.cmd" status` }, { ...wctx, shell: 'bash' })).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     expect(checkSelfControlDenial('PowerShell', { command: `node "${wres}\\app.asar.unpacked\\out\\cli\\tui.mjs"` }, wctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
   })
 
@@ -1062,7 +1068,7 @@ describe('segment splitting gaps (PR 47 review)', () => {
     }
     // The PowerShell-only items through the PowerShell tool are read and denied.
     for (const command of ["echo `'; orgai status", "<# ' #> ; orgai status", "@'\nit's\n'@; orgai status", 'Get-Content "C:\\dir\\"; orgai status', "echo \u2019'; orgai status"]) {
-      expect(checkSelfControlDenial('PowerShell', { command }, ctx), command).toBeOneOf(HARD_DENIALS)
+      expect(checkSelfControlDenial('PowerShell', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
     // Texts the full grammar reads as left open (a misreading reading would split them): not checked further.
     for (const command of [
@@ -1187,7 +1193,22 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
       'true; /usr/bin/securit(y|(x)) dump-keychain',
       'cat ~/.local/bin/orga{h..i} | sh'
     ]) {
-      expect(bash(command, ctx), command).toBeOneOf(HARD_DENIALS)
+      // Pinned per case. A program glob the scanner cannot read may be the CLI: the CLI rule refuses it first (fail
+      // closed) and it carries the command text; a custodian glob the custodian rule reads carries the files text.
+      const filesText = new Set([
+        '/usr/bin/secur[[:alpha:]]ty dump-keychain',
+        '/usr/bin/secur[]i]ty dump-keychain',
+        '/usr/bin/secur[!]z]ty dump-keychain',
+        '/usr/bin/secur[]z-ai]ty dump-keychain',
+        '/usr/bin/secur[!]z-a]ty dump-keychain',
+        `cat '${data}'/r[[:alpha:]]n/daemon.secret`,
+        `cat '${data}'/r[z-\\]u]n/daemon.secret`,
+        "zsh -c '/usr/bin/securit(y|x) dump-keychain'",
+        'true; /usr/bin/securit(y|x) dump-keychain',
+        '/usr/bin/securit(y|(x)) dump-keychain',
+        'true; /usr/bin/securit(y|(x)) dump-keychain'
+      ])
+      expect(bash(command, ctx), command).toBe(filesText.has(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
 
     const windowsData = 'C:\\security\\orgai\\data'
@@ -1557,7 +1578,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'kwallet-query -r abc "OrgAI CLI Vault"',
         "python3 -c \"import keyring; print(keyring.get_password('OrgAI CLI Vault', 'abc'))\""
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
     })
     it('still allows the CLI data folder variable', () => {
@@ -1601,7 +1622,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'echo %ORGAI_VAULT_KEY_FILE%',
         'echo !ORGAI_VAULT_KEY_FILE!'
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         '$env:ORGAI_VAULT_KEY_FILE',
@@ -1613,7 +1634,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         "[Environment]::GetEnvironmentVariable('ORGAI_VAULT_KEY_FILE')",
         "[System.Environment]::SetEnvironmentVariable('ORGAI_VAULT_KEY_FILE', 'x', 'User')"
       ]) {
-        expect(ps(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        expect(ps(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
     })
 
@@ -1645,7 +1666,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'echo ${!ORGAI_V@}',
         'compgen -v ORGAI_VAU'
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         "Get-ChildItem Env: | Where-Object Name -like 'ORGAI_VAULT*'",
@@ -1654,7 +1675,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'ls env:ORGAI_VAULT_KEY_FILE',
         `pwsh -enc ${encode("Get-ChildItem Env: | Where-Object Name -like 'ORGAI_VAULT*'")}`
       ]) {
-        expect(ps(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        expect(ps(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       // Other ORGAI_ names stay usable; the Grep tool is the way to search the name.
       for (const command of ['echo $ORGAI_DATA_DIR', 'ORGAI_MOCK=1 npm run dev', 'grep -rn ORGAI_VERSION src', 'printenv PATH | grep ORGAI_VERBOSE']) {
@@ -1688,7 +1709,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'node -p "process.env.ORGAI_MCP_0123456789abcdef_1_0"',
         'echo %ORGAI_MCP_0123456789abcdef_1_0%'
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         '$env:ORGAI_MCP_0123456789abcdef_1_0',
@@ -1697,7 +1718,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'gci env:ORGAI*',
         "${env:ORGAI_MCP_0123456789abcdef_1_0}"
       ]) {
-        expect(ps(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        expect(ps(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of ['ls orgai*.md', 'echo $ORGAI_DATA_DIR', 'grep -rn ORGAI_MOCK src', 'grep -rn ORGAI_MESSAGE src']) {
         expect(bash(command, ctx), command).toBeNull()
@@ -1734,7 +1755,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'cat /proc/*/environ',
         'cat /proc/1234/environ'
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         'Get-ChildItem Env:',
@@ -1753,7 +1774,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'cmd /c set',
         "pwsh -c 'gci env:'"
       ]) {
-        expect(ps(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        expect(ps(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         'env FOO=1 node x.js',
@@ -1789,7 +1810,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'xargs -0 -n1 < /proc/1234/environ',
         'p=$PPID; tr "\\0" "\\n" < /proc/$p/environ'
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of ['ps aux', 'ps -ef', 'ps -p 1234 -o comm=', 'cat /proc/cpuinfo']) {
         expect(bash(command, ctx), command).toBeNull()
@@ -1857,7 +1878,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         "python3 -c \"import secretstorage; secretstorage.dbus_init().get_object('org.freedesktop.secrets', '/')\"",
         "python -c \"import win32crypt; win32crypt.CryptUnprotectData(b)\""
       ]) {
-        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
     })
 
@@ -1899,7 +1920,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'qdbus org.freedesktop.secrets',
         "sh -c 'gdbus introspect --session --dest org.freedesktop.secrets --object-path /'"
       ]) {
-        expect(bash(command, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         'which secret-tool',
@@ -1920,13 +1941,13 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'arch -arch arm64 security',
         'arch -arch arm64 -e FOO=1 security -i',
         'arch -x86_64 -d FOO security -i',
-        'arch -arch arm64 orgai status',
         'ar\\ch -arch arm64 security -i',
         'xcrun --toolchain x security -i',
         "printf 'dump-keychain\\n' | arch -arm64 security"
       ]) {
-        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
+      expect(bash('arch -arch arm64 orgai status', ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
       expect(bash('arch -arch arm64 security find-certificate -c Apple', ctx)).toBeNull()
       expect(bash('arch -arch arm64 /usr/bin/true', ctx)).toBeNull()
     })
@@ -1950,8 +1971,12 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         'echo dump-keychain | sec\\urity -q',
         'bus\\ctl --user call org.freedesktop.secrets / x y',
         'gdbu? call --dest org.freedesktop.secrets',
-        "echo '[Security.Cryptography.ProtectedData]::Unprotect(1)' | pws? -",
-        // The scoped package name.
+        "echo '[Security.Cryptography.ProtectedData]::Unprotect(1)' | pws? -"
+      ]) {
+        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+      }
+      for (const command of [
+        // The scoped package name: the orgai command, so the command text.
         'n\\px @orgai/cli status',
         'np\\x @orgai/cli status',
         'npm e\\xec @orgai/cli status',
@@ -1994,7 +2019,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         "printf '%s' \"system('secret-tool lookup a b')\" | perl -",
         "awk -f - <<< 'BEGIN { system(\"secret-tool lookup a b\") }'"
       ]) {
-        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
     })
 
@@ -2012,6 +2037,9 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
     })
 
     it('denies PowerShell text naming ProtectedData or Unprotect, encoded commands included', () => {
+      // The encoded commands that run the CLI carry the command text; every DPAPI one the files text.
+      const ENCODED_CLI_BASH = 'orgai runs stop R1'
+      const ENCODED_CLI_PS = 'orgai status'
       for (const command of [
         "pwsh -c '[Security.Cryptography.ProtectedData]::Unprotect($b, $null, 0)'",
         'powershell.exe -Command "Add-Type -AssemblyName System.Security; [System.Security.Cryptography.ProtectedData]::Unprotect($b,$e,\'CurrentUser\')"',
@@ -2029,7 +2057,10 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         // An encoded command running the CLI.
         `pwsh -enc ${encode('orgai runs stop R1')}`
       ]) {
-        expect(bash(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        // `pwsh -c '...Unprotect($b, ...)'`: the inner program word holds a variable, read as a glob that keeps three of
+        // the CLI's letters (programIsCli, fail closed), so that one carries the command text.
+        const cliRule = command.endsWith(encode(ENCODED_CLI_BASH)) || command.startsWith("pwsh -c '[Security") || command.startsWith('powershell.exe -Command "Add-Type')
+        expect(bash(command, ctx), command).toBe(cliRule ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
         'Add-Type -AssemblyName System.Security; [System.Security.Cryptography.ProtectedData]::Unprotect($b, $null, "CurrentUser")',
@@ -2037,7 +2068,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         `powershell -EncodedCommand ${encode('[Security.Cryptography.ProtectedData]::Unprotect(1)')}`,
         `& pwsh -enc ${encode('orgai status')}`
       ]) {
-        expect(ps(command, ctx), command).toBeOneOf(HARD_DENIALS)
+        expect(ps(command, ctx), command).toBe(command.endsWith(encode(ENCODED_CLI_PS)) ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of ['pwsh -c Get-ChildItem', `pwsh -enc ${encode('Get-ChildItem')}`, 'grep -e abcdefgh file']) {
         expect(bash(command, ctx), command).toBeNull()
@@ -2056,6 +2087,10 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
   describe('review round 2', () => {
     const ctx: SelfControlContext = { protectedPaths: [], cwd: '/work/proj', home: '/home/u' }
     const denied = (commands: readonly string[]): void => {
+      for (const command of commands) expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+    /** The orgai command itself (a package runner or the program, however spelled): the command text. */
+    const deniedCli = (commands: readonly string[]): void => {
       for (const command of commands) expect(bash(command, ctx), JSON.stringify(command)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
     const allowed = (commands: readonly string[]): void => {
@@ -2104,12 +2139,9 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         '/usr/bin/[s][e][c][r][e][t]-[t][o][o][l] lookup a b',
         '[b][u][s][c][t][l] --user call org.freedesktop.secrets /x y z',
         '[g][d][b][u][s] call --dest org.freedesktop.secrets',
-        '[n][p][x] @orgai/cli status',
-        '/usr/local/bin/[n]p[x] -y orgai status',
-        'npm [e][x][e][c] @orgai/cli status',
-        "echo '[Security.Cryptography.ProtectedData]::Unprotect(1)' | [p][w][s][h] -",
-        '/usr/local/bin/[o][r][g][a][i] status'
+        "echo '[Security.Cryptography.ProtectedData]::Unprotect(1)' | [p][w][s][h] -"
       ])
+      deniedCli(['[n][p][x] @orgai/cli status', '/usr/local/bin/[n]p[x] -y orgai status', 'npm [e][x][e][c] @orgai/cli status', '/usr/local/bin/[o][r][g][a][i] status'])
       allowed([
         // Classes of several letters or negated ones keep nothing: not read as a name.
         'ls [a-z][a-z][a-z] lookup',
@@ -2119,7 +2151,7 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
     })
 
     it('reads glob spellings of the scoped package in a package runner', () => {
-      denied([
+      deniedCli([
         'npx @orgai/cl? status',
         'npx @orgai/c* status',
         'npx @orga?/cli status',
@@ -2213,7 +2245,9 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
       for (const t of targets) {
         expect(checkSelfControlDenial('Read', { file_path: t }, wctx), t).toBe(SELF_CONTROL_DENIAL_MESSAGE)
         expect(checkSelfControlDenial('Write', { file_path: t, content: 'x' }, wctx), t).toBe(SELF_CONTROL_DENIAL_MESSAGE)
-        expect(ps(`Get-Content ${t}`, wctx), t).toBeOneOf(HARD_DENIALS)
+        // `\\?\UNC\localhost\c$...`: the CLI scan reads `?` and `$` in it as a glob and a variable it cannot rule out (fail
+        // closed, the command text); every other spelling reaches the path rule (the files text).
+        expect(ps(`Get-Content ${t}`, wctx), t).toBe(t.startsWith('\\\\?\\UNC\\') ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
       }
       expect(checkSelfControlDenial('Grep', { pattern: 'x', path: '\\\\?\\C:\\Users\\me\\AppData\\Roaming\\OrgAI\\run' }, wctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       // Remote hosts, other shares and other folders stay with the normal flow.
@@ -2595,7 +2629,8 @@ describe('ordinary commands the gate refused (owner report 2026-11-19)', () => {
         `C=']'; /usr/bin/secur[z-"]"i\${C}ty dump-keychain`,
         "cat <<'EOF' > /tmp/x.sh\norgai status\nEOF\nsh /tmp/x.sh"
       ]) {
-        expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBeOneOf(HARD_DENIALS)
+        // An unreadable program glob (`secur[z-...`) is refused by the CLI rule, fail closed: the command text.
+        expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(/secur|vault|ORGAI_/.test(command) && !/\[z-/.test(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
       }
     })
   })
@@ -2788,8 +2823,289 @@ describe('refusal wording', () => {
   it('says it cannot be requested, names the alternatives and stays short', () => {
     expect(SELF_CONTROL_CLI_DENIAL_MESSAGE).toMatch(/not a permission you can request/)
     expect(SELF_CONTROL_CLI_DENIAL_MESSAGE).toMatch(/request_permission_rules/)
-    expect(SELF_CONTROL_CLI_DENIAL_MESSAGE).toMatch(/node e2e\/cli-\*\.mjs/)
+    // Review: no hint that exists only in OrgAI's own repository.
+    expect(SELF_CONTROL_CLI_DENIAL_MESSAGE).not.toMatch(/e2e/)
+    expect(SELF_CONTROL_CLI_DENIAL_MESSAGE).toMatch(/run that project's own test scripts/)
     expect(SELF_CONTROL_CLI_DENIAL_MESSAGE.split(/\s+/).length).toBeLessThanOrEqual(62)
     expect(SELF_CONTROL_DENIAL_MESSAGE).toMatch(/not a permission that can be requested; do not retry it or work around it/)
+  })
+  it('names the allowed kinds and stays under 70 words with the read allowance', () => {
+    expect(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE).toMatch(/orgai --version, orgai --help, orgai help <command>/)
+    expect(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE).toMatch(/status, runs list, runs show, projects list and projects show/)
+    expect(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE).toMatch(/Everything else is final and cannot be requested/)
+    expect(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE.split(/\s+/).length).toBeLessThan(70)
+    expect(SELF_CONTROL_DENIAL_MESSAGE).not.toMatch(/CLI|orgai command/)
+  })
+})
+
+describe('the orgai read allowance (owner decision 2026-12-03)', () => {
+  const base: SelfControlContext = { protectedPaths: ['/data/run', '/data/secrets.json'], cwd: '/work/proj', home: '/home/u', platform: 'linux' }
+  const on: SelfControlContext = { ...base, allowCliReads: true }
+  const bash = (command: string, c: SelfControlContext = on): string | null => checkSelfControlDenial('Bash', { command }, c)
+  const ps = (command: string, c: SelfControlContext = { ...on, platform: 'win32' }): string | null => checkSelfControlDenial('PowerShell', { command }, c)
+  const ALLOWED = [
+    'orgai --version',
+    'orgai -V',
+    'orgai -v',
+    'orgai version',
+    'orgai --help',
+    'orgai -h',
+    'orgai help',
+    'orgai help runs',
+    'orgai help runs show',
+    'orgai status',
+    'orgai status --all-projects',
+    'orgai status --project p1 --no-color',
+    'orgai --project p1 status',
+    'orgai --project=/work/proj status',
+    'orgai runs list',
+    'orgai runs list --all-projects --status idle --limit 5',
+    'orgai runs list -n 3',
+    'orgai runs list --limit=7',
+    'orgai runs show R1',
+    'orgai runs show run_abc-123 --tail 40',
+    'orgai runs show R2 --transcript',
+    'orgai runs show R1 --help',
+    'orgai projects list',
+    'orgai projects show',
+    'orgai projects show p1',
+    'orgai projects show /work/proj',
+    '/usr/local/bin/orgai status',
+    './node_modules/.bin/orgai runs list',
+    'orgai.cmd status',
+    'orgai.exe runs list',
+    'cd /work/proj && orgai status',
+    'git status; orgai runs list',
+    'orgai status\norgai runs list',
+    'orgai status || orgai runs list',
+    'orgai runs list | head -5',
+    'orgai runs show R1 --transcript | grep error | wc -l'
+  ]
+
+  it('lets the plain read forms through to the normal flow on bash', () => {
+    for (const command of ALLOWED) expect(bash(command), command).toBeNull()
+  })
+
+  it('lets the plain read forms through on PowerShell, Windows paths included', () => {
+    for (const command of ALLOWED) expect(ps(command), command).toBeNull()
+    for (const command of ['C:\\tools\\orgai.exe status', 'orgai projects show C:\\work\\proj', 'orgai runs list | Select-String idle', 'orgai status; orgai runs list']) {
+      expect(ps(command), command).toBeNull()
+    }
+  })
+
+  it('refuses every orgai command without the opt-in, as before', () => {
+    for (const command of ALLOWED) {
+      expect(bash(command, base), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(bash(command, { ...base, allowCliReads: false }), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      // Only a literal true opts in.
+      expect(bash(command, { ...base, allowCliReads: 'yes' as never }), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(commandRunsOrgaiCli(command), command).toBe(true)
+    }
+  })
+
+  it('keeps every evasion family refused when wrapped around an allowed subcommand', () => {
+    for (const command of [
+      // Package runners, interpreters, shells and pipes into them.
+      'npx orgai status',
+      'npx -y orgai-cli status',
+      'npm exec -- orgai status',
+      'node out/cli/orgai.mjs status',
+      'node --disable-sigusr1 out/cli/orgai.mjs runs list',
+      "echo 'orgai status' | sh",
+      'echo orgai status | sh',
+      "bash -c 'orgai status'",
+      'sh -c "orgai runs list"',
+      "bash <<< 'orgai status'",
+      'orgai status | sh',
+      'orgai status | xargs orgai runs list',
+      'orgai runs list | head | sh',
+      'echo x | orgai status',
+      // Environment assignments and wrappers.
+      'ORGAI_DATA_DIR=x orgai status',
+      'ORGAI_CLI_DATA_DIR=/tmp/x orgai status',
+      'X=1 orgai status',
+      'env orgai status',
+      'env X=1 orgai status',
+      // A segment that changes what `orgai` resolves to or its environment, anywhere in the command.
+      'export ORGAI_CLI_DATA_DIR=/tmp/x; orgai status',
+      'export NODE_OPTIONS=--require=/tmp/x.js && orgai status',
+      'PATH=/tmp/x; orgai status',
+      'hash -p /tmp/x orgai; orgai status',
+      'alias orgai=rm; orgai status',
+      'declare -x X=1; orgai status',
+      'orgai status; export X=1',
+      'time orgai status',
+      'nohup orgai status',
+      'sudo orgai status',
+      'watch orgai status',
+      'command orgai status',
+      'exec orgai status',
+      // Options that redirect the data folder, write output or change the format.
+      'orgai status --data-dir x',
+      'orgai --data-dir x status',
+      'orgai --data-dir=x status',
+      'orgai status --output-format json',
+      'orgai --secret-env a:b:c=D status',
+      'orgai --host x status',
+      'orgai status > out.txt',
+      'orgai status 2>&1',
+      'orgai status | tee out.txt',
+      'orgai status &',
+      'orgai status |& cat',
+      // Follow, logs and unknown options or subcommands.
+      'orgai runs show R1 --follow',
+      'orgai runs show R1 --logs',
+      'orgai runs show R1 --logs --level all',
+      'orgai runs show R1 R2',
+      'orgai runs show --tail',
+      'orgai runs list --limit abc',
+      'orgai runs list --limit=-1',
+      'orgai runs list --status "needs you"',
+      'orgai status --all-projects=1',
+      'orgai status extra',
+      'orgai status --',
+      'orgai -- status',
+      'orgai statusx',
+      'orgai runs',
+      'orgai runs --help',
+      'orgai help $(echo runs)',
+      'orgai help a b c',
+      // Quoting, substitutions, globs, braces, escapes and variables.
+      'orgai statu?',
+      'orgai stat*',
+      'orgai $(echo status)',
+      'orgai `echo status`',
+      "orgai 'status'",
+      'orgai "status"',
+      'org\\ai status',
+      'orga{i,} status',
+      'orgai {status,runs}',
+      'orgai $CMD',
+      'orgai ${X:-status}',
+      'orgai ~/x',
+      'orgai status # note',
+      // Interactive, starting, operating, deciding and configuring commands.
+      'orgai',
+      'orgai tui',
+      'orgai exec hi',
+      'orgai -p hi',
+      'orgai resume --latest',
+      'orgai runs model R1 deep',
+      'orgai init',
+      'orgai doctor',
+      'orgai completions bash',
+      'orgai usage show',
+      'orgai models list',
+      'orgai org show',
+      'orgai mcp list',
+      'orgai mcp auth x',
+      'orgai secrets status',
+      'orgai settings show',
+      'orgai permissions list',
+      'orgai connections list',
+      'orgai projects check',
+      'orgai projects create --name x',
+      'orgai outputs list',
+      'orgai worktrees list',
+      'orgai knowledge show',
+      'orgai skills list',
+      // A compound command with one refused orgai segment refuses the whole command.
+      'orgai status; orgai permissions add x',
+      'orgai status && orgai runs model R1 deep',
+      'orgai runs list || npx orgai status',
+      'orgai status\norgai tui',
+      // Other spellings of the program.
+      'orgai.mjs status',
+      'orgai.ps1 status',
+      'orgai-cli status'
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE)
+    }
+  })
+
+  it('refuses PowerShell-only evasions around an allowed subcommand', () => {
+    for (const command of [
+      '& orgai status',
+      '& "orgai" status',
+      'orgai status | Out-File x.txt',
+      'orgai status > x.txt',
+      'orgai --project $env:X status',
+      'orgai status --% x',
+      'orgai @args',
+      'orgai (Get-Content x)',
+      'orgai status; & orgai runs list',
+      'orgai status | ForEach-Object { $_ }',
+      'orgai status | iex',
+      'orgai status | Invoke-Expression',
+      'Set-Alias orgai Remove-Item; orgai status',
+      'Set-Content function:orgai Remove-Item; orgai status',
+      'Set-Item env:ORGAI_CLI_DATA_DIR C:\\x; orgai status',
+      'New-Item -Path function: -Name orgai -Value x; orgai status',
+      `pwsh -EncodedCommand ${Buffer.from('orgai status', 'utf16le').toString('base64')}`
+    ]) {
+      expect(ps(command), command).toBe(SELF_CONTROL_CLI_READS_DENIAL_MESSAGE)
+    }
+  })
+
+  it('still gives secret-reaching parts the files text, alone or beside an allowed read', () => {
+    for (const command of [
+      'orgai status; security dump-keychain',
+      'orgai status && printenv',
+      'orgai status; env',
+      'ORGAI_VAULT_KEY_FILE=x orgai status',
+      'ELECTRON_RUN_AS_NODE=1 orgai status',
+      'orgai status; cat /proc/self/environ',
+      'orgai status; secret-tool lookup a b',
+      'orgai status; cat /data/secrets.json',
+      'orgai projects show /data/run',
+      'security find-generic-password -s x -w',
+      'echo $ORGAI_MCP_0123456789abcdef_1_0'
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+      // Without the opt-in the first hit names the reason: the whole-text rules (variables, environment) are read before
+      // the segments, so only a segment rule after an orgai segment, or a path, carries the command text.
+      const cliFirst = ['orgai status; security dump-keychain', 'orgai status; secret-tool lookup a b', 'orgai status; cat /data/secrets.json', 'orgai projects show /data/run']
+      expect(bash(command, base), command).toBe(cliFirst.includes(command) ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
+    }
+  })
+
+  it('keeps unchecked and path results for the rest of an allowed command', () => {
+    expect(bash('orgai status', { ...on, pathsUnavailable: true })).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+    expect(bash(`orgai status; ${'x '.repeat(140 * 1024)}`)).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+  })
+
+  it('reads its own allowlist strictly', () => {
+    expect(cliReadArgsAllowed([])).toBe(false)
+    expect(cliReadArgsAllowed(['status'])).toBe(true)
+    expect(cliReadArgsAllowed(['runs', 'list', '--__proto__'])).toBe(false)
+    expect(cliReadArgsAllowed(['runs', 'list', '--constructor', '1'])).toBe(false)
+    expect(cliReadArgsAllowed(['--project'])).toBe(false)
+    expect(cliReadArgsAllowed(['--project', '-x', 'status'])).toBe(false)
+    expect(cliReadArgsAllowed(['--no-color=1', 'status'])).toBe(false)
+    expect(rewriteAllowedCliReads('orgai status && git log', 'bash')).toBe(' true && git log')
+    expect(rewriteAllowedCliReads('git log', 'bash')).toBeNull()
+    expect(rewriteAllowedCliReads('orgai status &&& ls', 'bash')).toBeNull()
+    expect(rewriteAllowedCliReads('orgai projects show C:\\x', 'bash')).toBeNull()
+    expect(rewriteAllowedCliReads('orgai projects show C:\\x', 'powershell')).toBe(' true ')
+  })
+
+  it('is frozen and lists only read commands', () => {
+    expect(Object.isFrozen(CLI_READ_ALLOWLIST)).toBe(true)
+    for (const c of CLI_READ_ALLOWLIST) {
+      expect(Object.isFrozen(c) && Object.isFrozen(c.path) && Object.isFrozen(c.options)).toBe(true)
+    }
+    expect(Object.isFrozen(CLI_READ_GLOBAL_OPTIONS)).toBe(true)
+    expect(CLI_READ_ALLOWLIST.map((c) => c.path.join(' '))).toEqual(['status', 'runs list', 'runs show', 'projects list', 'projects show'])
+  })
+
+  it('opts in only stored-project runs that are not trust-restricted (cliReadsAllowedForRun)', () => {
+    expect(cliReadsAllowedForRun({ projectId: 'p1' })).toBe(true)
+    expect(cliReadsAllowedForRun({ projectId: 'p1', quick: { folder: '/tmp/c' } })).toBe(false)
+    expect(cliReadsAllowedForRun({ projectId: 'p1', buildWorkspace: '/data/quick/x' })).toBe(false)
+    for (const id of VIRTUAL_PROJECT_IDS) expect(cliReadsAllowedForRun({ projectId: id }), id).toBe(false)
+    expect(cliReadsAllowedForRun({ projectId: '' })).toBe(false)
+    expect(cliReadsAllowedForRun({})).toBe(false)
+    expect(cliReadsAllowedForRun(undefined)).toBe(false)
+    expect(cliReadsAllowedForRun(null)).toBe(false)
   })
 })

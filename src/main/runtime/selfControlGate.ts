@@ -113,10 +113,25 @@
  * from a list) or a list headed by a wrapper not in ARGV_RUNNERS / programIndex; a program word that is all wildcards (`/usr/bin/????????`) or a class of several letters is
  * not read as a custodian name; a UNC path to this computer under its own host name (`\\MYPC\c$`) is not mapped; the
  * keyring service name passed through a variable or built by code at run time is not seen.
+ *
+ * Read allowance (owner decision 2026-12-03; docs/agent-notes/cli-host.md, cli-spec 3.4 "Amended 2026-12"): a run whose
+ * adapter passes SelfControlContext.allowCliReads (cliReadsAllowedForRun: never trust-restricted or Chat runs) may run
+ * `orgai --version` / `--help` / `help [topic]` and the frozen CLI_READ_ALLOWLIST (status, runs list, runs show,
+ * projects list, projects show; each reads the CLI's saved files, never a host) in their plainest form. The gate then
+ * returns null and the normal permission flow decides; it never allows anything itself. rewriteAllowedCliReads reads
+ * the whole command strictly (no quote, expansion, glob, brace, redirect or lone `&`; no segment that sets the
+ * environment, an alias, a hash entry or a function), refuses unless every segment
+ * starting with the CLI program is allowed, not piped into and piping only into plain filters, replaces those segments
+ * with `true` and the whole gate (CLI and secret scans) runs again on the result; the path scan still reads the command
+ * as given. Every other spelling (package runners, interpreters, `sh -c`, pipes into a shell, here-strings,
+ * substitutions, globs, escapes, variables, assignment prefixes or `env`, wrappers such as `time` / `watch`) stays
+ * refused as before. Refusals then carry SELF_CONTROL_CLI_READS_DENIAL_MESSAGE; without the opt-in,
+ * SELF_CONTROL_CLI_DENIAL_MESSAGE. Secret-reaching hits (cliScan 'secret') carry SELF_CONTROL_DENIAL_MESSAGE.
  */
 import { join, posix, resolve, win32 } from 'node:path'
 import { canonicalDeepThisTurn } from './realPathTurn'
 import { LEGACY_SECRETS_FILE, VAULT_FILE } from '../store/vaultTypes'
+import { isVirtualProjectId } from '../../shared/types'
 import {
   classTest,
   commandControlScan,
@@ -134,19 +149,29 @@ type GlobMatcher = { test(s: string): boolean }
 import { segmentWords } from './ruleMatch'
 
 /**
- * The denial for OrgAI's control and secret files (and the other non-CLI hits: DPAPI text, protected paths). The last
- * sentence tells the model the refusal is final: no permission request, no retry, no other route.
+ * The denial for OrgAI's control and secret files and every other non-CLI hit (cliScan 'secret': key custodian tools,
+ * ORGAI_VAULT_* / ORGAI_MCP_* words, environment dumps, /proc/<x>/environ, ELECTRON_RUN_AS_NODE; PowerShell DPAPI text;
+ * protected paths). The last sentence tells the model the refusal is final: no permission request, no retry, no other
+ * route.
  */
 export const SELF_CONTROL_DENIAL_MESSAGE =
-  "OrgAI: Agent tools may not invoke the OrgAI CLI or access OrgAI's internal control and secret files. This is not a permission that can be requested; do not retry it or work around it."
+  "OrgAI: Agent tools may not open OrgAI's control and secret files or reach its stored secrets (key stores, vault variables, environment listings). This is not a permission that can be requested; do not retry it or work around it."
 
 /**
- * The denial for a shell command that runs the orgai command (cliScan 'runs'). It says what to do instead, so an agent
- * stops trying: the command is never available, no permission request helps, and the OrgAI tools already in hand do
- * what the command does for a person.
+ * The denial for a shell command that runs the orgai command (cliScan 'cli') in a run without the read allowance
+ * (SelfControlContext.allowCliReads unset: trust-restricted and Chat runs, and every adapter until it opts in). It says
+ * what to do instead, so an agent stops trying: no permission request helps, and the OrgAI tools already in hand do what
+ * the command does for a person.
  */
 export const SELF_CONTROL_CLI_DENIAL_MESSAGE =
-  "OrgAI: Agents cannot run the orgai command, in any form. This is not a permission you can request: do not call request_permission_rules, retry, or reach it another way. Use your OrgAI tools instead (plan, permission, MCP, skill, schedule, output). To test OrgAI's own CLI in its repository, run its test scripts (unit tests, node e2e/cli-*.mjs), which start the CLI themselves."
+  "OrgAI: Agents in this run cannot run the orgai command. This is not a permission you can request: do not call request_permission_rules, retry, or reach it another way. Use your OrgAI tools instead (plan, permission, MCP, skill, schedule, output). To test a CLI in its own repository, run that project's own test scripts."
+
+/**
+ * The denial for an orgai command outside the read allowlist in a run that has the allowance (allowCliReads, owner
+ * decision 2026-12-03): which plain forms pass, and that everything else is final. Under 70 words.
+ */
+export const SELF_CONTROL_CLI_READS_DENIAL_MESSAGE =
+  'OrgAI: This orgai command was refused. Agents may run only plain forms of orgai --version, orgai --help, orgai help <command> and the read-only orgai status, runs list, runs show, projects list and projects show: no wrapper, variable, quote, redirect or other option. Everything else is final and cannot be requested; use your OrgAI tools to start, steer, approve or configure.'
 
 /**
  * The denial for a shell command the gate could not check (a scan limit, an internal error, or a run whose protected
@@ -225,6 +250,24 @@ export interface SelfControlContext {
    * SELF_CONTROL_UNCHECKED_MESSAGE (the orgai command check still runs first). File tools are left to the normal flow.
    */
   pathsUnavailable?: boolean
+  /**
+   * Owner decision 2026-12-03: the run may run the plain read-only orgai commands of CLI_READ_ALLOWLIST (plus version
+   * and help). They then fall through to the normal permission flow (the gate never allows anything itself). Only a
+   * literal `true` opts in; missing or false refuses every orgai command as before. Adapters pass
+   * cliReadsAllowedForRun(ctx.run), which is false for trust-restricted and Chat runs.
+   */
+  allowCliReads?: boolean
+}
+
+/**
+ * Whether a run may have the orgai read allowance (SelfControlContext.allowCliReads): a stored project's run only, never a
+ * trust-restricted one (Chat / quick runs, MCP and Skill build sessions: quick or buildWorkspace) and never a run on a
+ * virtual project (the assistants). Missing data refuses.
+ */
+export function cliReadsAllowedForRun(run: { quick?: unknown; buildWorkspace?: unknown; projectId?: unknown } | undefined | null): boolean {
+  if (!run || typeof run.projectId !== 'string' || run.projectId === '') return false
+  if (run.quick || typeof run.buildWorkspace === 'string') return false
+  return !isVirtualProjectId(run.projectId)
 }
 
 /**
@@ -1085,7 +1128,18 @@ function referencesVaultEnv(text: string): boolean {
 }
 
 /** Segments read so far; `limited` once MAX_SEGMENTS or MAX_NEST cut the scan short. */
-type CliBudget = { n: number; limited: boolean }
+/**
+ * `secret`: the hit that ended the scan was not the orgai command but a key custodian, a vault / MCP variable word, an
+ * environment dump, /proc/<x>/environ or ELECTRON_RUN_AS_NODE (cliScan 'secret', SELF_CONTROL_DENIAL_MESSAGE). Set only
+ * where such a rule answers true; the first true ends every scan, so it names that hit.
+ */
+type CliBudget = { n: number; limited: boolean; secret?: boolean }
+
+/** Marks the scan's hit as a secret-reaching one (CliBudget.secret) and answers true. */
+function secretHit(budget: CliBudget): true {
+  budget.secret = true
+  return true
+}
 
 function binName(word: string): string {
   return (word.split(/[\\/]/).pop() ?? word).toLowerCase()
@@ -2070,7 +2124,7 @@ function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget,
     if (textRunsCli(t, depth + 1, budget, check)) return true
   }
   // Wave 7: the vault key's custodian tools (security, secret-tool, D-Bus clients, PowerShell DPAPI).
-  if (custodianCall(words, at)) return true
+  if (custodianCall(words, at)) return secretHit(budget)
   const prog = words[at]
   if (prog === undefined) return false
   if (programIsCli(prog, check)) return true
@@ -2704,19 +2758,21 @@ function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliC
     const words = segmentWords(seg.text)
     const program = words[programIndex(words)]
     if (program && hasShellGlobGroup(program)) {
-      if (wordMayBe(program, [...SECURITY, ...CLI_FILE_NAMES])) return true
+      // A group glob that may stand for either name is read as the custodian (the files text); both refuse.
+      if (wordMayBe(program, SECURITY)) return secretHit(budget)
+      if (wordMayBe(program, CLI_FILE_NAMES)) return true
     }
   }
-  if (ELECTRON_AS_NODE_PS.some((re) => re.test(text))) return true
+  if (ELECTRON_AS_NODE_PS.some((re) => re.test(text))) return secretHit(budget)
   // Wave 7: any word referencing ORGAI_VAULT_*, quoted or not (it may be handed to a shell).
-  if (referencesVaultEnv(text)) return true
-  if (readsProcessEnvironment(text)) return true
-  if (dumpsEnvironment(text)) return true
+  if (referencesVaultEnv(text)) return secretHit(budget)
+  if (readsProcessEnvironment(text)) return secretHit(budget)
+  if (dumpsEnvironment(text)) return secretHit(budget)
   const plain = unquoted(text)
-  if (/\bsetx\s+ELECTRON_RUN_AS_NODE\b/i.test(plain)) return true
-  for (const segment of cliSegments(plain)) if (assignsElectronAsNode(segment.text)) return true
+  if (/\bsetx\s+ELECTRON_RUN_AS_NODE\b/i.test(plain)) return secretHit(budget)
+  for (const segment of cliSegments(plain)) if (assignsElectronAsNode(segment.text)) return secretHit(budget)
   // Wave 7: code run by an interpreter (inline, piped or a here-document) that calls a key custodian tool.
-  if (codeNamesCustodian(text) && custodianCodeRuns(text)) return true
+  if (codeNamesCustodian(text) && custodianCodeRuns(text)) return secretHit(budget)
   // A second pass keeps brace expansions whole (`<Resources>/bin/orga{i,} status`) when there are any.
   // zsh glob qualifiers run code: `*(e:'orgai status':)`, `*(+orgai)` (PR 47 review).
   const qualifiers = text.includes('(') ? zshQualifierTexts(text) : []
@@ -2751,8 +2807,8 @@ function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliC
         // Wave 7: `security` reading its commands from a pipe; PowerShell reading DPAPI code from one.
         if (seg.pipeIn) {
           const reader = segmentProgramWord(seg.text)
-          if (reader !== undefined && wordMayBe(reader, SECURITY)) return true
-          if (reader !== undefined && wordMayBe(reader, POWERSHELLS) && dpapiBefore(k)) return true
+          if (reader !== undefined && wordMayBe(reader, SECURITY)) return secretHit(budget)
+          if (reader !== undefined && wordMayBe(reader, POWERSHELLS) && dpapiBefore(k)) return secretHit(budget)
         }
       }
       for (const seg of segments) checkedEarlier.add(seg.text)
@@ -2857,8 +2913,12 @@ function shellHasScriptFile(rest: readonly string[]): boolean {
 
 type CliScanOptions = { cwd?: string; cliRoots?: readonly string[]; platform?: NodeJS.Platform; shell?: 'bash' | 'powershell'; original?: string }
 
-/** 'runs' when a shell command runs the OrgAI CLI, 'limit' when the scan stopped before reading all of it, else null. */
-function cliScan(command: string, opts: CliScanOptions): 'runs' | 'limit' | null {
+/**
+ * 'cli' when a shell command runs the OrgAI CLI, 'secret' when it reaches a key custodian, a vault / MCP variable, the
+ * environment or ELECTRON_RUN_AS_NODE (CliBudget.secret), 'limit' when the scan stopped before reading all of it, else
+ * null.
+ */
+function cliScan(command: string, opts: CliScanOptions): 'cli' | 'secret' | 'limit' | null {
   if (typeof command !== 'string' || !command.trim()) return null
   // The path scan's 256 KB limit applies here too, before any reading (PR 47 review).
   if (command.length > MAX_CLI_SCAN_CHARS) return 'limit'
@@ -2866,7 +2926,185 @@ function cliScan(command: string, opts: CliScanOptions): 'runs' | 'limit' | null
   if (readingLeftOpen(opts.original ?? command, opts.shell ?? 'bash')) return 'limit'
   const budget: CliBudget = { n: 0, limited: false }
   const runs = textRunsCli(command, 0, budget, { cwd: opts.cwd, roots: opts.cliRoots ?? configuredCliRoots, platform: opts.platform ?? process.platform })
-  return budget.limited ? 'limit' : runs ? 'runs' : null
+  return budget.limited ? 'limit' : runs ? (budget.secret ? 'secret' : 'cli') : null
+}
+
+// ---------- The orgai read allowance (owner decision 2026-12-03) ----------
+
+/** How an allowlisted option's value (or a positional word) must look. */
+export type CliReadValue = 'flag' | 'count' | 'word' | 'ref'
+
+/** One read-only orgai command an agent may run when SelfControlContext.allowCliReads is true. */
+export interface CliReadCommand {
+  /** The command words after `orgai` and its global options (`['runs', 'list']`). */
+  readonly path: readonly string[]
+  /** Most positional words after the path (each a 'ref'). */
+  readonly maxPositionals: number
+  /** Option word (with its dashes) -> what follows it. `--help` / `-h` are always allowed. */
+  readonly options: Readonly<Record<string, CliReadValue>>
+}
+
+/**
+ * The frozen read allowlist. Each command answers from the CLI's saved files through openReadSource (never a host: no
+ * socket, no in-process host, no store construction, no migration; src/cli/readOnlyMatrix.test.ts fails when one stops
+ * doing so or loses an option listed here). Left out on purpose: every command that starts an in-process host for a
+ * read (usage, models, org, outputs, worktrees, knowledge, skills, notes, team, mcp, doctor, secrets status,
+ * projects check: the host loads the vault and connections, takes the folder's locks, writes logs and session files and
+ * may probe connections), `runs show --logs` / `--level` (harness log lines), `--output-format` (`runs show` JSON carries
+ * the whole record, logs included), `--data-dir`, `--secret-env`, `completions`, `tui`, `exec`, `resume`, bare `orgai`
+ * and everything that operates, decides or configures.
+ */
+export const CLI_READ_ALLOWLIST: readonly CliReadCommand[] = Object.freeze(
+  [
+    { path: ['status'], maxPositionals: 0, options: { '--all-projects': 'flag' } },
+    { path: ['runs', 'list'], maxPositionals: 0, options: { '--all-projects': 'flag', '--status': 'word', '--limit': 'count', '-n': 'count' } },
+    { path: ['runs', 'show'], maxPositionals: 1, options: { '--tail': 'count', '--transcript': 'flag' } },
+    { path: ['projects', 'list'], maxPositionals: 0, options: {} },
+    { path: ['projects', 'show'], maxPositionals: 1, options: {} }
+  ].map((c) => Object.freeze({ path: Object.freeze([...c.path]), maxPositionals: c.maxPositionals, options: Object.freeze({ ...c.options }) as Readonly<Record<string, CliReadValue>> }))
+)
+
+/** Global options an allowlisted command may carry anywhere (flags.ts splitGlobalFlags reads them first). */
+export const CLI_READ_GLOBAL_OPTIONS: Readonly<Record<string, CliReadValue>> = Object.freeze({ '--no-color': 'flag', '--project': 'ref' })
+
+/** `orgai <word>` alone: version and help (index.ts VERSION_WORDS / HELP_WORDS; `-v` is an unknown option, harmless). */
+export const CLI_VERSION_HELP_WORDS: readonly string[] = Object.freeze(['--version', '-V', '-v', 'version', '--help', '-h', 'help'])
+
+const CLI_READ_VALUE: Readonly<Record<Exclude<CliReadValue, 'flag'>, RegExp>> = {
+  count: /^\d{1,6}$/,
+  word: /^[a-z]{1,16}$/,
+  // A run reference (R3, run_x), a project id or a folder. Never an option, a variable or a glob (the text check below
+  // already refused those characters).
+  ref: /^[A-Za-z0-9_./\\][A-Za-z0-9_.:/\\-]{0,511}$/
+}
+const HELP_TOPIC = /^[a-z][a-z-]{0,31}$/
+
+/**
+ * The only characters a command holding an allowed orgai segment may contain: words, spaces, newlines and the
+ * separators `;`, `&&`, `||`, `|`. No quote, `$`, backtick, glob, brace, bracket, redirect, `~`, `#`, `%`, `!`, `^`,
+ * comma, `@` or parenthesis anywhere, so no expansion, substitution, here-string or redirect can sit in it. Backslash
+ * only in PowerShell (a path separator there; an escape in bash).
+ */
+const CLI_READ_TEXT: Readonly<Record<'bash' | 'powershell', RegExp>> = {
+  bash: /^[A-Za-z0-9 \t\n._/:=;|&-]*$/,
+  powershell: /^[A-Za-z0-9 \t\n._/\\:=;|&-]*$/
+}
+
+/** Programs an allowed orgai segment may pipe into (they never run their input; bare names only). */
+const CLI_READ_PIPE_FILTERS: ReadonlySet<string> = new Set(['head', 'tail', 'grep', 'wc', 'cat', 'findstr', 'select-string', 'sls', 'select-object', 'measure-object', 'out-string'])
+
+/**
+ * Commands that change what the next segment's `orgai` resolves to or the environment it starts with (`export
+ * ORGAI_CLI_DATA_DIR=x; orgai status`, `hash -p <file> orgai`, `Set-Alias`, `Set-Content function:orgai x`): a command
+ * holding one, or a word-0 assignment, in any segment is never read as allowed (bash and PowerShell names, lowercase).
+ */
+const CLI_READ_ENV_CHANGERS: ReadonlySet<string> = new Set([
+  'export', 'set', 'setx', 'declare', 'typeset', 'local', 'readonly', 'env', 'alias', 'hash', 'source', '.', 'enable', 'builtin', 'command',
+  'set-item', 'si', 'new-item', 'ni', 'set-variable', 'sv', 'new-variable', 'nv', 'set-alias', 'sal', 'new-alias', 'nal', 'import-alias', 'ipal',
+  'set-content', 'sc', 'add-content', 'ac', 'import-module', 'ipmo'
+])
+
+/** The program word is the CLI by its literal name: `orgai`, `orgai.exe` or `orgai.cmd`, bare or as a path. */
+function isPlainCliProgram(word: string): boolean {
+  const base = (word.split(/[\\/]/).pop() ?? '').toLowerCase()
+  return base === 'orgai' || base === 'orgai.exe' || base === 'orgai.cmd'
+}
+
+/** The option at args[k] in `table`: null when it is not one, 'bad' when it is malformed, else how many words it takes. */
+function readOption(args: readonly string[], k: number, table: Readonly<Record<string, CliReadValue>>): number | 'bad' | null {
+  const w = args[k]
+  const eq = w.startsWith('--') ? w.indexOf('=') : -1
+  const name = eq === -1 ? w : w.slice(0, eq)
+  if (!Object.hasOwn(table, name)) return null
+  const kind = table[name]
+  if (kind === 'flag') return eq === -1 ? 1 : 'bad'
+  const value = eq !== -1 ? w.slice(eq + 1) : args[k + 1]
+  if (value === undefined || !CLI_READ_VALUE[kind].test(value)) return 'bad'
+  return eq !== -1 ? 1 : 2
+}
+
+/** True when the words after `orgai` are version, help or an allowlisted read command with allowlisted options. */
+export function cliReadArgsAllowed(args: readonly string[]): boolean {
+  // Bare `orgai` starts the terminal UI.
+  if (args.length === 0) return false
+  if (args.length === 1 && CLI_VERSION_HELP_WORDS.includes(args[0])) return true
+  if (args[0] === 'help') return args.length <= 3 && args.slice(1).every((w) => HELP_TOPIC.test(w))
+  // Global options first, from anywhere (as splitGlobalFlags does); every other option is the command's.
+  const rest: string[] = []
+  for (let k = 0; k < args.length; k++) {
+    const g = readOption(args, k, CLI_READ_GLOBAL_OPTIONS)
+    if (g === 'bad') return false
+    if (g === null) rest.push(args[k])
+    else k += g - 1
+  }
+  const entry = CLI_READ_ALLOWLIST.find((c) => c.path.every((w, i) => rest[i] === w))
+  if (!entry) return false
+  let positionals = 0
+  for (let k = entry.path.length; k < rest.length; k++) {
+    const w = rest[k]
+    if (w === '--help' || w === '-h') continue
+    if (w.startsWith('-')) {
+      const o = readOption(rest, k, entry.options)
+      if (o === null || o === 'bad') return false
+      k += o - 1
+      continue
+    }
+    if (++positionals > entry.maxPositionals || !CLI_READ_VALUE.ref.test(w)) return false
+  }
+  return true
+}
+
+/**
+ * The command with every allowed orgai segment replaced by `true`, for a second full scan; null when the command holds an
+ * orgai segment that is not allowed or cannot be read this strictly (fail closed). Only the plainest grammar is read:
+ * the whole text within CLI_READ_TEXT, segments split on `;`, newline, `&&`, `||` and `|` (a lone `&` refuses). An
+ * allowed segment starts with the CLI program word (no assignment prefix, no wrapper), is not fed by a pipe, and pipes
+ * only into CLI_READ_PIPE_FILTERS. Segments that do not start with the CLI are left for the second scan, which refuses
+ * every other way of running it (`npx orgai status`, `env X=1 orgai status`, `sh -c ...`).
+ */
+export function rewriteAllowedCliReads(command: string, shell: 'bash' | 'powershell'): string | null {
+  if (!CLI_READ_TEXT[shell].test(command)) return null
+  const pieces: { text: string; op: string }[] = []
+  let cur = ''
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (ch === ';' || ch === '\n') {
+      pieces.push({ text: cur, op: ch })
+    } else if (ch === '&') {
+      if (command[i + 1] !== '&') return null
+      pieces.push({ text: cur, op: '&&' })
+      i++
+    } else if (ch === '|') {
+      if (command[i + 1] === '|') {
+        pieces.push({ text: cur, op: '||' })
+        i++
+      } else if (command[i + 1] === '&') return null
+      else pieces.push({ text: cur, op: '|' })
+    } else {
+      cur += ch
+      continue
+    }
+    cur = ''
+  }
+  pieces.push({ text: cur, op: '' })
+  for (const p of pieces) {
+    const first = p.text.split(/[ \t]+/).filter(Boolean)[0]
+    if (first !== undefined && (first.includes('=') || CLI_READ_ENV_CHANGERS.has(first.toLowerCase()))) return null
+  }
+  let allowed = 0
+  for (let k = 0; k < pieces.length; k++) {
+    const words = pieces[k].text.split(/[ \t]+/).filter(Boolean)
+    if (!words.length || !isPlainCliProgram(words[0])) continue
+    if (!cliReadArgsAllowed(words.slice(1))) return null
+    if (k > 0 && pieces[k - 1].op === '|') return null
+    for (let j = k + 1; j < pieces.length && pieces[j - 1].op === '|'; j++) {
+      const first = pieces[j].text.split(/[ \t]+/).filter(Boolean)[0]
+      if (first === undefined || !CLI_READ_PIPE_FILTERS.has(first.toLowerCase())) return null
+    }
+    pieces[k] = { text: ' true ', op: pieces[k].op }
+    allowed++
+  }
+  return allowed > 0 ? pieces.map((p) => p.text + p.op).join('') : null
 }
 
 /**
@@ -3388,9 +3626,11 @@ function encodedCommandTexts(text: string): string[] {
 }
 
 /**
- * SELF_CONTROL_CLI_DENIAL_MESSAGE when a shell command runs the orgai command, SELF_CONTROL_DENIAL_MESSAGE for every
- * other outright denial (control and secret files), else null. Both say the refusal is final and cannot be requested;
- * only the CLI text names what to do instead. Which calls match is unchanged. Denied: Read / Glob / Grep / Edit /
+ * SELF_CONTROL_CLI_DENIAL_MESSAGE when a shell command runs the orgai command (SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
+ * when ctx.allowCliReads is true; then the plain read forms give null, see the header), SELF_CONTROL_DENIAL_MESSAGE for
+ * every other outright denial (control and secret files, custodians, vault / MCP variables, environment listings,
+ * ELECTRON_RUN_AS_NODE), else null. All say the refusal is final and cannot be requested; only the CLI texts name what
+ * to do instead. Without allowCliReads, which calls match is unchanged. Denied: Read / Glob / Grep / Edit /
  * Write / MultiEdit / NotebookEdit on a protected path, and a Bash / PowerShell segment that runs the OrgAI CLI
  * (`orgai`, `orgai.exe`, `orgai.cmd`, an ELECTRON_RUN_AS_NODE assignment, node / tsx / bun / deno on `orgai.mjs` or a
  * file in this install's CLI folders) or names a protected path (or runs inside one). A Bash command's data-only
@@ -3419,8 +3659,23 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
       for (const t of texts) {
         // PowerShell text naming DPAPI (Wave 7): the PowerShell tool's own command or an encoded one.
         if (t.shell === 'powershell' && PS_DPAPI.test(t.text)) return SELF_CONTROL_DENIAL_MESSAGE
-        const cli = cliScan(t.text, { cwd: ctx.cwd, cliRoots: ctx.cliRoots, platform, shell: t.shell, original: t === texts[0] ? command : undefined })
-        if (cli === 'runs') return SELF_CONTROL_CLI_DENIAL_MESSAGE
+        const scanOpts = { cwd: ctx.cwd, cliRoots: ctx.cliRoots, platform, shell: t.shell }
+        const cli = cliScan(t.text, { ...scanOpts, original: t === texts[0] ? command : undefined })
+        if (cli === 'secret') return SELF_CONTROL_DENIAL_MESSAGE
+        if (cli === 'cli') {
+          // Owner decision 2026-12-03: with the run's opt-in, the plain read forms fall through to the normal flow. Only
+          // the command as given (never an -EncodedCommand text, never one a data here-document was cut out of), and
+          // only when the rest of it, the allowed segments replaced, scans clean.
+          if (ctx.allowCliReads !== true) return SELF_CONTROL_CLI_DENIAL_MESSAGE
+          if (t !== texts[0] || text !== command) return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
+          const rewritten = rewriteAllowedCliReads(command, t.shell)
+          if (rewritten === null) return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
+          const again = cliScan(rewritten, { ...scanOpts, original: rewritten })
+          if (again === 'secret') return SELF_CONTROL_DENIAL_MESSAGE
+          if (again === 'cli') return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
+          if (again === 'limit') limited = true
+          continue
+        }
         if (cli === 'limit') limited = true
       }
       if (limited) return SELF_CONTROL_UNCHECKED_MESSAGE

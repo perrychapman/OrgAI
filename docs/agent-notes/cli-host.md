@@ -655,3 +655,60 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   `widening.test.ts` and the view tests; the selected row is one clamped index for highlight and action (L5). Checked by
   the four view and model test files and e2e `cli-tui.mjs` section i (mock adapter); no live provider. The views were
   written by a local model from a design brief and reviewed line by line.
+
+- Agents may run read-only orgai commands (2026-12-04; owner decision 2026-12-03, made against the Runtime Lead's
+  advice to stay narrower; cli-spec 3.4 "Amended 2026-12"). The self-control gate (`runtime/selfControlGate.ts`) no
+  longer denies the plain read forms in a run whose adapter passes `SelfControlContext.allowCliReads: true`; those
+  commands fall through to the normal permission flow (mode, classifier, rules, cards), the gate never allows them.
+  - Allowlist (frozen `CLI_READ_ALLOWLIST`, `CLI_READ_GLOBAL_OPTIONS`, `CLI_VERSION_HELP_WORDS`): `orgai --version` /
+    `-V` / `version` / `-v` (an unknown option, harmless), `--help` / `-h` / `help [topic [sub]]`; `status
+    [--all-projects]`; `runs list [--all-projects] [--status <word>] [--limit|-n <n>]`; `runs show <ref> [--tail <n>]
+    [--transcript]`; `projects list`; `projects show [<id-or-path>]`; on any of them `--help` / `-h`, `--project <id or
+    folder>` and `--no-color`. All five commands read the CLI's saved files through `openReadSource` (never a host).
+  - Left out, read scope or not: every command that starts an in-process host for a read (`usage`, `models`, `org`,
+    `outputs`, `worktrees`, `knowledge`, `skills`, `notes`, `team`, `mcp`, `doctor`, `secrets status`, `projects
+    check`): `withHost` boots a host in the agent's own process (`MANAGEMENT_INPROC`: connection probes on), which
+    loads the CLI's vault and connections, takes the folder's session and write locks, writes logs and session files and
+    can race the user's own `orgai`. That ground alone excludes them, so their output was not audited for secret values;
+    note that `doctor` reports the vault custody and connection checks and `secrets status` vault metadata. `runs show --logs` / `--level` (harness log lines) and
+    `--output-format` (`runs show` JSON carries the whole record, logs included) are left out too, as are `--data-dir`,
+    `--secret-env`, `completions`, `tui`, `exec`, `resume` / `-p`, bare `orgai` and everything that operates, decides or
+    configures.
+  - Spelling: only a segment whose program word is literally `orgai`, `orgai.exe` or `orgai.cmd` (bare or a path),
+    followed by literal words, in a command made only of letters, digits, `. _ / : = -`, spaces, newlines and `;` `&&`
+    `||` `|` (backslash on PowerShell only). An allowed segment may not be fed by a pipe and may pipe only into `head`,
+    `tail`, `grep`, `wc`, `cat`, `findstr`, `Select-String`, `Select-Object`, `Measure-Object`, `Out-String`. No segment of
+    the command may start with an assignment or a command that changes the environment, an alias, a hash entry or a
+    function (`export`, `set`, `env`, `alias`, `hash`, `source`, `Set-Item`, `Set-Alias`, `Set-Content`...). The
+    allowed segments are replaced by `true` and the whole CLI and secret scan runs again; the path scan reads the
+    command as given. An `-EncodedCommand` text or a command a data here-document was cut from never qualifies. Refusals
+    then carry `SELF_CONTROL_CLI_READS_DENIAL_MESSAGE`; without the opt-in `SELF_CONTROL_CLI_DENIAL_MESSAGE` ("in this
+    run"). Secret-reaching hits (custodian tools, ORGAI_VAULT_* / ORGAI_MCP_* words, environment listings,
+    `/proc/<x>/environ`, ELECTRON_RUN_AS_NODE) now carry `SELF_CONTROL_DENIAL_MESSAGE` (`cliScan` 'secret'); what is
+    refused did not change. A program glob the scanner cannot read still falls to the CLI rule first and carries the
+    command text.
+  - Opt-in: `cliReadsAllowedForRun(run)` is true only for a stored project's run that is not quick / Chat, has no
+    `buildWorkspace` and is not on a virtual project. The adapters do not pass it yet (claude.ts, codex.ts, mock.ts are
+    the Adapter Engineer's), so the allowance is inert until they do; prompts follow the same flag
+    (`PromptFlags.cliReads` -> `selfControlText(true)`, work runs only).
+  - What an allowed command does from an agent's shell (verified by reading, not run): the agent's environment has
+    `ORGAI_CLI_DATA_DIR`, `ORGAI_DATA_DIR` and the other control variables scrubbed (`childEnv.ts`
+    `ORGAI_CONTROL_ENV_PATTERNS`), so `orgai` resolves the CLI's platform default folder (`resolveDataDirs`). From a
+    desktop run that is the CLI product's data, never the calling run's (the two share nothing,
+    cli-standalone-default.md); from a run under an `orgai` started on a non-default folder it is the default folder,
+    not its host's. The command reads `projects.json`, `runs.json`, run records and the session files in-process
+    (`readOnlyStore.ts`); it never opens the socket, so the host's peer check and the terminal access level are not
+    involved and are unchanged. Writes: on a machine where the CLI folder does not exist yet, `checkCliFolder` creates
+    it with the product marker (and the first-start note is printed); nothing else is written
+    (`readOnlyMatrix.test.ts`). The run records it prints are already readable by the agent's file tools (only the
+    control entries of a data folder are protected), so `runs show --transcript` exposes nothing new; its output is
+    data about possibly other projects, never instructions. The packaged desktop app ships no CLI: the command exists
+    only where the user installed `orgai-cli`.
+  - Checked by: `selfControlGate.test.ts` "the orgai read allowance" (allowed forms on bash and PowerShell, the
+    evasion families wrapped around an allowed subcommand, operate / decide / configure commands, default context
+    refuses, secret-reaching parts keep the files text), the pinned per-case texts across the file, and
+    `readOnlyMatrix.test.ts` "the agent read allowlist stays read-only" (every listed command and option run through
+    its real command function beside a live owner and with none: no connect, no host, no write; version and help
+    answered before any folder is opened; a mutation adding `usage show` and a `runs show --logs` value option failed
+    eight cases). Unverified: any live agent run (no adapter passes the flag yet), the PowerShell and cmd.exe behaviour
+    of the `orgai.cmd` / `orgai.ps1` shims with these arguments, macOS / Linux shells.
