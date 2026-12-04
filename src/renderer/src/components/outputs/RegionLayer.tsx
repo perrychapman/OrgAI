@@ -5,7 +5,7 @@ import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } f
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { SlideBox } from '@shared/types'
 import { anchorDescription, boxFromPoints, defaultBox, isDeliberate, moveBox, pinNumbers, regionAnchor, resizeBox, stepFractions } from '../../lib/outputNotes'
-import { notesOfVersion, useOutputDetail } from './outputDetailContext'
+import { isRegionShape, notesOfVersion, useOutputDetail } from './outputDetailContext'
 import '../../styles/outputs-notes.css'
 
 export interface RegionLayerProps {
@@ -53,7 +53,9 @@ export default function RegionLayer({ slide, naturalW, naturalH, labelsIn }: Reg
   const root = useRef<HTMLDivElement>(null)
   const live = useDraftState()
   const [drag, setDrag] = useState<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null)
-  const tool = ctx?.regionTool ?? 'off'
+  const anyTool = ctx?.regionTool ?? 'off'
+  // Only Box and Circle draw regions; the ink tools belong to InkLayer.
+  const tool = isRegionShape(anyTool) ? anyTool : 'off'
   const notes = useMemo(() => notesOfVersion(ctx?.notes ?? null, ctx?.version ?? 0), [ctx?.notes, ctx?.version])
   const pins = useMemo(() => pinNumbers(notes, ctx?.version ?? 0), [notes, ctx?.version])
 
@@ -160,7 +162,7 @@ export function useRegionKeys(opts: { slide?: number; labelsIn?: (box: SlideBox)
   optsRef.current = opts
   return useCallback((e: KeyboardEvent, visible: SlideBox): boolean => {
     const c = ctxRef.current
-    if (!c || c.regionTool === 'off' || c.mode === 'compare') return false
+    if (!c || !isRegionShape(c.regionTool) || c.mode === 'compare') return false
     if (e.target !== e.currentTarget) return false
     const key = optsRef.current.slide ?? 0
     const own = draft && draft.slide === key ? draft : null

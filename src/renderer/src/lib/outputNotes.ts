@@ -136,9 +136,61 @@ export function anchorDescription(a: OutputNoteAnchor): string {
       return `${a.slide ? `Slide ${a.slide}, ` : 'Marked area, '}${regionWord(a.shape)}`.replace('Marked area, box', 'Marked box').replace('Marked area, circle', 'Marked circle')
     case 'slide':
       return `Slide ${a.slide}`
+    case 'ink':
+      return inkWords(a)
     case 'whole':
       return 'Whole output'
   }
+}
+
+/** The bounding box of ink strokes in fractions (null when there are no finite points). */
+export function inkBounds(strokes: readonly (readonly (readonly [number, number])[])[]): SlideBox | null {
+  let x1 = Infinity
+  let y1 = Infinity
+  let x2 = -Infinity
+  let y2 = -Infinity
+  for (const s of strokes) {
+    for (const p of s) {
+      const x = p[0]
+      const y = p[1]
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+      x1 = Math.min(x1, x)
+      y1 = Math.min(y1, y)
+      x2 = Math.max(x2, x)
+      y2 = Math.max(y2, y)
+    }
+  }
+  if (x1 > x2 || y1 > y2) return null
+  const cx = clamp01(x1)
+  const cy = clamp01(y1)
+  return { x: cx, y: cy, w: clamp01(x2) - cx, h: clamp01(y2) - cy }
+}
+
+const GRID_WORDS = [
+  ['at top left', 'at top', 'at top right'],
+  ['at left', 'in the middle', 'at right'],
+  ['at bottom left', 'at bottom', 'at bottom right'],
+] as const
+
+/**
+ * Words for an ink anchor (docs/design/outputs-viewer.md 4.7): "Slide 2, pen drawing at top right", "Highlight in the
+ * middle", "Pen drawing across the whole image". The bounding box centre is placed on a 3 by 3 grid; a box spanning more
+ * than 60% of the width or height is "across the whole slide / image".
+ */
+export function inkWords(a: { slide?: number; tool: 'pen' | 'highlighter'; strokes: readonly (readonly (readonly [number, number])[])[] }): string {
+  const what = a.tool === 'pen' ? 'pen drawing' : 'highlight'
+  const b = inkBounds(a.strokes)
+  let where = ''
+  if (b) {
+    if (b.w > 0.6 || b.h > 0.6) where = a.slide ? 'across the whole slide' : 'across the whole image'
+    else {
+      const col = Math.min(2, Math.max(0, Math.floor(((b.x + b.w / 2) * 3))))
+      const row = Math.min(2, Math.max(0, Math.floor(((b.y + b.h / 2) * 3))))
+      where = GRID_WORDS[row][col]
+    }
+  }
+  const body = where ? `${what} ${where}` : what
+  return a.slide ? `Slide ${a.slide}, ${body}` : body.charAt(0).toUpperCase() + body.slice(1)
 }
 
 // ---------- mark ranges ----------
