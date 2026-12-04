@@ -71,10 +71,22 @@ import { claudeToolSizes, codexToolSizes, measureCase, sumChars, type MeasureSlu
  *   single assistant   Claude 12,399 -> 12,852   Codex 12,974 -> 13,433
  * Bounds rose to the next 50 above the new figure.
  */
+/*
+ * edit_document (documentEdit.ts, outputs/editDocument.ts): one tool of 885 chars (Codex; Claude adds its prefix), a path
+ * and a loose operations array whose fields the description names in one line per format (the editors check every
+ * field, so the schema stays small). Same audience as the output tools: the root of a code project, every role of an
+ * engagement, the single assistant; reports of a code project do not get it. It earns its place because the owner asked
+ * that agents read, write and edit Excel, Word and PowerPoint files with no skill installed; without it an agent must
+ * rewrite a whole file through produce_output (losing what it cannot express) or write scripts. Reviewer to confirm.
+ *   team root          Claude 21,050 -> 21,966   Codex 23,363 -> 24,252
+ *   single assistant   Claude 12,852 -> 13,731   Codex 13,433 -> 14,318
+ *   writing report     unchanged
+ * Bounds rose to the next 50 above the new figure.
+ */
 const BUDGET: Record<string, { claude: number; codex: number }> = {
-  orchestrator: { claude: 21_100, codex: 23_400 },
+  orchestrator: { claude: 22_000, codex: 24_300 },
   implementer: { claude: 900, codex: 1_400 },
-  single: { claude: 12_900, codex: 13_450 }
+  single: { claude: 13_750, codex: 14_350 }
 }
 
 const CASES: { label: string; slug: MeasureSlug; opts: { isolation: boolean; arch: boolean } }[] = [
@@ -111,6 +123,14 @@ describe('harness tool definition budget (default chart)', () => {
     const single = names('single', { isolation: false, arch: true })
     expect(single).toContain('produce_output')
     expect(single).toContain('engagement_context')
+  })
+
+  it('edit_document stays small and reaches only the root of a code project and the single assistant', () => {
+    const one = (slug: MeasureSlug, opts = { isolation: true, arch: true }) => codexToolSizes(measureCase(slug, opts)).find((t) => t.name === 'edit_document')
+    expect(one('orchestrator')?.chars).toBeLessThanOrEqual(950)
+    expect(one('single', { isolation: false, arch: true })?.chars).toBeLessThanOrEqual(950)
+    expect(claudeToolSizes(measureCase('orchestrator', { isolation: true, arch: true })).find((t) => t.name === 'mcp__orgai__edit_document')?.chars).toBeLessThanOrEqual(950)
+    expect(one('implementer')).toBeUndefined()
   })
 
   it('todo_list stays small and reaches only the root', () => {

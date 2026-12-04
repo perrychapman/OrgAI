@@ -226,6 +226,7 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/outputs/paths.ts:writeProduced:openSync': PROJECT_LOCKED,
   'src/main/outputs/paths.ts:writeProduced:writeFileAtomic': PROJECT_LOCKED,
   'src/main/outputs/paths.ts:writeProduced:writeFileSync': PROJECT_LOCKED,
+  'src/main/outputs/service.ts:editFile:writeFileAtomic': PROJECT_LOCKED,
   'src/main/outputs/service.ts:remove:unlinkSync': PROJECT_LOCKED,
   'src/main/outputs/service.ts:restore:writeFileAtomic': PROJECT_LOCKED,
   'src/main/outputs/service.ts:saveEdit:writeFileAtomic': PROJECT_LOCKED,

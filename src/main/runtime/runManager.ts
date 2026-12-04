@@ -160,7 +160,7 @@ import { OPEN_IN_APP_MIN_INTERVAL_MS, OPEN_IN_APP_PER_RUN_MAX, type AppNavigateE
 import { atlasPath, atlasSurface, isAtlasSurfaceId, type AtlasSurfaceId } from '@shared/view/atlas'
 import { clampText } from '../capabilities/sanitize'
 import { datum, type ConfigChange, type ConfigChangeResult } from './harnessTools'
-import type { OutputScope, OutputWriteResult, OutputsServiceApi } from '../outputs/api'
+import type { OutputEditFileInput, OutputEditFileResult, OutputScope, OutputWriteResult, OutputsServiceApi } from '../outputs/api'
 import type { SkillRunSource } from '../skills/types'
 import { RunStore, hasWorktreeAtWork, isWorkingRunStatus } from '../store/runs'
 import { isValidId } from '../windowScope'
@@ -4351,7 +4351,36 @@ export class RunManager {
           (o) => `Registered output ${datum(o.title, 120)}`
         ),
       // Read-only: no cap, no event, no row. The service resolves the scope's folders for its own path checks.
-      read: (input: OutputReadInput) => service.readForAgent(outputScopeOf(project(), this.options.dataDir), input)
+      read: (input: OutputReadInput) => service.readForAgent(outputScopeOf(project(), this.options.dataDir), input),
+      // edit_document: a slot is reserved like produce (refused at the cap) and kept only when an output got a version.
+      edit: async <T extends { buffer: Buffer }>(input: OutputEditFileInput<T>, caller: KnowledgeCaller): Promise<OutputEditFileResult<T>> => {
+        if (a.outputsMade >= OUTPUTS_RUN_MAX) throw new Error(`The output limit for this run (${OUTPUTS_RUN_MAX}) is reached; nothing was saved.`)
+        a.outputsMade++
+        let r: OutputEditFileResult<T>
+        let known: ReturnType<RunManager['knowledgeSource']>
+        try {
+          known = this.knowledgeSource(a, caller, roles())
+          r = await service.editFile(outputScopeOf(project(), this.options.dataDir), input, { runId: a.summary.id, agentId: known.agentId, ...(known.role ? { role: known.role } : {}) })
+        } catch (e) {
+          a.outputsMade--
+          throw e
+        }
+        const versioned = !!r.result?.versioned
+        if (!versioned) a.outputsMade--
+        if (versioned && r.result) {
+          const output = r.result.output
+          a.emit({ type: 'output.versioned', runId: a.summary.id, output })
+          this.knowledgeRow(a, known.agentId, `Edited ${datum(output.title, 120)} (version ${output.version ?? 1})`)
+          try {
+            this.options.outputsChanged?.({ projectId, ids: [output.id], what: 'version' })
+          } catch (e) {
+            log.warn(`outputsChanged broadcast failed: ${e instanceof Error ? e.message : String(e)}`)
+          }
+        } else if (r.changed) {
+          this.knowledgeRow(a, known.agentId, `Edited ${datum(r.relPath, 160)}`)
+        }
+        return r
+      }
     }
   }
 

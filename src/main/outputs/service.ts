@@ -38,7 +38,7 @@ import {
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { log } from '../log'
 import { isInsideEither } from '../quick/scratch'
-import type { OutputScope, OutputSource, OutputWriteResult, OutputReadResult, OutputsServiceApi, OutputsServiceEvents, OutputsServiceOptions } from './api'
+import type { OutputEditFileInput, OutputEditFileResult, OutputScope, OutputSource, OutputWriteResult, OutputReadResult, OutputsServiceApi, OutputsServiceEvents, OutputsServiceOptions } from './api'
 import type { DeckImageReader, textForAgent } from './formats'
 import {
   NOT_OPENABLE_MESSAGE,
@@ -435,6 +435,17 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
 
   // ---------- produce / register ----------
 
+  /** Deck images (produce_output pptx, edit_document append_slides): register confinement, strict names, the image cap. */
+  function deckImagesFor(scope: OutputScope): DeckImageReader {
+    return {
+      read(path: string): Buffer {
+        const c = checkRegisteredPath(path, scope, dataDir, { strictNames: true })
+        if (c.bytes > OUTPUT_PPTX_IMAGE_MAX_BYTES) throw new Error(`That image is larger than ${Math.round(OUTPUT_PPTX_IMAGE_MAX_BYTES / 1024 / 1024)} MB.`)
+        return readRegularCapped(c.path, OUTPUT_PPTX_IMAGE_MAX_BYTES, c)
+      }
+    }
+  }
+
   function produce(scope: OutputScope, input: OutputProduceInput, source: OutputSource): Promise<OutputWriteResult> {
     return queued(scope.projectId, async () => {
       checkScope(scope)
@@ -442,13 +453,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const title = cleanTitle(input.title)
       const description = cleanDescription(input.description)
       if (input.fileName !== undefined && typeof input.fileName !== 'string') throw new Error('The file name must be text.')
-      const images: DeckImageReader = {
-        read(path: string): Buffer {
-          const c = checkRegisteredPath(path, scope, dataDir, { strictNames: true })
-          if (c.bytes > OUTPUT_PPTX_IMAGE_MAX_BYTES) throw new Error(`That image is larger than ${Math.round(OUTPUT_PPTX_IMAGE_MAX_BYTES / 1024 / 1024)} MB.`)
-          return readRegularCapped(c.path, OUTPUT_PPTX_IMAGE_MAX_BYTES, c)
-        }
-      }
+      const images = deckImagesFor(scope)
       const bytes = await (await writersModule()).renderProduced(input, images)
       const separate = input.separate === true
       const realOf = (abs: string): string | undefined => {
@@ -586,6 +591,50 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       }
       if (description) entry.description = description
       return { output: publicEntry(store.add(projectId, entry)), created: true }
+    })
+  }
+
+  // ---------- edit_document ----------
+
+  const EDIT_CHANGED = 'The file changed while OrgAI was editing it, so nothing was written. Read it again and retry.'
+
+  function editFile<T extends { buffer: Buffer }>(scope: OutputScope, input: OutputEditFileInput<T>, source: OutputSource): Promise<OutputEditFileResult<T>> {
+    return queued(scope.projectId, async () => {
+      checkScope(scope)
+      if (!input || typeof input.edit !== 'function' || !input.expect) throw new Error('The edit request is not valid.')
+      const checked = checkRegisteredPath(input.path, scope, dataDir)
+      if (checked.dev !== input.expect.dev || checked.ino !== input.expect.ino) throw new Error(EDIT_CHANGED)
+      const projectId = scope.projectId
+      const known = store.byPath(projectId, checked.path)
+      if (known) {
+        // The old content is snapshotted (v1) and an unseen outside change captured BEFORE the file is replaced.
+        ensureV1(scope, known.id)
+        captureIfChanged(scope, known.id)
+      }
+      const before = readRegularCapped(checked.path, OUTPUT_FILE_MAX_BYTES, checked)
+      const st0 = lstatSync(checked.path)
+      const edited = await input.edit(before, deckImagesFor(scope))
+      if (!edited || !Buffer.isBuffer(edited.buffer)) throw new Error('The edit produced no file.')
+      if (edited.buffer.equals(before)) return { edit: edited, relPath: checked.relPath, changed: false, indexed: !!known }
+      // Right before the write: the same rules again, and the same file (identity, size and time) as the one edited.
+      const real = checkWritablePath(checked.path, scope, dataDir)
+      let st1: ReturnType<typeof lstatSync>
+      try {
+        st1 = lstatSync(real)
+      } catch {
+        throw new Error(EDIT_CHANGED)
+      }
+      if (st1.dev !== st0.dev || st1.ino !== st0.ino || st1.size !== st0.size || st1.mtimeMs !== st0.mtimeMs) throw new Error(EDIT_CHANGED)
+      if (known) assertRoom(projectId, edited.buffer.length, known.id)
+      writeFileAtomic(real, edited.buffer)
+      if (!known) return { edit: edited, relPath: checked.relPath, changed: true, indexed: false }
+      const e = entryOf(projectId, known.id)
+      try {
+        const result = agentVersion(projectId, e, edited.buffer, snapshotExt(real), e.title, source, statOf(real), { relPath: checked.relPath })
+        return { edit: edited, relPath: checked.relPath, changed: true, indexed: true, result }
+      } catch (err) {
+        throw new Error(`The file was changed at ${checked.relPath} but its new version could not be added to the outputs list: ${(err as Error).message}`)
+      }
     })
   }
 
@@ -955,6 +1004,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   return {
     produce,
     register,
+    editFile,
     list,
     get(projectId: string, outputId: string): RunOutput | undefined {
       const e = typeof outputId === 'string' ? store.get(projectId, outputId) : undefined
