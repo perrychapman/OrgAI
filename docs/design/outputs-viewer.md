@@ -1,6 +1,6 @@
 # Output pane: see a new file beside the chat, mark it up, ask the team
 
-Status: specification, not built. Written for the UI Lead and UI Engineer. Nothing here changes code.
+Status: built in the renderer (2026-12-04); see "Implementation notes" at the end for what differs from this text.
 Owner request: "The current implementation of the outputs is not very user friendly. When an output is produced, maybe open a window with smooth animation and transition to the side of the chat window so we can immediately see the output. In that window we should be able to highlight or draw on it for follow-ups with the agent."
 
 Read first, not respecified here: `docs/design/outputs.md`, `outputs-2.md` (notes 11.2, revise 11.4, "Usability pass"), `ux-review-outputs-usability.md`, `ui-overhaul/impl-run.md`, `docs/agent-notes/project-features.md` "Run outputs (renderer ...)", `docs/agent-notes/renderer.md`. Existing pieces reused by name: `RunOutputs`, `OutputDetail`, `OutputViewer`, `OutputPreview`, `SlideViewer`, `PanZoomSurface`, `RegionLayer` + `useRegionKeys`, `NoteTools`, `NoteComposer`, `NoteMarks`, `NotesPanel`, `ReviseDialog`, `OutputStepper`, `OutputActions`, `useOutputAnnouncements`, `confirmLeaveOutput`, `outputDetailContext`.

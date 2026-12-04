@@ -140,9 +140,11 @@
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
   color: var(--text-secondary);
+  /* At most two lines; the full sentence is also spoken through output-pane-live. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .output-pane-strips {
