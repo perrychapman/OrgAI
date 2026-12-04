@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync, unlinkSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type {
   OutputCompareInput,
@@ -214,6 +215,9 @@ const statOf = (file: string): { size: number; mtimeMs: number } | undefined => 
 
 const currentMeta = (e: StoredOutput): OutputVersionMeta | undefined => e.versions[e.versions.length - 1]
 const nextVersionNumber = (e: StoredOutput): number => Math.max(e.version ?? 1, ...e.versions.map((v) => v.n)) + 1
+
+/** edit_document copies of non-output files kept per project (the newest; older ones are removed). */
+export const EDIT_BACKUPS_MAX = 20
 
 export function createOutputsService(dataDir: string, options: OutputsServiceOptions & OutputsServiceEvents & { versionsBytesMax?: number } = {}): OutputsServiceApi {
   const now = options.now ?? Date.now
@@ -596,7 +600,30 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
 
   // ---------- edit_document ----------
 
-  const EDIT_CHANGED = 'The file changed while OrgAI was editing it, so nothing was written. Read it again and retry.'
+  /**
+   * Copy of a non-output file's bytes before edit_document replaces it: `<data>/projects/<id>/edit-backups/<time>-<hex>/
+   * <name>` (generated folder, the file's own base name), at most EDIT_BACKUPS_MAX per project, oldest removed. Throws a
+   * sentence when the copy cannot be made, so the edit is not written without it.
+   */
+  function backupBeforeEdit(projectId: string, real: string, bytes: Buffer): string {
+    const root = join(dataDir, 'projects', projectId, 'edit-backups')
+    const name = `${String(now()).padStart(15, '0')}-${randomBytes(4).toString('hex')}`
+    try {
+      mkdirSync(join(root, name), { recursive: true })
+      writeFileSync(join(root, name, basename(real)), bytes, { flag: 'wx' })
+    } catch (e) {
+      throw new Error(`OrgAI could not keep a copy of the file before editing it, so nothing was written: ${(e as Error).message}`)
+    }
+    try {
+      const all = readdirSync(root).filter((d) => /^\d{15}-[0-9a-f]{8}$/.test(d)).sort()
+      for (const old of all.slice(0, Math.max(0, all.length - EDIT_BACKUPS_MAX))) rmSync(join(root, old), { recursive: true, force: true })
+    } catch (e) {
+      log.warn(`outputs: could not prune edit backups of project ${projectId}: ${(e as Error).message}`)
+    }
+    return name
+  }
+
+  const EDIT_CHANGED ='The file changed while OrgAI was editing it, so nothing was written. Read it again and retry.'
 
   function editFile<T extends { buffer: Buffer }>(scope: OutputScope, input: OutputEditFileInput<T>, source: OutputSource): Promise<OutputEditFileResult<T>> {
     return queued(scope.projectId, async () => {
@@ -611,8 +638,11 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
         ensureV1(scope, known.id)
         captureIfChanged(scope, known.id)
       }
-      const before = readRegularCapped(checked.path, OUTPUT_FILE_MAX_BYTES, checked)
+      // The stat is taken before the read and compared after it, so a save landing during the read is noticed (review L3).
       const st0 = lstatSync(checked.path)
+      const before = readRegularCapped(checked.path, OUTPUT_FILE_MAX_BYTES, checked)
+      const stRead = lstatSync(checked.path)
+      if (stRead.dev !== st0.dev || stRead.ino !== st0.ino || stRead.size !== st0.size || stRead.mtimeMs !== st0.mtimeMs || before.length !== st0.size) throw new Error(EDIT_CHANGED)
       const edited = await input.edit(before, deckImagesFor(scope))
       if (!edited || !Buffer.isBuffer(edited.buffer)) throw new Error('The edit produced no file.')
       if (edited.buffer.equals(before)) return { edit: edited, relPath: checked.relPath, changed: false, indexed: !!known }
@@ -626,8 +656,10 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       }
       if (st1.dev !== st0.dev || st1.ino !== st0.ino || st1.size !== st0.size || st1.mtimeMs !== st0.mtimeMs) throw new Error(EDIT_CHANGED)
       if (known) assertRoom(projectId, edited.buffer.length, known.id)
+      // A file that is not an output has no versions: keep the bytes it had (Reviewer M1) before replacing it.
+      const backup = known ? undefined : backupBeforeEdit(projectId, real, before)
       writeFileAtomic(real, edited.buffer)
-      if (!known) return { edit: edited, relPath: checked.relPath, changed: true, indexed: false }
+      if (!known) return { edit: edited, relPath: checked.relPath, changed: true, indexed: false, ...(backup ? { backup } : {}) }
       const e = entryOf(projectId, known.id)
       try {
         const result = agentVersion(projectId, e, edited.buffer, snapshotExt(real), e.title, source, statOf(real), { relPath: checked.relPath })
