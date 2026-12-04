@@ -137,3 +137,45 @@ Differs from notes: the spec estimated takeover at 1024x640 with the dock open. 
 - Long titles, hidden characters and markup in titles (e2e covers this per the notes).
 - Pocket Office and Factory Floor as the stage (open question 10).
 - One circle drag started inside a kept box produced no draft once (box then circle, same coordinates); a repeat of the same drag later did create one. I could not reproduce it and did not file it.
+
+## Fix round (2026-12-04, UI Engineer)
+
+Built on `npm run build`, mock adapter, no tokens. Behaviour is described in `outputs-viewer.md` "Implementation notes", "Fix round". "Check" names are the `e2e/outputs-pane.mjs` check labels (flow `X` = layout, drag and tooltip, `X2` = arrivals and Close, `X3` = Ask with a draft; `D` and `G` are the older flows extended). Every check runs at 1024x640 and 1600x1000 in dark and light unless a line says otherwise.
+
+| Finding | State | What changed | Check that proves it |
+| --- | --- | --- | --- |
+| H1 | Fixed | The pane stays in the visible stage (it never extended under the tray: the stage box is 334 or 520 px, the tray 186; the content did). The detail is now the one scroller, the marks bar is its sticky last child (opaque, at most 60% of the pane, scrolls inside itself on a stage squeezed to its floor), the Marks toggle, request field and Ask the team are one row, and nothing is allowed to shrink to 0. | `X: card open, a draft: keep / discard / toggle / askText / ask is fully inside the pane, visible and clickable` (rect inside the pane and `elementFromPoint` returns the control), `the pane ends above the tray`, `the mark card and the request row do not overlap` (and card/list, row/list), also with the Marks list expanded and with a draft open; `X: squeezed to N px ...` (tray forced to 380 px, 1024x640 only: stage 140 px) keeps Keep mark, the toggle and Ask clickable; `D: ... Ask the team button is inside the stage and clickable (regression: clipped under the tray)` still passes. |
+| H2 | Fixed | Compact mark card (62 to 66 px, was about 152): description line, then the comment field (one line, three when focused or filled) with Discard and Keep mark on the same row. Preview floor 120 px, 160 px while a card is open. The Marks list is the part that gives way, measured in `PaneMarksBar`, never under one row (56 px); in a pane too short for a row it says so (`marks-tray-no-room`). | `X: H2 the mark card is compact (at most 84 px)`, `the comment field and the actions share one row`, `the expanded Marks list is never squeezed to nothing (at least one row high)`, `the preview keeps its floor (160 px while a mark is being confirmed)`, `with no card open the marks bar does not cover the preview`. Unit: `listRoom` (`lib/outputMarks.test.ts`). |
+| M1 | Open, not mine | Main-process behaviour (the composed revise request is posted as the user's message). Not worked around. | none |
+| M2 | Fixed | A mouse drag from one cell to another selects the range (sheet and CSV), native text selection off while the button is down; Highlight opens the draft on release. | `X: M2 a mouse drag over Budget opens a draft`, `the draft is a cell range`, `no native text selection is left over the cells` (and the same for the CSV `Report`). Real mouse (`page.mouse`), not dispatched events. |
+| M3 | Fixed (rule), one gap open | A burst after the first automatic open only raises the strip. A later burst switches the pane only if the person has not touched it since it opened (pointer press or movement, wheel, key, focus). Gap: a person who only looks, with the pointer still and no key, still gets the next burst's file (nothing is observable to say otherwise). | `X2: M3 after a pointer over the pane the next file only raises the strip`, `the pane stays on the file the person is reading`, `a third file still only raises the strip`; `A: ... after 5 s of quiet and no engagement a fourth arrival switches the pane` (untouched pane still follows). |
+| M4 | Fixed | The stepper and Alt+arrows count in arrival order, oldest first: "1 of 5" is the file made first, Previous is older, Next is newer, and the strip counts files after the shown one. | `X2: M4 the first file made is "1 of 2"`, `Previous (older) is off at 1 of 2 and Next (newer) is on`, `Next shows the newer file ("2 of 2")`, `Previous shows the older file`, `with a third file the label counts it ("1 of 3")`. Unit: `inArrivalOrder`. |
+| M5 | Fixed | The refusal is one block above the request row (sentence with "Your marks are kept." and "Go to the question" as a secondary button beside it); the row does not move. | `D: M5 the refusal is a compact block (at most about three lines)`, `the refusal does not move the request row`, `"Go to the question" is a proper (secondary) button`, `the preview keeps its floor (120 px) beside the refusal`. |
+| M6 | Fixed | Ask the team keeps an unkept draft as a note first and sends it with the rest; the count, the button name and the status sentence say so; a failed keep sends nothing. | `X3: M6 the button counts the unkept draft`, `the status sentence says the draft went too`, `the draft became a note and both notes were sent`, `the request carries both note ids`, `the draft is gone from the drawing`. |
+| M7 | Fixed | Cause found: the opener was recorded on every `openOutputPane` call, so a step inside the open pane (Next, strip Show; the detail remounts, focus is on the body) recorded the page body, and Close focused the body. Now recorded only on closed to open, body excluded; Close picks the first on-screen, non-inert target (opener, toggle, Files tab), focuses it before the pane unmounts and re-checks. | `X2: M7 after Close by mouse focus is on the Files toggle, not the top of the page` (auto-opened pane, Next and Previous, a draft discarded, a real click on Close), `focus returns to the control that opened it (the Files row's Show) or the toggle`. |
+| M8 | Fixed | The reason of a dimmed tool is drawn under the strip on hover and focus (`mark-tool-tip`), inside the pane; Escape hides it first. | `X: M8 hovering a dimmed tool shows its reason`, `the tooltip is the data-disabled-reason sentence`, `stays inside the pane`, `goes when the pointer leaves`, `focusing a dimmed tool (keyboard) shows its reason`, `Escape hides the reason and keeps the pane`. |
+| L1 | Open | | |
+| L2 | Open | | |
+| L3 | Open | The pane does say "Select on." through the live region; not re-checked. | |
+| L4 | Open | | |
+| L5 | Open | | |
+| L6 | Fixed | A pdf or other file in the pane says "This file cannot be marked here." | `G: L6 a pdf in the pane says "This file cannot be marked here." and shows no tools` |
+| L7 | Open | The empty line under an open list still repeats the summary. | |
+| L8 to L12 | Open | L12 may be explained by the new arrival order (it counted newest first); not reproduced. | |
+
+Also changed in `e2e/outputs-pane.mjs` (script fixes from the orchestrator's list): the stale-banner check reads the sentence element only and no longer carries the "[needs holdOnUpdate]" tag (the follow-up checks, the draft kept as a note on version 1 and Show version 2, now run); the "33rd stroke is refused" check waits for the live-region sentence instead of sampling it once (it is set a frame after it is cleared); the background flow finds the first run's tab by `data-run` and, when earlier flows pushed it into "+N more runs", through that menu. Still skipped, with reasons printed: the dock rail geometry (the dock never reports rail at 860 px), the usage-limit refusal (the mock run accepts the request), hidden characters in a note or title (main refuses them), the squeezed stage at 1600x1000 (the tray is docked below at that size).
+
+Measured at 1024x640, dark, a decision card open, a mark card and the Marks list showing (a scratch walk on `e2e/lib.mjs`, not committed; rects are left, top, width, height in window px; light measured the same within 4 px):
+
+| Part | Rect |
+| --- | --- |
+| stage (`.frame-stage`) | 56, 120, 688 x 334 |
+| tray (`.frame-tray`) | 56, 454, 688 x 186 |
+| pane | 364, 120, 380 x 334 (bottom 454 = stage bottom, above the tray top) |
+| preview region (`.output-detail-body`) | 377, 161, 345 x 160 |
+| marks bar | 377, 273, 345 x 173 (bottom 446 inside the pane's padding) |
+| mark card | 379, 280, 331 x 66; Keep mark 617, 307, 84 x 26 |
+| request row | Marks toggle 379, 358, 98 x 26; Ask the team 612, 358, 98 x 26 |
+| Marks list | 379, 388, 331 x 56 (one and a half rows, scrolls) |
+
+With no card open (stage 520 px) and a draft with the list open: preview region 160 px, card 66 px, list 56 px, nothing overlapping.

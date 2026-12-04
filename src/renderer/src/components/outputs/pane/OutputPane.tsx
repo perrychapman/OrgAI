@@ -11,7 +11,7 @@ import { outputsOfRuns } from '../../../lib/outputs'
 import { showsOutputsTab } from '../../../lib/runTabs'
 import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
-import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
+import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
 import { useFrameAnnounce } from '../../layout/CanvasFrame'
 import { ResizeHandle } from '../../layout/ResizeHandle'
@@ -102,6 +102,9 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const root = useRef<HTMLElement>(null)
   const ctxRef = useRef<OutputDetailValue | null>(null)
   const focusAt = useRef(0)
+  // The person has touched the pane (pointer, key, scroll or focus inside it) since it opened (M3): it is then never replaced
+  // by itself; later arrivals only go to the "more files" strip.
+  const touched = useRef(false)
   const opener = useRef<HTMLElement | null>(null)
   const { stage, body, el: stageEl } = useStageSize(anchor)
   const stageRef = useRef<HTMLElement | null>(null)
@@ -142,6 +145,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const [entered, setEntered] = useState(false)
   useEffect(() => {
     if (pane.open) {
+      if (phase === 'closed' || phase === 'closing') touched.current = false
       if (phase === 'closed' || phase === 'closing') {
         setEntered(phase === 'closing')
         setPhase('opening')
@@ -196,9 +200,12 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   // Opened without a file (the RunMeta chip, the toggle on a fresh chain): the newest one.
   const shown = useMemo(() => (pane.shownId ? (list.find((o) => o.id === pane.shownId) ?? null) : (list[0] ?? null)), [list, pane.shownId])
   const mounted = phase !== 'closed'
+  // The stepper and Alt+arrows walk the files in arrival order, oldest first (M4): "1 of 5" is the file made first.
+  const ordered = useMemo(() => inArrivalOrder(list), [list])
 
   // ---- engagement (2.2): focus lately, a tool on, a draft or unsent marks, an older version, the editor ----
   const engaged = useCallback((): boolean => {
+    if (touched.current) return true
     if (root.current?.contains(document.activeElement)) return true
     if (Date.now() - focusAt.current < 20_000) return true
     const c = ctxRef.current
@@ -279,6 +286,13 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   // (coming back to the run, another chain) never moves focus: only a seq newer than the one seen at mount counts. ----
   const handledSeq = useRef(pane.seq)
   const seqChain = useRef(key)
+  // The opener is recorded only when the pane goes from closed to open. A step inside an open pane (Next, Show in the strip)
+  // is also an `openOutputPane` call, and the detail remounts for it, so focus is then on the page body: recording that
+  // made Close return focus to the body (M7).
+  const wasOpen = useRef(pane.open)
+  useEffect(() => {
+    if (!pane.open) wasOpen.current = false
+  }, [pane.open])
   useEffect(() => {
     if (seqChain.current !== key) {
       seqChain.current = key
@@ -288,10 +302,12 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     if (pane.seq <= handledSeq.current) return
     handledSeq.current = pane.seq
     if (!pane.open) return
-    if (!pane.auto) {
+    const opening = !wasOpen.current
+    wasOpen.current = true
+    if (!pane.auto && opening) {
       const a = document.activeElement
-      if (a instanceof HTMLElement && !root.current?.contains(a)) opener.current = a
-    }
+      opener.current = a instanceof HTMLElement && a !== document.body && a !== document.documentElement && !root.current?.contains(a) ? a : null
+    } else if (pane.auto && opening) opener.current = null
     if (!pane.keyboard) return
     let a = 0
     let b = 0
@@ -364,17 +380,28 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const close = useCallback(
     async (spoken: boolean): Promise<void> => {
       if (!(await confirmLeaveOutput())) return
-      const inside = root.current?.contains(document.activeElement) ?? false
+      const active = document.activeElement
+      // Focus in the pane, or nowhere (a button press that took none, a card that just went away): the person's place goes
+      // back to what opened the pane, else the toggle, else the Files tab (6.4). Focus in the composer or elsewhere stays.
+      const lost = !active || active === document.body
+      const inside = (root.current?.contains(active) ?? false) || lost
+      // The target must be on screen and reachable: a stale opener (a Files row from an earlier open, now hidden or inert)
+      // would take the call and leave focus to fall to the top of the page (M7). Focus moves while the pane is still mounted,
+      // so the Close button is never what holds it when the pane goes.
+      const usable = (el: Element | null | undefined): el is HTMLElement =>
+        el instanceof HTMLElement && el !== document.body && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert], [hidden], [aria-hidden="true"]') && !(el instanceof HTMLButtonElement && el.disabled)
+      const back = [opener.current, document.querySelector('[data-testid=output-pane-toggle]'), document.querySelector('[data-testid=side-tab-outputs]')].find(usable) ?? null
+      if (inside) back?.focus({ preventScroll: true })
       useAppStore.getState().closeOutputPane(runId, { by: 'user' })
       if (spoken) frameSay?.('Output pane closed.')
-      if (!inside) return
-      requestAnimationFrame(() => {
-        const back =
-          (opener.current?.isConnected ? opener.current : null) ??
-          document.querySelector<HTMLElement>('[data-testid=output-pane-toggle]') ??
-          document.querySelector<HTMLElement>('[data-testid=side-tab-outputs]')
-        back?.focus({ preventScroll: true })
-      })
+      if (!inside || !back) return
+      // After the pane has gone, make sure nothing took focus back (the document, the first stop on the page).
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const now = document.activeElement
+          if (!now || now === document.body || now.classList.contains('skip-link') || !now.isConnected) back.focus({ preventScroll: true })
+        })
+      )
     },
     [runId, frameSay]
   )
@@ -406,7 +433,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   }, [pane.shownId])
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
-    stepKeyHandler(list, pane.shownId, (to, kb) => void show(to, kb))(e)
+    touched.current = true
+    stepKeyHandler(ordered, pane.shownId, (to, kb) => void show(to, kb))(e)
     if (e.key !== 'Escape' || e.defaultPrevented) return
     const t = e.target as HTMLElement
     if (overlayOwnsEscape(t, (id) => document.getElementById(id)?.matches(':popover-open') ?? false)) return
@@ -423,6 +451,16 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   }
   const onFocus = (_e: FocusEvent<HTMLElement>): void => {
     focusAt.current = Date.now()
+    touched.current = true
+  }
+  // Pointer, wheel and scrollbar use inside the pane count as using it (M3; a scrollbar drag is a pointer press, a keyboard
+  // scroll a key press; a scroll the app does itself, such as fitting a drawing, does not count). A pointer that only rests where the pane appeared does
+  // not: a move needs real movement, and the browser's own synthetic move after a layout change has none.
+  const touch = (): void => {
+    touched.current = true
+  }
+  const onPointerMove = (e: React.PointerEvent<HTMLElement>): void => {
+    if (e.isTrusted && (e.movementX !== 0 || e.movementY !== 0)) touched.current = true
   }
 
   // The anchor is always rendered (even for runs that make no outputs) so the stage is measured from the first mount
@@ -464,6 +502,9 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
         style={{ width: width > 0 ? `${width}px` : undefined }}
         onKeyDown={onKeyDown}
         onFocusCapture={onFocus}
+        onPointerDownCapture={touch}
+        onPointerMove={onPointerMove}
+        onWheelCapture={touch}
         onTransitionEnd={onTransitionEnd}
       >
         {showHandle && (
@@ -493,7 +534,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
               onNotice={say}
               pane={{
                 headEnd: closeButton,
-                toolsStart: list.length > 1 ? <OutputStepper rows={list} id={shown.id} onStep={(to, kb) => void show(to, kb)} /> : undefined,
+                toolsStart: ordered.length > 1 ? <OutputStepper rows={ordered} id={shown.id} onStep={(to, kb) => void show(to, kb)} /> : undefined,
                 markTools: <MarkTools />,
                 banners: (
                   <>

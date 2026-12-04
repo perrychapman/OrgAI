@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BURST_CAP_MS, BURST_QUIET_MS, LIVE_WINDOW_MS, decideAutoOpen, newFilesText, paneMode, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel, burstStep, type PaneState } from './outputPane'
+import { BURST_CAP_MS, BURST_QUIET_MS, LIVE_WINDOW_MS, decideAutoOpen, inArrivalOrder, newFilesText, paneMode, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel, burstStep, type PaneState } from './outputPane'
 
 describe('paneMode / paneWidth', () => {
   it('takes over under 560 px of stage', () => {
@@ -91,5 +91,20 @@ describe('copy', () => {
     expect(newFilesText(2)).toBe('2 more files arrived')
     expect(toggleLabel(0)).toBe('Files')
     expect(toggleLabel(2)).toBe('Files, 2 new')
+  })
+})
+
+describe('inArrivalOrder (M4: "1 of 5" is the file made first)', () => {
+  const o = (id: string, createdAt: number) => ({ id, createdAt })
+  it('sorts oldest first by createdAt, whatever the list order', () => {
+    expect(inArrivalOrder([o('c', 30), o('a', 10), o('b', 20)]).map((x) => x.id)).toEqual(['a', 'b', 'c'])
+  })
+  it('keeps the reverse of a newest-first list for ties', () => {
+    expect(inArrivalOrder([o('c', 10), o('b', 10), o('a', 10)]).map((x) => x.id)).toEqual(['a', 'b', 'c'])
+  })
+  it('does not change its input', () => {
+    const input = [o('b', 2), o('a', 1)]
+    inArrivalOrder(input)
+    expect(input.map((x) => x.id)).toEqual(['b', 'a'])
   })
 })

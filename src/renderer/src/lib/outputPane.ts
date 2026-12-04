@@ -98,6 +98,19 @@ export function decideAutoOpen(state: PaneState, arrival: PaneArrival, fresh: bo
   return fresh && !state.engaged ? 'switch' : 'strip'
 }
 
+/**
+ * The pane's files in arrival order, oldest first (M4): "1 of 5" is the file made first and "5 of 5" the newest, so the
+ * position label, Previous (older) and Next (newer) agree with the "N more files arrived" strip, which counts files that
+ * came after the shown one. Sorted by createdAt (the first index write; a new version keeps it); ties keep the input's
+ * reverse order (the store lists newest first).
+ */
+export function inArrivalOrder<T extends { createdAt: number }>(newestFirst: readonly T[]): T[] {
+  return newestFirst
+    .map((o, i) => ({ o, i }))
+    .sort((a, b) => a.o.createdAt - b.o.createdAt || b.i - a.i)
+    .map((x) => x.o)
+}
+
 /** "2 more files arrived" / "1 more file arrived". */
 export function newFilesText(n: number): string {
   return `${n} more ${n === 1 ? 'file' : 'files'} arrived`
