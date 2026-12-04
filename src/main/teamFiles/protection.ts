@@ -1,7 +1,9 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isSafeId } from '@shared/defaults'
-import { canonicalDeep } from '../quick/scratch'
+// The self-control gate reads these on every tool call and re-checks the same spellings right after: one read per
+// synchronous stretch (runtime/realPathTurn.ts, docs/design/perf-benchmark-main.md).
+import { canonicalDeepThisTurn as canonicalDeep } from '../runtime/realPathTurn'
 import { teamFilesDir } from './store'
 
 /** Absolute team-files control roots for the current project ids, including lexical and canonical spellings. */

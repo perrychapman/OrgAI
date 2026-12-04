@@ -381,22 +381,8 @@ describe('localDrivePathOf (review round 2)', () => {
   })
 })
 
-describe('realCache (one real-path memo per self-control gate call, perf-benchmark-main.md)', () => {
-  it('fills the memo with the real spellings it read and reuses it across checks', () => {
-    const realCache = new Map<string, string>()
-    const target = join(work, 'notes.md')
-    expect(pathAtOrUnder(target, [ref], undefined, { realCache })).toBeNull()
-    // The target's and the protected folder's real spellings were read once and kept.
-    expect(realCache.get(target)).toBe(target)
-    expect(realCache.get(ref)).toBe(ref)
-    const size = realCache.size
-    expect(searchReaches(work, undefined, [ref], undefined, { realCache })).toBeNull()
-    expect(commandControlScan(`cat ${target}`, work, [ref], { realCache })).toBeNull()
-    // Nothing new to read for the same paths.
-    expect([...realCache.keys()].filter((k) => k === target || k === ref)).toHaveLength(2)
-    expect(realCache.size).toBeGreaterThanOrEqual(size)
-  })
-
+// Disk-read counts and gate-level answers through links: referenceDirectories.memo.test.ts.
+describe('realCache (one real-path memo per self-control gate call, docs/design/perf-benchmark-main.md)', () => {
   it('answers from the memo it is given (so a memo must never outlive its call)', () => {
     // A memo that says the work folder really is the protected one: the check believes it, as it would a link.
     const realCache = new Map<string, string>([[join(work, 'notes.md'), join(ref, 'notes.md')]])

@@ -203,7 +203,9 @@ function floodScript(steps) {
   }
   work.push({ type: 'finish', id: 'bench-r1', result: 'Done one.' }, { type: 'finish', id: 'bench-r2', result: 'Done two.' }, { type: 'text', text: 'Bench flood finished.' })
   const file = path.join(WORK, `flood-${steps}.json`)
-  fs.writeFileSync(file, JSON.stringify({ delayMs: 0, work }))
+  // delayMs 1: the mock yields to the event loop between steps (with 0 the whole run is one blocked stretch and the
+  // event-loop histogram has no samples), so loop delay shows the cost of one step; CPU per event is the throughput.
+  fs.writeFileSync(file, JSON.stringify({ delayMs: 1, work }))
   return file
 }
 
@@ -266,7 +268,7 @@ async function coldStart(name, makeDataDir) {
     await close(app)
     rmrf(dir)
     const syncCalls = Object.entries(st.fs).filter(([k]) => k.endsWith('Sync')).reduce((s, [, v]) => s + v, 0)
-    reps.push({ ...startup, syncFsCalls: syncCalls, fsWrites: Object.values(st.fsWrites).reduce((a, b) => a + b, 0), cpuMs: st.cpuUserMs + st.cpuSystemMs, rssMB: mem.rssMB, heapUsedMB: mem.heapUsedMB, fsTop: topN(st.fs, 12), writesTop: topN(st.fsWrites, 12), timerFires: st.timerFires, sendCount: st.sendCount, ipcTop: ipcTop(st.ipc, 10) })
+    reps.push({ ...startup, syncFsCalls: syncCalls, fsWrites: Object.values(st.fsWrites).reduce((a, b) => a + b, 0), cpuMs: st.cpuUserMs + st.cpuSystemMs, rssMB: mem.rssMB, heapUsedMB: mem.heapUsedMB, fsTop: topN(st.fs, 12), pkgsTop: topN(st.pkgs, 15), writesTop: topN(st.fsWrites, 12), timerFires: st.timerFires, sendCount: st.sendCount, ipcTop: ipcTop(st.ipc, 10) })
     log(`${name} rep ${i + 1}: ready ${startup.appReadyMs} window ${startup.windowCreatedMs} firstIpc ${startup.firstIpcAnsweredMs} shell ${startup.wallRendererShellMs} syncFs ${syncCalls}`)
   }
   const keys = ['processStartLagMs', 'probeLoadedMs', 'appReadyMs', 'windowCreatedMs', 'firstIpcAnsweredMs', 'firstLoadMs', 'wallFirstWindowMs', 'wallRendererShellMs', 'syncFsCalls', 'fsWrites', 'cpuMs', 'rssMB', 'heapUsedMB']
@@ -293,6 +295,14 @@ async function makeSeed() {
   const script = floodScript(Math.min(FLOOD_STEPS, 400))
   const { app, page } = await launch(dataDir, { ORGAI_MOCK_SCRIPT: script })
   const projectIds = []
+  // The first project's folder is a small git repository (Home asks main for its git summary).
+  const repo = path.join(folders, 'p0')
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true })
+  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(repo, 'src', `f${i}.ts`), `export const v${i} = ${i}\n`)
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=bench', '-c', 'user.email=bench@example.invalid', ...a], { cwd: repo, encoding: 'utf8' })
+  git('init', '-q')
+  git('add', '-A')
+  git('commit', '-q', '-m', 'bench fixture')
   try {
     for (let i = 0; i < SEED_PROJECTS; i++) projectIds.push(await createProject(page, `Bench ${String(i).padStart(2, '0')}`, path.join(folders, `p${i}`)))
     const run = await runToIdle(page, projectIds[0], 'Bench seed run')
@@ -354,6 +364,10 @@ async function ipcScenario(seed) {
           'runs.get': () => o.runs.get(runId),
           'runs.usageStats': () => o.runs.usageStats({ projectId: pid }),
           'runs.usageOverview': o.runs.usageOverview ? () => o.runs.usageOverview({}) : null,
+          'gitInfo.summary': o.gitInfo?.summary ? () => o.gitInfo.summary(pid) : null,
+          'gitInfo.branches': o.gitInfo?.branches ? () => o.gitInfo.branches(pid) : null,
+          // Opening a project's Home asks for these together (ui-perf finding): time the pair as the renderer sees it.
+          'home.open (summary + overview together)': o.gitInfo?.summary && o.runs.usageOverview ? () => Promise.all([o.gitInfo.summary(pid), o.runs.usageOverview({})]) : null,
           'settings.get': () => o.settings.get(),
           'connections.list': () => o.connections.list()
         }
@@ -602,6 +616,17 @@ async function main() {
     }
     log(`${name} done in ${((performance.now() - t0) / 1000).toFixed(0)} s`)
     save()
+  }
+  // One unmeasured launch first: the first start of a freshly installed electron.exe is scanned by the OS (measured 25 s
+  // on Windows) and fills the file cache, which would otherwise land in the first cold-start repetition only.
+  try {
+    const warm = freshDir('warmup')
+    const { app } = await launch(warm)
+    await sleep(1000)
+    await close(app)
+    rmrf(warm)
+  } catch (e) {
+    log('warm-up launch failed:', e?.message)
   }
   await guard('cold-empty', () => coldStart('cold-empty', () => freshDir('cold-empty')))
   let seed = null

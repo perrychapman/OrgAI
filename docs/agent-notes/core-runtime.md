@@ -1295,3 +1295,26 @@ Stated plainly; the same list is in `docs/design/ui-overhaul/impl-runtime.md`.
   resulting chart drops a role's cap or knowledge restriction (adding to a chart is unaffected). The desktop window is unchanged.
   Checked by `host/projectSaveGuard.test.ts`, `setup/settingsProposalBoundary.test.ts`, `setup/templates.test.ts`,
   `setup/import/importer.test.ts`, `runtime/runManagerSelfKnowledge.test.ts`.
+
+## Main-process performance (2026-12-03, `docs/design/perf-benchmark-main.md`)
+
+- `npm run bench:main -- [appDir]` (`scripts/bench-main.mjs`, probe `scripts/bench-main/probe.cjs`) measures startup,
+  IPC, idle, a mock event flood and CLI start of any built checkout, token-free on throwaway data folders. Run it with no
+  other benchmark or build on the machine; compare against the dev-vs-dev spread it reports.
+- Self-control gate real-path memos: `checkSelfControlDenial` makes one `ReferenceCheckOptions.realCache` per call and
+  passes it to every scan of that call; never keep one across calls (a later call must see links made since).
+  `runtime/realPathTurn.ts` `canonicalDeepThisTurn` remembers `canonicalDeep` only until the current microtask checkpoint
+  (used by `controlProtectedPaths`, `teamFilesProtectedPaths` and `realOf`), so the adapter's protected-path read and the
+  check right after it share one disk read per path. Use it only for checks, never between a write and a read of the same
+  path in one synchronous stretch; a test that makes a fixture and checks it in one synchronous body must `await` between
+  them. Checked by `realPathTurn.test.ts` and `referenceDirectories.memo.test.ts` (disk reads counted; gate answers through
+  a junction, a `$HOME` spelling, a Grep above the data folder, a Read through a link, unchanged on the pre-fix code);
+  Reviewer approved. Measured: 3.4 to 1.8 ms of main CPU per run event with 40 projects; the cost still grows with the
+  number of projects (open item).
+- Document libraries (`exceljs`, `docx`, `jszip`, `mammoth`) load on first use: `outputs/writers.ts` imports them (and
+  `markdownDoc`, `formats`) with `import()` because `outputsIpc.ts` and `thumb.ts` import `svgProblem` from it statically.
+  `outputs/lazyDocLibs.test.ts` fails on a static import there. Measured: app ready 600 to 265 ms after spawn, startup sync
+  fs calls 2,810 to 764, RSS 18 MB less.
+- `projects/gitInfo.ts`: independent git reads start together (origin/HEAD and the filter-driver question beside the
+  branch listing, both `git config` reads at once); `status` still waits for the filter-driver answer. Measured
+  gitInfo.summary 115 to 76 ms; Reviewer approved.

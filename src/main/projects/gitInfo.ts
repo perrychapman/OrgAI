@@ -97,10 +97,10 @@ async function currentBranch(bin: string, root: string): Promise<string | null> 
 }
 
 /** Project.mainBranch when it names a local branch, else origin/HEAD's target, else main or master, else the current branch. */
-async function detectDefault(bin: string, root: string, local: LocalBranch[], current: string | null, mainBranch?: string): Promise<string | null> {
+async function detectDefault(bin: string, root: string, local: LocalBranch[], current: string | null, mainBranch?: string, originHead?: Promise<GitResult>): Promise<string | null> {
   const names = new Set(local.map((b) => b.name))
   if (typeof mainBranch === 'string' && mainBranch && !mainBranch.startsWith('-') && names.has(mainBranch)) return mainBranch
-  const head = await run(bin, root, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])
+  const head = await (originHead ?? readOriginHead(bin, root))
   const prefix = 'refs/remotes/origin/'
   if (head.ok && head.out.trim().startsWith(prefix)) {
     const target = head.out.trim().slice(prefix.length)
@@ -108,6 +108,11 @@ async function detectDefault(bin: string, root: string, local: LocalBranch[], cu
   }
   for (const c of ['main', 'master']) if (names.has(c)) return c
   return current
+}
+
+/** origin/HEAD's target ref (read-only symbolic-ref); started beside the branch listing so it adds no round trip. */
+function readOriginHead(bin: string, root: string): Promise<GitResult> {
+  return run(bin, root, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])
 }
 
 /**
@@ -129,11 +134,15 @@ export async function hasRepoFilterDriver(bin: string, root: string): Promise<bo
   } catch {
     return true
   }
-  const ext = await run(bin, root, ['config', '--local', '--type=bool', '--get', 'extensions.worktreeConfig'])
+  // Both questions are read-only `git config` reads, asked at once (one round trip instead of two); the answers are judged
+  // in the same order as before, so the decision is unchanged.
+  const [ext, r] = await Promise.all([
+    run(bin, root, ['config', '--local', '--type=bool', '--get', 'extensions.worktreeConfig']),
+    run(bin, root, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^filter\\.'])
+  ])
   if (ext.ok) {
     if (ext.out.trim() !== 'false') return true
   } else if (ext.exitCode !== 1) return true // exit 1 is "not set"; anything else (unreadable, not a boolean) fails closed
-  const r = await run(bin, root, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^filter\\.'])
   if (!r.ok) return r.exitCode !== 1
   for (const line of r.out.split('\n')) {
     if (!line.trim()) continue
@@ -249,11 +258,15 @@ export async function gitSummary(path: string, mainBranch?: string): Promise<Git
     const bin = await open(path)
     if (!bin) return null
     const now = Date.now()
+    // Every read that does not depend on another starts at once (docs/design/perf-benchmark-main.md, finding 3: Home waited
+    // on six git round trips one after another). The filter-driver question still settles before `status` is started.
+    const originHead = readOriginHead(bin, path)
+    const filterDriver = hasRepoFilterDriver(bin, path)
     const [local, branch] = await Promise.all([listBranches(bin, path), currentBranch(bin, path)])
-    const defaultBranch = await detectDefault(bin, path, local, branch, mainBranch)
+    const defaultBranch = await detectDefault(bin, path, local, branch, mainBranch, originHead)
     const exists = defaultBranch !== null && local.some((b) => b.name === defaultBranch)
     // Dirty counting is skipped (0) for a repository with its own filter drivers: status could run one of its programs.
-    const skipStatus = await hasRepoFilterDriver(bin, path)
+    const skipStatus = await filterDriver
     const [status, commits, unmergedBranches, upstream] = await Promise.all([
       skipStatus ? Promise.resolve({ ok: false, out: '', truncated: false } as GitResult) : run(bin, path, ['status', '--porcelain=v1', '-z', '--untracked-files=normal']),
       exists ? recentCommits(bin, path, defaultBranch) : Promise.resolve([] as GitCommitInfo[]),
@@ -281,8 +294,9 @@ export async function gitBranches(path: string, mainBranch?: string): Promise<st
   try {
     const bin = await open(path)
     if (!bin) return []
+    const originHead = readOriginHead(bin, path)
     const [local, branch] = await Promise.all([listBranches(bin, path), currentBranch(bin, path)])
-    const defaultBranch = await detectDefault(bin, path, local, branch, mainBranch)
+    const defaultBranch = await detectDefault(bin, path, local, branch, mainBranch, originHead)
     const names = local.map((b) => b.name)
     const ordered = defaultBranch && names.includes(defaultBranch) ? [defaultBranch, ...names.filter((n) => n !== defaultBranch)] : names
     return ordered.slice(0, GIT_INFO_MAX_BRANCHES)
