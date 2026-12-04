@@ -788,6 +788,10 @@ describe('Claude runtime resolution in runs and probes (cli-standalone 6.1)', ()
       const session = new ClaudeSession(fakeCtx({ project: project({ path: dir }), autoContinue: false }))
       await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
       expect(sdk.queries[0]!.options.pathToClaudeCodeExecutable).toBe(bin)
+      // SDK 0.3.333 defaults to 'initialize' (needs Claude Code 2.1.326+); the run pins argv, which the placeholder
+      // scheme and the env-override binary are built for.
+      expect(sdk.queries[0]!.options.mcpServersDelivery).toBe('argv')
+      expect(sdk.queries[0]!.options.strictMcpConfig).toBe(true)
       await session.stop()
     } finally {
       rmSync(dir, { recursive: true, force: true })

@@ -453,3 +453,18 @@ from the installed SDK 0.3.322 `sdk.d.ts`; no smoke run, no tokens spent.
   `BaseHookInput`, no reason type; output `retry?: boolean`. OrgAI does not register it.
 - OrgAI uses the stream message plus its own PreToolUse sighting for the input (permissions.md "Auto mode denials").
   Checked by fake-query tests only.
+
+## SDK 0.3.333 bump (2026-12-04; typings and sdk.mjs read, NOT verified live)
+
+- Installed SDK is 0.3.333. `Options.mcpServersDelivery?: 'argv' | 'initialize'` is new and defaults to 'initialize'
+  (stdio/HTTP/SSE servers go over stdin; needs Claude Code 2.1.326+, an older `pathToClaudeCodeExecutable` binary fails at
+  startup; in-process SDK servers are unaffected). The Claude run query pins `'argv'` (`claude.ts`, next to
+  `strictMcpConfig`), because the `${ORGAI_MCP_*}` placeholders and the env-override binary are only checked for argv.
+  'initialize' is an open item pending a live smoke (needs the user's consent). Checked by a fake-query unit test only.
+- `probeQueryOptions` and `buildCompletionOptions` (empty `mcpServers: {}`) are left alone: sdk.mjs only switches to
+  initialize delivery when the non-SDK server count is above zero (`mcpServersDelivery==="initialize"&&Object.keys(...).length>0`),
+  and `--mcp-config` is only emitted for a non-empty record, so an empty record is a no-op in both modes. Read from sdk.mjs.
+- `Query.setPermissionMode()` now returns `Promise<SDKControlSetPermissionModeResponse | undefined>` (0.3.332). Both
+  claude.ts call sites only await it; typecheck unchanged. Typings only.
+- Not adopted, open items: the `PreSkillShellCommand` hook event and `isSynthetic` (both present in the typings). A
+  `tool_progress` `description` field was not found in the typings by grep, so it is unconfirmed.
