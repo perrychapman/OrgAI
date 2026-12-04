@@ -629,6 +629,9 @@ try {
     check(await sw.isVisible(), 'wide band: the Inferred links switch is inline')
     check((await page.locator('[data-testid=knowledge-filters-more]').count()) === 0, 'wide band: no More filters button')
   }
+  // The chip click above queued the 400 ms count-line announcement; let it land first, or it overwrites
+  // "Showing N inferred links." (a later announcement wins, as designed) before a slow poll can read it.
+  await settle()
   await sw.focus()
   await page.keyboard.press('Space')
   check(await until(async () => (await sw.getAttribute('aria-checked')) === 'true'), 'Space turns Inferred links on')
