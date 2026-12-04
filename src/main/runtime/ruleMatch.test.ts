@@ -475,6 +475,36 @@ describe('reviewer-3: program options that run another program (programRunsProgr
     no('npm test ‮x', ['Bash(npm test:*)'])
   })
 
+  it('M1: non-ASCII whitespace (U+00A0, U+3000 and the rest trim() drops) in a command or a rule never matches', () => {
+    // Built from code points so the source stays plain ASCII.
+    const nbsp = String.fromCodePoint(0xa0)
+    const ideo = String.fromCodePoint(0x3000)
+    for (const sp of [nbsp, ideo, ...[0x2007, 0x202f, 0x2028, 0xfeff, 0x85, 0x1680, 0x205f].map((c) => String.fromCodePoint(c))]) {
+      // Trailing and inner, on an exact rule and a prefix rule.
+      no(`git push origin${sp}`, ['Bash(git push origin)'])
+      no(`git push${sp}origin`, ['Bash(git push origin)'])
+      no(`npm test${sp}`, ['Bash(npm test:*)'])
+      no(`npm${sp}test`, ['Bash(npm test:*)'])
+      no(`npm test${sp}--watch`, ['Bash(npm test:*)'])
+      no(`${sp}npm test`, ['Bash(npm test:*)'])
+      no(`cd src && npm test${sp}`, ['Bash(npm test:*)'], { cwd: '/home/u/proj', freeDirs: ['/home/u/proj'], platform: 'linux' })
+      // A rule holding one never matches, not even the command it reads as.
+      no('git push origin', [`Bash(git push origin${sp})`])
+      no('npm test', [`Bash(npm${sp}test:*)`])
+      no('npm test', [`Bash(npm test${sp}:*)`])
+      expect(matchingRule('PowerShell', { command: `git push origin${sp}` }, ['PowerShell(git push origin)']), JSON.stringify(sp)).toBeUndefined()
+    }
+    // The text still reads as covered, so an adapter asks instead of leaving it to the CLI's own prefix match.
+    expect(ruleCoversButRefused('Bash', { command: `git push origin${nbsp}` }, ['Bash(git push origin)'])).toBe(true)
+    expect(ruleCoversButRefused('Bash', { command: `npm test --x${ideo}` }, ['Bash(npm test:*)'])).toBe(true)
+    // A rule with odd spacing does not stop a plain rule beside it from matching.
+    ok('npm test', [`Bash(npm${nbsp}test:*)`, 'Bash(npm test:*)'])
+    // Plain ASCII is unchanged.
+    ok('git push origin', ['Bash(git push origin)'])
+    ok('npm test --watch', ['Bash(npm test:*)'])
+    ok('cd src && npm test', ['Bash(npm test:*)'], { cwd: '/home/u/proj', freeDirs: ['/home/u/proj'], platform: 'linux' })
+  })
+
   it('plain commands keep matching their rules', () => {
     ok('cd src && npm run build', ['Bash(npm run build:*)'], { cwd: '/home/u/proj', freeDirs: ['/home/u/proj'], platform: 'linux' })
     ok('git status', ['Bash(git status:*)'])

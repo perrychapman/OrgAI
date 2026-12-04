@@ -187,6 +187,54 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     keep push rules for a project)"; other rules in the same set say "(saved for this project)". OPEN: a `maxScope` on
     rule cards (shared types, RunManager, renderer and TUI cards) so a push card offers run scope only and nothing is
     written to the file; routed by the lead, not done in the adapter.
+  - Unicode whitespace (review M1, 2026-12-04): JavaScript's `trim()` / `\s` drop U+0085, U+00A0, U+1680,
+    U+2000-U+200A, U+2028/2029, U+202F, U+205F, U+3000 and U+FEFF, a shell does not split on them, so
+    `git push origin<U+00A0>` used to trim to `git push origin` while git got the remote word `origin<U+00A0>` (a local
+    path). Now `ruleMatch.ts` `shellRulesFor` refuses a command holding any of them (like a hidden character) and ignores
+    a rule holding one (`hasUnicodeSpace`), for every shell rule, exact or prefix, in every adapter; `ruleCoversButRefused`
+    still reports such a command as covered-but-refused, so the Claude hook asks instead of leaving it to the CLI's own
+    match. `plainPushCommand` takes printable ASCII only (`/^[\x20-\x7e]+$/`) with no leading or trailing space, and
+    `deniedCallOffer` offers nothing for such a command. `sanitize.ts` is unchanged (its hidden-character set serves names,
+    URLs and other fields where a no-break space is legitimate).
+  - Repository facts for a push (review M2, 2026-12-04; `runtime/pushFacts.ts`, `PushFacts` / `plainPushTarget` /
+    `plainPushDir` in `deniedCalls.ts`, which stays pure): a plain push is only as narrow as the repository's git config,
+    so the exact push rule is offered only when facts read in the push's folder keep it plain. The folder
+    (`plainPushDir`) is the hook's cwd moved by free `cd` segments; it is unknown (no push rule) when pushes run in
+    different folders or an earlier segment may change the directory, environment, branch or config (`pushd`, `export`,
+    an assignment, `$env:`, `git config` / `remote` / `checkout` / `branch` / `-C` and every git verb outside add, commit,
+    status, diff, log, show, fetch, merge, rebase, tag, stash, rm, mv, restore, rev-parse). The adapter reads, only for a
+    classifier denial of a plain push on a run that is not held, with two parallel `execFile` calls of the absolute git
+    binary (no shell): `git symbolic-ref --quiet HEAD` (exit 0 branch, 1 detached, else no facts: not a repository, or
+    one git refuses for its owner) and `git config --null --get-regexp ^(remote|url|push|branch|submodule)\.`, each with a
+    2 s timeout and a 64 KB output cap (at most 500 entries), `HOSTILE_CONFIG_OVERRIDES` as defence in depth, and the
+    environment the adapters' own git calls use (`scrubControlEnv(process.env)`) plus no prompts and no optional locks.
+    Unlike the merge (`NEUTRAL_ENV`) it reads the EFFECTIVE config on purpose: system, global, repository, worktree and
+    inherited `GIT_CONFIG_*` command scope, includes followed, because the agent's push sees all of them. No card, the
+    quiet row "OrgAI could not confirm this is a plain push to a configured remote (from the repository's git config), so
+    it did not ask." when: no facts (not a repository, git missing, timeout, output too long, facts from another folder);
+    the remote word is not a configured remote with exactly one `remote.<name>.url`; that remote has `mirror`, `push`,
+    `pushurl`, `receivepack` or `vcs` set, or a remote-helper URL (`x::y`); any `url.*.pushInsteadOf`, or a
+    `url.*.insteadOf` whose value prefixes the remote URL; `push.recurseSubmodules` other than check / no, or
+    `submodule.recurse` set true; and for `git push` / `git push <remote>` (no branch word) a detached HEAD, a
+    `push.default` other than simple / current / upstream / tracking / nothing (so `matching` refuses), or an upstream
+    that is not one configured remote plus one `refs/heads/<plain branch>`; a bare `git push` also refuses
+    `branch.<b>.pushRemote` and `remote.pushDefault`. If every other part of the command could be offered, the whole set
+    is withheld (never offered without the push rule). The card's reason line gains "The push goes to remote "<name>" at
+    "<host/path>" (read from the repository's git config)." before the provider's note: host and path only, no userinfo,
+    port, query or fragment (`pushUrlDisplay`), cleaned like other untrusted text, quoted, at most 160 chars. Ordering
+    (Claude): `permissionDenied` takes the sighting at once and queues the decision (`deniedQueue`), so denials are
+    decided one at a time in arrival order, facts are awaited inside the queue and decide plus `ledger.opened` run in one
+    synchronous step: two denials for the same rule set arriving together raise one card. The hold test is read again
+    after the facts. The mock passes stub facts (`mockPushFacts`: origin
+    `https://mock-user:mock-token@example.invalid/mock/repo.git`, dev tracking origin/dev; the card shows
+    `example.invalid/mock/repo.git`) and runs no git; a tool step with `autoDeniedPush: 'not-plain'` adds a pushurl.
+    OPEN: the facts are point-in-time. A later config change (another allowed command editing the config) is not
+    re-checked when PreToolUse applies the granted exact rule; that would need a facts check in the rule allow path.
+  - PostToolUseFailure (review L1, 2026-12-04): a call that ran and failed reaches `PostToolUseFailure` instead of
+    `PostToolUse`; the adapter now registers that hook and it deletes the call's sighting too (nothing else). That the
+    CLI never fires it for a permission denial comes from the typings (`duration_ms` "excludes permission-prompt time")
+    and sdk-facts.md check 16 (a deny-rule denial fired no hook); for a classifier denial it is UNVERIFIED live (if it
+    did fire first, the card for that call would be lost, never widened).
   - Checked by `deniedCalls.test.ts` (every rule above: plain push forms get the exact rule, 37 flag / refspec / URL /
     path / quoting / spacing forms get none, a granted exact rule never covers `--force` or another remote, stateCovering
     equal / subset / normalised, held note, sightings capped, scope and deny-note texts, sanitising), `claude.test.ts`
@@ -196,6 +244,18 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     dedupe and no re-ask after deny with the user's note passed on, the agent's own re-ask refused, the cap, a report's
     answer on its next call, and granted rules never letting an `orgai` command or a control-file path past the
     self-control gate), `mock.test.ts` "[mock:auto-denied]" and the auto mode section of `e2e/permissions.mjs`.
+    Review fixes of 2026-12-04: `ruleMatch.test.ts` "M1" (trailing, inner and leading U+00A0, U+3000 and other Unicode
+    spaces on exact and prefix rules never match, in the command or the rule; plain ASCII unchanged), `deniedCalls.test.ts`
+    "M1" and "M2" (no card for those; every not-plain config case above gives the push-unconfirmed row; plainPushDir;
+    URL display without credentials), `pushFacts.test.ts` (a real temp repository: plain gets the card, pushurl / push
+    refspec / mirror / receivepack / pushInsteadOf / `push.default=matching` / an unknown remote do not, a global-config
+    pushInsteadOf and an inherited `GIT_CONFIG_COUNT` pushurl are read, detached HEAD, no repository, missing git binary
+    or folder give no facts; the timeout path is not driven), `claude.test.ts` "M2" (not plain and unreadable facts give
+    the row, facts read only for a classifier denial of a plain push, two denials for one push while facts are read
+    raise one card and later denials keep arrival order, a run held while facts are read gets the row) and "L1"
+    (PostToolUseFailure drops the sighting), `mock.test.ts` (the card names `example.invalid/mock/repo.git` without the
+    token; `autoDeniedPush: 'not-plain'` gives the row) and `e2e/permissions.mjs` (the card names host and path, no
+    credentials).
     `e2e/permissions.mjs` covers the card and grant mechanics only: the mock waits for the answer and retries itself,
     while the real adapter does not wait (the denial reaches the model at once) and depends on the model acting on the
     later harness message. Live Claude behaviour (whether and when the CLI sends the message, the model retrying after
@@ -205,8 +265,9 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     (`MOCK_AUTO_DENIED_MESSAGE`), the same decision raises the card with the exact rule `Bash(git push origin dev)`;
     grant: the retry runs and the second, identical push runs at once; deny: the second push is blocked again with the
     "did not ask again" row. Either way the last step, `git push origin dev --force` (`MOCK_AUTO_DENIED_FORCE_COMMAND`),
-    is blocked with the "No rule could be offered" row and never prints `MOCK_AUTO_DENIED_FORCE_RESULT`. Deviation: the
-    mock waits for the answer.
+    is blocked with the "No rule could be offered" row and never prints `MOCK_AUTO_DENIED_FORCE_RESULT`. The card's
+    reason names `remote "origin" at "example.invalid/mock/repo.git"` from the stub facts (`mockPushFacts`,
+    `MOCK_PUSH_REMOTE_SHOWN`; no git runs). Deviation: the mock waits for the answer.
 
 - UI overhaul facts on the permission request (`docs/design/ui-overhaul/impl-runtime.md`; unit-tested, live providers
   unverified):

