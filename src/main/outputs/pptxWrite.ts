@@ -1,6 +1,7 @@
 /**
  * produce_output pptx: validate a SlideDeckInput (unknown, from an agent) and write a minimal PresentationML package
- * with jszip. No pptxgenjs, no network, no URL images, nothing fetched. Every string is plain text and XML-escaped
+ * with jszip. Also exports the pieces edit_document's append_slides reuses (editPptx.ts): `validateSlideList`,
+ * `renderSlideXml` (a slide sized to an existing deck), `notesSlideXml`, `rels` and `esc`; renderDeck's output is unchanged. No pptxgenjs, no network, no URL images, nothing fetched. Every string is plain text and XML-escaped
  * (never markup). Output is deterministic for one input (fixed zip dates, fixed part order).
  *
  * Counting rule (OUTPUT_PPTX_ELEMENTS_PER_SLIDE): title 1, subtitle 1, body 1, each bullet 1, each table ROW 1 (not each
@@ -52,7 +53,7 @@ interface NImage {
   caption?: string
 }
 type NBlock = { type: 'bullets'; items: Bullet[] } | { type: 'body'; lines: string[] } | { type: 'table'; rows: string[][]; header: boolean } | NImage
-interface NSlide {
+export interface NSlide {
   layout: LayoutName
   title?: string
   subtitle?: string
@@ -206,8 +207,18 @@ function validate(input: unknown, images: DeckImageReader): NDeck {
   if (!Array.isArray(input.slides) || !input.slides.length) bad('A deck needs at least one slide.')
   const rawSlides = input.slides as unknown[]
   if (rawSlides.length > OUTPUT_PPTX_MAX_SLIDES) bad(`A deck can have at most ${OUTPUT_PPTX_MAX_SLIDES} slides.`)
+  const slides = validateSlideList(rawSlides, images)
+  return { wide: size === '16:9', accent, fontHeading, fontBody, slides }
+}
+
+/**
+ * Validate and normalise a list of SlideInput (unknown, from an agent), reading images only through `images`. Throws a
+ * plain Error whose message names the slide ("Slide 2 title is longer than ..."); the caller checks the list length.
+ * Shared by produce_output (renderDeck) and edit_document append_slides (editPptx.ts).
+ */
+export function validateSlideList(rawSlides: unknown[], images: DeckImageReader): NSlide[] {
   const totals = { bytes: 0 }
-  const slides = rawSlides.map((raw, si): NSlide => {
+  return rawSlides.map((raw, si): NSlide => {
     const L = `Slide ${si + 1}`
     if (!isObj(raw)) return bad(`${L} must be an object.`)
     const s = raw as unknown as SlideInput & Record<string, unknown>
@@ -236,7 +247,6 @@ function validate(input: unknown, images: DeckImageReader): NDeck {
     if (count > OUTPUT_PPTX_ELEMENTS_PER_SLIDE) bad(`${L} has ${count} elements; at most ${OUTPUT_PPTX_ELEMENTS_PER_SLIDE} (bullets and table rows count one each).`)
     return out
   })
-  return { wide: size === '16:9', accent, fontHeading, fontBody, slides }
 }
 
 // ---------- XML helpers ----------
@@ -245,7 +255,7 @@ const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmln
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
-function esc(s: string): string {
+export function esc(s: string): string {
   return s
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '�')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]/g, '�')
@@ -275,6 +285,20 @@ interface Ctx {
   nextId: number
   /** Register image bytes; returns the slide-local relationship id. */
   addImage: (data: Buffer, type: ImageType) => string
+  /**
+   * Placeholders only for titles (edit_document append_slides into a deck OrgAI did not make): a centred title becomes a
+   * plain `title` placeholder and subtitles / section text become ordinary text boxes, so nothing depends on the layout
+   * of the target deck having a matching placeholder.
+   */
+  titleOnly?: boolean
+}
+
+/** The placeholder markup a text box really gets (see Ctx.titleOnly). */
+function phFor(c: Ctx, ph: string | undefined): string | undefined {
+  if (!ph || !c.titleOnly) return ph
+  if (ph.includes('type="ctrTitle"')) return '<p:ph type="title"/>'
+  if (ph.includes('type="title"')) return ph
+  return undefined
 }
 
 const region = (c: Ctx, fx: number, fy: number, fw: number, fh: number): Box => ({ x: c.W * fx, y: c.H * fy, w: c.W * fw, h: c.H * fh })
@@ -295,10 +319,11 @@ function para(text: string, sizePt: number, opts: { level?: number; bullet?: boo
 
 function textBox(c: Ctx, name: string, b: Box, paras: string, o: { ph?: string; anchor?: 't' | 'ctr' | 'b' } = {}): string {
   const id = c.nextId++
-  const nv = o.ph
-    ? `<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${o.ph}</p:nvPr>`
+  const ph = phFor(c, o.ph)
+  const nv = ph
+    ? `<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${ph}</p:nvPr>`
     : '<p:cNvSpPr txBox="1"/><p:nvPr/>'
-  const geom = o.ph ? '' : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>'
+  const geom = ph ? '' : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/>'
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(name)} ${id - 1}"/>${nv}</p:nvSpPr><p:spPr>${xfrm(b)}${geom}</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="${o.anchor ?? 't'}"><a:normAutofit/></a:bodyPr><a:lstStyle/>${paras}</p:txBody></p:sp>`
 }
 
@@ -333,6 +358,10 @@ function bodyXml(c: Ctx, lines: string[], b: Box): string {
   return textBox(c, 'Text', b, lines.map((t) => para(t, size, { spcBefore: 4 })).join(''))
 }
 
+/** The deck accent: a 6-digit hex colour, or SCHEME_ACCENT to follow the target deck's own accent1. */
+export const SCHEME_ACCENT = 'accent1'
+const accentColor = (accent: string): string => (accent === SCHEME_ACCENT ? '<a:schemeClr val="accent1"/>' : `<a:srgbClr val="${accent}"/>`)
+
 function tableXml(c: Ctx, rows: string[][], header: boolean, b: Box, accent: string): string {
   const id = c.nextId++
   const cols = rows[0].length
@@ -344,7 +373,7 @@ function tableXml(c: Ctx, rows: string[][], header: boolean, b: Box, accent: str
   const trs = rows
     .map((r, ri) => {
       const head = header && ri === 0
-      const fill = head ? `<a:solidFill><a:srgbClr val="${accent}"/></a:solidFill>` : ''
+      const fill = head ? `<a:solidFill>${accentColor(accent)}</a:solidFill>` : ''
       const txtFill = head ? '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>' : ''
       const tcs = r
         .map((cell) => {
@@ -410,7 +439,7 @@ function stack(c: Ctx, blocks: NBlock[], r: Box, accent: string): string {
 
 const MX = 0.0625
 
-function slideXml(deck: NDeck, s: NSlide, c: Ctx): string {
+function slideXml(deck: { accent: string }, s: NSlide, c: Ctx): string {
   let shapes = ''
   const accentBar = (fx: number, fy: number, fw: number, fh: number): string => {
     const id = c.nextId++
@@ -465,6 +494,15 @@ function slideXml(deck: NDeck, s: NSlide, c: Ctx): string {
     }
   }
   return `${XML_HEAD}<p:sld ${NS}><p:cSld><p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+}
+
+/**
+ * The slide part of one validated slide, for a deck that already exists (edit_document append_slides): shapes are sized
+ * to the target deck's `W` x `H` (EMU), images are registered through `addImage` (the caller names the media part and
+ * the relationship), the accent follows the target theme's accent1 and placeholders are limited to the title.
+ */
+export function renderSlideXml(s: NSlide, o: { W: number; H: number; addImage: (data: Buffer, type: ImageType) => string }): string {
+  return slideXml({ accent: SCHEME_ACCENT }, s, { W: o.W, H: o.H, nextId: 2, addImage: o.addImage, titleOnly: true })
 }
 
 // ---------- fixed parts ----------
@@ -537,14 +575,14 @@ function notesMasterXml(): string {
   return `${XML_HEAD}<p:notesMaster ${NS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}${sldImg}${body}</p:spTree></p:cSld>${CLR_MAP}<p:notesStyle>${style}</p:notesStyle></p:notesMaster>`
 }
 
-function notesSlideXml(lines: string[]): string {
+export function notesSlideXml(lines: string[]): string {
   const sldImg = '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>'
   const ps = lines.map((l) => (l ? `<a:p><a:r><a:rPr lang="en-US" dirty="0"/><a:t>${esc(l)}</a:t></a:r></a:p>` : '<a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p>')).join('')
   const body = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${ps}</p:txBody></p:sp>`
   return `${XML_HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GRP}${sldImg}${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`
 }
 
-function rels(items: { id: string; type: string; target: string }[]): string {
+export function rels(items: { id: string; type: string; target: string }[]): string {
   return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map((i) => `<Relationship Id="${i.id}" Type="${REL}/${i.type}" Target="${i.target}"/>`).join('')}</Relationships>`
 }
 
