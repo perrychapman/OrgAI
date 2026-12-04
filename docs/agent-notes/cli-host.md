@@ -750,8 +750,9 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   `nocorrect`, `-`, `always`; PowerShell `return`, `throw`, `exit`, `-not`, the block keywords, `$x =` words and
   `foreach ($x in <pipeline>)`), leading redirects (`>log`, `2>&1`, `<in`, `&>x`), assignments and wrappers
   (`Start-Process` / `saps` included). `time -p` and `command -p` / `-v` are flags; a word read as a wrapper option's
-  value, a `coproc` name and the word after any later `]]` are checked as programs too (at most 64 per segment, past
-  that the command is unchecked), also by the pipe-reader, code-runner and here-document rules; the
+  value, a `coproc` name and the word after any later `]]` each start a command of their own (the rest of the segment,
+  after the redirects written before it, read with every rule: `exec -c bash -c '...'`; at most 64 per segment, past
+  that the command is unchecked), and the pipe-reader, code-runner and here-document rules read them too; the
   environment-listing and ELECTRON_RUN_AS_NODE rules read past a wrapper's options too. A redirect or here-string
   written before a shell, interpreter or `security` feeds it (`<file sh -s`). `2>&1` / `>&2` never split a segment; a
   PowerShell assignment's right side (`$x = <pipeline>`: the first `=` outside quotes, brackets, braces and block
