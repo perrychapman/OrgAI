@@ -479,6 +479,10 @@
   border-left: 2px solid var(--accent);
   padding-left: var(--space-3);
 }
+/* With the avatar chip, keep its gutter (the 2px border counts toward it) so the text x matches the final entry and clears the chip. */
+.entry.text.streaming.has-avatar {
+  padding-left: calc(var(--space-6) + var(--space-2) - 2px);
+}
 
 
 /* ---------- Finished-report list ---------- */

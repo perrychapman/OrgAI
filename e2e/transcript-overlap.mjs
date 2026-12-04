@@ -4,7 +4,9 @@
 // the mock is still streaming, and at 1024x640 and 1600x1000, after a dock resize and with the dock hidden and shown, asserts:
 //  - no two feed rows have intersecting bounding boxes,
 //  - no row is drawn shorter than its content (a flex item shrunk below its text: rect height < scrollHeight),
-//  - at the end of the feed the last row sits fully above the composer and inside its scroller.
+//  - at the end of the feed the last row sits fully above the composer and inside its scroller,
+//  - on every `.entry.text.has-avatar` row (streaming or final) the text starts at or right of the avatar chip's right edge.
+//    `E2E_OVERLAP_OLD_STREAM_CSS=1` re-injects the old streaming padding to prove that check can fail.
 // The old rule (`.entry.text.has-avatar { min-height }` as a flex item of the bounded `.transcript` column) fails the first
 // two. `E2E_OVERLAP_OLD_CSS=1` re-injects it to prove the check can fail.
 import * as fs from 'node:fs'
@@ -65,7 +67,25 @@ function measure(page) {
       scroller.scrollTop = scroller.scrollHeight
       const last = rows.length ? rows[rows.length - 1].getBoundingClientRect() : null
       const box = scroller.getBoundingClientRect()
+      // Avatar rows (streaming or final): the text must start at or right of the chip's right edge.
+      // The mock's streaming window is short, so also measure a synchronous probe row built like TranscriptPanel's streaming entry.
+      const probe = document.createElement('div')
+      probe.className = 'entry text streaming has-avatar'
+      probe.dataset.initial = 'O'
+      probe.innerHTML = '<div class="md"><p>probe</p></div>'
+      feed.appendChild(probe)
+      const avatarClash = [...rows, probe].flatMap((el) => {
+        if (!el.classList.contains('has-avatar')) return []
+        const chip = parseFloat(getComputedStyle(el, '::before').width) || 0
+        const box = el.getBoundingClientRect()
+        const kid = el.firstElementChild
+        const textLeft = kid ? kid.getBoundingClientRect().left : box.left + parseFloat(getComputedStyle(el).paddingLeft)
+        const chipRight = box.left + parseFloat(getComputedStyle(el).borderLeftWidth) + chip
+        return textLeft < chipRight - 0.5 ? [`${el.className.split(' ').slice(0, 3).join('.')} text ${Math.round(textLeft)} < chip ${Math.round(chipRight)}`] : []
+      })
+      probe.remove()
       return {
+        avatarClash,
         kind: feed.classList.contains('conversation-newest') ? 'chat' : 'dock',
         rows: rows.length,
         overlaps,
@@ -91,7 +111,7 @@ async function sample(page, ms) {
 function verdict(samples, what, kind) {
   const mine = samples.filter((s) => s.kind === kind)
   check(mine.length > 0, `${what}: a ${kind} feed is on screen`)
-  const bad = mine.filter((s) => s.overlaps.length || s.shrunk.length || !s.lastOk)
+  const bad = mine.filter((s) => s.overlaps.length || s.shrunk.length || s.avatarClash.length || !s.lastOk)
   check(bad.length === 0, `${what}: no two rows intersect, no row is shorter than its text, the last row is above the composer`, JSON.stringify(bad[0] ?? null))
 }
 
@@ -108,6 +128,9 @@ async function sendAll(app, page, label, kind) {
 export async function checkTranscriptOverlap({ app, page, shot }) {
   if (process.env.E2E_OVERLAP_OLD_CSS === '1') {
     await page.addStyleTag({ content: '.transcript > .entry { flex-shrink: 1 !important }' })
+  }
+  if (process.env.E2E_OVERLAP_OLD_STREAM_CSS === '1') {
+    await page.addStyleTag({ content: '.entry.text.streaming.has-avatar { padding-left: var(--space-3) !important }' })
   }
   // ---- A work run: the dock's feed.
   const repo = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-overlap-')), 'repo')
