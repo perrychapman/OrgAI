@@ -8,7 +8,8 @@ import { revealOutputsTab } from '../revealOutputsTab'
  * one), clearing "closed by you". Where no run view with a stage is mounted, the Files tab opens instead (the old route).
  */
 export function openOutputInPane(runId: string, outputId: string | null, keyboard: boolean): void {
-  if (!document.querySelector('.frame-stage-overlay')) {
+  // The overlay slot exists for every live run; only an eligible run's pane marks its anchor.
+  if (!document.querySelector('.output-pane-anchor[data-eligible=true]')) {
     useAppStore.getState().openRunOutput(runId, outputId)
     revealOutputsTab()
     return

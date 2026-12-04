@@ -72,6 +72,13 @@ export interface OutputDetailProps {
   announceTo?: (text: string) => void
   /** Called with the context value whenever it changes (the pane reads draft, tool and version for its rules). */
   onContext?: (value: OutputDetailValue) => void
+  /**
+   * Pane only (outputs-viewer.md 5.4): asked when an agent's new version arrives while the current one is shown. True
+   * keeps the view on the version that was shown (decided in the same render, so marks and drafts never move to the new
+   * version), and `onHeld(arrived, viewed)` is called once after it.
+   */
+  holdOnUpdate?: () => boolean
+  onHeld?: (arrived: number, viewed: number) => void
 }
 
 /** localStorage flag: the narrow-panel hint was shown once (it never comes back). */
@@ -411,7 +418,7 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
   )
 }
 
-export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint, surface = 'detail', pane, announceTo, onContext }: OutputDetailProps): ReactElement {
+export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint, surface = 'detail', pane, announceTo, onContext, holdOnUpdate, onHeld }: OutputDetailProps): ReactElement {
   const heading = useRef<HTMLHeadingElement>(null)
   const [larger, setLarger] = useState(false)
   const [full, setFull] = useState(false)
@@ -429,6 +436,26 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
 
   // ---- shared state ----
   const [viewing, setViewing] = useState<number | null>(null)
+  // A new agent version while the current one is shown: the pane may hold the view on the shown version (5.4). Decided
+  // during render (a state update React applies before committing), so no effect ever sees the new version as viewed.
+  const holdRef = useRef(holdOnUpdate)
+  holdRef.current = holdOnUpdate
+  const prevCurrent = useRef(current)
+  const [held, setHeld] = useState<{ arrived: number; viewed: number } | null>(null)
+  if (prevCurrent.current !== current) {
+    const was = prevCurrent.current
+    prevCurrent.current = current
+    const byAgent = !output.current || output.current.source === 'agent'
+    if (current > was && viewing === null && byAgent && holdRef.current?.()) {
+      setViewing(was)
+      setHeld({ arrived: current, viewed: was })
+    }
+  }
+  const onHeldRef = useRef(onHeld)
+  onHeldRef.current = onHeld
+  useEffect(() => {
+    if (held) onHeldRef.current?.(held.arrived, held.viewed)
+  }, [held])
   const version = viewing !== null && viewing !== current ? viewing : current
   const [tab, setTabState] = useState<OutputDetailTab>('preview')
   const [mode, setModeState] = useState<OutputDetailMode>('preview')

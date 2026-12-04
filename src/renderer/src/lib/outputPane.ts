@@ -113,6 +113,8 @@ export function staleText(arrived: number, viewed: number): string {
 }
 
 export const AUTO_OPEN_STATUS = 'Opened beside the conversation. Press Tab from the canvas to reach it, or choose Files.'
+/** In takeover the canvas is covered (inert), so there is no "Tab from the canvas". */
+export const AUTO_OPEN_STATUS_TAKEOVER = 'Opened over the canvas. Choose Files to reach it, or press Escape inside it to close it.'
 export const OPENED_SUFFIX = 'Opened beside the conversation.'
 
 /** Reads the dragged width; null when none or unreadable. */
