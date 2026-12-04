@@ -11,9 +11,11 @@ import { canonicalDeep } from '../quick/scratch'
  * call cost about 15 ms of main-thread time with one project and more with forty. Both halves run in one synchronous
  * stretch (no await between them in any adapter), so they read the same path twice within microseconds.
  *
- * The memo is dropped by a microtask queued when it is first filled: it never survives an `await`, a timer or an I/O
- * callback, so a later tool call, or the same call after any await, reads the disk again (a link created in between is
- * seen exactly as before). Within one stretch the answer is the one a single read would have given a moment earlier; the
+ * The memo is dropped by a microtask queued when it is first filled, so it ends with the current microtask checkpoint: it
+ * never survives an I/O callback, a timer, or an await begun after it was filled (microtasks queued before it may still
+ * see it), so a later tool call, or the same call after such an await, reads the disk again (a link created in between
+ * is seen exactly as before). Tests: a fixture created in the same synchronous body as an earlier check of the same path
+ * is not seen until an `await` (realPathTurn.test.ts). Within one stretch the answer is the one a single read would have given a moment earlier; the
  * gate's own window between its check and the tool running is far longer. Use only for checks, never between a write
  * and a read of the same path in one stretch.
  */

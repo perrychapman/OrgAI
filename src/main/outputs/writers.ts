@@ -1,4 +1,6 @@
-import ExcelJS from 'exceljs'
+// The document libraries (exceljs, docx through markdownDoc, jszip through formats) load on first use, not with this module:
+// outputsIpc.ts and thumb.ts import svgProblem from here, and a static import put every one of them on the app's startup
+// path (docs/design/perf-benchmark-main.md, finding 2).
 import type { OutputProduceInput, OutputSheetInput, OutputWorkbookInput } from '@shared/types'
 import {
   OUTPUT_PRODUCE_KINDS,
@@ -10,8 +12,7 @@ import {
   OUTPUT_XLSX_SHEET_NAME_MAX_CHARS
 } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
-import { markdownToDocx } from './markdownDoc'
-import { renderDeck, type DeckImageReader } from './formats'
+import type { DeckImageReader } from './formats'
 import type { SlideDeckInput } from '@shared/types'
 
 /**
@@ -370,6 +371,7 @@ const cleanCell = (s: string): string => s.replace(XML_BAD, '')
 
 async function renderWorkbook(c: unknown): Promise<Buffer> {
   const wb = validateWorkbook(c)
+  const { default: ExcelJS } = await import('exceljs')
   const book = new ExcelJS.Workbook()
   book.creator = 'OrgAI'
   const names = sanitizeSheetNames(wb.sheets.map((s) => s.name))
@@ -408,13 +410,15 @@ async function renderWorkbook(c: unknown): Promise<Buffer> {
 export async function renderProduced(input: OutputProduceInput, images?: DeckImageReader): Promise<Buffer> {
   if (!input || !(OUTPUT_PRODUCE_KINDS as readonly string[]).includes(input.kind)) throw new Error('That kind of file cannot be produced.')
   switch (input.kind) {
-    case 'docx':
-      return markdownToDocx(textContent(input), input.title)
+    case 'docx': {
+      const text = textContent(input)
+      return (await import('./markdownDoc')).markdownToDocx(text, input.title)
+    }
     case 'xlsx':
       return renderWorkbook(input.content)
     case 'pptx':
       if (!images) throw new Error('A deck needs the project folder to read its images from.')
-      return renderDeck(input.content as SlideDeckInput, images)
+      return (await import('./formats')).renderDeck(input.content as SlideDeckInput, images)
     case 'json': {
       const t = textContent(input)
       try {
