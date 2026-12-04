@@ -229,6 +229,27 @@ describe('formulaProblem: functions', () => {
     ok('=SUM(A1,B1)&" HYPERLINK"')
     ok("='INFO'!A1")
     ok('=CALLS+1')
-    ok('=IMPORTTEXT+1')
+    ok('=Revenue*2')
+  })
+
+  it('refuses a function passed by name (eta-reduced lambdas) and names of outside-reaching functions without "(" (recheck H)', () => {
+    bad('=MAP(A1,WEBSERVICE)', 'WEBSERVICE')
+    bad('=GROUPBY(A1:A9,B1:B9,_xleta.WEBSERVICE)', 'WEBSERVICE')
+    bad('=MAP(B1,_xlfn._xleta.IMPORTTEXT)', 'IMPORTTEXT')
+    bad('=MAP(A1,INDIRECT)', 'INDIRECT')
+    bad('=MAP("filename",CELL)', 'CELL')
+    bad('=MAP(A1,_xleta.CELL)', 'CELL')
+    bad('=MAP(A1,_xleta.NOTAFUNCTION)', 'NOTAFUNCTION')
+    bad('=IMPORTTEXT+1', 'IMPORTTEXT')
+    bad('=REDUCE(0,A1:A3,CUBEVALUE)', 'CUBEVALUE')
+    bad('=BYROW(A1:B2,stockhistory)', 'STOCKHISTORY')
+    ok('=GROUPBY(A1:A9,B1:B9,_xleta.SUM)')
+    ok('=BYROW(A1:B2,SUM)')
+  })
+
+  it('refuses non-standard spaces and fullwidth parentheses (recheck L-c)', () => {
+    bad('=WEBSERVICE (A1)', 'non-standard space')
+    bad('=SUM　(A1)', 'non-standard space')
+    bad('=WEBSERVICE（A1）', 'non-standard space')
   })
 })

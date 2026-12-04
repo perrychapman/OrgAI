@@ -215,8 +215,9 @@ function opNames(raw: unknown): string[] {
  * plan refuses earlier. acceptEdits and bypassPermissions write. A whole-tool allow rule (EDIT_ALLOW_RULE_TOOLS, through
  * ruleMatch.ts matchingRule) or this run's session grant writes. dontAsk refuses (it never asks). default, auto and any
  * other mode put a permission card in front of the user (ctx.requestPermission, toolName mcp__orgai__edit_document,
- * the relative path and the operation names); "allow once" writes this call, "allow for session" or "for project"
- * writes this call and later edit_document calls of this run (nothing is saved to the project's rules).
+ * the relative path and the operation names); "allow once" writes this call. The request carries no suggestions, so
+ * the desktop card and the TUI offer Allow once and Deny only; a 'session' or 'project' answer (a socket client or a
+ * policy answer) covers later edit_document calls of this run and saves nothing to the project's rules.
  */
 async function writeGate(ctx: EditCtx, caller: ReadDocumentCaller, real: string, operations: unknown): Promise<string | null> {
   const mode = ctx.project.permissionMode
