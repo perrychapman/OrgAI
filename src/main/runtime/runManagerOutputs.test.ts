@@ -228,6 +228,43 @@ describe('RuntimeContext.outputs: calls', () => {
     await m.stopAll()
   })
 
+  it('edit (edit_document): an indexed edit emits output.versioned, a row and the push; a plain edit writes only a row; the source comes from the run', async () => {
+    const outputs = fakeService()
+    const out = { id: 'out_0000000000000009', title: 'Memo', version: 3 } as RunOutput
+    const editFile = vi.fn(async (_scope: OutputScope, _input: unknown, _source: OutputSource) => ({ edit: { buffer: Buffer.from('x') }, relPath: 'memo.docx', changed: true, indexed: true, result: { output: out, created: false, versioned: true } }))
+    ;(outputs as unknown as { editFile: unknown }).editFile = editFile
+    const outputsChanged = vi.fn()
+    const { m, ctxs } = rig({ outputs, outputsChanged })
+    const p = makeProject({ id: 'p1', path: folder() })
+    const run = await m.start({ project: p, prompt: 'go' })
+    const input = { path: join(p.path, 'memo.docx'), expect: { dev: 1, ino: 2 }, edit: async () => ({ buffer: Buffer.from('x') }) }
+    await ctxs[0].outputs!.edit!(input, {})
+    expect(editFile.mock.calls[0][0]).toEqual({ projectId: 'p1', projectPath: p.path, allowedDirectories: [], referenceDirectories: [] })
+    expect(editFile.mock.calls[0][2]).toEqual({ runId: run.id, agentId: ROOT_AGENT_ID, role: 'Lead' })
+    expect(events.filter((e) => e.type === 'output.versioned')).toEqual([{ type: 'output.versioned', runId: run.id, output: out }])
+    expect(outputsChanged).toHaveBeenCalledWith({ projectId: 'p1', ids: [out.id], what: 'version' })
+    editFile.mockResolvedValueOnce({ edit: { buffer: Buffer.from('x') }, relPath: 'plain.xlsx', changed: true, indexed: false } as never)
+    await ctxs[0].outputs!.edit!(input, {})
+    expect(rows().map((r) => r.text)).toEqual(['Edited Memo (version 3)', 'Edited plain.xlsx'])
+    expect(events.filter((e) => e.type === 'output.versioned')).toHaveLength(1)
+    editFile.mockRejectedValueOnce(new Error('The file changed while OrgAI was editing it'))
+    await expect(ctxs[0].outputs!.edit!(input, {})).rejects.toThrow('changed while')
+    await m.stopAll()
+  })
+
+  it('edit is refused at the output cap; plain edits do not use up slots', async () => {
+    const outputs = fakeService()
+    const editFile = vi.fn(async () => ({ edit: { buffer: Buffer.from('x') }, relPath: 'plain.xlsx', changed: true, indexed: false }))
+    ;(outputs as unknown as { editFile: unknown }).editFile = editFile
+    const { m, ctxs } = rig({ outputs })
+    await m.start({ project: makeProject({ id: 'p1', path: folder() }), prompt: 'go' })
+    const input = { path: 'x', expect: { dev: 1, ino: 2 }, edit: async () => ({ buffer: Buffer.from('x') }) }
+    for (let i = 0; i < OUTPUTS_RUN_MAX + 3; i++) await ctxs[0].outputs!.edit!(input, {})
+    for (let i = 0; i < OUTPUTS_RUN_MAX; i++) await ctxs[0].outputs!.produce({ kind: 'text', title: `t${i}`, content: 'x' }, {})
+    await expect(ctxs[0].outputs!.edit!(input, {})).rejects.toThrow(`The output limit for this run (${OUTPUTS_RUN_MAX}) is reached; nothing was saved.`)
+    await m.stopAll()
+  })
+
   it('an unchanged result emits no event, writes "No change; still version N", pushes updated and costs no slot', async () => {
     const outputs = fakeService({ created: false, versioned: false })
     const outputsChanged = vi.fn()

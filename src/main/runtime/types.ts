@@ -60,7 +60,7 @@ import type {
   UsageStatus,
   UserQuestion
 } from '@shared/types'
-import type { OutputReadResult, OutputWriteResult } from '../outputs/api'
+import type { OutputEditFileInput, OutputEditFileResult, OutputReadResult, OutputWriteResult } from '../outputs/api'
 import type { StaffingProfile } from '../store/staffingProfile'
 import type { ConfigChange, ConfigChangeResult } from './harnessTools'
 import type { AppNavigateEvent, AppNavigateOutcome, AppReferenceQuery, AppReferenceResult, AppSettings, AppSettingsProposalPayload, AtlasSurfaceId, PermissionMode, Schedule, SchedulesProposalPayload, TodoItem, TodoScope } from '@shared/types'
@@ -452,6 +452,13 @@ export interface RuntimeContext {
     register(input: OutputRegisterInput, caller: KnowledgeCaller): Promise<OutputWriteResult>
     /** read_output (list / read / notes) over the service; a refusal throws a sentence the tool shows after "REFUSED: ". Read-only, no cap. */
     read(input: OutputReadInput, caller: KnowledgeCaller): Promise<OutputReadResult>
+    /**
+     * edit_document's write (runtime/documentEdit.ts checks access first) through OutputsServiceApi.editFile with the
+     * scope from the stored project and the source from the agent record. An indexed output's new version counts toward
+     * OUTPUTS_RUN_MAX and emits `output.versioned` like produce; a plain file edit writes one transcript row only. At the
+     * cap every edit is refused ("The output limit for this run ... nothing was saved."). Throws a sentence.
+     */
+    edit?<T extends { buffer: Buffer }>(input: OutputEditFileInput<T>, caller: KnowledgeCaller): Promise<OutputEditFileResult<T>>
   }
   /**
    * knowledge_recall (KNOWLEDGE_RECALL_TOOL): one budgeted, ranked answer as fenced data. RunManager provides it on

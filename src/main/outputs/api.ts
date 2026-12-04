@@ -25,6 +25,7 @@ import type {
   OutputVersionSource,
   RunOutput
 } from '@shared/types'
+import type { DeckImageReader } from './pptxWrite'
 
 /**
  * The folders a call may touch, resolved by the caller from the stored Project at call time. `projectPath` is the
@@ -62,6 +63,31 @@ export interface OutputWriteResult {
   answered?: string
 }
 
+/**
+ * edit_document's write (OutputsServiceApi.editFile). `path` is the file the caller opened through its guarded open;
+ * `expect` is the dev / ino that open saw (a file swapped since is refused). `edit` gets the current bytes and returns
+ * the new ones (it runs inside the project's write queue, so nothing else of this project's outputs changes meanwhile).
+ */
+export interface OutputEditFileInput<T extends { buffer: Buffer }> {
+  path: string
+  expect: { dev: number; ino: number }
+  /** `images` reads deck images under produce_output's rules (register confinement, strict names, the pptx image cap). */
+  edit: (current: Buffer, images: DeckImageReader) => Promise<T>
+}
+
+/**
+ * An edit_document success. `indexed` false: a plain atomic write of a file that is not an output. `indexed` true:
+ * `result` is the version the edit added (or `versioned` false when the bytes came out the same). `changed` false: the
+ * edit produced the same bytes, so nothing was written.
+ */
+export interface OutputEditFileResult<T> {
+  edit: T
+  relPath: string
+  changed: boolean
+  indexed: boolean
+  result?: OutputWriteResult
+}
+
 /** read_output answers (structured; harnessTools.ts fences and words them). */
 export type OutputReadResult =
   | { action: 'list'; items: { id: string; title: string; kind: OutputKind; version: number; openNotes: number; relPath: string }[]; more: number }
@@ -97,6 +123,14 @@ export interface OutputsServiceEvents {
 export interface OutputsServiceApi {
   /** Render / validate the content, write `<projectPath>/outputs/<fileName>` (identity rule: a new version of an indexed path) and index it. */
   produce(scope: OutputScope, input: OutputProduceInput, source: OutputSource): Promise<OutputWriteResult>
+  /**
+   * edit_document: re-check the path with the register rules (regular file, no link, real path inside the project or an
+   * allowed folder, never a reference folder, the data folder or .git) and the caller's dev / ino; for an indexed output
+   * snapshot v1 and capture an unseen outside change first; run `edit` on the current bytes; re-check with
+   * checkWritablePath and refuse when the file changed meanwhile; write atomically; an indexed output gets a version
+   * (source 'agent', answering an open revision request of the run like produce). Throws a sentence.
+   */
+  editFile<T extends { buffer: Buffer }>(scope: OutputScope, input: OutputEditFileInput<T>, source: OutputSource): Promise<OutputEditFileResult<T>>
   /** Check the path rules and index an existing file (a known path adds a version when its content changed). */
   register(scope: OutputScope, input: OutputRegisterInput, source: OutputSource): Promise<OutputWriteResult>
   /** Newest first; an entry whose file is gone carries missing: true (never dropped). */
