@@ -130,6 +130,12 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     },
     []
   )
+  // Mark, tool and send sentences from inside the detail are spoken only: showing them would change the preview's height
+  // and refit a drawing while the user marks it. The visible line is for the pane's own news (opened, updated, stale).
+  const speak = useCallback((text: string): void => {
+    setLive('')
+    requestAnimationFrame(() => setLive(text))
+  }, [])
 
   // ---- motion phases (open: transform + opacity from the right; close: shorter, eased in) ----
   const [phase, setPhase] = useState<Phase>(pane.open ? 'open' : 'closed')
@@ -200,6 +206,27 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     if (c.regionTool !== 'off' || c.markMode !== 'select' || c.draft || !c.isCurrent || c.mode !== 'preview') return true
     return (c.notes ?? []).some((n) => n.version === c.version && n.status === 'open')
   }, [])
+  // A new version of the shown output is held only while something would be lost by following it (5.4 "Unsent"): a
+  // draft, open notes on the viewed version, or the editor. Focus or a tool alone follow it, so the version answering
+  // the user's own "Ask the team" is shown.
+  // Outputs this window asked the team to revise (pending requests, plus a short grace once the answer cleared them,
+  // because the store drops the request in the same event that brings the version): their answer is always shown.
+  const pendingIds = useAppStore((s) => Object.values(s.pendingRevisionsByRun).flat().map((p) => p.outputId).sort().join('|'))
+  const askedUntil = useRef(new Map<string, number>())
+  useEffect(() => {
+    const now = new Set(pendingIds ? pendingIds.split('|') : [])
+    for (const id of now) askedUntil.current.set(id, Number.POSITIVE_INFINITY)
+    for (const [id, until] of askedUntil.current) if (!now.has(id) && until === Number.POSITIVE_INFINITY) askedUntil.current.set(id, Date.now() + 10_000)
+  }, [pendingIds])
+  const holdForMarks = useCallback((): boolean => {
+    const c = ctxRef.current
+    if (!c) return false
+    const asked = askedUntil.current.get(c.output.id)
+    const pendingNow = Object.values(useAppStore.getState().pendingRevisionsByRun).some((list) => list.some((p) => p.outputId === c.output.id))
+    if (pendingNow || (asked !== undefined && asked > Date.now())) return false
+    if (c.draft || c.mode === 'edit') return true
+    return (c.notes ?? []).some((n) => n.version === c.version && n.status === 'open')
+  }, [])
 
   // ---- the stale banner (5.4) ----
   const [stale, setStale] = useState<PaneStale | null>(null)
@@ -209,6 +236,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     list: loaded ? list : undefined,
     enabled: eligible,
     engaged,
+    holdsShown: () => holdForMarks(),
     openWouldMoveFocus: () => {
       if (modeRef.current !== 'takeover' || !stageRef.current) return false
       const a = document.activeElement
@@ -456,8 +484,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
               output={shown}
               surface="pane"
               autoFocus={false}
-              announceTo={say}
-              holdOnUpdate={engaged}
+              announceTo={speak}
+              holdOnUpdate={holdForMarks}
               onHeld={onHeld}
               onContext={(v) => {
                 ctxRef.current = v
