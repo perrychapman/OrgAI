@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useAppStore, useProjectSummaries } from '../../store/useAppStore'
-import { chainOf } from '../../lib/runChains'
+import { chainKeyOf, chainOf } from '../../lib/runChains'
+import { OPENED_SUFFIX } from '../../lib/outputPane'
 import { HIDDEN_OR_CONTROL_RUN } from '../../lib/hiddenChars'
 import { outputsOfRuns } from '../../lib/outputs'
 import type { RunOutput } from '@shared/types'
@@ -10,6 +11,8 @@ import { useFrameAnnounce } from '../layout/CanvasFrame'
 
 /** At most one polite announcement per this long (docs/design/outputs.md section 3). */
 export const OUTPUT_ANNOUNCE_MS = 5000
+/** The shortest wait before speaking, so the pane's decision for the same arrival is known. */
+const OPENED_SETTLE_MS = 60
 
 /**
  * Says "Produced Project plan" / "Produced 3 outputs" through the frame's polite announcer when outputs of this run's
@@ -21,6 +24,8 @@ export function useOutputAnnouncements(runId: string): void {
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
   const summaries = useProjectSummaries()
   const chainKey = useMemo(() => chainOf(summaries, runId).map((m) => m.id).join('|') || runId, [summaries, runId])
+  const paneKey = useRef('')
+  paneKey.current = useMemo(() => chainKeyOf(summaries, runId), [summaries, runId])
   const list = useAppStore((s) => (projectId ? s.outputsByProject[projectId] : undefined))
   const seen = useRef<Set<string> | null>(null)
   const scope = useRef('')
@@ -76,13 +81,17 @@ export function useOutputAnnouncements(runId: string): void {
       updated.current.clear()
       if (!known || (titles.length === 0 && ups.length === 0)) return
       for (const o of latest.current) known.add(o.id)
+      const since = lastAt.current
       lastAt.current = Date.now()
-      const text = [announceText(titles.map((t) => t.replace(HIDDEN_OR_CONTROL_RUN, ''))), updatedText(ups)].filter(Boolean).join('. ')
+      const pane = paneKey.current ? useAppStore.getState().outputPaneByChain[paneKey.current] : undefined
+      const opened = !!pane && pane.open && pane.auto && pane.lastAutoAt > since
+      const text = [announceText(titles.map((t) => t.replace(HIDDEN_OR_CONTROL_RUN, ''))), updatedText(ups), opened ? OPENED_SUFFIX : ''].filter(Boolean).join('. ')
       if (text) say.current?.(text)
     }
     if (timer.current) return
-    const wait = Math.max(0, OUTPUT_ANNOUNCE_MS - (Date.now() - lastAt.current))
-    if (wait === 0) flush()
-    else timer.current = setTimeout(flush, wait)
+    // At least a moment, so the output pane's own effect for the same list has decided whether it opened (the sentence
+    // then ends "Opened beside the conversation.", outputs-viewer.md 2.5).
+    const wait = Math.max(OPENED_SETTLE_MS, OUTPUT_ANNOUNCE_MS - (Date.now() - lastAt.current))
+    timer.current = setTimeout(flush, wait)
   }, [list, projectId, chainKey])
 }

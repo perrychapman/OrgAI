@@ -50,7 +50,7 @@ import { useArrival } from '../lib/useArrival'
 import { useReducedMotion } from '../lib/canvas'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
-import { revealOutputsTab } from './outputs/revealOutputsTab'
+import { openOutputInPane } from './outputs/pane/openOutputPane'
 import ReviseDialog from './outputs/ReviseDialog'
 import { canRevise } from '../lib/outputRevise'
 import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentence, type OutputWriteRow } from '../lib/outputsRun'
@@ -253,10 +253,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
         {id && (
           <>
             {' '}
-            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title} in Outputs`} onClick={() => {
-                useAppStore.getState().openRunOutput(tabRunId, id)
-                revealOutputsTab()
-              }}
+            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
             >
               Show
             </button>

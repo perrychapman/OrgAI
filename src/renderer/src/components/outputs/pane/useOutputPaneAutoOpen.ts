@@ -1,0 +1,91 @@
+// Live arrivals for the output pane (docs/design/outputs-viewer.md 2.1-2.3). Mounted only while the run view is (so a run
+// in the background never opens anything). The first loaded list of the chain is a snapshot: nothing in it can open the
+// pane, exactly as useOutputAnnouncements treats it. Every later new output or new agent version is one arrival, decided
+// by the pure `decideAutoOpen` (lib/outputPane.ts) and applied to the store's per-chain pane state.
+import { useEffect, useRef } from 'react'
+import type { RunOutput } from '@shared/types'
+import { burstStep, decideAutoOpen, AUTO_OPEN_STATUS, type Burst } from '../../../lib/outputPane'
+import { currentAppearance } from '../../../lib/theme'
+import { EMPTY_OUTPUT_PANE, useAppStore } from '../../../store/useAppStore'
+
+export interface AutoOpenOptions {
+  runId: string
+  chainKey: string
+  /** The chain's outputs, newest first; undefined until the project's list loaded. */
+  list: RunOutput[] | undefined
+  enabled: boolean
+  /** True while the user is working in the pane (then arrivals never replace what is shown). */
+  engaged(): boolean
+  onStatus(text: string): void
+  /** A new version of the shown output arrived while engaged: stay on the viewed version and say so. */
+  onStale(outputId: string, arrivedVersion: number): void
+}
+
+export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
+  const snapshot = useRef<Map<string, number> | null>(null)
+  const scope = useRef('')
+  const burst = useRef<Burst | null>(null)
+  const optsRef = useRef(opts)
+  optsRef.current = opts
+
+  useEffect(() => {
+    const { runId, chainKey, list, enabled } = optsRef.current
+    if (scope.current !== chainKey) {
+      scope.current = chainKey
+      snapshot.current = null
+      burst.current = null
+    }
+    if (!enabled || !list) return
+    if (snapshot.current === null) {
+      snapshot.current = new Map(list.map((o) => [o.id, o.version ?? 1]))
+      return
+    }
+    const known = snapshot.current
+    const arrivals: { o: RunOutput; versioned: boolean }[] = []
+    // Oldest first, so the first of a burst is the first that arrived.
+    for (const o of [...list].reverse()) {
+      const v = o.version ?? 1
+      const prev = known.get(o.id)
+      if (prev !== undefined && prev >= v) continue
+      known.set(o.id, v)
+      // A version the user made (their own save, a restore, an outside edit) is not an arrival from the team.
+      if (prev !== undefined && o.current && o.current.source !== 'agent') continue
+      arrivals.push({ o, versioned: prev !== undefined })
+    }
+    if (arrivals.length === 0) return
+    const st = useAppStore.getState()
+    const setting = currentAppearance().openOutputsBesideChat !== false
+    for (const { o } of arrivals) {
+      const now = Date.now()
+      const pane = useAppStore.getState().outputPaneByChain[chainKey] ?? EMPTY_OUTPUT_PANE
+      const step = burstStep(burst.current, now)
+      const decision = decideAutoOpen(
+        { setting, closedByUser: pane.closedByUser, open: pane.open, shownId: pane.shownId, engaged: pane.open && optsRef.current.engaged() },
+        { outputId: o.id, kind: o.kind, at: o.updatedAt ?? o.createdAt },
+        step.fresh,
+        now
+      )
+      switch (decision) {
+        case 'none':
+          break
+        case 'count':
+        case 'strip':
+          st.noteOutputPaneArrival(runId, [o.id])
+          if (decision === 'strip') burst.current = step.burst
+          break
+        case 'open':
+        case 'switch':
+          burst.current = step.burst
+          st.openOutputPane(runId, o.id, { by: 'auto' })
+          optsRef.current.onStatus(AUTO_OPEN_STATUS)
+          break
+        case 'follow':
+          optsRef.current.onStatus(`Updated to version ${o.version ?? 1}.`)
+          break
+        case 'stale':
+          optsRef.current.onStale(o.id, o.version ?? 1)
+          break
+      }
+    }
+  }, [opts.list, opts.chainKey, opts.enabled])
+}
