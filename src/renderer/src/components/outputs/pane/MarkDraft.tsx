@@ -210,15 +210,15 @@ export default function MarkDraft(): ReactElement | null {
       <p className="mark-draft-description" data-testid="mark-draft-description">
         {showHidden(draft.description)}
       </p>
-      <label className="mark-draft-label" htmlFor={textId}>
+      <label className="mark-draft-label sr-only" htmlFor={textId}>
         Comment (optional)
       </label>
       <Textarea
         id={textId}
         value={text}
-        rows={2}
+        rows={1}
         maxLength={OUTPUT_NOTE_TEXT_MAX + 200}
-        placeholder="What should the team change here?"
+        placeholder="Comment (optional)"
         invalid={Boolean(problem)}
         aria-describedby={describedBy}
         data-testid="mark-draft-text"
@@ -246,14 +246,12 @@ export default function MarkDraft(): ReactElement | null {
           {error}
         </p>
       )}
-      <div className="mark-draft-actions">
-        <Button size="sm" variant="ghost" testId="mark-draft-discard" onClick={discard}>
-          Discard
-        </Button>
-        <Button size="sm" variant="primary" testId="mark-draft-keep" inert={Boolean(problem) || pending} onClick={() => void keep()}>
-          Keep mark
-        </Button>
-      </div>
+      <Button size="sm" variant="ghost" className="mark-draft-discard" testId="mark-draft-discard" onClick={discard}>
+        Discard
+      </Button>
+      <Button size="sm" variant="primary" className="mark-draft-keep" testId="mark-draft-keep" inert={Boolean(problem) || pending} onClick={() => void keep()}>
+        Keep mark
+      </Button>
     </div>
   )
 }

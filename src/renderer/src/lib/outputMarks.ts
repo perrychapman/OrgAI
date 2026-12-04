@@ -177,9 +177,43 @@ export function marksToggleLabel(count: number): string {
   return `Marks (${count})`
 }
 
+// ---------- the marks bar's room ----------
+
+/** The Marks list is never shorter than this while it is shown (about one row). */
+export const LIST_MIN = 56
+export const LIST_MAX = 160
+/** What the preview keeps before the list may take room; a mark card raises it, so the person still sees what they marked. */
+export const PREVIEW_FLOOR = 120
+export const PREVIEW_FLOOR_DRAFT = 160
+
+export interface ListRoom {
+  /** The list's largest height in px (LIST_MIN to LIST_MAX). */
+  max: number
+  /** The pane is too short to show rows beside the card and the request row: say so instead. */
+  none: boolean
+}
+
+/**
+ * The Marks list's largest height and whether there is no room for it, from measured heights (px): the pane's scroller,
+ * what sits above the preview, the preview's floor, the gap before the bar and the bar without its list. The preview keeps
+ * its floor first; the list takes what is left, never less than LIST_MIN (the pane scrolls then), and in a pane too short
+ * even for that (the bar without a list already fills most of it) the list is replaced by a line saying so.
+ */
+export function listRoom(m: { scroller: number; chrome: number; other: number; floor: number; gap?: number }): ListRoom {
+  const avail = m.scroller - m.chrome - m.floor - (m.gap ?? 0) - m.other
+  const max = Math.max(LIST_MIN, Math.min(LIST_MAX, Math.round(avail)))
+  return { max, none: m.other + LIST_MIN > m.scroller * 0.8 }
+}
+
 // ---------- ask the team ----------
 
 export const SENT_TO_TEAM = 'Sent to the team. They will answer in this conversation.'
+/** Ask the team kept the open draft as a note first and sent it with the rest (M6): the sentence says so. */
+export const SENT_TO_TEAM_WITH_DRAFT = 'Sent to the team, with the mark you had not kept yet. They will answer in this conversation.'
+/** The Marks list is open but the pane is too short for rows beside the mark card and the request row. */
+export const MARKS_NO_ROOM = 'No room for the list in this short pane.'
+/** The marks line for a file the pane cannot mark (pdf, other). */
+export const MARKS_NOT_MARKABLE = 'This file cannot be marked here.'
 export const HELD_SENTENCE = 'The team is waiting for your answer to a question first.'
 export const NONE_SENTENCE = 'No run can take this right now.'
 export const MARKS_KEPT = 'Your marks are kept.'
@@ -204,6 +238,11 @@ export function marksSummaryLine(open: number, sent: number): string {
 export function askTeamLabel(count: number): string {
   if (count <= 0) return 'Ask the team'
   return `Ask the team about ${count} ${count === 1 ? 'mark' : 'marks'}`
+}
+
+/** How many marks "Ask the team" sends: the kept open ones, plus the draft it keeps first (M6). */
+export function askMarkCount(openKept: number, hasDraft: boolean): number {
+  return Math.max(0, openKept) + (hasDraft ? 1 : 0)
 }
 
 /** The notes "Ask the team" sends: the open ones, in list order. */

@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { OutputKind, OutputNote, OutputNoteAnchor, OutputReviseOptions } from '@shared/types'
 import {
   HELD_SENTENCE,
+  LIST_MAX,
+  LIST_MIN,
   NONE_SENTENCE,
+  PREVIEW_FLOOR,
+  PREVIEW_FLOOR_DRAFT,
+  SENT_TO_TEAM_WITH_DRAFT,
+  askMarkCount,
+  listRoom,
   REASON_DRAW_CELLS,
   REASON_DRAW_TEXT,
   REASON_LOADING,
@@ -247,5 +254,36 @@ describe('refusalView', () => {
   })
   it('a run held on a card offers the question', () => {
     expect(refusalView('R2 is held waiting for you. Answer its card first.').goto).toBe(true)
+  })
+})
+
+describe('askMarkCount (Ask the team keeps an open draft and sends it too)', () => {
+  it('counts the kept open marks plus the draft', () => {
+    expect(askMarkCount(2, false)).toBe(2)
+    expect(askMarkCount(2, true)).toBe(3)
+    expect(askMarkCount(0, true)).toBe(1)
+    expect(askMarkCount(0, false)).toBe(0)
+    expect(askMarkCount(-1, false)).toBe(0)
+  })
+  it('the sentence says the draft went too', () => {
+    expect(SENT_TO_TEAM_WITH_DRAFT).toMatch(/^Sent to the team, with the mark you had not kept yet\./)
+  })
+})
+
+describe('listRoom (the Marks list gives way after the preview keeps its floor)', () => {
+  const base = { chrome: 168, other: 120, floor: 160, gap: 8 }
+  it('takes what is left, between one row and the cap', () => {
+    expect(listRoom({ ...base, scroller: 700 }).max).toBe(LIST_MAX)
+    expect(listRoom({ ...base, scroller: 504, other: 100 })).toEqual({ max: 68, none: false })
+  })
+  it('is never shorter than one row while shown', () => {
+    expect(listRoom({ ...base, scroller: 318 })).toEqual({ max: LIST_MIN, none: false })
+  })
+  it('says there is no room in a pane squeezed to its floor', () => {
+    expect(listRoom({ ...base, scroller: 122, other: 114 }).none).toBe(true)
+    expect(listRoom({ ...base, scroller: 318 }).none).toBe(false)
+  })
+  it('a mark card raises the preview floor', () => {
+    expect(PREVIEW_FLOOR_DRAFT).toBeGreaterThan(PREVIEW_FLOOR)
   })
 })

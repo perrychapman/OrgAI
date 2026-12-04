@@ -5,7 +5,7 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Maximize2, MessageSquareQuote, Pencil, SquarePen } from 'lucide-react'
-import type { OutputReviseResult, RunOutput } from '@shared/types'
+import type { OutputNote, OutputReviseResult, RunOutput } from '@shared/types'
 import { useAppStore, useRunIndexes } from '../../store/useAppStore'
 import { canOpenOutput, canReviseFallback, currentProvenance, editBlockedReason, externalAppName, isEditableKind, outputMetaLine, provenanceLine } from '../../lib/outputs'
 import { cleanIpcError } from '../../lib/ipcError'
@@ -189,8 +189,8 @@ function KeepDraftDialog({ description, onChoose }: { description: string; onCho
 }
 
 /** Keeps a draft as a note (outputs:noteAdd). The comment may be empty for a mark (main tells the agent so). Throws main's error. */
-export async function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<void> {
-  await window.orgai.outputs.noteAdd({ projectId: output.projectId, outputId: output.id, version, anchor: draft.anchor, text: draft.text.trim() })
+export async function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<OutputNote> {
+  return await window.orgai.outputs.noteAdd({ projectId: output.projectId, outputId: output.id, version, anchor: draft.anchor, text: draft.text.trim() })
 }
 
 /** The version beside the title. The panel shows it as text (switching is on the Versions tab); the Larger view has the select. */
@@ -783,7 +783,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
 
   return (
     <OutputDetailContext.Provider value={value}>
-      <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} aria-labelledby="output-detail-heading">
+      <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} data-draft={surface === 'pane' && draft ? 'true' : undefined} aria-labelledby="output-detail-heading">
         <div className="output-detail-head">
           {surface === 'pane' && <OutputKindIcon kind={output.kind} />}
           <h3

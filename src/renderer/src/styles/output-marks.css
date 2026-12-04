@@ -36,30 +36,67 @@
     outline-offset: -2px;
   }
 }
+/* The reason a dimmed tool is off, drawn on hover and focus (the same sentence is its description for speech). It sits under
+   the strip inside the pane (the pane clips what is outside it), never moves anything and has no animation. */
+.mark-tools {
+  position: relative;
+}
+.mark-tool-tip {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  z-index: var(--z-popover);
+  width: max-content;
+  max-width: 260px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  box-shadow: var(--elev-2);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .mark-tool-tip {
+    border-color: CanvasText;
+  }
+}
+
+/* A drag over a grid selects cells, not text: the native selection is off while the button is down (SheetView useGridNotes). */
+.output-sheet-region[data-dragging='true'],
+.output-sheet-region[data-dragging='true'] * {
+  -webkit-user-select: none;
+  user-select: none;
+}
 
 /* ---------- marks bar ---------- */
 .pane-marks-bar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1h);
   min-width: 0;
 }
 .pane-marks-bar:empty {
   display: none;
 }
 
-/* ---------- mark card ---------- */
+/* ---------- mark card (compact: description on a line, then the comment field and both actions on one row) ---------- */
 .mark-draft {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-  padding: var(--space-2) var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
+  column-gap: var(--space-2);
+  row-gap: var(--space-0h);
+  padding: var(--space-1h) var(--space-2);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--bg-elev);
   min-width: 0;
 }
 .mark-draft-description {
+  grid-column: 1 / -1;
+  grid-row: 1;
   margin: 0;
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
@@ -67,23 +104,39 @@
   color: var(--text-primary);
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.mark-draft-label,
-.ask-team-label {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-secondary);
-}
+/* One line until the field takes focus, then three: the card grows only while the person writes. */
 .mark-draft .textarea {
-  min-height: 56px;
-  max-height: 120px;
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  height: var(--control-md);
+  min-height: var(--control-md);
+  max-height: 96px;
+  padding: 5px 9px;
+  resize: none;
+  overflow-y: hidden;
+}
+.mark-draft .textarea:focus,
+.mark-draft .textarea:not(:placeholder-shown) {
+  height: 64px;
+  overflow-y: auto;
+}
+.mark-draft .mark-draft-discard {
+  grid-column: 2;
+  grid-row: 2;
+}
+.mark-draft .mark-draft-keep {
+  grid-column: 3;
+  grid-row: 2;
 }
 .mark-draft-help,
 .mark-draft-error {
+  grid-column: 1 / -1;
   margin: 0;
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
@@ -93,26 +146,13 @@
 .mark-draft-error {
   color: var(--danger-text);
 }
-.mark-draft-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
 
 /* ---------- Marks list ---------- */
 .marks-tray-wrap {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
   min-width: 0;
-}
-.marks-tray-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--space-3);
-  row-gap: 0;
-  min-width: 0;
+  min-height: 0;
 }
 .marks-tray-toggle {
   flex: none;
@@ -123,16 +163,38 @@
 .marks-tray-chevron[data-open='true'] {
   transform: rotate(90deg);
 }
+/* The count line is spoken text in a short pane and a visible caption when the pane has room (container query on the pane). */
 .marks-tray-summary {
-  margin: 0;
-  min-width: 0;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   color: var(--text-secondary);
 }
+@container output-pane (min-height: 560px) {
+  .marks-tray-summary {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    min-width: 0;
+  }
+}
+/* The list is the part that gives way: its height is measured in PaneMarksBar (the preview keeps its floor first), never
+   below one row while it is shown, and it scrolls inside. */
 .marks-tray {
   min-width: 0;
-  max-height: 160px;
+  max-height: var(--marks-list-max, 160px);
   overflow-y: auto;
 }
 .marks-tray[hidden] {
@@ -238,38 +300,39 @@
 }
 
 /* ---------- Ask the team ---------- */
+/* One row: the Marks toggle, the request field and the button. Result lines go above the row (so a result never moves it)
+   and the Marks list goes under it. */
 .ask-team {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   min-width: 0;
 }
-.ask-team:empty {
-  display: none;
-}
-.ask-team-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  min-width: 0;
-}
 .ask-team-row {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: var(--space-2);
   min-width: 0;
 }
 .ask-team-row .textarea {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
+  height: var(--control-md);
   min-height: var(--control-md);
   max-height: 96px;
+  padding: 5px 9px;
+  resize: none;
+  overflow-y: hidden;
+}
+.ask-team-row .textarea:focus,
+.ask-team-row .textarea:not(:placeholder-shown) {
+  height: 64px;
+  overflow-y: auto;
 }
 .ask-team-action {
   flex: none;
 }
 .ask-team-status,
-.ask-team-refused,
 .ask-team-problem {
   margin: 0;
   font-size: var(--text-small);
@@ -280,9 +343,22 @@
 .ask-team-problem {
   color: var(--danger-text);
 }
+/* A refusal is one compact block: the sentence (with the marks-kept line) and, when it helps, a real button beside it. */
 .ask-team-refused {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
   color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.ask-team-refused-text {
+  flex: 1 1 12em;
+  min-width: 0;
 }
 .ask-team-link {
-  vertical-align: baseline;
+  flex: none;
 }

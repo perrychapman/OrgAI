@@ -60,6 +60,22 @@ export default function MarkTools(): ReactElement | null {
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   const roving = useRovingFocus(bar as RefObject<HTMLElement | null>, 'button[data-mark-tool]')
+  // The reason a dimmed tool is off, drawn under the strip on hover and focus (M8): also spoken through its description.
+  const [tip, setTip] = useState<{ text: string; left: number } | null>(null)
+  const showTip = useCallback((btn: HTMLElement, text: string | null): void => {
+    const strip = bar.current
+    if (!strip || !text) {
+      setTip(null)
+      return
+    }
+    const pane = strip.closest<HTMLElement>('[data-testid="output-pane"]')
+    const s = strip.getBoundingClientRect()
+    const b = btn.getBoundingClientRect()
+    const p = pane?.getBoundingClientRect() ?? { left: 0, right: window.innerWidth, width: window.innerWidth }
+    const w = Math.min(260, p.width - 16)
+    const left = Math.max(p.left + 8, Math.min(p.right - 8 - w, b.left + b.width / 2 - w / 2))
+    setTip({ text, left: Math.round(left - s.left) })
+  }, [])
 
   const kind = ctx?.output.kind
   const shown = !!ctx && ctx.mode === 'preview' && ctx.tab === 'preview' && ctx.output.missing !== true && kind !== undefined && toolsFor(kind) !== null
@@ -98,8 +114,19 @@ export default function MarkTools(): ReactElement | null {
       data-testid="mark-tools"
       data-kind={kind}
       data-loading={preview === 'loading' ? 'true' : undefined}
-      onKeyDown={roving.onKeyDown}
+      onKeyDown={(e) => {
+        // Escape first dismisses a shown reason (it must be dismissible without moving the pointer or focus).
+        if (e.key === 'Escape' && tip) {
+          e.preventDefault()
+          e.stopPropagation()
+          setTip(null)
+          return
+        }
+        roving.onKeyDown(e)
+      }}
       onFocus={roving.onFocus}
+      onMouseLeave={() => setTip(null)}
+      onBlur={() => setTip(null)}
     >
       {tools.map((t) => {
         const on = t.id === pressed
@@ -116,13 +143,23 @@ export default function MarkTools(): ReactElement | null {
             aria-disabled={t.enabled ? undefined : 'true'}
             aria-describedby={describedBy}
             data-disabled-reason={t.reason ?? undefined}
-            title={t.reason ?? t.tooltip}
-            onClick={() => void choose(t)}
+            title={t.reason ? undefined : t.tooltip}
+            onMouseEnter={(e) => showTip(e.currentTarget, t.reason)}
+            onFocus={(e) => showTip(e.currentTarget, t.reason)}
+            onClick={(e) => {
+              if (t.reason) showTip(e.currentTarget, t.reason)
+              void choose(t)
+            }}
           >
             <Icon icon={ICONS[t.id]} size="sm" />
           </button>
         )
       })}
+      {tip && (
+        <span className="mark-tool-tip" data-testid="mark-tool-tip" aria-hidden="true" style={{ left: tip.left }}>
+          {tip.text}
+        </span>
+      )}
       {reasons.length > 0 && (
         <span className="sr-only" data-testid="mark-tool-reason">
           {reasons.map((r) => (
