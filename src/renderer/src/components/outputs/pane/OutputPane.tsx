@@ -11,7 +11,7 @@ import { outputsOfRuns } from '../../../lib/outputs'
 import { showsOutputsTab } from '../../../lib/runTabs'
 import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
-import { PANE_WIDTH_KEY, isPreviewable, paneMode, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
+import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
 import { useFrameAnnounce } from '../../layout/CanvasFrame'
 import { ResizeHandle } from '../../layout/ResizeHandle'
@@ -207,25 +207,29 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     list: loaded ? list : undefined,
     enabled: eligible,
     engaged,
-    onStatus: say,
-    onStale: (outputId, arrived) => {
-      const c = ctxRef.current
-      if (!c || c.output.id !== outputId) return
-      const viewed = c.version
-      if (viewed >= arrived) return
-      c.setVersion(viewed)
-      setStale({ arrived, viewed })
-      say(`Version ${arrived} arrived. Your marks are on version ${viewed}.`)
-    }
+    onStatus: (text) => say(text === AUTO_OPEN_STATUS && modeRef.current === 'takeover' ? AUTO_OPEN_STATUS_TAKEOVER : text)
   })
+  // The detail holds the shown version itself when an agent version arrives while engaged (5.4); the banner follows.
+  const onHeld = useCallback(
+    (arrived: number, viewed: number): void => {
+      setStale({ arrived, viewed })
+      say(staleText(arrived, viewed))
+    },
+    [say]
+  )
 
-  // ---- leaving the run (or the project) with a draft keeps it as a note (5.5; never lost, never a dialog) ----
+  // ---- leaving the conversation (or the project) with a draft keeps it as a note (5.5; never lost, never a dialog).
+  // Keyed by the chain, not the run: a continuation of the same chain keeps the same detail and its draft. ----
   useEffect(() => {
     return () => {
       const c = ctxRef.current
-      if (c?.draft) void keepDraft(c.output, c.version, c.draft).catch(() => undefined)
+      if (!c?.draft) return
+      const d = c.draft
+      void keepDraft(c.output, c.version, d)
+        .then(() => c.setDraft(null))
+        .catch(() => undefined)
     }
-  }, [runId])
+  }, [key])
 
   // ---- an output removed while shown: close without closedByUser (5.7) ----
   useEffect(() => {
@@ -236,8 +240,18 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     if (inside) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=output-pane-toggle]')?.focus({ preventScroll: true }))
   }, [pane.open, pane.shownId, loaded, shown, runId, frameSay])
 
-  // ---- focus: only an explicit keyboard open moves it, to the heading (2.4) ----
+  // ---- focus: only an explicit keyboard open moves it, to the heading (2.4). An open that happened before this mount
+  // (coming back to the run, another chain) never moves focus: only a seq newer than the one seen at mount counts. ----
+  const handledSeq = useRef(pane.seq)
+  const seqChain = useRef(key)
   useEffect(() => {
+    if (seqChain.current !== key) {
+      seqChain.current = key
+      handledSeq.current = pane.seq
+      return
+    }
+    if (pane.seq <= handledSeq.current) return
+    handledSeq.current = pane.seq
     if (!pane.open) return
     if (!pane.auto) {
       const a = document.activeElement
@@ -257,11 +271,13 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
       cancelAnimationFrame(b)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.seq])
+  }, [pane.seq, key])
 
   // ---- width and mode ----
   const [saved, setSaved] = useState<number | null>(() => (typeof localStorage === 'undefined' ? null : readSavedWidth(localStorage)))
   const mode = paneMode(stage)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
   const width = stage > 0 ? paneWidth(stage, saved) : 0
   const bounds = paneWidthBounds(stage)
   const showHandle = mode === 'beside' && body >= 900
@@ -280,6 +296,13 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   useEffect(() => {
     if (!takeover || !stageEl) return undefined
     const marked = new Set<Element>()
+    // Focus inside what is about to be covered would fall to the page when it goes inert: move it to the pane's heading
+    // instead (the one case where an opening moves focus; it would be lost otherwise) and say where it went.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && stageEl.contains(active) && !active.closest('.frame-stage-overlay')) {
+      root.current?.querySelector<HTMLElement>('[data-testid=output-pane-title], [data-testid=output-pane-empty-title]')?.focus({ preventScroll: true })
+      say('The file covers the canvas here. Focus moved to it. Press Escape to close it.')
+    }
     const apply = (): void => {
       for (const child of Array.from(stageEl.children)) {
         if (child.classList.contains('frame-stage-overlay') || marked.has(child)) continue
@@ -367,9 +390,10 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     focusAt.current = Date.now()
   }
 
-  if (!eligible) return null
-  const anchorEl = <span ref={anchor} className="output-pane-anchor" aria-hidden="true" />
-  if (!mounted) return anchorEl
+  // The anchor is always rendered (even for runs that make no outputs) so the stage is measured from the first mount
+  // and a later switch to an eligible run never finds an unmeasured stage.
+  const anchorEl = <span ref={anchor} className="output-pane-anchor" data-eligible={eligible ? 'true' : undefined} aria-hidden="true" />
+  if (!eligible || !mounted) return anchorEl
 
   // The strip lists only files the pane can show (a pdf or other file still raises the toggle count while the pane is
   // closed, as the auto-open rule does, but never offers "Show" into an open-only state).
@@ -426,6 +450,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
               surface="pane"
               autoFocus={false}
               announceTo={say}
+              holdOnUpdate={engaged}
+              onHeld={onHeld}
               onContext={(v) => {
                 ctxRef.current = v
               }}

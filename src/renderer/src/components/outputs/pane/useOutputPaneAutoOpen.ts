@@ -17,8 +17,6 @@ export interface AutoOpenOptions {
   /** True while the user is working in the pane (then arrivals never replace what is shown). */
   engaged(): boolean
   onStatus(text: string): void
-  /** A new version of the shown output arrived while engaged: stay on the viewed version and say so. */
-  onStale(outputId: string, arrivedVersion: number): void
 }
 
 export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
@@ -83,7 +81,8 @@ export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
           optsRef.current.onStatus(`Updated to version ${o.version ?? 1}.`)
           break
         case 'stale':
-          optsRef.current.onStale(o.id, o.version ?? 1)
+          // OutputDetail already held the shown version in the render that brought the new one (holdOnUpdate) and the
+          // pane shows the banner from onHeld; reading the version here would be too late (the child's effects ran first).
           break
       }
     }
