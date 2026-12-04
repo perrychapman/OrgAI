@@ -57,7 +57,7 @@ export default function NoteTools(): ReactElement | null {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== 'm') return
-      const host = wrap.current?.closest('[data-testid="output-detail"], [data-testid="output-dialog"]') ?? document.body
+      const host = wrap.current?.closest('[data-testid="output-pane"], [data-testid="output-detail"], [data-testid="output-dialog"]') ?? document.body
       if (!(e.target instanceof Node) || !host.contains(e.target)) return
       e.preventDefault()
       begin()
@@ -70,7 +70,7 @@ export default function NoteTools(): ReactElement | null {
   const kind = ctx.output.kind
   const hint = noteHint(kind)
   // In the panel the button is icon-only (the toolbar shares a row with the tabs); the Larger view has room for the words.
-  const iconOnly = ctx.surface === 'detail'
+  const iconOnly = ctx.surface !== 'viewer'
   const region = hasRegionTool(kind)
   const marking = region ? TOOLS.find((t) => t.value === ctx.regionTool && t.value !== 'off') : undefined
   const markingId = `${id}-marking`

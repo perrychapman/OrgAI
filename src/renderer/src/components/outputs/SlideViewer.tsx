@@ -36,7 +36,7 @@ export default function SlideViewer({ size, slides, truncatedSlides }: SlideView
   const view = useOutputView()
   const surface = ctx?.surface ?? (view.context === 'dialog' ? 'viewer' : 'detail')
   // The panel is narrow: it keeps the stage, Previous / Next and the counter. The filmstrip and the speaker notes are the Larger view's.
-  const panel = surface === 'detail'
+  const panel = surface !== 'viewer'
   const [index, setIndex] = useState(0)
   const [wide, setWide] = useState(true)
   const [notesOpen, setNotesOpen] = useState(false)

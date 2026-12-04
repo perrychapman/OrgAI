@@ -22,12 +22,34 @@ export interface ReviseInit {
 
 export type OutputDetailMode = 'preview' | 'edit' | 'compare'
 export type OutputDetailTab = 'preview' | 'versions' | 'notes'
-export type RegionTool = 'off' | 'box' | 'ellipse'
+/**
+ * The drawing tool (slides, image, svg, diagram). 'off' is Select. 'box' / 'ellipse' make region anchors (RegionLayer);
+ * 'pen' / 'highlighter' make ink anchors (InkLayer) and 'erase' removes draft ink strokes (docs/design/outputs-viewer.md 4).
+ */
+export type RegionTool = 'off' | 'box' | 'ellipse' | 'pen' | 'highlighter' | 'erase'
+/** The shapes a region draft can take. */
+export type RegionShape = 'box' | 'ellipse'
+export const isRegionShape = (t: RegionTool): t is RegionShape => t === 'box' || t === 'ellipse'
+/** Text Highlight on text, docx and sheet kinds (separate from the drawing tool so text kinds never use region state). */
+export type MarkMode = 'select' | 'highlight'
+
+/**
+ * A mark not kept yet (outputs-viewer.md 4.6): strokes, a region or a highlighted selection, shown in the pane's mark
+ * card. Only the pane makes drafts; the panel and the Larger view keep the Add note flow.
+ */
+export interface MarkDraftValue {
+  anchor: OutputNoteAnchor
+  description: string
+  /** The comment typed in the card so far (kept with the draft across re-renders). */
+  text: string
+  /** How it was made: a keyboard confirm moves focus to the comment field, a pointer mark never moves focus. */
+  via: 'pointer' | 'keyboard'
+}
 
 export interface OutputDetailValue {
   output: RunOutput
-  /** 'detail' = the panel (S3), 'viewer' = the Larger view (S4). */
-  surface: 'detail' | 'viewer'
+  /** 'detail' = the panel (S3), 'viewer' = the Larger view (S4), 'pane' = the output pane beside the chat (outputs-viewer.md). */
+  surface: 'detail' | 'viewer' | 'pane'
   /** The version shown (the current one unless the user picked an older one). */
   version: number
   /** output.version (1 when absent). */
@@ -64,6 +86,12 @@ export interface OutputDetailValue {
   /** The region tool (slides, image, svg, diagram). */
   regionTool: RegionTool
   setRegionTool(tool: RegionTool): void
+  /** Text Highlight (pane only; 'select' elsewhere). */
+  markMode: MarkMode
+  setMarkMode(mode: MarkMode): void
+  /** The pane's mark draft (null elsewhere and when there is none). `guard()` asks "Keep this mark?" while one exists. */
+  draft: MarkDraftValue | null
+  setDraft(draft: MarkDraftValue | null): void
   /** A note to bring into view in the preview (Show in output); views scroll to and select its anchor. */
   shownNote: string | null
   showNote(noteId: string | null): void
