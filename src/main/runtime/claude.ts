@@ -676,7 +676,8 @@ export function toClaudeMcpServers(resolved: ResolvedMcpServer[]): Record<string
 
 /**
  * toClaudeMcpServers for the query's start options (cli-standalone R3). SDK options.mcpServers travel in the claude
- * child's argv (`--mcp-config {...}`), so a secret env value, a secret header and the OAuth bearer become
+ * child's argv (`--mcp-config {...}`; the run options pin `mcpServersDelivery: 'argv'` since SDK 0.3.333 defaults to
+ * stdin 'initialize'), so a secret env value, a secret header and the OAuth bearer become
  * `${ORGAI_MCP_<hex>_<n>_<k>}` placeholders (Claude Code expands `${VAR}` in env, args, url and headers from its own
  * environment; read from docs, not checked live) and the real values go to `env`, which the caller merges into
  * options.env. Plain values stay inline. `<hex>` is 16 random lowercase hex characters drawn once per call (one per
@@ -5338,6 +5339,10 @@ export class ClaudeSession implements RuntimeSession {
     options.mcpServers = this.mcpRecord(resolved, harnessServer, { env: mcpSecretEnv })
     if (Object.keys(mcpSecretEnv).length) options.env = { ...env, ...mcpSecretEnv }
     options.strictMcpConfig = true
+    // Pinned to argv (SDK 0.3.333 defaults to 'initialize', which needs Claude Code 2.1.326+). The placeholder scheme in
+    // toClaudeMcpServersForArgv and the env-override binary (claudeBinary.ts) are checked for argv only; 'initialize'
+    // is an open item pending a live smoke.
+    options.mcpServersDelivery = 'argv'
     const plugins = toClaudePlugins(this.ctx.plugins?.())
     if (plugin && skillNames.length) {
       plugins.push({ type: 'local', path: plugin.path, skipMcpDiscovery: true })
