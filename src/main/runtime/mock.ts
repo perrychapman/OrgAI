@@ -63,10 +63,12 @@ import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText } from './deni
  * granted; the free cd needs no rule). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
  * MOCK_AUTO_DENIED_REASON with an ANSI colour code) and OrgAI raises the request_permission_rules card itself through
- * deniedCalls.ts, as the Claude adapter does: rule `Bash(git push:*)`, reason "Auto mode blocked this call. <agent>
- * needs it to continue: Bash: git push origin dev. Auto mode's note (...)". Granted: the answer row, a retry that runs,
- * then a second push that runs at once under the rule. Denied: the answer row, then the second push is blocked again and
- * gets the quiet "You denied ... so OrgAI did not ask again." row, no second card. Ends with MOCK_AUTO_DENIED_DONE.
+ * deniedCalls.ts, as the Claude adapter does: the exact rule `Bash(git push origin dev)`, reason "Auto mode blocked this
+ * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). Auto mode's note
+ * (...)". Granted: the answer row, a retry that runs, then the same push that runs at once under the rule. Denied: the
+ * answer row (with the user's deny note, if any), then the second push is blocked again and gets the quiet "You denied
+ * ... so OrgAI did not ask again." row, no second card. Then `git push origin dev --force` is blocked with the "No rule
+ * could be offered" row in both cases. Ends with MOCK_AUTO_DENIED_DONE. Deviation: the mock waits for the answer.
  * [mock:reference-edit] (referenceEditSteps): a report tries an Edit under the
  * run's first reference folder and gets the reference gate's refusal plus one harness row "Refused: brief.md is in a
  * reference folder (read only)"; the run goes on to its usual end. [mock:reference-shell] (referenceShellSteps): the
@@ -636,6 +638,10 @@ export function fatigueSteps(projectPath: string): MockStep[] {
 export const AUTO_DENIED_TOKEN = '[mock:auto-denied]'
 /** The command the [mock:auto-denied] script runs. */
 export const MOCK_AUTO_DENIED_COMMAND = 'git push origin dev'
+/** The [mock:auto-denied] script's last push: the same command with --force, which the exact rule never covers. */
+export const MOCK_AUTO_DENIED_FORCE_COMMAND = 'git push origin dev --force'
+/** What the force push would print if anything let it through (the e2e checks it never appears). */
+export const MOCK_AUTO_DENIED_FORCE_RESULT = 'Force-pushed to origin/dev.'
 /** The classifier reason the mock reports (with an ANSI colour code, which the card must not show). */
 export const MOCK_AUTO_DENIED_REASON = '\u001b[31mPushing to a remote branch is outside the task\u001b[0m'
 /** The tool result a classifier denial gives the agent (shape of the CLI's rejection message). */
@@ -645,17 +651,21 @@ export const MOCK_AUTO_DENIED_DONE = 'Mock: the auto-denied script is done.'
 
 /**
  * The [mock:auto-denied] turn: the root runs `git push origin dev`, which auto mode's classifier blocks; OrgAI raises
- * the `Bash(git push:*)` card (deniedCalls.ts). Granted: the root retries and the push runs; the second attempt then
- * runs at once under the rule. Denied: the second attempt is blocked again and OrgAI does not ask again (one quiet
- * harness row instead). Nothing touches the disk or the network.
+ * the exact `Bash(git push origin dev)` card (deniedCalls.ts). Granted: the root retries and the push runs; the second,
+ * identical push then runs at once under the rule. Denied: the second attempt is blocked again and OrgAI does not ask
+ * again (one quiet harness row instead). Either way the last step, `git push origin dev --force`, is blocked and gets
+ * the "No rule could be offered" row: the exact rule never covers it. Nothing touches the disk or the network.
  */
 export function autoDeniedSteps(): MockStep[] {
   const push: MockStep = { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_COMMAND }, autoDenied: true, result: 'Pushed to origin/dev.' }
+  const force: MockStep = { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_FORCE_COMMAND }, autoDenied: true, result: MOCK_AUTO_DENIED_FORCE_RESULT }
   return [
     { type: 'text', text: 'Pushing the branch.' },
     push,
     { type: 'text', text: 'Pushing once more to be sure.' },
     push,
+    { type: 'text', text: 'Forcing the push.' },
+    force,
     { type: 'text', text: MOCK_AUTO_DENIED_DONE }
   ]
 }
@@ -3074,7 +3084,7 @@ export class MockSession implements RuntimeSession {
     this.deniedLedger.answered(agentId, decision.key, granted)
     const a = this.agents.get(agentId)
     if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
-    const text = deniedCallAnswerText(decision.rules, decision.summary, granted ? answer : { behavior: 'deny' })
+    const text = deniedCallAnswerText(decision.rules, decision.summary, granted ? answer : { behavior: 'deny', ...('message' in answer && typeof answer.message === 'string' ? { message: answer.message } : {}) })
     const short = granted ? `Allowed ${decision.rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${decision.rules.join(', ')}: the call auto mode blocked stays blocked.`
     this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
     if (!granted) return

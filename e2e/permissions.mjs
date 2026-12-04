@@ -6,7 +6,10 @@
 // folder added by typed path survives a reload, a relative path gets the "was not saved" notice, and the rules panel
 // refuses `Edit` and accepts both prefix forms. A guarded [mock:fatigue] section SKIPs when the runtime has no such
 // marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`, OrgAI raises the rules
-// card itself ("Auto mode blocked", Bash(git push:*)); allowing lets the retry through, denying does not ask again.
+// card itself ("Auto mode blocked", the exact rule Bash(git push origin dev), never a prefix); allowing lets the retry and
+// the identical second push through but not `git push origin dev --force`; denying does not ask again. Card and grant
+// mechanics only: the mock waits for the answer, the real adapter does not (it relies on the model acting on a harness
+// message, unverified live).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
@@ -854,13 +857,17 @@ try {
     check(false, 'the [mock:auto-denied] run raised a rules card within 15 s')
   } else {
     check(/Auto mode blocked this call\./.test(grantCard), 'the auto mode card carries the "Auto mode blocked" reason', grantCard.slice(0, 300))
-    check(grantCard.includes('Bash(git push:*)'), 'the auto mode card offers Bash(git push:*)', grantCard.slice(0, 300))
+    check(/asked to run Bash "git push origin dev" \(the agent's command/.test(grantCard), "the card quotes the agent's command as the agent's", grantCard.slice(0, 300))
+    check(grantCard.includes('Bash(git push origin dev)'), 'the auto mode card offers the exact rule Bash(git push origin dev)', grantCard.slice(0, 300))
+    check(!grantCard.includes('Bash(git push:*)'), 'the auto mode card never offers a git push prefix rule', grantCard.slice(0, 300))
     check(!/\u001b|\[31m|\[0m/.test(grantCard), 'the provider note on the card has no escape codes', grantCard.slice(0, 300))
     await shot('auto-denied-card')
     await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()
     const rec = await runHas('Mock: the auto-denied script is done.')
     check(rec.includes('Pushed to origin/dev.'), 'granting the rule lets the retried push through', rec.slice(-400))
-    check((rec.match(/Pushed to origin\/dev\./g) ?? []).length === 2, 'the second push runs under the granted rule', String((rec.match(/Pushed to origin\/dev\./g) ?? []).length))
+    check((rec.match(/Pushed to origin\/dev\./g) ?? []).length === 2, 'the second, identical push runs under the granted exact rule', String((rec.match(/Pushed to origin\/dev\./g) ?? []).length))
+    check(!rec.includes('Force-pushed to origin/dev.'), 'the exact rule does not let git push origin dev --force through', rec.slice(-400))
+    check(rec.includes('git push origin dev --force') && rec.includes('No rule could be offered for it'), 'the blocked --force push gets the quiet row, no card', rec.slice(-400))
     check((await page.locator(RULES_CARD).count()) === 0, 'no second card after the grant')
   }
   await endRun()

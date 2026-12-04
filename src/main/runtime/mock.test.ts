@@ -17,7 +17,7 @@ import { defaultRoles } from '@shared/defaults'
 import type { AgentInstance, Effort, ModelTier, RunPlan } from '@shared/types'
 import { staffingBrief, type StaffingProfile, type StaffingProfileEntry } from '../store/staffingProfile'
 import type { MockStep } from './mock'
-import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOCK_AUTO_DENIED_MESSAGE } from './mock'
+import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOCK_AUTO_DENIED_FORCE_COMMAND, MOCK_AUTO_DENIED_MESSAGE } from './mock'
 import { harnessToolsFor } from './harnessTools'
 import { z } from 'zod'
 
@@ -1804,41 +1804,47 @@ describe('mock [mock:auto-denied] (deniedCalls.ts, reference for the Claude adap
   const results = (blocks: TranscriptBlock[]) => blocks.flatMap((b) => (b.kind === 'tool_result' ? [String(b.content)] : []))
   const systemRows = (blocks: TranscriptBlock[]) => blocks.flatMap((b) => (b.kind === 'system' ? [b.text] : []))
 
-  it('a grant: one Bash(git push:*) card in OrgAI wording, the retry runs, the second push needs no card', async () => {
+  const forceRow = `Auto mode blocked the agent's call Bash "${MOCK_AUTO_DENIED_FORCE_COMMAND}". No rule could be offered for it, so OrgAI did not ask.`
+
+  it('a grant: one exact Bash(git push origin dev) card in OrgAI wording, the retry runs, the same push needs no card, --force stays blocked', async () => {
     const { ctx, requestPermissionRules, blocks } = await play({ behavior: 'grant', scope: 'run' })
     expect(requestPermissionRules).toHaveBeenCalledTimes(1)
     const req = requestPermissionRules.mock.calls[0]![0]
-    expect(req).toMatchObject({ agentId: ROOT_AGENT_ID, rules: ['Bash(git push:*)'] })
-    expect(req.reason.startsWith(`Auto mode blocked this call. Lead needs it to continue: Bash: ${MOCK_AUTO_DENIED_COMMAND}.`)).toBe(true)
+    expect(req).toMatchObject({ agentId: ROOT_AGENT_ID, rules: [`Bash(${MOCK_AUTO_DENIED_COMMAND})`] })
+    expect(req.reason.startsWith(`Auto mode blocked this call. Lead asked to run Bash "${MOCK_AUTO_DENIED_COMMAND}" (the agent's command, quoted as written).`)).toBe(true)
     expect(req.reason).toContain(`"Pushing to a remote branch is outside the task"`)
     expect(req.reason).not.toContain('\u001b')
-    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, 'Pushed to origin/dev.', 'Pushed to origin/dev.'])
-    expect(systemRows(blocks)).toContain('Allowed Bash(git push:*): the call auto mode blocked can be retried.')
-    expect(ctx.events.some((e) => e.type === 'log' && e.message === 'Asked the user about a call auto mode blocked for Lead: Bash(git push:*)')).toBe(true)
+    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, 'Pushed to origin/dev.', 'Pushed to origin/dev.', MOCK_AUTO_DENIED_MESSAGE])
+    expect(systemRows(blocks)).toContain(`Allowed Bash(${MOCK_AUTO_DENIED_COMMAND}): the call auto mode blocked can be retried.`)
+    expect(systemRows(blocks)).toContain(forceRow)
+    expect(ctx.events.some((e) => e.type === 'log' && e.message === `Asked the user about a call auto mode blocked for Lead: Bash(${MOCK_AUTO_DENIED_COMMAND})`)).toBe(true)
     expect(blocks.some((b) => b.kind === 'text' && b.text === MOCK_AUTO_DENIED_DONE)).toBe(true)
   })
 
-  it('a deny: no retry, and the second attempt is noted without a second card', async () => {
-    const { requestPermissionRules, blocks, runRules } = await play({ behavior: 'deny' })
+  it("a deny: no retry, the user's note is passed on, and the second attempt is noted without a second card", async () => {
+    const { requestPermissionRules, blocks, runRules } = await play({ behavior: 'deny', message: 'Open a PR instead.' })
     expect(requestPermissionRules).toHaveBeenCalledTimes(1)
     expect(runRules).toEqual([])
-    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
+    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
     expect(systemRows(blocks)).toEqual(expect.arrayContaining([
-      'Denied Bash(git push:*): the call auto mode blocked stays blocked.',
-      `Auto mode blocked Bash: ${MOCK_AUTO_DENIED_COMMAND}. You denied Bash(git push:*) earlier in this run, so OrgAI did not ask again.`
+      `Denied Bash(${MOCK_AUTO_DENIED_COMMAND}): the call auto mode blocked stays blocked.`,
+      `Auto mode blocked the agent's call Bash "${MOCK_AUTO_DENIED_COMMAND}". You denied Bash(${MOCK_AUTO_DENIED_COMMAND}) earlier in this run, so OrgAI did not ask again.`,
+      forceRow
     ]))
+    const answer = blocks.find((b) => b.kind === 'system' && b.text.startsWith('Denied '))
+    expect(answer && answer.kind === 'system' ? answer.detail : '').toContain(`The user's note: "Open a PR instead."`)
   })
 
   it('no card on a run that cannot grant rules, or a headless exec run', async () => {
     const none = await play({ behavior: 'grant', scope: 'run' }, { requestPermissionRules: undefined })
-    expect(results(none.blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
+    expect(results(none.blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
     const exec = await play({ behavior: 'grant', scope: 'run' }, { run: runSummary({ overrides: { execMode: true } } as never) })
     expect(exec.requestPermissionRules).not.toHaveBeenCalled()
   })
 
-  it('a rule already in force lets the call run with no denial at all', async () => {
-    const { requestPermissionRules, blocks } = await play({ behavior: 'deny' }, { allowedRules: () => ['Bash(git push:*)'] })
+  it('a rule already in force lets the call run with no denial at all; the exact rule never lets --force through', async () => {
+    const { requestPermissionRules, blocks } = await play({ behavior: 'deny' }, { allowedRules: () => [`Bash(${MOCK_AUTO_DENIED_COMMAND})`] })
     expect(requestPermissionRules).not.toHaveBeenCalled()
-    expect(results(blocks)).toEqual(['Pushed to origin/dev.', 'Pushed to origin/dev.'])
+    expect(results(blocks)).toEqual(['Pushed to origin/dev.', 'Pushed to origin/dev.', MOCK_AUTO_DENIED_MESSAGE])
   })
 })
