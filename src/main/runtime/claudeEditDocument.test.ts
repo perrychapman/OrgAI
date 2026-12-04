@@ -130,10 +130,11 @@ const roles = (rootTools: ToolName[]) => {
   ]
 }
 
-function start(rootTools: ToolName[] = ['Read', 'Edit']) {
+/** Reports see edit_document only on an engagement project (every role); on a code project it is root-only. */
+function start(rootTools: ToolName[] = ['Read', 'Edit'], kind: 'engagement' | 'code' = 'engagement') {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-editdoc-')))
   const rs = roles(rootTools)
-  const ctx = fakeCtx({ project: project({ path: dir, roles: rs, isolateWriters: false }), roles: rs, autoContinue: false })
+  const ctx = fakeCtx({ project: project({ path: dir, kind, roles: rs, isolateWriters: false }), roles: rs, autoContinue: false })
   const session = new ClaudeSession(ctx)
   sessions.push(session)
   return { ctx, dir }
@@ -195,6 +196,15 @@ describe('edit_document PreToolUse gate (fake query)', () => {
     expect(q.options.agents.reader.tools).not.toContain('Write')
     expect(q.options.agents.reader.tools).toContain(`mcp__orgai__${EDIT_DOCUMENT_TOOL}`)
     expect(q.options.agents.editor.tools).toContain(`mcp__orgai__${EDIT_DOCUMENT_TOOL}`)
+  })
+
+  it('on a code project the audience gate denies a report (even with Edit) and its list omits the tool, while the root keeps it', async () => {
+    const { ctx } = start(['Read', 'Edit'], 'code')
+    const q = await firstQuery()
+    await spawn(q, ctx, 'a-editor', 'editor')
+    expect((await hook(q, 'tu-c1', { id: 'a-editor', type: 'editor' })).hookSpecificOutput?.permissionDecision).toBe('deny')
+    expect((await hook(q, 'tu-c2')).hookSpecificOutput?.permissionDecision).not.toBe('deny')
+    expect(q.options.agents.editor.tools).not.toContain(`mcp__orgai__${EDIT_DOCUMENT_TOOL}`)
   })
 })
 
