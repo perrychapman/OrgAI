@@ -119,6 +119,57 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     background, drop; `stop()` logs "Spawns: N, rewritten by the harness: M (<reason> <count>, ...)". The stub cannot
     show the difference: without a server verdict (`server_no_result`) the CLI classifies every call locally.
 
+- Auto mode denials (2026-12-03; `runtime/deniedCalls.ts`, Claude adapter `permissionDenied`, mock `[mock:auto-denied]`):
+  when Claude's auto mode classifier blocks a tool call, OrgAI raises the request_permission_rules card itself instead
+  of relying on the agent to call `request_permission_rules`.
+  - Signal: the stream message `SDKPermissionDeniedMessage` (`type 'system'`, `subtype 'permission_denied'`; SDK
+    0.3.331 `sdk.d.ts`), which carries `decision_reason_type`, `decision_reason`, `agent_id` and `tool_use_id` but no
+    input. The input, agent and cwd come from the call's PreToolUse sighting (`deniedSightings`, newest 200, keyed by
+    tool_use id), recorded only after every PreToolUse deny gate let the call through (spawns and harness tools are
+    never recorded). No sighting: no rule is offered. The `PermissionDenied` hook is not used: it lacks the reason type,
+    and blocking in it for a user answer would rely on hook timeouts nobody has verified. So the card is raised
+    asynchronously; the denial reaches the model as usual and the answer follows. Checked from the typings only; that
+    the CLI emits the message for classifier denials in OrgAI's setup (canUseTool present) is UNVERIFIED live, and the
+    SDK calls the message best-effort (`result.permission_denials` is authoritative but has no reason type, so it is
+    not used).
+  - Decision (`decideDeniedCall`, pure): card only for reason type `classifier`. Never `mode` (dontAsk), `rule` (a deny
+    rule is the user's word), an unknown or missing type, or `asyncAgent`: that type replaces the ask's own reason, so
+    the ask may have come from a safety or working-directory check that wants a per-call answer, and a standing rule
+    from a harness card would turn it into a blanket allow. Never on an exec run (`overrides.execMode`), a
+    trust-restricted run, a run without `requestPermissionRules`, for `mcp__orgai__*`, spawn, agent-network or
+    session-control tools, or a call the self-control gate refuses. Rules: `chooseSuggestions` with no provider
+    suggestions (per-segment shell prefixes, `mcp__<server>` for user-configured servers, exact tool rules for
+    agent-installed ones, the bare name for other tools, never an edit rule); every rule must be valid, not blanket, not
+    too broad and not destructive, except `git push` (`ASKABLE_FLAGGED_PREFIXES`), offered as `Bash(git push:*)` and
+    shown flagged by RunManager; the set must cover the command under the matcher. Otherwise no card.
+  - Fatigue limits: one card per rule set per run, a denied set is never asked again, one open card per agent,
+    `DENIED_CALL_CARD_CAP` 12 cards per run. A classifier denial with no card writes one quiet harness row on the agent
+    ("Auto mode blocked Bash: rm -rf build. No rule could be offered for it, so OrgAI did not ask.", or the denied /
+    already asked / card open / cap variants). An agent's own `request_permission_rules` for rules an auto mode card
+    covers is refused at PreToolUse (open: wait for the answer; denied: do not retry; granted: retry).
+  - Card text: "Auto mode blocked this call. <agent> needs it to continue: <tool>: <command, one line, at most 120
+    chars>. Auto mode's note (provider text, not OrgAI's): "<reason>"". The provider reason is untrusted: ANSI / OSC
+    sequences, C0 / C1 controls, zero-width and bidi characters removed, one line, at most 200 chars, double quotes
+    turned into single ones. One info log line per raised card ("Asked the user about a call auto mode blocked for
+    <agent>: <rules>").
+  - Answer: a grant is a run (or project) rule that RunManager puts in `allowedRules()` before the promise resolves, so
+    the retried call is allowed by the PreToolUse rule allow, after every deny gate (self-control, build config,
+    reference folders, MCP grants, Skill gate...). The root gets a harness message (`notifyOrchestrator`; held runs keep
+    it for the user's next message): "The user allowed <rules> (this run only). Retry the blocked call now." or "...
+    denied ... Do not retry the call or work around the denial". A report gets the same text as PreToolUse
+    `additionalContext` on its next tool call (UNVERIFIED live that it reaches the subagent; SubagentStart and
+    PostToolUse additionalContext are verified, sdk-facts.md) plus a row, and its orchestrator a harness message.
+  - Checked by `deniedCalls.test.ts` (every rule above, sanitising), `claude.test.ts` "auto mode denials" (fake
+    query: card for classifier, none for mode / rule / asyncAgent / missing type, exec runs or no requestPermissionRules,
+    quiet rows, dedupe and no re-ask after deny, the agent's own re-ask refused, the cap, a report's answer on its next
+    call, grant then PreToolUse allow, and granted rules never letting an `orgai` command or a control-file path past
+    the self-control gate), `mock.test.ts` "[mock:auto-denied]" and the auto mode section of `e2e/permissions.mjs`.
+    Live Claude behaviour (whether and when the CLI sends the message, the model retrying after the harness message,
+    hook additionalContext on a subagent's call) is UNVERIFIED; no smoke script was run (it would spend tokens).
+  - Mock: `[mock:auto-denied]` (work runs, default script): the root's `git push origin dev` is blocked
+    (`MOCK_AUTO_DENIED_MESSAGE`), the same decision raises the card; grant: retry runs and a second push runs at once;
+    deny: the second push is blocked again with the "did not ask again" row. Deviation: the mock waits for the answer.
+
 - UI overhaul facts on the permission request (`docs/design/ui-overhaul/impl-runtime.md`; unit-tested, live providers
   unverified):
   - `PermissionRequest.requestedAt` (when it was raised; the card shows "Raised <date>" / how long it has waited) and

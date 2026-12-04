@@ -440,3 +440,16 @@ from the installed SDK 0.3.322 `sdk.d.ts`; no smoke run, no tokens spent.
 - Checked by `src/main/runtime/claudeShellBackground.test.ts` (fake query). Live: whether the CLI actually returns the
   placeholder and reads the queued message right after, and whether a just-started command is a registered task yet,
   are unverified.
+
+## Auto mode denial signals (typings only, SDK 0.3.331, 2026-12-03; NOT verified live)
+
+- `SDKPermissionDeniedMessage` (`type 'system'`, `subtype 'permission_denied'`): emitted when a call is auto-denied
+  without a prompt (classifier, dontAsk, headless-agent auto-deny, deny rule); fields `tool_name`, `tool_use_id`,
+  `agent_id?` (subagent), `decision_reason_type?` ('classifier' | 'asyncAgent' | 'mode' | 'rule' ...),
+  `decision_reason?` (may carry ANSI escapes), `message` (what the model got). Best-effort; `result.permission_denials`
+  is the authoritative record. PreToolUse hook denies, deny-rule overrides of a hook allow and path-scoped file denials
+  are not covered. No tool input.
+- `PermissionDenied` hook: input `tool_name`, `tool_input`, `tool_use_id`, `reason`, `mcp_server?` plus `agent_id` from
+  `BaseHookInput`, no reason type; output `retry?: boolean`. OrgAI does not register it.
+- OrgAI uses the stream message plus its own PreToolUse sighting for the input (permissions.md "Auto mode denials").
+  Checked by fake-query tests only.

@@ -5,7 +5,8 @@
 // action; the "Fewer prompts" link opens the Permissions section. Settings: the mode trade-off and note, an allowed
 // folder added by typed path survives a reload, a relative path gets the "was not saved" notice, and the rules panel
 // refuses `Edit` and accepts both prefix forms. A guarded [mock:fatigue] section SKIPs when the runtime has no such
-// marker yet (no card within 10 s).
+// marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`, OrgAI raises the rules
+// card itself ("Auto mode blocked", Bash(git push:*)); allowing lets the retry through, denying does not ask again.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
@@ -818,6 +819,61 @@ try {
     }
     check(sawOutside, 'the fatigue run raised an outside-the-project edit card')
     check(!repeatAsked, 'after Allow for session the repeat cd && npm test raised no card')
+  }
+  await endRun()
+
+  // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the rules card itself ----
+  const RULES_CARD = 'section.frame-tray article.decision-card[data-kind="rules"]'
+  const latestRun = async () => {
+    const runs = await page.evaluate((id) => window.orgai.runs.list(id), project?.id)
+    const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
+    return newest ? JSON.stringify(await page.evaluate((id) => window.orgai.runs.get(id), newest.id)) : ''
+  }
+  /** Wait until the newest run's record contains `text` (or the timeout); returns the record as JSON. */
+  const runHas = async (text, timeout = 15_000) => {
+    let rec = ''
+    for (const start = Date.now(); Date.now() - start < timeout; await sleep(300)) {
+      rec = await latestRun()
+      if (rec.includes(text)) break
+    }
+    return rec
+  }
+  const rulesCard = async () => {
+    try {
+      await page.locator(RULES_CARD).first().waitFor({ timeout: 15_000 })
+    } catch {
+      return ''
+    }
+    await sleep(300)
+    return (await page.locator(RULES_CARD).first().textContent()) ?? ''
+  }
+  writeScript({ delayMs: 250 })
+  await startRun('[mock:auto-denied] push the branch')
+  const grantCard = await rulesCard()
+  if (!grantCard) {
+    check(false, 'the [mock:auto-denied] run raised a rules card within 15 s')
+  } else {
+    check(/Auto mode blocked this call\./.test(grantCard), 'the auto mode card carries the "Auto mode blocked" reason', grantCard.slice(0, 300))
+    check(grantCard.includes('Bash(git push:*)'), 'the auto mode card offers Bash(git push:*)', grantCard.slice(0, 300))
+    check(!/\u001b|\[31m|\[0m/.test(grantCard), 'the provider note on the card has no escape codes', grantCard.slice(0, 300))
+    await shot('auto-denied-card')
+    await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()
+    const rec = await runHas('Mock: the auto-denied script is done.')
+    check(rec.includes('Pushed to origin/dev.'), 'granting the rule lets the retried push through', rec.slice(-400))
+    check((rec.match(/Pushed to origin\/dev\./g) ?? []).length === 2, 'the second push runs under the granted rule', String((rec.match(/Pushed to origin\/dev\./g) ?? []).length))
+    check((await page.locator(RULES_CARD).count()) === 0, 'no second card after the grant')
+  }
+  await endRun()
+  await startRun('[mock:auto-denied] push again')
+  const denyCard = await rulesCard()
+  if (!denyCard) {
+    check(false, 'the second [mock:auto-denied] run raised a rules card within 15 s')
+  } else {
+    await page.locator(RULES_CARD).first().getByRole('button', { name: 'Deny', exact: true }).click()
+    const rec = await runHas('Mock: the auto-denied script is done.')
+    check(!rec.includes('Pushed to origin/dev.'), 'denying the rule lets nothing through', rec.slice(-400))
+    check(rec.includes('so OrgAI did not ask again'), 'the blocked second push is noted, not asked again', rec.slice(-400))
+    check((await page.locator(RULES_CARD).count()) === 0, 'no second card after the deny')
   }
   await endRun()
 } catch (e) {
