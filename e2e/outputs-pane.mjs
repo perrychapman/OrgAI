@@ -273,6 +273,21 @@ const toolsState = () =>
 const paneLive = async () => clean(await inPane('output-pane-live').innerText().catch(() => ''))
 const paneStatus = async () => clean(await inPane('output-pane-status').innerText().catch(() => ''))
 const trayAnnounce = async () => clean(await page.locator(tid('tray-announce')).innerText().catch(() => ''))
+// The Ask the team status line is cleared when the mock's answer arrives and the pane follows the new version, which can
+// happen between two polls. Record every text the line shows from before the click, so a short-lived sentence is not missed.
+const watchAskStatus = () =>
+  page.evaluate(() => {
+    window.__askSeen = []
+    const grab = () => {
+      const text = (document.querySelector('[data-testid=ask-team-status]')?.textContent ?? '').replace(/\s+/g, ' ').trim()
+      if (text && window.__askSeen[window.__askSeen.length - 1] !== text) window.__askSeen.push(text)
+    }
+    window.__askObserver?.disconnect()
+    window.__askObserver = new MutationObserver(grab)
+    window.__askObserver.observe(document.body, { subtree: true, childList: true, characterData: true })
+    grab()
+  })
+const askStatusSeen = async () => clean(await page.evaluate(() => (window.__askSeen ?? []).join(' ')).catch(() => ''))
 
 // ---------- ink by pointer events ----------
 /** One stroke of fraction points on the ink layer (pointerdown, moves, pointerup dispatched on it). */
@@ -708,10 +723,11 @@ async function runDAsk() {
     await showFile(svg.id)
   } else skip(`${tag}: D held refusal`, 'no decision card was open (the default script finished without one)')
   // ---- 13: now the same marks go to the run ----
+  await watchAskStatus()
   await inPane('ask-team').click()
   let statusText = ''
   const sentOrRefused = await until(async () => {
-    statusText = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => ''))
+    statusText = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => '')) || (await askStatusSeen())
     return !!statusText || (await inPane('ask-team-refused').count()) > 0
   }, 15_000)
   if (!sentOrRefused) {
@@ -1541,10 +1557,11 @@ async function runAskDraft() {
   await inPane('mark-draft').waitFor({ timeout: t(4000) })
   check((await inPane('ask-team').getAttribute('aria-label')) === 'Ask the team about 2 marks', `${tag}: X3: M6 the button counts the unkept draft ("Ask the team about 2 marks")`, String(await inPane('ask-team').getAttribute('aria-label')))
   await inPane('ask-team-text').fill('Please tighten both')
+  await watchAskStatus()
   await inPane('ask-team').click()
   // The mock answers within seconds and the pane then follows the new version (which clears the line): read it as it appears.
   let askStatus = ''
-  const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => ''))), askStatus !== ''), 15_000)
+  const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => '')) || (await askStatusSeen())), askStatus !== ''), 15_000)
   check(sentSaid, `${tag}: X3: M6 Ask the team with an unkept draft is sent`, clean(await inPane('ask-team-refused').innerText({ timeout: 300 }).catch(() => '')))
   check(/with the mark you had not kept yet/.test(askStatus), `${tag}: X3: M6 the status sentence says the draft went too`, askStatus)
   const notes = await notesOf(svg.id)
