@@ -31,7 +31,7 @@ const L = `${R}lib/`
 
 // Script groups used by several rules.
 const KNOWLEDGE = ['knowledge', 'knowledge-graph', 'knowledge-run']
-const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides']
+const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides', 'outputs-pane']
 const USAGE = ['usage', 'usage-app']
 const PROJECT_FORM = ['dashboard', 'layout', 'engagement', 'engagement2', 'clone-start', 'import', 'team-files', 'project-connection']
 const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'model-switch', 'org-change', 'menu', 'usage']
@@ -110,7 +110,7 @@ export const RULES = [
 
   { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
   { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
-  { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`], scripts: OUTPUTS, why: 'Outputs' },
+  { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`, `${S}output-*.css`], scripts: OUTPUTS, why: 'Outputs' },
   { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}trends.ts`, `${L}modelPrices.ts`, `${S}usage*.css`, `${S}history-trends.css`], scripts: USAGE, why: 'Usage pages' },
   { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'presets', 'team'], why: 'Connectors' },
   { match: [`${C}connections/**`, `${S}connections.css`, `${S}project-connection.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`, `${C}ProviderAuthPicker.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
