@@ -76,6 +76,8 @@ const ELEMENTS_BUDGET = 1_500_000
 const GROW_MAX_BYTES = 16 * 1024 * 1024
 const LAYOUTS_READ_MAX = 60
 
+const DIGITAL_SIGNATURE_ORIGIN = 'http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin'
+
 const refuse = (message: string, data: string[] = []): never => {
   throw new EditRefusal(message, data)
 }
@@ -366,6 +368,7 @@ class Deck {
       return refuse('The deck could not be opened as a zip package, so it was not edited. It may be damaged; ask the user for a fresh copy.')
     }
     const deck = new Deck(buf, zip)
+    await deck.refuseSigned()
     await deck.findMain()
     return deck
   }
@@ -444,6 +447,17 @@ class Deck {
       out.push({ id, type: (attr(r, 'Type') ?? '').split('/').pop() ?? '', external, target: external ? null : resolvePart(dirOf(part), raw), node: r })
     }
     return out
+  }
+
+  /** A signed package would have its signature silently broken by any edit. */
+  async refuseSigned(): Promise<void> {
+    let signed = [...this.lower].some((n) => n.startsWith('_xmlsignatures/'))
+    if (!signed) {
+      for (const r of await this.relsOf('')) {
+        if ((attr(r.node, 'Type') ?? '').toLowerCase() === DIGITAL_SIGNATURE_ORIGIN) signed = true
+      }
+    }
+    if (signed) refuse('This deck is digitally signed; editing it would break the signature. Ask the user to remove the signature or edit it in PowerPoint.')
   }
 
   private async findMain(): Promise<void> {

@@ -9,6 +9,7 @@ import { renderDeck, type DeckImageReader } from './pptxWrite'
 import { previewPptxBuffer } from './pptxPreview'
 import { documentText } from './readDocument'
 import { slideText } from './readText'
+import { parseXml } from './xmlLite'
 import { zipInfo, zipVerifyEntries } from './zipGuard'
 
 // ---------- fixtures ----------
@@ -780,5 +781,46 @@ describe('editPptx set_notes', () => {
     z.file('ppt/notesSlides/notesSlide1.xml', (await z.file('ppt/notesSlides/notesSlide1.xml')!.async('string')).replace('type="body"', 'type="dt"'))
     const e = await refusal(await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), [{ op: 'set_notes', slide: 1, notes: 'x' }])
     expect(e.message).toMatch(/has no notes text box to fill/)
+  })
+})
+
+describe('editPptx signatures and hostile part names', () => {
+  it('refuses a digitally signed deck (signature part or origin relationship) before editing', async () => {
+    const MSG = 'This deck is digitally signed; editing it would break the signature. Ask the user to remove the signature or edit it in PowerPoint.'
+    const signedPart = await build({ slides: texts('Alpha'), extra: { '_xmlsignatures/sig1.xml': '<Signature/>' } })
+    expect((await refusal(signedPart, [replace('Alpha', 'Beta')])).message).toBe(MSG)
+    const z = await JSZip.loadAsync(await build({ slides: texts('Alpha') }))
+    z.file(
+      '_rels/.rels',
+      `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin" Target="_xmlsignatures/origin.sigs"/></Relationships>`
+    )
+    expect((await refusal(await z.generateAsync({ type: 'nodebuffer' }), [replace('Alpha', 'Beta')])).message).toBe(MSG)
+    const ok = await editPptx(await build({ slides: texts('Alpha') }), [replace('Alpha', 'Beta')], noImages)
+    expect(ok.summary.length).toBe(1)
+  })
+
+  it('escapes a layout part name holding quotes and angle brackets in the new slide relationships', async () => {
+    const z = await JSZip.loadAsync(await build({ slides: texts('Alpha') }))
+    const moves = [
+      ['ppt/slideLayouts/slideLayout2.xml', 'ppt/slideLayouts/a"b<c&d.xml'],
+      ['ppt/slideLayouts/_rels/slideLayout2.xml.rels', 'ppt/slideLayouts/_rels/a"b<c&d.xml.rels']
+    ]
+    for (const [from, to] of moves) {
+      z.file(to, await z.file(from)!.async('nodebuffer'))
+      z.remove(from)
+    }
+    const masterRels = 'ppt/slideMasters/_rels/slideMaster1.xml.rels'
+    z.file(masterRels, (await z.file(masterRels)!.async('string')).replace('slideLayout2.xml', 'a&quot;b&lt;c&amp;d.xml'))
+    z.file('[Content_Types].xml', (await z.file('[Content_Types].xml')!.async('string')).replace('slideLayout2.xml', 'a&quot;b&lt;c&amp;d.xml'))
+    const r = await editPptx(await z.generateAsync({ type: 'nodebuffer' }), [append([{ layout: 'content', title: 'New', bullets: [{ text: 'x' }] }])], noImages)
+    const out = await JSZip.loadAsync(r.buffer)
+    let found = false
+    for (const n of Object.keys(out.files).filter((k) => /^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/.test(k))) {
+      const xml = await out.file(n)!.async('string')
+      parseXml(xml)
+      if (xml.includes('a&quot;b&lt;c&amp;d.xml')) found = true
+      expect(xml).not.toContain('a"b<c')
+    }
+    expect(found).toBe(true)
   })
 })

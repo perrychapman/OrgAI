@@ -416,6 +416,37 @@ describe('package refusals', () => {
     expect((await refusal(big, [rep('x', 'y')])).message).toContain('too large')
   })
 
+  it('refuses signed packages and documents with track changes on, and allows tracking switched off', async () => {
+    const withExtra = async (fn: (z: JSZip) => void): Promise<Buffer> => {
+      const z = await JSZip.loadAsync(await build({ body: p(r('x')) }))
+      fn(z)
+      return z.generateAsync({ type: 'nodebuffer' })
+    }
+    const SIGNED = 'This document is digitally signed; editing it would break the signature. Ask the user to remove the signature or edit it in Word.'
+    const signedPart = await withExtra((z) => z.file('_xmlsignatures/sig1.xml', '<Signature/>'))
+    expect((await refusal(signedPart, [rep('x', 'y')])).message).toBe(SIGNED)
+    const signedRel = await withExtra((z) =>
+      z.file('_rels/.rels', `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin" Target="_xmlsignatures/origin.sigs"/></Relationships>`)
+    )
+    expect((await refusal(signedRel, [rep('x', 'y')])).message).toBe(SIGNED)
+
+    const settings = (inner: string): ((z: JSZip) => void) => (z) => {
+      z.file('word/settings.xml', `${HEAD}<w:settings xmlns:w="${W}">${inner}</w:settings>`)
+      z.file(
+        'word/_rels/document.xml.rels',
+        `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rId7" Type="${R}/settings" Target="settings.xml"/></Relationships>`
+      )
+    }
+    const TRACK = "Track changes is on in this document, and OrgAI's edits would not be tracked. Ask the user to accept the changes and turn tracking off, or to edit it in Word."
+    for (const inner of ['<w:trackRevisions/>', '<w:trackRevisions w:val="true"/>', '<w:trackRevisions w:val="1"/>']) {
+      expect((await refusal(await withExtra(settings(inner)), [rep('x', 'y')])).message).toBe(TRACK)
+    }
+    for (const inner of ['<w:trackRevisions w:val="false"/>', '<w:trackRevisions w:val="0"/>', '<w:trackRevisions w:val="off"/>', '<w:zoom w:percent="100"/>']) {
+      const out = await editDocx(await withExtra(settings(inner)), [rep('x', 'y')])
+      expect(await readBack(out.buffer)).toContain('y')
+    }
+  })
+
   it('refuses a result the preview would no longer read', async () => {
     const src = await build({ body: p(r('x'.repeat(DOCX_PREVIEW_MAX_XML_BYTES - 1000))) + p(r('y')) })
     const e = await refusal(src, [rep('y', 'z'.repeat(5000))])
