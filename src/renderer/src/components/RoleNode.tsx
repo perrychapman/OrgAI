@@ -91,7 +91,8 @@ function RoleNodeView({ id, data, selected }: NodeProps<RoleFlowNode>): ReactEle
     return p ? roleConnection(role, p) : undefined
   })
   const pinnedOn = on && base && on !== base ? on : undefined
-  const chip = roleChipLabel(role, pinnedOn, base)
+  const catalog = useAppStore((s) => s.models[pinnedOn ?? base ?? 'anthropic'])
+  const chip = roleChipLabel(role, pinnedOn, base, catalog)
   const pinnedTitle = pinnedOn && base ? connectionTagTitle(pinnedOn, base) : undefined
   // Screen readers get the provider too (every node style), not only the tooltip (review M4).
   const capsLabel = `${role.name}. ${delegateCount > 0 ? `Delegates to ${delegateCount}. ` : ''}${capabilityLabel(capabilities)}${elevated.length > 0 ? `. ${toolsAriaLabel(role.tools, TOOL_CATALOG)}` : ''}${pinnedTitle ? `. ${pinnedTitle}` : ''}`

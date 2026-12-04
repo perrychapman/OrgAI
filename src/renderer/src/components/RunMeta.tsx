@@ -14,6 +14,7 @@ import '../styles/outputs.css'
 import '../styles/outputs-revise.css'
 import type { Project } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
+import { friendlyModelName } from '@shared/modelNames'
 import { projectKindOf } from '@shared/defaults'
 import { folderName } from '../lib/paths'
 import { breakdownKey, breakdownTotal, EMPTY_BREAKDOWN, parseBreakdownKey, parseBreakdownPartial, recordedBreakdown, recordedBreakdownText, recordedLabel, recordedTitle } from '../lib/knowledgeRun'
@@ -286,7 +287,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
   const statusWord = statusText(status)
   const modelId = summary.modelSelection?.model ?? ''
   const modelCatalog = useAppStore((s) => (summary.modelSelection ? s.models[summary.modelSelection.connection] : undefined))
-  const modelLabel = (modelId && modelCatalog?.find((m) => m.id === modelId)?.label) || modelId
+  const modelLabel = (modelId && modelCatalog?.find((m) => m.id === modelId)?.label) || friendlyModelName(modelId)
   const planChip = planningChipLabel(summary.planning)
   const lineRef = useRef<HTMLDivElement>(null)
   const fold = useMetaFold(lineRef)
