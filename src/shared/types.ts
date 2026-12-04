@@ -9505,6 +9505,61 @@ export const READ_DOCUMENT_COLUMNS_MAX = 128
 /** Longest `path` argument read_document accepts, in characters. */
 export const READ_DOCUMENT_PATH_MAX_CHARS = 1024
 
+/**
+ * edit_document (harness tool; main process only, never IPC): change an existing .xlsx, .docx or .pptx file in place.
+ * `operations` apply in order, all or nothing; the file is replaced atomically. Same runs as produce_output (work and
+ * single runs; never setup-like, build-session, bare or trust-restricted runs); the caller's role needs Edit or Write.
+ * An indexed output gets a new version (source 'agent', `output.versioned`). Modules: src/main/runtime/documentEdit.ts
+ * (access and orchestration), src/main/outputs/editXlsx.ts, editDocx.ts, editPptx.ts (formats), editFormula.ts.
+ */
+export const EDIT_DOCUMENT_TOOL = 'edit_document'
+/** Operations in one call at most. */
+export const EDIT_DOCUMENT_OPERATIONS_MAX = 50
+/** Cells written by one call at most (set_cells and append_rows together). */
+export const EDIT_DOCUMENT_CELLS_MAX = 100_000
+/** One find / replace / heading / notes string at most, in characters. */
+export const EDIT_DOCUMENT_TEXT_MAX_CHARS = 32 * 1024
+/** Markdown of one append_markdown / insert_markdown_after_heading at most, in UTF-8 bytes. */
+export const EDIT_DOCUMENT_MARKDOWN_MAX_BYTES = 256 * 1024
+/** A formula at most, in characters (Excel's own limit). */
+export const EDIT_DOCUMENT_FORMULA_MAX_CHARS = 8192
+/** Replacements one replace_text may make at most (more refuses the call). */
+export const EDIT_DOCUMENT_REPLACEMENTS_MAX = 10_000
+
+/** A cell edit_document writes: a string is always text (never a formula); a formula only through `{ formula }` (no leading '='). */
+export type DocumentEditCell = string | number | boolean | null | { formula: string }
+
+/**
+ * One edit_document operation. Each format takes its own ops; `replace_text` works on docx and pptx (pptx: `slide`
+ * limits it to one 1-based slide). Cell references are A1 style ("B2"); `range` is "B2" or "B2:D9"; `column` is a
+ * letter ("C") or a 1-based number. Sheets are named exactly.
+ */
+export type DocumentEditOperation =
+  // xlsx
+  | { op: 'set_cells'; sheet: string; start: string; values: DocumentEditCell[][] }
+  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][] }
+  | { op: 'add_sheet'; name: string; index?: number }
+  | { op: 'rename_sheet'; sheet: string; name: string }
+  | { op: 'delete_sheet'; sheet: string }
+  | { op: 'set_number_format'; sheet: string; range: string; format: string }
+  | { op: 'set_column_width'; sheet: string; column: string | number; width: number }
+  // docx and pptx
+  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number }
+  // docx
+  | { op: 'append_markdown'; markdown: string }
+  | { op: 'insert_markdown_after_heading'; heading: string; markdown: string; occurrence?: number }
+  // pptx
+  | { op: 'append_slides'; slides: SlideInput[] }
+  | { op: 'delete_slide'; slide: number }
+  | { op: 'set_notes'; slide: number; notes: string }
+
+export type DocumentEditOpName = DocumentEditOperation['op']
+export const DOCUMENT_EDIT_OPS: Record<'xlsx' | 'docx' | 'pptx', readonly DocumentEditOpName[]> = {
+  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width'],
+  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading'],
+  pptx: ['replace_text', 'append_slides', 'delete_slide', 'set_notes']
+}
+
 /** read_output input (RuntimeContext.outputs.read). */
 export interface OutputReadInput {
   action: 'list' | 'read' | 'notes'
