@@ -11,7 +11,7 @@
 //    once with exit 6 naming the first one's folder and pid. When the first one ends it can be removed.
 // 3. The removed commands (watch, inbox, decide, attach, daemon, app, terminal-access) and --host are usage errors.
 import * as fs from 'node:fs'
-import { check, finish, log, makeFixtureRepo, removeFixture } from './lib.mjs'
+import { check, finish, log, makeFixtureRepo, removeFixture, t } from './lib.mjs'
 import { DAEMON_JSON, cli, json, requireBuild, seedProject, show, startCli, until } from './cliLib.mjs'
 
 requireBuild()
@@ -51,7 +51,7 @@ try {
   const slow = startCli(['--output-format', 'stream-json', 'exec', '[mock:exec-slow] take your time'], { cwd: repo })
   let ownerPid
   try {
-    await until('the first orgai to own the folder', () => fs.existsSync(DAEMON_JSON) && JSON.parse(fs.readFileSync(DAEMON_JSON, 'utf8')).state === 'ready', 60_000)
+    await until('the first orgai to own the folder', () => fs.existsSync(DAEMON_JSON) && JSON.parse(fs.readFileSync(DAEMON_JSON, 'utf8')).state === 'ready', t(60_000))
     const owner = JSON.parse(fs.readFileSync(DAEMON_JSON, 'utf8'))
     ownerPid = owner.pid
     check(owner.hostKind === 'inproc' && typeof owner.ownerCwd === 'string' && owner.ownerCwd.length > 0, 'daemon.json carries the owner pid and ownerCwd', JSON.stringify(owner))
@@ -60,7 +60,7 @@ try {
 
     // daemon.json turns ready before the exec run is created and indexed; wait for R2 to show instead of asserting at once.
     let snap = await cli(['--project', repo, 'runs', 'list'])
-    for (let i = 0; i < 40 && !/R2\s+(Running|Idle|Needs you)/.test(snap.out); i++) {
+    for (let i = 0; i < t(40) && !/R2\s+(Running|Idle|Needs you)/.test(snap.out); i++) {
       await new Promise((r) => setTimeout(r, 500))
       snap = await cli(['--project', repo, 'runs', 'list'])
     }
@@ -102,8 +102,8 @@ try {
         return false
       }
     }
-    await until('the first orgai to end', () => typeof ownerPid !== 'number' || !alive(ownerPid), 30_000)
-  } else await until('the folder to be free again', () => !fs.existsSync(DAEMON_JSON), 30_000)
+    await until('the first orgai to end', () => typeof ownerPid !== 'number' || !alive(ownerPid), t(30_000))
+  } else await until('the folder to be free again', () => !fs.existsSync(DAEMON_JSON), t(30_000))
   const free = await cli(['--project', repo, 'exec', '--team', 'single', 'hello again'], { cwd: repo })
   check(free.code === 0, 'when the first orgai has ended a run starts in the project as ever', show(free))
 
