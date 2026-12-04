@@ -751,6 +751,75 @@ describe('RunManager usage and pricing', () => {
     expect(u.limitHoldMs).toBe(3000)
   })
 
+  it('counts nothing for the idle stretch after the last turn, even when the session ends much later', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_500_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(4000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    // Live and idle: the open stretch is already left out.
+    vi.advanceTimersByTime(3_600_000)
+    expect(m.usageStats({ projectId: p.id, kinds: ['work'] }).runs[0]!.usage).toMatchObject({ idleMs: 0, trailingIdleMs: 3_600_000 })
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'stopping' })
+    vi.advanceTimersByTime(500)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    vi.advanceTimersByTime(60_000)
+
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(0)
+    expect(u.trailingIdleMs).toBe(3_600_000)
+    expect(u.wallMs).toBeLessThan(10_000)
+    // Statuses and the end time are untouched.
+    expect(m.summaryOf(run.id)).toMatchObject({ status: 'finished' })
+    expect(m.summaryOf(run.id)!.endedAt! - m.summaryOf(run.id)!.startedAt).toBeGreaterThan(3_600_000)
+  })
+
+  it('counts an idle stretch the user ended by sending, and only the last one is trailing', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_600_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(1000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(20_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(3000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(500_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    vi.advanceTimersByTime(1000)
+
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(20_000)
+    expect(u.trailingIdleMs).toBe(500_000)
+    expect(u.wallMs).toBe(24_000)
+  })
+
+  it('a paused run that resumes turns its formerly trailing stretch back into idle time', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_700_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(10_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'paused', autoResume: false })
+    expect(m.summaryOf(run.id)!.usage).toMatchObject({ idleMs: 0, trailingIdleMs: 10_000, wallMs: 0 })
+    vi.advanceTimersByTime(5000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(1000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(10_000)
+    expect(u.trailingIdleMs).toBe(0)
+  })
+
   it('closes an open usage-limit hold when the run ends', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(3_000_000)

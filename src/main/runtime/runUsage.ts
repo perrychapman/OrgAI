@@ -92,6 +92,28 @@ export function countUsage(agent: AgentInstance, kind: 'turns' | 'toolCalls' | '
 
 // ---------- RunManager / RunStore side ----------
 
+/**
+ * The trailing quiet stretch of a run: the idle interval still open now, or closed only because the run ended or paused.
+ * It counts for nothing: wall time ends at `from`, and its idle / waiting / limit-hold time is left out of those buckets.
+ */
+export interface TrailingStretch {
+  /** Epoch ms the stretch started (the idle interval's start). */
+  from: number
+  /** Idle time inside it, ms. */
+  idleMs: number
+  /** Decision-card time that overlaps it, ms (default 0). */
+  waitingMs?: number
+  /** Usage-limit hold time that overlaps it, ms (default 0). */
+  limitHoldMs?: number
+}
+
+/** Where a run's counted time ends: endedAt (or now while live), pulled back to the trailing stretch's start. Pure. */
+export function effectiveRunEnd(summary: Pick<RunSummary, 'startedAt' | 'endedAt'>, now: number, trailing?: TrailingStretch): number {
+  const end = typeof summary.endedAt === 'number' && Number.isFinite(summary.endedAt) ? summary.endedAt : now
+  if (!trailing || typeof trailing.from !== 'number' || !Number.isFinite(trailing.from)) return end
+  return Math.min(end, Math.max(summary.startedAt, trailing.from))
+}
+
 /** Extra run-level inputs RunManager tracks itself. */
 export interface RunUsageInputs {
   /** The adapter's last run.cost (provider total, resume base already subtracted). */
@@ -108,7 +130,10 @@ export interface RunUsageInputs {
   /** Decision cards opened so far (RunManager's tally). Missing = RunUsage.decisions stays unset (count unknown). */
   decisions?: number
   limitHoldMs: number
+  /** Every idle interval, the trailing one included (IntervalTimer total); computeRunUsage takes `trailing` out of it. */
   idleMs: number
+  /** The trailing quiet stretch, when there is one (RunManager tracks it; absent = none, trailingIdleMs 0). */
+  trailing?: TrailingStretch
   now: number
   /** Skill loads counted by RunManager (skill.used events). Missing or empty = RunUsage.skills stays unset. */
   skills?: readonly SkillUseCount[]
@@ -161,13 +186,16 @@ export function cleanRunEfficiency(x: unknown): RunEfficiency | undefined {
 
 /**
  * Timing of the root's direct reports from the agents' own timestamps (nothing is tracked for it). undefined when no
- * direct report started. A live report (no endedAt) counts to `now`; the run ends at summary.endedAt ?? now.
+ * direct report started. A live report (no endedAt) counts to `now`; the run ends at `endAt` (the effective end, without the
+ * trailing quiet stretch) or else summary.endedAt ?? now.
  */
 export function computeRunEfficiency(
   summary: RunSummary,
   agents: readonly AgentInstance[],
   now: number,
-  transcript?: readonly TranscriptEntry[]
+  transcript?: readonly TranscriptEntry[],
+  /** Where the run's counted time ends (effectiveRunEnd); default endedAt ?? now. */
+  endAt?: number
 ): RunEfficiency | undefined {
   const root = agents.find((a) => a.parentId === null)
   if (!root) return undefined
@@ -177,7 +205,7 @@ export function computeRunEfficiency(
     .map((a) => ({ id: a.id, s: a.startedAt, e: Math.max(a.startedAt, num(a.endedAt, now)) }))
     .sort((a, b) => a.s - b.s || a.e - b.e)
   if (iv.length === 0) return undefined
-  const runEnd = num(summary.endedAt, now)
+  const runEnd = endAt !== undefined && Number.isFinite(endAt) ? endAt : num(summary.endedAt, now)
   // Union of intervals and peak concurrency (an end at the same ms as a start frees the slot first).
   let busy = 0
   let curEnd = -Infinity
@@ -416,13 +444,18 @@ export function computeRunUsage(summary: RunSummary, agents: readonly AgentInsta
       costPartial: !!bridged.costPartial || bridged.costSource === 'unknown' || (!fromProvider && !!native.costPartial)
     }
   }
+  // The trailing quiet stretch counts for nothing: wall time ends where it starts, and its time leaves the buckets.
+  const trailing = inputs.trailing
+  const endAt = effectiveRunEnd(summary, now, trailing)
+  const piece = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0)
+  const trailingIdle = Math.min(piece(trailing?.idleMs), piece(inputs.idleMs))
   const usage: RunUsage = {
     tokens,
     costUsd: bridgedRoot ? bridgedRoot.costUsd : useProvider ? provider : cost.costUsd,
     costSource: bridgedRoot ? bridgedRoot.costSource : useProvider ? 'provider' : cost.costSource,
     models,
     roles,
-    wallMs: Math.max(0, (summary.endedAt ?? now) - summary.startedAt),
+    wallMs: Math.max(0, endAt - summary.startedAt),
     turns: usages.reduce((n, u) => n + u.turns, 0),
     toolCalls: usages.reduce((n, u) => n + u.toolCalls, 0),
     retries: usages.reduce((n, u) => n + u.retries, 0),
@@ -430,9 +463,10 @@ export function computeRunUsage(summary: RunSummary, agents: readonly AgentInsta
     agentsWithoutResult: noResultAgents,
     noResultTokens,
     nudges: inputs.nudges,
-    waitingMs: inputs.waitingMs,
-    limitHoldMs: inputs.limitHoldMs,
-    idleMs: inputs.idleMs,
+    waitingMs: Math.max(0, inputs.waitingMs - piece(trailing?.waitingMs)),
+    limitHoldMs: Math.max(0, inputs.limitHoldMs - piece(trailing?.limitHoldMs)),
+    idleMs: Math.max(0, inputs.idleMs - trailingIdle),
+    trailingIdleMs: trailingIdle,
     updatedAt: now
   }
   if (bridgedRoot ? bridgedRoot.costPartial : cost.costPartial && !useProvider) usage.costPartial = true
@@ -466,7 +500,7 @@ export function computeRunUsage(summary: RunSummary, agents: readonly AgentInsta
   if (skills.length) usage.skills = skills
   const knowledge = cleanKnowledgeUsage(inputs.knowledge)
   if (knowledge) usage.knowledge = knowledge
-  const efficiency = computeRunEfficiency(summary, agents, now, inputs.transcript)
+  const efficiency = computeRunEfficiency(summary, agents, now, inputs.transcript, endAt)
   if (efficiency) usage.efficiency = efficiency
   return usage
 }
@@ -569,6 +603,48 @@ function cleanStoredGraph(record: RunRecord): RunRecord {
 }
 
 /**
+ * Correct the usage of an ENDED run saved before the trailing-stretch rule (no `trailingIdleMs`), from its record: the
+ * trailing stretch is estimated as endedAt minus the last real activity (the latest transcript entry that is not a harness
+ * or system line, and the endedAt of the non-root agents), clamped to 0..idleMs; it leaves idleMs and wallMs, the waiting
+ * and limit-hold buckets are clipped to the new wallMs, and tailMs / afterLastReportMs shrink by the same amount (floored
+ * at 0). Returns undefined when nothing applies (no usage, legacy, no endedAt, already adjusted), so the caller keeps what it
+ * has. Idempotent (the result carries trailingIdleMs), pure, never throws on junk.
+ */
+export function adjustStoredUsage(summary: RunSummary, agents: readonly AgentInstance[] | undefined, transcript: readonly TranscriptEntry[] | undefined): RunUsage | undefined {
+  try {
+    const u = summary?.usage
+    if (!u || typeof u !== 'object' || u.legacy === true || u.trailingIdleMs !== undefined) return undefined
+    const endedAt = summary.endedAt
+    if (typeof endedAt !== 'number' || !Number.isFinite(endedAt)) return undefined
+    const num = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0)
+    let last = -Infinity
+    for (const t of Array.isArray(transcript) ? transcript : []) {
+      if (!t || typeof t !== 'object' || t.source === 'harness' || !t.block || t.block.kind === 'system' || typeof t.at !== 'number' || !Number.isFinite(t.at)) continue
+      if (t.at > last) last = t.at
+    }
+    const list = Array.isArray(agents) ? agents : []
+    const root = list.find((a) => a && a.parentId === null)
+    for (const a of list) {
+      if (!a || a === root || typeof a.endedAt !== 'number' || !Number.isFinite(a.endedAt)) continue
+      if (a.endedAt > last) last = a.endedAt
+    }
+    const idle = num(u.idleMs)
+    const trailing = last === -Infinity ? 0 : Math.min(idle, Math.max(0, endedAt - last))
+    const wall = Math.max(0, num(u.wallMs) - trailing)
+    const out: RunUsage = { ...u, wallMs: wall, idleMs: idle - trailing, waitingMs: Math.min(num(u.waitingMs), wall), limitHoldMs: Math.min(num(u.limitHoldMs), wall), trailingIdleMs: trailing }
+    const e = cleanRunEfficiency(u.efficiency)
+    if (e) {
+      const eff: RunEfficiency = { ...e, tailMs: Math.max(0, e.tailMs - trailing) }
+      if (eff.afterLastReportMs !== undefined) eff.afterLastReportMs = Math.max(0, eff.afterLastReportMs - trailing)
+      out.efficiency = eff
+    }
+    return out
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Fill AgentInstance.usage and RunSummary.usage on a record saved before usage tracking (legacy: true), and clean the
  * stored plan graph and staffing (cleanStoredGraph). Idempotent; returns the record itself when nothing changes.
  */
@@ -595,7 +671,11 @@ export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): 
     const cost = summary.totalCostUsd > 0 ? summary.totalCostUsd : 0
     const isLegacy = base.legacy === true || Object.keys(agents).length === 0
     const usage: RunUsage = { ...base, updatedAt: now }
-    if (isLegacy) usage.legacy = true
+    if (isLegacy) {
+      usage.legacy = true
+      // A legacy usage is approximate and left alone by the trailing-stretch correction: it carries no marker.
+      delete usage.trailingIdleMs
+    }
     if (isLegacy && cost > 0) {
       usage.providerCostUsd = cost
       if (usage.costSource === 'provider' || usage.costSource === 'none') {
@@ -625,6 +705,12 @@ export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): 
       summary = { ...summary, usage }
       changed = true
     }
+  }
+  // An ended run saved before the trailing-stretch rule carries the quiet time after its last turn: correct it once.
+  const adjusted = adjustStoredUsage(summary, Object.values(agents), record.transcript)
+  if (adjusted) {
+    summary = { ...summary, usage: adjusted }
+    changed = true
   }
   return changed ? { ...record, summary, agents } : record
 }
@@ -723,6 +809,8 @@ export function sumRunUsage(list: readonly RunUsage[], now: number): RunUsage {
     updatedAt: now
   }
   if (cost.costPartial) total.costPartial = true
+  // Present when any run in the sum carries it (a sum of only unadjusted usages stays unmarked).
+  if (list.some((u) => u.trailingIdleMs !== undefined)) total.trailingIdleMs = sum((u) => (typeof u.trailingIdleMs === 'number' && Number.isFinite(u.trailingIdleMs) ? u.trailingIdleMs : 0))
   if (list.some((u) => u.legacy)) total.legacy = true
   const skills = mergeSkillCounts(list.map((u) => u.skills ?? []))
   if (skills.length) total.skills = skills
@@ -995,6 +1083,7 @@ function cleanStoredUsage(raw: unknown, fallback: () => RunUsage): RunUsage {
     updatedAt: amount(u.updatedAt)
   }
   if (runCost.costPartial) out.costPartial = true
+  if (typeof u.trailingIdleMs === 'number' && Number.isFinite(u.trailingIdleMs) && u.trailingIdleMs >= 0) out.trailingIdleMs = u.trailingIdleMs
   if (typeof u.decisions === 'number') out.decisions = count(u.decisions)
   if (out.agentsWithoutResult > 0 && 'noResultCostUsd' in u) {
     const nr = cleanCost(u.noResultCostUsd, u.noResultCostUsd === null ? 'unknown' : 'computed', u.noResultCostPartial, out.noResultTokens)

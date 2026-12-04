@@ -133,7 +133,9 @@ import {
   buildUsageOverview,
   buildUsageOverviewCsv,
   buildUsageStats,
+  adjustStoredUsage,
   computeRunUsage,
+  type TrailingStretch,
   emptyAgentUsage,
   legacySummaryUsage,
   monthRange,
@@ -567,6 +569,10 @@ interface ActiveRun {
   limitTimer: IntervalTimer
   /** Time in status 'idle'. */
   idleTimer: IntervalTimer
+  /** The open idle interval's start and the waiting / limit totals at that moment (the trailing stretch's baseline). */
+  idleMark?: { from: number; waiting: number; limit: number }
+  /** The idle interval that closed only because the run wound down (stopping, ended, paused); cleared when work resumes. */
+  trailing?: TrailingStretch
   /** Trailing timer for the throttled run.usage event. */
   usageTimer?: ReturnType<typeof setTimeout>
   /** When run.usage was last published (epoch ms; 0 = never). */
@@ -2218,6 +2224,14 @@ export class RunManager {
         summary.status = e.status
         if (e.sessionId) summary.sessionId = e.sessionId
         if (e.error) summary.error = e.error
+        // Trailing quiet stretch (measurement only): an idle interval closed by winding down stays trailing; one closed by work
+        // resuming is ordinary idle time again, so a formerly trailing stretch rejoins the totals.
+        const wasIdle = active.idleTimer.isOpen
+        const windingDown = closing || e.status === 'stopping'
+        if (windingDown) this.captureTrailing(active, now)
+        else if (!(e.status === 'idle' && wasIdle)) active.trailing = undefined
+        if (e.status === 'idle' && !wasIdle) active.idleMark = { from: now, waiting: active.waiting.elapsed(now), limit: active.limitTimer.elapsed(now) }
+        else if (e.status !== 'idle') active.idleMark = undefined
         active.idleTimer.set(e.status === 'idle', now)
         if (closing) {
           summary.endedAt = now
@@ -4093,13 +4107,33 @@ export class RunManager {
   /** Close the open wait / limit / idle intervals (the run ended or paused). */
   private closeTimers(a: ActiveRun): void {
     const now = Date.now()
+    this.captureTrailing(a, now)
     a.waiting.set(false, now)
     a.limitTimer.set(false, now)
     a.idleTimer.set(false, now)
   }
 
+  /** The trailing stretch of the idle interval still open at `now`, with its waiting / limit overlap since it opened. */
+  private openTrailing(a: ActiveRun, now: number): TrailingStretch | undefined {
+    const m = a.idleMark
+    if (!m || !a.idleTimer.isOpen) return undefined
+    return {
+      from: m.from,
+      idleMs: Math.max(0, now - m.from),
+      waitingMs: Math.max(0, a.waiting.elapsed(now) - m.waiting),
+      limitHoldMs: Math.max(0, a.limitTimer.elapsed(now) - m.limit)
+    }
+  }
+
+  /** Remember the open idle interval as the trailing stretch before the run winds down closes it (the first one kept). */
+  private captureTrailing(a: ActiveRun, now: number): void {
+    const open = this.openTrailing(a, now)
+    if (open) a.trailing = open
+  }
+
   /** The run's current RunUsage from its (priced) agents and RunManager's own timers. */
   private currentUsage(a: ActiveRun, now: number): RunUsage {
+    const trailing = this.openTrailing(a, now) ?? a.trailing
     return computeRunUsage(a.summary, Object.values(a.record.agents), {
       providerTotalUsd: a.providerTotalUsd,
       ...(a.bridgedAgents?.size ? { bridgedAgentIds: new Set(a.bridgedAgents.keys()) } : {}),
@@ -4108,6 +4142,7 @@ export class RunManager {
       decisions: a.decisionsOpened,
       limitHoldMs: a.limitTimer.elapsed(now),
       idleMs: a.idleTimer.elapsed(now),
+      ...(trailing ? { trailing } : {}),
       now,
       skills: [...a.skillCounts.values()],
       knowledge: a.knowledgeUsage,
@@ -4982,10 +5017,21 @@ export class RunManager {
    */
   private usageSummaries(stored: readonly RunSummary[], keep: (s: RunSummary) => boolean, now: number): RunSummary[] {
     const byId = new Map<string, RunSummary>()
-    const fill: { id: string; usage: RunUsage }[] = []
+    const fill: { id: string; usage: RunUsage; adjust?: true }[] = []
     for (const s of stored) {
       if (!keep(s) || this.runs.has(s.id)) continue
       if (s.usage) {
+        // An ended run saved before the trailing-stretch rule: its quiet time after the last turn leaves wall and idle time
+        // once, estimated from its record, and the result is written back to the index (no record = left as it is).
+        if (s.usage.trailingIdleMs === undefined && s.endedAt !== undefined && s.usage.legacy !== true) {
+          const record = this.store.getRecord(s.id)
+          const usage = record ? adjustStoredUsage(s, Object.values(record.agents ?? {}), record.transcript) : undefined
+          if (usage) {
+            fill.push({ id: s.id, usage, adjust: true })
+            byId.set(s.id, { ...s, usage })
+            continue
+          }
+        }
         byId.set(s.id, s)
         continue
       }
