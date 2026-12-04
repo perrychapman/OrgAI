@@ -134,10 +134,6 @@ export function anchorDescription(a: OutputNoteAnchor): string {
       return cellsDescription(a.sheet, a)
     case 'region':
       return `${a.slide ? `Slide ${a.slide}, ` : 'Marked area, '}${regionWord(a.shape)}`.replace('Marked area, box', 'Marked box').replace('Marked area, circle', 'Marked circle')
-    case 'ink': {
-      const word = a.tool === 'highlighter' ? 'highlight' : 'drawing'
-      return a.slide ? `Slide ${a.slide}, ${word}` : `Marked ${word}`
-    }
     case 'slide':
       return `Slide ${a.slide}`
     case 'ink':
