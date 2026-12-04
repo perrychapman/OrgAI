@@ -326,6 +326,8 @@ Every single channel constant across `IPC`, `TEMPLATE_ENGAGEMENT_IPC`, `KNOWLEDG
      }
      ```
 
+**Amended 2026-12 (owner decision 2026-12-03, made against the Runtime Lead's advice to stay narrower).** Item 1's "any segment invoking `orgai`" is narrowed for runs whose adapter opts in (`SelfControlContext.allowCliReads`, which adapters set from `cliReadsAllowedForRun(run)`: never trust-restricted, Chat / quick or build-session runs, never a virtual project). In such a run, `orgai --version` / `-V` / `version`, `--help` / `-h` / `help [topic]` and the frozen `CLI_READ_ALLOWLIST` (`status`, `runs list`, `runs show` without `--logs`, `projects list`, `projects show`; options from a per-command list, plus `--project` and `--no-color`) are not denied by the gate: they fall through to the normal permission flow, which decides as for any command. Only the plainest spelling qualifies (a literal `orgai`, `orgai.exe` or `orgai.cmd` program word followed by literal words; no quote, expansion, glob, brace, redirect, assignment or wrapper; no segment that changes the environment, an alias or a function; pipes only into plain filters such as `head` or `grep`). Every other orgai command and every other spelling stays denied as written above, and the denial text then names what is allowed (`SELF_CONTROL_CLI_READS_DENIAL_MESSAGE`). Secret-reaching hits (key custodians, ORGAI_VAULT_* / ORGAI_MCP_* words, environment listings, ELECTRON_RUN_AS_NODE) now carry the files message instead of the CLI message; what is refused did not change. Until the adapters pass the flag the allowance is inert. Details and limits: `docs/agent-notes/cli-host.md` "Agents may run read-only orgai commands (2026-12-04)".
+
 ---
 
 ### 3.5 `SecretStore` & Ephemeral CI Secret Overlay
