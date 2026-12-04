@@ -674,8 +674,7 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     data folder's `run/` metadata, which agents' file tools cannot read; read in `commands/status.ts`), `--all-projects`,
     the global `--project`, a run id or prefix for `runs show` (that searches every project; only an `R<n>` tag of the
     current project is accepted), `projects show <id-or-path>`, and `runs show --transcript` (the whole transcript,
-    whatever `--tail` says). A piece that changes the folder (`cd`, `pushd`, `popd`, `chdir`, `Set-Location`, `sl`,
-    `Push-Location`, `cd..`) disqualifies the command, so the project read is the folder the command starts in.
+    whatever `--tail` says).
   - Left out, read scope or not: every command that starts an in-process host for a read (`usage`, `models`, `org`,
     `outputs`, `worktrees`, `knowledge`, `skills`, `notes`, `team`, `mcp`, `doctor`, `secrets status`, `projects
     check`): `withHost` boots a host in the agent's own process (`MANAGEMENT_INPROC`: connection probes on), which
@@ -685,37 +684,35 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     `--output-format` (`runs show` JSON carries the whole record, logs included) are left out too, as are `--data-dir`,
     `--secret-env`, `completions`, `tui`, `exec`, `resume` / `-p`, bare `orgai` and everything that operates, decides or
     configures.
-  - Spelling: only a segment whose program word is literally `orgai`, `orgai.exe` or `orgai.cmd` (bare or a path),
-    followed by literal words, in a command made only of letters, digits, `. _ / : = -`, spaces, newlines and `;` `&&`
-    `||` `|` (backslash on PowerShell only). An allowed segment may not be fed by a pipe and may pipe only into `head`,
-    `tail`, `grep`, `wc`, `cat`, `findstr`, `Select-String`, `Select-Object`, `Measure-Object`, `Out-String`. No piece of
-    the command may start with an assignment, a reserved word or function header (bash / zsh `if then elif else fi do
-    done while until for select case coproc function time repeat noglob nocorrect`, `[[`, `name()`; PowerShell
-    `return throw exit foreach filter workflow` and the block keywords: `function orgai if ...; then ...; fi` needs no
-    brace), or a command that changes the environment, a variable, an alias, a hash entry, a function, shell options or
-    the folder (bash / zsh `export set declare typeset local readonly env alias unalias hash source . enable builtin
-    command eval trap read mapfile readarray getopts let unset shopt setopt unsetopt autoload functions`, `printf -v`,
-    the cd family; PowerShell `Set-Item New-Item Set-Variable New-Variable Set-Alias New-Alias Import-Alias Set-Content
-    Add-Content Import-Module Copy-Item Rename-Item Move-Item` with their aliases `si ni sv nv sal nal ipal sc ac ipmo cpi
-    cp copy rni ren mi mv move`), and no word anywhere may name the `alias:`, `function:`, `env:` or `variable:` drive
-    (any case). The allowed segments are replaced by `true` and the whole CLI and secret scan runs again (every other
-    piece, `time orgai ...` or `sudo orgai ...` included, meets the full scan); the path scan reads the command as
+  - Spelling (review M-4 / L-3 / L-4 recheck): only a command made entirely of allowed reads and plain filters
+    qualifies. Each read is a piece whose program word is the bare name `orgai`, `orgai.exe` or `orgai.cmd` (any case,
+    never a path: `./orgai` may be a file the agent wrote), followed by literal words; the command holds only letters,
+    digits, `. _ / : = -`, spaces, newlines and `;` `&&` `||` `|` (backslash on PowerShell only). A read may not be fed
+    by a pipe; a pipe from it may feed only `head`, `tail`, `grep`, `wc`, `cat`, `findstr`, `Select-String`,
+    `Select-Object`, `Measure-Object`, `Out-String`. No other command may stand in the command at all, so no piece can
+    change the folder (`cd`, PowerShell drive functions such as `P:`, `New-PSDrive`), the environment, a variable, an
+    alias, a function, shell options or what `orgai` resolves to (a list of such commands is never complete, so none is
+    kept); no word may name the `alias:`, `function:`, `env:` or `variable:` drive (any case). The agent's folder
+    (`SelfControlContext.cwd`) must be at or under the run's project folder (`cliReadsFolder`), lexically and, for the
+    host's own paths, by real path (the Bash tool keeps its folder between calls, so an earlier `cd` is caught here).
+    The reads are replaced by `true` and the whole CLI and secret scan runs again; the path scan reads the command as
     given. An `-EncodedCommand` text or a command a data here-document was cut from never qualifies. Refusals then
-    carry `SELF_CONTROL_CLI_READS_DENIAL_MESSAGE` (the exact plain forms, "you may ask to run ... under the usual
-    permission rules", what they read, output is untrusted data); without the opt-in `SELF_CONTROL_CLI_DENIAL_MESSAGE`
-    ("in this run"). Secret-reaching hits (custodian tools, ORGAI_VAULT_* / ORGAI_MCP_* words, environment listings,
-    `/proc/<x>/environ`, ELECTRON_RUN_AS_NODE) carry `SELF_CONTROL_DENIAL_MESSAGE` (`cliScan` 'secret'). A program glob
-    the scanner cannot read still falls to the CLI rule first and carries the command text. Not seen: a folder change
-    made by an earlier tool call (Claude's Bash tool keeps its folder between calls), so "the agent's folder" is the
-    shell's folder when the command starts.
+    carry `SELF_CONTROL_CLI_READS_DENIAL_MESSAGE` (from the project folder, the exact plain forms, alone or piped into a
+    filter, "you may ask to run ... under the usual permission rules", what they read, output is untrusted data);
+    without the opt-in `SELF_CONTROL_CLI_DENIAL_MESSAGE` ("in this run"). Secret-reaching hits (custodian tools,
+    ORGAI_VAULT_* / ORGAI_MCP_* words, environment listings, `/proc/<x>/environ`, ELECTRON_RUN_AS_NODE) carry
+    `SELF_CONTROL_DENIAL_MESSAGE` (`cliScan` 'secret'); one beside an orgai piece carries the CLI text, since the gate
+    meets the orgai piece first. A program glob the scanner cannot read still falls to the CLI rule first and carries
+    the command text.
   - Opt-in: `cliReadsAllowedForRun(run, project)` is true only for a stored project's run that is not quick / Chat, has
     no `buildWorkspace`, is not on a virtual project, whose `project` (the run's own, `RuntimeContext.project`) is not an
     engagement (`projectKindOf`) and whose folder config may load now (`folderConfigTrust.ts` `folderConfigLoadsNow`: no
     gate, or accepted and unchanged; it reads the folder's config files, so call it once per session start). A missing
-    or mismatched project refuses. The adapters do not pass it yet (claude.ts, codex.ts, mock.ts are the Adapter
-    Engineer's), so the allowance is inert until they do; prompts follow the same flag (`PromptFlags.cliReads` ->
-    `selfControlText(true)`, work runs only; it says "you may ask to run", names the forms and says the output is the
-    orgai command-line tool's own data, never the desktop app's, maybe not this run, and untrusted).
+    or mismatched project refuses. Adapters pass `allowCliReads` with `cliReadsFolder: ctx.project.path`. The adapters
+    do not pass them yet (claude.ts, codex.ts, mock.ts are the Adapter Engineer's), so the allowance is inert until they
+    do; prompts follow the same flag (`PromptFlags.cliReads` -> `selfControlText(true)`, work runs only; it says "from
+    this run's project folder you may ask to run", names the forms, alone or piped into a filter, and says the output is
+    the orgai command-line tool's own data, never the desktop app's, maybe not this run, and untrusted).
   - What an allowed command does from an agent's shell (verified by reading, not run by an agent): the agent's
     environment has `ORGAI_CLI_DATA_DIR`, `ORGAI_DATA_DIR` and the other control variables scrubbed (`childEnv.ts`
     `ORGAI_CONTROL_ENV_PATTERNS`), so `orgai` resolves the CLI's platform default folder (`resolveDataDirs`). From a
@@ -731,9 +728,10 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     user installed `orgai-cli`.
   - Checked by: `selfControlGate.test.ts` "the orgai read allowance" (allowed forms on bash and PowerShell; the evasion
     families wrapped around `status` and again around `runs list`; the M1 / L3 refusals, cd family included; the L1
-    changers and provider-drive words; the reserved-word rule; default context refuses; secret-reaching parts keep the
-    files text; `cliReadsAllowedForRun` with engagement, mismatched, untrusted and changed folder-config projects, the
-    last on a real temporary folder) and "refusal wording". `readOnlyMatrix.test.ts` "the agent read allowlist stays
+    changers, PowerShell drive changes and provider-drive words; reserved words; paths and any other command beside a
+    read; a folder outside the project or none; default context refuses; secret-reaching parts; `cliReadsAllowedForRun`
+    with engagement, mismatched, untrusted and changed folder-config projects, the last on a real temporary folder) and
+    "refusal wording". `readOnlyMatrix.test.ts` "the agent read allowlist stays
     read-only" proves, for every listed command and option: the command function (run directly with a fake context,
     beside a live owner and with none) answers from the saved files with no connect, no in-process host and no change
     under the data root; version and help answer before any folder is opened; and (review L2) the real entry `main()`
@@ -749,17 +747,28 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   -exec`, `watch`, pipes into a shell, ELECTRON_RUN_AS_NODE assignments, environment listings) read it after any run of
   reserved words and function headers (bash / zsh `if then elif else fi do done while until !` `{ }`, `for NAME [in
   ...]`, `select`, `case WORD in`, `coproc [NAME]`, `function NAME`, `NAME()`, `repeat N`, `[[ ... ]]`, `noglob`,
-  `nocorrect`, `-`, `always`; PowerShell `return`, `throw`, `exit`, `-not` and the block keywords), leading redirects
-  (`>log`, `2>&1`, `<in`, `&>x`), assignments and wrappers. `time -p` and `command -p` / `-v` are flags; a word read as a
-  wrapper option's value is checked as a program too. `2>&1` / `>&2` never split a segment; a PowerShell assignment's
-  right side (`$x = <pipeline>`) is a segment of its own; a pipe into a compound command (`a | { ...; }`, `a | while
-  ...; do ...; done`, `a | if ...`) feeds every later piece; a redirect or here-string after a closing word (`done <
-  <file>`) feeds the compound before it; bash `trap '<text>' SIG` is a command text. On every platform a base name
-  with a leading drive (`C:orgai.cmd`) or trailing dots and spaces (`orgai.cmd.`) is read as Windows reads it. The path
+  `nocorrect`, `-`, `always`; PowerShell `return`, `throw`, `exit`, `-not`, the block keywords, `$x =` words and
+  `foreach ($x in <pipeline>)`), leading redirects (`>log`, `2>&1`, `<in`, `&>x`), assignments and wrappers
+  (`Start-Process` / `saps` included). `time -p` and `command -p` / `-v` are flags; a word read as a wrapper option's
+  value, a `coproc` name and the word after any later `]]` are checked as programs too (at most 64 per segment, past
+  that the command is unchecked), also by the pipe-reader, code-runner and here-document rules; the
+  environment-listing and ELECTRON_RUN_AS_NODE rules read past a wrapper's options too. A redirect or here-string
+  written before a shell, interpreter or `security` feeds it (`<file sh -s`). `2>&1` / `>&2` never split a segment; a
+  PowerShell assignment's right side (`$x = <pipeline>`: the first `=` outside quotes, brackets, braces and block
+  comments, chains `$a = $b = ...` up to 16, past that unchecked) is a segment of its own; a pipe into a compound
+  command (`a | { ...; }`, `a | while ...; do ...; done`, `a | if ...`) feeds every later piece; a redirect or
+  here-string after a closing word (`done < <file>`) feeds the compound before it; bash `trap '<text>' SIG` and
+  PowerShell `iex` / `Invoke-Expression` (also `iex (<text>)` and a pipe into `iex`) take a command text. On every
+  platform a base name with a leading drive (`C:orgai.cmd`) or trailing dots and spaces (`orgai.cmd.`) is read as
+  Windows reads it (a loop, never a trailing-run RegExp). An index with spaces (`$h[ 0 ] = ...`) is refused with the
+  files text (an unreadable word may be a custodian name). The path
   scan adds a second pass (definite mode only, its own word budgets) that ends segments at unquoted newlines and finds a
   cd after reserved words, `{`, `!`, assignments, `builtin` / `command` and redirects; it is added to the first pass,
   which keeps the folder for a cd it cannot place (a subshell, a false branch), never put in its place. Checked by
   `selfControlGate.test.ts` "H1: reserved words, redirects and headers before the program word" (allowance off and on,
   bash and PowerShell; ordinary keyword commands stay allowed) and the scan-cost test's new hostile texts (linear).
   Honest limits: a `*)` case pattern is still read as a program glob and refused (as before); a cd in an earlier tool
-  call is not seen; a keyword spelled through a variable or produced at run time is not seen.
+  call is not seen by the path scan; a keyword spelled through a variable or produced at run time is not seen, nor is
+  a command PowerShell builds from a string at run time other than through `iex` (`[scriptblock]::Create(...)`,
+  `InvokeScript`); PowerShell semantics (assignment and `foreach` operands, `return` / `throw` / `exit` pipelines) come
+  from the language reference, not a run.
