@@ -672,6 +672,9 @@ try {
   if (await moreBtn.isVisible().catch(() => false)) {
     moreName = (await moreBtn.getAttribute('aria-label').catch(() => '')) ?? ''
     await moreBtn.click()
+    // The panel element is always in the page but its content mounts a render after the toggle event: reading it at once
+    // returns '' (CI Windows 2026-12-04, run 47395245764: the output-pane toggle narrowed the line, the agent count folded).
+    await page.locator('[data-testid=run-meta-more-panel] .run-meta-more-list').waitFor({ timeout: t(5000) }).catch(() => {})
     metaFolded = ((await page.locator('[data-testid=run-meta-more-panel]').innerText().catch(() => '')) || '').toLowerCase()
     await page.keyboard.press('Escape')
     await page.locator('[data-testid=run-meta-more-panel]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
