@@ -9,7 +9,7 @@ import { useOutputAnnouncements } from './outputs/useOutputAnnouncements'
 import { chipLabel } from '../lib/outputRevise'
 import { showHidden } from '../lib/hiddenChars'
 import { clampLabel } from '../lib/clampLabel'
-import { openOutputInPane } from './outputs/pane/openOutputPane'
+import { openOutputInPane, outputPaneAvailable } from './outputs/pane/openOutputPane'
 import '../styles/outputs.css'
 import '../styles/outputs-revise.css'
 import type { Project } from '@shared/types'
@@ -323,7 +323,7 @@ export function RunStatusChip({ run, project }: { run: RunState; project: Projec
   const status = statusOfRun(run, project, needsYou(run))
   const statusWord = statusText(status)
   return (
-    <span className="run-meta-item run-meta-status" data-testid="run-meta-status" data-tone={STATUS_TONE[status.tone]} title={status.note && status.note !== statusWord ? `${statusWord}: ${status.note}` : statusWord}>
+    <span className="run-meta-item run-meta-status" data-testid="run-meta-status" data-run-status={run.summary.status} data-tone={STATUS_TONE[status.tone]} title={status.note && status.note !== statusWord ? `${statusWord}: ${status.note}` : statusWord}>
       <span className={`run-status-dot${status.tone === 'is-running' ? ' motion-pulse' : status.tone === 'warn' ? ' motion-breathe' : ''}`} aria-hidden="true" />
       <span className="run-meta-status-word">{statusWord}</span>
     </span>
@@ -591,7 +591,8 @@ export default function RunMeta({
           data-testid="run-meta-outputs"
           title={outputsCountLabel(outputCount)}
           onClick={(e) => {
-            onReveal?.()
+            // The pane is on the stage and needs no dock (outputs-viewer.md 3.4); only the Files tab fallback does.
+            if (!outputPaneAvailable()) onReveal?.()
             openOutputInPane(summary.id, null, e.detail === 0)
           }}
         >
@@ -609,7 +610,7 @@ export default function RunMeta({
           data-testid="run-meta-revision"
           title={chipLabel(showHidden(revising.title))}
           onClick={(e) => {
-            onReveal?.()
+            if (!outputPaneAvailable()) onReveal?.()
             openOutputInPane(summary.id, revising.outputId, e.detail === 0)
           }}
         >
