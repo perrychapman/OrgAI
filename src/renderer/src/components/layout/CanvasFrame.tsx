@@ -180,8 +180,18 @@ export function FrameToolbar({ children, label = 'Canvas toolbar', dense }: { ch
   )
 }
 
-export function FrameStage({ children }: { children?: ReactNode }): ReactElement {
-  return <div className="frame-stage">{children}</div>
+/**
+ * The stage. `overlay` (the output pane, docs/design/outputs-viewer.md 1.1) renders after the content in
+ * `.frame-stage-overlay` (absolute, inset 0, pointer-events none; its child takes pointer events), so the content is
+ * covered, never resized, and Tab reaches the overlay after the content.
+ */
+export function FrameStage({ children, overlay }: { children?: ReactNode; overlay?: ReactNode }): ReactElement {
+  return (
+    <div className="frame-stage">
+      {children}
+      {overlay ? <div className="frame-stage-overlay">{overlay}</div> : null}
+    </div>
+  )
 }
 
 /** Decision tray. `label` names the region for assistive tech; arrivals are announced by CanvasFrame's `announcement`. */

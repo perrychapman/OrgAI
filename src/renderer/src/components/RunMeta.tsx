@@ -9,7 +9,7 @@ import { useOutputAnnouncements } from './outputs/useOutputAnnouncements'
 import { chipLabel } from '../lib/outputRevise'
 import { showHidden } from '../lib/hiddenChars'
 import { clampLabel } from '../lib/clampLabel'
-import { revealOutputsTab } from './outputs/revealOutputsTab'
+import { openOutputInPane } from './outputs/pane/openOutputPane'
 import '../styles/outputs.css'
 import '../styles/outputs-revise.css'
 import type { Project } from '@shared/types'
@@ -411,15 +411,12 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           data-prio="4"
           data-testid="run-meta-outputs"
           title={outputsCountLabel(outputCount)}
-          onClick={() => {
-            useAppStore.getState().openRunOutput(summary.id, null)
-            revealOutputsTab()
-          }}
+          onClick={(e) => openOutputInPane(summary.id, null, e.detail === 0)}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-outputs-count">{outputCount}</span>
           <span className="run-meta-outputs-label">{outputCount === 1 ? 'file' : 'files'}</span>
-          <span className="sr-only">; opens the Outputs tab</span>
+          <span className="sr-only">; shows them beside the conversation</span>
         </button>
       )}
       {revising && (
@@ -429,14 +426,11 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           data-prio="5"
           data-testid="run-meta-revision"
           title={chipLabel(showHidden(revising.title))}
-          onClick={() => {
-            useAppStore.getState().openRunOutput(summary.id, revising.outputId)
-            revealOutputsTab()
-          }}
+          onClick={(e) => openOutputInPane(summary.id, revising.outputId, e.detail === 0)}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-revision-text">{chipLabel(showHidden(revising.title))}</span>
-          <span className="sr-only">; opens it in the Outputs tab</span>
+          <span className="sr-only">; shows it beside the conversation</span>
         </button>
       )}
       {sessions > 1 && (

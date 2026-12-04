@@ -88,6 +88,7 @@ import { LivePermissionMode } from '../components/runSettings/LivePermissionMode
 import { liveEffort, liveGoal } from '../lib/runSettings'
 import { formatUntil, layoutCanvas } from '../lib/layout'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
+import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
 
 const nodeTypes = { agent: AgentNode, 'done-group': DoneGroupNode }
 const LIVE_STATES = new Set(['starting', 'thinking', 'tool', 'delegating', 'waiting'])
@@ -1362,6 +1363,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               </div>
             )}
             <div className="frame-toolbar-end">
+              <OutputPaneToggle runId={runId} projectId={project.id} />
               {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} />}
               {toolbar.loadEarlier && (
                 <Button size="sm" loading={loadingEarlier} onClick={loadEarlier}>Load earlier sessions ({earlierToLoad})</Button>
@@ -1414,7 +1416,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               )}
             </div>
           </FrameToolbar>
-          <FrameStage>
+          <FrameStage overlay={<OutputPane runId={runId} projectId={project.id} />}>
             {conversation ? (
               <div className={`conversation-stage${toggledTo === 'conversation' ? ' motion-view' : ''}`} data-testid="run-conversation">
                 <RunStageTabs
