@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EDIT_DOCUMENT_FORMULA_MAX_CHARS } from '@shared/types'
-import { formulaProblem, stripLeadingEquals } from './editFormula'
+import { BUILTIN_FUNCTIONS, formulaProblem, stripLeadingEquals } from './editFormula'
 
 const bad = (f: unknown, part: string): void => {
   const p = formulaProblem(f)
@@ -110,7 +110,8 @@ describe('formulaProblem: functions', () => {
   const names = [
     'WEBSERVICE', 'FILTERXML', 'HYPERLINK', 'IMAGE', 'STOCKHISTORY', 'RTD', 'DDE', 'CALL', 'REGISTER', 'REGISTER.ID', 'EXEC', 'EVALUATE', 'INFO',
     'SQL.REQUEST', 'PY', 'COPILOT', 'TRANSLATE', 'DETECTLANGUAGE', 'CUBEVALUE', 'CUBEMEMBER', 'CUBESET', 'CUBERANKEDMEMBER', 'CUBEKPIMEMBER',
-    'CUBEMEMBERPROPERTY', 'CUBESETCOUNT', 'FOPEN', 'FWRITE', 'RUN'
+    'CUBEMEMBERPROPERTY', 'CUBESETCOUNT', 'FOPEN', 'FWRITE', 'RUN', 'FREAD', 'FREADLN', 'FWRITELN', 'FCLOSE', 'FILES', 'DIRECTORY',
+    'IMPORTTEXT', 'IMPORTCSV', 'IMPORTWHATEVER', 'INDIRECT', 'STOCKSERIES', 'FIELDVALUE', 'EUROCONVERT'
   ]
   for (const name of names) {
     it(`refuses ${name} in any case, prefixed or not`, () => {
@@ -129,17 +130,105 @@ describe('formulaProblem: functions', () => {
     bad('=1+_xll.X(2)', 'add-in')
   })
 
-  it('refuses CELL("filename") but not other CELL uses', () => {
-    bad('=CELL("filename",A1)', 'folder')
-    bad('=CELL( "FileName" )', 'folder')
-    ok('=CELL("row",A1)')
+  it('refuses a reference or text built to reach a path, which no literal check can see', () => {
+    // A1 holding \\host\share\x.csv, or a path put together from pieces.
+    bad('=IMPORTTEXT(A1)', 'IMPORTTEXT')
+    bad('=_xlfn.IMPORTCSV(A1)', 'IMPORTCSV')
+    bad('=INDIRECT(A1)', 'INDIRECT')
+    bad('=INDIRECT("A"&1)', 'INDIRECT')
+    bad('=IMPORTTEXT("C"&":"&CHAR(92)&"x")', 'IMPORTTEXT')
+    bad('=IMPORTTEXT ( A1 )', 'IMPORTTEXT')
+    bad('=IFERROR(IMPORTCSV(A1),"")', 'IMPORTCSV')
+    bad('=SUM(1,Sheet1!INDIRECT(A1))', 'INDIRECT')
   })
 
-  it('allows these names as plain text or inside a quoted name', () => {
+  it('allows CELL only with a plain text literal from the safe list', () => {
+    for (const t of ['address', 'col', 'color', 'contents', 'format', 'parentheses', 'prefix', 'protect', 'row', 'type', 'width']) {
+      ok(`=CELL("${t}",A1)`)
+      ok(`=cell( "${t.toUpperCase()}" , A1)`)
+    }
+    ok('=CELL("address")')
+    bad('=CELL("filename",A1)', 'folder')
+    bad('=CELL( "FileName" )', 'folder')
+    bad('=_xlfn.CELL("filename")', 'folder')
+    bad('=CELL(A1)', 'CELL')
+    bad('=CELL(A1,B1)', 'CELL')
+    bad('=CELL("file"&"name")', 'CELL')
+    bad('=CELL("file"&"name",A1)', 'CELL')
+    bad('=CELL("file",A1)', 'CELL')
+    bad('=CELL("", A1)', 'CELL')
+    bad('=CELL()', 'CELL')
+    bad('=CELL("row""x",A1)', 'CELL')
+  })
+
+  it('refuses a name that is not a built-in function, with the standard clause', () => {
+    bad('=FOO(1)', 'calls FOO, which OrgAI does not allow in formulas')
+    bad('=MyNamedFunction(A1)', 'MYNAMEDFUNCTION')
+    bad('=SUM(1)+foo (2)', 'calls FOO')
+    bad('=LET(f,LAMBDA(x,x*2),f(3))', 'calls F, which OrgAI does not allow')
+    bad('=_xlpm.f(1)', 'does not allow')
+    bad('=_xlfn.NOTAFUNCTION(1)', 'NOTAFUNCTION')
+    bad('=SUM(A1)&É(1)', 'does not allow')
+    const long = formulaProblem(`=${'F'.repeat(100)}(1)`)
+    expect(long).toContain('...')
+    expect(long!.length).toBeLessThan(120)
+  })
+
+  it('allows a broad set of ordinary formulas', () => {
+    ok('=SUM(A1:A10)')
+    ok('=IF(A1>1,"yes (really), it is","no")')
+    ok('=VLOOKUP(A2,Sheet2!$A:$B,2,FALSE)')
+    ok('=XLOOKUP(A1,B:B,C:C,"none")')
+    ok('=_xlfn.XLOOKUP(A1,B:B,C:C)')
+    ok('=_xlfn._xlws.FILTER(A1:B9,B1:B9>1)')
+    ok('=_xlws.SORT(A1:A9)')
+    ok('=INDEX(B:B,MATCH(A1,A:A,0))')
+    ok('=TEXT(A1,"yyyy-mm-dd")&" ("&TEXT(B1,"0.00")&")"')
+    ok('=DATE(2025,1,31)+DAYS(B1,A1)')
+    ok('=SUMIFS(C:C,A:A,"x",B:B,">"&D1)')
+    ok('=LET(x,A1*2,y,x+1,x*y)')
+    ok('=MAP(A1:A5,LAMBDA(v,v*2))')
+    ok('=LAMBDA(a,b,a+b)(1,2)')
+    ok('=REDUCE(0,A1:A5,LAMBDA(acc,v,acc+v))')
+    ok("=SUM('My Sheet'!A1:B2)+'It''s here'!C3")
+    ok('=SUM(Table1[Sales])/COUNTA(Table1[[#Data],[Sales]])')
+    ok('=IFERROR(IFNA(MATCH(A1,B:B,0),0),-1)')
+    ok('=TEXTSPLIT(A1,",")')
+    ok('=VSTACK(A1:A3,B1:B3)')
+    ok('=TAKE(SORTBY(A1:B9,B1:B9,-1),3)')
+    ok('=UNIQUE(A1:A9)')
+    ok('=SEQUENCE(5,1,1,1)')
+    ok('=OFFSET(A1,1,1)')
+    ok('=CHOOSE(2,A1,B1)')
+    ok('=STDEV.S(A1:A9)+NORM.S.DIST(1,TRUE)')
+    ok('=PMT(0.05/12,60,-10000)')
+    ok('=ROUND(AVERAGE(A1:A9),2)')
+    ok('=IMSUM(A1,B1)')
+    ok('=DSUM(A1:C9,"Qty",E1:E2)')
+    ok('=ISBLANK(A1)+ISNUMBER(B1)')
+    ok('=Sales+TaxRate')
+    ok('=GROUPBY(A1:A9,B1:B9,SUM)')
+  })
+
+  it('has an allowlist that holds none of the refused names and is not trivially small', () => {
+    expect(BUILTIN_FUNCTIONS.size).toBeGreaterThan(400)
+    for (const n of ['WEBSERVICE', 'FILTERXML', 'HYPERLINK', 'IMAGE', 'STOCKHISTORY', 'STOCKSERIES', 'RTD', 'DDE', 'CALL', 'REGISTER', 'REGISTER.ID', 'EXEC', 'EVALUATE', 'INFO', 'SQL.REQUEST', 'PY', 'COPILOT', 'TRANSLATE', 'DETECTLANGUAGE', 'RUN', 'FOPEN', 'INDIRECT', 'CELL', 'EUROCONVERT', 'FIELDVALUE']) {
+      expect(BUILTIN_FUNCTIONS.has(n), n).toBe(false)
+    }
+    for (const n of BUILTIN_FUNCTIONS) {
+      expect(n, n).toBe(n.toUpperCase())
+      expect(n.startsWith('IMPORT'), n).toBe(false)
+      expect(n.startsWith('CUBE'), n).toBe(false)
+      expect(n.startsWith('_'), n).toBe(false)
+    }
+  })
+
+  it('allows these names as plain text or inside a quoted name, and as names that are not called', () => {
     ok('="WEBSERVICE(x)"')
+    ok('="IMPORTTEXT(A1)"')
     ok('=SUM(A1,B1)&" HYPERLINK"')
     ok("='INFO'!A1")
     ok('=CALLS+1')
-    ok('=IMAGES(1)')
+    ok('=IMPORTTEXT+1')
   })
 })

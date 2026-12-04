@@ -884,6 +884,35 @@ describe('blockers: sheet and workbook XML', () => {
     expect((await refusal(buf, one(cells('Data', 'A9', [['x']])))).message).toContain('settings in the workbook that OrgAI cannot keep')
   })
 
+  it('refuses a workbook whose calculation settings would change', async () => {
+    const tests: Array<[string, string]> = [
+      ['calcMode="manual"', 'calcMode'],
+      ['iterate="1"', 'iterate'],
+      ['iterate="1" iterateCount="50"', 'iterateCount'],
+      ['iterateDelta="0.01"', 'iterateDelta'],
+      ['fullPrecision="0"', 'fullPrecision'],
+      ['refMode="R1C1"', 'refMode']
+    ]
+    for (const [attrs, name] of tests) {
+      const buf = await mutate(await basic(), async (z) => {
+        const w = await z.file('xl/workbook.xml')!.async('string')
+        z.file('xl/workbook.xml', /<calcPr[^>]*\/>/.test(w) ? w.replace(/<calcPr[^>]*\/>/, `<calcPr calcId="171027" ${attrs}/>`) : w.replace('</workbook>', `<calcPr calcId="171027" ${attrs}/></workbook>`))
+      })
+      const e = await refusal(buf, one(cells('Data', 'A9', [['x']])))
+      expect(e.message, attrs).toContain(name)
+      expect(e.message).toContain('calculation setting')
+    }
+  })
+
+  it('lets through calcPr values that equal the defaults, however they are written', async () => {
+    const buf = await mutate(await basic(), async (z) => {
+      const w = await z.file('xl/workbook.xml')!.async('string')
+      z.file('xl/workbook.xml', w.replace(/<calcPr[^>]*\/>/, '<calcPr calcId="191029" calcMode="auto" iterate="0" iterateCount="100" iterateDelta="1E-3" fullPrecision="true" refMode="A1" fullCalcOnLoad="1"/>'))
+    })
+    const r = await editXlsx(buf, one(cells('Data', 'A9', [['x']])))
+    expect((await open(r.buffer)).getWorksheet('Data')!.getCell('A9').value).toBe('x')
+  })
+
   it('refuses a custom color palette and notes flattened named styles', async () => {
     const pal = await mutate(await basic(), async (z) => {
       const s = await z.file('xl/styles.xml')!.async('string')
