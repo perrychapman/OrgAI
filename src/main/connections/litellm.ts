@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { SPEND_PERIOD_DAYS, SPEND_PERIOD_NOTES, type ModelPrice, type ProviderModel, type SpendPeriod, type SpendPeriodsNote, type UsageSpend } from '@shared/types'
 import { proxyModelFamily } from '@shared/defaults'
 import type { ProxyKind } from '@shared/types'
-import { classifyFamily, cleanOwnedBy, makeDiscoveredModel } from './catalog'
+import { classifyFamily, cleanOwnedBy, makeDiscoveredModel, uniqueModelLabels } from './catalog'
 import { validModelId } from './codexAccount'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { MOCK_BAD_KEY, isMockProxyUrl, mockProxyModels, normalizeProxyUrl } from './proxy'
@@ -239,7 +239,7 @@ export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEnt
       makeDiscoveredModel('litellm', { id, litellmProvider: e?.litellmProvider, contextWindow: e?.contextWindow, price: e?.price, upstream: e?.upstream })
     )
   }
-  return models
+  return uniqueModelLabels(models)
 }
 
 /** Discover the proxy's models. Throws a short human Error on failure; the key is never in the message. */
@@ -325,7 +325,7 @@ export async function fetchProxyModels(modelsUrl: string, key: string, fetchImpl
       })
     )
   }
-  return models
+  return uniqueModelLabels(models)
 }
 
 function normalizeProxyUrlForFetch(url: string): string {
