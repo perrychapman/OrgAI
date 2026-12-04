@@ -232,6 +232,13 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   objects. `RunManager.pendingCards` (IPC `runs:pendingCards`) hands them to a fresh renderer, which otherwise only
   learns of cards from `*.request` events broadcast at request time. Verified by unit tests. No renderer code calls
   it yet.
+- Rules card, "Always allow for project" (`RunManager.decideRules`): only rules `allowRuleRefusal` passes (the check
+  `permissions:add` uses) and that are not blanket are written to `.claude/settings.local.json`. A destructive rule
+  such as `Bash(git push origin dev)` is dropped by `listRules` on every read, so it stays a run grant, is logged as
+  "Kept to this run", and the resolved scope is `run` when nothing was saved (a mixed set stays `project`). The agent
+  text in `harnessTools.ts ruleDecisionText` still says "saved for this project" for a mixed set (`grantScopeText` in
+  `deniedCalls.ts` is the truthful form). Checked by the "permission rule requests" tests in `runManager.test.ts`
+  (fake adapter); not checked against a live Claude Code session reading the file.
 - Settings: `AppSettings.appearance` (theme, accent, canvas, reduceMotion; `DEFAULT_APPEARANCE`) and
   `AppSettings.notifications` (the single source of truth; `notifications.setEnabled` in the preload is a deprecated
   mirror) are saved through `settings:set`, which broadcasts `settings:changed`. The renderer applies appearance only
