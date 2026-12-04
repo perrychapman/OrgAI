@@ -30,6 +30,8 @@
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   contain: layout paint;
+  /* The pane's own height drives the compact rules below (@container output-pane): a short pane drops secondary lines. */
+  container: output-pane / size;
   transform: none;
   opacity: 1;
   transition:
@@ -89,54 +91,51 @@
   left: -3px;
 }
 
+/* Layout contract (docs/design/ux-review-outputs-pane.md, H1 and H2). The pane is laid out inside the stage, above the
+   tray, never under it. Inside it the detail (head, banners, toolbar, preview, marks bar) is the ONE scroller. The preview
+   keeps a floor (120 px, 160 px while a mark card is open), the marks bar is the last child and sticks to the scroller's
+   bottom, so the card's actions and Ask the team are inside the pane at every stage height. Nothing in the pane overlaps
+   another part: when a short stage cannot show everything, the column scrolls instead of squeezing a part to nothing. */
 .output-pane-body {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   min-width: 0;
-  /* Last resort on a very short stage (a tall decision card at 1024x640): the column scrolls and the marks bar below
-     sticks to the bottom, so its action row is never outside the stage. */
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
 }
 .output-pane .output-detail {
-  height: 100%;
+  flex: 1 1 0;
+  min-height: 0;
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-/* The preview is the main scroller (6.1); it gives way first, down to a small floor. */
+/* The preview takes the room that is left, down to its floor. Its own scrolling (a long document, a zoomed drawing) stays. */
 .output-pane .output-detail-body {
   flex: 1 1 0;
-  min-height: 96px;
+  min-height: var(--pane-preview-floor, 120px);
   overflow: auto;
 }
-/* The marks bar never pushes the action row out of the stage: the Marks list shrinks and scrolls, the draft card and
-   the Ask the team row keep their size (outputs-viewer.md 1.3: the footer never makes the pane taller than the stage). */
+.output-pane .output-detail[data-draft='true'] {
+  --pane-preview-floor: 160px;
+}
+/* The marks bar sticks to the bottom of the scroller. It is opaque (rows scroll under it), keeps its own height up to
+   60% of the pane (but never less than the card plus the request row), and only the Marks list inside it gives way. */
 .output-pane .output-detail > .pane-marks-bar {
-  flex: 0 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  flex: none;
   position: sticky;
   bottom: 0;
-  background: var(--glass-strong, var(--bg-elev));
-}
-.output-pane .pane-marks-bar > :not(.marks-tray-wrap) {
-  flex: none;
-}
-.output-pane .pane-marks-bar > .marks-tray-wrap {
-  flex: 0 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.output-pane .marks-tray-wrap > .marks-tray-head {
-  flex: none;
-}
-.output-pane .marks-tray-wrap > .marks-tray:not([hidden]) {
-  flex: 0 1 auto;
-  min-height: 0;
+  z-index: var(--z-sticky);
+  max-height: min(100%, max(132px, 60%));
+  /* Never taller than the pane's scroller: on a stage squeezed to its floor by a tall decision card the bar scrolls inside
+     itself (the card's actions come first), so it is never cut off by the pane's edge. */
+  overflow-x: hidden;
   overflow-y: auto;
+  padding: var(--space-1h) 2px 2px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elev);
 }
 .output-pane .output-detail-head {
   align-items: center;
@@ -165,6 +164,18 @@
   from {
     opacity: 0;
     transform: translateY(4px);
+  }
+}
+
+/* A short pane (a decision card open at 1024x640) drops the provenance line and keeps the status to one line, so the preview
+   and the marks bar get the room. The provenance is still the line's title in a taller pane and in the Files tab. */
+@container output-pane (max-height: 460px) {
+  .output-pane .output-detail-line {
+    display: none;
+  }
+  .output-pane .output-pane-status {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
   }
 }
 

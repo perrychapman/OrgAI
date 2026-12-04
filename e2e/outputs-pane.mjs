@@ -674,8 +674,18 @@ async function runDAsk() {
   // ---- 14: the run waits on its Edit card, so the first ask is refused and nothing is lost ----
   const trayCard = await page.locator('.frame-tray button').count()
   if (trayCard > 0) {
+    const rowBottom = () => inPane('ask-team-row').evaluate((el) => el.getBoundingClientRect().bottom)
+    const rowBefore = await rowBottom()
     await inPane('ask-team').click()
     check(await until(async () => (await inPane('ask-team-refused').count()) === 1, 10_000), `${tag}: D: a held run (open card) shows ask-team-refused`)
+    // M5: the refusal is one compact block above the request row (the row does not move), with a real button.
+    await sleep(300)
+    const refusedBox = await inPane('ask-team-refused').boundingBox()
+    check(!!refusedBox && refusedBox.height <= 76, `${tag}: D: M5 the refusal is a compact block (at most about three lines)`, JSON.stringify(refusedBox))
+    check(Math.abs((await rowBottom()) - rowBefore) <= 1, `${tag}: D: M5 the refusal does not move the request row`, `${rowBefore} -> ${await rowBottom()}`)
+    check(await inPane('ask-team-goto').evaluate((el) => el.tagName === 'BUTTON' && el.classList.contains('btn') && !el.classList.contains('ghost')), `${tag}: D: M5 "Go to the question" is a proper (secondary) button`)
+    const bodyBox = await page.locator(`${PANE} .output-detail-body`).boundingBox()
+    check(!!bodyBox && bodyBox.height >= 119, `${tag}: D: M5 the preview keeps its floor (120 px) beside the refusal`, JSON.stringify(bodyBox))
     const text = clean(await inPane('ask-team-refused').innerText())
     check(/^The team is waiting for your answer to a question first\. Your marks are kept\./.test(text), `${tag}: D: the held sentence, then "Your marks are kept."`, text)
     check((await inPane('ask-team-goto').count()) === 1, `${tag}: D: a held refusal offers "Go to the question"`)
@@ -874,8 +884,11 @@ async function runE() {
   check(f32.strokes === 32 && f32.drafts === 32, `${tag}: E: 32 strokes fit in one mark`, JSON.stringify(f32))
   check(/32 of 32 strokes/.test(clean(await inPane('mark-draft-count').innerText().catch(() => ''))), `${tag}: E: the card counts strokes from 24 ("32 of 32 strokes")`, clean(await inPane('mark-draft-count').innerText().catch(() => '')))
   await strokeOn(line(0.2, 0.2, 0.4, 0.4))
+  // The live region is set on the next animation frame after it is cleared: wait for the sentence, never sample it once.
+  const FULL = 'This mark is full. Keep it or discard it, then start a new one.'
+  const fullSaid = await until(async () => (await paneLive()).includes(FULL), 4000)
   const f33 = await inkFacts()
-  check(f33.strokes === 32 && (await paneLive()).includes('This mark is full. Keep it or discard it, then start a new one.'), `${tag}: E: the 33rd stroke is refused with "This mark is full."`, JSON.stringify([f33, await paneLive()]))
+  check(f33.strokes === 32 && fullSaid, `${tag}: E: the 33rd stroke is refused with "This mark is full."`, JSON.stringify([f33, await paneLive()]))
   await inPane('mark-draft-keep').click()
   check(await until(async () => (await notesOf(img.id)).length === 1, 6000), `${tag}: E: Keep saves the note`)
   const kept = (await notesOf(img.id))[0]
@@ -1034,6 +1047,13 @@ async function runG() {
   // With motion on, Close runs the exit and then unmounts.
   await ensureOpen()
   await sleep(500)
+  // L6: a file the pane cannot mark says so (it used to say "No marks yet. Choose a tool, then mark the file." with no tools).
+  const pdfOut = await outputByTitle(T.pdf)
+  if (pdfOut) {
+    await showFile(pdfOut.id)
+    const sum = clean(await inPane('marks-tray-summary').innerText().catch(() => ''))
+    check(/^This file cannot be marked here\.$/.test(sum) && (await inPane('mark-tools').count()) === 0, `${tag}: G: L6 a pdf in the pane says "This file cannot be marked here." and shows no tools`, sum)
+  } else skip(`${tag}: G L6`, 'the pdf output was not found')
   await page.evaluate(() => {
     window.__closing = []
     const tick = () => {
@@ -1117,10 +1137,11 @@ async function runStale() {
   const stale = await inPane('output-pane-stale').count()
   const ver = await pane().locator('[data-testid=output-detail]').getAttribute('data-version')
   console.log(`  S: after version 2: stale banner=${stale} data-version=${ver} draft=${await inPane('mark-draft').count()} status="${await paneStatus()}"`)
-  // Needs the lead's branch (OutputDetail holdOnUpdate): without it the detail follows the new version.
-  check(stale === 1 && /^Version 2 arrived\. Your marks are on version 1\.$/.test(clean(await inPane('output-pane-stale').innerText().catch(() => ''))), `${tag}: S: [needs holdOnUpdate] an engaged pane shows "Version 2 arrived. Your marks are on version 1."`, clean(await inPane('output-pane-stale').innerText().catch(() => '')))
-  check(ver === '1', `${tag}: S: [needs holdOnUpdate] the detail stays on version 1`, String(ver))
-  check((await inPane('mark-draft').count()) === 1, `${tag}: S: [needs holdOnUpdate] the draft is still there`)
+  // The sentence element only: the strip also holds the two buttons ("Show version 2", "Stay on version 1").
+  const staleSentence = clean(await inPane('output-pane-stale').locator('p').innerText().catch(() => ''))
+  check(stale === 1 && /^Version 2 arrived\. Your marks are on version 1\.$/.test(staleSentence), `${tag}: S: an engaged pane shows "Version 2 arrived. Your marks are on version 1."`, staleSentence)
+  check(ver === '1', `${tag}: S: the detail stays on version 1`, String(ver))
+  check((await inPane('mark-draft').count()) === 1, `${tag}: S: the draft is still there`)
   if (stale === 1 && ver === '1') {
     await inPane('mark-draft-keep').click()
     check(await until(async () => (await notesOf(dia.id)).some((n) => n.version === 1 && n.anchor.type === 'ink' && n.status === 'open'), 5000), `${tag}: S: the draft lands as a note on version 1`, JSON.stringify((await notesOf(dia.id)).map((n) => [n.version, n.status])))
@@ -1190,6 +1211,8 @@ async function runBackground() {
   const T = { bg: `Background file ${uniq}` }
   await useScript([{ type: 'text', text: 'Waiting.' }, { type: 'wait', ms: 9000 }, md(T.bg), { type: 'text', text: 'Done.' }])
   await startRun('Make a file later')
+  // The tab is found by its run id (data-run), not by its title: a title can be cut or reworded.
+  const firstRun = await page.locator('.run-tab-wrap.selected').first().getAttribute('data-run')
   // A second run takes the view.
   await useScript([{ type: 'text', text: 'Nothing to produce.' }])
   await startRun('A different conversation')
@@ -1201,14 +1224,25 @@ async function runBackground() {
   check((await pane().count()) === 0, `${tag}: B: an arrival for a run that is not in view opens nothing in the viewed run`)
   check((await page.locator(tid('output-pane-toggle-count')).count()) === 0, `${tag}: B: and raises no count on it`)
   // Back to the first run: what already happened does not open anything now.
-  const firstTab = page.locator('.run-tab-wrap', { hasText: /Make a file later/ }).first()
-  if (await firstTab.count()) {
-    await firstTab.locator('.run-tab, button').first().click()
+  // Earlier flows left many runs, so the tab can be in the "+N more runs" menu (its items carry the title, not the id).
+  const firstTab = page.locator(`.run-tab-wrap[data-run="${firstRun}"]`).first()
+  const moreMenu = page.locator('.run-tab-more')
+  let reachable = firstRun && (await firstTab.count()) > 0
+  if (firstRun && !reachable && (await moreMenu.count())) {
+    await moreMenu.click()
+    const item = page.locator('.run-tab-menu [role=menuitem]', { hasText: /Make a file later/ }).first()
+    if (await item.count()) {
+      await item.click()
+      reachable = 'menu'
+    } else await page.keyboard.press('Escape')
+  }
+  if (reachable) {
+    if (reachable !== 'menu') await firstTab.locator('.run-tab').first().click()
     await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) })
     await sleep(1500)
-    check(/Make a file later/i.test(clean(await page.locator('.run-tab-wrap.selected').first().innerText().catch(() => ''))), `${tag}: B: the first run is in view again`)
+    check((await page.locator('.run-tab-wrap.selected').first().getAttribute('data-run')) === firstRun, `${tag}: B: the first run is in view again`)
     check((await pane().count()) === 0, `${tag}: B: returning to a run does not open the pane for an arrival that already happened`)
-  } else skip(`${tag}: B returning to the first run`, 'its run tab could not be found by name (the tab list: ' + clean(await page.locator('.run-tablist').innerText().catch(() => '')).slice(0, 80) + ')')
+  } else skip(`${tag}: B returning to the first run`, `its run tab (data-run ${firstRun}) could not be found (the tab list: ` + clean(await page.locator('.run-tabs').innerText().catch(() => '')).slice(0, 80) + ')')
   // History: open an earlier run with outputs from its row.
   await projectTab(page, 'History').click()
   await page.locator('[data-testid=history-outputs]').first().waitFor({ timeout: t(10_000) })
@@ -1217,6 +1251,307 @@ async function runBackground() {
   await sleep(1500)
   check(/Make a file later/i.test(clean(await page.locator('.run-tab-wrap.selected').first().innerText().catch(() => ''))), `${tag}: B: History opened that run`)
   check((await pane().count()) === 0, `${tag}: B: opening an earlier run from History does not open the pane`)
+}
+
+// =====================================================================================================================
+// X. Fix round (docs/design/ux-review-outputs-pane.md "Fix round"):
+//   X   H1 and H2 (layout, hit tests, overlaps, with a decision card open and with none, a draft, the Marks list), M8 (the reason
+//       of a dimmed tool shown on hover and focus), M2 (a mouse drag selects a cell range)
+//   X2  M3 and M4 (a pane the person touched is never replaced, the position label counts in arrival order), M7 (Close by mouse)
+//   X3  M6 (Ask the team keeps the open draft as a note and sends it)
+// =====================================================================================================================
+const SVG_BODY = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" width="200" height="120"><rect x="10" y="10" width="120" height="80" fill="#4477aa"/></svg>'
+async function answerCards() {
+  for (let i = 0; i < 8; i++) {
+    const allow = page.locator('.frame-tray button', { hasText: /^Allow once$/ }).first()
+    if (!(await allow.count())) break
+    await allow.click().catch(() => {})
+    await sleep(1200)
+  }
+  return until(async () => (await page.locator('.frame-tray button').count()) === 0, 20_000)
+}
+/** Rects (and hit tests at their centres) of the pane's parts, for the layout checks. */
+const layoutFacts = () =>
+  page.evaluate(() => {
+    const R = (el) => {
+      if (!el) return null
+      const b = el.getBoundingClientRect()
+      return b.width === 0 && b.height === 0 ? null : { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }
+    }
+    const root = document.querySelector('[data-testid=output-pane]')
+    const q = (id) => root?.querySelector(`[data-testid=${id}]`) ?? null
+    const hit = (el) => {
+      if (!el) return null
+      const b = el.getBoundingClientRect()
+      if (!b.width || !b.height) return 'zero'
+      const h = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
+      return el.contains(h) ? 'ok' : `hit ${h?.getAttribute?.('data-testid') ?? h?.className?.toString().slice(0, 30) ?? h?.tagName}`
+    }
+    const list = q('marks-tray')
+    const listShown = list && !list.hasAttribute('hidden') ? list : null
+    const els = { keep: q('mark-draft-keep'), discard: q('mark-draft-discard'), toggle: q('marks-tray-toggle'), askText: q('ask-team-text'), ask: q('ask-team') }
+    return {
+      stage: R(document.querySelector('.frame-stage')),
+      tray: R(document.querySelector('.frame-tray')),
+      pane: R(root),
+      db: R(root?.querySelector('.output-detail-body')),
+      bar: R(q('pane-marks-bar')),
+      draft: R(q('mark-draft')),
+      text: R(q('mark-draft-text')),
+      row: R(q('ask-team-row')),
+      list: R(listShown),
+      keep: R(els.keep),
+      discard: R(els.discard),
+      toggle: R(els.toggle),
+      askText: R(els.askText),
+      ask: R(els.ask),
+      hits: Object.fromEntries(Object.entries(els).map(([k, el]) => [k, hit(el)]))
+    }
+  })
+/** H1 and H2: the pane sits above the tray, its action row is inside it, visible and clickable, no part overlaps another. */
+function layoutChecks(label, f, o) {
+  const where = `${tag}: X: ${label}`
+  const P = f.pane
+  if (!P) {
+    check(false, `${where}: the pane is mounted`)
+    return
+  }
+  const inside = (r) => !!r && r.l >= P.l - 1 && r.r <= P.r + 1 && r.t >= P.t - 1 && r.b <= P.b + 1
+  const stacked = !!f.tray && f.tray.t >= f.stage.b - 1
+  check(!overlaps(P, f.tray), `${where}: the pane does not overlap the tray`, JSON.stringify({ pane: P, tray: f.tray }))
+  if (stacked) check(P.b <= f.tray.t + 1 && P.b <= f.stage.b + 1, `${where}: the pane ends above the tray (it is laid out in the visible stage)`, JSON.stringify({ paneBottom: P.b, trayTop: f.tray.t, stageBottom: f.stage.b }))
+  const must = [...(o.draft ? ['keep', 'discard'] : []), 'toggle', ...(o.draft || o.kept ? ['askText', 'ask'] : [])]
+  for (const k of must) check(inside(f[k]) && f.hits[k] === 'ok', `${where}: ${k} is fully inside the pane, visible and clickable`, JSON.stringify({ rect: f[k], hit: f.hits[k], pane: P }))
+  const parts = [['mark card', f.draft], ['request row', f.row], ['Marks list', f.list]].filter(([, r]) => !!r)
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) check(!overlaps(parts[i][1], parts[j][1]), `${where}: the ${parts[i][0]} and the ${parts[j][0]} do not overlap`, JSON.stringify([parts[i][1], parts[j][1]]))
+  if (o.draft) {
+    check(!!f.draft && f.draft.h <= 84, `${where}: H2 the mark card is compact (at most 84 px)`, String(f.draft?.h))
+    check(!!f.text && !!f.keep && Math.abs((f.text.t + f.text.b) / 2 - (f.keep.t + f.keep.b) / 2) <= 24, `${where}: H2 the comment field and the actions share one row`, JSON.stringify([f.text, f.keep]))
+  }
+  if (o.list) check(!!f.list && f.list.h >= 40, `${where}: H2 the expanded Marks list is never squeezed to nothing (at least one row high)`, String(f.list?.h))
+  check(!!f.db && f.db.h >= (o.draft ? 159 : 119), `${where}: H2 the preview keeps its floor (${o.draft ? 160 : 120} px${o.draft ? ' while a mark is being confirmed' : ''})`, String(f.db?.h))
+  if (!o.card && f.db && f.bar) check(f.db.b <= f.bar.t + 1, `${where}: H2 with no card open the marks bar does not cover the preview`, JSON.stringify({ previewBottom: f.db.b, barTop: f.bar.t }))
+}
+const rectLine = (f) => ['stage', 'tray', 'pane', 'db', 'draft', 'row', 'list'].map((k) => `${k}=${f[k] ? [f[k].l, f[k].t, f[k].w, f[k].h].map(Math.round).join(',') : 'none'}`).join(' ')
+
+async function runLayout() {
+  await forgetAll()
+  await useScript(null)
+  await startRun('[mock:outputs-all] Make the outputs')
+  const ids = {}
+  for (const k of KINDS) ids[k.title] = (await waitOutput(k.title, 60_000))?.id
+  await sleep(1500)
+  if (!(await pane().count())) await ensureOpen()
+  check(await until(async () => (await page.locator('.frame-tray button').count()) > 0, 30_000), `${tag}: X: the default script has a decision card open`)
+  // ---- H1 and H2 with the card open ----
+  await showFile(ids['Logo drawing'])
+  await previewReady()
+  await chooseTool('draw')
+  await page.locator('[data-testid=ink-layer]').waitFor({ timeout: t(8000) })
+  await strokeOn(line(0.2, 0.3, 0.7, 0.6))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  await sleep(300)
+  let f = await layoutFacts()
+  console.log(`  X: card + draft: ${rectLine(f)}`)
+  layoutChecks('card open, a draft', f, { card: true, draft: true })
+  await snap(`X-card-draft-${tag.replace(/ /g, '-')}`)
+  await inPane('mark-draft-keep').click()
+  check(await until(async () => (await notesOf(ids['Logo drawing'])).length === 1, 5000), `${tag}: X: the first mark was kept`)
+  await strokeOn(line(0.3, 0.6, 0.8, 0.8))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  await openMarksTray()
+  await sleep(300)
+  f = await layoutFacts()
+  console.log(`  X: card + draft + list: ${rectLine(f)}`)
+  layoutChecks('card open, a draft and the Marks list expanded', f, { card: true, draft: true, list: true, kept: true })
+  await snap(`X-card-draft-list-${tag.replace(/ /g, '-')}`)
+  await inPane('mark-draft-discard').click()
+  await until(async () => (await inPane('mark-draft').count()) === 0, 3000)
+  await sleep(300)
+  f = await layoutFacts()
+  layoutChecks('card open, the Marks list expanded, no draft', f, { card: true, list: true, kept: true })
+  // The smallest stage the grid gives a pane: the tray squeezes it to its floor (a very tall card). The action rows stay reachable.
+  const squeeze = await page.addStyleTag({ content: '.frame-grid{--stage-min:96px !important} .frame-tray{min-height:380px !important;max-height:none !important}' })
+  await sleep(600)
+  await strokeOn(line(0.3, 0.2, 0.6, 0.5)).catch(() => {})
+  await sleep(400)
+  f = await layoutFacts()
+  console.log(`  X: squeezed stage: ${rectLine(f)}`)
+  if (f.pane && f.stage && f.stage.h < 260) {
+    check(!overlaps(f.pane, f.tray), `${tag}: X: squeezed to ${Math.round(f.stage.h)} px the pane still does not overlap the tray`)
+    check(!!f.keep ? f.hits.keep === 'ok' : true, `${tag}: X: squeezed: Keep mark is clickable`, JSON.stringify(f.hits))
+    check(f.hits.ask === 'ok' && f.hits.toggle === 'ok', `${tag}: X: squeezed: the Marks toggle and Ask the team are clickable`, JSON.stringify(f.hits))
+  } else skip(`${tag}: X squeezed stage`, `the stage stayed ${f.stage ? Math.round(f.stage.h) : '?'} px high`)
+  await squeeze.evaluate((el) => el.remove())
+  await sleep(500)
+  if (await inPane('mark-draft').count()) await inPane('mark-draft-discard').click().catch(() => {})
+  // ---- M8 and M2 (a short pane does not matter for them) ----
+  await showFile(ids['Summary'])
+  await previewReady()
+  const draw = inPane('mark-tool-draw')
+  await draw.hover()
+  const tip = page.locator(`${PANE} ${tid('mark-tool-tip')}`)
+  check(await until(async () => (await tip.count()) === 1, 3000), `${tag}: X: M8 hovering a dimmed tool shows its reason`)
+  const reason = REASON.text.draw
+  check(clean(await tip.innerText().catch(() => '')) === reason, `${tag}: X: M8 the tooltip is the data-disabled-reason sentence`, clean(await tip.innerText().catch(() => '')))
+  const tb = await tip.boundingBox()
+  const pb = await pane().boundingBox()
+  check(!!tb && !!pb && tb.x >= pb.x - 1 && tb.x + tb.width <= pb.x + pb.width + 1, `${tag}: X: M8 the tooltip stays inside the pane`, JSON.stringify([tb, pb]))
+  await page.mouse.move(5, 5)
+  check(await until(async () => (await tip.count()) === 0, 3000), `${tag}: X: M8 the tooltip goes when the pointer leaves`)
+  await draw.focus()
+  check(await until(async () => (await tip.count()) === 1 && clean(await tip.innerText().catch(() => '')) === reason, 3000), `${tag}: X: M8 focusing a dimmed tool (keyboard) shows its reason`)
+  await page.keyboard.press('Escape')
+  check((await tip.count()) === 0 && (await pane().count()) === 1, `${tag}: X: M8 Escape hides the reason and keeps the pane`)
+  // M2: a drag over a sheet selects the cell range and opens the draft (Highlight on).
+  for (const [title, table] of [['Budget', 'output-sheet-table'], ['Report', 'output-csv-table']]) {
+    await showFile(ids[title])
+    await previewReady()
+    await inPane('mark-tool-highlight').click()
+    const cells = page.locator(`${PANE} ${tid(table)} td`)
+    await cells.first().waitFor({ timeout: t(8000) })
+    const body = page.locator(`${PANE} ${tid(table)} tbody tr`)
+    const rows = await body.count()
+    const colsInRow = await body.first().locator('td').count()
+    if (rows < 2 || colsInRow < 2) {
+      skip(`${tag}: X M2 ${title}`, `the table has ${rows} body rows and ${colsInRow} cells in the first`)
+      continue
+    }
+    const a = await body.nth(0).locator('td').nth(0).boundingBox()
+    const b = await body.nth(1).locator('td').nth(colsInRow - 1).boundingBox()
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(a.x + a.width / 2 + 3, a.y + a.height + 4, { steps: 4 })
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 6 })
+    await page.mouse.up()
+    check(await until(async () => (await inPane('mark-draft').count()) === 1, 4000), `${tag}: X: M2 a mouse drag over ${title} opens a draft`, String(await inPane('mark-draft').count()))
+    const desc = clean(await inPane('mark-draft-description').innerText().catch(() => ''))
+    check((await inPane('mark-draft').getAttribute('data-anchor').catch(() => '')) === 'cells' && /:/.test(desc), `${tag}: X: M2 the draft is a cell range (${desc})`, desc)
+    check((await page.evaluate(() => window.getSelection()?.toString() ?? '')) === '', `${tag}: X: M2 no native text selection is left over the cells`)
+    await inPane('mark-draft-discard').click()
+    await until(async () => (await inPane('mark-draft').count()) === 0, 3000)
+    await inPane('mark-tool-select').click()
+  }
+  // ---- no card: the same checks (answer the card first) ----
+  check(await answerCards(), `${tag}: X: the decision card was answered`)
+  await showFile(ids['Logo drawing'])
+  await previewReady()
+  await chooseTool('draw')
+  await page.locator('[data-testid=ink-layer]').waitFor({ timeout: t(8000) })
+  await openMarksTray().catch(() => {})
+  await sleep(400)
+  f = await layoutFacts()
+  layoutChecks('no card, the Marks list expanded', f, { card: false, list: true, kept: true })
+  await strokeOn(line(0.25, 0.25, 0.7, 0.7))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  await sleep(400)
+  f = await layoutFacts()
+  console.log(`  X: no card + draft + list: ${rectLine(f)}`)
+  layoutChecks('no card, a draft and the Marks list expanded', f, { card: false, draft: true, list: true, kept: true })
+  await snap(`X-nocard-draft-list-${tag.replace(/ /g, '-')}`)
+  await inPane('mark-draft-discard').click()
+  await until(async () => (await inPane('mark-draft').count()) === 0, 3000)
+  await inPane('marks-tray-toggle').click()
+  await sleep(300)
+  f = await layoutFacts()
+  layoutChecks('no card, the list collapsed', f, { card: false, kept: true })
+}
+
+async function runArrival() {
+  await forgetAll()
+  const T = { s1: `First drawing ${uniq}`, s2: `Second file ${uniq}`, s3: `Third file ${uniq}` }
+  await useScript([
+    { type: 'text', text: 'Waiting.' },
+    { type: 'wait', ms: 5000 },
+    produce({ kind: 'svg', title: T.s1, fileName: `first-${uniq}`, content: SVG_BODY }),
+    { type: 'wait', ms: 7500 },
+    md(T.s2),
+    { type: 'wait', ms: 7500 },
+    md(T.s3),
+    { type: 'text', text: 'Done.' }
+  ])
+  await startRun('Make files over time')
+  await waitPaneOpen(30_000)
+  const s1 = await waitOutput(T.s1, 30_000)
+  check((await shownId()) === s1?.id, `${tag}: X2: the first file opened the pane`)
+  // M3: the pointer moves over the pane; the next file (a new burst, 7 s later) must not replace the one being read.
+  const box = await pane().boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2 + 6, { steps: 3 })
+  const s2 = await waitOutput(T.s2, 30_000)
+  check(await until(async () => /1 more file arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 10_000), `${tag}: X2: M3 after a pointer over the pane the next file only raises the strip`, clean(await inPane('output-pane-new').innerText().catch(() => '')))
+  await sleep(500)
+  check((await shownId()) === s1?.id, `${tag}: X2: M3 the pane stays on the file the person is reading`, `${await shownId()} vs ${s1?.id}`)
+  // M4: oldest is 1; the strip counts files after the shown one; Next goes to the newer file.
+  const position = () => inPane('output-position').innerText().then(clean)
+  check((await position()) === '1 of 2', `${tag}: X2: M4 the first file made is "1 of 2" (the strip says one more arrived)`, await position())
+  const isOff = (id) => inPane(id).evaluate((el) => el.getAttribute('aria-disabled') === 'true' || el.disabled === true)
+  check((await isOff('output-prev')) && !(await isOff('output-next')), `${tag}: X2: M4 Previous (older) is off at 1 of 2 and Next (newer) is on`)
+  await inPane('output-next').click()
+  check(await until(async () => (await shownId()) === s2?.id && (await position()) === '2 of 2', 6000), `${tag}: X2: M4 Next shows the newer file ("2 of 2")`, `${await shownId()} ${await position()}`)
+  check((await inPane('output-pane-new').count()) === 0, `${tag}: X2: M4 and the strip is gone once that file is shown`)
+  await inPane('output-prev').click()
+  check(await until(async () => (await shownId()) === s1?.id && (await position()) === '1 of 2', 6000), `${tag}: X2: M4 Previous shows the older file ("1 of 2")`)
+  const s3 = await waitOutput(T.s3, 30_000)
+  check(await until(async () => /1 more file arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 10_000) && (await shownId()) === s1?.id, `${tag}: X2: M3 a third file still only raises the strip`, `${await shownId()} ${clean(await inPane('output-pane-new').innerText().catch(() => ''))}`)
+  check((await position()) === '1 of 3', `${tag}: X2: M4 with a third file the label counts it ("1 of 3"), the strip says "1 more file arrived"`, await position())
+  void s3
+  // M7: Close by mouse returns focus to the control that opened the pane (the toggle: this pane opened by itself).
+  await previewReady()
+  await chooseTool('draw')
+  await page.locator('[data-testid=ink-layer]').waitFor({ timeout: t(8000) })
+  await strokeOn(line(0.2, 0.3, 0.6, 0.6))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  await inPane('mark-draft-discard').click()
+  await until(async () => (await inPane('mark-draft').count()) === 0, 3000)
+  await inPane('output-pane-close').click()
+  check(await paneAbsent(5000), `${tag}: X2: M7 Close by mouse closes the pane`)
+  await sleep(500)
+  const back = await page.evaluate(() => ({ id: document.activeElement?.getAttribute('data-testid') ?? null, skip: !!document.activeElement?.classList.contains('skip-link'), tag: document.activeElement?.tagName }))
+  check(back.id === 'output-pane-toggle' && !back.skip, `${tag}: X2: M7 after Close by mouse focus is on the Files toggle, not the top of the page`, JSON.stringify(back))
+  // Opened from the Files tab and closed by mouse: back to the Show button that opened it (still on screen) or the toggle.
+  await showFile(s1.id)
+  await inPane('output-pane-close').click()
+  check(await paneAbsent(5000), `${tag}: X2: M7 the explicit open closes by mouse`)
+  await sleep(500)
+  const back2 = await page.evaluate(() => ({ id: document.activeElement?.getAttribute('data-testid') ?? null, skip: !!document.activeElement?.classList.contains('skip-link') }))
+  check(!back2.skip && (back2.id === 'run-output-show' || back2.id === 'output-pane-toggle'), `${tag}: X2: M7 focus returns to the control that opened it (the Files row's Show) or the toggle`, JSON.stringify(back2))
+}
+
+async function runAskDraft() {
+  await forgetAll()
+  await useScript(null)
+  await startRun('[mock:outputs-all] Make the outputs')
+  const svg = await waitOutput('Logo drawing', 60_000)
+  // Like flow D: the script makes every kind, asks its Edit card, and only then can the run take a request.
+  for (const k of KINDS) await waitOutput(k.title, 60_000)
+  check(await until(async () => (await page.locator('.frame-tray button').count()) > 0, 60_000), `${tag}: X3: the script's decision card is open`)
+  check(await answerCards(), `${tag}: X3: the decision card was answered`)
+  check(await until(async () => /Idle/.test(await page.locator(tid('run-meta')).innerText().catch(() => '')), 90_000), `${tag}: X3: the run is idle and can take a request`, clean(await page.locator(tid('run-meta')).innerText().catch(() => '')))
+  await ensureOpen()
+  await showFile(svg.id)
+  await previewReady()
+  await chooseTool('draw')
+  await page.locator('[data-testid=ink-layer]').waitFor({ timeout: t(8000) })
+  await strokeOn(line(0.2, 0.2, 0.6, 0.3))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  await inPane('mark-draft-keep').click()
+  check(await until(async () => (await notesOf(svg.id)).length === 1, 5000), `${tag}: X3: one mark is kept`)
+  await strokeOn(line(0.3, 0.6, 0.8, 0.8))
+  await inPane('mark-draft').waitFor({ timeout: t(4000) })
+  check((await inPane('ask-team').getAttribute('aria-label')) === 'Ask the team about 2 marks', `${tag}: X3: M6 the button counts the unkept draft ("Ask the team about 2 marks")`, String(await inPane('ask-team').getAttribute('aria-label')))
+  await inPane('ask-team-text').fill('Please tighten both')
+  await inPane('ask-team').click()
+  // The mock answers within seconds and the pane then follows the new version (which clears the line): read it as it appears.
+  let askStatus = ''
+  const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => ''))), askStatus !== ''), 15_000)
+  check(sentSaid, `${tag}: X3: M6 Ask the team with an unkept draft is sent`, clean(await inPane('ask-team-refused').innerText({ timeout: 300 }).catch(() => '')))
+  check(/with the mark you had not kept yet/.test(askStatus), `${tag}: X3: M6 the status sentence says the draft went too`, askStatus)
+  const notes = await notesOf(svg.id)
+  check(notes.length === 2 && notes.every((n) => n.status === 'sent'), `${tag}: X3: M6 the draft became a note and both notes were sent`, JSON.stringify(notes.map((n) => n.status)))
+  const revs = await page.evaluate(([pid, oid]) => window.orgai.outputs.revisions({ projectId: pid, outputId: oid }), [project.id, svg.id])
+  check(revs.length === 1 && revs[0].noteIds?.length === 2 && revs[0].noteIds.every((id) => notes.some((n) => n.id === id)), `${tag}: X3: M6 the request carries both note ids`, JSON.stringify(revs.map((r) => r.noteIds)))
+  check((await inPane('mark-draft').count()) === 0 && (await page.locator('[data-testid=ink-stroke][data-draft=true]').count()) === 0, `${tag}: X3: M6 the draft is gone from the drawing`)
 }
 
 // =====================================================================================================================
@@ -1242,7 +1577,7 @@ try {
     await setSize(c.w, c.h)
     await setTheme(c.theme)
     // Chat is its own context (its Live and History tabs are Chat's): come back to the project before every flow.
-    for (const [key, fn] of [['A', runA], ['D', runD], ['Dk', runDKeyboard], ['Dask', runDAsk], ['Da11y', runDA11y], ['E', runE], ['F', runF], ['G', runG], ['H', runH], ['S', runStale], ['L', runLimit], ['B', n === 1 ? runBackground : null], ['Chat', runChat]]) {
+    for (const [key, fn] of [['A', runA], ['D', runD], ['Dk', runDKeyboard], ['Dask', runDAsk], ['Da11y', runDA11y], ['E', runE], ['F', runF], ['G', runG], ['H', runH], ['S', runStale], ['L', runLimit], ['X', runLayout], ['X2', runArrival], ['X3', runAskDraft], ['B', n === 1 ? runBackground : null], ['Chat', runChat]]) {
       if (!fn || (!wants(key) && !(key.startsWith('D') && wants('D')))) continue
       try {
         if (key !== 'Chat') await openProject(page, NAME)

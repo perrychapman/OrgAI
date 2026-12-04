@@ -2,7 +2,10 @@
 // kept notes, each as a row with its words, comment, Show and Remove. It is the text alternative to pins and ink and the
 // keyboard route for taking a mark away (Delete on a focused row). Descriptions and comments are untrusted document or
 // user text: plain text nodes after showHidden, never markup.
-import type { ReactElement } from 'react'
+//
+// Three parts so the pane can lay them out as one bar (PaneMarksBar): `MarksToggle` (the disclosure button, which sits in
+// the same row as the request field and Ask the team), `MarksSummary` (the one-line count) and `MarksList` (the rows).
+import type { ReactElement, RefObject } from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Eye, Trash2 } from 'lucide-react'
 import type { OutputNote } from '@shared/types'
@@ -11,7 +14,7 @@ import { Icon } from '../../ui/Icon'
 import { useConfirm } from '../../ui/ConfirmDialog'
 import { showHidden } from '../../../lib/hiddenChars'
 import { anchorDescription, pinNumbers } from '../../../lib/outputNotes'
-import { MARKS_EMPTY, MARKS_FILE_MISSING, MARK_REMOVED, NO_COMMENT, marksSummaryLine, marksToggleLabel } from '../../../lib/outputMarks'
+import { MARKS_EMPTY, MARKS_FILE_MISSING, MARKS_NO_ROOM, MARK_REMOVED, NO_COMMENT, marksSummaryLine, marksToggleLabel } from '../../../lib/outputMarks'
 import { cleanIpcError } from '../../../lib/ipcError'
 import { notesOfVersion, useOutputDetail } from '../outputDetailContext'
 import '../../../styles/output-marks.css'
@@ -21,24 +24,60 @@ export function marksOf(notes: readonly OutputNote[] | null, version: number): O
   return notesOfVersion(notes, version).filter((n) => n.status !== 'resolved')
 }
 
-export default function MarksTray(): ReactElement | null {
+/** The viewed version's marks and what is derived from them (shared by the three parts). */
+function useMarks(): { marks: OutputNote[]; pins: Map<string, number>; openCount: number; sentCount: number; loaded: boolean } {
   const ctx = useOutputDetail()
-  const uid = useId()
-  const list = useRef<HTMLUListElement>(null)
-  const toggle = useRef<HTMLButtonElement>(null)
-  const { confirm, dialog } = useConfirm()
-  const [open, setOpen] = useState(false)
-  const [error, setError] = useState('')
-  const [removing, setRemoving] = useState<string | null>(null)
-
   const version = ctx?.version ?? 0
   const all = ctx?.notes ?? null
   const marks = useMemo(() => marksOf(all, version), [all, version])
   const pins = useMemo(() => pinNumbers(notesOfVersion(all, version), version), [all, version])
-  if (!ctx) return null
-
   const openCount = marks.filter((n) => n.status === 'open').length
-  const sentCount = marks.length - openCount
+  return { marks, pins, openCount, sentCount: marks.length - openCount, loaded: all !== null }
+}
+
+/** The disclosure button "Marks (3)". */
+export function MarksToggle({ open, onToggle, listId, toggleRef }: { open: boolean; onToggle(): void; listId: string; toggleRef: RefObject<HTMLButtonElement | null> }): ReactElement | null {
+  const ctx = useOutputDetail()
+  const { marks } = useMarks()
+  if (!ctx) return null
+  return (
+    <button ref={toggleRef} type="button" className="btn sm ghost marks-tray-toggle" aria-expanded={open} aria-controls={listId} data-testid="marks-tray-toggle" onClick={onToggle}>
+      <span className="marks-tray-chevron" data-open={open ? 'true' : 'false'}>
+        <Icon icon={ChevronRight} size="sm" />
+      </span>
+      {marksToggleLabel(marks.length)}
+    </button>
+  )
+}
+
+/** "3 marks ready to send." (visible when the pane has room; spoken-only text in a short pane). */
+export function MarksSummary({ note }: { note?: string | null }): ReactElement | null {
+  const ctx = useOutputDetail()
+  const { openCount, sentCount, loaded } = useMarks()
+  if (!ctx) return null
+  return (
+    <p className="marks-tray-summary" data-testid="marks-tray-summary">
+      {!loaded ? 'Loading marks…' : (note ?? marksSummaryLine(openCount, sentCount))}
+    </p>
+  )
+}
+
+export interface MarksListProps {
+  open: boolean
+  id: string
+  toggleRef: RefObject<HTMLButtonElement | null>
+  /** The pane has no room for rows beside a draft and the request row: say so instead of a list squeezed to nothing. */
+  noRoom: boolean
+}
+
+export function MarksList({ open, id, toggleRef, noRoom }: MarksListProps): ReactElement | null {
+  const ctx = useOutputDetail()
+  const list = useRef<HTMLUListElement>(null)
+  const { confirm, dialog } = useConfirm()
+  const [error, setError] = useState('')
+  const [removing, setRemoving] = useState<string | null>(null)
+  const { marks, pins } = useMarks()
+  if (!ctx) return null
   const missing = ctx.output.missing === true
 
   const show = (n: OutputNote): void => {
@@ -71,7 +110,7 @@ export default function MarksTray(): ReactElement | null {
       window.requestAnimationFrame(() => {
         const rows = list.current?.querySelectorAll<HTMLElement>('[data-testid="mark-row"]') ?? []
         const next = Array.from(rows).filter((r) => r.getAttribute('data-id') !== n.id)[Math.min(index, rows.length - 2)]
-        ;(next?.querySelector<HTMLElement>('[data-testid="mark-row-show"]') ?? toggle.current)?.focus({ preventScroll: true })
+        ;(next?.querySelector<HTMLElement>('[data-testid="mark-row-show"]') ?? toggleRef.current)?.focus({ preventScroll: true })
       })
     } catch (e) {
       const said = cleanIpcError(e, 'Could not remove this mark. Try again.')
@@ -82,30 +121,15 @@ export default function MarksTray(): ReactElement | null {
     }
   }
 
-  const bodyId = `${uid}-tray`
   return (
-    <div className="marks-tray-wrap" data-testid="marks-tray-wrap">
-      <div className="marks-tray-head">
-        <button
-          ref={toggle}
-          type="button"
-          className="btn sm ghost marks-tray-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          data-testid="marks-tray-toggle"
-          onClick={() => setOpen((o) => !o)}
-        >
-          <span className="marks-tray-chevron" data-open={open ? 'true' : 'false'}>
-            <Icon icon={ChevronRight} size="sm" />
-          </span>
-          {marksToggleLabel(marks.length)}
-        </button>
-        <p className="marks-tray-summary" data-testid="marks-tray-summary">
-          {all === null ? 'Loading marks…' : marksSummaryLine(openCount, sentCount)}
-        </p>
-      </div>
-      <div id={bodyId} hidden={!open} className="marks-tray" data-testid="marks-tray">
-        {open && (
+    <div className="marks-tray-wrap" data-testid="marks-tray-wrap" data-open={open ? 'true' : 'false'}>
+      <div id={id} hidden={!open} className="marks-tray" data-testid="marks-tray" data-no-room={noRoom ? 'true' : undefined}>
+        {open && noRoom && (
+          <p className="marks-tray-note" data-testid="marks-tray-no-room">
+            {MARKS_NO_ROOM}
+          </p>
+        )}
+        {open && !noRoom && (
           <>
             {missing && (
               <p className="marks-tray-note" data-testid="marks-tray-missing">
@@ -184,4 +208,9 @@ export default function MarksTray(): ReactElement | null {
       {dialog}
     </div>
   )
+}
+
+/** A stable id pair for the disclosure (the toggle's aria-controls and the list's id). */
+export function useMarksListId(): string {
+  return `${useId()}-marks`
 }
