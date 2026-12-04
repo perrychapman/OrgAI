@@ -315,7 +315,19 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     async (id: string, keyboard: boolean): Promise<void> => {
       if (id !== pane.shownId && !(await confirmLeaveOutput())) return
       setStale(null)
+      // The detail (and the stepper in it) remounts for the new output: a pointer step keeps focus on the same button.
+      const active = document.activeElement
+      const keep = !keyboard && active instanceof HTMLElement && root.current?.contains(active) ? active.getAttribute('data-testid') : null
       useAppStore.getState().openOutputPane(runId, id, { by: 'user', keyboard })
+      if (keep) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const now = document.activeElement
+            if (now && now !== document.body && now.isConnected) return
+            root.current?.querySelector<HTMLElement>(`[data-testid="${keep}"]`)?.focus({ preventScroll: true })
+          })
+        )
+      }
     },
     [runId, pane.shownId]
   )
