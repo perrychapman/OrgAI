@@ -17,7 +17,9 @@ import {
 } from './deniedCalls'
 import { matchingRule } from './ruleMatch'
 
-const dir = join(tmpdir(), 'orgai-denied-calls-project')
+// A fixed, `~`-free root on Windows: the runner's temp folder is an 8.3 short name (C:\Users\RUNNER~1\...), and the
+// matcher never treats a `cd` target containing `~` as free (CD_UNSAFE, home expansion), so it would get its own rule.
+const dir = join(process.platform === 'win32' ? 'C:\\' : tmpdir(), 'orgai-denied-calls-project')
 const opts = { cwd: dir, freeDirs: [dir] }
 const run = (over: Partial<DeniedCallRun> = {}): DeniedCallRun => ({ headless: false, trustRestricted: false, canAsk: true, suggest: opts, ...over })
 const bash = (command: string, over: Partial<DeniedCall> = {}): DeniedCall => ({
