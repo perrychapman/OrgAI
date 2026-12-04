@@ -2,7 +2,9 @@
  * Pre-mode self-control denial gate (cli-spec 3.4(1)). Agent tools must never drive OrgAI itself: no `orgai` CLI
  * invocation from a shell tool and no access to the host's control and secret files. The check runs in every adapter
  * before any saved rule, permission mode or card (claude.ts PreToolUse, codex.ts onCommandApproval / onFileApproval,
- * mock.ts), like mcpCallDenial and the reference-folder write denials.
+ * mock.ts), like mcpCallDenial and the reference-folder write denials. The model is told beforehand (prompts.ts
+ * selfControlText) and, on a refusal, gets SELF_CONTROL_CLI_DENIAL_MESSAGE for the command (final, no permission to
+ * request, use the OrgAI tools instead) or SELF_CONTROL_DENIAL_MESSAGE for the files (final, do not work around it).
  *
  * Protected: `<dataDir>/run` (socket, daemon.json, daemon.secret, startup.mkdir), `<dataDir>/secrets.json`,
  * `<dataDir>/codex` (OrgAI's CODEX_HOME with ChatGPT tokens) and a fallback runtime socket dir. Never protected:
@@ -131,7 +133,20 @@ import {
 type GlobMatcher = { test(s: string): boolean }
 import { segmentWords } from './ruleMatch'
 
-export const SELF_CONTROL_DENIAL_MESSAGE = "OrgAI: Agent tools may not invoke the OrgAI CLI or access OrgAI's internal control and secret files."
+/**
+ * The denial for OrgAI's control and secret files (and the other non-CLI hits: DPAPI text, protected paths). The last
+ * sentence tells the model the refusal is final: no permission request, no retry, no other route.
+ */
+export const SELF_CONTROL_DENIAL_MESSAGE =
+  "OrgAI: Agent tools may not invoke the OrgAI CLI or access OrgAI's internal control and secret files. This is not a permission that can be requested; do not retry it or work around it."
+
+/**
+ * The denial for a shell command that runs the orgai command (cliScan 'runs'). It says what to do instead, so an agent
+ * stops trying: the command is never available, no permission request helps, and the OrgAI tools already in hand do
+ * what the command does for a person.
+ */
+export const SELF_CONTROL_CLI_DENIAL_MESSAGE =
+  "OrgAI: Agents cannot run the orgai command, in any form. This is not a permission you can request: do not call request_permission_rules, retry, or reach it another way. Use your OrgAI tools instead (plan, permission, MCP, skill, schedule, output). To test OrgAI's own CLI in its repository, run its test scripts (unit tests, node e2e/cli-*.mjs), which start the CLI themselves."
 
 /**
  * The denial for a shell command the gate could not check (a scan limit, an internal error, or a run whose protected
@@ -3371,7 +3386,9 @@ function encodedCommandTexts(text: string): string[] {
 }
 
 /**
- * SELF_CONTROL_DENIAL_MESSAGE when the call must be denied outright, else null. Denied: Read / Glob / Grep / Edit /
+ * SELF_CONTROL_CLI_DENIAL_MESSAGE when a shell command runs the orgai command, SELF_CONTROL_DENIAL_MESSAGE for every
+ * other outright denial (control and secret files), else null. Both say the refusal is final and cannot be requested;
+ * only the CLI text names what to do instead. Which calls match is unchanged. Denied: Read / Glob / Grep / Edit /
  * Write / MultiEdit / NotebookEdit on a protected path, and a Bash / PowerShell segment that runs the OrgAI CLI
  * (`orgai`, `orgai.exe`, `orgai.cmd`, an ELECTRON_RUN_AS_NODE assignment, node / tsx / bun / deno on `orgai.mjs` or a
  * file in this install's CLI folders) or names a protected path (or runs inside one). A Bash command's data-only
@@ -3398,7 +3415,7 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
         // PowerShell text naming DPAPI (Wave 7): the PowerShell tool's own command or an encoded one.
         if (t.shell === 'powershell' && PS_DPAPI.test(t.text)) return SELF_CONTROL_DENIAL_MESSAGE
         const cli = cliScan(t.text, { cwd: ctx.cwd, cliRoots: ctx.cliRoots, platform, shell: t.shell, original: t === texts[0] ? command : undefined })
-        if (cli === 'runs') return SELF_CONTROL_DENIAL_MESSAGE
+        if (cli === 'runs') return SELF_CONTROL_CLI_DENIAL_MESSAGE
         if (cli === 'limit') limited = true
       }
       if (limited) return SELF_CONTROL_UNCHECKED_MESSAGE

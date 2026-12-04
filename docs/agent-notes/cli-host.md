@@ -224,6 +224,18 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     The gate also denies `/proc/<pid>/environ` words and `ps` environment flags (a script reading another process's environment still gets `ORGAI_SECRET_*`). Threat model: same-user processes (agents included) can reach the key on all platforms; on macOS this weakens safeStorage's
     app-only item (D4 accepted). Fakes and fixtures only: `scripts/probe-custodian.mjs` (creates, reopens in a fresh process and
     deletes one item under a throwaway id) exists and has NOT been run (needs the owner's consent).
+  - Refusal wording (2026-12-03; matching unchanged): agents kept trying `orgai` and the owner saw the refusals as failures,
+    so only the texts changed. `checkSelfControlDenial` returns `SELF_CONTROL_CLI_DENIAL_MESSAGE` when `cliScan` says `runs`
+    (this includes custodian, vault-variable and ELECTRON_RUN_AS_NODE hits, which `cliScan` reports the same way): agents cannot
+    run the orgai command in any form, it is not a permission (no `request_permission_rules`, no retry, no other route), use the
+    OrgAI tools already held, and to test the CLI in its repository run its test scripts. Every other hard denial keeps
+    `SELF_CONTROL_DENIAL_MESSAGE` plus "not a permission that can be requested; do not retry it or work around it".
+    `SELF_CONTROL_UNCHECKED_MESSAGE` is as before. `prompts.ts` `selfControlText()` (two sentences) follows
+    `permissionRequestText()` in work and Chat/single role prompts (never setup runs), and `permissionRequestText()` now
+    says that in auto mode OrgAI may put a blocked call to the user and report the outcome in a harness message (wait, do not
+    ask twice) and that refusals marked as not requestable are final. Checked by `selfControlGate.test.ts` ("refusal wording",
+    and every CLI assertion now expects the CLI text), `claudeSelfControl.test.ts`, `mockSelfControl.test.ts` and
+    `prompts.test.ts`; no live model run, so whether agents stop trying is unverified.
   - Self-control gate additions (`selfControlGate.ts`, `referenceDirectories.ts`): package runners naming `orgai-cli` / `orgai` /
     `@orgai/cli` (with `--package=`, `-p`, `npm:`, `@version`, and globs keeping 3 of the letters of "orgaicli" in order); reads of
     `<data>/vault.json*` / `secrets.json*`, the key file and any `ORGAI_VAULT_*` / `ORGAI_CLI_VAULT_*` word; `security` read as getopt does

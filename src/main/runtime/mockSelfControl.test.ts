@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PermissionMode, RunEvent } from '@shared/types'
 import { MockAdapter, type MockSession } from './mock'
-import { SELF_CONTROL_DENIAL_MESSAGE, SELF_CONTROL_REFUSAL_TEXT, SELF_CONTROL_UNCHECKED_MESSAGE, controlProtectedPaths } from './selfControlGate'
+import { SELF_CONTROL_CLI_DENIAL_MESSAGE, SELF_CONTROL_DENIAL_MESSAGE, SELF_CONTROL_REFUSAL_TEXT, SELF_CONTROL_UNCHECKED_MESSAGE, controlProtectedPaths } from './selfControlGate'
 import { fakeCtx, project } from './testHelpers'
 
 const dirs: string[] = []
@@ -51,7 +51,7 @@ describe('MockSession self-control gate', () => {
       await session.stop()
       await session.finished
       const out = results(ctx.events)
-      const denied = out.filter((r) => r.content === SELF_CONTROL_DENIAL_MESSAGE)
+      const denied = out.filter((r) => r.content === SELF_CONTROL_DENIAL_MESSAGE || r.content === SELF_CONTROL_CLI_DENIAL_MESSAGE)
       expect(denied).toHaveLength(3)
       expect(denied.every((r) => r.isError)).toBe(true)
       expect(out.some((r) => r.content === 'stopped' || r.content === 'secret' || r.content === 'written')).toBe(false)
