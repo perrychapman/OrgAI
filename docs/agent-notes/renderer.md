@@ -292,8 +292,8 @@ macOS, live providers.
   absolutely placed children below it. A compact frame with an expanded proposal puts it back in the toolbar row. The plan
   counts the status chip at its 192 px cap; the body never shrinks. `RunMeta` is no longer in the toolbar: the dock header
   (`.side-run-details`, only while `data-dock=open`), the conversation layout's strip (`.run-stage-details`) and the popover
-  (`variant="list"`, visible labels `.run-meta-key`, nothing folds) render it; `detailsOmit` drops model and permission where
-  the composer's settings row shows them. Its announcements are `RunMetaAnnouncer`, rendered once in the drawer. A run with
+  (`variant="list"`, visible labels `.run-meta-key`, nothing folds) render it; `detailsOmit` drops the model where the composer's
+  settings row shows it, and the permission mode only in the conversation layout (the dock-width composer row clips it). Its announcements are `RunMetaAnnouncer`, rendered once in the drawer. A run with
   the dock closed and the popover shut has no `[data-testid=run-meta]` in the DOM; `run-meta-status` is the readiness signal.
   The live wall time shows seconds only in its first minute (1 s tick), then whole minutes (15 s tick, `liveDuration`,
   `wallTickMs`); "Started" ticks every 15 s. Bench (2026-12-04): idle Live 23 ms/s, 12.4 recalcs/s, 1 layout/s with the

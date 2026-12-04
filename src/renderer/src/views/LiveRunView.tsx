@@ -1328,7 +1328,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
   const settingsRow = !successor
   const permissionControl = sendMode !== 'new'
-  const lineOmit = detailsOmit({ composerShown: true, settingsRow, permissionControl })
+  // In the dock (about 370 px) the composer's settings row clips its Permission control off screen (ux-review-canvas-drawer
+  // H1), so the dock line keeps the permission mode, a safety cue; the wide conversation layout's row shows it whole.
+  const lineOmit = ((o) => (sidePanel ? { ...o, permission: false } : o))(detailsOmit({ composerShown: true, settingsRow, permissionControl }))
   const popoverOmit = detailsOmit({ composerShown: !dockHidden, settingsRow, permissionControl })
   // A chip in the Run details popover that opens a dock tab (plan, outputs) shows the dock; the popover then unmounts with
   // focus in it, so focus lands on the tab the chip selected (unless the chip's own path already moved it).

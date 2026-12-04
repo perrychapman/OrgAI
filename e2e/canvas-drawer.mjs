@@ -75,8 +75,17 @@ try {
   await details.waitFor({ timeout: t(10_000) })
   const line = (await details.innerText()).replace(/\s+/g, ' ')
   check(/(Running|Open|Ran) for \d/.test(line) || (await page.locator(`${T('run-meta-more')}`).count()) > 0, 'the dock header says "Running for ..." (or holds it in "more")', line)
-  check(/\d+ agents?/.test(line + (await page.locator(T('run-meta-more')).getAttribute('aria-label').catch(() => ''))), 'the dock header names the agent count', line)
-  check((await page.locator(`.side-run-details ${T('run-meta-model')}`).count()) === 0 && (await page.locator(`.side-run-details ${T('run-meta-permission')}`).count()) === 0, 'model and permission are not repeated above the composer row that shows them')
+  let folded = ''
+  const moreBtn = page.locator(`.side-run-details ${T('run-meta-more')}`)
+  if (!/\d+ agents?/.test(line) && (await moreBtn.isVisible().catch(() => false))) {
+    await moreBtn.click()
+    folded = (await page.locator(T('run-meta-more-panel')).innerText().catch(() => '')).replace(/\s+/g, ' ')
+    await page.keyboard.press('Escape')
+    await sleep(200)
+  }
+  check(/\d+ agents?/.test(line + ' ' + folded), 'the dock header names the agent count (in the line or its "more" menu)', `${line} | more: ${folded}`)
+  check((await page.locator(`.side-run-details ${T('run-meta-model')}`).count()) === 0, 'the model is not repeated above the composer row that shows it')
+  check((await page.locator(`.side-run-details ${T('run-meta-permission')}`).count()) === 1, 'the dock line keeps the permission mode (the dock-width composer row clips it)')
   check(await page.locator(`${T('live-settings-bar')}`).isVisible(), 'the composer settings row (model, permission) is on screen with the dock open')
   const agentRow = page.locator(T('agent-meta'))
   if ((await agentRow.count()) > 0) {

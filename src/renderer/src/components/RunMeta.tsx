@@ -573,7 +573,7 @@ export default function RunMeta({
       {(counts.working > 0 || counts.ready > 0) && (
         <span className="run-meta-item run-meta-staffing" data-prio="7" data-testid="run-meta-staffing" title="Agents working now and plan steps ready to start">
           {counts.working > 0 && <span data-testid="run-meta-working">{counts.working} working</span>}
-          {counts.ready > 0 && <span data-testid="run-meta-ready">{counts.ready} ready</span>}
+          {counts.ready > 0 && <span data-testid="run-meta-ready">{counts.ready} step{counts.ready === 1 ? '' : 's'} ready</span>}
         </span>
       )}
       {recorded > 0 && (

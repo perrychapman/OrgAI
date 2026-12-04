@@ -69,14 +69,17 @@ details popover while the dock is hidden or a rail. The line wraps to two rows b
 | 0/3 steps | "Plan: 0 of 3 steps" (opens the Plan tab, showing the dock first) |
 | Started just now | unchanged |
 | Fable 5.2 | popover only, "Model: Fable 5.2" with the exact id in the title and for screen readers |
-| Go ahead within the rules | popover only, "Permission: Go ahead within the rules" |
+| Go ahead within the rules | the dock line (shield and words, shortens to its icon before cost folds, never folds); the popover "Permission: Go ahead within the rules"; in the conversation layout only the composer's row |
+| 1 working 1 ready | "1 working", "1 step ready" (ready counts plan steps, not agents) |
 | claude-fable-5-2 (dock row) | lead agent: dropped (the composer's model switch shows it); other agents "Model: Sonnet 4.6", exact id in the title |
 | 42k in / 5 out | "Tokens: 42k in, 5 out" |
 | $0.3035 20s (dock row) | lead agent: dropped (the line above has the whole run's cost and time); other agents "Cost $x", "Running for 20s" |
 | thinking | "Status: Thinking" (also Starting, Using a tool, Waiting for you, Handing off work, Idle, Done, Failed) |
 
-**No fact twice, none lost.** Model and permission mode are left out of the dock line and the stage strip whenever the
-composer's settings row shows them right there (`detailsOmit`); they appear in the popover when the user's Hide took the
+**No fact twice, none lost.** The model is left out of the dock line and the stage strip whenever the composer's settings
+row shows it right there (`detailsOmit`); so is the permission mode in the conversation layout's strip. The dock line keeps
+the permission mode: the post-change walk (`docs/design/ux-review-canvas-drawer.md` H1) found the dock-width composer row
+clips its Permission control to a word at 1600 and off screen at 1024. Both appear in the popover when the user's Hide took the
 composer too, and in the line when the composer has no settings row (a superseded run) or no permission control (a run
 that can only start anew). Goal stays the composer's. Every other chip (files, knowledge recorded, revision, sessions,
 schedule, setup kind, Chat folder and access, MCP workspace, auto-continues, Ask, planning, team files) moved with the
@@ -99,6 +102,13 @@ about 12 ms/s (1.2 percent of one core); v0.1.8, whose clock was visible, read 1
 seconds only for the first minute (1 s tick) and whole minutes after (15 s tick), and "Started" ticks every 15 s (its
 words change by the minute). The bench's run is under a minute old, so it measures the 1 s phase. Stream: busy 7.7 s,
 layout 2.7 s (baseline 7.5 s / 2.8 s): no change.
+
+**Post-change walk** (`docs/design/ux-review-canvas-drawer.md`, ux-after, mock, both sizes and themes, keyboard at
+1600): the drawer covered nothing in either scene, collapse and the way back with the dock hidden work, and baseline H3
+and M3 are fixed. Fixed after it: H1 (permission kept in the dock line) and the "N ready" wording. Left open: with a
+non-lead agent selected the run line sits under that agent's name with no "whole run" label (M1); the "more" button
+shows a bare count (its name is full); the layout toggle is icon-only; an ended run reads "Stopped" in the drawer and
+"Status: Done" for the lead agent (run versus agent state); the composer row's own truncation (pre-existing).
 
 **Open.** Screen reader speech of the drawer and the popover; glass-off contrast of the drawer over a busy chart;
 forced colors; a deep tree at 1024 under the drawer (the fit inset covers the fitted view, not a user's pan); the
