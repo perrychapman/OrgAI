@@ -28,16 +28,6 @@ export function listFolded<T>(kids: readonly T[], isFolded: (kid: T) => boolean,
   return out
 }
 
-/**
- * Whether the fold needs a measuring pass. A pass writes the line (clears every fold, then re-folds one chip at a time) and
- * reads its width after each step, so each one is several forced layouts of the whole page; a live run renders the header on
- * every event. `settled` is the line's markup right after the last pass (its own fold flags included): while React has
- * written nothing since, the answer stands and only a resize (`forced`) can change it.
- */
-export function foldNeedsMeasure(settled: string | null, current: string, forced: boolean): boolean {
-  return forced || settled === null || settled !== current
-}
-
 export type FoldDecision = 'commit' | 'settle' | 'skip'
 
 /**

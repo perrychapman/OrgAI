@@ -13,7 +13,8 @@
 // --delay <ms> (20; mock delay between steps), --rounds <n> (3; view switch rounds per run), --profile (one extra
 // instrumented run: React component render counts per scenario and the busiest functions in a trace; its timings are
 // perturbed and kept out of the summary), --only <a,b> (scenarios: cold,reload,views,stream,typing,scroll,heap,idle),
-// --keep (keep data dirs).
+// --keep (keep data dirs), --projects <n> (1; seed n mock projects), --compare <a.json> <b.json> ... (print saved medians side
+// by side; BENCH_FILTER=<regex>, BENCH_P95=1), BENCH_TRACE_STACK=1 (trace the JS stack of forced layouts; adds overhead).
 //
 // Windows are shown inactive (ORGAI_WINDOW_INACTIVE=1: visible and painting, not focused) with Chromium's native occlusion
 // tracking off, so a window behind another one keeps painting. ORGAI_QUIET=1 keeps notifications off where supported.
@@ -31,12 +32,25 @@ const TMP = fs.realpathSync.native(os.tmpdir())
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
 
+// --compare a.json b.json ...: the medians of saved results side by side (BENCH_FILTER=<regex> keeps matching metrics,
+// BENCH_P95=1 adds the p95 after a slash). Reads files only; launches nothing.
+if (process.argv[2] === '--compare') {
+  const data = process.argv.slice(3).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')))
+  const keys = [...new Set(data.flatMap((d) => Object.keys(d.summary)))]
+  const filter = process.env.BENCH_FILTER ? new RegExp(process.env.BENCH_FILTER) : null
+  const cell = (v) => (v ? `${v.median}${process.env.BENCH_P95 ? `/${v.p95}` : ''}` : 'n/a').padStart(16)
+  console.log('metric'.padEnd(44) + data.map((d) => d.label.slice(0, 15).padStart(16)).join(''))
+  for (const k of keys) if (!filter || filter.test(k)) console.log(k.padEnd(44) + data.map((d) => cell(d.summary[k])).join(''))
+  for (const d of data) console.log(`${d.label}: entry JS ${d.bundle.entryJsBytes}, entry CSS ${d.bundle.entryCssBytes}, all JS ${d.bundle.allJsBytes}, Electron ${d.electron}, failed runs ${d.runs.filter((r) => r.error).length}`)
+  process.exit(0)
+}
+
 process.env.ORGAI_VAULT_NO_OS_KEYSTORE = '1'
 process.env.ORGAI_CLI_VAULT_NO_OS_KEYSTORE = '1'
 
 // ---------- Arguments ----------
 function parseArgs(argv) {
-  const o = { appDir: REPO, runs: 3, label: '', out: '', idle: 20, steps: 300, delay: 20, rounds: 3, profile: false, only: null, keep: false }
+  const o = { appDir: REPO, runs: 3, label: '', out: '', idle: 20, steps: 300, delay: 20, rounds: 3, profile: false, only: null, keep: false, projects: 1 }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const next = () => argv[++i]
@@ -50,6 +64,7 @@ function parseArgs(argv) {
     else if (a === '--profile') o.profile = true
     else if (a === '--only') o.only = new Set(next().split(','))
     else if (a === '--keep') o.keep = true
+    else if (a === '--projects') o.projects = Math.max(1, Number(next()))
     else if (!a.startsWith('--')) o.appDir = path.resolve(a)
     else throw new Error(`unknown flag ${a}`)
   }
@@ -262,7 +277,7 @@ async function metrics(cdp) {
   return Object.fromEntries(m.map((x) => [x.name, x.value]))
 }
 
-const TRACE_CATS = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'toplevel', 'v8.execute', 'blink.user_timing', 'v8', 'disabled-by-default-v8.gc'].join(',')
+const TRACE_CATS = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'toplevel', 'v8.execute', 'blink.user_timing', 'v8', 'disabled-by-default-v8.gc', ...(process.env.BENCH_TRACE_STACK === '1' ? ['disabled-by-default-devtools.timeline.stack'] : [])].join(',')
 async function traceStart(cdp) {
   await cdp.send('Tracing.start', { categories: TRACE_CATS, transferMode: 'ReturnAsStream' })
 }
@@ -346,6 +361,32 @@ function analyseTrace(events) {
       fnSelf.set(fn, cur)
     }
   }
+  // Layout passes: how much of the tree each one touched, and (with BENCH_TRACE_STACK=1) which JS forced the synchronous ones.
+  const layoutEvents = xs.filter((e) => e.name === 'Layout')
+  const forcedBy = new Map()
+  let objects = 0
+  let dirty = 0
+  let partial = 0
+  for (const e of layoutEvents) {
+    const b = e.args?.beginData ?? {}
+    objects += b.totalObjects ?? 0
+    dirty += b.dirtyObjects ?? 0
+    if (b.partialLayout) partial++
+    const top = b.stackTrace?.[0]
+    if (top) {
+      const k = `${top.functionName || '(anonymous)'} @${String(top.url ?? '').split('/').pop()}:${top.lineNumber}`
+      const cur = forcedBy.get(k) ?? { count: 0, ms: 0 }
+      cur.count++
+      cur.ms += e.dur / 1000
+      forcedBy.set(k, cur)
+    }
+  }
+  const layoutDetail = {
+    meanTotalObjects: layoutEvents.length ? Math.round(objects / layoutEvents.length) : 0,
+    meanDirtyObjects: layoutEvents.length ? Math.round(dirty / layoutEvents.length) : 0,
+    partialLayouts: partial,
+    forcedBy: [...forcedBy.entries()].sort((a, b) => b[1].ms - a[1].ms).slice(0, 12).map(([fn, v]) => ({ fn, count: v.count, ms: round(v.ms) }))
+  }
   const bucket = (pred) => [...self.entries()].filter(([n]) => pred(n)).reduce((s, [, v]) => s + v, 0)
   const count = (name) => xs.filter((e) => e.name === name).length
   const long = tasks.filter((t) => t.dur > 50_000)
@@ -367,6 +408,7 @@ function analyseTrace(events) {
     mainFrames: count('BeginMainThreadFrame'),
     animationFrames: count('FireAnimationFrame'),
     timers: count('TimerFire'),
+    layoutDetail,
     topFunctions: [...fnSelf.entries()].sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, 15).map(([fn, v]) => ({ fn, count: v.count, totalMs: round(v.totalMs), selfMs: round(v.selfMs) }))
   }
 }
@@ -567,6 +609,13 @@ async function iteration(idx, { profile }) {
       })
       await s.page.evaluate(() => localStorage.setItem('orgai.welcome.done', '1'))
       await s.page.evaluate(([name, p]) => window.orgai.projects.create({ name, path: p, brief: 'Benchmark fixture.', mock: true }), [PROJECT, repo])
+      // --projects N: N - 1 more projects, each on its own small repository (the startup and Home cost per project).
+      for (let i = 2; i <= opt.projects; i++) {
+        const extra = path.join(dir, `repo-${i}`)
+        fs.mkdirSync(extra)
+        makeRepo(extra)
+        await s.page.evaluate(([name, p]) => window.orgai.projects.create({ name, path: p, brief: 'Benchmark fixture.', mock: true }), [`Extra project ${i}`, extra])
+      }
       await sleep(1500)
       await closeApp(s.app)
     }

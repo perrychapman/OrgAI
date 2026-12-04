@@ -1,17 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { createFoldGuard, foldNeedsMeasure, listFolded } from './runMetaFold'
+import { createFoldGuard, listFolded } from './runMetaFold'
 
 describe('run header fold', () => {
-  it('measures only when the line changed since the last pass, or a resize forces it', () => {
-    const line = '<span data-prio="3">2 agents</span>'
-    expect(foldNeedsMeasure(null, line, false)).toBe(true)
-    expect(foldNeedsMeasure(line, line, false)).toBe(false)
-    expect(foldNeedsMeasure(line, line, true)).toBe(true)
-    expect(foldNeedsMeasure(line, line.replace('2', '3'), false)).toBe(true)
-    // A fold flag the last pass wrote is part of the settled markup: React rewriting a chip without it is a change.
-    expect(foldNeedsMeasure(line.replace('<span', '<span data-folded="true"'), line, false)).toBe(true)
-  })
-
   it('lists every folded chip in line order, from the DOM flags, and none that is shown', () => {
     const kids = [
       { folded: false, text: 'Working' },

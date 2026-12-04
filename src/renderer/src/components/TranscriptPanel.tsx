@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Files,
@@ -116,7 +116,9 @@ function PeerNoteRow({ note, at, arrive }: { note: PeerNote; at: number; arrive?
   )
 }
 
-function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
+// The tool rows are memoised like Markdown: their props come from the stored entry (stable references), so a streamed event
+// renders only the new row instead of every row of a long transcript (docs/design/perf-benchmark-renderer.md F3).
+const ToolUseRow = memo(function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
   const row = humanizeToolUse(name, input)
   return (
     <div className={`entry tool_use${arriveClass(arrive)}`}>
@@ -132,7 +134,7 @@ function ToolUseRow({ name, input, label, arrive }: { name: string; input: unkno
       </div>
     </div>
   )
-}
+})
 
 function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
   return <div data-testid="transcript-media">{media.kind === 'image' && usableTranscriptImage(media.image)
@@ -140,7 +142,7 @@ function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
     : <span data-testid="transcript-image-unavailable">{media.kind === 'unsupported' ? `${media.reason || 'Media unavailable'}${media.name ? `: ${media.name}` : ''}${media.mediaType ? ` (${media.mediaType})` : ''}` : 'Image unavailable'}</span>}</div>
 }
 
-function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
+const ToolResultRow = memo(function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
   const row = humanizeToolResult(toolName, content, isError)
   if (!row && !parts) return null
   const failed = isError || !!row?.failed
@@ -165,7 +167,7 @@ function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName
       </div>
     </div>
   )
-}
+})
 
 /** Pairs each `load_skill` call (no file) with the harness "Loaded skill" row it caused. */
 export function collapseSkillLoads(entries: TranscriptEntry[]): { hidden: Set<string>; body: Map<string, string> } {

@@ -37,7 +37,7 @@ import { quickFolderLabel } from '../lib/assistants'
 import { CHAT_ACCESS_ANNOUNCEMENT, CHAT_ACCESS_LABEL, CHAT_ACCESS_TITLE, chatAccessState } from '../lib/chatPermissions'
 import { useFrameAnnounce } from './layout/CanvasFrame'
 import { isOrgChangeRun, ORG_CHANGE_KIND_LABEL } from '../lib/orgChange'
-import { createFoldGuard, foldNeedsMeasure, listFolded, type FoldedItem } from '../lib/runMetaFold'
+import { createFoldGuard, listFolded, type FoldedItem } from '../lib/runMetaFold'
 
 /** Status chip colour by the shared tone (run-header.css reads data-tone). Words always come with the dot. */
 const STATUS_TONE: Record<RunTone, 'working' | 'waiting' | 'idle' | 'done' | 'failed' | 'stopped'> = {
@@ -88,22 +88,88 @@ function chipText(el: Element): string {
 }
 
 /**
+ * What a ResizeObserver cannot see, read without layout: which chips the line holds (data-prio, the "more" slot as m), how
+ * many elements each holds (a `display: contents` wrapper such as the team files pointer has no box of its own), the text of
+ * chips that are folded or compact (their size does not follow their text) and of box-less wrappers, and the compactable
+ * chip's title (the words the menu shows for it).
+ */
+function foldKey(el: HTMLElement): string {
+  return Array.from(el.children)
+    .map((k) => {
+      const prio = k.getAttribute('data-prio') ?? (k.hasAttribute('data-more') ? 'm' : '-')
+      const hidden = k.hasAttribute('data-folded') || k.hasAttribute('data-compact') || k.classList.contains('run-meta-wrap')
+      const title = k.hasAttribute('data-compactable') ? (k.getAttribute('title') ?? '') : ''
+      return `${prio}:${k.childElementCount}:${hidden ? (k.textContent ?? '') : ''}:${title}`
+    })
+    .join('|')
+}
+
+/** The line, its chips and the elements inside box-less wrappers: everything whose size can change the answer. */
+function observeLine(ro: ResizeObserver, el: HTMLElement): void {
+  ro.observe(el)
+  for (const k of Array.from(el.children)) {
+    ro.observe(k)
+    if (k.classList.contains('run-meta-wrap')) for (const inner of Array.from(k.children)) ro.observe(inner)
+  }
+}
+
+/**
  * Folds the chips that do not fit into one "more" menu instead of cutting them: the chip with the highest data-prio
  * number goes first (ties: the later one); data-prio 0 never folds. Order of loss: everything else, then the status word
  * shortens, then the permission mode (data-compactable, never folds) shortens to its icon, then cost folds.
- * Runs after every render and when the line resizes.
+ * Runs after a render that changed what foldKey reads (a chip came or went, a hidden chip's text, the permission words) and
+ * when the line or any chip changes size (ResizeObserver, which reports after layout and before paint). A visible chip's
+ * text change that keeps its size cannot change the answer, so it measures nothing: measuring after every render forced a
+ * layout of the whole page on each streamed event and on the 1 s clock (docs/design/perf-benchmark-renderer.md F2).
+ * The pass toggles chips, and the observer may report that once more on the next frame (a no-op pass); this only stays
+ * finite because the line's width never depends on its content (flex: 1 1 0 in the toolbar). Keep it that way.
  * A folded chip stays in the DOM (display none) so its button can still be activated from the menu.
  */
 function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
   const [folded, setFolded] = useState<FoldState>({ items: [], mode: null })
   const guard = useRef(createFoldGuard())
   const lastSig = useRef('')
-  // The line's markup right after the last pass; see foldNeedsMeasure.
-  const settled = useRef<string | null>(null)
-  const measure = (forced = false): void => {
+  const lastKey = useRef<string | null>(null)
+  const ro = useRef<ResizeObserver | null>(null)
+  // Each chip's width as it was last seen unfolded, so a pass started by the observer can tell, without writing, that the
+  // current fold still holds.
+  const natural = useRef(new WeakMap<Element, number>())
+  // The chip the last full pass folded last: the one a new pass would leave out first if room appeared.
+  const lastFolded = useRef<Element | null>(null)
+  /**
+   * Whether the fold as it stands is still the answer, read only (no layout of its own inside a ResizeObserver callback):
+   * the line does not overflow, and either nothing is folded or shortened, or the chip the last pass folded last would
+   * still not fit in the room left (its last unfolded width plus the gap). Unsure (a squeeze, a compact chip, an unknown
+   * width, that chip no longer folded): false, and the full pass runs.
+   */
+  const stillHolds = (el: HTMLElement): boolean => {
+    if (el.scrollWidth > el.clientWidth + 1) return false
+    const kids = Array.from(el.children) as HTMLElement[]
+    const foldedNow = kids.filter((k) => k.hasAttribute('data-folded'))
+    const shortened = el.hasAttribute('data-squeeze') || kids.some((k) => k.hasAttribute('data-compact'))
+    if (foldedNow.length === 0) return !shortened
+    if (shortened) return false
+    const last = lastFolded.current
+    if (!last || !foldedNow.includes(last as HTMLElement)) return false
+    const need = natural.current.get(last)
+    if (need === undefined) return false
+    const style = getComputedStyle(el)
+    const gap = parseFloat(style.columnGap) || 0
+    const box = el.getBoundingClientRect()
+    const inner = box.left + el.clientLeft + el.clientWidth - (parseFloat(style.paddingRight) || 0)
+    let used = box.left
+    for (const k of kids) if (!k.hasAttribute('data-folded') && !k.hasAttribute('hidden')) used = Math.max(used, k.getBoundingClientRect().right)
+    // With one chip folded, unfolding it also hides the "more" button: that room counts too.
+    const more = kids.find((k) => k.hasAttribute('data-more') && !k.hasAttribute('hidden'))
+    const freed = foldedNow.length === 1 && more ? more.getBoundingClientRect().width + gap : 0
+    return inner - used + freed < need + gap
+  }
+  const measure = (fromObserver = false): void => {
     const el = ref.current
     if (!el) return
-    if (!foldNeedsMeasure(settled.current, el.innerHTML, forced)) return
+    // The observer fires on every size change of a chip (the 1 s wall time among them). When the fold still holds, the full
+    // pass below (clear every fold, then re-fold reading the width after each step: several forced layouts) is skipped.
+    if (fromObserver && stillHolds(el)) return
     const kids = Array.from(el.children) as HTMLElement[]
     const chips = kids.filter((k) => k.hasAttribute('data-prio'))
     const more = kids.find((k) => k.hasAttribute('data-more'))
@@ -112,7 +178,12 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
       c.removeAttribute('data-compact')
     })
     el.removeAttribute('data-squeeze')
-    more?.setAttribute('hidden', '')
+    if (more && !more.hasAttribute('hidden')) more.setAttribute('hidden', '')
+    // Every chip shows now: note its width for stillHolds (the first read below lays out once; these reuse that layout).
+    // A display: contents wrapper has no box: its width is its children's.
+    const widthOf = (c: HTMLElement): number =>
+      c.classList.contains('run-meta-wrap') ? Array.from(c.children).reduce((s, k) => s + k.getBoundingClientRect().width, 0) : c.getBoundingClientRect().width
+    for (const c of chips) natural.current.set(c, widthOf(c))
     const out: HTMLElement[] = []
     if (el.scrollWidth > el.clientWidth + 1) {
       more?.removeAttribute('hidden')
@@ -143,7 +214,7 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
       // A chip that shows only its icon keeps the "more" button: its words are in the menu's first row.
       if (out.length === 0 && !chips.some((c) => c.getAttribute('data-compact') === 'true')) more?.setAttribute('hidden', '')
     }
-    settled.current = el.innerHTML
+    lastFolded.current = out.length > 0 ? out[out.length - 1] : null
     const compactChip = chips.find((c) => c.getAttribute('data-compact') === 'true')
     const next: FoldState = {
       items: listFolded(kids, (k) => out.includes(k), describeChip),
@@ -160,18 +231,72 @@ function useMetaFold(ref: RefObject<HTMLDivElement | null>): FoldState {
         setFolded(next)
       }
     }
+    // The pass itself rewrote fold flags: remember the key as it left the line, so the next render compares with that.
+    lastKey.current = foldKey(el)
   }
-  useLayoutEffect(() => measure())
+  // After a render: a pass only when something a size cannot report changed (see foldKey). The observer is re-synced so it
+  // watches the elements as they are now (React may have replaced or added some).
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (foldKey(el) === lastKey.current) return
+    if (ro.current) {
+      ro.current.disconnect()
+      observeLine(ro.current, el)
+    }
+    measure()
+  })
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return undefined
-    // A resize changes the answer without changing the markup: always measure then.
-    const ro = new ResizeObserver(() => measure(true))
-    ro.observe(el)
-    return () => ro.disconnect()
+    // The line resized or a chip's size changed (its text grew, a word was added): the answer may differ.
+    const observer = new ResizeObserver(() => measure(true))
+    ro.current = observer
+    observeLine(observer, el)
+    return () => {
+      observer.disconnect()
+      ro.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return folded
+}
+
+/** Now, refreshed every `intervalMs`. */
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(t)
+  }, [intervalMs])
+  return now
+}
+
+/**
+ * The ticking chips, each its own component so the 1 s tick re-renders one chip and not the whole line with its popover
+ * (docs/design/perf-benchmark-renderer.md F2). Wall time ticks each second while the run is live; "Started" refreshes
+ * every second while live and every 30 s after, as the line did. Both stay direct children of the line (the fold reads them).
+ */
+function WallTimeChip({ startedAt, endedAt }: { startedAt: number; endedAt?: number }): ReactElement | null {
+  const now = useNow(endedAt ? 30_000 : 1000)
+  const wallMs = (endedAt ?? now) - startedAt
+  if (wallMs < 0) return null
+  return (
+    <span className="run-meta-item run-meta-wall" data-prio="4" title={endedAt ? 'Wall time' : 'Wall time so far'}>
+      <Icon icon={Clock} size="xs" />
+      {formatDuration(wallMs)}
+    </span>
+  )
+}
+
+function StartedChip({ startedAt, live }: { startedAt: number; live: boolean }): ReactElement {
+  const now = useNow(live ? 1000 : 30_000)
+  return (
+    <span className="run-meta-item run-meta-started" data-prio="10" title={new Date(startedAt).toLocaleString()}>
+      Started {relativeTime(startedAt, now)}
+    </span>
+  )
 }
 
 /**
@@ -183,14 +308,8 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
   const summaries = useProjectSummaries()
   const setSideTab = useAppStore((s) => s.setSideTab)
   const { summary } = run
-  // Wall time ticks each second while the run is live; "Started" refreshes every 30 s either way.
+  // The wall time and "Started" chips tick on their own (ClockChips): the line re-renders only for real changes.
   const live = !summary.endedAt
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), live ? 1000 : 30_000)
-    return () => clearInterval(t)
-  }, [live])
-  const wallMs = (summary.endedAt ?? now) - summary.startedAt
   // The Chat access chip. Turning to 'session' is announced once, never on mount.
   const announce = useFrameAnnounce()
   const accessState = summary.quick ? chatAccessState(summary.quick, !!run.sessionChanges) : null
@@ -305,12 +424,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           {modelLabel !== modelId && <span className="sr-only"> ({modelId})</span>}
         </span>
       )}
-      {wallMs >= 0 && (
-        <span className="run-meta-item run-meta-wall" data-prio="4" title={live ? 'Wall time so far' : 'Wall time'}>
-          <Icon icon={Clock} size="xs" />
-          {formatDuration(wallMs)}
-        </span>
-      )}
+      <WallTimeChip startedAt={summary.startedAt} endedAt={summary.endedAt} />
       {showCost && (
         <span className="run-meta-item run-meta-cost" data-prio="2">
           <Cost value={cost} labelled />
@@ -459,9 +573,7 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           {run.plan.status === 'blocked' && <span className="sr-only"> (plan blocked)</span>}
         </button>
       )}
-      <span className="run-meta-item run-meta-started" data-prio="10" title={new Date(summary.startedAt).toLocaleString()}>
-        Started {relativeTime(summary.startedAt, now)}
-      </span>
+      <StartedChip startedAt={summary.startedAt} live={live} />
       {auto.active && auto.count > 0 && (
         <span className="run-meta-item run-meta-auto" data-prio="9">
           {auto.count} of {auto.max} auto-continues
@@ -498,13 +610,18 @@ export default function RunMeta({ run, project, agentCount }: { run: RunState; p
           {({ close }) => (
             <ul className="run-meta-more-list">
               {/* The permission mode shows only its icon in a narrow line: its words are the first row, plain text. */}
-              {fold.mode && (
-                <li>
-                  <span className="run-meta-more-text run-meta-more-mode" data-testid="run-meta-more-permission">
-                    Permission mode. {fold.mode}
-                  </span>
-                </li>
-              )}
+              {(() => {
+                // Read from the line as it is now, like the folded chips below: the mode can change while its chip keeps its size.
+                const compact = lineRef.current?.querySelector<HTMLElement>('[data-compact="true"]')
+                const mode = lineRef.current ? (compact ? (compact.getAttribute('title') ?? chipText(compact)) : null) : fold.mode
+                return mode ? (
+                  <li>
+                    <span className="run-meta-more-text run-meta-more-mode" data-testid="run-meta-more-permission">
+                      Permission mode. {mode}
+                    </span>
+                  </li>
+                ) : null
+              })()}
               {/* Read from the line as it is now: whatever is display:none is listed, even if the fold's state lags. */}
               {(lineRef.current ? foldedNow(lineRef.current) : fold.items).map((f) => (
                 <li key={f.idx}>
