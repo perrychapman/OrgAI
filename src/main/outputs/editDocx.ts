@@ -60,7 +60,8 @@ const NUMBERING_CT = 'application/vnd.openxmlformats-officedocument.wordprocessi
 const RELS_CT = 'application/vnd.openxmlformats-package.relationships+xml'
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
-const TOO_LARGE = 'This document is too large for OrgAI to edit safely; nothing was changed.'
+const DIGITAL_SIGNATURE_ORIGIN = 'http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin'
+const TOO_LARGE ='This document is too large for OrgAI to edit safely; nothing was changed.'
 const NOT_WORD = 'This file is not laid out like a Word document OrgAI can edit; nothing was changed.'
 const NOT_UTF8 = 'A part of this document is not UTF-8 text, so OrgAI cannot edit it safely; nothing was changed.'
 const NO_PREFIX = 'This document writes its Word elements without a namespace prefix, which OrgAI does not extend; nothing was changed.'
@@ -1285,7 +1286,14 @@ async function openDocx(buf: Buffer): Promise<Session> {
   const pkg = new Pkg(zip, buf)
   const pkgRels = await pkg.read('_rels/.rels')
   if (pkgRels === null) throw new EditRefusal(NOT_WORD)
-  const mainRel = parseRels(pkgRels).find((r) => r.type.endsWith('/officeDocument') && !r.external)
+  const pkgRelList = parseRels(pkgRels)
+  if (
+    Object.keys(zip.files).some((n) => n.toLowerCase().startsWith('_xmlsignatures/')) ||
+    pkgRelList.some((r) => r.type.toLowerCase() === DIGITAL_SIGNATURE_ORIGIN)
+  ) {
+    throw new EditRefusal('This document is digitally signed; editing it would break the signature. Ask the user to remove the signature or edit it in Word.')
+  }
+  const mainRel = pkgRelList.find((r) => r.type.endsWith('/officeDocument') && !r.external)
   const name = mainRel ? resolveTarget('', mainRel.target) : null
   if (!name) throw new EditRefusal(NOT_WORD)
   const main = await pkg.read(name)
@@ -1297,6 +1305,19 @@ async function openDocx(buf: Buffer): Promise<Session> {
   for (const [k, v] of Object.entries(root.attrs)) if (v === R_NS && k.startsWith('xmlns:')) relPrefix = k.slice(6)
   const relsText = await pkg.read(relsOf(name))
   const rels = relsText === null ? [] : parseRels(relsText)
+  const settingsRel = rels.find((r) => r.type.endsWith('/settings') && !r.external)
+  const settingsPart = settingsRel ? resolveTarget(dirOf(name), settingsRel.target) : null
+  const settingsText = settingsPart ? await pkg.read(settingsPart) : null
+  if (settingsText !== null) {
+    const track = parseXml(settingsText).children.find((c) => c.name === 'trackRevisions')
+    const valKey = track ? Object.keys(track.attrs).find((k) => k === 'val' || k.endsWith(':val')) : undefined
+    const val = track && valKey ? track.attrs[valKey].trim().toLowerCase() : ''
+    if (track && !['false', '0', 'off'].includes(val)) {
+      throw new EditRefusal(
+        "Track changes is on in this document, and OrgAI's edits would not be tracked. Ask the user to accept the changes and turn tracking off, or to edit it in Word."
+      )
+    }
+  }
   const alt = rels.some((r) => /\/aFChunk$/i.test(r.type))
   const scanned = scanXml(main)
   const stack = [scanned]

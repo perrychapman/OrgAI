@@ -582,8 +582,12 @@ export function notesSlideXml(lines: string[]): string {
   return `${XML_HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GRP}${sldImg}${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`
 }
 
+function relAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
 export function rels(items: { id: string; type: string; target: string }[]): string {
-  return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map((i) => `<Relationship Id="${i.id}" Type="${REL}/${i.type}" Target="${i.target}"/>`).join('')}</Relationships>`
+  return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map((i) => `<Relationship Id="${relAttr(i.id)}" Type="${relAttr(`${REL}/${i.type}`)}" Target="${relAttr(i.target)}"/>`).join('')}</Relationships>`
 }
 
 // ---------- the package ----------
