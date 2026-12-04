@@ -289,8 +289,11 @@ export function RunStageTabs({
   logs,
   conversation,
   thinking,
-  onReply
+  onReply,
+  details
 }: {
+  /** The run details line (RunMeta), above the tabs: in the conversation layout this strip is the transcript's toolbar. */
+  details?: ReactNode
   runId: string
   agent: AgentInstance | undefined
   logs: readonly LogLine[]
@@ -330,6 +333,7 @@ export function RunStageTabs({
   return (
     <div className="run-stage-tabs" data-testid="run-stage-tabs">
       <div className="run-stage-tabs-bar">
+        {details && <div className="run-stage-details">{details}</div>}
         <div className="run-stage-tabs-row">
           <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label="Session details" idPrefix={idPrefix} compact />
           {thinking && tab === 'transcript' && (

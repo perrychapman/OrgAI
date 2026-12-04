@@ -10,7 +10,8 @@
   color: var(--text-secondary);
 }
 .run-meta > .run-meta-item,
-.run-meta > .run-meta-wrap > .run-meta-item {
+.run-meta > .run-meta-wrap > .run-meta-item,
+.frame-toolbar-float > .run-meta-status {
   box-sizing: border-box;
   min-height: var(--space-6);
   padding: 0 var(--space-2);
@@ -40,18 +41,14 @@
   outline-offset: 1px;
 }
 
-/* Status: dot and word. The word is always there; colour only agrees with it. */
-.run-meta > .run-meta-status {
+/* Status: dot and word, in the canvas drawer (canvas-drawer.css). The word is always there; colour only agrees with it. */
+.frame-toolbar-float > .run-meta-status {
   gap: var(--space-1h);
   color: var(--text-primary);
 }
-/* A long word ("Stopped at its budget limit") ends in an ellipsis so cost and the "more" button keep their place;
-   the full word is the chip's title. */
-.run-meta > .run-meta-item.run-meta-status {
+/* A long word ("Stopped at its budget limit") ends in an ellipsis; the full word is the chip's title. */
+.frame-toolbar-float > .run-meta-item.run-meta-status {
   max-width: calc(var(--space-16) * 3);
-}
-.run-meta[data-squeeze] > .run-meta-item.run-meta-status {
-  max-width: calc(var(--space-16) * 1.6);
 }
 .run-meta-status-word {
   min-width: 0;
@@ -59,13 +56,46 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The toolbar row keeps room for status, cost and "more": the canvas chrome next to it gives way first (it clips). */
-/* From 800 px the meta keeps a 256 px floor; below it the meta shrinks (and folds into "more"). The controls next to it are
-   planned against the same floors (lib/canvasToolbar.ts META_FLOOR / META_FLOOR_NARROW), so they give way first. */
-@container frame (min-width: 800px) {
-  .frame-toolbar-dense > .run-meta {
-    flex: 1 0 calc(var(--space-16) * 4);
-  }
+/* The details line lives in the conversation dock's header (.side-run-details) and the conversation stage's strip
+   (.run-stage-details), each a block as wide as its column: the line's width never depends on its chips (the fold relies
+   on that). The run details popover lists the same chips (variant list, canvas-drawer.css). */
+.run-meta[data-variant='line'] {
+  min-width: 0;
+}
+/* Two rows of chips in a ~370 px dock before anything folds; useMetaFold reads overflow downwards (data-rows). Tabular
+   figures keep the ticking wall time's width, so the 1 s tick does not wake the fold. */
+.run-meta[data-rows='2'] {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  max-height: calc(2 * var(--space-6) + var(--space-1));
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+/* The list (Run details popover): every chip is a row with its label; nothing folds. */
+.run-meta[data-variant='list'] > .run-meta-item,
+.run-meta[data-variant='list'] > .run-meta-wrap > .run-meta-item {
+  justify-content: flex-start;
+  min-height: var(--control-sm);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-weight: var(--weight-regular);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.run-meta[data-variant='list'] > button.run-meta-item {
+  color: var(--text-primary);
+}
+.run-meta[data-variant='list'] > .run-meta-item.run-meta-scheduled {
+  max-width: none;
+}
+.run-meta-key {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.run-meta-key::after {
+  content: ':';
 }
 .run-status-dot {
   flex: none;
@@ -264,7 +294,7 @@
 /* Forced colours drop backgrounds, so the status dot would vanish (and every tone with it): it keeps a solid mark in the
    text colour; the word beside it always says the state. */
 @media (forced-colors: active) {
-  .run-meta .run-meta-status[data-tone] .run-status-dot {
+  .run-meta-status[data-tone] .run-status-dot {
     forced-color-adjust: none;
     background: CanvasText;
   }

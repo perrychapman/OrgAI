@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_HANDFUL, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
+import { AGENT_HANDFUL, DRAWER_FIXED, DRAWER_INSET, drawerRoom, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
 
 const base: ToolbarInput = {
   scene: false,
@@ -45,7 +45,7 @@ describe('planToolbar: the controls drawn in the row', () => {
 
   it('40 agents in a roomy frame (1368 px, dock hidden): the filter and zoom steps join the row; the Conversation button replaces the toggle', () => {
     const p = planToolbar(input({ agentCount: 40, canFold: true, frameWidth: 1368, dockClosed: true }))
-    expect(restControls(p)).toEqual(['scene', 'find', 'filter', 'zoom-out', 'zoom-in', 'fit', 'view', 'dock-show'])
+    expect(restControls(p)).toEqual(['details', 'scene', 'find', 'filter', 'zoom-out', 'zoom-in', 'fit', 'view', 'dock-show'])
     expect(p.layoutToggle).toBe('view')
     expect(viewMenuControls(p)).toEqual(['layout-toggle', 'hide-finished', 'canvas-style', 'legend'])
   })
@@ -55,6 +55,15 @@ describe('planToolbar: the controls drawn in the row', () => {
     expect(restControls(p)).toContain('layout-toggle')
     expect(restControls(p)).not.toContain('dock-show')
     expect(viewMenuControls(p)).not.toContain('layout-toggle')
+  })
+
+  it('the Run details button shows only while the dock is off screen (the dock header holds the facts otherwise)', () => {
+    expect(planToolbar(input({ dockClosed: false })).details).toBe(false)
+    for (const frameWidth of [260, 480, 985, 1368]) {
+      const p = planToolbar(input({ dockClosed: true, frameWidth }))
+      expect(p.details, `${frameWidth}`).toBe(true)
+      expect(restControls(p)[0]).toBe('details')
+    }
   })
 
   it('a control is in exactly one place', () => {
@@ -96,7 +105,7 @@ describe('planToolbar: scenes, conversation and the one-agent view', () => {
 
   it('the one-agent view keeps the conversation controls only', () => {
     const p = planToolbar(input({ agentView: true, agentCount: 40, dockClosed: true }))
-    expect(restControls(p)).toEqual(['dock-show', 'layout-toggle'])
+    expect(restControls(p)).toEqual(['details', 'dock-show', 'layout-toggle'])
   })
 })
 
@@ -113,11 +122,11 @@ describe('planToolbar: narrow frames', () => {
     expect(restControls(tight)).toEqual(expect.arrayContaining(['fit', 'view', 'dock-show']))
   })
 
-  it('the inline controls always leave the meta row its floor, down to the narrowest plan', () => {
+  it('the inline controls always fit in the drawer beside its collapse button and status, down to the narrowest plan', () => {
     for (const frameWidth of [360, 420, 480, 560, 640, 688, 760, 800, 900, 985, 1100, 1368]) {
       const p = planToolbar(input({ agentCount: 40, canFold: true, dockClosed: true, frameWidth }))
-      const floor = frameWidth >= 800 ? 256 : 150
-      if (p.level < 7) expect(planWidth(p) + 24 + floor, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
+      if (p.level < 7) expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
+      expect(drawerRoom(frameWidth)).toBe(frameWidth - DRAWER_INSET - DRAWER_FIXED)
     }
   })
 
