@@ -191,6 +191,72 @@ const DEFINITE_MAX_COMMAND_CHARS = 256 * 1024
 const CD_NAMES: ReadonlySet<string> = new Set(['cd', 'pushd', 'push-location', 'set-location', 'sl', 'chdir'])
 /** These make the working folder unknown (the previous folder is not tracked). */
 const POP_NAMES: ReadonlySet<string> = new Set(['popd', 'pop-location'])
+/**
+ * Words before a segment's command word that are not it (review 2026-12, H1 of the self-control gate): bash / zsh
+ * reserved words and `!`, wrappers that run a builtin (`builtin cd`, `command cd`, `time`), PowerShell statement
+ * keywords. Assignments and redirects are skipped as well (headIndex). A `(` or `{` glued to the word is dropped.
+ */
+const HEAD_SKIP: ReadonlySet<string> = new Set([
+  'if', 'then', 'elif', 'else', 'fi', 'do', 'done', 'while', 'until', 'esac', '!', '{', '}', '(', 'time', '-p', 'builtin', 'command',
+  'noglob', 'nocorrect', '-', 'elseif', 'try', 'finally', 'return', 'throw', 'exit', '-not'
+])
+const HEAD_REDIRECT = /^(?:\d+)?(?:&>>?|>>?\|?|<<<|<<-?|<>|<|[<>]&)/
+const HEAD_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** A word as a command name: base name, lowercase, `.exe` / `.cmd` / `.bat` / `.ps1` dropped, leading `(` / `{` dropped. */
+function headName(word: string): string {
+  const w = word.replace(/^[({]+/, '')
+  return (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+}
+
+/** Index of a segment's command word after reserved words, wrappers, assignments and redirects (words.length when none). */
+function headIndex(words: readonly string[]): number {
+  let k = 0
+  while (k < words.length) {
+    const w = words[k]
+    const bare = w.replace(/^[({]+/, '')
+    if (bare === '' || HEAD_SKIP.has(bare.toLowerCase()) || HEAD_ASSIGNMENT.test(bare)) {
+      k++
+      continue
+    }
+    const r = HEAD_REDIRECT.exec(bare)
+    if (r) {
+      k += r[0] === bare ? 2 : 1
+      continue
+    }
+    break
+  }
+  return Math.min(k, words.length)
+}
+
+/**
+ * The segments of splitCommand with each one also split at unquoted newlines (a newline ends a command in bash and
+ * PowerShell, so `cd <dir>` on one line moves the next line; review 2026-12). Quotes are read as splitCommand reads them.
+ */
+function commandSegments(text: string): string[] {
+  const out: string[] = []
+  for (const segment of splitCommand(text)) {
+    if (!segment.includes('\n')) {
+      out.push(segment)
+      continue
+    }
+    let cur = ''
+    let quote: string | null = null
+    for (const ch of segment) {
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '\n') {
+        out.push(cur.trim())
+        cur = ''
+        continue
+      }
+      cur += ch
+    }
+    out.push(cur.trim())
+  }
+  return out
+}
 const PUNCTUATION = /[<>|&;(){}`]|\$\(/
 const GLOB_CHAR = /[*?[]/
 
@@ -871,16 +937,25 @@ function limitHit(s: CheckState, touch: Touch): Touch | null {
   return stopOr(s, touch)
 }
 
-function scanCommand(s: CheckState, text: string, startCwd: string | undefined, depth: number, startUnknown = false): Touch | null {
+/**
+ * `lines` (definite mode only, a second pass; review 2026-12): segments also end at unquoted newlines and a cd is found
+ * after reserved words, wrappers, assignments and redirects (`if x; then cd <dir>; fi`, `{ cd <dir>; }`, `! cd <dir>`,
+ * `cd <dir>` on its own line). Such a cd may be conditional, looped or inside a here-document body, so this pass is added
+ * to the first one (which reads the first word only and keeps the folder), never put in its place: a hit in either counts.
+ */
+function scanCommand(s: CheckState, text: string, startCwd: string | undefined, depth: number, startUnknown = false, lines = false): Touch | null {
   let cwd = startCwd
   let unknown = startUnknown
   const first = s.refs[0].ref
-  for (const segment of splitCommand(text)) {
-    const words = segmentWords(segment)
-    if (!words.length) continue
-    const head = (words[0].split(/[\\/]/).pop() ?? words[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+  for (const segment of lines ? commandSegments(text) : splitCommand(text)) {
+    const all = segmentWords(segment)
+    if (!all.length) continue
+    const at = lines ? headIndex(all) : 0
+    const head = at < all.length ? (lines ? headName(all[at]) : (all[0].split(/[\\/]/).pop() ?? all[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')) : ''
     const isCd = CD_NAMES.has(head) || POP_NAMES.has(head)
-    const scanned = isCd ? words.slice(1) : words
+    // Every word but the cd word itself is scanned, with the folder from before the cd.
+    const words = isCd ? all.slice(at) : all
+    const scanned = isCd ? [...all.slice(0, at), ...words.slice(1)] : all
     // Once the working folder is unknown (an untracked cd), every later segment fails closed until a tracked cd.
     // Definite mode goes on with no working folder: relative words resolve to nothing, absolute ones are checked.
     if (unknown && !s.definite && !(isCd && !POP_NAMES.has(head) && trackedTarget(s, words, cwd))) return { folder: first, how: 'runs-in' }
@@ -888,7 +963,7 @@ function scanCommand(s: CheckState, text: string, startCwd: string | undefined, 
       if (++s.words > (s.definite ? DEFINITE_MAX_WORDS : MAX_WORDS)) return limitHit(s, { folder: first, how: 'names' })
       if (/\s/.test(word)) {
         if (depth < MAX_NEST) {
-          const nested = scanCommand(s, word, cwd, depth + 1, unknown)
+          const nested = scanCommand(s, word, cwd, depth + 1, unknown, lines)
           if (nested || s.stopped) return nested
         } else if (s.definite) {
           // A quoted word deeper than MAX_NEST is not split again, so a path inside it would go unread.
@@ -991,6 +1066,16 @@ function scanReferenceTouch(
   for (const text of scanTexts) {
     const hit = scanCommand(s, text, startCwd, 0)
     if (hit || s.stopped) return done(hit)
+  }
+  if (s.definite) {
+    // The self-control gate's second pass (scanCommand `lines`), with its own word and part budgets: a long command
+    // that fits them once still fits them here, and the total cost stays twice one pass.
+    s.words = 0
+    s.parts = 0
+    for (const text of scanTexts) {
+      const hit = scanCommand(s, text, startCwd, 0, false, true)
+      if (hit || s.stopped) return done(hit)
+    }
   }
   return done(null)
 }
