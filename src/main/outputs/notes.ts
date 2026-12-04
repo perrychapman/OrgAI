@@ -147,12 +147,19 @@ export function cleanInkStrokes(raw: unknown): [number, number][][] {
     total += s.length
     if (total > OUTPUT_NOTE_INK_POINTS_MAX) throw new Error(BAD_ANCHOR)
   }
-  return raw.map((s: unknown[]) =>
-    s.map((p): [number, number] => {
+  // Index loops, not map: map skips the holes of a sparse array, which would store null and lose the note on read.
+  const out: [number, number][][] = []
+  for (let i = 0; i < raw.length; i++) {
+    const s = raw[i] as unknown[]
+    const stroke: [number, number][] = []
+    for (let j = 0; j < s.length; j++) {
+      const p = s[j]
       if (!Array.isArray(p) || p.length !== 2) throw new Error(BAD_ANCHOR)
-      return [inkCoord(p[0]), inkCoord(p[1])]
-    })
-  )
+      stroke.push([inkCoord(p[0]), inkCoord(p[1])])
+    }
+    out.push(stroke)
+  }
+  return out
 }
 
 /** Whether an anchor may sit on an output of this kind (ink only on drawings). Throws a sentence when not. */

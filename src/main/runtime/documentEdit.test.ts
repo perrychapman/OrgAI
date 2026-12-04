@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -156,6 +156,48 @@ describe('edit_document: who and where', () => {
     expect(await edit(ctxFor({ run: runSummary({ kind: 'setup' }) }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.notHere}`)
     expect(await edit(ctxFor({ run: runSummary({ buildWorkspace: proj }) }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.notHere}`)
     expect(await edit(ctxFor({ outputs: undefined }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.notHere}`)
+  })
+
+  it('permission mode (H1): default asks with a card (deny writes nothing), acceptEdits and allow rules write, dontAsk refuses, a session grant covers later calls', async () => {
+    const buf = await docx()
+    writeFileSync(join(proj, 'memo.docx'), buf)
+    const ops = [{ op: 'append_markdown', markdown: 'x' }, { op: 'replace_text', find: 'Ship', replace: 'Send' }]
+    const deny = vi.fn(async () => ({ behavior: 'deny' as const, message: 'no' }))
+    expect(await edit(ctxFor({ requestPermission: deny }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.denied}`)
+    expect(deny).toHaveBeenCalledWith({ agentId: ROOT_AGENT_ID, toolName: 'mcp__orgai__edit_document', input: { path: 'memo.docx', operations: ['append_markdown', 'replace_text'] }, summary: 'Change memo.docx in place (2 operations: append_markdown, replace_text)' })
+    expect(readFileSync(join(proj, 'memo.docx')).equals(buf)).toBe(true)
+    const never = vi.fn(async () => ({ behavior: 'deny' as const, message: 'no' }))
+    for (const permissionMode of ['acceptEdits', 'bypassPermissions'] as const) {
+      expect(await edit(ctxFor({ project: project({ id: 'p1', path: proj, permissionMode }), requestPermission: never }), 'memo.docx', [{ op: 'append_markdown', markdown: 'y' }])).toContain('Edited')
+    }
+    for (const rule of ['Edit', 'Write', 'mcp__orgai__edit_document']) {
+      expect(await edit(ctxFor({ allowedRules: () => [rule], requestPermission: never }), 'memo.docx', [{ op: 'append_markdown', markdown: 'z' }])).toContain('Edited')
+    }
+    expect(never).not.toHaveBeenCalled()
+    expect(await edit(ctxFor({ project: project({ id: 'p1', path: proj, permissionMode: 'dontAsk' }), requestPermission: never }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.dontAsk}`)
+    expect(await edit(ctxFor({ allowedRules: () => ['Edit(memo.docx)'], requestPermission: deny }), 'memo.docx', ops)).toBe(`REFUSED: ${EDIT_SENTENCES_ACCESS.denied}`)
+    const session = vi.fn(async () => ({ behavior: 'allow' as const, scope: 'session' as const }))
+    const ctx = ctxFor({ requestPermission: session })
+    expect(await edit(ctx, 'memo.docx', [{ op: 'append_markdown', markdown: 'a' }])).toContain('Edited')
+    expect(await edit(ctx, 'memo.docx', [{ op: 'append_markdown', markdown: 'b' }])).toContain('Edited')
+    expect(session).toHaveBeenCalledTimes(1)
+    const once = vi.fn(async () => ({ behavior: 'allow' as const, scope: 'once' as const }))
+    const ctx2 = ctxFor({ requestPermission: once })
+    await edit(ctx2, 'memo.docx', [{ op: 'append_markdown', markdown: 'c' }])
+    await edit(ctx2, 'memo.docx', [{ op: 'append_markdown', markdown: 'd' }])
+    expect(once).toHaveBeenCalledTimes(2)
+  })
+
+  it('a file that is not an output keeps a copy of its previous bytes (M1), newest 20 kept', async () => {
+    const buf = await docx()
+    writeFileSync(join(proj, 'memo.docx'), buf)
+    expect(await edit(ctxFor(), 'memo.docx', [{ op: 'append_markdown', markdown: 'x' }])).toContain('OrgAI kept a copy of the previous file')
+    const root = join(data, 'projects', 'p1', 'edit-backups')
+    const dirs = readdirSync(root)
+    expect(dirs).toHaveLength(1)
+    expect(readFileSync(join(root, dirs[0]!, 'memo.docx')).equals(buf)).toBe(true)
+    for (let i = 0; i < 22; i++) await edit(ctxFor(), 'memo.docx', [{ op: 'append_markdown', markdown: `n${i}` }])
+    expect(readdirSync(root)).toHaveLength(20)
   })
 
   it('refuses outside the project, reference folders, .git, control files and missing files', async () => {

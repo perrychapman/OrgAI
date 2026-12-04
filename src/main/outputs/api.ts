@@ -86,6 +86,8 @@ export interface OutputEditFileResult<T> {
   changed: boolean
   indexed: boolean
   result?: OutputWriteResult
+  /** Not an output: the folder name under `<data>/projects/<id>/edit-backups/` holding the bytes before the edit (EDIT_BACKUPS_MAX kept). */
+  backup?: string
 }
 
 /** read_output answers (structured; harnessTools.ts fences and words them). */
