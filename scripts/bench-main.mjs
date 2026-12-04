@@ -295,6 +295,14 @@ async function makeSeed() {
   const script = floodScript(Math.min(FLOOD_STEPS, 400))
   const { app, page } = await launch(dataDir, { ORGAI_MOCK_SCRIPT: script })
   const projectIds = []
+  // The first project's folder is a small git repository (Home asks main for its git summary).
+  const repo = path.join(folders, 'p0')
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true })
+  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(repo, 'src', `f${i}.ts`), `export const v${i} = ${i}\n`)
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=bench', '-c', 'user.email=bench@example.invalid', ...a], { cwd: repo, encoding: 'utf8' })
+  git('init', '-q')
+  git('add', '-A')
+  git('commit', '-q', '-m', 'bench fixture')
   try {
     for (let i = 0; i < SEED_PROJECTS; i++) projectIds.push(await createProject(page, `Bench ${String(i).padStart(2, '0')}`, path.join(folders, `p${i}`)))
     const run = await runToIdle(page, projectIds[0], 'Bench seed run')
@@ -356,6 +364,10 @@ async function ipcScenario(seed) {
           'runs.get': () => o.runs.get(runId),
           'runs.usageStats': () => o.runs.usageStats({ projectId: pid }),
           'runs.usageOverview': o.runs.usageOverview ? () => o.runs.usageOverview({}) : null,
+          'gitInfo.summary': o.gitInfo?.summary ? () => o.gitInfo.summary(pid) : null,
+          'gitInfo.branches': o.gitInfo?.branches ? () => o.gitInfo.branches(pid) : null,
+          // Opening a project's Home asks for these together (ui-perf finding): time the pair as the renderer sees it.
+          'home.open (summary + overview together)': o.gitInfo?.summary && o.runs.usageOverview ? () => Promise.all([o.gitInfo.summary(pid), o.runs.usageOverview({})]) : null,
           'settings.get': () => o.settings.get(),
           'connections.list': () => o.connections.list()
         }

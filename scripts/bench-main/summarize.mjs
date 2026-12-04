@@ -18,7 +18,7 @@ const add = (name, pick) => rows.push([name, ...runs.map((r) => {
 for (const sc of ['cold-empty', 'cold-seeded']) {
   for (const k of ['appReadyMs', 'windowCreatedMs', 'firstIpcAnsweredMs', 'wallRendererShellMs', 'syncFsCalls', 'cpuMs', 'rssMB', 'heapUsedMB']) add(`${sc} ${k}`, (s) => cell(s[sc].summary[k]))
 }
-for (const k of ['projects.list', 'runs.list', 'runs.get', 'runs.usageStats', 'runs.usageOverview', 'settings.get', 'connections.list']) add(`ipc ${k} ms`, (s) => (s.ipc.summary[k].na ? 'n/a' : `${cell(s.ipc.summary[k].roundTrip)} ${(s.ipc.summary[k].bytes / 1024).toFixed(0)}KB`))
+for (const k of ['projects.list', 'runs.list', 'runs.get', 'runs.usageStats', 'runs.usageOverview', 'gitInfo.summary', 'gitInfo.branches', 'home.open (summary + overview together)', 'settings.get', 'connections.list']) add(`ipc ${k} ms`, (s) => (!s.ipc.summary[k] || s.ipc.summary[k].na ? 'n/a' : `${cell(s.ipc.summary[k].roundTrip)} ${(s.ipc.summary[k].bytes / 1024).toFixed(0)}KB`))
 add('ipc memory rss/heap MB', (s) => `${s.ipc.memory.rssMB.toFixed(0)} / ${s.ipc.memory.heapUsedMB.toFixed(0)}`)
 add('ipc memory after gc rss/heap MB', (s) => `${s.ipc.memoryAfterGc.rssMB.toFixed(0)} / ${s.ipc.memoryAfterGc.heapUsedMB.toFixed(0)}`)
 for (const kind of [0, 1]) {
