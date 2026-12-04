@@ -63,7 +63,11 @@ confirmed it.
   fake clock, boot, harness tools, mock markers, view-models).
 - `e2e/schedules.mjs` (token-free, in `e2e:free`, mapped in `scripts/e2e-select.mjs`): form create and validation, run
   now, history, pause / resume, edit, delete, ask target, the chat card (approve, decline), a due-time fire, pause all,
-  restart persistence.
+  restart persistence. A refused Save focuses the first invalid field on the next animation frame
+  (`ScheduleEditor.focusField`), so the script waits for that focus (`focusLanded`) before typing into another
+  field: on a slow runner the late frame moved focus to Name between Playwright's focus and insert on the prompt
+  (CI run 47346531630, Windows: prompt text appended to the Name, Save refused). The editor `<dialog>` is never
+  detached (only its panel unmounts), so waits for it to close use `hidden`.
 - Reviewer: renderer approved; main first Block (an idle run with working reports counted as done, stale scheduler
   snapshot, start race, inherited bypass, misleading update card, catch-up freeze), fixed, recheck "Pass with Lows".
 
