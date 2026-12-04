@@ -157,7 +157,8 @@ const BARE_DENY: ReadonlySet<string> = new Set(
     FIELDVALUE TRANSLATE DETECTLANGUAGE COPILOT PY SQL.REQUEST EUROCONVERT FOPEN FREAD FREADLN FWRITE FWRITELN FCLOSE FILES
     DIRECTORY`)
 )
-const BARE_DENY_PREFIX = /^(?:IMPORT|CUBE|STOCK)/
+/** The bare-name rule is a deny list (calls use the allowlist): these prefixes add the XLM GET.* information functions. */
+const BARE_DENY_PREFIX = /^(?:IMPORT|CUBE|STOCK|GET\.)/
 /** Whitespace Excel might accept between a name and "(" but the scanner does not skip, and fullwidth parentheses (Reviewer L-c). */
 const ODD_SPACE_OR_PAREN = /[   -   　（）﹙﹚]/
 
@@ -261,12 +262,13 @@ function scan(s: string): string | null {
       const word = s.slice(i, j)
       let k = j
       while (k < n && s[k] === ' ') k++
-      if (/^_xll\./i.test(word)) return 'uses an add-in function'
+      if (/(^|\.)_xll\./i.test(word)) return 'uses an add-in function'
       if (s[k] !== '(') {
         // A function passed by name (eta-reduced: MAP(A1,WEBSERVICE), GROUPBY(..., _xleta.SUM)) is called by Excel
         // without a "(" in the text (Reviewer recheck H): a name marked _xleta. must be on the list (CELL never), and a
         // bare name that is a known outside-reaching or text-to-reference function refuses.
-        const bare = word.replace(FN_PREFIX_ANY, '').toUpperCase()
+        // NFKC folds fullwidth and compatibility letters onto ASCII, so a look-alike spelling meets the deny list too.
+        const bare = word.normalize('NFKC').replace(FN_PREFIX_ANY, '').toUpperCase()
         const eta = /(^|\.)_xleta\./i.test(`.${word}`)
         if (eta && (bare === 'CELL' || !BUILTIN_FUNCTIONS.has(bare))) return `passes ${bare.slice(0, 40)} as a function, which OrgAI does not allow in formulas`
         if (BARE_DENY.has(bare) || BARE_DENY_PREFIX.test(bare)) return `names ${bare.slice(0, 40)}, which OrgAI does not allow in formulas`
