@@ -36,7 +36,7 @@ import { countUsage, setModelTokens, usageOf } from './runUsage'
 import { cliProjectSettings, projectSettingsLoad } from './claude'
 import { APP_REFERENCE_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL } from '@shared/types'
 import { bridgedRolesOf, bridgedSpawnDenial } from './claude'
-import { BRIDGE_HARNESS_TOOLS, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, EDIT_DOCUMENT_TOOL, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL, type DocumentEditOperation } from '@shared/types'
 import { buildRolePrompt } from './prompts'
 import { obligationsFor } from './delegation'
 import { StaffingBook } from './staffingBook'
@@ -127,6 +127,12 @@ import { DeniedCallLedger, decideDeniedCall, deniedCallAnswerText, plainPushDir,
  * [mock:read <path>] (readMarkerSteps, Chat and work runs, default script): the root calls read_document { path } through
  * the real bound tool (caller: the root role, cwd the project folder) and says the tool's whole text, a refusal
  * included, as its reply; without the tool it says MOCK_READ_NONE ("read_document is not available in this run.").
+ * [mock:edit <path>] (editMarkerSteps, Chat and work runs, default script): the root calls edit_document { path,
+ * operations } through the real bound tool (same caller as [mock:read) with a fixed harmless list by extension
+ * (mockEditOperations): .docx append_markdown "Edited by the mock."; .pptx append_slides one content slide "Mock slide";
+ * .xlsx add_sheet "Mock edit" then set_cells A1 [["Edited by the mock", 1]]; any other extension the .docx list (the tool
+ * refuses it). It says the tool's whole text as its reply; without the tool MOCK_EDIT_NONE ("edit_document is not
+ * available in this run.").
  *
  * Every user message and spawn brief goes through ctx.knowledgeContext like the other adapters (knowledgeDelivery.ts);
  * the mock has no model, so what a model would receive is kept in `deliveredMessages` and scripted replies echo only
@@ -2444,6 +2450,8 @@ export class MockSession implements RuntimeSession {
       if (todo) return todo
       const read = readMarkerSteps(this.ctx.prompt)
       if (read) return read
+      const edit = editMarkerSteps(this.ctx.prompt)
+      if (edit) return edit
     }
     if (this.ctx.run.kind === 'work' && this.ctx.run.quick && this.script.work === DEFAULT_WORK) {
       if (this.ctx.prompt.includes(CHAT_EDIT_TOKEN)) return chatEditSteps(this.ctx.run.quick.folder)
@@ -3763,6 +3771,35 @@ export function readMarkerSteps(prompt: string): MockStep[] | null {
   const path = end < 0 ? '' : prompt.slice(start + READ_TOKEN_PREFIX.length, end).trim()
   if (!path) return null
   return [{ type: 'harnessAnswer', name: READ_DOCUMENT_TOOL, args: { path }, answers: [], otherwise: MOCK_READ_NONE, echoAll: true }]
+}
+
+/** Trigger prefix (Chat and work runs, default script): `[mock:edit <path>]` makes the root call edit_document (editMarkerSteps). */
+export const EDIT_TOKEN_PREFIX = '[mock:edit '
+export const MOCK_EDIT_NONE = 'edit_document is not available in this run.'
+
+/**
+ * The fixed, harmless operation list `[mock:edit <path>]` sends, chosen by the path's extension (case-insensitive). Any
+ * other extension gets the .docx list, which the tool refuses for that file (e2e can check the refusal).
+ */
+export function mockEditOperations(path: string): DocumentEditOperation[] {
+  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+  if (ext === 'pptx') return [{ op: 'append_slides', slides: [{ layout: 'content', title: 'Mock slide', bullets: [{ text: 'Edited by the mock' }] }] }]
+  if (ext === 'xlsx') return [{ op: 'add_sheet', name: 'Mock edit' }, { op: 'set_cells', sheet: 'Mock edit', start: 'A1', values: [['Edited by the mock', 1]] }]
+  return [{ op: 'append_markdown', markdown: 'Edited by the mock.' }]
+}
+
+/**
+ * The `[mock:edit <path>]` turn: edit_document { path, operations: mockEditOperations(path) } through the bound tool (the
+ * root's role and the project folder as the caller), then the root says the tool's whole text (a refusal included).
+ * Tool not bound: MOCK_EDIT_NONE. null when the marker is not in the prompt or names no path.
+ */
+export function editMarkerSteps(prompt: string): MockStep[] | null {
+  const start = prompt.indexOf(EDIT_TOKEN_PREFIX)
+  if (start < 0) return null
+  const end = prompt.indexOf(']', start)
+  const path = end < 0 ? '' : prompt.slice(start + EDIT_TOKEN_PREFIX.length, end).trim()
+  if (!path) return null
+  return [{ type: 'harnessAnswer', name: EDIT_DOCUMENT_TOOL, args: { path, operations: mockEditOperations(path) }, answers: [], otherwise: MOCK_EDIT_NONE, echoAll: true }]
 }
 
 /** Trigger token (work runs, Chat or project, default script): propose_schedule one daily create (scheduleSteps). */

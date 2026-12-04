@@ -229,7 +229,8 @@ describe('plan tools', () => {
       'produce_output',
       'register_output',
       'read_output',
-      'read_document'
+      'read_document',
+      'edit_document'
     ])
     expect(names.filter((n) => !isBlockingHarnessTool(n))).toEqual([
       'set_plan',
@@ -246,7 +247,8 @@ describe('plan tools', () => {
       'produce_output',
       'register_output',
       'read_output',
-      'read_document'
+      'read_document',
+      'edit_document'
     ])
     expect(setupTools(fakeCtx()).map((t) => t.name)).not.toContain('set_plan')
   })

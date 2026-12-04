@@ -117,7 +117,10 @@ describe('ink anchors', () => {
     [{ type: 'ink', tool: 'pen', strokes: Array.from({ length: OUTPUT_NOTE_INK_STROKES_MAX + 1 }, () => one) }],
     [{ type: 'ink', tool: 'pen', strokes: [Array.from({ length: OUTPUT_NOTE_INK_POINTS_MAX + 1 }, () => [0.5, 0.5])] }],
     [{ type: 'ink', tool: 'pen', slide: 0, strokes: [one] }],
-    [{ type: 'ink', tool: 'pen', strokes: [one], labels: 'a' }]
+    [{ type: 'ink', tool: 'pen', strokes: [one], labels: 'a' }],
+    // eslint-disable-next-line no-sparse-arrays
+    [{ type: 'ink', tool: 'pen', strokes: [[[0.1, 0.1], , [0.2, 0.2]]] }],
+    [{ type: 'ink', tool: 'pen', strokes: [[[0.1, 0.1]], , [[0.2, 0.2]]] }]
   ])('refuses the hostile ink anchor %#', (a) => {
     expect(() => cleanAnchor(a)).toThrow(/not valid/)
   })

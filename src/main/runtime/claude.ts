@@ -37,7 +37,7 @@ import { AUTO_DENIAL_REASON_TYPES, DeniedCallLedger, deniedCallAnswerText, denie
 import { gatherPushFacts } from './pushFacts'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
 import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
 
@@ -1372,7 +1372,7 @@ export function buildHarnessServer(
   instructions?: string,
   /** The role id recorded for a report's agent id (delegate_agent passes it as parentRoleId so RunManager checks spawnable). */
   roleOf?: (agentId: string) => string | undefined,
-  /** An agent's working folder (its worktree when isolated, else the project folder); read_document resolves relative paths against it. */
+  /** An agent's working folder (its worktree when isolated, else the project folder); read_document and edit_document resolve relative paths against it. */
   cwdOf?: (agentId: string) => string | undefined
 ): McpSdkServerConfigWithInstance {
   // In-process tool calls are "effectively unbounded by default" (0.3.312 sdk.d.ts createSdkMcpServer: options.timeout,
@@ -1385,16 +1385,18 @@ export function buildHarnessServer(
       tool(t.name, t.description, t.inputSchema.shape, async (args, extra) => {
         const meta = (extra as { _meta?: unknown } | undefined)?._meta
         // knowledge_recall dedupes per agent, so a guessed caller must read as unknown (no agentId), never as the root.
-        // read_document gates on the caller's role, so it too must never see a guessed caller as the root.
-        const known = t.name === KNOWLEDGE_RECALL_TOOL || t.name === READ_DOCUMENT_TOOL
+        // read_document and edit_document gate on the caller's role, so they too must never see a guessed caller as the root.
+        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL
+        const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
-        // delegate_agent and read_document: the calling report's role too (missing = the root role, which is right for the root).
-        const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || t.name === READ_DOCUMENT_TOOL
+        // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
+        const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || doc
         const roleId = wantsRole && agentId && agentId !== ROOT_ID ? roleOf?.(agentId) : undefined
-        // read_document only: the caller's working folder, used to resolve a relative path (never a read root).
-        const cwd = t.name === READ_DOCUMENT_TOOL && agentId ? cwdOf?.(agentId) : undefined
+        // read_document and edit_document only: the caller's working folder, used to resolve a relative path (never a root).
+        const cwd = doc && agentId ? cwdOf?.(agentId) : undefined
         // An unknown caller on a role-gated tool is an explicit {} (never a guess); the handler then applies the root role,
-        // which is safe only because the PreToolUse hook has already denied every report that lacks Read.
+        // which is safe only because the PreToolUse hook has already denied every report that lacks Read (read_document)
+        // or both Edit and Write (edit_document).
         const caller = agentId ? { agentId, ...(roleId ? { roleId } : {}), ...(cwd ? { cwd } : {}) } : known ? {} : undefined
         return { content: [{ type: 'text' as const, text: await t.call(args, caller) }] }
       })
@@ -1404,6 +1406,9 @@ export function buildHarnessServer(
 
 /** The deny text for read_document from a role whose tools do not include Read. */
 export const READ_DOCUMENT_NO_READ_DENIAL = 'Your role has no Read tool, so read_document is not available to you.'
+
+/** The deny text for edit_document from a role whose tools include neither Edit nor Write. */
+export const EDIT_DOCUMENT_NO_WRITE_DENIAL = 'Your role has no Edit or Write tool, so edit_document is not available to you.'
 
 /** Appended to the deny text an agent gets for an edit under a reference folder (referenceFolderMessage stays as is). */
 export const REFERENCE_COPY_HINT = '; write a copy in the working folder instead'
@@ -3520,6 +3525,15 @@ export class ClaudeSession implements RuntimeSession {
         if (!role || !role.tools.includes('Read')) {
           this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: READ_DOCUMENT_NO_READ_DENIAL } }
+        }
+      }
+      // edit_document changes files like Edit / Write do, so a role with neither (and an unresolved report) is refused
+      // here, before any allow path.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${EDIT_DOCUMENT_TOOL}`) {
+        const role = this.callerRole(input)
+        if (!role || !(role.tools.includes('Edit') || role.tools.includes('Write'))) {
+          this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Edit or Write tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: EDIT_DOCUMENT_NO_WRITE_DENIAL } }
         }
       }
       // A background report the harness stopped (interrupt, session end) is settled and shown as stopped: it may not keep

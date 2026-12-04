@@ -5,7 +5,7 @@ import { briefFiles } from './contextPack'
 import { permissionRequestText, selfControlText, PLAN_BATCHING_TEXT, PLAN_PARALLEL_TEXT, planningText, REPORT_CHECKS_TEXT, bridgedReportMark, bridgedReportText, buildRolePrompt, canWrite, composeFirstMessage, crossRunText, engagementContextText, isArchitectureFile, mcpInstallText, orchestratorIsolationText, orgChangeText, outputsText, peerMessageText, referenceDirectoriesText, reviewPolicyText, singleAssistantText, skillsConfigText, spawnCallText, spawnLimitMark, staffingText, teamSizingText, toolHygieneText, unattendedText } from './prompts'
 import { orgChart, project } from './testHelpers'
 import { APP_REFERENCE_TOOL, LIST_SCHEDULES_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL, type Role } from '@shared/types'
-import { documentReadText, selfKnowledgeChatText, selfKnowledgeSetupText, selfKnowledgeWorkText, todosText } from './prompts'
+import { documentReadText, officeToolsText, selfKnowledgeChatText, selfKnowledgeSetupText, selfKnowledgeWorkText, todosText } from './prompts'
 import { TODO_TOOL } from '@shared/types'
 
 const withArch = project({ brief: '  A todo app.  ', setup: { kind: 'existing', state: 'complete', architecturePath: '.orgai/ARCHITECTURE.md' } })
@@ -237,6 +237,21 @@ describe('buildRolePrompt', () => {
     expect(buildRolePrompt(withRead, roles, withArch, { isSetup: false, isolation: false, quick: { folder: '/tmp/chat', scratch: false, allowEdits: false, team: 'none' } as never })).toContain(sentence)
     const architect = architectRole()
     expect(buildRolePrompt({ ...architect, tools: ['Read'] }, [architect], withArch, { isSetup: true, isolation: false })).not.toContain(sentence)
+  })
+
+  it('tells roles with Edit or Write that Office files are built in (edit_document), never read-only roles, Chat or setup runs', () => {
+    const sentence = officeToolsText()
+    expect(sentence).toContain('read_document')
+    expect(sentence).toContain('produce_output')
+    expect(sentence).toContain('edit_document')
+    expect(sentence).toContain('No skill, library or script is needed')
+    const base = lead.tools.filter((t) => t !== 'Edit' && t !== 'Write')
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Edit'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Write'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: base }, roles, withArch, { isSetup: false, isolation: true })).not.toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Edit'] }, roles, withArch, { isSetup: false, isolation: false, quick: { folder: '/tmp/chat', scratch: false, allowEdits: true, team: 'none' } as never })).not.toContain(sentence)
+    const architect = architectRole()
+    expect(buildRolePrompt({ ...architect, tools: ['Edit', 'Write'] }, [architect], withArch, { isSetup: true, isolation: false })).not.toContain(sentence)
   })
 
   it('tells every work-run role to edit with the edit tools and avoid cd chains, never setup runs', () => {

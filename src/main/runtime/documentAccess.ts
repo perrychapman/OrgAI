@@ -141,8 +141,8 @@ function readSettingsText(file: string): { text: string | null } | { problem: st
   }
 }
 
-/** Read deny and ask rules of one settings file: the rule bodies ('' = every file), or a problem. Missing file = none. */
-function readRulesOf(file: string): { bodies: string[] } | { problem: string } {
+/** Deny and ask rules for `tools` (default Read) of one settings file: the rule bodies ('' = every file), or a problem. Missing file = none. */
+function readRulesOf(file: string, tools: readonly string[] = ['Read']): { bodies: string[] } | { problem: string } {
   const got = readSettingsText(file)
   if ('problem' in got) return got
   const text = got.text
@@ -162,10 +162,9 @@ function readRulesOf(file: string): { bodies: string[] } | { problem: string } {
     for (const r of list) {
       if (typeof r !== 'string') continue
       const t = r.trim()
-      if (t === 'Read') bodies.push('')
-      else {
-        const m = /^Read\((.*)\)$/s.exec(t)
-        if (m) bodies.push(m[1]!.trim())
+      for (const tool of tools) {
+        if (t === tool) bodies.push('')
+        else if (t.startsWith(`${tool}(`) && t.endsWith(')')) bodies.push(t.slice(tool.length + 1, -1).trim())
       }
     }
   }
@@ -314,20 +313,39 @@ export function canonicalPath(p: string): string | null {
 
 /** Why the project's or the user's Claude Read rules refuse these paths (rule 5), or null. */
 export function readRuleDenial(targets: readonly string[], src: ReadRuleSources): string | null {
+  return toolRuleDenial(targets, src, ['Read'], {
+    unreadable: 'OrgAI could not read a Claude settings file to check its Read rules, so read_document reads nothing in this project. Use your own Read tool, or ask the user to fix the settings file.',
+    unknownPattern: 'A Read rule in the Claude settings uses a pattern OrgAI cannot check, so read_document reads nothing in this project. Use your own Read tool.',
+    covered: 'A Read deny or ask rule in the Claude settings covers this file, so read_document does not read it. Use your own Read tool, which asks the user where allowed.'
+  })
+}
+
+/** edit_document's sentences for its Edit / Write rule check (documentEdit.ts). */
+export const WRITE_RULE_SENTENCES = {
+  unreadable: 'OrgAI could not read a Claude settings file to check its Edit and Write rules, so edit_document changes nothing in this project. Ask the user to fix the settings file.',
+  unknownPattern: 'An Edit or Write rule in the Claude settings uses a pattern OrgAI cannot check, so edit_document changes nothing in this project. Ask the user to edit the file, or to simplify the rule.',
+  covered: 'An Edit or Write deny or ask rule in the Claude settings covers this file, so edit_document does not change it. Ask the user to edit it, or to allow it.'
+} as const
+
+/**
+ * Why the deny or ask rules for any of `tools` in the project's, the user's or the managed Claude settings refuse these
+ * paths, or null. Same reading and fail-closed rules as readRuleDenial (rule 5), with the caller's sentences.
+ */
+export function toolRuleDenial(targets: readonly string[], src: ReadRuleSources, tools: readonly string[], say: { unreadable: string; unknownPattern: string; covered: string }): string | null {
   const platform = src.platform ?? process.platform
   const home = src.home ?? homedir()
   // Canonical spellings are looked up once per distinct path in this call (the bases are the same for every rule).
   const memo = new Map<string, string | null>()
   const canon = platform === process.platform ? (p: string): string | null => (memo.has(p) ? memo.get(p)! : (memo.set(p, canonicalPath(p)), memo.get(p)!)) : undefined
   for (const file of settingsFiles(src)) {
-    const r = readRulesOf(file)
-    if ('problem' in r) return 'OrgAI could not read a Claude settings file to check its Read rules, so read_document reads nothing in this project. Use your own Read tool, or ask the user to fix the settings file.'
+    const r = readRulesOf(file, tools)
+    if ('problem' in r) return say.unreadable
     const settingsDir = path.dirname(file)
     for (const body of r.bodies) {
       for (const t of targets) {
         const covered = readRuleCovers(body, t, { projectPath: src.projectPath, settingsDir, home, platform, ...(canon ? { canon } : {}) })
-        if (covered === null) return 'A Read rule in the Claude settings uses a pattern OrgAI cannot check, so read_document reads nothing in this project. Use your own Read tool.'
-        if (covered) return 'A Read deny or ask rule in the Claude settings covers this file, so read_document does not read it. Use your own Read tool, which asks the user where allowed.'
+        if (covered === null) return say.unknownPattern
+        if (covered) return say.covered
       }
     }
   }
