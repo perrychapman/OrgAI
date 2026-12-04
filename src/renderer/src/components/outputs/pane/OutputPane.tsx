@@ -11,7 +11,7 @@ import { outputsOfRuns } from '../../../lib/outputs'
 import { showsOutputsTab } from '../../../lib/runTabs'
 import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
-import { PANE_WIDTH_KEY, paneMode, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
+import { PANE_WIDTH_KEY, isPreviewable, paneMode, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
 import { useFrameAnnounce } from '../../layout/CanvasFrame'
 import { ResizeHandle } from '../../layout/ResizeHandle'
@@ -371,9 +371,12 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const anchorEl = <span ref={anchor} className="output-pane-anchor" aria-hidden="true" />
   if (!mounted) return anchorEl
 
-  const newCount = pane.newIds.filter((id) => id !== pane.shownId && list.some((o) => o.id === id)).length
+  // The strip lists only files the pane can show (a pdf or other file still raises the toggle count while the pane is
+  // closed, as the auto-open rule does, but never offers "Show" into an open-only state).
+  const strippable = (id: string): boolean => id !== pane.shownId && list.some((o) => o.id === id && isPreviewable(o.kind))
+  const newCount = pane.newIds.filter(strippable).length
   const showNewest = (): void => {
-    const ids = pane.newIds.filter((id) => list.some((o) => o.id === id))
+    const ids = pane.newIds.filter(strippable)
     const id = ids[ids.length - 1]
     if (id) void show(id, false)
   }
