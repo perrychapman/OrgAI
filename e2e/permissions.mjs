@@ -5,13 +5,13 @@
 // action; the "Fewer prompts" link opens the Permissions section. Settings: the mode trade-off and note, an allowed
 // folder added by typed path survives a reload, a relative path gets the "was not saved" notice, and the rules panel
 // refuses `Edit` and accepts both prefix forms. A guarded [mock:fatigue] section SKIPs when the runtime has no such
-// marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`, OrgAI raises the rules
-// card itself ("Auto mode blocked", the exact rule Bash(git push origin dev), never a prefix, the branch it updates and
-// the remote's host and path from the mock's stub repository facts, never its credentials, and that the repository's git
-// hooks run); allowing lets the retry and
-// the identical second push through but not `git push origin dev --force`; denying does not ask again. Card and grant
-// mechanics only: the mock waits for the answer, the real adapter does not (it relies on the model acting on a harness
-// message, unverified live).
+// marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`; no rule can be offered
+// for a push, so OrgAI raises the ordinary permission card with autoModeDenial ([data-testid="perm-auto-denied"] with the
+// reason, the exact command, only Allow once and Deny, no escape codes). Allow once lets exactly one identical retry
+// through (not `--force`, not a second identical push, which is asked afresh and denied here); a denied push is not
+// asked again; `gh pr create --fill` gets the rules card Bash(gh pr create:*). Needs RunManager's autoModeDenial
+// handling and the card's perm-auto-denied block. Card and allowance mechanics only: the mock waits for the answer, the
+// real adapter does not (it relies on the model acting on a harness message, unverified live).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
@@ -827,7 +827,7 @@ try {
   }
   await endRun()
 
-  // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the rules card itself ----
+  // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the allow-once card itself ----
   const RULES_CARD = 'section.frame-tray article.decision-card[data-kind="rules"]'
   const latestRun = async () => {
     const runs = await page.evaluate((id) => window.orgai.runs.list(id), project?.id)
@@ -852,42 +852,71 @@ try {
     await sleep(300)
     return (await page.locator(RULES_CARD).first().textContent()) ?? ''
   }
+  const AUTO = `${CARD} [data-testid="perm-auto-denied"]`
+  /** Wait for an allow-once card (a permission card with the perm-auto-denied block); returns the card's text, '' on timeout. */
+  const autoCard = async () => {
+    try {
+      await page.locator(AUTO).first().waitFor({ timeout: 15_000 })
+    } catch {
+      return ''
+    }
+    await sleep(300)
+    return (await page.locator(CARD).first().textContent()) ?? ''
+  }
+  /** The buttons the card offers, by accessible name. */
+  const cardButtons = async () => (await page.locator(CARD).first().getByRole('button').allInnerTexts()).map((t) => t.trim()).filter(Boolean)
+  const checkAutoCard = async (text, label) => {
+    const reason = (await page.locator(AUTO).first().textContent().catch(() => '')) ?? ''
+    check(/Auto mode blocked this call\./.test(reason), `${label}: the perm-auto-denied block carries the "Auto mode blocked" reason`, reason.slice(0, 300))
+    check(reason.includes('allowing lets it run once, exactly as shown'), `${label}: the reason says an allow runs it once, exactly as shown`, reason.slice(0, 300))
+    check(reason.includes('Pushing to a remote branch is outside the task'), `${label}: the provider note is quoted on the card`, reason.slice(0, 400))
+    check(text.includes('git push origin dev'), `${label}: the card shows the exact command`, text.slice(0, 300))
+    check(!/\u001b|\[31m|\[0m/.test(text), `${label}: no escape codes on the card`, text.slice(0, 300))
+    const buttons = await cardButtons()
+    check(buttons.includes('Allow once') && buttons.includes('Deny'), `${label}: the card offers Allow once and Deny`, buttons.join(' | '))
+    check(!buttons.some((b) => /Always allow|Allow for session|Allow for this run/.test(b)), `${label}: no Always allow, session or run choice`, buttons.join(' | '))
+    check((await page.locator(`${CARD} [data-testid=perm-rule-chip]`).count()) === 0, `${label}: no rule chips`)
+  }
+  const pushedCount = (rec) => (rec.match(/Pushed to origin\/dev\./g) ?? []).length
+
   writeScript({ delayMs: 250 })
   await startRun('[mock:auto-denied] push the branch')
-  const grantCard = await rulesCard()
-  if (!grantCard) {
-    check(false, 'the [mock:auto-denied] run raised a rules card within 15 s')
+  const allowText = await autoCard()
+  if (!allowText) {
+    check(false, 'the [mock:auto-denied] run raised an allow-once card (perm-auto-denied) within 15 s')
   } else {
-    check(/Auto mode blocked this call\./.test(grantCard), 'the auto mode card carries the "Auto mode blocked" reason', grantCard.slice(0, 300))
-    check(/asked to run Bash "git push origin dev" \(the agent's command/.test(grantCard), "the card quotes the agent's command as the agent's", grantCard.slice(0, 300))
-    check(grantCard.includes('Bash(git push origin dev)'), 'the auto mode card offers the exact rule Bash(git push origin dev)', grantCard.slice(0, 300))
-    check(!grantCard.includes('Bash(git push:*)'), 'the auto mode card never offers a git push prefix rule', grantCard.slice(0, 300))
-    check(!/\u001b|\[31m|\[0m/.test(grantCard), 'the provider note on the card has no escape codes', grantCard.slice(0, 300))
-    // The mock's stub repository facts (mockPushFacts) say plain: the card names the destination branch and the remote's
-    // host and path only, and says the repository's own git hooks run on a push.
-    check(grantCard.includes('The push updates "dev" on remote "origin" at "example.invalid/mock/repo.git"'), 'the auto mode card names what the push updates (branch, remote, host and path)', grantCard.slice(0, 400))
-    check(grantCard.includes("the repository's own git hooks run on a push"), 'the auto mode card says the repository git hooks run', grantCard.slice(0, 500))
-    check(!grantCard.includes('mock-token') && !grantCard.includes('mock-user'), 'the card never shows the credentials in the remote URL', grantCard.slice(0, 400))
+    await checkAutoCard(allowText, 'first push')
     await shot('auto-denied-card')
-    await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()
+    await answer('Allow once')
+    await page.locator(AUTO).first().waitFor({ state: 'detached', timeout: 8000 }).catch(() => {})
+    // The identical push after the allowance is consumed is a fresh decision: a second allow-once card, denied here.
+    const again = await autoCard()
+    check(!!again, 'the next identical push (allowance consumed) is asked afresh')
+    if (again) await answer('Deny')
+    const gh = await rulesCard()
+    check(gh.includes('Bash(gh pr create:*)'), 'gh pr create --fill gets the rules card Bash(gh pr create:*)', gh.slice(0, 300))
+    check(/Auto mode blocked this call\./.test(gh), 'the gh rules card carries the "Auto mode blocked" reason', gh.slice(0, 300))
+    if (gh) await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()
     const rec = await runHas('Mock: the auto-denied script is done.')
-    check(rec.includes('Pushed to origin/dev.'), 'granting the rule lets the retried push through', rec.slice(-400))
-    check((rec.match(/Pushed to origin\/dev\./g) ?? []).length === 2, 'the second, identical push runs under the granted exact rule', String((rec.match(/Pushed to origin\/dev\./g) ?? []).length))
-    check(!rec.includes('Force-pushed to origin/dev.'), 'the exact rule does not let git push origin dev --force through', rec.slice(-400))
-    check(rec.includes('git push origin dev --force') && rec.includes('No rule could be offered for it'), 'the blocked --force push gets the quiet row, no card', rec.slice(-400))
-    check((await page.locator(RULES_CARD).count()) === 0, 'no second card after the grant')
+    check(pushedCount(rec) === 1, 'Allow once lets exactly one identical retry through', String(pushedCount(rec)))
+    check(!rec.includes('Force-pushed to origin/dev.'), 'the allowance does not let git push origin dev --force through', rec.slice(-400))
+    check(rec.includes('You denied this exact call earlier in this run, so OrgAI did not ask again.'), 'after the deny the identical push is not asked again', rec.slice(-600))
+    check(rec.includes('Opened pull request #1.'), 'the granted gh rule lets the retried gh call through', rec.slice(-400))
+    check((await page.locator(CARD).count()) === 0 && (await page.locator(RULES_CARD).count()) === 0, 'no card left open at the end')
   }
   await endRun()
   await startRun('[mock:auto-denied] push again')
-  const denyCard = await rulesCard()
-  if (!denyCard) {
-    check(false, 'the second [mock:auto-denied] run raised a rules card within 15 s')
+  const denyText = await autoCard()
+  if (!denyText) {
+    check(false, 'the second [mock:auto-denied] run raised an allow-once card within 15 s')
   } else {
-    await page.locator(RULES_CARD).first().getByRole('button', { name: 'Deny', exact: true }).click()
+    await answer('Deny')
+    const gh = await rulesCard()
+    if (gh) await page.locator(RULES_CARD).first().getByRole('button', { name: 'Deny', exact: true }).click()
     const rec = await runHas('Mock: the auto-denied script is done.')
-    check(!rec.includes('Pushed to origin/dev.'), 'denying the rule lets nothing through', rec.slice(-400))
-    check(rec.includes('so OrgAI did not ask again'), 'the blocked second push is noted, not asked again', rec.slice(-400))
-    check((await page.locator(RULES_CARD).count()) === 0, 'no second card after the deny')
+    check(pushedCount(rec) === 0, 'denying lets nothing through', rec.slice(-400))
+    check((rec.match(/You denied this exact call earlier in this run/g) ?? []).length >= 2, 'the denied push is remembered: later identical pushes are not asked again', rec.slice(-600))
+    check((await page.locator(CARD).count()) === 0, 'no second allow-once card after the deny')
   }
   await endRun()
 } catch (e) {

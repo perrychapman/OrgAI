@@ -158,4 +158,18 @@ describe('MockSession orgai read allowance opt-in (cliReadsAllowedForRun)', () =
       expect(prompt).toContain(selfControlText(false))
     })
   }
+
+  it('a setup-like run (setup, MCP or Skill assistant) on a stored code project never gets the allowance', async () => {
+    for (const kind of ['work', 'setup', 'mcp-assist', 'skill-assist'] as const) {
+      const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-mock-self-')))
+      dirs.push(base)
+      const repo = join(base, 'repo')
+      mkdirSync(repo)
+      const ctx = fakeCtx({ project: project({ path: repo }), autoContinue: false, run: runSummary({ kind }) })
+      const session = (await new MockAdapter({ script: { delayMs: 0, work: [{ type: 'text', text: 'hi' }], setup: [{ type: 'text', text: 'hi' }] } }).start(ctx)) as MockSession
+      expect((session as unknown as { cliReads: boolean }).cliReads, kind).toBe(kind === 'work')
+      await session.stop()
+      await session.finished
+    }
+  })
 })
