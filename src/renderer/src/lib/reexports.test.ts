@@ -80,8 +80,8 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
     'mergeById', 'mergePendingCards'
   ],
   permissionCopy: [
-    'PERMISSION_MODE_TRADEOFF', 'REFERENCE_EFFECT', 'REFERENCE_EFFECT_TOOL', 'RULE_FORMAT_HINT',
-    'SINGLE_SLASH_REASON', 'allowedFolderDraftProblem', 'checkRuleDraft', 'collapseRules', 'droppedFolderNotice',
+    'AUTO_DENIED_LABEL', 'AUTO_DENIED_MAX', 'AUTO_DENIED_ONCE', 'PERMISSION_MODE_TRADEOFF', 'REFERENCE_EFFECT', 'REFERENCE_EFFECT_TOOL', 'RULE_FORMAT_HINT',
+    'SINGLE_SLASH_REASON', 'allowedFolderDraftProblem', 'autoDenialReason', 'checkRuleDraft', 'collapseRules', 'droppedFolderNotice',
     'droppedFolders', 'isAbsolutePath', 'isInsidePath', 'mcpServerOf', 'noRuleLine', 'normalizePath', 'parentPath',
     'pathKey', 'permissionLocation', 'permissionOffer', 'projectScopeSentence', 'referenceEffect', 'referenceLocation',
     'relativePath',

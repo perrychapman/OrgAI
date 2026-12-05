@@ -947,7 +947,12 @@ and the frontend-design skill is not vendored in `.claude/skills` (only `run-des
     maxWindowShare)`: automatic moves to the everyday tier past 80% of the weekly window, a run that reaches a plan
     limit pauses until it resets, and the five-hour share sentence appears only when a share is set.
     `PERMISSION_MODE_SHORT` (settingsCopy.ts) is the one short-name table for App General, project Permissions and the
-    permission card. `perm-settings-link` targets the `rules` section (Permissions pane, disclosure open, "Saved
+    permission card. Auto mode denial card (`request.autoModeDenial`): `permissionOffer` treats it like a reference folder
+    (Allow once and Deny only; no chips, session or project button, settings link, no-rule line or "allowed N times"); the
+    glance shows `perm-auto-denied` (fixed label plus the reason as React text through `showHidden`, wrapped; compact clamps
+    the reason to one line while folded) and Allow once has `aria-describedby` on it. Checked by `permissionCopy.test.ts`,
+    CSS read for both themes (tokens only); no component test exists, screen-reader speech and the 400-character wrap are unverified.
+    `perm-settings-link` targets the `rules` section (Permissions pane, disclosure open, "Saved
     permission rules" focused); `team-assistant-settings` (gear in the Team assistant tray) opens Permissions >
     Advanced with `team-assistant-select` focused (`lib/openProjectSettings.ts`, `PROJECT_ADVANCED_SECTIONS` in
     settingsTarget.ts). Role panel: `lib/roleModels.ts` `exactModelValue` (Exact model shows a pinned id only for a

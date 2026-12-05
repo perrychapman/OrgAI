@@ -414,15 +414,41 @@ export function referenceEffect(toolName: string): string {
  * What a card offers. A request flagged with `referenceFolder` offers Allow once and Deny only: no scope buttons, rule
  * chips or settings link, even when suggestions arrive with it.
  */
-export function permissionOffer(request: { referenceFolder?: unknown; suggestions?: readonly unknown[] }): {
+export function permissionOffer(request: { referenceFolder?: unknown; autoModeDenial?: unknown; suggestions?: readonly unknown[] }): {
   referenceFolder: string | undefined
+  /** The cleaned reason of a card OrgAI raised because the provider's auto mode blocked the call; offers Allow once and Deny only. */
+  autoDenied: string | undefined
   canScope: boolean
   showRuleChips: boolean
   showSettingsLink: boolean
 } {
   const referenceFolder = typeof request.referenceFolder === 'string' && request.referenceFolder.trim() ? request.referenceFolder : undefined
-  const canScope = !referenceFolder && (request.suggestions?.length ?? 0) > 0
-  return { referenceFolder, canScope, showRuleChips: canScope, showSettingsLink: !referenceFolder }
+  const autoDenied = autoDenialReason(request.autoModeDenial)
+  const once = !!referenceFolder || autoDenied !== undefined
+  const canScope = !once && (request.suggestions?.length ?? 0) > 0
+  return { referenceFolder, autoDenied, canScope, showRuleChips: canScope, showSettingsLink: !once }
+}
+
+/** The fixed label before the reason on a card raised for an auto mode block. */
+export const AUTO_DENIED_LABEL = 'Auto mode blocked this call'
+
+/** The sentence under the buttons of that card: Allow once is the only allow. */
+export const AUTO_DENIED_ONCE = 'Allow once runs this call one time, exactly as shown. Nothing is saved.'
+
+/** Longest reason the card shows (main already caps it; this guards a bad value). */
+export const AUTO_DENIED_MAX = 400
+
+/**
+ * The reason of `PermissionRequest.autoModeDenial` as plain one-paragraph text, or undefined when absent or blank.
+ * Part of it quotes provider text: whitespace runs collapse to one space and the length is capped; the card still
+ * renders it as React text only and makes hidden characters visible.
+ */
+export function autoDenialReason(denial: unknown): string | undefined {
+  const reason = denial && typeof denial === 'object' ? (denial as { reason?: unknown }).reason : undefined
+  if (typeof reason !== 'string') return undefined
+  const text = reason.replace(/\s+/g, ' ').trim()
+  if (!text) return undefined
+  return text.length > AUTO_DENIED_MAX ? `${text.slice(0, AUTO_DENIED_MAX - 1)}…` : text
 }
 
 /** The line a card without scope buttons shows: why no rule is offered (shell commands only), else null. */

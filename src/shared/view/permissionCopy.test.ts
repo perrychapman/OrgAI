@@ -17,6 +17,8 @@ import {
   permissionLocation,
   REFERENCE_EFFECT,
   permissionOffer,
+  autoDenialReason,
+  AUTO_DENIED_MAX,
   referenceEffect,
   referenceLocation,
   ruleChip,
@@ -80,6 +82,28 @@ describe('referenceLocation', () => {
     expect(permissionOffer({ referenceFolder: '/mnt/ref', suggestions })).toMatchObject({ referenceFolder: '/mnt/ref', canScope: false, showRuleChips: false, showSettingsLink: false })
     expect(permissionOffer({ suggestions })).toMatchObject({ referenceFolder: undefined, canScope: true, showRuleChips: true, showSettingsLink: true })
     expect(permissionOffer({ referenceFolder: '  ', suggestions }).canScope).toBe(true)
+  })
+  it('offers Allow once and Deny only for an auto mode denial, with or without maxScope or suggestions', () => {
+    const suggestions = [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Read' }] }]
+    const autoModeDenial = { reason: 'Auto mode blocked this: "no force push"' }
+    expect(permissionOffer({ autoModeDenial, suggestions })).toMatchObject({ autoDenied: autoModeDenial.reason, canScope: false, showRuleChips: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial, suggestions, maxScope: 'once' } as never)).toMatchObject({ canScope: false, showRuleChips: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial })).toMatchObject({ canScope: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial: { reason: '  ' }, suggestions })).toMatchObject({ autoDenied: undefined, canScope: true, showSettingsLink: true })
+  })
+})
+
+describe('autoDenialReason', () => {
+  it('returns plain one-paragraph text, capped', () => {
+    expect(autoDenialReason(undefined)).toBeUndefined()
+    expect(autoDenialReason({ reason: 5 })).toBeUndefined()
+    expect(autoDenialReason({ reason: 'a\n\n  b\tc ' })).toBe('a b c')
+    const long = autoDenialReason({ reason: 'x'.repeat(900) }) as string
+    expect(long).toHaveLength(AUTO_DENIED_MAX)
+    expect(long.endsWith('…')).toBe(true)
+  })
+  it('keeps markup and links as inert text', () => {
+    expect(autoDenialReason({ reason: '<b>hi</b> [x](http://e.com)' })).toBe('<b>hi</b> [x](http://e.com)')
   })
 })
 
