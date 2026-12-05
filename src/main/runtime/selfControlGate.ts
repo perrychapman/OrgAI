@@ -444,6 +444,11 @@ const STRIP_HEREDOCS_MAX_CHARS = 4 * MAX_CLI_SCAN_CHARS
 const MAX_DOLLAR_PROGRAM_CHARS = 4096
 /** Most here-documents stripDataHeredocs keeps open on one line before it leaves the text whole (B6). */
 const MAX_PENDING_HEREDOCS = 16
+/**
+ * Most here-document starts stripDataHeredocs reads in one text (review 2026-12, round 3); past it the text stays whole,
+ * so every body is scanned as commands (which refuses more, never less).
+ */
+const MAX_HEREDOCS_PER_TEXT = 256
 
 /**
  * The npm package in a word (Wave 7, cli-standalone 8.4; the published name is `orgai-cli`, owner decision 2026-11-06,
@@ -1148,6 +1153,7 @@ function dumpsEnvironmentSegment(segment: string, budget?: CliBudget): boolean {
     const start = queue[q]
     if (spendWords(budget, words.length - start)) return true
     const { at, values } = dumpProgramFrom(words, start)
+    if (values.overflow) return true
     for (const k of values) {
       if (k >= words.length || seen.has(k)) continue
       if (seen.size > MAX_PROGRAM_CANDIDATES) return true
@@ -1165,8 +1171,8 @@ function dumpsEnvironmentSegment(segment: string, budget?: CliBudget): boolean {
  * that may instead be an option's value or the program (`values`). Null when the reading runs nothing: `command -v` /
  * `-V` only print what a name is (A6: `command -v env`).
  */
-function dumpProgramFrom(words: readonly string[], start: number): { at: number | null; values: number[] } {
-  const values: number[] = []
+function dumpProgramFrom(words: readonly string[], start: number): { at: number | null; values: Candidates } {
+  const values: Candidates = []
   let at = start
   for (let guard = 0; at < words.length && guard <= words.length; guard++) {
     if (ASSIGNMENT.test(words[at])) at++
@@ -1174,10 +1180,15 @@ function dumpProgramFrom(words: readonly string[], start: number): { at: number 
       // `command` takes no option with a value (-p, -v, -V): the next word is the program, read here anyway.
       const command = stripExe(binName(words[at])) === 'command'
       at++
-      while (at < words.length && words[at].startsWith('-')) {
-        if (command && /^-[pvV]*[vV][pvV]*$/.test(words[at])) return { at: null, values }
-        if (!command) values.push(at + 1, at + 2)
-        at++
+      if (command) {
+        while (at < words.length && words[at].startsWith('-')) {
+          if (/^-[pvV]*[vV][pvV]*$/.test(words[at])) return { at: null, values }
+          at++
+        }
+      } else {
+        // Any option may take a value: both readings, with option continuation (round 3: `sudo --user root -E env`,
+        // `exec -a x -l env`). The value words themselves are not programs here; the reading stops are.
+        at = walkWrapperOptions(words, at, () => 'unknown', values)
       }
     } else {
       const lead = leadEnd(words, at)
@@ -1210,6 +1221,13 @@ function envOptionKind(word: string): 'flag' | 'value' | 'split' | 'unknown' {
     return 'unknown'
   }
   return 'flag'
+}
+
+/** envOptionKind for walkWrapperOptions: `-S` / `--split-string` (or a cluster ending in S) takes its split text as a value. */
+function envWrapperOptionKind(word: string): OptionKind {
+  const kind = envOptionKind(word)
+  if (kind === 'split') return word === '--split-string' || /^-[^-]*S$/.test(word) ? 'value' : 'flag'
+  return kind
 }
 
 /** dumpsEnvironmentSegment for the program at words[at]. */
@@ -2126,7 +2144,6 @@ const WRAPPERS: readonly string[] = ['command', 'exec', 'nohup', 'time', 'builti
 /** Wrapper options that take the next word as their value, beyond the shared `-n -p -c -u -I -L -P`. */
 const WRAPPER_VALUE_OPTIONS: Readonly<Record<string, RegExp>> = {
   exec: /^-a$/,
-  stdbuf: /^-[ioe]$/,
   sudo: /^-[gCDhrtTUR]$/,
   doas: /^-C$/
 }
@@ -2143,6 +2160,23 @@ const WRAPPER_OWN_VALUE_OPTIONS: Readonly<Record<string, RegExp | null>> = {
 }
 
 /**
+ * Round 3: stdbuf's options as getopt reads them. Its value options are -i, -o and -e only (and --input / --output /
+ * --error): a letter of a cluster that is one takes the rest of the word (`-oL` is `-o L`, so `stdbuf -oL make security`
+ * runs make) or, at the end, the next word. A letter or long name it does not know is 'unknown'.
+ */
+function stdbufOptionKind(word: string): OptionKind {
+  if (word.startsWith('--')) {
+    if (/^--(?:input|output|error)$/.test(word)) return 'value'
+    return /^--(?:(?:input|output|error)=.*|help|version)$/s.test(word) ? 'flag' : 'unknown'
+  }
+  for (let j = 1; j < word.length; j++) {
+    if ('ioe'.includes(word[j])) return j === word.length - 1 ? 'value' : 'flag'
+    return 'unknown'
+  }
+  return 'unknown'
+}
+
+/**
  * Review 2026-12, A: an option word takes the next word as its value when `takesValue` says so for it, or when it is a
  * short cluster (`-Eu`, `-iu`, `-vs`, `-ca`) whose last letter is such an option. A letter inside a cluster that takes
  * an attached value (`-uP`) is not modelled: callers read the value word as a program candidate too (fail closed).
@@ -2150,6 +2184,85 @@ const WRAPPER_OWN_VALUE_OPTIONS: Readonly<Record<string, RegExp | null>> = {
 function takesClusterValue(word: string, takesValue: (option: string) => boolean): boolean {
   if (takesValue(word)) return true
   return /^-[A-Za-z0-9]{2,}$/.test(word) && takesValue(`-${word.slice(-1)}`)
+}
+
+/**
+ * How a wrapper reads one of its option words: 'value' takes the next word, 'flag' does not, 'unknown' may or may not
+ * (both readings are taken).
+ */
+type OptionKind = 'flag' | 'value' | 'unknown'
+
+/** Word indices that may be a segment's program besides the program word; `overflow` set when some were dropped (fail closed). */
+type Candidates = number[] & { overflow?: boolean }
+
+/**
+ * The options of one wrapper from words[from] (review 2026-12, round 3: option continuation). Words starting with `-`
+ * (and words `skip` accepts, env's assignments) are its options until `--`, which ends them. A 'value' option skips its
+ * value, which goes to `candidates` (fail closed when the table is wrong); after an 'unknown' option the reading where it
+ * took a value goes on from two words on, with the same table, and where that reading stops is a candidate too (so
+ * `sudo --user root -E orgai` and `stdbuf --output 0 -- orgai` reach `orgai`, not `-E` / `--`). Returns where the main
+ * reading stops (the program word, at most words.length).
+ *
+ * Linear: every reading from a word follows the same path, so each word's stop is computed once (`ends`) and a reading
+ * that meets a word already walked takes its stop. With `candidates` undefined only the main reading is walked.
+ */
+function walkWrapperOptions(
+  words: readonly string[],
+  from: number,
+  kindOf: (word: string) => OptionKind,
+  candidates?: Candidates,
+  skip?: (word: string) => boolean
+): number {
+  const ends = new Map<number, number>()
+  const forks: number[] = []
+  const walk = (k: number): number => {
+    const path: number[] = []
+    let p = k
+    let end: number
+    for (;;) {
+      const known = ends.get(p)
+      if (known !== undefined) {
+        end = known
+        break
+      }
+      const w = words[p]
+      if (w === undefined) {
+        end = Math.min(p, words.length)
+        break
+      }
+      if (skip?.(w)) {
+        path.push(p++)
+        continue
+      }
+      if (!w.startsWith('-')) {
+        end = p
+        break
+      }
+      path.push(p)
+      if (w === '--') {
+        end = p + 1
+        break
+      }
+      const kind = kindOf(w)
+      if (kind === 'value') {
+        if (p + 1 < words.length) candidates?.push(p + 1)
+        p += 2
+        continue
+      }
+      if (kind === 'unknown' && candidates && p + 2 < words.length) {
+        // A continuation reading may fork again (`sudo --frob a --frob b -E orgai`); `command -p time -p ...` would chain
+        // forks through the whole segment from every wrapper, so past MAX_PROGRAM_CANDIDATES the caller fails closed.
+        if (forks.length < MAX_PROGRAM_CANDIDATES) forks.push(p + 2)
+        else candidates.overflow = true
+      }
+      p++
+    }
+    for (const q of path) ends.set(q, end)
+    return end
+  }
+  const main = walk(from)
+  if (candidates) for (let f = 0; f < forks.length; f++) candidates.push(walk(forks[f]))
+  return main
 }
 
 /**
@@ -2297,7 +2410,7 @@ const MAX_PROGRAM_CANDIDATES = 64
  * (env, command, exec, nohup, time, npx, npm exec...). `skippedValues`, when given, collects the indices of words read
  * as a wrapper option's value: wordsRunCli checks those as programs too (fail closed when a flag was read as taking one).
  */
-function programIndex(words: readonly string[], skippedValues?: number[], start = 0): number {
+function programIndex(words: readonly string[], skippedValues?: Candidates, start = 0): number {
   let i = start
   const extra: LeadExtra | undefined = skippedValues ? { values: skippedValues, bracketsDone: false } : undefined
   // Every branch that continues moves past at least one word, so this ends; a fixed cap here let `env env ... orgai`
@@ -2319,34 +2432,21 @@ function programIndex(words: readonly string[], skippedValues?: number[], start 
     const is = (n: string): boolean => names.includes(n)
     const nextIs = (...ns: string[]): boolean => ns.some((n) => nextNames.includes(n))
     if (is('env')) {
-      i++
-      while (i < words.length && (words[i].startsWith('-') || ASSIGNMENT.test(words[i]))) {
-        // `env -u NAME` / `env -C dir` take a value, and so does a cluster ending in one (`env -iu NAME`; review 2026-12, A).
-        // Option clusters (A): the value is read as a program too, and after a flag so is the word after a possible value.
-        if (words[i].startsWith('-')) {
-          if (takesClusterValue(words[i], (o) => /^-[uCSP]$/.test(o) || /^--(?:unset|chdir|split-string)$/.test(o))) {
-            i++
-            if (i < words.length) skippedValues?.push(i)
-          } else if (i + 2 < words.length) skippedValues?.push(i + 2)
-        }
-        i++
-      }
+      // env's options as getopt reads them (envOptionKind: `-u`, `-C`, `-P`, `-L`, `-U` and a cluster ending in one take
+      // a value, `-S` its split text, which envSplitText reads); assignments are skipped; an option env does not know is
+      // read both ways, with option continuation (round 3: `env -U u -i orgai`, `env -L 0 -- orgai`).
+      i = walkWrapperOptions(words, i + 1, envWrapperOptionKind, skippedValues, (w) => ASSIGNMENT.test(w))
       continue
     }
     const wrapper = WRAPPERS.find(is)
     if (wrapper !== undefined) {
-      i++
-      // Options of the wrapper (and a value after nice -n, exec -a, stdbuf -o, sudo -g, ...; review round 5).
+      // Options of the wrapper (and a value after nice -n, exec -a, stdbuf -o, sudo -g, ...; review round 5). Every other
+      // option may take a value too (A: `sudo --user root orgai`), with option continuation (round 3).
       const own = Object.hasOwn(WRAPPER_OWN_VALUE_OPTIONS, wrapper) ? WRAPPER_OWN_VALUE_OPTIONS[wrapper] : undefined
       const extra = WRAPPER_VALUE_OPTIONS[wrapper]
       const takesValue = (o: string): boolean => (own !== undefined ? own !== null && own.test(o) : /^-(?:n|p|c|u|I|L|P)$/.test(o) || extra?.test(o) === true)
-      while (i < words.length && words[i].startsWith('-')) {
-        if (takesClusterValue(words[i], takesValue)) {
-          i++
-          if (i < words.length) skippedValues?.push(i)
-        } else if (i + 2 < words.length) skippedValues?.push(i + 2) // A: `sudo --user root orgai`, `stdbuf --output 0 x`
-        i++
-      }
+      const kindOf = wrapper === 'stdbuf' ? stdbufOptionKind : (w: string): OptionKind => (takesClusterValue(w, takesValue) ? 'value' : 'unknown')
+      i = walkWrapperOptions(words, i + 1, kindOf, skippedValues)
       continue
     }
     if (is('timeout')) {
@@ -2431,8 +2531,9 @@ function programReadings(words: readonly string[], budget?: CliBudget): ProgramR
   for (let q = 0; q < queue.length; q++) {
     const start = queue[q]
     if (spendWords(budget, words.length - start)) return null
-    const values: number[] = []
+    const values: Candidates = []
     const at = programIndex(words, values, start)
+    if (values.overflow) return null
     out.push({ start, at })
     for (const k of values) {
       if (k >= words.length || seen.has(k)) continue
@@ -2465,24 +2566,58 @@ function scriptCommandTexts(words: readonly string[]): string[] {
   return out
 }
 
-/** The text `env -S` / `--split-string` splits into words, joined with the words after it; null without one. */
-function envSplitText(words: readonly string[]): string | null {
+/** Most `env -S` texts envSplitText returns for one segment; past it the caller fails closed (round 3). */
+const MAX_ENV_SPLIT_TEXTS = 8
+
+/**
+ * The texts `env -S` / `--split-string` splits into words, each joined with the words after it. env's options before it
+ * are read as getopt does (envOptionKind, review 2026-12 round 3: `env -iu X -S '...'`, `env -0u X -S`, `env -iC / -S`):
+ * a value option skips one word, and an option env does not know is read both ways, so every reachable `-S` counts.
+ * Null when there are more than MAX_ENV_SPLIT_TEXTS or the option reads pass a linear amount of work (the caller fails
+ * closed).
+ */
+function envSplitText(words: readonly string[]): string[] | null {
+  const out: string[] = []
+  let visits = 0
   for (let i = 0; i < words.length; i++) {
     if (stripExe(binName(words[i])) !== 'env') continue
-    for (let j = i + 1; j < words.length && words[j].startsWith('-'); j++) {
+    // Some reading of env's options gets to words[j] when reach has j; the walk ends past the furthest one.
+    const reach = new Set<number>([i + 1])
+    let furthest = i + 1
+    for (let j = i + 1; j <= furthest && j < words.length; j++) {
+      // `env -u env -u env ...` would read the same options from every env: past a linear amount of work, fail closed.
+      if (++visits > 4 * words.length + 64) return null
+      if (!reach.has(j)) continue
       const w = words[j]
-      let value: string | undefined
-      let after = j + 1
-      if (w === '-S' || w === '--split-string') {
-        value = words[j + 1]
-        after = j + 2
-      } else if (w.startsWith('--split-string=')) value = w.slice('--split-string='.length)
-      else if (/^-[^-]*S/.test(w)) value = w.slice(w.indexOf('S') + 1) || words[(after = j + 2) - 1]
-      if (value !== undefined) return [value, ...words.slice(after)].join(' ')
-      if (/^-[uC]$/.test(w) || /^--(?:unset|chdir)$/.test(w)) j++
+      if (w === '--' || !w.startsWith('-')) continue
+      const kind = envOptionKind(w)
+      if (kind === 'split') {
+        let value: string | undefined
+        let after = j + 1
+        if (w === '--split-string') {
+          value = words[j + 1]
+          after = j + 2
+        } else if (w.startsWith('--split-string=')) value = w.slice('--split-string='.length)
+        else if (w.startsWith('--')) value = undefined
+        else {
+          value = w.slice(w.indexOf('S') + 1)
+          if (!value) {
+            value = words[j + 1]
+            after = j + 2
+          }
+        }
+        if (value !== undefined) {
+          if (out.length >= MAX_ENV_SPLIT_TEXTS) return null
+          out.push([value, ...words.slice(after)].join(' '))
+        }
+        continue
+      }
+      if (kind !== 'value') reach.add(j + 1)
+      if (kind !== 'flag') reach.add(j + 2)
+      furthest = Math.max(furthest, kind === 'flag' ? j + 1 : j + 2)
     }
   }
-  return null
+  return out
 }
 
 /** Indices of inline-code operands (`node -e '...'`, `python3 -c '...'`) that must not be read as script paths or package runner args. */
@@ -2613,8 +2748,9 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
     }
   }
   // `env -S 'X=1 prog' args`: the split string is a command text of its own (assignments included).
-  const split = envSplitText(words)
-  if (split !== null) {
+  const splits = envSplitText(words)
+  if (splits === null) return (budget.limited = true)
+  for (const split of splits) {
     if (depth >= MAX_NEST) return (budget.limited = true)
     if (textRunsCli(split, depth + 1, budget, check)) return true
   }
@@ -3459,6 +3595,8 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
   for (const seg of cliSegments(text)) {
     const words = segmentWords(seg.text)
     const program = words[programIndex(words)]
+    // The B4 guard of wordsRunCli, before the group-glob reading too (round 3): a long `$` program word is unchecked.
+    if (program && program.length > MAX_DOLLAR_PROGRAM_CHARS && program.includes('$')) return (budget.limited = true)
     if (program && hasShellGlobGroup(program)) {
       // A group glob that may stand for either name is read as the custodian (the files text); both refuse.
       if (wordMayBe(program, SECURITY)) return secretHit(budget)
@@ -3943,6 +4081,11 @@ interface HeredocFrame {
   subStart: number
   /** Open `(` inside this frame (subshells, process substitutions). */
   depth: number
+  /**
+   * heredocEligible's answer for the command outside this `$(` (round 3): it cannot change while the frame is open, so
+   * it is read once per frame rather than once per here-document (each read copied the whole outer command).
+   */
+  outerMessage?: boolean
 }
 
 /** The first word of a command text (assignments and leaders skipped), or null when it is not a plain name. */
@@ -3986,7 +4129,12 @@ function heredocEligible(text: string, frames: readonly HeredocFrame[], op: numb
   }
   // `git commit -m "$(cat <<'EOF' ... EOF)"`: only plain cat, one level deep, as a git / gh message value.
   if (frames.length !== 2 || cmd.name !== 'cat' || cmd.words.length !== 1) return false
-  const outerText = text.slice(frames[0].cmdStart, f.subStart)
+  f.outerMessage ??= outerIsMessage(text.slice(frames[0].cmdStart, f.subStart))
+  return f.outerMessage
+}
+
+/** Is the command text before a `$(` a git / gh message command ending in a message option? (heredocEligible) */
+function outerIsMessage(outerText: string): boolean {
   if (!MESSAGE_OPTION_TAIL.test(outerText)) return false
   const outer = commandName(outerText)
   if (!outer) return false
@@ -4029,6 +4177,7 @@ export function stripDataHeredocs(text: string): string {
   const frames: HeredocFrame[] = [{ cmdStart: 0, quote: null, subStart: -1, depth: 0 }]
   let pending: { delim: string; dash: boolean; quoted: boolean; op: number; eligible: boolean }[] = []
   const cut: { start: number; end: number }[] = []
+  let starts = 0
   for (let i = 0; i < text.length; i++) {
     const f = frames[frames.length - 1]
     const ch = text[i]
@@ -4126,7 +4275,8 @@ export function stripDataHeredocs(text: string): string {
       if (!HEREDOC_DELIMITER.test(delim)) return text
       // Each here-document start reads its command's text so far, and each pending one its line: past a few on one line
       // the text stays whole (B6, measured 220 s for 64,000 starts on one line).
-      if (pending.length >= MAX_PENDING_HEREDOCS) return text
+      // Round 3: the line cap resets at each newline, so the whole text has a cap of its own too.
+      if (pending.length >= MAX_PENDING_HEREDOCS || ++starts > MAX_HEREDOCS_PER_TEXT) return text
       pending.push({ delim, dash, quoted, op: i, eligible: heredocEligible(text, frames, i) })
       i = j - 1
       continue

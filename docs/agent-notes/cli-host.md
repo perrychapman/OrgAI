@@ -865,6 +865,29 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   matchers refused refused". Not audited for backtracking (an open item): the regexes of `CUSTODIAN_CODE`, glob
   matching, `encodedCommandTexts` and `referenceDirectories.ts` (whose here-document handling is already known to grow
   faster than linear, above).
+- Self-control gate: option continuation, env -S options, here-document cost (review 2026-12, round 3). Measured open
+  before this change (each answered null): `sudo --user root -- orgai ...`, `sudo --user root -E orgai ...`,
+  `stdbuf --output 0 -- orgai ...`, `stdbuf --output 0 -e0 orgai ...`, `env -L 0 -- orgai ...`, `env -U u -i orgai
+  ...`, the listings `sudo --user root -E env` and `exec -a x -l env`, and `env -iu X -S '...'`, `env -0u X -S '...'`,
+  `env -iC / -S '...'`. Continuation rule (`walkWrapperOptions`, used by `programIndex` for env and every wrapper and by
+  `dumpProgramFrom`): after an option the table does not explain, the reading where it took a value goes on from two
+  words on; when that word is an option or `--` it keeps reading options with the same wrapper's table (a value option
+  skips its value, `--` ends the options) instead of taking `-E` / `--` as the program, and where each reading stops is
+  a candidate. A continuation reading forks again at its own unknown options; past 64 forks in one wrapper's options
+  the segment fails closed (unchecked), so the cost stays linear (`command -p time -p ...` repeated would otherwise
+  chain forks from every wrapper). env's CLI-side options now come from `envOptionKind` (adds `-L`, `-U`; known flags
+  such as `-i` no longer fork), and `envSplitText` reads env's options the same way before `-S` (a value option skips
+  one word, an unknown one both ways, at most 8 split texts and a linear amount of work, else fail closed). stdbuf has
+  its own option kinds (`-i`, `-o`, `-e` and their long forms; `-oL` is `-o L`), so `stdbuf -oL make security` is no
+  longer refused as secret access. The 4 KB `$` program-word guard now runs before the group-glob reading too.
+  Here-documents in one `$( ... )`: before this change `heredocEligible` copied and tested the whole outer command
+  again for every `cat <<A` inside it, and the 16-per-line cap reset at each newline. Measured (author's Windows
+  machine, Node 22.22, one run each, before -> after): `git commit <128 KB of "x "> -m "$(` plus 10,000 `\ncat
+  <<A\nA` (228 KB) 62 s -> 0.05 s for the whole gate call (59 s of it in `stripDataHeredocs`); the same with 600 KB and
+  40,000 (1 MB, `stripDataHeredocs` alone) 1,161 s -> 0.05 s. Now the outer check is computed once per `$(` frame (kept on the frame) and a text has at most 256
+  here-document starts (past them it is left whole, so the bodies are scanned as commands: refuses more, never less).
+  Checked by `selfControlGate.test.ts` "continues a wrapper option reading", "reads env options before -S", "gives
+  stdbuf its own value options", "reads hostile texts at the size limit within a bound".
 - Self-control gate: known limits (owner direction 2026-12: the gate is a speed bump, not a boundary). It reads command
   text; it does not run it. Not seen, one example each: an option that takes a value on a wrapper the gate has no
   option table for is read as a flag, so its value is read as the program (`xargs -a file orgai ...`; also `caffeinate
@@ -875,3 +898,5 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   the host see the peer; not on Windows), the child environment scrub (`childEnv.ts`: an agent's shell gets no control,
   data-folder or vault variables) and the normal permission flow (mode, rules, cards), which still decides every command
   the gate lets through. The desktop app has no socket at all (cli-standalone-default.md).
+  Backlog (one line each, unchecked):
+  - PowerShell `si` / `ni` / `Set-Content` on `env:ELECTRON_RUN_AS_NODE` are not matched by the Set-Item rule (unchecked whether another rule catches them).
