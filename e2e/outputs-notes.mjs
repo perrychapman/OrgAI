@@ -269,7 +269,10 @@ async function textFlow(label) {
   check(await until(async () => (await notesOf(await idOfKind('markdown'))).length === 1), `${label}: the note was saved`)
   const n = (await notesOf(await idOfKind('markdown')))[0]
   check(n.anchor.type === 'text' && n.anchor.quote === 'quick brown fox' && n.status === 'open', `${label}: a text anchor with the quote`, JSON.stringify(n.anchor))
-  check(/Note added\./.test(await liveText()), `${label}: "Note added." is spoken`, await liveText())
+  // The note shows in the store (main) as soon as noteAdd writes it; the sentence is spoken when the renderer's await on that
+  // call resumes and React renders it (in the pane, one animation frame later). A slow window (windows-latest, 10 ms after
+  // "the note was saved") can read the region in between, so wait for the speech instead of reading it once.
+  check(await until(async () => /Note added\./.test(await liveText()), 3000), `${label}: "Note added." is spoken`, await liveText())
   const mark = detail().locator('mark.output-note-mark[data-status=open]')
   check(await until(async () => (await mark.count()) >= 1), `${label}: the source view marks the range (open)`)
   const markFacts = await mark.first().evaluate((el) => ({ text: el.textContent, deco: getComputedStyle(el).textDecorationLine, tab: el.tabIndex }))
