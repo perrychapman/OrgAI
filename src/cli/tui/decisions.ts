@@ -106,6 +106,11 @@ export function secretSlotsFor(card: TrayCard): SecretSlotView[] {
 
 // ---------- Bindings ----------
 
+/** True when the card offers Allow once and Deny only: main's `maxScope` is 'once' or an `autoModeDenial` is present. */
+function onceOnly(c: { maxScope?: unknown; autoModeDenial?: unknown }): boolean {
+  return c.maxScope === 'once' || (c.autoModeDenial !== undefined && c.autoModeDenial !== null)
+}
+
 /**
  * What "Always allow for project" would do on a permission card, as one sentence, or undefined when the card cannot
  * offer it: main's `maxScope` is below 'project' (restricted runs, reference folders) or no mode of the project would
@@ -113,7 +118,7 @@ export function secretSlotsFor(card: TrayCard): SecretSlotView[] {
  */
 function projectSentence(card: Extract<TrayCard, { kind: 'permission' }>): string | undefined {
   const c = card.card
-  if (c.maxScope === 'once' || c.maxScope === 'session') return undefined
+  if (onceOnly(c) || c.maxScope === 'session') return undefined
   if (!permissionOffer(c).canScope) return undefined
   const s = projectScopeSentence(Array.isArray(c.suggestions) ? c.suggestions : undefined, card.projectMode)
   return s ? oneText(s, 400) : undefined
@@ -124,7 +129,9 @@ export function bindingsFor(card: TrayCard): TrayBinding[] {
     case 'permission': {
       const offer = permissionOffer(card.card)
       const out: TrayBinding[] = [{ key: 'y', label: 'Allow once', act: 'allow-once' }]
-      if (offer.canScope) out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
+      // Main's maxScope 'once' (a reference folder, or the provider's auto mode blocked the call) offers no wider scope,
+      // whatever suggestions the card still carries.
+      if (offer.canScope && !onceOnly(card.card)) out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
       // "Always allow" only when it saves or switches something (what the desktop card shows; src/shared/view/permissionCopy.ts).
       if (projectSentence(card)) out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
       out.push({ key: 'n', label: 'Deny', act: 'deny', text: 'optional' })
@@ -370,9 +377,16 @@ function permissionLines(card: Extract<TrayCard, { kind: 'permission' }>, full =
     else out.push(`Tool: ${oneText(tool, 80)}${Object.keys(o).length ? ` ${text(inputText(c.input, full))}` : ''}`)
   }
   const offer = permissionOffer(c)
+  // The provider's auto mode blocked this call: the reason is OrgAI's own wording quoting the provider's note. Untrusted
+  // text, so one sanitised line. Only Allow once and Deny are offered, and nothing is saved.
+  const denial = (c as { autoModeDenial?: { reason?: unknown } }).autoModeDenial
+  const denialReason = denial && typeof denial === 'object' && typeof denial.reason === 'string' ? oneText(denial.reason, 400) : ''
+  if (denialReason) out.push(`Auto mode: ${denialReason}`)
   if (offer.referenceFolder) {
     out.push(text(referenceLocation(offer.referenceFolder).label))
     out.push(referenceEffect(tool))
+  } else if (onceOnly(c)) {
+    if (denialReason) out.push('Only Allow once or Deny: nothing is saved.')
   } else if (offer.showRuleChips) {
     const labels = Array.isArray(c.ruleLabels) ? c.ruleLabels.filter((l) => typeof l === 'string') : []
     for (const l of labels) {

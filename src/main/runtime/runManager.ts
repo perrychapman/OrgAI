@@ -119,6 +119,8 @@ import {
 
 /** Longest list a run.liveChange event carries (deferred roles, notes, grants). */
 const LIVE_CHANGE_LIST_MAX = 50
+/** PermissionRequest.autoModeDenial.reason: at most this many characters (clampText ends a longer one with an ellipsis). */
+const AUTO_MODE_DENIAL_REASON_MAX = 400
 /** run.liveChange `what` when the run's applier never looked at the change (still starting, or it threw). */
 const coarseWhat = (change: HostProjectChange): LiveChangeWhat[] =>
   change.kind === 'mcp' ? ['mcpServers'] : change.kind === 'skills' ? ['skills'] : change.kind === 'orgChart' ? ['orgChart'] : ['orgChart', 'grants']
@@ -5281,6 +5283,16 @@ export class RunManager {
       delete request.suggestions
       delete request.ruleLabels
     } else if ('referenceFolder' in request) delete request.referenceFolder
+    // The provider's auto mode blocked this exact call and the adapter asks the user instead: Allow once and Deny only.
+    // The reason is untrusted text (it quotes the provider's note): one line, no control or bidi characters, at most 400.
+    // Anything but { reason: non-empty string } with something printable left is dropped and the card is an ordinary one.
+    const denial: unknown = request.autoModeDenial
+    const denialReason = denial && typeof denial === 'object' && !Array.isArray(denial) ? clampText((denial as { reason?: unknown }).reason, AUTO_MODE_DENIAL_REASON_MAX) : ''
+    if (denialReason) {
+      request.autoModeDenial = { reason: denialReason }
+      delete request.suggestions
+      delete request.ruleLabels
+    } else if ('autoModeDenial' in request) delete request.autoModeDenial
     // Fields only RunManager may set: drop whatever an adapter sent.
     delete request.quickReadOnly
     delete request.maxScope
@@ -5295,7 +5307,7 @@ export class RunManager {
     request.requestedAt = Date.now()
     const quick = active.summary.quick
     if (quick && !quick.allowEdits && isQuickWriteTool(request.toolName)) request.quickReadOnly = true
-    if (request.referenceFolder) request.maxScope = 'once'
+    if (request.referenceFolder || request.autoModeDenial) request.maxScope = 'once'
     else if (this.isRestricted(active.summary)) request.maxScope = 'session'
     if (quick) {
       request.workingFolder = quick.folder
@@ -5322,7 +5334,7 @@ export class RunManager {
    * call no rule covers (allowCounter.ts allowCountKey).
    */
   private allowCounterKey(s: RunSummary, request: PermissionRequest): string | null {
-    if (!this.options.dataDir || isVirtualProjectId(s.projectId) || s.quick || request.referenceFolder) return null
+    if (!this.options.dataDir || isVirtualProjectId(s.projectId) || s.quick || request.referenceFolder || request.autoModeDenial) return null
     return allowCountKey(request.toolName, request.input, request.suggestions)
   }
 
@@ -5353,9 +5365,10 @@ export class RunManager {
     // save rules into it. Narrow to the session here so every adapter is covered.
     let narrowed: PermissionDecision =
       decision?.behavior === 'allow' && decision.scope === 'project' && this.isRestricted(active.summary) ? { ...decision, scope: 'session' } : decision
-    // A call that touches a reference folder is allowed once at most: never a session or project grant.
-    if (pending.request.referenceFolder && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
-      log.info(`Narrowed a ${narrowed.scope} grant to once: the call touches a reference folder`)
+    // A call that touches a reference folder, or that the provider's auto mode blocked, is allowed once at most: never a
+    // session or project grant (nothing is saved: no rules, no folders, no mode switch).
+    if ((pending.request.referenceFolder || pending.request.autoModeDenial) && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
+      log.info(`Narrowed a ${narrowed.scope} grant to once: ${pending.request.autoModeDenial ? 'the provider\'s auto mode blocked the call' : 'the call touches a reference folder'}`)
       narrowed = { ...narrowed, scope: 'once' }
     }
     if (isQuickSessionEditGrant(active.summary, pending.request, narrowed) && !active.quickSessionEdits) {
