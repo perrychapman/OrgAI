@@ -8,7 +8,7 @@ import { PREVIEW_BUSY, queuedHeavy } from '../outputs/heavyQueue'
 import { neutraliseUserMarker } from '../outputs/revise'
 import { isNetworkPath } from '../quick/scratch'
 import { GUARDED_REASONS, guardedReadState, openGuardedFile, type ProtectedDeepCache } from './contextPack'
-import { callerRole, pathProblem, toolRuleDenial, WRITE_RULE_SENTENCES, type ReadDocumentCaller, type ReadRuleSources } from './documentAccess'
+import { callerRole, canonicalPath, pathProblem, toolRuleDenial, WRITE_RULE_SENTENCES, type ReadDocumentCaller, type ReadRuleSources } from './documentAccess'
 import { readControlProtectedPaths } from './selfControlGate'
 import { matchOptionsFor, matchingRule } from './ruleMatch'
 import { ROOT_AGENT_ID, isSetupLikeRun, type RuntimeContext } from './types'
@@ -227,8 +227,14 @@ async function writeGate(ctx: EditCtx, caller: ReadDocumentCaller, real: string,
   if (EDIT_ALLOW_RULE_TOOLS.some((t) => matchingRule(t, {}, rules, opts) !== undefined)) return null
   if (sessionAllowed.has(ctx)) return null
   if (mode === 'dontAsk') return EDIT_SENTENCES_ACCESS.dontAsk
-  const rel = path.relative(ctx.project.path, real)
-  const shownPath = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : real
+  // `real` is the file's real path; the project folder may be written through a link or a Windows 8.3 short name
+  // (macOS /var -> /private/var, CI's RUNNER~1), so relate it to the folder as written and to its canonical spelling.
+  const inside = (root: string | null): string | null => {
+    if (!root) return null
+    const rel = path.relative(root, real)
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null
+  }
+  const shownPath = inside(ctx.project.path) ?? inside(canonicalPath(ctx.project.path)) ?? real
   const names = opNames(operations)
   let decision: Awaited<ReturnType<RuntimeContext['requestPermission']>>
   try {
