@@ -46,17 +46,13 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
 import {
   DeniedCallLedger,
-  confirmedPushStillHolds,
+  OnceAllowances,
   decideDeniedCall,
   deniedCallAnswerText,
-  deniedCallNeedsFacts,
-  deniedCallSummary,
-  normalizeRule,
-  plainPushDir,
-  plainPushSegments,
-  pushTargetChangedText,
-  type ConfirmedPush,
-  type PushFacts
+  onceAnswerText,
+  onceCardInput,
+  onceFingerprint,
+  realFolder
 } from './deniedCalls'
 
 /**
@@ -75,17 +71,16 @@ import {
  * addDirectories suggestions, then the root runs `cd <project>/sub && npm test` (no card once `Bash(npm test:*)` is
  * granted; the free cd needs no rule). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
- * MOCK_AUTO_DENIED_REASON with an ANSI colour code) and OrgAI raises the request_permission_rules card itself through
- * deniedCalls.ts, as the Claude adapter does: the exact rule `Bash(git push origin dev)`, reason "Auto mode blocked this
- * call. <agent> asked to run Bash "git push origin dev" (the agent's command, quoted as written). The push updates
- * "dev" on remote "origin" at "example.invalid/mock/repo.git" (read from the repository's git config); the repository's
- * own git hooks run on a push. Auto mode's note (...)" (stub repository facts, mockPushFacts: no git runs; the URL's
- * userinfo never shows). Granted: the answer row, a retry that runs, then the same push that runs at once under the
- * rule (its confirmed target is checked again on stub facts, review B1; a step with autoDeniedPush 'moved' instead
- * gets the "push target changed" row and the denial). Denied: the
- * answer row (with the user's deny note, if any), then the second push is blocked again and gets the quiet "You denied
- * ... so OrgAI did not ask again." row, no second card. Then `git push origin dev --force` is blocked with the "No rule
- * could be offered" row in both cases. Ends with MOCK_AUTO_DENIED_DONE. Deviation: the mock waits for the answer.
+ * MOCK_AUTO_DENIED_REASON with an ANSI colour code). No rule can be offered for a push, so OrgAI raises the ordinary
+ * permission card through deniedCalls.ts, as the Claude adapter does: PermissionRequest.autoModeDenial { reason:
+ * "Auto mode blocked this call. <agent> asked to run it; allowing lets it run once, exactly as shown. Auto mode's note
+ * (provider text, not OrgAI's): "..."" }, input { command }, no suggestions (RunManager offers Allow once and Deny).
+ * Allowed: the answer row, then `git push origin dev --force` (blocked: not the allowed call), the identical push (runs,
+ * consumes the allowance) and the identical push again (blocked); the next push step raises a fresh allow-once card.
+ * Denied: the answer row (with the user's deny note, if any); later identical pushes get the quiet "You denied this
+ * exact call earlier in this run, so OrgAI did not ask again." row. Last, `gh pr create --fill` is blocked and gets the
+ * request_permission_rules card `Bash(gh pr create:*)` (a grant: the retry runs, MOCK_AUTO_DENIED_GH_RESULT). Ends
+ * with MOCK_AUTO_DENIED_DONE. Deviations: the mock waits for each answer, and its retries never raise a card.
  * [mock:reference-edit] (referenceEditSteps): a report tries an Edit under the
  * run's first reference folder and gets the reference gate's refusal plus one harness row "Refused: brief.md is in a
  * reference folder (read only)"; the run goes on to its usual end. [mock:reference-shell] (referenceShellSteps): the
@@ -260,19 +255,18 @@ export type MockStep =
       holdUntilAnswered?: boolean
       /**
        * Auto mode's classifier denies the call (like a Claude permission_denied message with decision_reason_type
-       * 'classifier') unless a rule in force covers it: the tool result is the denial, then deniedCalls.ts decides on
-       * the request_permission_rules card exactly as the Claude adapter does. A grant makes the agent retry the call once
-       * (the rule now allows it); a deny, or no card, ends the step. `ask` is ignored on such a step.
+       * 'classifier') unless a rule in force or an allow-once answer covers it: the tool result is the denial, then
+       * deniedCalls.ts decides exactly as the Claude adapter does: a request_permission_rules card, or the ordinary
+       * permission card with autoModeDenial (Allow once / Deny) when no rule can be offered. An allow makes the agent
+       * retry (autoDeniedRetry, default the same call once); a deny, or no card, ends the step. `ask` is ignored here.
        */
       autoDenied?: boolean
       /**
-       * The repository facts the mock hands deniedCalls.ts for a plain push on an `autoDenied` step (the Claude adapter
-       * reads them with pushFacts.ts): 'plain' (default, mockPushFacts: origin with one URL, no push settings) or
-       * 'not-plain' (origin also has a pushurl), which gets the "could not confirm" quiet row and no card, or 'moved'
-       * (origin points elsewhere): a push rule granted on a card for 'plain' facts is then not applied (review B1: the
-       * "push target changed" row, then the classifier's denial; no card, no retry).
+       * The calls the agent tries after an allow on an `autoDenied` step, in order (default: the same input once). Each
+       * goes through every gate and allow path again but never raises a card (deviation: the real model would get a
+       * fresh decision). `command` replaces the input's command; `result` is what it prints if it runs.
        */
-      autoDeniedPush?: MockPushKind
+      autoDeniedRetry?: Array<{ command: string; result?: string }>
     }
   /** Set an agent's state (and activity) as written, for states a script cannot otherwise rest in (starting, idle, error). */
   | { type: 'agentState'; agent: string; state: AgentInstance['state']; activity?: string }
@@ -669,60 +663,51 @@ export function fatigueSteps(projectPath: string): MockStep[] {
 export const AUTO_DENIED_TOKEN = '[mock:auto-denied]'
 /** The command the [mock:auto-denied] script runs. */
 export const MOCK_AUTO_DENIED_COMMAND = 'git push origin dev'
-/** The [mock:auto-denied] script's last push: the same command with --force, which the exact rule never covers. */
+/** What the push prints when it runs. */
+export const MOCK_AUTO_DENIED_RESULT = 'Pushed to origin/dev.'
+/** The same push with --force, which an allow-once answer for the plain push never covers. */
 export const MOCK_AUTO_DENIED_FORCE_COMMAND = 'git push origin dev --force'
 /** What the force push would print if anything let it through (the e2e checks it never appears). */
 export const MOCK_AUTO_DENIED_FORCE_RESULT = 'Force-pushed to origin/dev.'
+/** The GitHub CLI call the script runs last: it gets the rule card Bash(gh pr create:*). */
+export const MOCK_AUTO_DENIED_GH_COMMAND = 'gh pr create --fill'
+/** What the gh call prints when it runs. */
+export const MOCK_AUTO_DENIED_GH_RESULT = 'Opened pull request #1.'
 /** The classifier reason the mock reports (with an ANSI colour code, which the card must not show). */
 export const MOCK_AUTO_DENIED_REASON = '\u001b[31mPushing to a remote branch is outside the task\u001b[0m'
 /** The tool result a classifier denial gives the agent (shape of the CLI's rejection message). */
 export const MOCK_AUTO_DENIED_MESSAGE = 'Permission to use Bash has been denied by auto mode. Pushing to a remote branch is outside the task.'
 /** What the [mock:auto-denied] root says at the end. */
 export const MOCK_AUTO_DENIED_DONE = 'Mock: the auto-denied script is done.'
-/** The origin URL in the mock's push facts: its userinfo must never reach the card (host and path only). */
-export const MOCK_PUSH_REMOTE_URL = 'https://mock-user:mock-token@example.invalid/mock/repo.git'
-/** How the card shows MOCK_PUSH_REMOTE_URL. */
-export const MOCK_PUSH_REMOTE_SHOWN = 'example.invalid/mock/repo.git'
-
-/** The origin URL of mockPushFacts 'moved' (a granted push rule then no longer allows the push, review B1). */
-export const MOCK_PUSH_MOVED_URL = 'https://example.invalid/mock/moved.git'
-
-/** Stub repository kinds for mockPushFacts. */
-export type MockPushKind = 'plain' | 'not-plain' | 'moved'
 
 /**
- * The stub repository facts the mock passes for a plain push (no git is run): origin with one URL, the current branch
- * dev tracking origin/dev, nothing else. 'not-plain' adds a pushurl, which makes the push unconfirmed; 'moved' is plain
- * but origin points at MOCK_PUSH_MOVED_URL (a target other than a card confirmed for 'plain').
- */
-export function mockPushFacts(dir: string, kind: MockPushKind = 'plain'): PushFacts {
-  const config: Array<[string, string]> = [
-    ['remote.origin.url', kind === 'moved' ? MOCK_PUSH_MOVED_URL : MOCK_PUSH_REMOTE_URL],
-    ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
-    ['branch.dev.remote', 'origin'],
-    ['branch.dev.merge', 'refs/heads/dev']
-  ]
-  if (kind === 'not-plain') config.push(['remote.origin.pushurl', 'https://example.invalid/elsewhere.git'])
-  return { dir, config, branch: 'dev' }
-}
-
-/**
- * The [mock:auto-denied] turn: the root runs `git push origin dev`, which auto mode's classifier blocks; OrgAI raises
- * the exact `Bash(git push origin dev)` card (deniedCalls.ts). Granted: the root retries and the push runs; the second,
- * identical push then runs at once under the rule. Denied: the second attempt is blocked again and OrgAI does not ask
- * again (one quiet harness row instead). Either way the last step, `git push origin dev --force`, is blocked and gets
- * the "No rule could be offered" row: the exact rule never covers it. Nothing touches the disk or the network.
+ * The [mock:auto-denied] turn. The root runs `git push origin dev`, which auto mode's classifier blocks; no rule can
+ * be offered for a push, so OrgAI raises the ordinary permission card with autoModeDenial (Allow once / Deny).
+ * - Allow once: the root tries `git push origin dev --force` (not the allowed call: blocked, the allowance stays), then
+ *   the identical push (runs, the allowance is consumed), then the identical push again (blocked: consumed). The next
+ *   push step is a fresh decision: a second allow-once card.
+ * - Deny (on either card): the answer row; every later identical push gets the quiet "You denied this exact call" row.
+ * Then `gh pr create --fill` is blocked and gets the rule card `Bash(gh pr create:*)` (grant: the retry runs).
+ * Nothing touches the disk or the network.
  */
 export function autoDeniedSteps(): MockStep[] {
-  const push: MockStep = { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_COMMAND }, autoDenied: true, result: 'Pushed to origin/dev.' }
-  const force: MockStep = { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_FORCE_COMMAND }, autoDenied: true, result: MOCK_AUTO_DENIED_FORCE_RESULT }
+  const push = (retry?: Array<{ command: string; result?: string }>): MockStep => ({
+    type: 'tool',
+    name: 'Bash',
+    input: { command: MOCK_AUTO_DENIED_COMMAND },
+    autoDenied: true,
+    result: MOCK_AUTO_DENIED_RESULT,
+    ...(retry ? { autoDeniedRetry: retry } : {})
+  })
   return [
     { type: 'text', text: 'Pushing the branch.' },
-    push,
+    push([{ command: MOCK_AUTO_DENIED_FORCE_COMMAND, result: MOCK_AUTO_DENIED_FORCE_RESULT }, { command: MOCK_AUTO_DENIED_COMMAND }, { command: MOCK_AUTO_DENIED_COMMAND }]),
     { type: 'text', text: 'Pushing once more to be sure.' },
-    push,
-    { type: 'text', text: 'Forcing the push.' },
-    force,
+    push(),
+    { type: 'text', text: 'One last try.' },
+    push(),
+    { type: 'text', text: 'Opening a pull request instead.' },
+    { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_GH_COMMAND }, autoDenied: true, result: MOCK_AUTO_DENIED_GH_RESULT },
     { type: 'text', text: MOCK_AUTO_DENIED_DONE }
   ]
 }
@@ -1804,8 +1789,8 @@ export class MockSession implements RuntimeSession {
   private sessionRules = new Set<string>()
   /** Auto mode cards of this run (deniedCalls.ts), as the Claude adapter keeps them. */
   private deniedLedger = new DeniedCallLedger()
-  /** Push targets confirmed on raised / granted auto mode cards (review B1), as the Claude adapter keeps them. */
-  private confirmedPushes = new Map<string, ConfirmedPush>()
+  /** Allow-once answers to auto mode cards (deniedCalls.ts OnceAllowances), as the Claude adapter keeps them. */
+  private onceAllowances = new OnceAllowances()
   /**
    * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun), read once at session start (it reads the
    * folder's config files); the gate and rolePromptFor use this one value. A continuation is a new session.
@@ -1828,7 +1813,8 @@ export class MockSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.isSetup = isSetupLikeRun(ctx.run.kind)
-    this.cliReads = cliReadsAllowedForRun(ctx.run, ctx.project)
+    // Never on a setup-like run (setup, org change, assistants), as the Claude and Codex adapters.
+    this.cliReads = !this.isSetup && cliReadsAllowedForRun(ctx.run, ctx.project)
     this.staffing = new StaffingBook({
       project: ctx.project,
       rootTier: root.tier ?? settingTier(root.model),
@@ -1935,6 +1921,7 @@ export class MockSession implements RuntimeSession {
     this.continuation.hold()
     this.held = true
     this.interrupted = true
+    this.onceAllowances.clear()
     this.poke()
   }
 
@@ -2004,6 +1991,8 @@ export class MockSession implements RuntimeSession {
       throw new Error('Switch models when the root is idle and all decision cards are answered.')
     }
     this.rootModelOverride = input.model
+    // An allow-once answer does not carry over a model switch (same as the Claude adapter).
+    this.onceAllowances.clear()
     const root = this.agents.get(ROOT_AGENT_ID)
     if (root) {
       root.model = input.model
@@ -2087,6 +2076,7 @@ export class MockSession implements RuntimeSession {
 
   async stop(): Promise<void> {
     this.continuation.dispose()
+    this.onceAllowances.clear()
     this.stopped = true
     this.signalStop()
     this.poke()
@@ -3107,100 +3097,132 @@ export class MockSession implements RuntimeSession {
     this.ctx.acceptEditsGranted?.()
   }
 
+  /** The mock's cwd for a call: the step's input.cwd, else the project folder (as selfControlDenial reads it). */
+  private callCwd(input: Record<string, unknown>): string {
+    return typeof input.cwd === 'string' && input.cwd ? input.cwd : this.ctx.project.path
+  }
+
   /**
    * An `autoDenied` step (reference for claude.ts permissionDenied): a rule in force (run grants, saved rules, session
-   * rules) lets the call run, as the Claude PreToolUse rule allow beats the classifier. Otherwise the classifier denies
-   * it and deniedCalls.ts decides, with the same inputs as the Claude adapter, whether to raise the
-   * request_permission_rules card. Deviation: the mock waits for the answer (a model would go on and get it as a harness
-   * message); the answer is written as the same harness row. A grant retries the call once; a deny or no card ends it.
+   * rules) or the agent's allow-once answer for this exact call (same tool, input and real cwd, within five minutes;
+   * consumed) lets the call run, as the Claude PreToolUse allows them after every deny gate. Otherwise the classifier
+   * denies it and deniedCalls.ts decides, with the same inputs as the Claude adapter: a request_permission_rules card,
+   * the ordinary permission card with autoModeDenial (Allow once / Deny), or a quiet row. Deviation: the mock waits for
+   * the answer (a model would go on and get it as a harness message); the answer is written as the same harness row.
+   * An allow tries step.autoDeniedRetry (default: the same call once), each as a retry that never raises a card.
    */
   private async autoDeniedCall(agentId: string, id: string, step: Extract<MockStep, { type: 'tool' }>, input: Record<string, unknown>, retry = false): Promise<void> {
     const opts = this.safeMatchOptions(step.name)
     const saved = isTrustRestrictedRun(this.ctx.run) ? [] : this.ctx.savedRules ? this.ctx.savedRules() : listRules(this.ctx.project.path)
     const rules = [...new Set([...(this.ctx.allowedRules?.() ?? saved), ...this.sessionRules])]
-    const pushKind = step.autoDeniedPush ?? 'plain'
-    let targetChanged = false
-    if (opts && matchingRule(step.name, input, rules, opts) !== undefined) {
-      // Review B1, as the Claude PreToolUse: a push rule granted on a card allows only its confirmed target; the facts
-      // are "read" again (mockPushFacts for this step) and a changed target gets the quiet row, then the classifier.
-      const changed = this.mockPushTargetChange(step.name, input, opts, pushKind)
-      if (!changed) return this.toolRan(agentId, id, step, input)
-      targetChanged = true
-      this.transcript(agentId, { kind: 'system', text: pushTargetChangedText(changed, deniedCallSummary(step.name, input)) }, { source: 'harness' })
+    if (opts && matchingRule(step.name, input, rules, opts) !== undefined) return this.toolRan(agentId, id, step, input)
+    const cwd = this.callCwd(input)
+    if (this.onceAllowances.has(agentId)) {
+      if (this.held || this.stopped) this.onceAllowances.clear()
+      // As the Claude PreToolUse: a shell command touching a reference folder is asked before any allow path.
+      else if (!this.referenceTouch(step.name, input)?.forced && this.onceAllowances.take(agentId, step.name, onceFingerprint(step.name, input, realFolder(cwd)))) {
+        this.log('info', `Allowed once by the user after auto mode blocked it: ${describeTool(step.name, input)}`)
+        return this.toolRan(agentId, id, step, input)
+      }
     }
     this.transcript(agentId, { kind: 'tool_result', toolUseId: id, content: MOCK_AUTO_DENIED_MESSAGE, isError: true })
     this.setState(agentId, 'thinking', 'Thinking…')
-    if (retry || targetChanged) return
+    if (retry) return
     const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     const installed = agentInstalledServers(this.liveMcpServers(), this.ctx.project.mcpServers, this.addedMcpServers.map((x) => x.name))
     const userMcpServers = [...new Set(this.liveMcpServers().filter((s) => s.enabled && s.name !== 'orgai' && !installed.has(s.name)).map((s) => s.name))]
     const suggest = opts ? { ...opts, userMcpServers } : null
-    // A plain push needs the repository's facts in the push's folder (the Claude adapter reads them with pushFacts.ts);
-    // the mock passes stub facts (mockPushFacts) and runs no git.
-    // As the Claude adapter: decided without facts first (review B6), facts only when they can change the answer.
-    const decide = (pushFacts: PushFacts | null) =>
-      decideDeniedCall(
-        { toolName: step.name, toolInput: input, reasonType: 'classifier', reason: MOCK_AUTO_DENIED_REASON, agentId, agentName },
-        {
-          headless: !!this.ctx.run.overrides?.execMode,
-          trustRestricted: isTrustRestrictedRun(this.ctx.run),
-          canAsk: typeof this.ctx.requestPermissionRules === 'function',
-          suggest,
-          pushFacts,
-          gateDenies: (tool, i) => {
-            const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
-            return checkSelfControlDenial(tool, i, this.selfControlContext(paths, unavailable, this.ctx.project.path, tool)) !== null
-          }
+    const decision = decideDeniedCall(
+      {
+        toolName: step.name,
+        toolInput: input,
+        reasonType: 'classifier',
+        reason: MOCK_AUTO_DENIED_REASON,
+        agentId,
+        agentName,
+        fingerprint: onceFingerprint(step.name, input, realFolder(cwd))
+      },
+      {
+        headless: !!this.ctx.run.overrides?.execMode,
+        trustRestricted: isTrustRestrictedRun(this.ctx.run),
+        canAsk: typeof this.ctx.requestPermissionRules === 'function',
+        suggest,
+        // The gates every allow path comes after: self-control (the step's cwd), reference folders (an edit under one,
+        // a shell command touching one always asks) and the MCP grants.
+        gateDenies: (tool, i) => {
+          const record = (i ?? {}) as Record<string, unknown>
+          const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
+          if (checkSelfControlDenial(tool, i, this.selfControlContext(paths, unavailable, this.callCwd(record), tool)) !== null) return true
+          if (this.referenceEditRefusal(tool, record) || this.referenceTouch(tool, record)?.forced) return true
+          return !!mcpCallDenial(tool, { role: this.roleOf(agentId), isRoot: agentId === ROOT_AGENT_ID }, this.liveMcpServers(), this.harnessAudiences, record)
         },
-        this.deniedLedger
-      )
-    let decision = decide(null)
-    const pushDir = deniedCallNeedsFacts(decision) ? plainPushDir(step.name, input, suggest) : undefined
-    if (typeof pushDir === 'string') decision = decide(mockPushFacts(pushDir, pushKind))
+        held: this.held
+      },
+      this.deniedLedger
+    )
     if (decision.kind === 'skip') return
     if (decision.kind === 'note') {
       this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
       return
     }
-    this.deniedLedger.opened(agentId, decision.key)
-    for (const c of decision.confirmed) this.confirmedPushes.set(normalizeRule(c.rule), c)
-    this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${decision.rules.join(', ')}`)
-    this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
-    const answer = await this.untilStopped(this.ctx.requestPermissionRules!({ agentId, rules: decision.rules, reason: decision.reason }).catch(() => ({ behavior: 'deny' as const })))
-    if (answer === STOPPED) return
-    const granted = answer.behavior === 'grant'
-    this.deniedLedger.answered(agentId, decision.key, granted)
-    if (!granted) for (const c of decision.confirmed) if (this.confirmedPushes.get(normalizeRule(c.rule)) === c) this.confirmedPushes.delete(normalizeRule(c.rule))
-    const a = this.agents.get(agentId)
-    if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
-    const text = deniedCallAnswerText(decision.rules, decision.summary, granted ? answer : { behavior: 'deny', ...('message' in answer && typeof answer.message === 'string' ? { message: answer.message } : {}) })
-    const short = granted ? `Allowed ${decision.rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${decision.rules.join(', ')}: the call auto mode blocked stays blocked.`
-    this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
-    if (!granted) return
-    // The agent retries as told: the same call again, through every gate (the new rule allows it after them).
-    const retryId = newId('tu')
-    this.transcript(agentId, { kind: 'tool_use', id: retryId, name: step.name, input })
-    this.setState(agentId, 'tool', describeTool(step.name, input))
-    if (this.selfControlDenial(agentId, step.name, input)) {
-      this.transcript(agentId, { kind: 'tool_result', toolUseId: retryId, content: SELF_CONTROL_REFUSAL_TEXT, isError: true })
-      this.setState(agentId, 'thinking', 'Thinking…')
-      return
+    let allowed: boolean
+    if (decision.kind === 'once') {
+      const cardInput = onceCardInput(step.name, input)
+      if (!cardInput) return
+      this.deniedLedger.openedOnce(agentId, decision.key)
+      this.log('info', `Asked the user to allow once a call auto mode blocked for ${agentName}: ${decision.summary}`)
+      this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
+      const answer = await this.untilStopped(
+        this.ctx
+          .requestPermission({ agentId, toolName: step.name, input: cardInput, summary: describeTool(step.name, cardInput), autoModeDenial: { reason: decision.reason } })
+          .catch(() => ({ behavior: 'deny' as const, message: '' }))
+      )
+      if (answer === STOPPED) return
+      allowed = answer.behavior === 'allow'
+      this.deniedLedger.answeredOnce(agentId, decision.key, allowed)
+      // Any allow is once, kept only while the run is live (a hold or stop clears it).
+      const kept = allowed && !this.held && !this.stopped
+      if (kept) this.onceAllowances.grant(agentId, step.name, decision.key)
+      const text = onceAnswerText(decision.summary, allowed ? { allowed: true } : { allowed: false, ...(answer.behavior === 'deny' && answer.message ? { message: answer.message } : {}) }, kept || !allowed)
+      const short = allowed
+        ? kept
+          ? 'Allowed once: the call auto mode blocked may run once, unchanged, within 5 minutes.'
+          : 'Allowed once, but the run was paused, so the allowance was not kept.'
+        : 'Denied: the call auto mode blocked stays blocked.'
+      const a = this.agents.get(agentId)
+      if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
+      this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+      if (!kept) return
+    } else {
+      this.deniedLedger.opened(agentId, decision.key)
+      this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${decision.rules.join(', ')}`)
+      this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
+      const answer = await this.untilStopped(this.ctx.requestPermissionRules!({ agentId, rules: decision.rules, reason: decision.reason }).catch(() => ({ behavior: 'deny' as const })))
+      if (answer === STOPPED) return
+      allowed = answer.behavior === 'grant'
+      this.deniedLedger.answered(agentId, decision.key, allowed)
+      const a = this.agents.get(agentId)
+      if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
+      const text = deniedCallAnswerText(decision.rules, decision.summary, allowed ? answer : { behavior: 'deny', ...('message' in answer && typeof answer.message === 'string' ? { message: answer.message } : {}) })
+      const short = allowed ? `Allowed ${decision.rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${decision.rules.join(', ')}: the call auto mode blocked stays blocked.`
+      this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+      if (!allowed) return
     }
-    return this.autoDeniedCall(agentId, retryId, step, input, true)
-  }
-
-  /**
-   * Same as the Claude adapter's pushTargetChange (review B1): the rule of a granted push whose target is not the one
-   * confirmed on its card, else null. The mock reads no git: the step's stub facts (mockPushFacts) stand in.
-   */
-  private mockPushTargetChange(toolName: string, input: Record<string, unknown>, opts: MatchOptions, kind: MockPushKind): string | null {
-    if (!this.confirmedPushes.size) return null
-    for (const { push, dir } of plainPushSegments(toolName, input, opts)) {
-      const confirmed = this.confirmedPushes.get(normalizeRule(`${toolName}(${push})`))
-      if (!confirmed) continue
-      if (dir === null || !confirmedPushStillHolds(confirmed, push, mockPushFacts(dir, kind))) return confirmed.rule
+    // The agent retries as told, each call through every gate (the rule or the allowance applies after them).
+    for (const r of step.autoDeniedRetry ?? [{ command: typeof input.command === 'string' ? input.command : '' }]) {
+      if (this.stopped) return
+      const retryInput = typeof input.command === 'string' && r.command ? { ...input, command: r.command } : input
+      const retryStep = { ...step, ...(r.result !== undefined ? { result: r.result } : {}) }
+      const retryId = newId('tu')
+      this.transcript(agentId, { kind: 'tool_use', id: retryId, name: step.name, input: retryInput })
+      this.setState(agentId, 'tool', describeTool(step.name, retryInput))
+      if (this.selfControlDenial(agentId, step.name, retryInput)) {
+        this.transcript(agentId, { kind: 'tool_result', toolUseId: retryId, content: SELF_CONTROL_REFUSAL_TEXT, isError: true })
+        this.setState(agentId, 'thinking', 'Thinking…')
+        continue
+      }
+      await this.autoDeniedCall(agentId, retryId, retryStep, retryInput, true)
     }
-    return null
   }
 
   /** A tool call that ran: its result, then the step's `writeContent` (written for real) and `onAllow` text. */

@@ -221,6 +221,22 @@ describe('CodexAdapter self-control gate (fake app-server)', () => {
         expect(instructions(s)).toContain(selfControlText(false))
       })
     }
+
+    it('a missing approval cwd falls back to the project; a relative one is resolved against it (`..` is outside: declined)', async () => {
+      const { s } = await started('default', { allowedRules: rules })
+      expect(await s.ask('item/commandExecution/requestApproval', { threadId: 'th-1', turnId: 'tu-1', itemId: 'i-1', command: 'orgai runs list', startedAtMs: 1 })).toEqual({ decision: 'accept' })
+      expect(await s.ask('item/commandExecution/requestApproval', cmd('orgai runs list', '.'))).toEqual({ decision: 'accept' })
+      expect(await s.ask('item/commandExecution/requestApproval', cmd('orgai runs list', '..'))).toEqual({ decision: 'decline' })
+    })
+
+    for (const kind of ['setup', 'mcp-assist', 'skill-assist'] as const) {
+      it(`a ${kind} run never gets the allowance: every orgai command is declined`, async () => {
+        const { ctx, s, repo } = await started('default', { allowedRules: rules, run: runSummary({ kind }) })
+        for (const command of ['orgai runs list', 'orgai --version', ...denied]) expect(await s.ask('item/commandExecution/requestApproval', cmd(command, repo)), command).toEqual({ decision: 'decline' })
+        // Each one by the self-control gate itself (its harness row), not by a later rule or policy.
+        expect(rows(ctx.events)).toHaveLength(denied.length + 2)
+      })
+    }
   })
 
   it('a file change with no usable path is not denied by the gate', async () => {

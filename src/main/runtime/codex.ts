@@ -73,7 +73,7 @@ import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPac
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, isOfferableDirectory, listRules, suggestionLabels } from './permissionRules'
 import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isGitRepo } from './worktrees'
 import { canonicalDeep, isInsideEither, isNetworkPath, isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
 import { lstatSync } from 'node:fs'
@@ -537,7 +537,8 @@ class CodexSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.setupLike = isSetupLikeRun(ctx.run.kind)
-    this.cliReads = cliReadsAllowedForRun(ctx.run, ctx.project)
+    // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
+    this.cliReads = !this.setupLike && cliReadsAllowedForRun(ctx.run, ctx.project)
     this.isolation =!this.setupLike && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
     // Explicit project limits win; otherwise derived from the roles this run actually has (effectiveSubagentLimits).
     const limits = effectiveSubagentLimits({ ...ctx.project, roles: ctx.roles })
@@ -2221,7 +2222,9 @@ class CodexSession implements RuntimeSession {
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
     // Self-control gate first (cli-spec 3.4(1)): declined without a card before the policy, reference checks and rules.
-    const selfCwd = typeof req.cwd === 'string' && req.cwd && isAbsolute(req.cwd) ? req.cwd : this.ctx.project.path
+    // A missing or relative approval cwd: the agent's worktree (else the project), a relative one resolved against it.
+    const baseCwd = this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path
+    const selfCwd = typeof req.cwd === 'string' && req.cwd ? (isAbsolute(req.cwd) ? req.cwd : resolve(baseCwd, req.cwd)) : baseCwd
     if (this.selfControlDenied(agentId, [{ toolName: process.platform === 'win32' ? 'PowerShell' : 'Bash', input: { command: req.command } }], selfCwd)) {
       return { decision: 'decline' }
     }

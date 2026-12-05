@@ -240,4 +240,17 @@ describe('ClaudeSession orgai read allowance opt-in (fake query, cliReadsAllowed
       expect(rootPrompt(q)).not.toContain(selfControlText(true))
     })
   }
+
+  for (const kind of ['setup', 'mcp-assist', 'skill-assist'] as const) {
+    it(`a ${kind} run on a stored code project never gets the allowance: every orgai command is denied with the plain refusal`, async () => {
+      const { repo } = start('default', { run: runSummary({ kind }), allowedRules: () => ['Bash(orgai runs list)'] })
+      const q = await firstQuery()
+      expect((session0().cliReads)).toBe(false)
+      for (const command of ['orgai runs list', 'orgai --version', ...denied]) {
+        const out = await hook(q, 'Bash', { command }, repo)
+        expect(out.hookSpecificOutput, command).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: SELF_CONTROL_CLI_DENIAL_MESSAGE })
+      }
+    })
+  }
+  const session0 = () => sessions[0] as unknown as { cliReads: boolean }
 })

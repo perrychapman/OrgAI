@@ -3942,6 +3942,13 @@ export interface PermissionRequest {
    */
   referenceFolder?: string
   /**
+   * Set by an adapter when the provider's auto mode blocked this exact call and OrgAI asks the user instead
+   * (runtime/deniedCalls.ts). `reason` is OrgAI's own one-line wording with the provider's note quoted inside it:
+   * plain text, at most 400 characters. RunManager then offers only Allow once and Deny (maxScope 'once', no
+   * suggestions) and never counts the answer as a prior allow.
+   */
+  autoModeDenial?: { reason: string }
+  /**
    * Set by RunManager (never by an adapter; an adapter's value is dropped) on a Chat (quick) run started read-only
    * (`QuickRunInfo.allowEdits` false) when the call is an edit or a command (QUICK_WRITE_TOOLS: Edit, Write,
    * MultiEdit, NotebookEdit, Bash, PowerShell), so the card can say the chat started read-only. Nothing else about the
