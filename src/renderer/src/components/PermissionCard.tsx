@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { FolderOpen, Lock, TriangleAlert } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
@@ -8,7 +8,7 @@ import { Button } from './ui/Button'
 import { Badge } from './ui/Badge'
 import { Icon } from './ui/Icon'
 import { isHiddenCommand, permissionTitle, shellSegments } from '../lib/decisionTitle'
-import { noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
+import { AUTO_DENIED_LABEL, AUTO_DENIED_ONCE, noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
 import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScopeCopy, SESSION_CHIPS_LABEL } from '../lib/chatPermissions'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
@@ -169,12 +169,13 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   // A command that touches a reference folder offers Allow once and Deny only; main sends no suggestions, and any that
   // arrive anyway are ignored so the card never synthesizes an Always allow.
   const offer = permissionOffer(request)
-  const { referenceFolder } = offer
+  const { referenceFolder, autoDenied } = offer
+  const autoId = useId()
   const limit = scopeLimit(request)
   const canScope = offer.canScope && limit !== 'once'
   const sessionOnly = canScope && limit === 'session'
   const showSettingsLink = offer.showSettingsLink && limit === 'project'
-  const place = referenceFolder ? null : chatPlace(request)
+  const place = referenceFolder || autoDenied ? null : chatPlace(request)
   const quickLine = place ? quickReadOnlyLine(request) : null
   const lines = previewLines(request.toolName, request.input)
   const command = bashCommand(request.toolName, request.input)
@@ -208,8 +209,9 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   const showEffect = canScope && !!effectText
   // "Always allow in this project" only when it saves something (scopeCopy leaves `project` out otherwise).
   const showProjectButton = !!projectText
-  const prior = priorAllowsLine(request.priorAllows)
-  const noRule = referenceFolder ? null : noRuleLine(request.toolName, canScope)
+  // A call the provider's auto mode blocked was never allowed before: no count, whatever main put in the field.
+  const prior = autoDenied ? null : priorAllowsLine(request.priorAllows)
+  const noRule = referenceFolder || autoDenied ? null : noRuleLine(request.toolName, canScope)
   return (
     <DecisionCard
       kind="permission"
@@ -233,7 +235,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
           <ul className="decision-scopes" data-testid="perm-scopes">
             {/* The session line carries the extra fact; with no scope buttons, "this call only" is the only line. */}
             {/* When the glance already shows the session sentence, it is not repeated here. */}
-            {canScope && copy.session && !sessionGlance ? <li>{copy.session}</li> : <li>{copy.once}</li>}
+            {canScope && copy.session && !sessionGlance ? <li>{copy.session}</li> : <li>{autoDenied ? AUTO_DENIED_ONCE : copy.once}</li>}
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (
@@ -244,7 +246,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </>
       }
       primary={
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
+        <Button variant="primary" size="sm" disabled={busy} ariaDescribedBy={autoDenied ? autoId : undefined} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
           Allow once
         </Button>
       }
@@ -268,7 +270,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </Button>
       }
     >
-      {(location || place || showEffect || noRule || referenceFolder || prior) && (
+      {(location || place || showEffect || noRule || referenceFolder || autoDenied || prior) && (
       <div className="perm-glance">
         {prior && (
           <p className="perm-prior" data-testid="perm-prior-allows">
@@ -318,6 +320,13 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
               </ul>
             )}
           </div>
+        )}
+        {autoDenied && (
+          // Untrusted text (it quotes the provider): React text only, hidden characters made visible. Allow once points
+          // here with aria-describedby, so the full reason is read even where the compact card clamps it.
+          <p id={autoId} className="perm-auto-denied" data-testid="perm-auto-denied">
+            <span className="perm-auto-denied-label">{AUTO_DENIED_LABEL}.</span> <span className="perm-auto-denied-reason">{showHidden(autoDenied)}</span>
+          </p>
         )}
         {referenceFolder && (
           <p className="perm-no-rule" data-testid="perm-reference-effect">
