@@ -176,8 +176,18 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     the reference shell guard's ask and the folder-list read, at the place the rule allow happens (right after it): the
     same hook agent, tool and fingerprint (identical command or MCP input, same real cwd), not expired, deleted before
     the hook allow ("OrgAI: allowed once by the user after auto mode blocked this exact call"). Any other call leaves it
-    in place. A consumed, expired or cleared allowance never allows. The mock consumes it the same way in
-    `autoDeniedCall` (after its gates and the reference shell guard).
+    in place. A consumed, expired or cleared allowance never allows. The allowance is taken before the
+    `.claude/settings.json` shell ask, which guards only the CLI's own allow matching. A shell call that sets
+    `dangerouslyDisableSandbox: true` has no canonical form (`onceCanonical` null): no card, no allowance, the quiet row,
+    and it never matches one; `run_in_background: true` is part of the canonical form and shown on the card input, so a
+    background and a foreground call never match each other (`timeout` and `description` stay out). The card is raised
+    only when the hook's agent id is the agent the card names (an agent the session does not know yet would name the
+    root): else the quiet row. A successful `setPermissionMode` clears the allowances (mock too). Known, pre-existing:
+    standing rule allows (`matchingRule`) also ignore `dangerouslyDisableSandbox`. The deny memory (`DeniedCallLedger`),
+    the cap of 12 and the allowances live in the adapter session; every start or continuation builds a new
+    `ClaudeSession` (`ClaudeAdapter.start`), so a continuation resets them (a query restart inside one session keeps
+    them). The mock consumes the allowance in `autoDeniedCall` after only the rule check and the reference shell guard
+    (a retry also passes the self-control gate); it runs no MCP gate on a retry, unlike the Claude PreToolUse.
   - Fatigue limits: one card per rule set (or per exact call) per run, one open card per agent (either kind), and
     `DENIED_CALL_CARD_CAP` 12 cards per run counting both kinds. A denied rule set or a denied exact call (dedupe key: the
     fingerprint, so tool + input + real cwd) is never asked again; an exact call allowed and consumed may be asked again

@@ -212,7 +212,10 @@ export function onceCanonical(toolName: string, input: unknown): string | null {
   if (SHELL_TOOLS.has(toolName)) {
     const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined
     if (typeof command !== 'string' || !command.trim() || command.length > SIGHTING_FIELD_MAX) return null
-    return `${toolName}\n${command}`
+    // An unsandboxed call never gets a card or an allowance (and never matches one): null here.
+    if ((input as { dangerouslyDisableSandbox?: unknown }).dangerouslyDisableSandbox === true) return null
+    const background = (input as { run_in_background?: unknown }).run_in_background === true
+    return `${toolName}\n${background ? 'bg\n' : ''}${command}`
   }
   if (isOnceMcpTool(toolName)) {
     const json = stableJson(input)
@@ -228,7 +231,10 @@ export function onceCanonical(toolName: string, input: unknown): string | null {
 export function onceCardInput(toolName: string, input: unknown): Record<string, unknown> | null {
   const canonical = onceCanonical(toolName, input)
   if (canonical === null) return null
-  if (SHELL_TOOLS.has(toolName)) return { command: (input as { command: string }).command }
+  if (SHELL_TOOLS.has(toolName)) {
+    const shell = input as { command: string; run_in_background?: unknown }
+    return shell.run_in_background === true ? { command: shell.command, run_in_background: true } : { command: shell.command }
+  }
   return JSON.parse(canonical.slice(toolName.length + 1)) as Record<string, unknown>
 }
 

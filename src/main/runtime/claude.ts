@@ -2128,6 +2128,8 @@ export class ClaudeSession implements RuntimeSession {
       if (this.ending || this.abort.signal.aborted) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
       if (this.q !== q || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
       this.liveMode = mode
+      // An allow-once answer was given under the old mode: it does not carry over.
+      this.onceAllowances.clear()
       if (this.acceptEditsGrants !== grantsBefore) {
         // A card's accept-edits grant reached the CLI while the change was in flight and may have landed after it
         // (review M2): apply the chosen mode once more. If that fails or another grant lands, the flag stays set.
@@ -3449,7 +3451,8 @@ export class ClaudeSession implements RuntimeSession {
     const held = this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
     const agentName = this.agents.get(agentId)?.name ?? 'An agent'
     // The exact call for an allow-once answer: its canonical form and the hook's cwd by real path. Missing or cut: none.
-    const fingerprint = seen && !seen.oversize && seen.toolName === toolName ? fingerprintOf(seen.canonical, realFolder(seen.cwd)) : null
+    // Only when the hook's agent is the one the card names (an agent not yet known would name the root): else the quiet row.
+    const fingerprint = seen && !seen.oversize && seen.toolName === toolName && seen.agentId === agentId ? fingerprintOf(seen.canonical, realFolder(seen.cwd)) : null
     const decision = decideDeniedCall(
       { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName, fingerprint },
       {
