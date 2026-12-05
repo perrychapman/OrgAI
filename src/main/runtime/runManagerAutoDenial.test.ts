@@ -99,12 +99,17 @@ describe('autoModeDenial permission requests', () => {
     await m.stopAll()
   })
 
-  it('an allow without a scope stays once, and a deny passes through', async () => {
+  it('an allow with a missing or unknown scope becomes once and saves nothing, and a deny passes through', async () => {
     const { m, ctxs } = rig()
-    const run = await m.start({ project: makeProject({ path: join(dir, 'repo') }), prompt: 'go' })
+    const run = await m.start({ project: makeProject({ id: 'p1', path: join(dir, 'repo') }), prompt: 'go' })
     const a = ask(ctxs[0], { autoModeDenial: { reason: REASON } })
     m.decide(run.id, a.card.id, { behavior: 'allow' })
-    expect(await a.answer).toEqual({ behavior: 'allow' })
+    expect(await a.answer).toEqual({ behavior: 'allow', scope: 'once' })
+    const u = ask(ctxs[0], { autoModeDenial: { reason: REASON } })
+    m.decide(run.id, u.card.id, { behavior: 'allow', scope: 'forever', extra: 1 } as never)
+    expect(await u.answer).toEqual({ behavior: 'allow', scope: 'once' })
+    expect(existsSync(appRulesFile(join(dir, 'data'), 'p1'))).toBe(false)
+    expect(ctxs[0].savedRules?.() ?? []).toEqual([])
     const d = ask(ctxs[0], { autoModeDenial: { reason: REASON } })
     m.decide(run.id, d.card.id, { behavior: 'deny', message: 'no' })
     expect(await d.answer).toEqual({ behavior: 'deny', message: 'no' })
@@ -129,7 +134,7 @@ describe('autoModeDenial permission requests', () => {
     await m.stopAll()
   })
 
-  it('a restricted run (Chat) still gets once, not session, and a project answer is once', async () => {
+  it('a restricted run (Chat) drops the field: the card is the ordinary restricted one with session', async () => {
     mkdirSync(join(dir, 'chat'), { recursive: true })
     const quickProject = makeProject({ id: QUICK_PROJECT_ID, path: join(dir, 'chat') })
     const { m, ctxs } = rig()
@@ -138,9 +143,12 @@ describe('autoModeDenial permission requests', () => {
     expect(plain.card.maxScope).toBe('session')
     m.decide(run.id, plain.card.id, { behavior: 'deny', message: 'no' })
     const { card, answer } = ask(ctxs[0], { autoModeDenial: { reason: REASON } })
-    expect(card.maxScope).toBe('once')
+    expect('autoModeDenial' in card).toBe(false)
+    expect(card.maxScope).toBe('session')
+    expect(card.suggestions).toBeDefined()
+    expect(card.workingFolder).toBe(join(dir, 'chat'))
     m.decide(run.id, card.id, { behavior: 'allow', scope: 'project' })
-    expect(await answer).toEqual({ behavior: 'allow', scope: 'once' })
+    expect(await answer).toEqual({ behavior: 'allow', scope: 'session' })
     await m.stopAll()
   })
 

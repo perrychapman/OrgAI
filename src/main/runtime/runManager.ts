@@ -5286,7 +5286,9 @@ export class RunManager {
     // The provider's auto mode blocked this exact call and the adapter asks the user instead: Allow once and Deny only.
     // The reason is untrusted text (it quotes the provider's note): one line, no control or bidi characters, at most 400.
     // Anything but { reason: non-empty string } with something printable left is dropped and the card is an ordinary one.
-    const denial: unknown = request.autoModeDenial
+    // A restricted (Chat, build) or quick run never gets it either: the adapters do not set it there, and with the field the
+    // card would hide the working-folder and read-only lines, so it is dropped and the card is the ordinary restricted one.
+    const denial: unknown = this.isRestricted(active.summary) || active.summary.quick ? undefined : request.autoModeDenial
     const denialReason = denial && typeof denial === 'object' && !Array.isArray(denial) ? clampText((denial as { reason?: unknown }).reason, AUTO_MODE_DENIAL_REASON_MAX) : ''
     if (denialReason) {
       request.autoModeDenial = { reason: denialReason }
@@ -5367,8 +5369,12 @@ export class RunManager {
       decision?.behavior === 'allow' && decision.scope === 'project' && this.isRestricted(active.summary) ? { ...decision, scope: 'session' } : decision
     // A call that touches a reference folder, or that the provider's auto mode blocked, is allowed once at most: never a
     // session or project grant (nothing is saved: no rules, no folders, no mode switch).
-    if ((pending.request.referenceFolder || pending.request.autoModeDenial) && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
-      log.info(`Narrowed a ${narrowed.scope} grant to once: ${pending.request.autoModeDenial ? 'the provider\'s auto mode blocked the call' : 'the call touches a reference folder'}`)
+    if (pending.request.autoModeDenial && narrowed?.behavior === 'allow') {
+      // Every allow becomes exactly { allow, once }, a missing or unknown scope included.
+      if (narrowed.scope !== 'once') log.info('Narrowed a grant to once: the provider\'s auto mode blocked the call')
+      narrowed = { behavior: 'allow', scope: 'once' }
+    } else if (pending.request.referenceFolder && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
+      log.info(`Narrowed a ${narrowed.scope} grant to once: the call touches a reference folder`)
       narrowed = { ...narrowed, scope: 'once' }
     }
     if (isQuickSessionEditGrant(active.summary, pending.request, narrowed) && !active.quickSessionEdits) {
