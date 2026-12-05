@@ -73,6 +73,11 @@ describe('mock listModels', () => {
     await expect(session.setPermissionMode('plan')).resolves.toBe(true)
     await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
     expect(session.permissionModes).toEqual(['plan', 'acceptEdits'])
+    // A successful switch drops an allow-once answer.
+    const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
+    once.grant('root', 'Bash', 'fp')
+    await session.setPermissionMode('plan')
+    expect(once.size).toBe(0)
     expect(mockPermissionModeLog('plan')).toBe('Mock session permission mode: plan.')
     expect(ctx.events).toContainEqual({ type: 'log', runId: ctx.run.id, level: 'info', message: 'Mock session permission mode: plan.' })
     // A narrowing below acceptEdits clears a card's session accept-edits grant; auto keeps it.

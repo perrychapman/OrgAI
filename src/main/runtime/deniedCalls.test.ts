@@ -241,6 +241,12 @@ describe('the exact call: canonical form, card input and fingerprint', () => {
   it('shell: the full command; MCP: the full input as canonical JSON; OrgAI and other tools: none', () => {
     expect(onceCanonical('Bash', { command: 'git push origin dev', description: 'push', timeout: 5 })).toBe('Bash\ngit push origin dev')
     expect(onceCanonical('PowerShell', { command: 'git push' })).toBe('PowerShell\ngit push')
+    expect(onceCanonical('Bash', { command: 'git push', dangerouslyDisableSandbox: true })).toBeNull()
+    expect(onceCanonical('Bash', { command: 'git push', dangerouslyDisableSandbox: false })).toBe('Bash\ngit push')
+    expect(onceCanonical('Bash', { command: 'git push', run_in_background: true })).not.toBe(onceCanonical('Bash', { command: 'git push' }))
+    expect(onceCanonical('Bash', { command: 'git push', run_in_background: false })).toBe('Bash\ngit push')
+    expect(onceCardInput('Bash', { command: 'git push', run_in_background: true })).toEqual({ command: 'git push', run_in_background: true })
+    expect(onceCardInput('Bash', { command: 'git push', dangerouslyDisableSandbox: true })).toBeNull()
     expect(onceCanonical('Bash', { command: '  ' })).toBeNull()
     expect(onceCanonical('mcp__github__create_issue', { b: 1, a: { d: 2, c: 3 } })).toBe('mcp__github__create_issue\n{"a":{"c":3,"d":2},"b":1}')
     expect(onceCanonical('mcp__orgai__set_plan', {})).toBeNull()

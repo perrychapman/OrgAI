@@ -2018,6 +2018,7 @@ export class MockSession implements RuntimeSession {
     }
     if (this.ctx.prompt.includes(MODE_REFUSE_TOKEN)) throw new PermissionModeRefusal('This provider applies a new permission mode from the next session.')
     if (mode === 'default' || mode === 'plan' || mode === 'dontAsk') this.sessionAcceptEdits = false
+    this.onceAllowances.clear()
     this.permissionModes.push(mode)
     this.log('info', mockPermissionModeLog(mode))
     if (this.ctx.prompt.includes(MODE_REPORTS_UNCHANGED_TOKEN)) {
@@ -3105,7 +3106,9 @@ export class MockSession implements RuntimeSession {
   /**
    * An `autoDenied` step (reference for claude.ts permissionDenied): a rule in force (run grants, saved rules, session
    * rules) or the agent's allow-once answer for this exact call (same tool, input and real cwd, within five minutes;
-   * consumed) lets the call run, as the Claude PreToolUse allows them after every deny gate. Otherwise the classifier
+   * consumed) lets the call run. Deviation: before the allowance the mock runs only the rule check and the reference
+   * shell guard (a retry also passes the self-control gate), not every deny gate the Claude PreToolUse runs (no MCP
+   * gate on a retry). Otherwise the classifier
    * denies it and deniedCalls.ts decides, with the same inputs as the Claude adapter: a request_permission_rules card,
    * the ordinary permission card with autoModeDenial (Allow once / Deny), or a quiet row. Deviation: the mock waits for
    * the answer (a model would go on and get it as a harness message); the answer is written as the same harness row.
@@ -3208,7 +3211,8 @@ export class MockSession implements RuntimeSession {
       this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
       if (!allowed) return
     }
-    // The agent retries as told, each call through every gate (the rule or the allowance applies after them).
+    // The agent retries as told, each call through the self-control gate, the reference guard and the rule check (not
+    // the MCP gate); the allowance applies after them.
     for (const r of step.autoDeniedRetry ?? [{ command: typeof input.command === 'string' ? input.command : '' }]) {
       if (this.stopped) return
       const retryInput = typeof input.command === 'string' && r.command ? { ...input, command: r.command } : input

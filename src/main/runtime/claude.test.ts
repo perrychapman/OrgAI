@@ -3158,6 +3158,12 @@ describe('ClaudeSession live permission mode (fake query)', () => {
     expect(q.setPermissionMode).toHaveBeenCalledWith('acceptEdits')
     await expect(session.setPermissionMode('plan')).resolves.toBe(true)
     expect(q.setPermissionMode).toHaveBeenLastCalledWith('plan')
+    // A successful switch drops any allow-once answer.
+    const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
+    once.grant('root', 'Bash', 'fp')
+    expect(once.size).toBe(1)
+    await session.setPermissionMode('acceptEdits')
+    expect(once.size).toBe(0)
     // No restart, no new query: the live session changes in place.
     expect(sdk.queries).toHaveLength(1)
     // Reports inherit the session's mode: no role definition pins its own.
@@ -3639,6 +3645,46 @@ describe('ClaudeSession auto mode denials (fake query, deniedCalls.ts)', () => {
     expect(await pre(q, 'Bash', { command: 'git push origin dev' }, dir)).toEqual({})
     // No rule was added anywhere.
     expect(s.runRules).toEqual([])
+  })
+
+  it('shell fingerprint: an unsandboxed retry never matches, an unsandboxed denial gets no card, background differs from foreground', async () => {
+    const s = start()
+    const q = await firstQuery()
+    await allowedOnce(s, q, 'git push origin dev')
+    // The retry adds dangerouslyDisableSandbox: not the allowed call, and the allowance stays.
+    expect(await pre(q, 'Bash', { command: 'git push origin dev', dangerouslyDisableSandbox: true }, s.dir)).toEqual({})
+    // A background retry is not the foreground call either.
+    expect(await pre(q, 'Bash', { command: 'git push origin dev', run_in_background: true }, s.dir)).toEqual({})
+    expect((await pre(q, 'Bash', { command: 'git push origin dev' }, s.dir)).hookSpecificOutput?.permissionDecision).toBe('allow')
+    // A denied call that itself set the flag: the quiet row, no card.
+    const before = s.requestPermission.mock.calls.length
+    const id = `tu-${++seq}`
+    expect(await pre(q, 'Bash', { command: 'git push origin main', dangerouslyDisableSandbox: true }, s.dir, undefined, id)).toEqual({})
+    deny(q, id, 'classifier')
+    await sleep(30)
+    expect(s.requestPermission.mock.calls.length).toBe(before)
+    // A background allowance does not match the foreground call.
+    const id2 = `tu-${++seq}`
+    expect(await pre(q, 'Bash', { command: 'git push origin bg', run_in_background: true }, s.dir, undefined, id2)).toEqual({})
+    deny(q, id2, 'classifier')
+    await vi.waitFor(() => expect(s.requestPermission).toHaveBeenCalledTimes(before + 1))
+    expect(s.requestPermission.mock.calls[before]![0].input).toEqual({ command: 'git push origin bg', run_in_background: true })
+    await sleep(10)
+    expect(await pre(q, 'Bash', { command: 'git push origin bg' }, s.dir)).toEqual({})
+    expect((await pre(q, 'Bash', { command: 'git push origin bg', run_in_background: true }, s.dir)).hookSpecificOutput?.permissionDecision).toBe('allow')
+  })
+
+  it('a denial from an agent the session does not know yet raises no allow-once card (quiet row)', async () => {
+    const s = start()
+    const q = await firstQuery()
+    const id = `tu-${++seq}`
+    expect(await pre(q, 'Bash', { command: 'git push origin dev' }, s.dir, { id: 'ghost', type: 'engineer' }, id)).toEqual({})
+    // The hook registered the agent; make it unknown again, as when the card would name the root instead.
+    ;(s.session as unknown as { agents: Map<string, unknown> }).agents.delete('ghost')
+    deny(q, id, 'classifier', 'ghost')
+    await sleep(30)
+    expect(s.requestPermission).not.toHaveBeenCalled()
+    expect((s.session as unknown as { onceAllowances: { size: number } }).onceAllowances.size).toBe(0)
   })
 
   it('the allowance belongs to the agent and the session: another agent, an expired, held, stopped or switched one never allows', async () => {
