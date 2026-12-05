@@ -3958,7 +3958,7 @@ export interface PermissionRequest {
   /**
    * The widest scope an allow can have, set by RunManager (an adapter's value is dropped): 'session' on
    * trust-restricted runs (Chat runs and MCP build sessions: a 'project' answer is narrowed to 'session', nothing is
-   * saved), 'once' when `referenceFolder` is set. Absent = 'project' is possible. The card must not offer a scope
+   * saved), 'once' when `referenceFolder` or `autoModeDenial` is set. Absent = 'project' is possible. The card must not offer a scope
    * wider than this or claim a saved rule.
    */
   maxScope?: 'once' | 'session'
