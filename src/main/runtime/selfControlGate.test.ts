@@ -3699,6 +3699,50 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     }
   })
 
+  it('continues a wrapper option reading that starts on an option or `--` (review 2026-12, round 3)', () => {
+    for (const command of [
+      'sudo --user root -- orgai runs stop R1',
+      'sudo --user root -E orgai runs stop R1',
+      'stdbuf --output 0 -- orgai status',
+      'stdbuf --output 0 -e0 orgai status',
+      'env -L 0 -- orgai status',
+      'env -U u -i orgai status',
+      'sudo --frob a --frob b -E -- orgai status'
+    ]) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(commandRunsOrgaiCli(command, { cwd: '/w', platform: 'linux' }), command).toBe(true)
+    }
+    for (const command of ['sudo --user root -E env', 'exec -a x -l env', 'sudo --user root -- printenv']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+    for (const command of ['sudo -u www -- ls', 'env -i -- node x.js', 'stdbuf -o0 -e0 grep x f', 'sudo --user www -E -- npm test', 'env -L 0 -- node x.js']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBeNull()
+    }
+  })
+
+  it('reads env options before -S as getopt does (review 2026-12, round 3)', () => {
+    for (const command of [
+      "env -iu X -S 'orgai runs stop R1'",
+      "env -0u X -S 'orgai runs stop R1'",
+      "env -iC / -S 'orgai runs stop R1'",
+      "env -u X -S 'orgai runs stop R1'",
+      "env -iS 'orgai runs stop R1'",
+      "env --frob x -S 'orgai runs stop R1'"
+    ]) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+    expect(checkSelfControlDenial('Bash', { command: "env -iu X -S 'node x.js'" }, ctx)).toBeNull()
+  })
+
+  it('gives stdbuf its own value options and guards a long $ program word (review 2026-12, round 3)', () => {
+    expect(checkSelfControlDenial('Bash', { command: 'stdbuf -oL make security' }, ctx)).toBeNull()
+    expect(checkSelfControlDenial('Bash', { command: 'stdbuf -o L security dump-keychain' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(checkSelfControlDenial('Bash', { command: 'stdbuf -oL orgai status' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    const t0 = performance.now()
+    checkSelfControlDenial('Bash', { command: `\$${'{a,b}'.repeat(50_000)} x` }, ctx)
+    expect(performance.now() - t0).toBeLessThan(3_000)
+  })
+
   it('reads hostile texts at the size limit within a bound (review 2026-12, B1-B6)', { timeout: 120_000 }, () => {
     // Before this change, measured on the author's machine (Windows, Node 22.22): B1 67 s, B2 5.0 s, B3 4.1 s, B4 17.8 s
     // (the repeated `${a/b/` 7.7 s), B5 31 s, B6 (stripDataHeredocs alone) 220 s; see docs/agent-notes/cli-host.md. Each
@@ -3713,7 +3757,8 @@ describe('candidate readings: work budget and candidates of candidates (review 2
       ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
       ['B5 nested braces', `echo {a,b} ${'{'.repeat(131_000)}${'}'.repeat(131_000)}`, ctx, 'any'],
       ['B5 many brace groups', `echo ${'{a,b}'.repeat(52_000)}`, ctx, 'any'],
-      ['B6 data heredoc and candidates', `cat <<'E' > f\nx\nE\nnice ${'-n x '.repeat(63)}y ${'w '.repeat(125_000)}`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE]
+      ['B6 data heredoc and candidates', `cat <<'E' > f\nx\nE\nnice ${'-n x '.repeat(63)}y ${'w '.repeat(125_000)}`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
+      ['B6 here-documents in one $( after a long command', `git commit ${'x '.repeat(64_000)}-m "$(${'\ncat <<A\nA'.repeat(10_000)}`, ctx, 'any']
     ]
     for (const [name, command, c, expected] of cases) {
       expect(command.length, name).toBeLessThanOrEqual(256 * 1024)
@@ -3726,7 +3771,9 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     // B6 directly: a text longer than the scan reads is left whole at once, and many here-document starts are read fast.
     for (const [name, text] of [
       ['B6 over the strip limit', `cat <<'E' > f\nx\nE\n${'w '.repeat(600_000)}`],
-      ['B6 here-document starts', `cat ${'<<A '.repeat(64_000)}\n${'A\n'.repeat(64_000)}`]
+      ['B6 here-document starts', `cat ${'<<A '.repeat(64_000)}\n${'A\n'.repeat(64_000)}`],
+      ['B6 here-documents in one $( after a long command', `git commit ${'x '.repeat(64_000)}-m "$(${'\ncat <<A\nA'.repeat(10_000)}`],
+      ['B6 here-documents in one $( after a 600 KB command', `git commit ${'x '.repeat(300_000)}-m "$(${'\ncat <<A\nA'.repeat(40_000)}`]
     ] as const) {
       const t0 = performance.now()
       stripDataHeredocs(text)
