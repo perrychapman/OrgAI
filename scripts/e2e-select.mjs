@@ -125,6 +125,9 @@ export const RULES = [
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
   { match: [`${C}history/**`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (ui-overhaul)' },
   { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs'], why: 'New run page (ui-overhaul)' },
+  // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
+  // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
+  { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
   // Narrow before the broad canvas rule below (first match wins): the Factory Floor 3D scene (docs/design/factory-floor.md 10.5).
   { match: [`${C}canvas/factory/**`, `${L}factory/**`, `${S}factory*.css`, `${R}assets/factory/**`, 'e2e/factory-floor.mjs'], scripts: ['factory-floor', 'canvas'], why: 'Factory Floor 3D scene' },
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },
@@ -138,7 +141,7 @@ export const RULES = [
   { match: [`${L}transcriptMedia.ts`], scripts: ['transcript-media', 'runs'], why: 'transcript media' },
   { match: [`${C}TranscriptPanel.tsx`, `${S}transcript.css`, `${L}transcript*.ts`], scripts: ['runs', 'transcript-media', 'knowledge-run', 'outputs'], why: 'transcript rendering' },
   { match: [`${C}RunTabs.tsx`], scripts: [...RUN_VIEW, 'context-menus'], why: 'run tabs and their tab menu' },
-  { match: [`${R}views/LiveRunView.tsx`,`${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${S}canvas-drawer.css`, `${L}run*.ts`, `${L}chainView.ts`, `${L}canvasToolbar.ts`], scripts: RUN_VIEW, why: 'live run view (canvas drawer, run details)' },
+  { match: [`${R}views/LiveRunView.tsx`,`${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${L}run*.ts`, `${L}chainView.ts`], scripts: RUN_VIEW, why: 'live run view (canvas drawer, run details)' },
   { match: [`${C}AppMenuLayer.tsx`, `${C}KeyboardShortcutsDialog.tsx`, `${S}menu.css`, `${L}menu*.ts`, `${L}useAppMenu.ts`, 'src/main/appMenu.ts'], scripts: ['menu', 'self-help', 'updates'], why: 'application menu (Help > Check for Updates… routes through menuActions)' },
   { match: [`${C}updates/**`, `${L}updates.ts`, `${R}store/updatesStore.ts`, `${S}updates.css`], scripts: ['updates'], why: 'desktop updater UI (About > Updates, sidebar notice)' },
   { match: [`${S}motion.css`, `${L}motion.ts`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },

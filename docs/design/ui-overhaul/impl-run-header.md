@@ -126,7 +126,8 @@ shows a bare count (its name is full); the layout toggle is icon-only; an ended 
 
 **Open.** Screen reader speech of the drawer and the popover; glass-off contrast of the drawer over a busy chart;
 forced colors; a deep tree at 1024 under the drawer (the fit inset covers the fitted view, not a user's pan); the
-compact-frame proposal state was not driven.
+compact-frame proposal state was not driven by the walkthrough; `e2e/proposals.mjs` drives it at 1024x640 (CI found a 46 px
+strip: the 'above' stage border kept the drawer's clearance in the collapsed stage row; `canvas-drawer.css` now drops it there).
 
 ## Deviations
 

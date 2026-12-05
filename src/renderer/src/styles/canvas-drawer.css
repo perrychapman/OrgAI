@@ -63,6 +63,12 @@
   grid-area: toolbar;
   margin: var(--space-1h) var(--space-3) 0;
 }
+/* ...and then the stage has no drawer to clear: the 'above' border would keep a clearance-high strip (46 px) in the collapsed
+   stage row, past its 0 height and over the tray (e2e/proposals.mjs: the stage collapses to nothing). Longer than the 'above'
+   rule above, so it wins. */
+.frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) > .frame-stage {
+  border-top: 0;
+}
 /* ...and then the overlay has no drawer to clear. */
 .frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) > .frame-stage > .frame-stage-overlay {
   top: 0;
