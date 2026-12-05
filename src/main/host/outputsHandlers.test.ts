@@ -451,6 +451,33 @@ describe('outputArgs', () => {
     expect(() => add({ type: 'region', shape: 'box', x: 0, y: 0, w: 1, h: 1, labels: new Array(300).fill('a') })).toThrow()
   })
 
+  it('noteAdd rebuilds an ink anchor: clamped, rounded, unknown keys dropped, caps and hostile shapes refused', () => {
+    const add = (anchor: unknown) => outputArgs.noteAdd({ ...ref, version: 1, anchor, text: 'hi' })
+    expect(add({ type: 'ink', tool: 'pen', slide: 2, strokes: [[[0.123456, 2], [-1, 0.5]]], labels: ['A'], path: '/x' }).anchor).toEqual({
+      type: 'ink',
+      tool: 'pen',
+      slide: 2,
+      strokes: [[[0.1235, 1], [0, 0.5]]],
+      labels: ['A']
+    })
+    const many = (n: number) => Array.from({ length: n }, () => [[0.5, 0.5]])
+    for (const bad of [
+      { type: 'ink', tool: 'brush', strokes: many(1) },
+      { type: 'ink', tool: 'pen', strokes: [] },
+      { type: 'ink', tool: 'pen', strokes: [[]] },
+      { type: 'ink', tool: 'pen', strokes: [[[NaN, 0]]] },
+      { type: 'ink', tool: 'pen', strokes: [[[0, Infinity]]] },
+      { type: 'ink', tool: 'pen', strokes: many(10_000) },
+      { type: 'ink', tool: 'pen', strokes: [Array.from({ length: 5000 }, () => [0.1, 0.1])] },
+      { type: 'ink', tool: 'pen', strokes: [[[[0.1, 0.1]]]] },
+      { type: 'ink', tool: 'pen', strokes: [[0.1, 0.1]] },
+      { type: 'ink', tool: 'pen', slide: 0, strokes: many(1) },
+      { type: 'ink', tool: 'pen', strokes: many(1), labels: new Array(300).fill('a') }
+    ]) {
+      expect(() => add(bad), JSON.stringify(bad).slice(0, 80)).toThrow()
+    }
+  })
+
   it('noteUpdate and noteRemove need a note id; noteUpdate never accepts status sent', () => {
     expect(outputArgs.noteUpdate({ ...ref, noteId: NID, text: 't', status: 'resolved', x: 1 })).toEqual({ ...ref, noteId: NID, text: 't', status: 'resolved' })
     expect(() => outputArgs.noteUpdate({ ...ref, noteId: NID, status: 'sent' })).toThrow('open or resolved')

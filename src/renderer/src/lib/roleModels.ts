@@ -2,6 +2,7 @@ import { connectionTag } from './roleConnection'
 import type { ConnectionId, Effort, ModelFamily, ModelRef, ModelTier, ProviderId, ProviderModel, Role } from '@shared/types'
 import { MODEL_TIER_OPTIONS } from '@shared/types'
 import { effortOptionsFor } from '@shared/defaults'
+import { friendlyModelName } from '@shared/modelNames'
 import { groupByFamily, roleTier } from './remap'
 import { FAMILY_WORD } from './modelFamily'
 import { PLAIN_TIER_WORD } from './tierWords'
@@ -74,9 +75,9 @@ export function exactModelValue(role: Pick<Role, 'model' | 'tier'>, tierModels: 
 }
 
 /** The org chart node's model chip: the tier word (the id goes in its title), "Inherit", or the custom id; " · <connection>" when pinned to another connection than the project's. */
-export function roleChipLabel(role: Pick<Role, 'model' | 'tier'>, on?: ConnectionId, base?: ConnectionId): string {
+export function roleChipLabel(role: Pick<Role, 'model' | 'tier'>, on?: ConnectionId, base?: ConnectionId, catalog?: readonly ProviderModel[]): string {
   const tier = roleTier(role)
-  const word = role.model === 'inherit' ? 'Inherit' : tier ? TIER_LABEL[tier] : role.model
+  const word = role.model === 'inherit' ? 'Inherit' : tier ? TIER_LABEL[tier] : (catalog?.find((m) => m.id === role.model)?.label || friendlyModelName(role.model))
   const tag = connectionTag(on, base)
   return tag ? `${word} · ${tag}` : word
 }

@@ -2,7 +2,9 @@
  * Pre-mode self-control denial gate (cli-spec 3.4(1)). Agent tools must never drive OrgAI itself: no `orgai` CLI
  * invocation from a shell tool and no access to the host's control and secret files. The check runs in every adapter
  * before any saved rule, permission mode or card (claude.ts PreToolUse, codex.ts onCommandApproval / onFileApproval,
- * mock.ts), like mcpCallDenial and the reference-folder write denials.
+ * mock.ts), like mcpCallDenial and the reference-folder write denials. The model is told beforehand (prompts.ts
+ * selfControlText) and, on a refusal, gets SELF_CONTROL_CLI_DENIAL_MESSAGE for the command (final, no permission to
+ * request, use the OrgAI tools instead) or SELF_CONTROL_DENIAL_MESSAGE for the files (final, do not work around it).
  *
  * Protected: `<dataDir>/run` (socket, daemon.json, daemon.secret, startup.mkdir), `<dataDir>/secrets.json`,
  * `<dataDir>/codex` (OrgAI's CODEX_HOME with ChatGPT tokens) and a fallback runtime socket dir. Never protected:
@@ -113,7 +115,7 @@
  * keyring service name passed through a variable or built by code at run time is not seen.
  */
 import { join, posix, resolve, win32 } from 'node:path'
-import { canonicalDeep } from '../quick/scratch'
+import { canonicalDeepThisTurn } from './realPathTurn'
 import { LEGACY_SECRETS_FILE, VAULT_FILE } from '../store/vaultTypes'
 import {
   classTest,
@@ -131,7 +133,20 @@ import {
 type GlobMatcher = { test(s: string): boolean }
 import { segmentWords } from './ruleMatch'
 
-export const SELF_CONTROL_DENIAL_MESSAGE = "OrgAI: Agent tools may not invoke the OrgAI CLI or access OrgAI's internal control and secret files."
+/**
+ * The denial for OrgAI's control and secret files (and the other non-CLI hits: DPAPI text, protected paths). The last
+ * sentence tells the model the refusal is final: no permission request, no retry, no other route.
+ */
+export const SELF_CONTROL_DENIAL_MESSAGE =
+  "OrgAI: Agent tools may not invoke the OrgAI CLI or access OrgAI's internal control and secret files. This is not a permission that can be requested; do not retry it or work around it."
+
+/**
+ * The denial for a shell command that runs the orgai command (cliScan 'runs'). It says what to do instead, so an agent
+ * stops trying: the command is never available, no permission request helps, and the OrgAI tools already in hand do
+ * what the command does for a person.
+ */
+export const SELF_CONTROL_CLI_DENIAL_MESSAGE =
+  "OrgAI: Agents cannot run the orgai command, in any form. This is not a permission you can request: do not call request_permission_rules, retry, or reach it another way. Use your OrgAI tools instead (plan, permission, MCP, skill, schedule, output). To test OrgAI's own CLI in its repository, run its test scripts (unit tests, node e2e/cli-*.mjs), which start the CLI themselves."
 
 /**
  * The denial for a shell command the gate could not check (a scan limit, an internal error, or a run whose protected
@@ -185,7 +200,8 @@ export function controlProtectedPaths(dataDir: string, runtimeSocketDir?: string
   for (const f of extras.vaultKeyFiles ?? []) if (typeof f === 'string' && f !== '') roots.push(f)
   const out: string[] = []
   for (const p of roots) {
-    for (const spelling of [resolve(p), canonicalDeep(p)]) if (!out.includes(spelling)) out.push(spelling)
+    // canonicalDeepThisTurn: the gate's check right after reads the same paths again (realPathTurn.ts).
+    for (const spelling of [resolve(p), canonicalDeepThisTurn(p)]) if (!out.includes(spelling)) out.push(spelling)
   }
   return out
 }
@@ -3170,9 +3186,10 @@ function searchDenied(
   refs: readonly string[],
   ctx: SelfControlContext,
   platform: NodeJS.Platform,
-  prefixed: readonly PrefixProtection[]
+  prefixed: readonly PrefixProtection[],
+  realCache: Map<string, string>
 ): boolean {
-  const opts = { platform, home: ctx.home, prefixed }
+  const opts = { platform, home: ctx.home, prefixed, realCache }
   const root = typeof input.path === 'string' && input.path ? input.path : ctx.cwd
   const pattern = typeof input.pattern === 'string' && input.pattern ? input.pattern : undefined
   // A search rooted AT or UNDER a protected path is denied whatever its filter (ripgrep searches a named file whatever
@@ -3371,7 +3388,9 @@ function encodedCommandTexts(text: string): string[] {
 }
 
 /**
- * SELF_CONTROL_DENIAL_MESSAGE when the call must be denied outright, else null. Denied: Read / Glob / Grep / Edit /
+ * SELF_CONTROL_CLI_DENIAL_MESSAGE when a shell command runs the orgai command, SELF_CONTROL_DENIAL_MESSAGE for every
+ * other outright denial (control and secret files), else null. Both say the refusal is final and cannot be requested;
+ * only the CLI text names what to do instead. Which calls match is unchanged. Denied: Read / Glob / Grep / Edit /
  * Write / MultiEdit / NotebookEdit on a protected path, and a Bash / PowerShell segment that runs the OrgAI CLI
  * (`orgai`, `orgai.exe`, `orgai.cmd`, an ELECTRON_RUN_AS_NODE assignment, node / tsx / bun / deno on `orgai.mjs` or a
  * file in this install's CLI folders) or names a protected path (or runs inside one). A Bash command's data-only
@@ -3386,6 +3405,9 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
     const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
     const platform = ctx.platform ?? process.platform
     const prefixed = vaultPrefixProtections(refs, platform)
+    // One real-path memo for this call (ReferenceCheckOptions.realCache): every command spelling, target and search root
+    // below reads each protected path's real spelling once. Created per call, so the next call reads the disk again.
+    const realCache = new Map<string, string>()
     if (shellTool) {
       const command = i.command
       if (typeof command !== 'string' || !command.trim()) return null
@@ -3398,7 +3420,7 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
         // PowerShell text naming DPAPI (Wave 7): the PowerShell tool's own command or an encoded one.
         if (t.shell === 'powershell' && PS_DPAPI.test(t.text)) return SELF_CONTROL_DENIAL_MESSAGE
         const cli = cliScan(t.text, { cwd: ctx.cwd, cliRoots: ctx.cliRoots, platform, shell: t.shell, original: t === texts[0] ? command : undefined })
-        if (cli === 'runs') return SELF_CONTROL_DENIAL_MESSAGE
+        if (cli === 'runs') return SELF_CONTROL_CLI_DENIAL_MESSAGE
         if (cli === 'limit') limited = true
       }
       if (limited) return SELF_CONTROL_UNCHECKED_MESSAGE
@@ -3408,7 +3430,7 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
         const variants = pathScanVariants(t.text)
         if (variants === 'limit') return SELF_CONTROL_UNCHECKED_MESSAGE
         for (const spelling of [t.text, ...variants]) {
-          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed })
+          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed, realCache })
           if (scan === 'touch') return SELF_CONTROL_DENIAL_MESSAGE
           if (scan === 'limit') limited = true
         }
@@ -3416,9 +3438,9 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
       return limited ? SELF_CONTROL_UNCHECKED_MESSAGE : null
     }
     if (!FILE_TOOLS.has(toolName) || !refs.length) return null
-    if (toolName === 'Glob' || toolName === 'Grep') return searchDenied(toolName, i, refs, ctx, platform, prefixed) ? SELF_CONTROL_DENIAL_MESSAGE : null
+    if (toolName === 'Glob' || toolName === 'Grep') return searchDenied(toolName, i, refs, ctx, platform, prefixed, realCache) ? SELF_CONTROL_DENIAL_MESSAGE : null
     for (const target of fileTargets(i)) {
-      if (pathAtOrUnder(target, refs, ctx.cwd, { platform, home: ctx.home, prefixed })) return SELF_CONTROL_DENIAL_MESSAGE
+      if (pathAtOrUnder(target, refs, ctx.cwd, { platform, home: ctx.home, prefixed, realCache })) return SELF_CONTROL_DENIAL_MESSAGE
     }
     return null
   } catch {

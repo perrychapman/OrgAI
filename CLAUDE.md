@@ -82,7 +82,8 @@ feature notes to the matching file there (or a new one listed here), not to CLAU
 - `docs/agent-notes/core-runtime.md`: application menu (main), run end and decision cards, required delegation, settings, run titles,
   projects, usage and pricing, work-run configuration changes, self-configuration (effective default connection,
   plan guard, subagent limits), concurrent runs, setup sessions, UI overhaul runtime (holds, spend caps, test gate,
-  spawn caps, app behaviours, desktop-only channels).
+  spawn caps, app behaviours, desktop-only channels), main-process performance (`bench:main`, gate real-path memos, lazy
+  document libraries).
 - `docs/agent-notes/permissions.md`: prompt fatigue (#14), allowed folders, rule matching, suggestions, permission card UI.
 - `docs/agent-notes/assistants-skills.md`: skills (#11), Team assistant, Chat / MCP / Skill assistants, Chat asks,
   trust-restricted runs, self-knowledge and self-help (main and renderer).

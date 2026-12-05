@@ -4,7 +4,7 @@
 // opens a window scoped to #/run/<projectId>/<runId> whose title carries the run tag.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, endSession, finish, findProject, launch, log, relaunch, makeFixtureRepo, openProject, openViewMenu, projectTab, resetFinishedAgentsChoice, screenshot, showFinishedAgents, sleep, t } from './lib.mjs'
+import { TMP, check, cleanup, createProject, endSession, finish, findProject, launch, log, relaunch, makeFixtureRepo, openProject, openViewMenu, projectTab, resetFinishedAgentsChoice, screenshot, showFinishedAgents, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 // Per-run script file: starts as the default work script (only the delay is set); the MCP step rewrites it.
@@ -87,7 +87,7 @@ try {
   const r1 = [...runs].sort((a, b) => a.startedAt - b.startedAt)[0]
   await page.evaluate((t) => window.orgai.window.openRun(t), { projectId: proj.id, runId: r1.id })
   let win2
-  for (let i = 0; i < 30 && !win2; i++) {
+  for (let i = 0; i < t(30) && !win2; i++) {
     win2 = app.windows().find((w) => w !== page)
     if (!win2) await sleep(500)
   }
@@ -648,7 +648,7 @@ try {
   const projNow = await findProject(page, NAME)
   const summaryFor = async (needle) => (await page.evaluate((id) => window.orgai.runs.list(id), projNow.id)).find((r) => r.prompt.includes(needle))
   let titled
-  for (let i = 0; i < 30 && !titled?.title; i++) {
+  for (let i = 0; i < t(30) && !titled?.title; i++) {
     titled = await summaryFor('billing module')
     if (!titled?.title) await sleep(300)
   }
@@ -671,6 +671,9 @@ try {
   if (await moreBtn.isVisible().catch(() => false)) {
     moreName = (await moreBtn.getAttribute('aria-label').catch(() => '')) ?? ''
     await moreBtn.click()
+    // The panel element is always in the page but its content mounts a render after the toggle event: reading it at once
+    // returns '' (CI Windows 2026-12-04, run 47395245764: the output-pane toggle narrowed the line, the agent count folded).
+    await page.locator('[data-testid=run-meta-more-panel] .run-meta-more-list').waitFor({ timeout: t(5000) }).catch(() => {})
     metaFolded = ((await page.locator('[data-testid=run-meta-more-panel]').innerText().catch(() => '')) || '').toLowerCase()
     await page.keyboard.press('Escape')
     await page.locator('[data-testid=run-meta-more-panel]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
@@ -689,7 +692,7 @@ try {
   // A run window (new window, fresh renderer) loads the persisted title.
   await page.evaluate((t) => window.orgai.window.openRun(t), { projectId: projNow.id, runId: titled.id })
   let win3
-  for (let i = 0; i < 30 && !win3; i++) {
+  for (let i = 0; i < t(30) && !win3; i++) {
     win3 = app.windows().find((w) => w !== page)
     if (!win3) await sleep(500)
   }
@@ -724,7 +727,7 @@ try {
   await startOnPage('Check the setup [mock:auth-fail]')
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
   let authRun
-  for (let i = 0; i < 40 && !(authRun?.endedAt); i++) {
+  for (let i = 0; i < t(40) && !(authRun?.endedAt); i++) {
     authRun = await summaryFor('mock:auth-fail')
     await sleep(300)
   }
@@ -803,7 +806,7 @@ try {
     const notice = ((await page.locator('.run-tabs-notice').innerText().catch(() => '')) || '').trim()
     check(/session ended/.test(notice), 'the notice says the hidden idle run ended its session', notice)
     check(await page.evaluate(() => document.activeElement?.getAttribute('role') === 'tab'), 'focus moves to a neighbouring tab after hiding a tab')
-    for (let i = 0; i < 20 && isLive(await liveStatus()); i++) await sleep(500)
+    for (let i = 0; i < t(20) && isLive(await liveStatus()); i++) await sleep(500)
     check(!isLive(await liveStatus()), 'hiding an idle tab ended the session', await liveStatus())
     check((await page.locator(`[data-testid=nav-run][data-run="${liveId}"]`).count()) === 0, 'the sidebar no longer lists the ended run as open')
     await shot('idle-tab-hidden')
@@ -817,29 +820,45 @@ try {
   await sleep(1500)
   await endSession(page)
   // Counts every tab on the strip: the visible ones plus the number behind "+n" (the cap drops when the run buttons reappear).
-  const tabTotal = async () => {
-    const wraps = await page.locator('.run-tablist .run-tab-wrap:not([data-run="new"])').count()
-    const more = page.locator('.run-tab-more')
-    const extra = (await more.count()) ? Number(((await more.innerText()).match(/\d+/) || ['0'])[0]) : 0
-    return wraps + extra
+  // Both figures are read in ONE evaluate, so they come from the same frame. Read as two round trips (a locator count, then the
+  // chip's text) a cap move between them gave 9 and 11 for a strip that held 10 throughout (measured: 10 of 150 split reads, the
+  // window width moving the cap; the same 150 single reads all said 10). That is how macOS CI printed "9 -> 10" for a chain that
+  // kept one tab: the baseline was the torn read, the 10 after Send was the true count (here and in CI run 47326476495).
+  const tabTotal = () =>
+    page.evaluate(() => {
+      const wraps = document.querySelectorAll('.run-tablist .run-tab-wrap:not([data-run="new"])').length
+      const more = document.querySelector('.run-tab-more')
+      return wraps + (more ? Number((more.textContent?.match(/\d+/) || ['0'])[0]) : 0)
+    })
+  // A figure that two reads 300 ms apart agree on, for a baseline taken while the session end is still laying the strip out.
+  const settledTotal = async () => {
+    const end = Date.now() + t(10_000)
+    let last = await tabTotal()
+    for (;;) {
+      await sleep(300)
+      const now = await tabTotal()
+      if (now === last || Date.now() > end) return now
+      last = now
+    }
   }
   // data-chain sits on the tab's wrapper, not on the [role=tab] button.
   const chainOf = () => page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain')
-  const tabsBefore = await tabTotal()
+  const selectedRun = () => page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-run')
+  // After a Send on an ended run: the chain's one tab moves to the successor run (data-run changes, data-chain stays), which is the
+  // state to wait for instead of a fixed pause. Then the total is a standing state too: the strip lays out its "+n" chip from its
+  // width, so it may take a few frames after the Interrupt button arrives; a second tab that stays still fails after the wait.
+  const totalAfterContinue = async (runBefore, tabsBefore) => {
+    await page.waitForFunction((was) => document.querySelector('.run-tablist .run-tab-wrap.selected')?.getAttribute('data-run') !== was, runBefore, { timeout: t(15_000) }).catch(() => {})
+    return (await until(async () => ((await tabTotal()) === tabsBefore ? tabsBefore : 0), 5000)) ?? (await tabTotal())
+  }
+  const tabsBefore = await settledTotal()
   const chainBefore = await chainOf()
+  const runBefore = await selectedRun()
   check(!!chainBefore, 'the selected tab wrapper carries data-chain', String(chainBefore))
   const ta = page.locator('.composer textarea')
   await ta.fill('Chain second turn')
   await ta.press('Enter')
-  await sleep(2500)
-  // The strip's total is wraps plus the "+n" figure, which is laid out from the strip's width: while the Interrupt button
-  // arrives beside it the cap moves and the two can disagree for a frame or two (9 -> 10 twice on a busy machine, then 9).
-  // The chain keeping one tab is a standing state, so wait for it to show.
-  let tabsAfterSend = await tabTotal()
-  for (let i = 0; i < 20 && tabsAfterSend !== tabsBefore; i++) {
-    await sleep(250)
-    tabsAfterSend = await tabTotal()
-  }
+  const tabsAfterSend = await totalAfterContinue(runBefore, tabsBefore)
   check(tabsAfterSend === tabsBefore, 'Send on an ended run keeps one tab for the chain', `${tabsBefore} -> ${tabsAfterSend}`)
   const chainAfter = await chainOf()
   check(!!chainAfter && chainAfter === chainBefore, 'the same chain tab stays selected after Send', `${chainBefore} -> ${chainAfter}`)
@@ -1203,7 +1222,7 @@ try {
   // Open tabs: the remembered chains (localStorage) and every tab on the strip, visible or behind "+n".
   const rememberedTabs = () => page.evaluate((k) => (JSON.parse(localStorage.getItem(k) || '{"chains":[]}').chains || []).slice().sort(), `orgai.openTabs.${projectId}`)
   const tabsBeforeQuit = await rememberedTabs()
-  const totalBeforeQuit = await tabTotal()
+  const totalBeforeQuit = await settledTotal()
   check(tabsBeforeQuit.length > 0, 'open tabs are remembered before quitting', JSON.stringify(tabsBeforeQuit))
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'runs-relaunch' }))
   await page.waitForSelector('.sidebar', { timeout: t(30_000) })
@@ -1211,11 +1230,7 @@ try {
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
   const cut = page.locator('.run-tablist [role="tab"]', { hasText: 'Cut by quitting' }).first()
   await cut.waitFor({ timeout: t(15_000) })
-  let totalAfter = await tabTotal()
-  for (let i = 0; i < 20 && totalAfter !== totalBeforeQuit; i++) {
-    await sleep(500)
-    totalAfter = await tabTotal()
-  }
+  const totalAfter = (await until(async () => ((await tabTotal()) === totalBeforeQuit ? totalBeforeQuit : 0), 10_000, 500)) ?? (await tabTotal())
   check(totalAfter === totalBeforeQuit, 'the open tabs come back after relaunch', `${totalBeforeQuit} -> ${totalAfter}`)
   const tabsAfterQuit = await rememberedTabs()
   check(JSON.stringify(tabsAfterQuit) === JSON.stringify(tabsBeforeQuit), 'the remembered tab set is unchanged by the relaunch', `${JSON.stringify(tabsBeforeQuit)} -> ${JSON.stringify(tabsAfterQuit)}`)
@@ -1232,11 +1247,11 @@ try {
   check(/Ended when OrgAI closed/.test(cutRowText), 'the History row of the cut run reads Ended when OrgAI closed', cutRowText.replace(/\s+/g, ' ').slice(0, 300))
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
   await page.locator('[data-testid=composer-cut-notice]').waitFor({ timeout: t(10_000) })
-  const cutTabs = await tabTotal()
+  const cutTabs = await settledTotal()
+  const cutRunBefore = await selectedRun()
   await page.locator('.composer textarea').fill('Pick it up')
   await page.locator('.composer textarea').press('Enter')
-  await sleep(2500)
-  const cutTabsAfter = await tabTotal()
+  const cutTabsAfter = await totalAfterContinue(cutRunBefore, cutTabs)
   check(cutTabsAfter === cutTabs, 'Send after relaunch continues in the same tab', `${cutTabs} -> ${cutTabsAfter}`)
   const cutDivider = page.locator('[data-testid=chain-divider]', { hasText: 'Continued after OrgAI closed' }).first()
   await cutDivider.waitFor({ timeout: t(10_000) })
@@ -1250,15 +1265,16 @@ try {
   await page.locator('.run-tablist .run-tab-wrap.selected').first().waitFor({ timeout: t(15_000) }).catch(() => {})
   check((await selectedChain()) === chatChain, 'after a relaunch the Chat row shows the ended chat tab that was viewed', `${chatChain} -> ${await selectedChain()}`)
   check((await page.locator('[data-testid=assistant-start-quick]').count()) === 0, 'the Chat row does not fall back to the start page for an ended chat')
-  const chatTabs = await tabTotal()
+  const chatTabs = await settledTotal()
   await openProject(page, NAME)
   await chatRow().click()
   await sleep(800)
   check((await selectedChain()) === chatChain, 'leave and return keeps the ended chat tab', `${chatChain} -> ${await selectedChain()}`)
+  const chatRunBefore = await selectedRun()
   await page.locator('.composer textarea').first().fill('Pick the chat up')
   await page.locator('.composer textarea').first().press('Enter')
-  await sleep(2500)
-  check((await selectedChain()) === chatChain && (await tabTotal()) === chatTabs, 'Send from the restored ended chat continues in the same tab', `${chatChain} -> ${await selectedChain()}, ${chatTabs} -> ${await tabTotal()}`)
+  const chatTabsAfter = await totalAfterContinue(chatRunBefore, chatTabs)
+  check((await selectedChain()) === chatChain && chatTabsAfter === chatTabs, 'Send from the restored ended chat continues in the same tab', `${chatChain} -> ${await selectedChain()}, ${chatTabs} -> ${chatTabsAfter}`)
   const chatDivider = page.locator('[data-testid=chain-divider]').first()
   await chatDivider.waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await chatDivider.count()) === 1, 'the continued chat shows a continuation divider')

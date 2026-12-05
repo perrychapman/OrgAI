@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Files,
@@ -23,6 +23,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
+import { friendlyModelName } from '@shared/modelNames'
 import { isRunWindow } from '../lib/runKnowledge'
 import '../styles/knowledge-run.css'
 import { useAppStore, useRunIndexes, type LogLine, type SideTab } from '../store/useAppStore'
@@ -49,7 +50,7 @@ import { useArrival } from '../lib/useArrival'
 import { useReducedMotion } from '../lib/canvas'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
-import { revealOutputsTab } from './outputs/revealOutputsTab'
+import { openOutputInPane } from './outputs/pane/openOutputPane'
 import ReviseDialog from './outputs/ReviseDialog'
 import { canRevise } from '../lib/outputRevise'
 import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentence, type OutputWriteRow } from '../lib/outputsRun'
@@ -115,7 +116,9 @@ function PeerNoteRow({ note, at, arrive }: { note: PeerNote; at: number; arrive?
   )
 }
 
-function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
+// The tool rows are memoised like Markdown: their props come from the stored entry (stable references), so a streamed event
+// renders only the new row instead of every row of a long transcript (docs/design/perf-benchmark-renderer.md F3).
+const ToolUseRow = memo(function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
   const row = humanizeToolUse(name, input)
   return (
     <div className={`entry tool_use${arriveClass(arrive)}`}>
@@ -131,7 +134,7 @@ function ToolUseRow({ name, input, label, arrive }: { name: string; input: unkno
       </div>
     </div>
   )
-}
+})
 
 function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
   return <div data-testid="transcript-media">{media.kind === 'image' && usableTranscriptImage(media.image)
@@ -139,7 +142,7 @@ function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
     : <span data-testid="transcript-image-unavailable">{media.kind === 'unsupported' ? `${media.reason || 'Media unavailable'}${media.name ? `: ${media.name}` : ''}${media.mediaType ? ` (${media.mediaType})` : ''}` : 'Image unavailable'}</span>}</div>
 }
 
-function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
+const ToolResultRow = memo(function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
   const row = humanizeToolResult(toolName, content, isError)
   if (!row && !parts) return null
   const failed = isError || !!row?.failed
@@ -164,7 +167,7 @@ function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName
       </div>
     </div>
   )
-}
+})
 
 /** Pairs each `load_skill` call (no file) with the harness "Loaded skill" row it caused. */
 export function collapseSkillLoads(entries: TranscriptEntry[]): { hidden: Set<string>; body: Map<string, string> } {
@@ -250,10 +253,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
         {id && (
           <>
             {' '}
-            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title} in Outputs`} onClick={() => {
-                useAppStore.getState().openRunOutput(tabRunId, id)
-                revealOutputsTab()
-              }}
+            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
             >
               Show
             </button>
@@ -575,7 +575,7 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
       )}
       {agent && tab === 'transcript' && (
         <div className="agent-meta" aria-label="Agent details">
-          <span>{agent.model ?? 'model unknown'}</span>
+          <span title={agent.model && friendlyModelName(agent.model) !== agent.model ? agent.model : undefined}>{agent.model ? friendlyModelName(agent.model) : 'model unknown'}</span>
           {connectionTag(agent.connection, runConnection) && (
             <span data-testid="agent-connection" data-connection={agent.connection} title={connectionTagTitle(agent.connection!, runConnection!, 'run')}>
               Runs on {connectionTag(agent.connection, runConnection)}

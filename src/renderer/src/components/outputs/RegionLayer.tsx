@@ -3,9 +3,11 @@
 // so regions follow pan and zoom, and call the key handler from the viewport's onKeyDown first.
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { SlideBox } from '@shared/types'
-import { anchorDescription, boxFromPoints, defaultBox, isDeliberate, moveBox, pinNumbers, regionAnchor, resizeBox, stepFractions } from '../../lib/outputNotes'
-import { notesOfVersion, useOutputDetail } from './outputDetailContext'
+import type { OutputNoteAnchor, SlideBox } from '@shared/types'
+import { anchorDescription, boxFromPoints, cleanLabels, defaultBox, isDeliberate, moveBox, pinNumbers, regionAnchor, resizeBox, stepFractions } from '../../lib/outputNotes'
+import { inkFromBox } from '../../lib/outputInk'
+import type { RegionTool } from './outputDetailContext'
+import { isRegionShape, notesOfVersion, useOutputDetail } from './outputDetailContext'
 import '../../styles/outputs-notes.css'
 
 export interface RegionLayerProps {
@@ -23,9 +25,15 @@ export const NOTE_COMPOSE_EVENT = 'orgai:output-note-compose'
 
 // ---------- the keyboard draft (one at a time: only one surface has focus) ----------
 
+/** The tools that place an area by keyboard: Box and Circle make region anchors, Draw and Highlight make ink anchors. */
+type PlaceShape = 'box' | 'ellipse' | 'pen' | 'highlighter'
+const isPlaceTool = (t: RegionTool): t is PlaceShape => isRegionShape(t) || t === 'pen' || t === 'highlighter'
+
+const BUSY_TEXT = 'Keep or discard the current mark first.'
+
 interface Draft {
   slide: number
-  shape: 'box' | 'ellipse'
+  shape: PlaceShape
   box: SlideBox
 }
 let draft: Draft | null = null
@@ -40,7 +48,7 @@ function subscribe(cb: () => void): () => void {
 }
 const getDraft = (): Draft | null => draft
 
-function Shape({ shape, box, className }: { shape: 'box' | 'ellipse'; box: SlideBox; className: string }): ReactElement {
+function Shape({ shape, box, className }: { shape: PlaceShape; box: SlideBox; className: string }): ReactElement {
   return shape === 'ellipse' ? (
     <ellipse className={className} cx={box.x + box.w / 2} cy={box.y + box.h / 2} rx={box.w / 2} ry={box.h / 2} vectorEffect="non-scaling-stroke" />
   ) : (
@@ -53,13 +61,16 @@ export default function RegionLayer({ slide, naturalW, naturalH, labelsIn }: Reg
   const root = useRef<HTMLDivElement>(null)
   const live = useDraftState()
   const [drag, setDrag] = useState<{ a: { x: number; y: number }; b: { x: number; y: number } } | null>(null)
-  const tool = ctx?.regionTool ?? 'off'
+  const anyTool = ctx?.regionTool ?? 'off'
+  // Only Box and Circle draw regions; the ink tools belong to InkLayer.
+  const tool = isRegionShape(anyTool) ? anyTool : 'off'
   const notes = useMemo(() => notesOfVersion(ctx?.notes ?? null, ctx?.version ?? 0), [ctx?.notes, ctx?.version])
   const pins = useMemo(() => pinNumbers(notes, ctx?.version ?? 0), [notes, ctx?.version])
 
+  // A placed area belongs to the tool that placed it: turning the tool off or changing it drops the area.
   useEffect(() => {
-    if (tool === 'off' && draft) setDraft(null)
-  }, [tool])
+    if (draft && draft.shape !== anyTool) setDraft(null)
+  }, [anyTool])
   useEffect(() => () => setDraft(null), [])
 
   const point = useCallback((e: ReactPointerEvent<HTMLDivElement>): { x: number; y: number } => {
@@ -76,6 +87,11 @@ export default function RegionLayer({ slide, naturalW, naturalH, labelsIn }: Reg
 
   const down = (e: ReactPointerEvent<HTMLDivElement>): void => {
     if (tool === 'off' || e.button !== 0) return
+    // In the pane one mark is open at a time: keep or discard it before starting another.
+    if (ctx.surface === 'pane' && ctx.draft) {
+      ctx.announce(BUSY_TEXT)
+      return
+    }
     try {
       e.currentTarget.setPointerCapture(e.pointerId)
     } catch {
@@ -99,6 +115,11 @@ export default function RegionLayer({ slide, naturalW, naturalH, labelsIn }: Reg
     }
     if (!isDeliberate(box) || tool === 'off') return
     const anchor = regionAnchor(tool, box, slide, labelsIn?.(box))
+    if (ctx.surface === 'pane') {
+      ctx.setDraft({ anchor, description: anchorDescription(anchor), text: '', via: 'pointer' })
+      ctx.announce('Area marked. Keep it or discard it.')
+      return
+    }
     ctx.setSelection({ anchor, description: anchorDescription(anchor) })
     ctx.announce('Area marked. Choose Add note to write it.')
   }
@@ -160,7 +181,13 @@ export function useRegionKeys(opts: { slide?: number; labelsIn?: (box: SlideBox)
   optsRef.current = opts
   return useCallback((e: KeyboardEvent, visible: SlideBox): boolean => {
     const c = ctxRef.current
-    if (!c || c.regionTool === 'off' || c.mode === 'compare') return false
+    if (!c || c.mode === 'compare') return false
+    const t = c.regionTool
+    const erasing = t === 'erase'
+    const inkTool = t === 'pen' || t === 'highlighter'
+    // Draw, Highlight and Erase exist in the pane only.
+    if (!isPlaceTool(t) && !erasing) return false
+    if ((inkTool || erasing) && c.surface !== 'pane') return false
     if (e.target !== e.currentTarget) return false
     const key = optsRef.current.slide ?? 0
     const own = draft && draft.slide === key ? draft : null
@@ -176,20 +203,41 @@ export function useRegionKeys(opts: { slide?: number; labelsIn?: (box: SlideBox)
       } else {
         c.setRegionTool('off')
         if (c.selection?.anchor.type === 'region') c.setSelection(null)
-        c.announce('Area tool off.')
+        c.announce(c.surface === 'pane' ? 'Select on.' : 'Area tool off.')
       }
       return stop()
     }
+    // Erase has no placement: its keyboard route is the Marks list.
+    if (erasing || !isPlaceTool(t)) return false
     if (e.key === 'Enter') {
       if (own) {
-        const anchor = regionAnchor(own.shape, own.box, optsRef.current.slide, optsRef.current.labelsIn?.(own.box))
-        setDraft(null)
-        c.setSelection({ anchor, description: anchorDescription(anchor) })
-        window.setTimeout(() => window.dispatchEvent(new CustomEvent(NOTE_COMPOSE_EVENT)), 0)
-      } else if (c.selection?.anchor.type === 'region') {
+        const labelsIn = optsRef.current.labelsIn
+        if (c.surface === 'pane') {
+          let anchor: OutputNoteAnchor
+          if (own.shape === 'pen' || own.shape === 'highlighter') {
+            const el = e.currentTarget as HTMLElement
+            const heightPx = visible.h > 0 ? (own.box.h / visible.h) * el.clientHeight : 0
+            const strokes = inkFromBox(own.box, own.shape, heightPx)
+            const labels = cleanLabels(labelsIn?.(own.box) ?? [])
+            anchor = { type: 'ink', ...(optsRef.current.slide ? { slide: optsRef.current.slide } : {}), tool: own.shape, strokes, ...(labels.length ? { labels } : {}) }
+          } else {
+            anchor = regionAnchor(own.shape, own.box, optsRef.current.slide, labelsIn?.(own.box))
+          }
+          setDraft(null)
+          c.setDraft({ anchor, description: anchorDescription(anchor), text: '', via: 'keyboard' })
+          c.announce('Area marked. Keep it or discard it.')
+        } else if (isRegionShape(own.shape)) {
+          const anchor = regionAnchor(own.shape, own.box, optsRef.current.slide, labelsIn?.(own.box))
+          setDraft(null)
+          c.setSelection({ anchor, description: anchorDescription(anchor) })
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent(NOTE_COMPOSE_EVENT)), 0)
+        }
+      } else if (c.surface === 'pane' && c.draft) {
+        c.announce(BUSY_TEXT)
+      } else if (c.surface !== 'pane' && c.selection?.anchor.type === 'region') {
         window.dispatchEvent(new CustomEvent(NOTE_COMPOSE_EVENT))
       } else {
-        setDraft({ slide: key, shape: c.regionTool, box: defaultBox(visible) })
+        setDraft({ slide: key, shape: t, box: defaultBox(visible) })
         c.announce('Area placed. Arrow keys move it, Shift with arrows resizes it, Enter confirms, Escape cancels.')
       }
       return stop()

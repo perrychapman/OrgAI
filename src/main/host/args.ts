@@ -108,6 +108,7 @@ import { runOverridesArgs } from '../runtime/runOverrides'
 import { allowRuleRefusal, ruleSaveRefusal } from '../runtime/permissionRules'
 import { isValidRule } from '../runtime/ruleMatch'
 import { knowledgeNodeCount } from '../store/knowledge'
+import { cleanInkStrokes } from '../outputs/notes'
 import { checkProjectPath } from '../store/projects'
 import type { TeamFilesService } from '../teamFiles/service'
 import { appRulesExist, engagementDocumentExists, listNotes, skillEvaluationFile, teamReviewFile } from '../store/projectData'
@@ -1373,6 +1374,17 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
     case 'region': {
       if (a.shape !== 'box' && a.shape !== 'ellipse') throw new Error('The note position is not valid.')
       const out: OutputNoteAnchor = { type: 'region', shape: a.shape, x: outputFrac(a.x, 'x'), y: outputFrac(a.y, 'y'), w: outputFrac(a.w, 'w'), h: outputFrac(a.h, 'h') }
+      if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
+      if (a.labels !== undefined && a.labels !== null) {
+        if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')
+        out.labels = a.labels.map((l) => outputText(l, 'note label', 10_000))
+      }
+      return out
+    }
+    case 'ink': {
+      if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error('The note position is not valid.')
+      // Same rules as the service (counts checked before any point is read, coordinates clamped and rounded).
+      const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')

@@ -2,10 +2,11 @@ import { z } from 'zod'
 import { constants as fsConstants, promises as fsp } from 'node:fs'
 import path from 'node:path'
 import type { OutputProduceInput, OutputReadInput, OutputRegisterInput, SlideDeckInput } from '@shared/types'
-import { OUTPUT_ID_RE, OUTPUT_KINDS, OUTPUT_PRODUCE_KINDS, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, OUTPUT_ID_RE, OUTPUT_KINDS, OUTPUT_PRODUCE_KINDS, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
 import { readDocumentForAgent } from './documentAccess'
+import { editDocumentForAgent } from './documentEdit'
 import type { OutputReadResult, OutputWriteResult } from '../outputs/api'
-import { describeAnchor, indentLines, neutraliseUserMarker, splitLines } from '../outputs/revise'
+import { NO_COMMENT_MARK, describeAnchor, indentLines, neutraliseUserMarker, splitLines } from '../outputs/revise'
 import type { Effort, ModelTier, ConnectionId, EngagementNote, KnowledgeGraph, KnowledgeNode, KnowledgeSource, McpInstallDecision, McpLibraryEntry, McpProposalServer, McpRegistryEntry, McpServerSource, McpServerSpec, PlanStep, ProjectKind, Proposal, ProposalOutcome, QuestionAnswer, Role, RunPlan, RunRosterChange, SkillProposalItem } from '@shared/types'
 import { BRIDGE_BRIEF_MAX_CHARS, BRIDGE_HARNESS_TOOLS, CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, ENGAGEMENT_CONTEXT_TOOL_MAX_CHARS, HARNESS_PROJECT_ID, KNOWLEDGE_COMMON_KINDS, KNOWLEDGE_COMMON_RELATIONS, KNOWLEDGE_EDGE_NOTE_MAX_CHARS, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_NAME_MAX_CHARS, KNOWLEDGE_RECALL_QUERY_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_SEARCH_LIMIT, KNOWLEDGE_SUMMARY_MAX_CHARS, KNOWLEDGE_TOOL, KNOWLEDGE_TOOL_ACTIONS, MCP_HARNESS_TOOLS, PERMISSION_MODES, PROJECT_CLIENT_MAX_CHARS, PROJECT_PEEK_BRIEF_CHARS, RUN_HARNESS_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_CONFIG_ACTIONS, SKILL_HARNESS_TOOLS, SKILL_PROPOSAL_MAX_ITEMS, TOOL_CATALOG } from '@shared/types'
 import { knowledgeEdgesOf, knowledgeSearchLimit, knowledgeVocabulary, matchKnowledgeNodes, normalizeKnowledgeKey, resolveKnowledgeNode, searchKnowledge } from '@shared/knowledge'
@@ -195,6 +196,7 @@ const NON_BLOCKING_TOOLS = new Set<string>([
   OUTPUT_TOOLS.register,
   OUTPUT_TOOLS.read,
   READ_DOCUMENT_TOOL,
+  EDIT_DOCUMENT_TOOL,
   SKILL_ASSIST_HARNESS_TOOLS.list,
   SKILL_ASSIST_HARNESS_TOOLS.read,
   // Waits for another agent, never for the user: the node reads "Delegating…" (activity.ts), not "waiting".
@@ -2777,7 +2779,7 @@ export const readOutputTool = defineTool({
       const sent = n.status === 'sent' ? `, sent in ${n.sentIn ? datum(n.sentIn, 40) : 'an earlier request'}` : ''
       parts.push(`Note ${i + 1} (id ${n.id}, version ${n.version}, ${d.where}${sent}):`)
       if (d.data.length) parts.push(fencedBlock('Text from the document at that place (data):', d.data.map((x) => neutraliseUserMarker(fenceDatum(x, 800)))))
-      parts.push(`The user wrote:\n${indentLines(n.text)}`)
+      parts.push(n.text.trim() ? `The user wrote:\n${indentLines(n.text)}` : NO_COMMENT_MARK)
     })
     return parts.join('\n')
   }
@@ -2810,12 +2812,43 @@ export const readDocumentTool = defineTool({
 })
 
 /**
+ * One edit_document operation as the provider sees it: an object with `op` and the op's own fields, kept loose (extra
+ * keys pass) so the definition sent on every request stays small; the description names each op's fields and
+ * outputs/editDocument.ts plus the format editors check every field (types, caps, A1 references, formulas).
+ */
+export const EDIT_OPERATION = z.looseObject({ op: z.string() })
+
+/** The format rules edit_document's description leaves out; shown when a call has no valid operations. */
+export const EDIT_DOCUMENT_HELP =
+  'xlsx ops: set_cells {sheet, start: "B2", values: [[...]]}, append_rows {sheet, rows}, add_sheet {name, index?}, rename_sheet {sheet, name}, delete_sheet {sheet}, set_number_format {sheet, range: "B2:D9", format}, set_column_width {sheet, column, width}. Cells: text, number, true / false, null, or { formula: "SUM(A1:A9)" }; text is never a formula. docx ops: replace_text {find, replace, expectCount?}, append_markdown {markdown}, insert_markdown_after_heading {heading, markdown, occurrence?}. pptx ops: replace_text {find, replace, slide?, expectCount?}, append_slides {slides (as produce_output deck slides)}, delete_slide {slide}, set_notes {slide, notes}.'
+
+/**
+ * edit_document (EDIT_DOCUMENT_TOOL): change an existing Office file in place, all operations or none. Every rule lives
+ * in documentEdit.ts (access, path safety, Claude Edit / Write rules) and outputs/editDocument.ts (formats).
+ */
+export const editDocumentTool = defineTool({
+  name: EDIT_DOCUMENT_TOOL,
+  audience: 'all',
+  ownDescription: true,
+  description:
+    'Change an existing .xlsx/.docx/.pptx in place; ops apply in order, all or none. xlsx: set_cells{sheet,start:"B2",values}, append_rows{sheet,rows}, add_sheet{name}, rename_sheet{sheet,name}, delete_sheet{sheet}, set_number_format{sheet,range,format}, set_column_width{sheet,column,width}; a cell is text, number, bool, null or {formula}. docx: replace_text{find,replace}, append_markdown{markdown}, insert_markdown_after_heading{heading,markdown}. pptx: replace_text{find,replace,slide?}, append_slides{slides as in produce_output deck}, delete_slide{slide}, set_notes{slide,notes}.',
+  inputSchema: z.object({
+    path: z.string(),
+    operations: z.array(EDIT_OPERATION)
+  }),
+  async handler(ctx, args, _hooks, caller) {
+    if (!Array.isArray(args.operations) || args.operations.length === 0) return `REFUSED: edit_document needs at least one operation. ${EDIT_DOCUMENT_HELP}`
+    return editDocumentForAgent(ctx, caller, { path: args.path, operations: args.operations })
+  }
+})
+
+/**
  * Setup runs (the Architect): skills reach roles only through propose_skills (project scope, behind the card), never
  * through propose_org_chart (no grant fields, review H1) and never through the orgai command (selfControlGate.ts).
  */
 export const SETUP_TOOL_DEFS: HarnessToolDef[] = [proposeArchitecture, proposeOrgChart, proposeSettings, listMcpServers, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, askUser, completeSetup, requestPermissionRules]
 /** Work runs: plan tools, ask_user, the merge-retry tool, org chart revisions, the MCP tools and the project's MCP and skill configuration (root only). */
-export const WORK_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, askUser, integrateWorktrees, proposeOrgChange, listMcpServers, searchMcpRegistry, requestMcpInstall, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, requestPermissionRules, listRunsTool, messageRunTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool]
+export const WORK_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, askUser, integrateWorktrees, proposeOrgChange, listMcpServers, searchMcpRegistry, requestMcpInstall, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, requestPermissionRules, listRunsTool, messageRunTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool, editDocumentTool]
 
 export function setupTools(ctx: RuntimeContext, hooks: HarnessToolHooks = {}): HarnessTool[] {
   return bind(SETUP_TOOL_DEFS, ctx, hooks)
@@ -3319,7 +3352,7 @@ function delegateInBackground(bridge: NonNullable<RuntimeContext['bridge']>, bg:
  * merges, org changes, MCP installs or proposals, run messaging or skill proposals. Native skill tools are added by
  * harnessToolsFor unless the adapter loads skills itself.
  */
-export const SINGLE_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, askUser, requestPermissionRules, listSkillLibrary, readLibrarySkill, engagementContextTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool]
+export const SINGLE_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, askUser, requestPermissionRules, listSkillLibrary, readLibrarySkill, engagementContextTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool, editDocumentTool]
 
 /**
  * Quick runs (Chat; ctx.run.quick on a work run): plan tools, ask_user, integrate_worktrees, permission requests and
@@ -3344,7 +3377,7 @@ function singleToolDefs(_engagement: boolean): HarnessToolDef[] {
  */
 function leanWorkAudiences(tools: HarnessTool[], engagement: boolean): HarnessTool[] {
   return tools.map((t) => {
-    if (!engagement && (t.name === OUTPUT_TOOLS.produce || t.name === OUTPUT_TOOLS.register || t.name === OUTPUT_TOOLS.read)) return { ...t, audience: 'root' as const }
+    if (!engagement && (t.name === OUTPUT_TOOLS.produce || t.name === OUTPUT_TOOLS.register || t.name === OUTPUT_TOOLS.read || t.name === EDIT_DOCUMENT_TOOL)) return { ...t, audience: 'root' as const }
     if (t.name === APP_REFERENCE_TOOL && t.audience === 'all') return { ...t, audience: 'spawners' as const }
     return t
   })

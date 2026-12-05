@@ -55,7 +55,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
 })
 
 import { ClaudeSession } from './claude'
-import { SELF_CONTROL_DENIAL_MESSAGE, SELF_CONTROL_REFUSAL_TEXT, SELF_CONTROL_UNCHECKED_MESSAGE, controlProtectedPaths } from './selfControlGate'
+import { SELF_CONTROL_CLI_DENIAL_MESSAGE, SELF_CONTROL_DENIAL_MESSAGE, SELF_CONTROL_REFUSAL_TEXT, SELF_CONTROL_UNCHECKED_MESSAGE, controlProtectedPaths } from './selfControlGate'
 import { fakeCtx, project } from './testHelpers'
 import type { RuntimeContext } from './types'
 
@@ -109,7 +109,7 @@ describe('ClaudeSession self-control gate (fake query)', () => {
       const q = await firstQuery()
       const cli = await hook(q, 'Bash', { command: 'orgai status' }, repo)
       expect(cli.hookSpecificOutput?.permissionDecision).toBe('deny')
-      expect(cli.hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+      expect(cli.hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
       const read = await hook(q, 'Read', { file_path: join(data, 'run', 'daemon.json') }, repo)
       expect(read.hookSpecificOutput?.permissionDecision).toBe('deny')
       expect(read.hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_DENIAL_MESSAGE)
@@ -128,7 +128,7 @@ describe('ClaudeSession self-control gate (fake query)', () => {
     const { repo } = start('default', { allowedRules: () => ['Bash(npm test:*)'] })
     const q = await firstQuery()
     expect((await hook(q, 'Bash', { command: 'npm test' }, repo)).hookSpecificOutput?.permissionDecision).toBe('allow')
-    expect((await hook(q, 'Bash', { command: 'npm test && orgai daemon stop' }, repo)).hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect((await hook(q, 'Bash', { command: 'npm test && orgai daemon stop' }, repo)).hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
   })
 
   it('canUseTool denies as a backstop with the same message', async () => {
@@ -136,7 +136,7 @@ describe('ClaudeSession self-control gate (fake query)', () => {
     const q = await firstQuery()
     const canUseTool = q.options.canUseTool as (t: string, i: Record<string, unknown>, o: Record<string, unknown>) => Promise<Record<string, unknown>>
     const signal = new AbortController().signal
-    expect(await canUseTool('Bash', { command: 'npx orgai inbox' }, { signal })).toEqual({ behavior: 'deny', message: SELF_CONTROL_DENIAL_MESSAGE })
+    expect(await canUseTool('Bash', { command: 'npx orgai inbox' }, { signal })).toEqual({ behavior: 'deny', message: SELF_CONTROL_CLI_DENIAL_MESSAGE })
     expect(await canUseTool('Edit', { file_path: join(data, 'secrets.json'), old_string: 'a', new_string: 'b' }, { signal })).toEqual({ behavior: 'deny', message: SELF_CONTROL_DENIAL_MESSAGE })
     expect(ctx.requestPermission).not.toHaveBeenCalled()
     expect(refusalRows(ctx)).toHaveLength(2)
@@ -147,7 +147,7 @@ describe('ClaudeSession self-control gate (fake query)', () => {
     const q = await firstQuery()
     expect((await hook(q, 'Read', { file_path: join(data, 'run', 'daemon.json') }, repo)).hookSpecificOutput?.permissionDecisionReason).not.toBe(SELF_CONTROL_DENIAL_MESSAGE)
     await hook(q, 'Read', { file_path: join(data, 'run', 'x') }, repo)
-    expect((await hook(q, 'Bash', { command: 'orgai status' }, repo)).hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect((await hook(q, 'Bash', { command: 'orgai status' }, repo)).hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     const shell = await hook(q, 'Bash', { command: `cat ${join(data, 'run', 'daemon.secret')}` }, repo)
     expect(shell.hookSpecificOutput?.permissionDecision).toBe('deny')
     expect(shell.hookSpecificOutput?.permissionDecisionReason).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)

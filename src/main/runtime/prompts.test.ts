@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { architectRole, mcpAssistantRole, skillAssistantRole } from '@shared/setup'
 import { architectSkillsText } from './prompts'
 import { briefFiles } from './contextPack'
-import { PLAN_BATCHING_TEXT, PLAN_PARALLEL_TEXT, planningText, REPORT_CHECKS_TEXT, bridgedReportMark, bridgedReportText, buildRolePrompt, canWrite, composeFirstMessage, crossRunText, engagementContextText, isArchitectureFile, mcpInstallText, orchestratorIsolationText, orgChangeText, outputsText, peerMessageText, referenceDirectoriesText, reviewPolicyText, singleAssistantText, skillsConfigText, spawnCallText, spawnLimitMark, staffingText, teamSizingText, toolHygieneText, unattendedText } from './prompts'
+import { permissionRequestText, selfControlText, PLAN_BATCHING_TEXT, PLAN_PARALLEL_TEXT, planningText, REPORT_CHECKS_TEXT, bridgedReportMark, bridgedReportText, buildRolePrompt, canWrite, composeFirstMessage, crossRunText, engagementContextText, isArchitectureFile, mcpInstallText, orchestratorIsolationText, orgChangeText, outputsText, peerMessageText, referenceDirectoriesText, reviewPolicyText, singleAssistantText, skillsConfigText, spawnCallText, spawnLimitMark, staffingText, teamSizingText, toolHygieneText, unattendedText } from './prompts'
 import { orgChart, project } from './testHelpers'
 import { APP_REFERENCE_TOOL, LIST_SCHEDULES_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL, type Role } from '@shared/types'
-import { documentReadText, selfKnowledgeChatText, selfKnowledgeSetupText, selfKnowledgeWorkText, todosText } from './prompts'
+import { documentReadText, officeToolsText, selfKnowledgeChatText, selfKnowledgeSetupText, selfKnowledgeWorkText, todosText } from './prompts'
 import { TODO_TOOL } from '@shared/types'
 
 const withArch = project({ brief: '  A todo app.  ', setup: { kind: 'existing', state: 'complete', architecturePath: '.orgai/ARCHITECTURE.md' } })
@@ -184,10 +184,23 @@ describe('buildRolePrompt', () => {
 
   it('separates paragraphs with blank lines', () => {
     const parts = buildRolePrompt(lead, roles, withArch, { isSetup: false, isolation: true }).split('\n\n')
-    // prompt, reports, team sizing, staffing, isolation, network, architecture, drift, unattended, org-change guidance, cross-run guidance, MCP guidance, skills guidance, permission requests, outputs, tool hygiene, read_document (the lead has Read), self-knowledge (app_reference), brief
-    expect(parts).toHaveLength(19)
+    // prompt, reports, team sizing, staffing, isolation, network, architecture, drift, unattended, org-change guidance, cross-run guidance, MCP guidance, skills guidance, permission requests, self-control, outputs, tool hygiene, read_document (the lead has Read), self-knowledge (app_reference), brief
+    expect(parts).toHaveLength(20)
     // Staffing 'fixed' drops only the staffing paragraph.
-    expect(buildRolePrompt(lead, roles, { ...withArch, staffing: 'fixed' }, { isSetup: false, isolation: true }).split('\n\n')).toHaveLength(18)
+    expect(buildRolePrompt(lead, roles, { ...withArch, staffing: 'fixed' }, { isSetup: false, isolation: true }).split('\n\n')).toHaveLength(19)
+  })
+
+  it('tells work and Chat roles the orgai command is off limits, never setup runs, and keeps the permission text short', () => {
+    expect(selfControlText()).toMatch(/orgai command/)
+    expect(selfControlText()).toMatch(/never try it, not even to check status or version/)
+    expect(selfControlText().split(/\s+/).length).toBeLessThanOrEqual(50)
+    expect(buildRolePrompt(eng, roles, project(), { isSetup: false, isolation: false })).toContain(selfControlText())
+    expect(buildRolePrompt(lead, roles, withArch, { isSetup: false, isolation: false, quick: { folder: '/tmp/chat', scratch: false, allowEdits: false, team: 'none' } as never })).toContain(selfControlText())
+    const architect = architectRole()
+    expect(buildRolePrompt(architect, [architect], withArch, { isSetup: true, isolation: false })).not.toContain(selfControlText())
+    expect(permissionRequestText()).toMatch(/harness message; wait for it, do not ask twice/)
+    expect(permissionRequestText()).toMatch(/cannot be requested \(the orgai command, control files, reference folders\) is final/)
+    expect(permissionRequestText()).toMatch(/request_permission_rules/)
   })
 
   it('points roles with Read at read_document (work and Chat), never roles without Read or setup runs', () => {
@@ -201,6 +214,21 @@ describe('buildRolePrompt', () => {
     expect(buildRolePrompt(withRead, roles, withArch, { isSetup: false, isolation: false, quick: { folder: '/tmp/chat', scratch: false, allowEdits: false, team: 'none' } as never })).toContain(sentence)
     const architect = architectRole()
     expect(buildRolePrompt({ ...architect, tools: ['Read'] }, [architect], withArch, { isSetup: true, isolation: false })).not.toContain(sentence)
+  })
+
+  it('tells roles with Edit or Write that Office files are built in (edit_document), never read-only roles, Chat or setup runs', () => {
+    const sentence = officeToolsText()
+    expect(sentence).toContain('read_document')
+    expect(sentence).toContain('produce_output')
+    expect(sentence).toContain('edit_document')
+    expect(sentence).toContain('No skill, library or script is needed')
+    const base = lead.tools.filter((t) => t !== 'Edit' && t !== 'Write')
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Edit'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Write'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: base }, roles, withArch, { isSetup: false, isolation: true })).not.toContain(sentence)
+    expect(buildRolePrompt({ ...lead, tools: [...base, 'Edit'] }, roles, withArch, { isSetup: false, isolation: false, quick: { folder: '/tmp/chat', scratch: false, allowEdits: true, team: 'none' } as never })).not.toContain(sentence)
+    const architect = architectRole()
+    expect(buildRolePrompt({ ...architect, tools: ['Edit', 'Write'] }, [architect], withArch, { isSetup: true, isolation: false })).not.toContain(sentence)
   })
 
   it('tells every work-run role to edit with the edit tools and avoid cd chains, never setup runs', () => {

@@ -28,12 +28,14 @@ import {
   type SubagentStartHookInput,
   type SubagentStopHookInput,
   type SDKMessage,
+  type SDKPermissionDeniedMessage,
   type SDKUserMessage,
   type Query
 } from '@anthropic-ai/claude-agent-sdk'
+import { DeniedCallLedger, deniedCallAnswerText, deniedCallLeadText, decideDeniedCall } from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
-import type { PermissionDecision, PermissionMode, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, KNOWLEDGE_RECALL_TOOL, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
 import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
 
@@ -278,6 +280,8 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
+const DENIED_CALL_SIGHTINGS = 200
 /** Handbacks captured and not yet consumed by a SubagentStop; a run can have many agents. */
 const HANDBACK_CAPTURE_LIMIT = 200
 
@@ -1366,7 +1370,7 @@ export function buildHarnessServer(
   instructions?: string,
   /** The role id recorded for a report's agent id (delegate_agent passes it as parentRoleId so RunManager checks spawnable). */
   roleOf?: (agentId: string) => string | undefined,
-  /** An agent's working folder (its worktree when isolated, else the project folder); read_document resolves relative paths against it. */
+  /** An agent's working folder (its worktree when isolated, else the project folder); read_document and edit_document resolve relative paths against it. */
   cwdOf?: (agentId: string) => string | undefined
 ): McpSdkServerConfigWithInstance {
   // In-process tool calls are "effectively unbounded by default" (0.3.312 sdk.d.ts createSdkMcpServer: options.timeout,
@@ -1379,16 +1383,18 @@ export function buildHarnessServer(
       tool(t.name, t.description, t.inputSchema.shape, async (args, extra) => {
         const meta = (extra as { _meta?: unknown } | undefined)?._meta
         // knowledge_recall dedupes per agent, so a guessed caller must read as unknown (no agentId), never as the root.
-        // read_document gates on the caller's role, so it too must never see a guessed caller as the root.
-        const known = t.name === KNOWLEDGE_RECALL_TOOL || t.name === READ_DOCUMENT_TOOL
+        // read_document and edit_document gate on the caller's role, so they too must never see a guessed caller as the root.
+        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL
+        const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
-        // delegate_agent and read_document: the calling report's role too (missing = the root role, which is right for the root).
-        const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || t.name === READ_DOCUMENT_TOOL
+        // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
+        const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || doc
         const roleId = wantsRole && agentId && agentId !== ROOT_ID ? roleOf?.(agentId) : undefined
-        // read_document only: the caller's working folder, used to resolve a relative path (never a read root).
-        const cwd = t.name === READ_DOCUMENT_TOOL && agentId ? cwdOf?.(agentId) : undefined
+        // read_document and edit_document only: the caller's working folder, used to resolve a relative path (never a root).
+        const cwd = doc && agentId ? cwdOf?.(agentId) : undefined
         // An unknown caller on a role-gated tool is an explicit {} (never a guess); the handler then applies the root role,
-        // which is safe only because the PreToolUse hook has already denied every report that lacks Read.
+        // which is safe only because the PreToolUse hook has already denied every report that lacks Read (read_document)
+        // or both Edit and Write (edit_document).
         const caller = agentId ? { agentId, ...(roleId ? { roleId } : {}), ...(cwd ? { cwd } : {}) } : known ? {} : undefined
         return { content: [{ type: 'text' as const, text: await t.call(args, caller) }] }
       })
@@ -1398,6 +1404,9 @@ export function buildHarnessServer(
 
 /** The deny text for read_document from a role whose tools do not include Read. */
 export const READ_DOCUMENT_NO_READ_DENIAL = 'Your role has no Read tool, so read_document is not available to you.'
+
+/** The deny text for edit_document from a role whose tools include neither Edit nor Write. */
+export const EDIT_DOCUMENT_NO_WRITE_DENIAL = 'Your role has no Edit or Write tool, so edit_document is not available to you.'
 
 /** Appended to the deny text an agent gets for an edit under a reference folder (referenceFolderMessage stays as is). */
 export const REFERENCE_COPY_HINT = '; write a copy in the working folder instead'
@@ -1576,6 +1585,16 @@ export class ClaudeSession implements RuntimeSession {
   private rootToolCalls = 0
   /** Skill tool_use ids the gate allowed, until PostToolUse confirms the call ran (then skill.used is emitted). */
   private gatedSkillCalls = new Map<string, { agentId: string; skill: RunSkill }>()
+  /**
+   * Auto mode denials (deniedCalls.ts): tool_use id -> the call as PreToolUse saw it after every deny gate passed (newest
+   * DENIED_CALL_SIGHTINGS kept). The SDK's permission_denied message names the reason type but not the input; this
+   * supplies the input, the agent and its cwd for the card's rule.
+   */
+  private deniedSightings = new Map<string, { toolName: string; input: Record<string, unknown>; agentId: string; cwd: string }>()
+  /** Which auto mode rule sets were asked, answered or are open in this run, and how many cards were raised. */
+  private deniedLedger = new DeniedCallLedger()
+  /** Report agent id -> answers to its auto mode cards, delivered as PreToolUse additionalContext on its next call. */
+  private deniedAnswers = new Map<string, string[]>()
   /** The harness tools of this run, bound once (prepare()); a restart re-serves the same tools. */
   private harnessTools: HarnessTool[] = []
   /** Harness tool name -> audience, for the PreToolUse MCP gate. */
@@ -3301,6 +3320,103 @@ export class ClaudeSession implements RuntimeSession {
     return denial
   }
 
+  /** The self-control gate's verdict alone (no log, no row): true when it would refuse this call. */
+  private selfControlled(toolName: string, toolInput: unknown, cwd: string): boolean {
+    const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
+    return checkSelfControlDenial(toolName, toolInput, { protectedPaths: paths, pathsUnavailable: unavailable, cwd, shell: toolName === 'PowerShell' ? 'powershell' : 'bash' }) !== null
+  }
+
+  /**
+   * The SDK's permission_denied message (SDKPermissionDeniedMessage; best-effort, it carries agent_id and
+   * decision_reason_type but not the input): when auto mode's classifier blocked a call, OrgAI raises the
+   * request_permission_rules card itself (deniedCalls.ts decides whether and with which rules). The input, agent and cwd
+   * come from the call's PreToolUse sighting (matched by tool_use id), which exists only for calls every deny gate let
+   * through; without one no rule is offered. The card is raised asynchronously, never inside a hook (a blocking
+   * PermissionDenied hook would rely on hook timeouts that are unverified): the denial reaches the model as usual and
+   * the answer follows as a harness message (deniedCallAnswered). A grant is a run / project rule that the PreToolUse
+   * rule allow applies after every deny gate, so it never opens a path those gates close.
+   */
+  private permissionDenied(msg: SDKPermissionDeniedMessage): void {
+    const seen = this.deniedSightings.get(msg.tool_use_id)
+    this.deniedSightings.delete(msg.tool_use_id)
+    const sdkAgent = seen?.agentId ?? msg.agent_id ?? ROOT_ID
+    const agentId = this.agents.has(sdkAgent) ? sdkAgent : ROOT_ID
+    const toolName = seen?.toolName ?? msg.tool_name
+    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
+    const cwd = seen?.cwd ?? this.agentCwd(agentId)
+    const decision = decideDeniedCall(
+      { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName },
+      {
+        headless: !!this.ctx.run.overrides?.execMode,
+        trustRestricted: isTrustRestrictedRun(this.ctx.run),
+        canAsk: typeof this.ctx.requestPermissionRules === 'function',
+        suggest: seen ? this.suggestOptions(toolName, cwd) : null,
+        gateDenies: (tool, input) => this.selfControlled(tool, input, cwd)
+      },
+      this.deniedLedger
+    )
+    if (decision.kind === 'skip') return
+    if (decision.kind === 'note') {
+      this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
+      return
+    }
+    const { key, rules, summary } = decision
+    this.deniedLedger.opened(agentId, key)
+    this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${rules.join(', ')}`)
+    let answer: Promise<PermissionRuleDecision>
+    try {
+      answer = this.ctx.requestPermissionRules!({ agentId, rules, reason: decision.reason })
+    } catch (e) {
+      answer = Promise.reject(e)
+    }
+    answer.then(
+      (d) => this.deniedCallAnswered(agentId, key, rules, summary, d),
+      (e) => {
+        // A card that could not be raised or answered counts as denied: it is never asked again.
+        this.deniedLedger.answered(agentId, key, false)
+        this.log('warn', `The permission card for a call auto mode blocked failed: ${(e as Error)?.message ?? String(e)}`)
+      }
+    )
+  }
+
+  /**
+   * The user answered an auto mode card. The root is told through the harness-message path (held: kept for the user's
+   * next message, like any harness notice); a report gets the answer on its next tool call (PreToolUse additional
+   * context) and its orchestrator a harness message, since the report may already have reported back.
+   */
+  private deniedCallAnswered(agentId: string, key: string, rules: string[], summary: string, d: PermissionRuleDecision): void {
+    const granted = d?.behavior === 'grant'
+    this.deniedLedger.answered(agentId, key, granted)
+    if (this.ending || this.abort.signal.aborted) return
+    const decision: PermissionRuleDecision = granted ? d : { behavior: 'deny' }
+    const text = deniedCallAnswerText(rules, summary, decision)
+    const short = granted ? `Allowed ${rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${rules.join(', ')}: the call auto mode blocked stays blocked.`
+    const tell = (message: string, row: string): void => {
+      if (this.held || this.capTripped) this.holdNotice(message, row)
+      else this.notifyOrchestrator(message, 'Reading a permission answer…', { summary: row })
+    }
+    if (agentId === ROOT_ID) {
+      tell(text, short)
+      return
+    }
+    const a = this.agents.get(agentId)
+    this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+    if (a && a.state !== 'done' && a.state !== 'error') this.deniedAnswers.set(agentId, [...(this.deniedAnswers.get(agentId) ?? []), text])
+    const name = a?.name ?? 'A report'
+    tell(deniedCallLeadText(name, rules, summary, granted), `${name}: ${short}`)
+  }
+
+  /** PreToolUse refusal for an agent's request_permission_rules that an auto mode card already covers, else undefined. */
+  private deniedRequestRefusal(toolInput: unknown): string | undefined {
+    const raw = toolInput && typeof toolInput === 'object' ? (toolInput as { rules?: unknown }).rules : undefined
+    const rules = Array.isArray(raw) ? raw.filter((r): r is string => typeof r === 'string') : []
+    const state = this.deniedLedger.stateCovering(rules)
+    if (state === 'open') return 'OrgAI already asked the user about these rules for you after auto mode blocked the call. Wait for the harness message with the answer; do not ask again.'
+    if (state === 'denied') return 'The user already denied these rules in this run. Do not retry the call or work around the denial; find another route, or report the block.'
+    if (state === 'granted') return 'These rules are already allowed in this run. Retry the blocked call now.'
+    return undefined
+  }
+
   /**
    * referenceDirectories.ts referenceEditDenial for an edit tool call, with the deny text the agent gets (plus
    * REFERENCE_COPY_HINT) and the harness transcript row (referenceRefusalEntry). An unreadable list refuses an edit tool.
@@ -3377,6 +3493,15 @@ export class ClaudeSession implements RuntimeSession {
         if (!role || !role.tools.includes('Read')) {
           this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: READ_DOCUMENT_NO_READ_DENIAL } }
+        }
+      }
+      // edit_document changes files like Edit / Write do, so a role with neither (and an unresolved report) is refused
+      // here, before any allow path.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${EDIT_DOCUMENT_TOOL}`) {
+        const role = this.callerRole(input)
+        if (!role || !(role.tools.includes('Edit') || role.tools.includes('Write'))) {
+          this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Edit or Write tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: EDIT_DOCUMENT_NO_WRITE_DENIAL } }
         }
       }
       // A background report the harness stopped (interrupt, session end) is settled and shown as stopped: it may not keep
@@ -3456,6 +3581,11 @@ export class ClaudeSession implements RuntimeSession {
       // subagent has a handback contract: the root's call (no agent_id) is left to the CLI, which refuses it.
       if (input.tool_name === HANDBACK_TOOL && input.agent_id) {
         const reason = this.handbackDenial(input.agent_id, input.agent_type, input.tool_input)
+        if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
+      }
+      // An agent asking for rules OrgAI already asked about after an auto mode block (deniedCalls.ts): no second card.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${PERMISSION_HARNESS_TOOLS.request}`) {
+        const reason = this.deniedRequestRefusal(input.tool_input)
         if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
       }
       this.lastToolAgent.set(input.tool_name, agentId)
@@ -3610,6 +3740,10 @@ export class ClaudeSession implements RuntimeSession {
       // scripts/smoke-permission-hook.mjs). The harness's own tools carry their approval inside their round-trip,
       // and rules granted while the run is live (request_permission_rules, the rules panel) apply without a restart.
       if (harness) return hookAllow('OrgAI harness tool')
+      // Every deny gate above let this call through: should auto mode's classifier deny it next, the permission_denied
+      // message finds the input here (permissionDenied). Spawns returned above and never get an auto mode card.
+      if (this.deniedSightings.size >= DENIED_CALL_SIGHTINGS) this.deniedSightings.delete(this.deniedSightings.keys().next().value!)
+      this.deniedSightings.set(input.tool_use_id, { toolName: input.tool_name, input: toolInput, agentId, cwd: hookCwd })
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
       // grants), an edit whose every file is inside the chat's folder (quick/sessionEdits.ts; never .git, .claude, other
       // protected folders or config files, judged lexically and by real path) needs no card once the user answered
@@ -3813,8 +3947,20 @@ export class ClaudeSession implements RuntimeSession {
       return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }
     }
 
+    // A report's answered auto mode cards ride on its next tool call as additional context (whatever the decision; a
+    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered).
+    const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
+      const out = await preToolUse(raw, toolUseId, options)
+      const agentId = (raw as PreToolUseHookInput).agent_id
+      const notes = agentId ? this.deniedAnswers.get(agentId) : undefined
+      if (!agentId || !notes?.length) return out
+      this.deniedAnswers.delete(agentId)
+      const prior = 'hookSpecificOutput' in out && out.hookSpecificOutput?.hookEventName === 'PreToolUse' ? out.hookSpecificOutput : { hookEventName: 'PreToolUse' as const }
+      return { ...out, hookSpecificOutput: { ...prior, additionalContext: notes.join('\n\n') } }
+    }
+
     return {
-      PreToolUse: [{ hooks: [preToolUse], ...(this.ctx.project.askBeforeStrongerModel === true ? { timeout: STRONGER_MODEL_HOOK_TIMEOUT_S } : {}) }],
+      PreToolUse: [{ hooks: [preToolUseWithAnswers], ...(this.ctx.project.askBeforeStrongerModel === true ? { timeout: STRONGER_MODEL_HOOK_TIMEOUT_S } : {}) }],
       PostToolUse: [{ hooks: [postToolUse] }],
       SubagentStart: [{ hooks: [subagentStart] }],
       SubagentStop: [{ hooks: [subagentStop] }],
@@ -5640,6 +5786,8 @@ export class ClaudeSession implements RuntimeSession {
             this.ctx.delegation?.resumed(msg.task_id)
             this.setState(msg.task_id, 'thinking', 'Thinking…')
           }
+        } else if (msg.subtype === 'permission_denied') {
+          this.permissionDenied(msg)
         } else if (msg.subtype === 'status') {
           // The CLI's own compaction of the orchestrator's conversation (subagent compactions emit nothing here; sdk-facts
           // "Compaction"): 'compacting' while the summary is written, null with compact_result when it is over.

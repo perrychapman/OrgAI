@@ -335,7 +335,7 @@ async function sectionProxyExactModel(page, app, shot) {
     check(after.role.model === 'gpt-6-sol', 'picking a GPT model pins it on the role', after.role.model)
     check((await page.locator('[data-testid=role-model]').inputValue()) === 'custom', 'the Model select reads as an exact model')
     const chip = await page.locator('.react-flow__node', { hasText: 'Reviewer' }).first().innerText()
-    check(/gpt-6-sol/.test(chip), 'the org chart node shows the GPT model', chip)
+    check(/GPT-6 Sol/.test(chip), 'the org chart node shows the GPT model', chip)
     await exactSel.selectOption('')
     await sleep(600)
   } finally {

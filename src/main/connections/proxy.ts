@@ -3,7 +3,7 @@ import { proxyModelFamily } from '@shared/defaults'
 import { PROXY_NAME_MAX } from '@shared/types'
 import type { ProviderModel } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
-import { makeDiscoveredModel } from './catalog'
+import { makeDiscoveredModel, uniqueModelLabels } from './catalog'
 
 /**
  * Pure helpers for proxy connections (AppSettings.proxies): URL and name validation, ids, and the ORGAI_MOCK=1
@@ -158,5 +158,5 @@ export function mockProxyModels(connection: string): ProviderModel[] {
     ['qwen38', 'vllm-mock'],
     ['muse-spark-1.3', 'meta']
   ]
-  return list.map(([id, ownedBy]) => makeDiscoveredModel(connection, { id, family: proxyModelFamily(id, ownedBy), ownedBy }))
+  return uniqueModelLabels(list.map(([id, ownedBy]) => makeDiscoveredModel(connection, { id, family: proxyModelFamily(id, ownedBy), ownedBy })))
 }

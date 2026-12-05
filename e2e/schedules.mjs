@@ -120,6 +120,14 @@ async function fillBasics(name, prompt) {
   await T('schedule-field-name').fill(name)
   await T('schedule-field-prompt').fill(prompt)
 }
+/**
+ * A refused Save moves focus to the first invalid field on the next animation frame (ScheduleEditor.focusField). Wait for
+ * that focus to land before typing into another field: on a slow runner (Windows CI) the frame can arrive between
+ * Playwright focusing the next field and inserting its text, which then went into the field that just took focus (the
+ * prompt text was appended to the Name, the prompt stayed empty and Save was refused).
+ */
+const focusLanded = (testId) =>
+  until(() => page.evaluate((id) => document.activeElement?.getAttribute('data-testid') === id, testId), 5000, 50)
 
 try {
   // A mock project for the team target.
@@ -146,6 +154,7 @@ try {
   check(/Say what the schedule should do/.test(await T('schedule-error-prompt').innerText().catch(() => '')), '2 an empty prompt is refused with a visible message')
   check(await visible('[data-testid=schedule-editor]'), '2 the editor stays open after a refused save')
   check((await list()).length === 0, '2 nothing was saved by the empty-name save')
+  check(!!(await focusLanded('schedule-field-name')), '2 a refused save focuses the first invalid field (Name)')
 
   await fillBasics('E2E nightly team', 'Check the repository and report what needs attention.')
   await T('schedule-field-preset').selectOption('custom')
@@ -157,6 +166,7 @@ try {
   await sleep(600)
   check(await visible('[data-testid=schedule-editor]'), '2 the editor stays open after saving a too-frequent cron')
   check((await list()).length === 0, '2 nothing was saved for the too-frequent cron')
+  check(!!(await focusLanded('schedule-field-cron')), '2 a refused save focuses the timing field (the cron)')
   await T('schedule-field-cron').fill('* * * * *')
   check(/1 minute apart.*shortest allowed gap is 15 minutes/.test(clean(await T('schedule-error-timing').innerText().catch(() => ''))), '2 "* * * * *" is refused (1 minute apart, shortest allowed gap 15)', clean(await T('schedule-error-timing').innerText().catch(() => '')))
   await shot('cron-refused')
@@ -172,7 +182,8 @@ try {
   check(projChosen === PROJECT, '2 the mock project is selected', String(projChosen))
   await shot('editor-filled')
   await T('schedule-save').click()
-  await T('schedule-editor').waitFor({ state: 'detached', timeout: t(10_000) }).catch(() => {})
+  // The <dialog> element stays in the DOM when closed (only its panel unmounts), so wait for it to be hidden, not detached.
+  await T('schedule-editor').waitFor({ state: 'hidden', timeout: t(10_000) }).catch(() => {})
   const rowA = row('E2E nightly team')
   await rowA.waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await rowA.count()) === 1, '2 the row appears after Save')
@@ -262,7 +273,8 @@ try {
   check((await T('schedule-field-time').inputValue()) === '09:30', '4 Edit loads the stored time')
   await T('schedule-field-time').fill('21:45')
   await T('schedule-save').click()
-  await T('schedule-editor').waitFor({ state: 'detached', timeout: t(10_000) }).catch(() => {})
+  // The <dialog> element stays in the DOM when closed (only its panel unmounts), so wait for it to be hidden, not detached.
+  await T('schedule-editor').waitFor({ state: 'hidden', timeout: t(10_000) }).catch(() => {})
   await until(async () => /21:45/.test(await rowA.locator('[data-testid=schedule-timing]').innerText()), 10_000)
   const afterNext = clean(await rowA.locator('[data-testid=schedule-next]').innerText())
   check(/Every day at 21:45/.test(await rowA.locator('[data-testid=schedule-timing]').innerText()), '4 Edit changes the timing text to 21:45')
@@ -293,7 +305,8 @@ try {
   await T('schedule-field-time').fill('08:15')
   check(!(await visible('[data-testid=schedule-field-project]')), '5 the project picker is hidden for a Chat target')
   await T('schedule-save').click()
-  await T('schedule-editor').waitFor({ state: 'detached', timeout: t(10_000) }).catch(() => {})
+  // The <dialog> element stays in the DOM when closed (only its panel unmounts), so wait for it to be hidden, not detached.
+  await T('schedule-editor').waitFor({ state: 'hidden', timeout: t(10_000) }).catch(() => {})
   const rowB = row('E2E chat ask')
   await rowB.waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await rowB.count()) === 1 && (await rowB.getAttribute('data-state')) === 'Active', '5 the Chat schedule row appears Active')

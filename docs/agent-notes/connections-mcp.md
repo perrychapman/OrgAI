@@ -50,6 +50,7 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   everyday tier (`Project.preferEverydayNearLimit`, unset = automatic, see Self-configuration; the legacy
   `preferSonnetNearLimit` is mirrored on renderer saves).
   Verified by unit tests.
+- Proxy model labels: `makeDiscoveredModel` uses an explicit non-empty provider label (Codex `model/list`, Claude SDK list), else `friendlyModelName(id)` from `src/shared/modelNames.ts` (pure, strips routes, Bedrock regions/vendors, `-v1:0`, Vertex `@date`, trailing dates; spells Claude, GPT, o-series, Gemini, Llama, Mistral, DeepSeek, Qwen with a version, Grok; an unknown id such as `team-fast` stays as written). The id stays exact everywhere (run, settings, pricing, permissions, tier inference). `uniqueModelLabels` (catalog.ts, applied in `buildLiteLLMModels`, `fetchProxyModels`, `mockProxyModels`) disambiguates colliding labels with route/date in parentheses, then the raw id. Checked by `modelNames.test.ts` and `catalog.test.ts`; live proxy lists unverified.
 - Model discovery: Anthropic via `ClaudeAdapter.listModels` (SDK `supportedModels()`, typings 0.3.312 sdk.d.ts:3096,
   no prompt, `strictMcpConfig`, 10 s timeout). The live list (whether it has 'default', which ids, descriptions that
   feed `catalog.ts` `tierFromDescription`) is UNVERIFIED: `scripts/smoke-models.mjs` (token-free, spawns the CLI)

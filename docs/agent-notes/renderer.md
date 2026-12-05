@@ -1,5 +1,20 @@
 # Renderer (general)
 
+## Performance rules from the renderer benchmark (2026-12-04)
+
+`npm run bench:renderer -- [appDir]` (`scripts/bench-renderer.mjs`, token-free, mock adapter) measures cold start, reload,
+view switches, a 300-step streamed run with typing, transcript scroll, heap and idle CPU, against any built checkout; method,
+results against v0.1.8 / v0.1.6 and open candidates: `docs/design/perf-benchmark-renderer.md`. Rules it produced:
+- Never read layout (`scrollHeight`, `clientHeight`, `scrollWidth`, `getBoundingClientRect`) in a layout effect that runs on
+  every commit of a live run: every streamed event then forces a whole-page layout. Coalesce into one
+  `requestAnimationFrame` per frame (`useTranscriptFollow`), or react to a ResizeObserver, which reports after layout.
+- A clock that ticks every second lives in its own small component (`RunMeta` `WallTimeChip` / `StartedChip`), never in the
+  state of a large one.
+- Transcript rows take stable props from the stored entry and are memoised (`Markdown`, `ToolUseRow`, `ToolResultRow`): `App`
+  and `LiveRunView` re-render on every run event.
+- Measure before and after with the benchmark, twice, and state the dev-against-dev spread; a concurrent Electron benchmark
+  on the same machine doubled every number.
+
 ## Dashboard and Usage redesign (2026-11-21)
 
 Spec: `docs/design/dashboard-usage-redesign/project/` (README, dashboard.md, usage.md, motion.md, components/*).
@@ -275,9 +290,19 @@ macOS, live providers.
   fitting (found with the permission chip at 1024 px). Folds that keep replacing each other stop after six changes in 200 ms.
   **A fold pass is expensive, so it runs only on a change** (2026-12-01, "permission cards slow the app"): a pass clears every
   fold, then folds one chip at a time reading the width after each step, so each pass is several forced layouts of the whole
-  page, and the header re-rendered on every run event (13.5 per second in the mock stress run). `foldNeedsMeasure`
-  (`runMetaFold.ts`) skips the pass while the line's `innerHTML` equals what the last pass left (fold flags included), a resize
-  (ResizeObserver) always measures. Measured in the canvas layout on the mock adapter (a card raised with `ask` plus
+  page, and the header re-rendered on every run event (13.5 per second in the mock stress run). Since 2026-12-03
+  (`docs/design/perf-benchmark-renderer.md` F2) the innerHTML compare (`foldNeedsMeasure`, removed) is gone too, because the
+  wall-time text changes every second and every event: `useMetaFold` measures after a render only when `foldKey` changed (read
+  without layout: chip set, each chip's element count, the text of folded, compact and `display: contents` chips such as the
+  team files pointer wrapper, the compactable chip's title), and otherwise only from a ResizeObserver on the line, every chip
+  and the children of `.run-meta-wrap` (box-less wrappers report 0x0). The "more" menu reads the permission words from the DOM
+  when it opens. The line's width must never depend on its content, or the observer's one no-op repeat could keep going.
+  An observer callback first runs `stillHolds` (read only: no overflow, and the chip the last pass folded last, at its last
+  unfolded width, still would not fit; a squeeze or compact chip always takes the full pass). The wall time and "Started"
+  chips are their own components (`WallTimeChip`, `StartedChip`, `useNow`), so the 1 s tick re-renders one chip, not the line.
+  Known Low gaps: a folded clock chip whose text shrinks stays folded until the next line render or resize, and a folded clock
+  chip's row in an open "more" menu does not tick. Checked by the renderer benchmark (idle Live 25 to about 8 ms/s of main
+  thread) and `e2e/runs.mjs`; narrow-window folds were not re-walked by hand. Measured in the canvas layout on the mock adapter (a card raised with `ask` plus
   `background`, a report streaming a step every 300 ms, 3 runs each, medians; `Performance.getMetrics`, CDP profiler, rAF
   frame gaps): main thread 484 to 283 ms/s with no card, 524 to 269 ms/s with a Bash card, layout 91 to 16 and style 205 to
   74 ms/s, frame gap p95 28 to 7 ms (about 97 to 137 fps), `measure` self time 2854 to 494 ms per 8 s. The card's own render is not
@@ -1043,6 +1068,18 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   reduced motion and forced colours, 320 px reflow, the stale "Interrupt and change" path in the app (the idle mock cannot
   stage a mid-reply refusal; the decision is unit-tested). Popover focus-in on first open is now asserted by run-start
   section 9 (it was a NOTE).
+
+## Friendly model names in the renderer (2026-12-03)
+
+- Model text reads the catalog label of the relevant connection when the model is loaded, else `friendlyModelName(id)`
+  (`@shared/modelNames`; bare aliases such as `sonnet` and admin aliases such as `qwen38` stay as written). One helper,
+  `modelLabel(id, catalog)` in `lib/assistantModels.ts`. Changed: `modelDisplayName` and the tier labels and
+  descriptions in `assistantModels.ts` ("Everyday tier (Claude Sonnet 4.5)"), the live agent node (`AgentNode`, exact id
+  in the title), `roleChipLabel` (org chart chip; the id was already its title), `RunMeta` fallback, the agent details
+  line in `TranscriptPanel` (exact id in the title). Left as ids on purpose: the Exact model selects, tier mapping
+  editor, price tables, usage Models and Staffing panels (the id is the record). Saved values, `value`s, keys, test ids
+  and search haystacks are unchanged. Checked by `assistantModels.test.ts`, `roleModels.test.ts` and e2e `team`,
+  `run-start`; screen-reader speech and live proxies unverified.
 
 ## Mid-run roster (2026-11-18)
 

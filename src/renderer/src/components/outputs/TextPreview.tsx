@@ -92,7 +92,10 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
       onMouseDown: (e: React.MouseEvent) => {
         if (e.shiftKey) e.preventDefault()
       },
+      onPointerDown: grid.dragHandlers(r, c).onPointerDown,
+      onPointerEnter: grid.dragHandlers(r, c).onPointerEnter,
       onClick: (e: React.MouseEvent) => {
+        if (grid.dragHandlers(r, c).consumeDragClick()) return
         if (window.getSelection()?.toString()) return
         grid.choose(r, c, e.shiftKey)
       }

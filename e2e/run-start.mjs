@@ -449,7 +449,7 @@ try {
     const before = (await runsOf()).length
     // Model by mouse.
     await pickStartModel('claude-sonnet-5-5', gatewayA)
-    check((await text(page, T('run-model-current'))).includes('claude-sonnet-5-5'), '2 Model chip shows the picked model', await text(page, T('run-model-current')))
+    check((await text(page, T('run-model-current'))).includes('Claude Sonnet 5.5'), '2 Model chip shows the picked model', await text(page, T('run-model-current')))
     check((await page.locator(T('run-model-change')).getAttribute('data-default')) === 'false', '2 a picked model is data-default=false')
     // Effort by keyboard: Enter opens, the radio takes Space, Escape closes and returns focus to the chip.
     await page.locator(T('run-effort-change')).focus()
@@ -531,7 +531,7 @@ try {
     const err = await text(page, T('composer-error'))
     check(err.length > 0 && /model|connection/i.test(err), '3 composer-error shows main\'s refusal', err)
     check((await page.locator('.composer textarea').inputValue()) === draft, '3 the textarea keeps the draft')
-    check((await text(page, T('run-model-current'))).includes('claude-haiku-4-5-20251001'), '3 the Model chip keeps the pick', await text(page, T('run-model-current')))
+    check((await text(page, T('run-model-current'))).includes('Claude Haiku 4.5'), '3 the Model chip keeps the pick', await text(page, T('run-model-current')))
     check((await text(page, T('run-effort-current'))) === 'Low' && (await text(page, T('run-permission-current'))) === MODE_NAME.plan, '3 the Effort and Permission chips keep their picks')
     check((await runsOf()).length === before && (await page.locator('.new-run').count()) === 1, '3 no run was created and the page stayed on the draft')
     await shot('refused')

@@ -79,7 +79,7 @@ export const EFFICIENCY_DEFINITIONS: Record<EfficiencySignal, string> = {
   retries: 'Times a failed request was sent again. Counted per 100 turns.',
   'no-result': 'Tokens spent by agents that finished without giving a report back. The root agent is never counted here.',
   nudges: 'Times OrgAI asked an agent to keep going after it stopped before the work was done.',
-  idle: 'Waiting on you: time a run was paused on a decision or answer. Idle: time a run was open with nothing running and nothing waiting on you. Limit hold: time a run was paused because the plan or account limit was reached. Shares are of wall time, the clock time a run was open.',
+  idle: 'Waiting on you: time a run was paused on a decision or answer. Idle: time between turns before work picked up again; time after the last turn is not counted. Limit hold: time a run was paused because the plan or account limit was reached. Shares are of wall time, the clock time from the start of a run to its last turn.',
   'team-vs-ask': 'Team runs use the whole org chart; Ask runs use one assistant. Costs are compared per run.'
 }
 

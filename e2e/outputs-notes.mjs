@@ -117,14 +117,10 @@ async function openRunOutputsTab() {
   const tab = page.locator('[data-testid=side-tab-outputs]')
   await tab.waitFor({ state: 'visible', timeout: t(8000) })
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
-  await page.locator('[data-testid=run-outputs-list], [data-testid=output-detail]').first().waitFor({ timeout: t(8000) })
+  await page.locator('[data-testid=run-outputs-list]').first().waitFor({ timeout: t(8000) })
 }
+// The Files tab is a list; Show opens the output in the output pane beside the chat (outputs-viewer.md 1.2).
 async function show(kind) {
-  const back = page.locator('[data-testid=run-output-back]')
-  if (await back.count()) {
-    await back.click()
-    await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: t(5000) })
-  }
   await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
   await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: t(8000) })
   await toTab('preview')
@@ -177,12 +173,9 @@ const addNote = async () => {
     await detail().locator('[data-testid=output-note-selection]').click()
   } else await addBtn().click()
 }
-const chooseRegion = async (tool) => {
-  await openAddMenu()
-  await detail().locator(`[data-testid=output-note-region-${tool}]`).click()
-}
 const composer = () => page.locator('[data-testid=output-note-composer]')
-const liveText = async () => clean(await page.locator('[data-testid=output-live], [data-testid=output-live-temp]').allInnerTexts().then((a) => a.join(' ')))
+// In the output pane the surface's one live region is `output-pane-live` (`output-live` is not mounted there).
+const liveText = async () => clean(await page.locator('[data-testid=output-live], [data-testid=output-live-temp], [data-testid=output-pane-live]').allInnerTexts().then((a) => a.join(' ')))
 
 async function typeNote(text) {
   await composer().waitFor({ state: 'visible', timeout: t(4000) })
@@ -417,17 +410,14 @@ async function regionFlow(label) {
   const vp = detail().locator('[data-testid=diagram-viewport]').first()
   await vp.waitFor({ timeout: t(30_000) })
   await sleep(500)
-  check(/Mark an area to add a note\./.test(clean(await detail().locator('[data-testid=output-note-hint]').innerText())), `${label}: the hint names an area`)
-  check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: the Off / Box / Circle row is not in the toolbar at rest`)
-  await openAddMenu()
-  const group = detail().locator('[data-testid=output-note-region]')
-  check((await group.getAttribute('role')) === 'group' && (await group.locator('[role=menuitemradio]').count()) === 3, `${label}: "Mark an area" is a group of three radio items in the Add note menu`)
-  check((await group.locator('[data-testid=output-note-region-off]').getAttribute('aria-checked')) === 'true', `${label}: the tool starts Off`)
-  await group.locator('[data-testid=output-note-region-box]').click()
-  check(await until(async () => /Marking: Box/.test(clean(await addBtn().innerText()))), `${label}: Add note says "Marking: Box" while the tool is on`)
-  await openAddMenu()
-  check((await detail().locator('[data-testid=output-note-region-box]').getAttribute('aria-checked')) === 'true', `${label}: the Box tool is checked`)
-  await closeAddMenu()
+  // In the output pane the mark-up strip replaces the Add note "Mark an area" menu (outputs-viewer.md 4.1).
+  const tools = page.locator('[data-testid=output-pane] [data-testid=mark-tools]')
+  await tools.waitFor({ timeout: t(8000) })
+  check((await tools.getAttribute('role')) === 'toolbar' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the pane's mark-up strip is a toolbar of six tools`)
+  check((await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true', `${label}: the tool starts on Select`)
+  check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: no Add note area menu in the pane`)
+  await tools.locator('[data-testid=mark-tool-box]').click()
+  check(await until(async () => (await tools.locator('[data-testid=mark-tool-box]').getAttribute('aria-pressed')) === 'true'), `${label}: the Box tool is pressed`)
   const before = await vp.evaluate((el) => ({ x: el.dataset.x, y: el.dataset.y }))
   await vp.focus()
   await page.keyboard.press('Enter')
@@ -455,7 +445,13 @@ async function regionFlow(label) {
   for (let i = 0; i < 60 && !(await coversLabel()); i++) await page.keyboard.press('Shift+ArrowRight')
   check(await coversLabel(), `${label}: the box covers a drawn label before it is confirmed`)
   await page.keyboard.press('Enter')
-  await typeNote('This arrow looks wrong.')
+  // A keyboard-confirmed area becomes the pane's mark draft, and focus moves to its comment field.
+  const draft = page.locator('[data-testid=mark-draft]')
+  await draft.waitFor({ timeout: t(4000) })
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'mark-draft-text', 3000), `${label}: a keyboard mark moves focus to the comment field`)
+  await page.keyboard.type('This arrow looks wrong.')
+  await page.locator('[data-testid=mark-draft-keep]').click()
+  await draft.waitFor({ state: 'detached', timeout: t(4000) })
   const id = await idOfKind('mermaid')
   check(await until(async () => (await notesOf(id)).length === 1), `${label}: the region note was saved`)
   const a = (await notesOf(id))[0].anchor
@@ -463,13 +459,12 @@ async function regionFlow(label) {
   check(await until(async () => (await vp.locator('[data-testid=output-region-pin]').count()) === 1), `${label}: a numbered pin sits on the drawing`)
   check(clean(await vp.locator('[data-testid=output-region-pin]').first().innerText()) === '1', `${label}: the pin number matches the list`)
   await snap(`${label}-diagram`)
-  // Esc order: the tool is still on; Esc on the viewport turns it off.
+  check(clean((await notesOf(id))[0].text) === 'This arrow looks wrong.', `${label}: the comment is the note's text`)
+  // Esc order: the tool is still on; Esc on the viewport turns it back to Select (the pane stays open).
   await vp.focus()
   await page.keyboard.press('Escape')
-  check(await until(async () => !/Marking:/.test(clean(await addBtn().innerText()))), `${label}: Esc turns the area tool off (Add note no longer says Marking)`)
-  await openAddMenu()
-  check((await detail().locator('[data-testid=output-note-region-off]').getAttribute('aria-checked')) === 'true', `${label}: Off is the checked tool after Esc`)
-  await closeAddMenu()
+  check(await until(async () => (await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true'), `${label}: Esc returns to Select`)
+  check((await page.locator('[data-testid=output-pane][data-state=open]').count()) === 1, `${label}: the first Esc does not close the pane`)
   check(!(await running(detail())), `${label}: nothing animates in the detail`, await running(detail()))
   // SVG by pointer drag.
   await clearNotes()
@@ -477,8 +472,8 @@ async function regionFlow(label) {
   const svgVp = detail().locator('[data-testid=diagram-viewport]').first()
   await svgVp.waitFor()
   await sleep(500)
-  await chooseRegion('ellipse')
-  // In the 360 px panel at 1024x640 the drawing sits below the fold of the detail's scroller: bring it on screen first.
+  await page.locator('[data-testid=output-pane] [data-testid=mark-tool-circle]').click()
+  // At 1024x640 the drawing can sit below the fold of the pane's scroller: bring it on screen first.
   await svgVp.scrollIntoViewIfNeeded()
   await sleep(200)
   // The layer covers the drawing itself (a small SVG sits centred in a large viewport), so drag inside it.
@@ -487,10 +482,12 @@ async function regionFlow(label) {
   await page.mouse.down()
   await page.mouse.move(r.left + r.width * 0.5, r.top + r.height * 0.5, { steps: 5 })
   await page.mouse.up()
-  check(await until(addEnabled, 3000), `${label}: a dragged circle enables Add note`)
+  const focusBefore = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)
+  check(await until(async () => (await page.locator('[data-testid=mark-draft]').count()) === 1, 3000), `${label}: a dragged circle makes a mark draft`)
+  check((await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)) === focusBefore, `${label}: a pointer mark does not move focus`)
   check((await svgVp.evaluate((el) => el.dataset.mode)) === 'fit', `${label}: the drag drew instead of panning`)
-  await addNote()
-  await typeNote('Check the logo colour.')
+  await page.locator('[data-testid=mark-draft-text]').fill('Check the logo colour.')
+  await page.locator('[data-testid=mark-draft-keep]').click()
   const sid = await idOfKind('svg')
   const sa = (await until(async () => (await notesOf(sid)).length === 1)) ? (await notesOf(sid))[0].anchor : null
   check(sa?.type === 'region' && sa.shape === 'ellipse', `${label}: ellipse region anchor on an SVG`, JSON.stringify(sa))

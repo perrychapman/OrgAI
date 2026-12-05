@@ -541,7 +541,7 @@ export class RunStore {
    * Attach computed usage to several summaries in one index write (runUsage normalization of runs saved before
    * usage tracking). Existing usage is kept; unknown ids are ignored. totalCostUsd is left as it was saved.
    */
-  setUsage(updates: readonly { id: string; usage: RunUsage }[]): void {
+  setUsage(updates: readonly { id: string; usage: RunUsage; adjust?: true }[]): void {
     if (!updates.length) return
     this.change(() => {
       let changed = false
@@ -549,8 +549,10 @@ export class RunStore {
       const byId = new Map(this.runs.map((r) => [r.id, r]))
       for (const u of updates) {
         const run = byId.get(u.id)
+        // `adjust` replaces a stored usage that has no trailingIdleMs yet (the one-time trailing-stretch correction of an ended run).
+        const replace = u.adjust === true && !!run?.usage && run.usage.trailingIdleMs === undefined && run.endedAt !== undefined && u.usage.trailingIdleMs !== undefined
         // A run another session hosts gets its usage from that session.
-        if (!run || run.usage || this.elsewhere(u.id)) continue
+        if (!run || (run.usage && !replace) || this.elsewhere(u.id)) continue
         run.usage = u.usage
         changed = true
       }

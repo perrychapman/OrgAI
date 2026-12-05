@@ -17,6 +17,7 @@ import { defaultRoles } from '@shared/defaults'
 import type { AgentInstance, Effort, ModelTier, RunPlan } from '@shared/types'
 import { staffingBrief, type StaffingProfile, type StaffingProfileEntry } from '../store/staffingProfile'
 import type { MockStep } from './mock'
+import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOCK_AUTO_DENIED_MESSAGE } from './mock'
 import { harnessToolsFor } from './harnessTools'
 import { z } from 'zod'
 
@@ -1780,5 +1781,64 @@ describe('mock [mock:staffing] project profile (spec 4.5)', () => {
       expect(session.deliveredMessages[0]!.text).not.toContain('Staffing history')
       await session.stop()
     }
+  })
+})
+
+describe('mock [mock:auto-denied] (deniedCalls.ts, reference for the Claude adapter)', () => {
+  type Decision = { behavior: 'grant'; scope: 'run' | 'project' } | { behavior: 'deny'; message?: string }
+  async function play(decision: Decision, over: Partial<RuntimeContext> = {}) {
+    const runRules: string[] = []
+    const requestPermissionRules = vi.fn(async (req: { agentId: string; rules: string[]; reason: string }) => {
+      // Like RunManager: a grant is in allowedRules before the promise resolves.
+      if (decision.behavior === 'grant') runRules.push(...req.rules)
+      return decision
+    })
+    const ctx = fakeCtx({ autoContinue: false, prompt: `Ship it ${AUTO_DENIED_TOKEN}`, allowedRules: () => runRules, requestPermissionRules, ...over })
+    const session = await new MockAdapter({ script: { delayMs: 0 } }).start(ctx)
+    for (let i = 0; i < 300 && !ctx.events.some((e) => e.type === 'run.status' && e.status === 'idle'); i++) await new Promise((r) => setTimeout(r, 10))
+    await session.stop()
+    await session.finished
+    const blocks = ctx.events.flatMap((e) => (e.type === 'transcript' && e.entry.agentId === ROOT_AGENT_ID ? [e.entry.block] : []))
+    return { ctx, requestPermissionRules, blocks, runRules }
+  }
+  const results = (blocks: TranscriptBlock[]) => blocks.flatMap((b) => (b.kind === 'tool_result' ? [String(b.content)] : []))
+  const systemRows = (blocks: TranscriptBlock[]) => blocks.flatMap((b) => (b.kind === 'system' ? [b.text] : []))
+
+  it('a grant: one Bash(git push:*) card in OrgAI wording, the retry runs, the second push needs no card', async () => {
+    const { ctx, requestPermissionRules, blocks } = await play({ behavior: 'grant', scope: 'run' })
+    expect(requestPermissionRules).toHaveBeenCalledTimes(1)
+    const req = requestPermissionRules.mock.calls[0]![0]
+    expect(req).toMatchObject({ agentId: ROOT_AGENT_ID, rules: ['Bash(git push:*)'] })
+    expect(req.reason.startsWith(`Auto mode blocked this call. Lead needs it to continue: Bash: ${MOCK_AUTO_DENIED_COMMAND}.`)).toBe(true)
+    expect(req.reason).toContain(`"Pushing to a remote branch is outside the task"`)
+    expect(req.reason).not.toContain('\u001b')
+    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, 'Pushed to origin/dev.', 'Pushed to origin/dev.'])
+    expect(systemRows(blocks)).toContain('Allowed Bash(git push:*): the call auto mode blocked can be retried.')
+    expect(ctx.events.some((e) => e.type === 'log' && e.message === 'Asked the user about a call auto mode blocked for Lead: Bash(git push:*)')).toBe(true)
+    expect(blocks.some((b) => b.kind === 'text' && b.text === MOCK_AUTO_DENIED_DONE)).toBe(true)
+  })
+
+  it('a deny: no retry, and the second attempt is noted without a second card', async () => {
+    const { requestPermissionRules, blocks, runRules } = await play({ behavior: 'deny' })
+    expect(requestPermissionRules).toHaveBeenCalledTimes(1)
+    expect(runRules).toEqual([])
+    expect(results(blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
+    expect(systemRows(blocks)).toEqual(expect.arrayContaining([
+      'Denied Bash(git push:*): the call auto mode blocked stays blocked.',
+      `Auto mode blocked Bash: ${MOCK_AUTO_DENIED_COMMAND}. You denied Bash(git push:*) earlier in this run, so OrgAI did not ask again.`
+    ]))
+  })
+
+  it('no card on a run that cannot grant rules, or a headless exec run', async () => {
+    const none = await play({ behavior: 'grant', scope: 'run' }, { requestPermissionRules: undefined })
+    expect(results(none.blocks)).toEqual([MOCK_AUTO_DENIED_MESSAGE, MOCK_AUTO_DENIED_MESSAGE])
+    const exec = await play({ behavior: 'grant', scope: 'run' }, { run: runSummary({ overrides: { execMode: true } } as never) })
+    expect(exec.requestPermissionRules).not.toHaveBeenCalled()
+  })
+
+  it('a rule already in force lets the call run with no denial at all', async () => {
+    const { requestPermissionRules, blocks } = await play({ behavior: 'deny' }, { allowedRules: () => ['Bash(git push:*)'] })
+    expect(requestPermissionRules).not.toHaveBeenCalled()
+    expect(results(blocks)).toEqual(['Pushed to origin/dev.', 'Pushed to origin/dev.'])
   })
 })

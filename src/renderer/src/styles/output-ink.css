@@ -1,0 +1,75 @@
+/* Ink over a drawing (docs/design/outputs-viewer.md 4.4, 8): pen and highlighter strokes, drawn in screen pixels whatever the
+   zoom (vector-effect non-scaling-stroke). Tokens only; no draw-in animation. */
+
+.output-ink-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.output-ink-layer[data-tool='pen'],
+.output-ink-layer[data-tool='highlighter'],
+.output-ink-layer[data-tool='erase'] {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+/* Space held on a pan and zoom viewport pans instead of drawing. */
+.pz-viewport[data-space='true'] .output-ink-layer {
+  pointer-events: none;
+  cursor: grab;
+}
+.output-ink-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.output-ink-stroke {
+  fill: none;
+  stroke-linejoin: round;
+}
+.output-ink-stroke[data-tool='pen'] {
+  stroke: var(--accent);
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+}
+.output-ink-stroke[data-tool='highlighter'] {
+  stroke: var(--mark-highlight);
+  stroke-width: 14px;
+  stroke-linecap: butt;
+}
+/* A 1 px halo under each pen stroke keeps it readable on a white slide and on a dark image. */
+.output-ink-halo {
+  fill: none;
+  stroke: var(--bg-elev);
+  stroke-width: 4.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.output-ink-stroke[data-status='resolved'] {
+  opacity: 0.55;
+}
+.output-ink-stroke[data-draft='true'] {
+  opacity: 0.85;
+}
+.output-ink-stroke[data-tool='pen'].shown {
+  stroke-width: 4px;
+}
+.output-ink-stroke[data-tool='highlighter'].shown {
+  stroke-width: 18px;
+}
+
+@media (forced-colors: active) {
+  .output-ink-stroke[data-tool='pen'] {
+    stroke: CanvasText;
+  }
+  .output-ink-stroke[data-tool='highlighter'] {
+    stroke: Highlight;
+  }
+  .output-ink-halo {
+    stroke: Canvas;
+  }
+}

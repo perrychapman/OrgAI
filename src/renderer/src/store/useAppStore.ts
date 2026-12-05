@@ -155,6 +155,28 @@ export interface RunOutputsUi {
   openId: string | null
 }
 
+/**
+ * The output pane beside the chat, per chain (docs/design/outputs-viewer.md 2.2, 2.3; memory only, an app restart or a
+ * new chain resets it). `seq` bumps on every open so the pane can tell a fresh open (and its focus rule) from a re-render.
+ */
+export interface OutputPaneUi {
+  open: boolean
+  shownId: string | null
+  /** Set by Close, Esc in the pane or the toggle; cleared only by an explicit open. Suppresses every automatic open. */
+  closedByUser: boolean
+  /** Opened (or last switched) automatically, not by the user. */
+  auto: boolean
+  /** Arrivals not shown yet: the toggle count while closed, the "N more files arrived" strip while open. */
+  newIds: string[]
+  /** When the last automatic open or switch happened (ms), for the "Opened beside the conversation." suffix. */
+  lastAutoAt: number
+  seq: number
+  /** The last open came from the keyboard (focus moves to the pane heading then, never for a pointer or automatic open). */
+  keyboard: boolean
+}
+
+export const EMPTY_OUTPUT_PANE: OutputPaneUi = { open: false, shownId: null, closedByUser: false, auto: false, newIds: [], lastAutoAt: 0, seq: 0, keyboard: false }
+
 /** What a request to open one item in a run's Knowledge side tab names (ids first, else kind and name, else a note title). */
 export interface RunKnowledgeRequest {
   nodeId?: string
@@ -301,6 +323,17 @@ interface AppState {
   runOutputsByChain: Record<string, RunOutputsUi>
   /** Show the run's Outputs side tab, on one output when `outputId` is given (null closes the detail). */
   openRunOutput(runId: string, outputId?: string | null): void
+  /** The output pane per chain (key: chainKeyOf). */
+  outputPaneByChain: Record<string, OutputPaneUi>
+  /**
+   * Open the chain's pane on `outputId` (null: the shown one, else the newest new arrival, else keep). `by: 'user'` is an
+   * explicit open (clears closedByUser and the new count); 'auto' is the setting's open or switch.
+   */
+  openOutputPane(runId: string, outputId: string | null, opts: { by: 'user' | 'auto'; keyboard?: boolean }): void
+  /** Close the chain's pane; `by: 'user'` sets closedByUser (Close, Esc, toggle), 'system' does not (removed output). */
+  closeOutputPane(runId: string, opts: { by: 'user' | 'system' }): void
+  /** Arrivals not shown (toggle count / new-files strip); `clear` empties the list. */
+  noteOutputPaneArrival(runId: string, ids: string[] | 'clear'): void
   /**
    * Bumped per output id on every outputs:changed push naming it (any `what`) and on output.versioned / output.created,
    * so hooks that fetch versions, notes, revisions or a preview of one output refetch (components/outputs/useOutputData.ts).
@@ -1044,6 +1077,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   outputsByProject: {},
   outputsFocus: null,
   runOutputsByChain: {},
+  outputPaneByChain: {},
   outputTick: {},
   outputChange: {},
   outputSeenVersion: {},
@@ -1357,6 +1391,50 @@ export const useAppStore = create<AppState>((set, get) => ({
         runOutputsByChain: { ...s.runOutputsByChain, [key]: { ...cur, openId } },
         sideTabByRun: { ...s.sideTabByRun, [runId]: 'outputs' }
       }
+    })
+  },
+
+  openOutputPane(runId, outputId, { by, keyboard }) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE
+      const user = by === 'user'
+      const shownId = outputId ?? cur.shownId ?? cur.newIds[cur.newIds.length - 1] ?? null
+      const next: OutputPaneUi = {
+        ...cur,
+        open: true,
+        shownId,
+        closedByUser: user ? false : cur.closedByUser,
+        auto: !user,
+        // An explicit open has shown the user what arrived; an automatic one keeps the rest for the strip.
+        newIds: user ? [] : cur.newIds.filter((id) => id !== shownId),
+        lastAutoAt: user ? cur.lastAutoAt : Date.now(),
+        seq: cur.seq + 1,
+        keyboard: user && keyboard === true
+      }
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: next } }
+    })
+  },
+
+  closeOutputPane(runId, { by }) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key]
+      if (!cur || (!cur.open && (by !== 'user' || cur.closedByUser))) return {}
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, newIds: [], closedByUser: by === 'user' ? true : cur.closedByUser } } }
+    })
+  },
+
+  noteOutputPaneArrival(runId, ids) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE
+      const newIds = ids === 'clear' ? [] : [...cur.newIds.filter((id) => !ids.includes(id)), ...ids]
+      if (ids === 'clear' && cur.newIds.length === 0) return {}
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, newIds } } }
     })
   },
 
@@ -1822,6 +1900,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [id]: _draft, ...draftPage } = s.draftPage
       const { [id]: _outputs, ...outputsByProject } = s.outputsByProject
       const runOutputsByChain = Object.fromEntries(Object.entries(s.runOutputsByChain).filter(([chain]) => !gone.has(chain)))
+      const outputPaneByChain = Object.fromEntries(Object.entries(s.outputPaneByChain).filter(([chain]) => !gone.has(chain)))
       const runs = Object.fromEntries(Object.entries(s.runs).filter(([runId]) => !gone.has(runId)))
       const dismissedRuns = Object.fromEntries(Object.entries(s.dismissedRuns).filter(([runId]) => !gone.has(runId))) as Record<string, true>
       const knowledgeRecalledByRun = Object.fromEntries(Object.entries(s.knowledgeRecalledByRun).filter(([runId]) => !gone.has(runId)))
@@ -1843,6 +1922,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         runKnowledgeByChain,
         outputsByProject,
         runOutputsByChain,
+        outputPaneByChain,
         ...(wasSelected ? { history: [] } : {})
       }
     })

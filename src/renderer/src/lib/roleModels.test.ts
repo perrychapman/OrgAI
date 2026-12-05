@@ -79,7 +79,7 @@ describe('effort view', () => {
 describe('multi-provider labels', () => {
   it('adds the connection to the chip and summary only when pinned elsewhere', () => {
     expect(roleChipLabel({ model: 'sonnet', tier: 'everyday' }, 'openai', 'anthropic')).toBe('Standard · OpenAI')
-    expect(roleChipLabel({ model: 'gpt-6-sol' }, 'openai', 'anthropic')).toBe('gpt-6-sol · OpenAI')
+    expect(roleChipLabel({ model: 'gpt-6-sol' }, 'openai', 'anthropic')).toBe('GPT-6 Sol · OpenAI')
     expect(roleChipLabel({ model: 'sonnet', tier: 'everyday' }, 'anthropic', 'anthropic')).toBe('Standard')
     expect(roleChipLabel({ model: 'sonnet', tier: 'everyday' })).toBe('Standard')
     expect(roleModelSummary({ model: 'gpt-x' }, tiers, 'openai', 'anthropic')).toBe('Custom · OpenAI')

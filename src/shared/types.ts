@@ -2002,6 +2002,8 @@ export interface AppearanceSettings {
   density?: 'comfortable' | 'compact'
   /** Activity dots beside projects in the sidebar. Missing = true. */
   sidebarActivityDots?: boolean
+  /** Open an output in a side viewer beside the conversation (a display preference only). Missing = true. */
+  openOutputsBesideChat?: boolean
 }
 
 /** DEFAULT_APPEARANCE and normalizeAppearance guarantee the new fields; legacy input literals stay valid. */
@@ -2645,7 +2647,11 @@ export interface RunUsage {
   models: ModelUsageEntry[]
   /** Per role. */
   roles: RoleUsage[]
-  /** endedAt (or now while live) minus startedAt, ms. */
+  /**
+   * From startedAt to the run's effective end, ms. The effective end is endedAt (or now while live) minus the trailing quiet
+   * stretch (see trailingIdleMs). A usage without trailingIdleMs (saved before 2026-12-03 and not yet corrected) still runs to
+   * endedAt / now.
+   */
   wallMs: number
   turns: number
   toolCalls: number
@@ -2674,8 +2680,18 @@ export interface RunUsage {
   decisions?: number
   /** Time held on a usage limit (from the provider's limit report until the user's next send or the run's end), ms. */
   limitHoldMs: number
-  /** Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user), ms. */
+  /**
+   * Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user) between turns, ms: only idle
+   * stretches that ended because work picked up again. The trailing stretch is not in it (trailingIdleMs).
+   */
   idleMs: number
+  /**
+   * The trailing quiet stretch left out of wallMs, idleMs, waitingMs and limitHoldMs, ms (finite, >= 0): the idle interval
+   * still open now, or closed only because the run ended or paused (End session, quit, finish). When work resumes it becomes
+   * ordinary idle time again. Present, even as 0, on every usage computed under this rule, so its presence marks a usage as
+   * already adjusted; absent on older stored usages (corrected from the record once: runUsage.adjustStoredUsage).
+   */
+  trailingIdleMs?: number
   /** See AgentUsage.legacy: computed from a record saved before usage tracking. */
   legacy?: true
   /** Skills loaded in the run (skill.used events), most loaded first. Missing = none (or a run before skills existed). */
@@ -2698,7 +2714,8 @@ export interface RunUsage {
  * Timing shape of a run that used reports (docs/design/orchestration-efficiency.md 4.2 and 7). Computed by runUsage.ts
  * from the agents' startedAt / endedAt. "Reports" here are the root's DIRECT reports only (agents whose parentId is the
  * root agent's id), so a lead's own subtree is never double counted. Absent on a run where no direct report started
- * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs.
+ * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs (both exclude the trailing quiet stretch,
+ * and tailMs / afterLastReportMs end where the run's effective end does, not at endedAt).
  */
 export interface RunEfficiency {
   /** Direct reports that started. */
@@ -8869,7 +8886,10 @@ export const OUTPUT_VERSIONS_MAX = 100
 export const OUTPUT_VERSIONS_BYTES_MAX = 500 * 1024 * 1024
 /** OutputVersion.label length (a user name for a version; a named version is never pruned). */
 export const OUTPUT_VERSION_LABEL_MAX_CHARS = 60
-/** OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). */
+/**
+ * OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). A note whose anchor is not
+ * 'whole' may have empty text (a mark with no comment); a 'whole' note needs 1..this.
+ */
 export const OUTPUT_NOTE_TEXT_MAX = 2000
 /** Notes per output (all versions together). */
 export const OUTPUT_NOTES_MAX = 500
@@ -8877,6 +8897,13 @@ export const OUTPUT_NOTES_MAX = 500
 export const OUTPUT_NOTE_QUOTE_MAX_CHARS = 400
 export const OUTPUT_NOTE_LABELS_MAX = 20
 export const OUTPUT_NOTE_LABEL_MAX_CHARS = 80
+/** Ink anchors (pen / highlighter drawn on a drawing kind): strokes per note (each at least 1 point) and points per note, all strokes together. Refused past them. */
+export const OUTPUT_NOTE_INK_STROKES_MAX = 32
+export const OUTPUT_NOTE_INK_POINTS_MAX = 4096
+/** Ink point coordinates are clamped to 0..1 and rounded to this many decimals. */
+export const OUTPUT_NOTE_INK_DECIMALS = 4
+/** Kinds an ink anchor may sit on: drawings (slides, images, svg, diagrams). Never docx, sheets or text kinds. */
+export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'image', 'svg', 'mermaid']
 /** OutputReviseInput.instruction length, no hidden characters (prose). */
 export const OUTPUT_REVISE_TEXT_MAX = 4000
 /** Revision requests kept per output (oldest dropped). */
@@ -8954,6 +8981,12 @@ export type OutputNoteAnchor =
   /** A whole slide (1-based). */
   | { type: 'slide'; slide: number }
   | { type: 'whole' }
+  /**
+   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx). Each stroke is a
+   * list of [x, y] points, fractions 0..1 of the drawing (clamped, 4 decimals); at most OUTPUT_NOTE_INK_STROKES_MAX
+   * strokes and OUTPUT_NOTE_INK_POINTS_MAX points in all, each stroke at least 1 point. labels as for 'region'.
+   */
+  | { type: 'ink'; slide?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
 
 export type OutputNoteStatus = 'open' | 'resolved' | 'sent'
 
@@ -8963,6 +8996,7 @@ export interface OutputNote {
   outputId: string
   version: number
   anchor: OutputNoteAnchor
+  /** The user's comment; '' = a mark with no comment (only when the anchor is not 'whole'). */
   text: string
   status: OutputNoteStatus
   createdAt: number
@@ -9485,6 +9519,61 @@ export const READ_DOCUMENT_ROWS_MAX = 1000
 export const READ_DOCUMENT_COLUMNS_MAX = 128
 /** Longest `path` argument read_document accepts, in characters. */
 export const READ_DOCUMENT_PATH_MAX_CHARS = 1024
+
+/**
+ * edit_document (harness tool; main process only, never IPC): change an existing .xlsx, .docx or .pptx file in place.
+ * `operations` apply in order, all or nothing; the file is replaced atomically. Same runs as produce_output (work and
+ * single runs; never setup-like, build-session, bare or trust-restricted runs); the caller's role needs Edit or Write.
+ * An indexed output gets a new version (source 'agent', `output.versioned`). Modules: src/main/runtime/documentEdit.ts
+ * (access and orchestration), src/main/outputs/editXlsx.ts, editDocx.ts, editPptx.ts (formats), editFormula.ts.
+ */
+export const EDIT_DOCUMENT_TOOL = 'edit_document'
+/** Operations in one call at most. */
+export const EDIT_DOCUMENT_OPERATIONS_MAX = 50
+/** Cells written by one call at most (set_cells and append_rows together). */
+export const EDIT_DOCUMENT_CELLS_MAX = 100_000
+/** One find / replace / heading / notes string at most, in characters. */
+export const EDIT_DOCUMENT_TEXT_MAX_CHARS = 32 * 1024
+/** Markdown of one append_markdown / insert_markdown_after_heading at most, in UTF-8 bytes. */
+export const EDIT_DOCUMENT_MARKDOWN_MAX_BYTES = 256 * 1024
+/** A formula at most, in characters (Excel's own limit). */
+export const EDIT_DOCUMENT_FORMULA_MAX_CHARS = 8192
+/** Replacements one replace_text may make at most (more refuses the call). */
+export const EDIT_DOCUMENT_REPLACEMENTS_MAX = 10_000
+
+/** A cell edit_document writes: a string is always text (never a formula); a formula only through `{ formula }` (no leading '='). */
+export type DocumentEditCell = string | number | boolean | null | { formula: string }
+
+/**
+ * One edit_document operation. Each format takes its own ops; `replace_text` works on docx and pptx (pptx: `slide`
+ * limits it to one 1-based slide). Cell references are A1 style ("B2"); `range` is "B2" or "B2:D9"; `column` is a
+ * letter ("C") or a 1-based number. Sheets are named exactly.
+ */
+export type DocumentEditOperation =
+  // xlsx
+  | { op: 'set_cells'; sheet: string; start: string; values: DocumentEditCell[][] }
+  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][] }
+  | { op: 'add_sheet'; name: string; index?: number }
+  | { op: 'rename_sheet'; sheet: string; name: string }
+  | { op: 'delete_sheet'; sheet: string }
+  | { op: 'set_number_format'; sheet: string; range: string; format: string }
+  | { op: 'set_column_width'; sheet: string; column: string | number; width: number }
+  // docx and pptx
+  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number }
+  // docx
+  | { op: 'append_markdown'; markdown: string }
+  | { op: 'insert_markdown_after_heading'; heading: string; markdown: string; occurrence?: number }
+  // pptx
+  | { op: 'append_slides'; slides: SlideInput[] }
+  | { op: 'delete_slide'; slide: number }
+  | { op: 'set_notes'; slide: number; notes: string }
+
+export type DocumentEditOpName = DocumentEditOperation['op']
+export const DOCUMENT_EDIT_OPS: Record<'xlsx' | 'docx' | 'pptx', readonly DocumentEditOpName[]> = {
+  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width'],
+  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading'],
+  pptx: ['replace_text', 'append_slides', 'delete_slide', 'set_notes']
+}
 
 /** read_output input (RuntimeContext.outputs.read). */
 export interface OutputReadInput {

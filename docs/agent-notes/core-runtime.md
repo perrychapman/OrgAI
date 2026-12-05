@@ -284,6 +284,7 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   nothing. Verified by unit tests and the mock only; no live run has checked the builtin ids or which model id the CLI
   or a proxy reports.
   - `RunUsage.decisions?` (2026-11-21): decision cards opened in the run (every `*.request` card event RunManager's broadcast wrapper sees, the same events that open `waitingMs`; permission, question, proposal, rules, merge, MCP install). Optional: absent on runs recorded before it, never invented as 0 (setup-time recompute passes no count). Counted per live run, so a continuation successor counts from 0. No CSV or CLI change. Checked by `runUsage.test.ts` and a `runs.test.ts` save/load round trip; not checked end to end through a live run.
+  - Trailing quiet stretch (2026-12-03, measurement only; no status, timer behaviour, `endedAt` or adapter changes): the idle interval still open now, or closed only because the run wound down (`stopping`, finished, error, paused, `closeTimers`), counts for nothing. `RunUsage.wallMs` ends where it starts (`effectiveRunEnd`), `idleMs` keeps only idle intervals that ended because work resumed, `waitingMs` / `limitHoldMs` lose their overlap with it, `RunEfficiency.tailMs` / `afterLastReportMs` end there too, and the excluded idle time is `RunUsage.trailingIdleMs` (present, even 0, on every usage computed by `computeRunUsage`; its presence marks a usage as adjusted). RunManager keeps `ActiveRun.idleMark` (start plus waiting / limit totals when idle opened) and `ActiveRun.trailing` (captured before a wind-down closes the timer, cleared by any status that is not idle or wind-down), so a paused run that resumes or a user send turns the stretch back into ordinary idle and wall time. Ended runs saved before this: `adjustStoredUsage` (pure) estimates the stretch as `endedAt` minus the last real activity (latest non-harness, non-system transcript entry or non-root agent `endedAt`), clamped to 0..idleMs, and subtracts it from idle / wall / tail; `legacy` usages, live runs and runs without `endedAt` are left alone. It runs inside `normalizeRunRecord` (run detail) and in `RunManager.usageSummaries`, the only path the usage stats / overview / CSV / CLI usage read (they take the index summary's usage as is otherwise), which writes the corrected usage back through `RunStore.setUsage(..., adjust: true)`; a run whose record is unreadable stays uncorrected. Estimates are approximate. Checked by `runUsageTrailing.test.ts` (maths, clipping, idempotence, junk) and `runManager.test.ts` (fake timers, mock adapter: idle then session ends much later, idle then work then idle, paused then resumed); live providers and the renderer pages were not exercised. The renderer's definitions (`usageEfficiency.ts` Idle) were reworded; `usageDefinitions.ts` still carries the older "Idle" / "Wall time" wording.
   - `RunUsage.efficiency` (2026-11-09, `RunEfficiency` in types.ts; orchestration-efficiency.md 4.2): derived by
     `computeRunEfficiency` (runUsage.ts) from the root's direct reports' `startedAt` / `endedAt`, nothing tracked at
     runtime: reports, firstSpawnMs, reportSumMs, reportBusyMs (union), maxParallel, tailMs (after the first wave), afterLastReportMs (run end minus the last report's end) and reportStartMs
@@ -1294,3 +1295,26 @@ Stated plainly; the same list is in `docs/design/ui-overhaul/impl-runtime.md`.
   resulting chart drops a role's cap or knowledge restriction (adding to a chart is unaffected). The desktop window is unchanged.
   Checked by `host/projectSaveGuard.test.ts`, `setup/settingsProposalBoundary.test.ts`, `setup/templates.test.ts`,
   `setup/import/importer.test.ts`, `runtime/runManagerSelfKnowledge.test.ts`.
+
+## Main-process performance (2026-12-03, `docs/design/perf-benchmark-main.md`)
+
+- `npm run bench:main -- [appDir]` (`scripts/bench-main.mjs`, probe `scripts/bench-main/probe.cjs`) measures startup,
+  IPC, idle, a mock event flood and CLI start of any built checkout, token-free on throwaway data folders. Run it with no
+  other benchmark or build on the machine; compare against the dev-vs-dev spread it reports.
+- Self-control gate real-path memos: `checkSelfControlDenial` makes one `ReferenceCheckOptions.realCache` per call and
+  passes it to every scan of that call; never keep one across calls (a later call must see links made since).
+  `runtime/realPathTurn.ts` `canonicalDeepThisTurn` remembers `canonicalDeep` only until the current microtask checkpoint
+  (used by `controlProtectedPaths`, `teamFilesProtectedPaths` and `realOf`), so the adapter's protected-path read and the
+  check right after it share one disk read per path. Use it only for checks, never between a write and a read of the same
+  path in one synchronous stretch; a test that makes a fixture and checks it in one synchronous body must `await` between
+  them. Checked by `realPathTurn.test.ts` and `referenceDirectories.memo.test.ts` (disk reads counted; gate answers through
+  a junction, a `$HOME` spelling, a Grep above the data folder, a Read through a link, unchanged on the pre-fix code);
+  Reviewer approved. Measured: 3.4 to 1.8 ms of main CPU per run event with 40 projects; the cost still grows with the
+  number of projects (open item).
+- Document libraries (`exceljs`, `docx`, `jszip`, `mammoth`) load on first use: `outputs/writers.ts` imports them (and
+  `markdownDoc`, `formats`) with `import()` because `outputsIpc.ts` and `thumb.ts` import `svgProblem` from it statically.
+  `outputs/lazyDocLibs.test.ts` fails on a static import there. Measured: app ready 600 to 265 ms after spawn, startup sync
+  fs calls 2,810 to 764, RSS 18 MB less.
+- `projects/gitInfo.ts`: independent git reads start together (origin/HEAD and the filter-driver question beside the
+  branch listing, both `git config` reads at once); `status` still waits for the filter-driver answer. Measured
+  gitInfo.summary 115 to 76 ms; Reviewer approved.

@@ -8,7 +8,7 @@
 // and that nothing shows without a live run.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, checkRadio, cleanup, createProject, finish, findProject, git, gotoProjects, launch, log, makeFixtureRepo, openProject, openProjectForm, openTeam, projectTab, sleep, teamPanelTab, writeFile } from './lib.mjs'
+import { TMP, t, check, checkRadio, cleanup, createProject, finish, findProject, git, gotoProjects, launch, log, makeFixtureRepo, openProject, openProjectForm, openTeam, projectTab, sleep, teamPanelTab, writeFile } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const scriptFile = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-live-changes-script-')), 'script.json')
@@ -28,6 +28,25 @@ const resizeTo = async (w, h) => {
 }
 const setTheme = (t) => page.evaluate((x) => document.documentElement.setAttribute('data-theme', x), t)
 const record = (id) => page.evaluate((x) => window.orgai.runs.get(x), id)
+// A mock work run does not go idle once. The mock has no direct-answer signal, so after its first turn (status idle) the
+// continuation driver asks the root for a plan ("The orchestrator ended a turn without a plan; asking it to set one."): the
+// status goes idle, then running again a few milliseconds later (about 7 to 15 ms locally, longer on a slow runner), then
+// idle once more when the scripted nudge turn has replied. Both idles are legitimate; a wait that stops at the first one
+// can read "running" a moment later (CI macOS, live-changes "the team files project run settles idle"). So "settled" is
+// the second idle: idle AND the nudge turn's reply (mock.ts: 'Mock: continuing with the plan.') is in the transcript. One
+// read decides, and the record that decided is returned, so a check on it cannot see a different state.
+const NUDGE_REPLY = 'Mock: continuing with the plan.'
+const settledRecord = async (id, timeoutMs = t(60_000)) => {
+  const until = Date.now() + timeoutMs
+  let rec = null
+  for (;;) {
+    rec = await record(id)
+    const replied = (rec?.transcript ?? []).some((x) => x.agentId === 'root' && x.block?.kind === 'text' && x.block.text === NUDGE_REPLY)
+    if (rec?.summary.status === 'idle' && replied) return rec
+    if (Date.now() >= until) return rec
+    await sleep(200)
+  }
+}
 const logsOf = async (id) => ((await record(id))?.logs ?? []).map((l) => l.message)
 const noHScroll = async (what) => {
   const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
@@ -74,13 +93,8 @@ try {
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: 20_000 })
   const runId = await page.locator('.run-tab[aria-selected=true]').first().evaluate((el) => el.closest('.run-tab-wrap')?.getAttribute('data-run'))
   check(!!runId, 'a work run started', String(runId))
-  let status = ''
-  for (let i = 0; i < 120 && status !== 'idle'; i++) {
-    status = (await record(runId))?.summary.status ?? ''
-    if (status !== 'idle') await sleep(500)
-  }
-  check(status === 'idle', 'the mock run settles idle', status)
-  const before = await record(runId)
+  const before = await settledRecord(runId)
+  check(before?.summary.status === 'idle' && before.transcript.some((x) => x.block?.text === NUDGE_REPLY), 'the mock run settles idle', before?.summary.status ?? '')
   const turnsBefore = before.transcript.length
 
   // (a) A skill granted to a role.
@@ -292,11 +306,8 @@ try {
   const startMarked = async (marker) => {
     const r = await page.evaluate(({ id, prompt }) => window.orgai.runs.start({ projectId: id, prompt }), { id: pid, prompt: `${marker} wording run [mock:model-switch]` })
     const rid = r.id ?? r.runId ?? r
-    for (let i = 0; i < 120; i++) {
-      if ((await record(rid))?.summary.status === 'idle') break
-      await sleep(500)
-    }
-    check((await record(rid))?.summary.status === 'idle', `the ${marker} run settles idle`)
+    const settled = await settledRecord(rid)
+    check(settled?.summary.status === 'idle' && settled.transcript.some((x) => x.block?.text === NUDGE_REPLY), `the ${marker} run settles idle`, settled?.summary.status ?? '')
     return rid
   }
   const idleRun = await startMarked('[mock:host-after-idle]')
@@ -442,8 +453,8 @@ try {
     const pid2 = (await findProject(page, NAME2)).id
     const r2 = await page.evaluate(({ id, prompt }) => window.orgai.runs.start({ projectId: id, prompt }), { id: pid2, prompt: 'Team files run [mock:model-switch]' })
     const rid2 = r2.id ?? r2.runId ?? r2
-    for (let i = 0; i < 120 && (await record(rid2))?.summary.status !== 'idle'; i++) await sleep(500)
-    check((await record(rid2))?.summary.status === 'idle', 'the team files project run settles idle')
+    const settled2 = await settledRecord(rid2)
+    check(settled2?.summary.status === 'idle' && settled2.transcript.some((x) => x.block?.text === NUDGE_REPLY), 'the team files project run settles idle', settled2?.summary.status ?? '')
     await openTeam(page)
     fs.writeFileSync(path.join(repo2, '.orgai/agents/dev.md'), devFile(['Read', 'Grep', 'Bash']))
     await page.evaluate((i) => window.orgai.teamFiles.status({ projectId: i }), pid2)
