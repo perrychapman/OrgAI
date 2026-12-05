@@ -18,7 +18,8 @@
  * ancestor of a protected path, a Glob whose pattern reaches one), unless its file filter (Grep `glob` / `type`, the
  * Glob pattern) only matches source or document extensions no protected file has (review M3: a search of the home
  * folder for `*.ts`). A shell command the scanners cannot read to the end (over 256 KB, over 20,000 words, 40,000
- * parts or 2,000 segments, quoting or `bash -c` nested deeper than three levels), an internal error, or a run whose
+ * parts or 2,000 segments, quoting or `bash -c` nested deeper than three levels, more reading than the scan's work
+ * budget allows: CliBudget, scanBudget), an internal error, or a run whose
  * protected paths are unavailable (review M2) is denied with SELF_CONTROL_UNCHECKED_MESSAGE, since bypassPermissions
  * would otherwise run it unread. Bash here-documents whose body is only data (stripDataHeredocs: `cat <<'EOF' >
  * file`, a `git commit -m "$(cat <<'EOF' ...)"` message) are left out of the scan first. Text piped into an
@@ -40,8 +41,14 @@
  * status`) counts when one of its words names the CLI or is a command text running it, as does any `$(...)`, backtick
  * or `<(...)` body (`sh -c "$(cat <launcher>)"`, `echo "$(which orgai)"`, fail closed). The
  * ELECTRON_RUN_AS_NODE check needs an assignment (`X=1` before a program or after env / export / set, `$env:X`,
- * Set-Item env:X, SetEnvironmentVariable('X'), never a quoted argument that only mentions it. Honest limits: other
- * variables (`$p status` with p=orgai), a script or program that opens the file itself or sets ELECTRON_RUN_AS_NODE
+ * Set-Item env:X, SetEnvironmentVariable('X'), never a quoted argument that only mentions it. Honest limits (the gate is
+ * a speed bump, not a boundary; owner direction 2026-12): an option that takes a value on a wrapper the gate has no
+ * option table for is read as a flag, so its value is read as the program (`xargs -a file orgai ...`; also `caffeinate
+ * -t`, `chrt`); wrappers the gate does not list (`taskset`, `flock`, `strace`, `unshare`, `systemd-run`, `nsenter`,
+ * `firejail`, `numactl` and similar); a program word that is a variable or a parameter expansion (`p=orgai; $p ...`,
+ * `${x:-sh} -c '...'`). What bounds an agent is the terminal access level, the host's peer check, the child environment
+ * scrub (childEnv.ts) and the normal permission flow, which still decides every command this gate lets through. Also
+ * not seen: a script or program that opens the file itself or sets ELECTRON_RUN_AS_NODE
  * itself (a Python or Node script; the packaged app keeps Electron's RunAsNode fuse on, cli-spec Wave 6 deviations),
  * text a program generates rather than names (`printf 'org%sai'`, `base64 -d`, a download, a file whose contents run
  * orgai: `cat notes.sh | sh`), commands other wrappers run (`parallel`, a Makefile, an npm script, a
@@ -119,7 +126,8 @@
  * `coproc [NAME]`, `function NAME`, `NAME()`, `repeat N`, `[[ ... ]]`, `noglob`, `nocorrect`; PowerShell `return`,
  * `throw`, `exit`, `-not`, the block keywords, `$x =` words and `foreach ($x in ...)`), leading redirects (`>log`, `2>&1`,
  * `<in`), assignments and wrappers (`time [-p]` and `command -p` take no value; a word read as a wrapper option's value,
- * a `coproc` name and the word after a later `]]` are checked as programs too, at most MAX_PROGRAM_CANDIDATES), by every
+ * a `coproc` name and the word after a later `]]` are checked as programs too, and so are such words of those readings,
+ * `exec -c timeout 5 setsid -c sh`: programReadings, each word once, at most MAX_PROGRAM_CANDIDATES per segment), by every
  * consumer of programIndex (the CLI and custodian rules, code runners, interpreters, package runners, shells given a
  * script, find -exec, watch, pipes into a shell or `iex`) and by the ELECTRON_RUN_AS_NODE and environment-listing rules
  * (which also read past a wrapper's options). A redirect or here-string written before a shell, interpreter or
@@ -1037,22 +1045,21 @@ function codeRunnerReadsStdin(bare: string, rest: readonly string[]): boolean {
  * shares the text with such a word (`grep -rn 'secret-tool' docs | awk '{print $1}'`, `grep 'OrgAI Vault' src && node
  * -v`) is not.
  */
-function custodianCodeRuns(text: string): boolean {
+function custodianCodeRuns(text: string, budget?: CliBudget): boolean {
   // Per reading: the pipe look-back reads the pieces of the same reading (PR 47 review).
-  for (const segments of cliSegmentReadings(text)) if (custodianCodeRunsIn(segments)) return true
+  for (const segments of cliSegmentReadings(text)) if (custodianCodeRunsIn(segments, budget)) return true
   return false
 }
 
-function custodianCodeRunsIn(segments: readonly CliSegment[]): boolean {
+function custodianCodeRunsIn(segments: readonly CliSegment[], budget?: CliBudget): boolean {
   const custodianBefore = earlierPieces(segments, codeNamesCustodian)
   for (let k = 0; k < segments.length; k++) {
     const seg = segments[k]
     const words = segmentWords(seg.text)
-    // The program word, and any word read as a wrapper option's value (review 2026-12, H-D).
-    const skippedValues: number[] = []
-    const first = programIndex(words, skippedValues)
-    if (skippedValues.length > MAX_PROGRAM_CANDIDATES) return true
-    for (const at of [first, ...skippedValues]) {
+    // The program word of every program reading (review 2026-12, H-D; A2), past the cap or the budget fail closed.
+    const readings = programReadings(words, budget)
+    if (readings === null) return true
+    for (const { at } of readings) {
       const prog = words[at]
       if (prog === undefined) continue
       const bare = wordNames(prog).find(isCodeRunner)
@@ -1067,12 +1074,15 @@ function custodianCodeRunsIn(segments: readonly CliSegment[]): boolean {
   return false
 }
 
-/** The words that may be a segment's program: the program word and any word read as a wrapper option's value. */
-function segmentProgramWords(segment: string): string[] {
+/**
+ * The words that may be a segment's program: the program word of every program reading (programReadings: any word read
+ * as a wrapper option's value, and the values of wrappers found there). Null past the candidate cap or the budget.
+ */
+function segmentProgramWords(segment: string, budget?: CliBudget): string[] | null {
   const words = segmentWords(segment)
-  const skippedValues: number[] = []
-  const at = programIndex(words, skippedValues)
-  return [at, ...skippedValues].map((k) => words[k]).filter((w): w is string => w !== undefined)
+  const readings = programReadings(words, budget)
+  if (readings === null) return null
+  return readings.map((r) => words[r.at]).filter((w): w is string => w !== undefined)
 }
 
 /**
@@ -1101,19 +1111,47 @@ const PS_ENV_DRIVE = /^(?:-(?:literal)?path:?)?env:[\\/]?\*?$/i
 const PS_DIR_CMDS: ReadonlySet<string> = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi'])
 const ENV_METHOD_DUMP = /\bEnvironment\s*\]\s*::\s*GetEnvironmentVariables\b/i
 
-function dumpsEnvironmentSegment(segment: string): boolean {
+function dumpsEnvironmentSegment(segment: string, budget?: CliBudget): boolean {
   const words = segmentWords(segment).map((w) => w.replace(/["'`]/g, ''))
-  // The program after assignments, reserved words, function headers, redirects (`if x; then env; fi`) and wrappers with
-  // their options (`time -p printenv`, `command -p env`); a word after an option may be that option's value or the program,
-  // so both are read (H1 review 2026-12, M-3).
-  const candidates: number[] = []
-  let at = 0
+  // A word after a wrapper option may be that option's value or the program, so both are read (H1 review 2026-12, M-3),
+  // each candidate the same way from where it stands, so a wrapper there is unwrapped too (A2). Each index is read once,
+  // and past MAX_PROGRAM_CANDIDATES candidates in all the segment is read as a listing (fail closed; no ordinary command
+  // gets there), so the cost stays linear; each reading counts against the scan's work budget.
+  const seen = new Set<number>([0])
+  const queue = [0]
+  for (let q = 0; q < queue.length; q++) {
+    const start = queue[q]
+    if (spendWords(budget, words.length - start)) return true
+    const { at, values } = dumpProgramFrom(words, start)
+    for (const k of values) {
+      if (k >= words.length || seen.has(k)) continue
+      if (seen.size > MAX_PROGRAM_CANDIDATES) return true
+      seen.add(k)
+      queue.push(k)
+    }
+    if (at !== null && at < words.length && dumpsEnvironmentAt(words, at)) return true
+  }
+  return false
+}
+
+/**
+ * The program of one environment-listing reading from words[start]: after assignments, reserved words, function headers,
+ * redirects (`if x; then env; fi`) and wrappers with their options (`time -p printenv`, `command -p env`), with the words
+ * that may instead be an option's value or the program (`values`). Null when the reading runs nothing: `command -v` /
+ * `-V` only print what a name is (A6: `command -v env`).
+ */
+function dumpProgramFrom(words: readonly string[], start: number): { at: number | null; values: number[] } {
+  const values: number[] = []
+  let at = start
   for (let guard = 0; at < words.length && guard <= words.length; guard++) {
     if (ASSIGNMENT.test(words[at])) at++
     else if (WRAPPERS_FOR_DUMP.has(stripExe(binName(words[at])))) {
+      // `command` takes no option with a value (-p, -v, -V): the next word is the program, read here anyway.
+      const command = stripExe(binName(words[at])) === 'command'
       at++
       while (at < words.length && words[at].startsWith('-')) {
-        candidates.push(at + 1, at + 2)
+        if (command && /^-[pvV]*[vV][pvV]*$/.test(words[at])) return { at: null, values }
+        if (!command) values.push(at + 1, at + 2)
         at++
       }
     } else {
@@ -1122,11 +1160,7 @@ function dumpsEnvironmentSegment(segment: string): boolean {
       at = lead
     }
   }
-  candidates.push(at)
-  // Each candidate reads the words after it: past MAX_PROGRAM_CANDIDATES (a wrapper with 32 options) the segment is read as a
-  // listing (fail closed; no ordinary command gets there) so the cost stays linear.
-  if (candidates.length > MAX_PROGRAM_CANDIDATES) return true
-  return candidates.some((k) => k < words.length && dumpsEnvironmentAt(words, k))
+  return { at, values }
 }
 
 /** dumpsEnvironmentSegment for the program at words[at]. */
@@ -1165,9 +1199,9 @@ function dumpsEnvironmentAt(words: readonly string[], at: number): boolean {
   }
 }
 
-export function dumpsEnvironment(text: string): boolean {
+export function dumpsEnvironment(text: string, budget?: CliBudget): boolean {
   if (ENV_METHOD_DUMP.test(text.replace(/`/g, ''))) return true
-  for (const segment of cliSegments(text)) if (dumpsEnvironmentSegment(segment.text)) return true
+  for (const segment of cliSegments(text)) if (dumpsEnvironmentSegment(segment.text, budget)) return true
   return false
 }
 
@@ -1198,13 +1232,54 @@ function referencesVaultEnv(text: string): boolean {
   return VAULT_ENV_WORD.test(plain) || ORGAI_PREFIX_GLOB.test(plain)
 }
 
-/** Segments read so far; `limited` once MAX_SEGMENTS or MAX_NEST cut the scan short. */
 /**
+ * One scan's state. `n`: segments read so far; `limited` once MAX_SEGMENTS, MAX_NEST or the work budget cut the scan
+ * short (the command is refused unchecked, never passed).
  * `secret`: the hit that ended the scan was not the orgai command but a key custodian, a vault / MCP variable word, an
  * environment dump, /proc/<x>/environ or ELECTRON_RUN_AS_NODE (cliScan 'secret', SELF_CONTROL_DENIAL_MESSAGE). Set only
  * where such a rule answers true; the first true ends every scan, so it names that hit.
+ * Work budget (review 2026-12, A1: candidate readings and the shells they start multiplied the work of one segment, about
+ * 4 s for a 600-character command): `words` counts the words every program reading walks (wordsRunCli, the environment
+ * listing and pipe-reader readings), `chars` the characters of every command text read (textRunsCli); past `wordCap` /
+ * `charCap` (scanBudget) the scan stops unchecked. `clean` holds the texts already read to the end without a hit, by
+ * depth and grammar, so a text a shell or a candidate reading hands over again is not read again.
  */
-type CliBudget = { n: number; limited: boolean; secret?: boolean }
+type CliBudget = { n: number; limited: boolean; secret?: boolean; words: number; wordCap: number; chars: number; charCap: number; clean: Set<string> }
+
+/**
+ * The work budget of one scan (A1): SCAN_WORK_PER_WORD word visits per word of the command (at least SCAN_WORK_FLOOR, at
+ * most SCAN_WORK_MAX) and SCAN_WORK_PER_WORD characters read per character of it (plus SCAN_CHARS_FLOOR). An ordinary
+ * command is read about two to four times over (its program reading, the environment listing reading, a pipe reader, a
+ * second brace reading); a `bash -c` text adds its own words once per level. SCAN_WORK_MAX is SCAN_WORK_PER_WORD times
+ * the path scan's 20,000-word limit (referenceDirectories DEFINITE_MAX_WORDS), past which a command is unchecked anyway.
+ */
+const SCAN_WORK_PER_WORD = 8
+const SCAN_WORK_FLOOR = 16_384
+const SCAN_WORK_MAX = 160_000
+const SCAN_CHARS_FLOOR = 65_536
+
+function scanBudget(command: string): CliBudget {
+  let words = 0
+  for (let i = 0; i < command.length; i++) if (/\S/.test(command[i]) && (i === 0 || /\s/.test(command[i - 1]))) words++
+  return {
+    n: 0,
+    limited: false,
+    words: 0,
+    wordCap: Math.min(SCAN_WORK_MAX, Math.max(SCAN_WORK_FLOOR, SCAN_WORK_PER_WORD * words)),
+    chars: 0,
+    charCap: SCAN_CHARS_FLOOR + SCAN_WORK_PER_WORD * command.length,
+    clean: new Set()
+  }
+}
+
+/** Counts `n` word visits against the scan's budget; true (and `limited`) once it is spent. */
+function spendWords(budget: CliBudget | undefined, n: number): boolean {
+  if (budget === undefined) return false
+  budget.words += n
+  if (budget.words <= budget.wordCap) return false
+  budget.limited = true
+  return true
+}
 
 /** Marks the scan's hit as a secret-reaching one (CliBudget.secret) and answers true. */
 function secretHit(budget: CliBudget): true {
@@ -2139,8 +2214,8 @@ const MAX_PROGRAM_CANDIDATES = 64
  * (env, command, exec, nohup, time, npx, npm exec...). `skippedValues`, when given, collects the indices of words read
  * as a wrapper option's value: wordsRunCli checks those as programs too (fail closed when a flag was read as taking one).
  */
-function programIndex(words: readonly string[], skippedValues?: number[]): number {
-  let i = 0
+function programIndex(words: readonly string[], skippedValues?: number[], start = 0): number {
+  let i = start
   const extra: LeadExtra | undefined = skippedValues ? { values: skippedValues, bracketsDone: false } : undefined
   // Every branch that continues moves past at least one word, so this ends; a fixed cap here let `env env ... orgai`
   // (65 wrappers) stop on a wrapper (PR 47 review).
@@ -2241,6 +2316,39 @@ function programIndex(words: readonly string[], skippedValues?: number[]): numbe
     break
   }
   return i
+}
+
+/** One program reading of a segment's words: the reading starts at words[start], its program word is words[at]. */
+type ProgramReading = { start: number; at: number }
+
+/**
+ * The program readings of one segment's words (review 2026-12, A2): the reading from the segment's start, and one from
+ * every word a reading took as a wrapper option's value, a coproc name or the word after a later `]]` (that word is the
+ * program when the option is really a flag). Each reading collects candidates of its own, so a candidate that is a
+ * wrapper is unwrapped too (`exec -c timeout 5 setsid -c sh -c '...'`: `timeout` is a candidate, and its reading's
+ * `setsid -c` value `sh` another). Each word index starts at most one reading and the segment has one cap: past
+ * MAX_PROGRAM_CANDIDATES candidates in all the answer is null and the caller fails closed, so the cost stays linear in
+ * the segment (at most 65 readings). Each reading's walk counts against `budget` (null once it is spent; `limited` set).
+ */
+function programReadings(words: readonly string[], budget?: CliBudget): ProgramReading[] | null {
+  const out: ProgramReading[] = []
+  const seen = new Set<number>([0])
+  const queue = [0]
+  for (let q = 0; q < queue.length; q++) {
+    const start = queue[q]
+    if (spendWords(budget, words.length - start)) return null
+    const values: number[] = []
+    const at = programIndex(words, values, start)
+    out.push({ start, at })
+    for (const k of values) {
+      if (k >= words.length || seen.has(k)) continue
+      // `seen` holds the segment's start besides the candidates.
+      if (seen.size > MAX_PROGRAM_CANDIDATES) return null
+      seen.add(k)
+      queue.push(k)
+    }
+  }
+  return out
 }
 
 /** `script` options that take the next word as their value: BSD `-t <time>`, util-linux `-c`, `-T`, `-I`, `-O`, `-B`, `-E`, `-m` and long forms. */
@@ -2360,25 +2468,34 @@ function segmentRunsCli(segment: string, depth: number, budget: CliBudget, check
 /** `find -exec` / `-execdir` / `-ok` / `-okdir` and `fd -x` / `-X` / `--exec` / `--exec-batch`: the command they run. */
 const FIND_EXEC: Readonly<Record<string, RegExp>> = { find: /^-(?:exec|execdir|ok|okdir)$/, gfind: /^-(?:exec|execdir|ok|okdir)$/, fd: /^(?:-x|-X|--exec|--exec-batch)$/, fdfind: /^(?:-x|-X|--exec|--exec-batch)$/ }
 
-function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget, check: CliCheck, noCandidates = false): boolean {
+function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget, check: CliCheck): boolean {
   if (!words.length) return false
-  const skippedValues: number[] = []
-  const at = programIndex(words, noCandidates ? undefined : skippedValues)
   // A word read as a wrapper option's value (or a coproc name, or the word after a later `]]`) may be the program when
   // that option is really a flag (`xargs -p orgai`, `exec -c bash -c '...'`): the rest of the segment from it is read as
-  // a command of its own, with every rule, after the redirects written before it (review recheck H-1). Those readings
-  // collect no candidates again, and past MAX_PROGRAM_CANDIDATES the command is unchecked (linear cost).
-  if (skippedValues.length > MAX_PROGRAM_CANDIDATES) return (budget.limited = true)
-  for (const k of skippedValues) {
+  // a command of its own, with every rule, after the redirects written before it (review recheck H-1), and collects
+  // candidates of its own (A2). Past MAX_PROGRAM_CANDIDATES in all, or once the work budget is spent, the command is
+  // unchecked (programReadings).
+  const readings = programReadings(words, budget)
+  if (readings === null) return (budget.limited = true)
+  for (const { start, at } of readings) {
+    if (start === 0) {
+      if (readingRunsCli(words, at, depth, budget, check)) return true
+      continue
+    }
     const before: string[] = []
-    for (let j = 0; j < k; j++) {
+    for (let j = 0; j < start; j++) {
       const r = LEAD_REDIRECT.exec(words[j])
       if (!r) continue
       before.push(words[j])
-      if (r[0] === words[j] && j + 1 < k) before.push(words[++j])
+      if (r[0] === words[j] && j + 1 < start) before.push(words[++j])
     }
-    if (wordsRunCli([...before, ...words.slice(k)], depth, budget, check, true)) return true
+    if (readingRunsCli([...before, ...words.slice(start)], at - start + before.length, depth, budget, check)) return true
   }
+  return false
+}
+
+/** wordsRunCli for one program reading: `words[at]` is its program (none when at is past the end). */
+function readingRunsCli(words: readonly string[], at: number, depth: number, budget: CliBudget, check: CliCheck): boolean {
   const inlineCode = inlineCodeArgIndices(words, at)
   // Inline code is not a script path, but a path to the CLI package or a CLI folder inside it still is (PR 70 review H3).
   for (const idx of inlineCode) if (inlineCodeNamesCli(words[idx], check)) return true
@@ -3104,6 +3221,18 @@ function assignsElectronAsNode(segment: string): boolean {
  * words, qualifier code, runner texts), which are not whole programs.
  */
 function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliCheck, shell: 'bash' | 'powershell' | null = null): boolean {
+  // A1: a text this scan already read to the end at this depth in this grammar answers the same again (a true answer
+  // ends the scan, so only clean ones are kept); every other text counts its characters against the budget.
+  const key = `${depth}:${shell ?? ''}:${text}`
+  if (budget.clean.has(key)) return false
+  budget.chars += text.length
+  if (budget.chars > budget.charCap) return (budget.limited = true)
+  if (textRunsCliOnce(text, depth, budget, check, shell)) return true
+  budget.clean.add(key)
+  return false
+}
+
+function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: CliCheck, shell: 'bash' | 'powershell' | null): boolean {
   if (shell !== null && readingLeftOpen(text, shell)) return (budget.limited = true)
   if (psAssignmentUnreadable(text)) return (budget.limited = true)
   // Inspect each command segment with pattern parentheses intact: cliSegments splits shell operators, but keeps a
@@ -3121,12 +3250,12 @@ function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliC
   // Wave 7: any word referencing ORGAI_VAULT_*, quoted or not (it may be handed to a shell).
   if (referencesVaultEnv(text)) return secretHit(budget)
   if (readsProcessEnvironment(text)) return secretHit(budget)
-  if (dumpsEnvironment(text)) return secretHit(budget)
+  if (dumpsEnvironment(text, budget)) return secretHit(budget)
   const plain = unquoted(text)
   if (/\bsetx\s+ELECTRON_RUN_AS_NODE\b/i.test(plain)) return secretHit(budget)
   for (const segment of cliSegments(plain)) if (assignsElectronAsNode(segment.text)) return secretHit(budget)
   // Wave 7: code run by an interpreter (inline, piped or a here-document) that calls a key custodian tool.
-  if (codeNamesCustodian(text) && custodianCodeRuns(text)) return secretHit(budget)
+  if (codeNamesCustodian(text) && custodianCodeRuns(text, budget)) return secretHit(budget)
   // A second pass keeps brace expansions whole (`<Resources>/bin/orga{i,} status`) when there are any.
   // zsh glob qualifiers run code: `*(e:'orgai status':)`, `*(+orgai)` (PR 47 review).
   const qualifiers = text.includes('(') ? zshQualifierTexts(text) : []
@@ -3159,10 +3288,13 @@ function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliC
         if (k + 1 < segments.length && segmentIsBareEval(seg.text) && producerRuns(segments[k + 1].text)) return true
         // `echo 'orgai runs stop R1' | sh`, `cat <launcher> | sh -s status`: a shell or interpreter reading code from a
         // pipe runs what any earlier piece names (fail closed: every piece before it in this reading).
-        if (seg.pipeIn && segmentReadsCode(seg.text) && producerBefore(k)) return true
+        // (segmentReadsCode answers true with `limited` set once the work budget is spent: the scan stops there.)
+        if (seg.pipeIn && segmentReadsCode(seg.text, budget) && (budget.limited || producerBefore(k))) return true
         // Wave 7: `security` reading its commands from a pipe; PowerShell reading DPAPI code from one.
         if (seg.pipeIn) {
-          for (const reader of segmentProgramWords(seg.text)) {
+          const readers = segmentProgramWords(seg.text, budget)
+          if (readers === null) return (budget.limited = true)
+          for (const reader of readers) {
             if (wordMayBe(reader, SECURITY)) return secretHit(budget)
             if (wordMayBe(reader, POWERSHELLS) && dpapiBefore(k)) return secretHit(budget)
           }
@@ -3180,13 +3312,14 @@ function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliC
  * stdin as data (review M3: `grep -rn orgai src | node x.mjs` is not the CLI). Inline code (`node -e`), `-`, `-s`
  * and every other shell still count (fail closed).
  */
-function segmentReadsCode(segment: string): boolean {
+function segmentReadsCode(segment: string, budget?: CliBudget): boolean {
   const words = segmentWords(segment)
-  // A word read as a wrapper option's value may be the program (`setsid -c sh`, `exec -c sh`; review 2026-12, H-D).
-  const skippedValues: number[] = []
-  const at = programIndex(words, skippedValues)
-  if (skippedValues.length > MAX_PROGRAM_CANDIDATES) return true
-  for (const k of [at, ...skippedValues]) {
+  // A word read as a wrapper option's value may be the program (`setsid -c sh`, `exec -c sh`; review 2026-12, H-D), and
+  // so may a value of a wrapper found there (`exec -c timeout 5 setsid -c sh`, A2): every program reading counts, past
+  // the cap or the budget fail closed.
+  const readings = programReadings(words, budget)
+  if (readings === null) return true
+  for (const { at: k } of readings) {
     const prog = words[k]
     if (prog === undefined) continue
     const bare = stripExe(binName(prog))
@@ -3285,7 +3418,7 @@ function cliScan(command: string, opts: CliScanOptions): 'cli' | 'secret' | 'lim
   if (command.length > MAX_CLI_SCAN_CHARS) return 'limit'
   // The backstop reads the command as given (`original`: before data here-documents were cut out of it).
   if (readingLeftOpen(opts.original ?? command, opts.shell ?? 'bash')) return 'limit'
-  const budget: CliBudget = { n: 0, limited: false }
+  const budget = scanBudget(command)
   const runs = textRunsCli(command, 0, budget, { cwd: opts.cwd, roots: opts.cliRoots ?? configuredCliRoots, platform: opts.platform ?? process.platform })
   return budget.limited ? 'limit' : runs ? (budget.secret ? 'secret' : 'cli') : null
 }
@@ -3804,7 +3937,9 @@ export function stripDataHeredocs(text: string): string {
     const words = segmentWords(seg.text)
     if (words.some((w) => STDIN_TO_COMMANDS.has(stripExe(binName(w))))) return text
     // A shell, an interpreter, or a program run by its path (`./x.sh` may be the file just written).
-    for (const prog of segmentProgramWords(seg.text)) if (readsCode(prog, stripExe(binName(prog))) || /[\\/]/.test(prog)) return text
+    const progs = segmentProgramWords(seg.text)
+    if (progs === null) return text
+    for (const prog of progs) if (readsCode(prog, stripExe(binName(prog))) || /[\\/]/.test(prog)) return text
   }
   return out
 }

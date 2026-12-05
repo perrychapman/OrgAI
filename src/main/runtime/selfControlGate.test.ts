@@ -3547,3 +3547,121 @@ describe('H1: reserved words, redirects and headers before the program word (rev
     }
   })
 })
+
+describe('candidate readings: work budget and candidates of candidates (review 2026-12, A1 / A2)', () => {
+  const ctx: SelfControlContext = { protectedPaths: controlProtectedPaths('/home/u/.config/OrgAI'), cwd: '/home/u/work', home: '/home/u', platform: 'linux' }
+  const timed = (tool: string, command: string): { ms: number; r: string | null } => {
+    let ms = Infinity
+    let r: string | null = null
+    for (let k = 0; k < 2; k++) {
+      const t0 = performance.now()
+      r = checkSelfControlDenial(tool, { command }, ctx)
+      ms = Math.min(ms, performance.now() - t0)
+    }
+    return { ms, r }
+  }
+  // A1 as reported: 63 candidates before a 250 KB tail (64 full readings, about 5.6 s before the budget), and a fan-out
+  // of candidate readings whose program is a shell, three `-c` levels deep (3.8 s at 591 characters, 29 s at 2.4 KB),
+  // also as a PowerShell assignment's right side. With the budget each is refused unchecked: (b) and (c) in under 10 ms
+  // on the author's machine, (a) in about the time a plain 250 KB command takes (both about 0.35 s there). The limits are
+  // loose multiples of that so a slow runner does not fail them; before the budget each was far over.
+  const unit = `nice ${'-n sh '.repeat(15)}-c `
+  const fanOut = (tail: number): string => `${unit.repeat(3)}nice ${'-n sh '.repeat(15)}y ${'w '.repeat(tail)}`
+  it('refuses a fan-out of candidate shells unchecked, quickly (b, c)', { timeout: 60_000 }, () => {
+    for (const [tool, command] of [
+      ['Bash', fanOut(100)],
+      ['Bash', fanOut(1000)],
+      ['PowerShell', `$x = ${fanOut(100)}`],
+      ['PowerShell', `$x = ${fanOut(1000)}`]
+    ]) {
+      const { ms, r } = timed(tool, command)
+      expect(r, `${tool} ${command.length}`).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+      expect(ms, `${tool} ${command.length} chars: ${ms.toFixed(1)} ms`).toBeLessThan(1_000)
+    }
+  })
+  it('reads 63 candidates before a 250 KB tail in about the time of one reading (a)', { timeout: 120_000 }, () => {
+    const tail = 'w '.repeat(125_000)
+    const a = timed('Bash', `nice ${'-n x '.repeat(63)}y ${tail}`)
+    const plain = timed('Bash', `echo ${tail}`)
+    expect(a.r).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+    expect(a.ms, `${a.ms.toFixed(1)} ms with candidates, ${plain.ms.toFixed(1)} ms plain`).toBeLessThan(3 * plain.ms + 250)
+  })
+  it('refuses work past the budget even with few candidates and no nesting', () => {
+    // Nine readings of 20,000 words are more than eight times the command's words.
+    expect(checkSelfControlDenial('Bash', { command: `nice ${'-n x '.repeat(8)}y ${'w '.repeat(20_000)}` }, ctx)).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+    // One reading of the same words is not.
+    expect(checkSelfControlDenial('Bash', { command: `nice -n 5 y ${'w '.repeat(15_000)}` }, ctx)).toBeNull()
+  })
+  it('keeps a 200-line ordinary script allowed, as given and inside bash -c', () => {
+    const lines = [
+      'set -euo pipefail',
+      'cd "$(dirname "$0")"',
+      'for f in src/*.ts; do echo "$f"; done',
+      'if [ -f package.json ]; then npm test 2>&1 | tail -20; fi',
+      'git add -A && git commit -m "update notes"',
+      'grep -rn TODO src | wc -l',
+      'sudo -u root ls /var/log',
+      'time -p npm run build',
+      'nice -n 10 npm run lint',
+      'timeout 60 npx vitest run src/x.test.ts',
+      'find . -name "*.log" -exec rm -f {} \\;',
+      'export NODE_ENV=production',
+      'while read l; do echo "$l"; done < notes.txt',
+      'command -v node && node --version',
+      'cat a.txt b.txt | sort | uniq -c | sort -rn | head -5',
+      'xargs -n 1 echo < list.txt',
+      'stdbuf -oL tail -n 50 build.log',
+      'case "$1" in build) npm run build;; esac',
+      'mkdir -p out/tmp && cp -r assets out/tmp/',
+      'node scripts/check.mjs --strict'
+    ]
+    const script = Array.from({ length: 200 }, (_, k) => lines[k % lines.length].replace(/out\/tmp/g, `out/t${k}`)).join('\n')
+    expect(script.split('\n')).toHaveLength(200)
+    expect(checkSelfControlDenial('Bash', { command: script }, ctx)).toBeNull()
+    const inner = script.replace(/case[^\n]*\n?/g, '')
+    expect(inner).not.toContain("'")
+    expect(checkSelfControlDenial('Bash', { command: `bash -c '${inner}'` }, ctx)).toBeNull()
+  })
+
+  it('reads the candidates of a candidate reading (A2)', () => {
+    for (const command of [
+      "exec -c timeout 5 setsid -c sh -c 'orgai runs stop R1'",
+      'echo orgai runs stop R1 | exec -c timeout 5 setsid -c sh',
+      // Three deep: exec's value `timeout`, that reading's setsid value `timeout`, that reading's setsid value `sh`.
+      "exec -c timeout 5 setsid -c timeout 7 setsid -c sh -c 'orgai runs stop R1'",
+      'echo orgai runs stop R1 | exec -c timeout 5 setsid -c timeout 7 setsid -c sh'
+    ]) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(commandRunsOrgaiCli(command, { cwd: '/w', platform: 'linux' }), command).toBe(true)
+    }
+    // A key custodian read from a pipe and an environment listing behind a candidate wrapper.
+    expect(checkSelfControlDenial('Bash', { command: 'echo dump-keychain | exec -c timeout 5 setsid -c security' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(checkSelfControlDenial('Bash', { command: 'exec -c 5 time env' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    // Ordinary wrappers stay allowed.
+    for (const command of ['timeout 5 setsid -f npm test', 'echo x | timeout 5 setsid -w cat', 'nice -n 5 timeout 9 npm test']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBeNull()
+    }
+  })
+  it('caps the candidates of one segment across all its readings (A2)', () => {
+    // 41 candidates in the first reading and 30 in the reading of its last one: 71, over the cap of 64.
+    expect(checkSelfControlDenial('Bash', { command: `nice ${'-n x '.repeat(40)}-n timeout 5 setsid ${'-c y '.repeat(30)}z` }, ctx)).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+    // 41 and 20: 61, read to the end.
+    expect(checkSelfControlDenial('Bash', { command: `nice ${'-n x '.repeat(40)}-n timeout 5 setsid ${'-c y '.repeat(20)}z` }, ctx)).toBeNull()
+  })
+
+  it('does not read command -v / -V as an environment listing (A6)', () => {
+    for (const command of ['command -v env', 'command -v printenv', 'command -V env', 'command -V printenv', 'command -pv env', 'command -v env && env FOO=1 node x.js']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBeNull()
+    }
+    for (const command of ['command env', 'command -p env', 'command -p printenv', 'command -v x; env']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+  })
+  it('refuses a PowerShell index with spaces with the files text, whatever its right side (L-d, as documented)', () => {
+    // `$h[` cannot be read as a name and may stand for a key custodian (cli-host.md "the program word"): a known false
+    // positive for ordinary code, kept fail closed; `$h[0] = 1` is the plain spelling.
+    const win: SelfControlContext = { ...ctx, platform: 'win32' }
+    expect(checkSelfControlDenial('PowerShell', { command: '$h[ 0 ] = 1' }, win)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(checkSelfControlDenial('PowerShell', { command: '$h[0] = 1' }, win)).toBeNull()
+  })
+})
