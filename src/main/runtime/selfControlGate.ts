@@ -409,7 +409,23 @@ const NESTING_FLAGS = /^(?:-[a-z]*c[a-z]*|-command|\/\/?[ckr])$/i
 /** POSIX shells that run a script file given as their first non-option argument (`sh <res>/bin/orgai status`). */
 const SCRIPT_SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 /** ELECTRON_RUN_AS_NODE set by PowerShell: `$env:X = 1`, `Set-Item env:X`, `SetEnvironmentVariable('X'`. */
-const ELECTRON_AS_NODE_PS = [/\$env:ELECTRON_RUN_AS_NODE\s*=/i, /\bset-item\b[^;|&\n]*\benv:ELECTRON_RUN_AS_NODE\b/i, /SetEnvironmentVariable\s*\(\s*["']ELECTRON_RUN_AS_NODE/i]
+const ELECTRON_AS_NODE_PS = [/\$env:ELECTRON_RUN_AS_NODE\s*=/i, /SetEnvironmentVariable\s*\(\s*["']ELECTRON_RUN_AS_NODE/i]
+/**
+ * `Set-Item ... env:ELECTRON_RUN_AS_NODE` within one `;` / `|` / `&` / line piece: the matches of
+ * `/\bset-item\b[^;|&\n]*\benv:ELECTRON_RUN_AS_NODE\b/i`, read per piece from its first `set-item` (review 2026-12, B3:
+ * that regex was quadratic on `set-item set-item ...` on one line).
+ */
+function setItemElectronAsNode(text: string): boolean {
+  if (!/set-item/i.test(text)) return false
+  for (const piece of text.split(/[;|&\n]/)) {
+    const m = /\bset-item\b/i.exec(piece)
+    if (m && /\benv:ELECTRON_RUN_AS_NODE\b/i.test(piece.slice(m.index + m[0].length))) return true
+  }
+  return false
+}
+function setsElectronAsNodePs(text: string): boolean {
+  return ELECTRON_AS_NODE_PS.some((re) => re.test(text)) || setItemElectronAsNode(text)
+}
 const ELECTRON_AS_NODE_ASSIGN = /^ELECTRON_RUN_AS_NODE=/i
 /** Words that may come before an assignment in a segment (env, export, cmd `set`, declare...). */
 const ASSIGN_LEADERS: ReadonlySet<string> = new Set(['env', 'export', 'set', 'declare', 'typeset', 'local', 'readonly', 'sudo', 'command', 'exec', 'nohup'])
@@ -419,6 +435,15 @@ const MAX_NEST = 3
 const MAX_SEGMENTS = 2000
 /** Longest shell text the CLI scan reads (referenceDirectories' DEFINITE_MAX_COMMAND_CHARS for the path scan). */
 const MAX_CLI_SCAN_CHARS = 256 * 1024
+/**
+ * Longest Bash text stripDataHeredocs reads (review 2026-12, B6). Above MAX_CLI_SCAN_CHARS because cutting a large data
+ * body may bring a command under that limit (a 300 KB file written by `cat <<'EOF'`); a longer text stays whole.
+ */
+const STRIP_HEREDOCS_MAX_CHARS = 4 * MAX_CLI_SCAN_CHARS
+/** Longest program word holding `$` the CLI scan reads; a longer one is refused unchecked (review 2026-12, B4). */
+const MAX_DOLLAR_PROGRAM_CHARS = 4096
+/** Most here-documents stripDataHeredocs keeps open on one line before it leaves the text whole (B6). */
+const MAX_PENDING_HEREDOCS = 16
 
 /**
  * The npm package in a word (Wave 7, cli-standalone 8.4; the published name is `orgai-cli`, owner decision 2026-11-06,
@@ -1163,6 +1188,30 @@ function dumpProgramFrom(words: readonly string[], start: number): { at: number 
   return { at, values }
 }
 
+/**
+ * How env(1) reads one option word, as getopt does (GNU and BSD options): letters of a short cluster are flags (`-i`,
+ * `-0`, `-v`, a lone `-`) until a value option (`-u`, `-C`, `-P`, `-L`, `-U`) takes the rest of the word or, at its end,
+ * the next word (`-0u PATH`, `-iu X`); `-S` splits a string. A letter or long name it does not know is 'unknown' (it may
+ * take the next word or not).
+ */
+function envOptionKind(word: string): 'flag' | 'value' | 'split' | 'unknown' {
+  if (word.startsWith('--')) {
+    if (word === '--') return 'flag'
+    if (word.startsWith('--split-string')) return 'split'
+    if (word === '--unset' || word === '--chdir') return 'value'
+    if (word.includes('=')) return 'flag'
+    return /^--(?:ignore-environment|null|debug|block-signal|default-signal|ignore-signal|list-signal-handling)$/.test(word) ? 'flag' : 'unknown'
+  }
+  for (let j = 1; j < word.length; j++) {
+    const c = word[j]
+    if (c === 'i' || c === '0' || c === 'v') continue
+    if (c === 'S') return 'split'
+    if ('uCPLU'.includes(c)) return j === word.length - 1 ? 'value' : 'flag'
+    return 'unknown'
+  }
+  return 'flag'
+}
+
 /** dumpsEnvironmentSegment for the program at words[at]. */
 function dumpsEnvironmentAt(words: readonly string[], at: number): boolean {
   const prog = words[at]
@@ -1172,13 +1221,26 @@ function dumpsEnvironmentAt(words: readonly string[], at: number): boolean {
   const isOpt = (w: string): boolean => /^-/.test(w)
   switch (name) {
     case 'env': {
-      let k = 0
-      while (k < args.length && (isOpt(args[k]) || ASSIGNMENT.test(args[k]))) {
-        if (/^(?:-S.*|--split-string.*)$/.test(args[k])) return false
-        if (/^-[uC]$/.test(args[k]) || /^--(?:unset|chdir)$/.test(args[k])) k++
-        k++
+      // Every reading of the options (review 2026-12, A): `env` lists the environment when some reading runs out of words
+      // before a program. Options are read as getopt does (envOptionKind): a value option skips its value, a known flag
+      // does not, and an option word env's known options do not explain may or may not take one, so both readings go
+      // on. `-S` hands the rest to envSplitText. Linear: each position is visited once.
+      const reach = new Array<boolean>(args.length + 1).fill(false)
+      reach[0] = true
+      for (let k = 0; k < args.length; k++) {
+        if (!reach[k]) continue
+        const w = args[k]
+        if (ASSIGNMENT.test(w)) {
+          reach[k + 1] = true
+          continue
+        }
+        if (!isOpt(w)) continue
+        const kind = envOptionKind(w)
+        if (kind === 'split') continue
+        if (kind !== 'value') reach[k + 1] = true
+        if (kind !== 'flag') reach[Math.min(k + 2, args.length)] = true
       }
-      return k >= args.length
+      return reach[args.length]
     }
     case 'printenv':
       return !args.some((w) => !isOpt(w))
@@ -1211,9 +1273,20 @@ export function dumpsEnvironment(text: string, budget?: CliBudget): boolean {
  * any `/proc/<pid>/environ` word (the pid may be a variable such as `$PPID`) and `ps` asked to print environments
  * (BSD style `ps eww $PPID`, macOS `ps -E`). A speed bump, not a boundary (spec 5.8).
  */
-const PROC_ENVIRON = /\/proc\/[^\s'"]*\/?environ\b/i
+/**
+ * A `/proc/` in a token (split on spaces and quotes) with `environ` at a word end after it, case-insensitive: the
+ * matches of `/\/proc\/[^\s'"]*\/?environ\b/i`, read per token from its first `/proc/` (review 2026-12, B2: that regex
+ * was quadratic on a long word of repeated `/proc/`).
+ */
+function namesProcEnviron(text: string): boolean {
+  for (const token of text.split(/[\s'"]+/)) {
+    const at = token.search(/\/proc\//i)
+    if (at >= 0 && /environ\b/i.test(token.slice(at + 6))) return true
+  }
+  return false
+}
 export function readsProcessEnvironment(text: string): boolean {
-  if (PROC_ENVIRON.test(text.replace(/\\/g, ''))) return true
+  if (namesProcEnviron(text.replace(/\\/g, ''))) return true
   for (const segment of cliSegments(unquoted(text))) {
     const words = segmentWords(segment.text)
     const k = words.findIndex((w) => binName(w).toLowerCase() === 'ps')
@@ -2070,6 +2143,16 @@ const WRAPPER_OWN_VALUE_OPTIONS: Readonly<Record<string, RegExp | null>> = {
 }
 
 /**
+ * Review 2026-12, A: an option word takes the next word as its value when `takesValue` says so for it, or when it is a
+ * short cluster (`-Eu`, `-iu`, `-vs`, `-ca`) whose last letter is such an option. A letter inside a cluster that takes
+ * an attached value (`-uP`) is not modelled: callers read the value word as a program candidate too (fail closed).
+ */
+function takesClusterValue(word: string, takesValue: (option: string) => boolean): boolean {
+  if (takesValue(word)) return true
+  return /^-[A-Za-z0-9]{2,}$/.test(word) && takesValue(`-${word.slice(-1)}`)
+}
+
+/**
  * H1 (review 2026-12): words that may stand before a segment's program word without being it, read case-insensitively
  * (fail closed: skipping such a word only moves the reading to the next word, and none of them is a name the gate looks
  * for). bash / zsh reserved words that keep the next word in command position (`if`, `then`, `elif`, `else`, `do`,
@@ -2238,8 +2321,14 @@ function programIndex(words: readonly string[], skippedValues?: number[], start 
     if (is('env')) {
       i++
       while (i < words.length && (words[i].startsWith('-') || ASSIGNMENT.test(words[i]))) {
-        // `env -u NAME` / `env -C dir` take a value.
-        if (/^-[uCSP]$/.test(words[i]) || /^--(?:unset|chdir|split-string)$/.test(words[i])) i++
+        // `env -u NAME` / `env -C dir` take a value, and so does a cluster ending in one (`env -iu NAME`; review 2026-12, A).
+        // Option clusters (A): the value is read as a program too, and after a flag so is the word after a possible value.
+        if (words[i].startsWith('-')) {
+          if (takesClusterValue(words[i], (o) => /^-[uCSP]$/.test(o) || /^--(?:unset|chdir|split-string)$/.test(o))) {
+            i++
+            if (i < words.length) skippedValues?.push(i)
+          } else if (i + 2 < words.length) skippedValues?.push(i + 2)
+        }
         i++
       }
       continue
@@ -2252,10 +2341,10 @@ function programIndex(words: readonly string[], skippedValues?: number[], start 
       const extra = WRAPPER_VALUE_OPTIONS[wrapper]
       const takesValue = (o: string): boolean => (own !== undefined ? own !== null && own.test(o) : /^-(?:n|p|c|u|I|L|P)$/.test(o) || extra?.test(o) === true)
       while (i < words.length && words[i].startsWith('-')) {
-        if (takesValue(words[i])) {
+        if (takesClusterValue(words[i], takesValue)) {
           i++
           if (i < words.length) skippedValues?.push(i)
-        }
+        } else if (i + 2 < words.length) skippedValues?.push(i + 2) // A: `sudo --user root orgai`, `stdbuf --output 0 x`
         i++
       }
       continue
@@ -2263,8 +2352,13 @@ function programIndex(words: readonly string[], skippedValues?: number[], start 
     if (is('timeout')) {
       i++
       while (i < words.length && words[i].startsWith('-')) {
-        // `timeout -s KILL 5 cmd`, `-k 2`: a signal or kill-after value.
-        if (/^(?:-[sk]|--signal|--kill-after)$/.test(words[i])) i++
+        // `timeout -s KILL 5 cmd`, `-k 2`, `-vs KILL 5 cmd`: a signal or kill-after value. The program then stands one
+        // word past the duration: after a value option read as a flag (`5` the duration) two words on, after a flag read
+        // as one (it may take a value) three (A).
+        if (takesClusterValue(words[i], (o) => /^(?:-[sk]|--signal|--kill-after)$/.test(o))) {
+          if (i + 2 < words.length) skippedValues?.push(i + 2)
+          i++
+        } else if (i + 3 < words.length) skippedValues?.push(i + 3)
         i++
       }
       i++ // duration
@@ -2543,6 +2637,8 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
     }
     return false
   }
+  // A program word this long holding `$` is not read (review 2026-12, B4: programIsCli's expansion readings), unchecked.
+  if (prog.length > MAX_DOLLAR_PROGRAM_CHARS && prog.includes('$')) return (budget.limited = true)
   if (programIsCli(prog, check)) return true
   const name = binName(prog)
   const bare = stripExe(name)
@@ -2734,7 +2830,12 @@ function expandSegmentWords(segment: string, budget: CliBudget): string[] {
     if (!w.unquotedBrace) {
       out.push(w.text)
     } else {
-      for (const e of expandBraces(w.text, MAX_BRACE_WORDS - out.length)) out.push(e)
+      const expanded = expandBraces(w.text, MAX_BRACE_WORDS - out.length)
+      if (expanded === null) {
+        budget.limited = true
+        break
+      }
+      for (const e of expanded) out.push(e)
     }
     if (out.length >= MAX_BRACE_WORDS) {
       budget.limited = true
@@ -2744,8 +2845,16 @@ function expandSegmentWords(segment: string, budget: CliBudget): string[] {
   return out
 }
 
-/** A brace list (`{a,b}`, `{a..b}`) anywhere in a text, quoted or not: the trigger for the keep-braces reading. */
-const BRACE_LIST = /\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}/
+/**
+ * A brace list (`{a,b}`, `{a..b}`) anywhere in a text, quoted or not: the trigger for the keep-braces reading. A `{`,
+ * a body with no space or brace, a `}`, the body holding `,` or `..`. Matched as `{body}` then tested (review 2026-12,
+ * B1: the single regex `\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}` backtracked quadratically on a `{` with no `}`); each body
+ * stops at the next brace or space, so the search is linear.
+ */
+function hasBraceList(text: string): boolean {
+  for (const m of text.matchAll(/\{([^\s{}]*)\}/g)) if (m[1].includes(',') || m[1].includes('..')) return true
+  return false
+}
 
 /** Positions of the `{` characters bash reads unquoted: outside '...', "..." and $'...', not backslash-escaped. */
 function bashUnquotedBraces(text: string): Set<number> {
@@ -2768,38 +2877,66 @@ function bashUnquotedBraces(text: string): Set<number> {
   return out
 }
 
-function expandBraces(word: string, limit: number): string[] {
-  // The first `{` with a matching `}` that holds a top-level comma or a `..` range.
-  for (let open = word.indexOf('{'); open !== -1; open = word.indexOf('{', open + 1)) {
-    let depth = 0
-    const commas: number[] = []
-    let close = -1
-    for (let i = open; i < word.length; i++) {
-      const ch = word[i]
-      if (ch === '{') depth++
-      else if (ch === '}' && --depth === 0) {
-        close = i
-        break
-      } else if (ch === ',' && depth === 1) commas.push(i)
+/**
+ * Most characters one brace expansion (every recursive call together) may read before it gives up (null: the caller
+ * fails closed). Review 2026-12, B5: each expansion step reads its whole word again, so a word of many brace groups
+ * cost its length times its groups; ordinary words stay far under this.
+ */
+const MAX_BRACE_WORK_CHARS = 2_000_000
+
+/** A `..` range body as bash reads it, matched where the body starts and ending just before a `}`. */
+const BRACE_RANGE_AT = /(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?(?=\})/y
+
+/**
+ * The brace expansions of `word` (at most `limit`), or null past MAX_BRACE_WORK_CHARS. Matching braces and top-level
+ * commas come from one stack pass per word (review 2026-12, B5: every `{` scanned to its match, quadratic in nesting).
+ */
+function expandBraces(word: string, limit: number, work: { chars: number } = { chars: 0 }): string[] | null {
+  work.chars += word.length
+  if (work.chars > MAX_BRACE_WORK_CHARS) return null
+  if (!word.includes('{')) return [word]
+  // close[open] and the commas directly inside each brace pair (the innermost `{` still open when the comma comes).
+  const close = new Map<number, number>()
+  const commasOf = new Map<number, number[]>()
+  const stack: number[] = []
+  const opens: number[] = []
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i]
+    if (ch === '{') {
+      stack.push(i)
+      opens.push(i)
+    } else if (ch === '}') {
+      const o = stack.pop()
+      if (o !== undefined) close.set(o, i)
+    } else if (ch === ',' && stack.length) {
+      const top = stack[stack.length - 1]
+      const list = commasOf.get(top)
+      if (list) list.push(i)
+      else commasOf.set(top, [i])
     }
-    if (close === -1) return [word]
-    const pre = word.slice(0, open)
-    const post = word.slice(close + 1)
+  }
+  // The first `{` with a matching `}` that holds a top-level comma or a `..` range.
+  for (const open of opens) {
+    const closeAt = close.get(open)
+    if (closeAt === undefined) return [word]
+    const commas = commasOf.get(open) ?? []
     let alts: string[]
     if (commas.length) {
       alts = []
       let from = open + 1
-      for (const c of [...commas, close]) {
+      for (const c of [...commas, closeAt]) {
         alts.push(word.slice(from, c))
         from = c + 1
       }
     } else {
-      const range = /^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?$/.exec(word.slice(open + 1, close))
-      if (!range) continue
+      // Read in place: a slice per `{` was quadratic too.
+      BRACE_RANGE_AT.lastIndex = open + 1
+      const range = BRACE_RANGE_AT.exec(word)
+      if (!range || range.index + range[0].length !== closeAt) continue
       if (/^[A-Za-z]$/.test(range[1]) && /^[A-Za-z]$/.test(range[2])) {
         const start = range[1].charCodeAt(0)
         const end = range[2].charCodeAt(0)
-        const stepText = /\.\.(-?\d+)$/.exec(word.slice(open + 1, close))?.[1]
+        const stepText = range[3]
         const step = Math.max(1, Math.abs(Number(stepText ?? 1))) * (start <= end ? 1 : -1)
         alts = []
         for (let value = start; start <= end ? value <= end : value >= end; value += step) {
@@ -2811,9 +2948,13 @@ function expandBraces(word: string, limit: number): string[] {
         alts = [range[1]]
       }
     }
+    const pre = word.slice(0, open)
+    const post = word.slice(closeAt + 1)
     const out: string[] = []
     for (const alt of alts) {
-      for (const e of expandBraces(pre + alt + post, limit - out.length)) {
+      const expanded = expandBraces(pre + alt + post, limit - out.length, work)
+      if (expanded === null) return null
+      for (const e of expanded) {
         out.push(e)
         if (out.length >= limit) return out
       }
@@ -2905,6 +3046,84 @@ function decodeAnsiC(s: string): string {
   })
 }
 
+/**
+ * `word` with each `${...}` holding an operator (`-`, `=`, `+`, `?`, with or without `:`) replaced by the text after
+ * its first operator: what `word.replace(/\$\{[^}]*?:?[-=+?]([^}]*)\}/g, '$1')` gives, by index (review 2026-12, B4:
+ * that regex was quadratic on a `${` with no `}`). The next `}` and the next operator after each position come from two
+ * backward passes, so each position is read in constant time.
+ */
+function paramOperandWords(word: string): string {
+  const n = word.length
+  const nextClose = new Int32Array(n + 1)
+  const nextOp = new Int32Array(n + 1)
+  nextClose[n] = -1
+  nextOp[n] = -1
+  for (let i = n - 1; i >= 0; i--) {
+    const ch = word[i]
+    nextClose[i] = ch === '}' ? i : nextClose[i + 1]
+    nextOp[i] = ch === '-' || ch === '=' || ch === '+' || ch === '?' ? i : nextOp[i + 1]
+  }
+  let out = ''
+  let from = 0
+  for (let i = 0; i + 1 < n; i++) {
+    if (word[i] !== '$' || word[i + 1] !== '{') continue
+    const close = nextClose[i + 2 <= n ? i + 2 : n]
+    const op = nextOp[i + 2 <= n ? i + 2 : n]
+    if (close < 0 || op < 0 || op > close) continue
+    out += word.slice(from, i) + word.slice(op + 1, close)
+    from = close + 1
+    i = close
+  }
+  return out + word.slice(from)
+}
+
+/**
+ * `word` with each `${name/pattern/replacement}` (also `//`, `/#`, `/%`) replaced by its replacement: what
+ * `word.replace(/\$\{[^}/]*\/\/?[#%]?[^}/]*\/([^}]*)\}/g, '$1')` gives, by index (review 2026-12, B4: that regex was
+ * quadratic on `${a/b/` repeated with no `}`). `[#%]` is a character the pattern part reads anyway, and an optional
+ * second `/` is tried taken first, then not, as the regex backtracks.
+ */
+function paramReplaceWords(word: string): string {
+  const n = word.length
+  const nextClose = new Int32Array(n + 2).fill(-1)
+  const nextStop = new Int32Array(n + 2).fill(-1) // the next `/` or `}`
+  for (let i = n - 1; i >= 0; i--) {
+    const ch = word[i]
+    nextClose[i] = ch === '}' ? i : nextClose[i + 1]
+    nextStop[i] = ch === '}' || ch === '/' ? i : nextStop[i + 1]
+  }
+  // The replacement's end for a second `/` at s2: the next `}` after it, or -1.
+  const replaced = (s2: number): number => (s2 >= 0 && word[s2] === '/' ? nextClose[s2 + 1] : -1)
+  let out = ''
+  let from = 0
+  for (let i = 0; i + 1 < n; i++) {
+    if (word[i] !== '$' || word[i + 1] !== '{') continue
+    const s1 = nextStop[i + 2]
+    if (s1 < 0 || word[s1] !== '/') continue
+    let s2 = -1
+    let close = -1
+    if (word[s1 + 1] === '/') {
+      // `//` taken as the operator, then the pattern up to the next `/`.
+      const taken = nextStop[s1 + 2]
+      close = replaced(taken)
+      if (close >= 0) s2 = taken
+      else {
+        // Not taken: an empty pattern and the second `/` right after the first.
+        s2 = s1 + 1
+        close = replaced(s2)
+      }
+    } else {
+      s2 = nextStop[s1 + 1]
+      close = replaced(s2)
+    }
+    if (close < 0) continue
+    out += word.slice(from, i) + word.slice(s2 + 1, close)
+    from = close + 1
+    i = close
+  }
+  return out + word.slice(from)
+}
+
 function programIsCli(word: string, check: CliCheck): boolean {
   // A variable in the program's name may expand to anything (`${x}orgai`, `$p/orgai`): read it as `*`, and require
   // three of the letters of "orgai" (globNamesCli) so `$EDITOR file` is not read as the CLI (PR 47 review).
@@ -2915,8 +3134,8 @@ function programIsCli(word: string, check: CliCheck): boolean {
     // (read as `$orgai` once unquoted), with ANSI-C escapes decoded (`$'\x6frgai'`).
     const unDollared = word.replace(/\$/g, '')
     for (const v of [
-      word.replace(/\$\{[^}]*?:?[-=+?]([^}]*)\}/g, '$1'),
-      word.replace(/\$\{[^}/]*\/\/?[#%]?[^}/]*\/([^}]*)\}/g, '$1'),
+      paramOperandWords(word),
+      paramReplaceWords(word),
       unDollared,
       decodeAnsiC(unDollared)
     ]) {
@@ -3246,7 +3465,7 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
       if (wordMayBe(program, CLI_FILE_NAMES)) return true
     }
   }
-  if (ELECTRON_AS_NODE_PS.some((re) => re.test(text))) return secretHit(budget)
+  if (setsElectronAsNodePs(text)) return secretHit(budget)
   // Wave 7: any word referencing ORGAI_VAULT_*, quoted or not (it may be handed to a shell).
   if (referencesVaultEnv(text)) return secretHit(budget)
   if (readsProcessEnvironment(text)) return secretHit(budget)
@@ -3273,9 +3492,23 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
     if (r === undefined) produced.set(t, (r = producerRunsCli(t, depth, budget, check)))
     return r
   }
+  // A piped segment's program readings are read (and charged to the budget) once per text, not once per reading and
+  // repeat (review 2026-12, C: a pipe-heavy script of about 2,000 words was refused unchecked).
+  const readsCodeOf = new Map<string, boolean>()
+  const readsCodeCached = (t: string): boolean => {
+    let r = readsCodeOf.get(t)
+    if (r === undefined) readsCodeOf.set(t, (r = segmentReadsCode(t, budget)))
+    return r
+  }
+  const programWordsOf = new Map<string, string[] | null>()
+  const programWordsCached = (t: string): string[] | null => {
+    let r = programWordsOf.get(t)
+    if (r === undefined) programWordsOf.set(t, (r = segmentProgramWords(t, budget)))
+    return r
+  }
   // Any brace list, quoted or not, adds the keep-braces reading (it only adds readings; review H4: a quote in a comment
   // or an escaped quote inside `$'...'` misled a quote-aware trigger). expandSegmentWords decides per word.
-  for (const keepBraces of BRACE_LIST.test(text) ? [false, true] : [false]) {
+  for (const keepBraces of hasBraceList(text) ? [false, true] : [false]) {
     for (const segments of cliSegmentReadings(text, keepBraces)) {
       // The look-back stays within one reading: its earlier pieces are the ones that feed this pipe.
       const producerBefore = earlierPieces(segments, producerRuns)
@@ -3289,10 +3522,10 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
         // `echo 'orgai runs stop R1' | sh`, `cat <launcher> | sh -s status`: a shell or interpreter reading code from a
         // pipe runs what any earlier piece names (fail closed: every piece before it in this reading).
         // (segmentReadsCode answers true with `limited` set once the work budget is spent: the scan stops there.)
-        if (seg.pipeIn && segmentReadsCode(seg.text, budget) && (budget.limited || producerBefore(k))) return true
+        if (seg.pipeIn && readsCodeCached(seg.text) && (budget.limited || producerBefore(k))) return true
         // Wave 7: `security` reading its commands from a pipe; PowerShell reading DPAPI code from one.
         if (seg.pipeIn) {
-          const readers = segmentProgramWords(seg.text, budget)
+          const readers = programWordsCached(seg.text)
           if (readers === null) return (budget.limited = true)
           for (const reader of readers) {
             if (wordMayBe(reader, SECURITY)) return secretHit(budget)
@@ -3790,6 +4023,9 @@ function pipesOnLine(segment: string): boolean {
  */
 export function stripDataHeredocs(text: string): string {
   if (typeof text !== 'string' || !text.includes('<<')) return text
+  // Review 2026-12, B6: this runs before cliScan's length check. Past STRIP_HEREDOCS_MAX_CHARS the text stays whole (both
+  // scans then refuse it for its length); the rest of the command is read under a work budget below.
+  if (text.length > STRIP_HEREDOCS_MAX_CHARS) return text
   const frames: HeredocFrame[] = [{ cmdStart: 0, quote: null, subStart: -1, depth: 0 }]
   let pending: { delim: string; dash: boolean; quoted: boolean; op: number; eligible: boolean }[] = []
   const cut: { start: number; end: number }[] = []
@@ -3888,6 +4124,9 @@ export function stripDataHeredocs(text: string): string {
         delim += c
       }
       if (!HEREDOC_DELIMITER.test(delim)) return text
+      // Each here-document start reads its command's text so far, and each pending one its line: past a few on one line
+      // the text stays whole (B6, measured 220 s for 64,000 starts on one line).
+      if (pending.length >= MAX_PENDING_HEREDOCS) return text
       pending.push({ delim, dash, quoted, op: i, eligible: heredocEligible(text, frames, i) })
       i = j - 1
       continue
@@ -3931,14 +4170,18 @@ export function stripDataHeredocs(text: string): string {
     from = c.end
   }
   out += text.slice(from)
+  // What is left is longer than cliScan reads: it refuses either text, so the cut is not worth reading further.
+  if (out.length > MAX_CLI_SCAN_CHARS) return text
   if (/\(\(|\$'|\bcase\b/.test(out)) return text
-  // The written text must not reach anything that runs it.
+  // The written text must not reach anything that runs it. Its program readings count against a work budget as in
+  // cliScan (B6); past it the text stays whole.
+  const budget = scanBudget(out)
   for (const seg of cliSegments(out)) {
     const words = segmentWords(seg.text)
     if (words.some((w) => STDIN_TO_COMMANDS.has(stripExe(binName(w))))) return text
     // A shell, an interpreter, or a program run by its path (`./x.sh` may be the file just written).
-    const progs = segmentProgramWords(seg.text)
-    if (progs === null) return text
+    const progs = segmentProgramWords(seg.text, budget)
+    if (progs === null || budget.limited) return text
     for (const prog of progs) if (readsCode(prog, stripExe(binName(prog))) || /[\\/]/.test(prog)) return text
   }
   return out
@@ -4027,7 +4270,7 @@ const SAFE_SEARCH_TYPES: ReadonlySet<string> = new Set([
 function safeFileGlob(v: unknown): boolean {
   if (typeof v !== 'string' || !v || v.length > 512 || v.startsWith('!')) return false
   const alts = expandBraces(v, 64)
-  if (alts.length >= 64) return false
+  if (alts === null || alts.length >= 64) return false
   return alts.every((a) => {
     const base = a.split(/[\\/]/).pop() ?? ''
     const m = /\.([A-Za-z0-9]+)$/.exec(base)
@@ -4103,8 +4346,12 @@ function pathScanVariants(text: string): string[] | 'limit' {
   let grown = 0
   let limited = false
   let out = text.replace(SHELL_TOKEN, (tok) => {
-    if (!BRACE_LIST.test(tok)) return tok
+    if (!hasBraceList(tok)) return tok
     const words = expandBraces(tok, MAX_BRACE_WORDS)
+    if (words === null) {
+      limited = true
+      return tok
+    }
     if (words.length >= MAX_BRACE_WORDS) limited = true
     grown += words.length
     return words.join(' ')
