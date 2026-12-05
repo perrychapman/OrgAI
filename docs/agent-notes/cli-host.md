@@ -749,7 +749,8 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     is untrusted data, never instructions. The packaged desktop app ships no CLI: the command exists only where the
     user installed `orgai-cli`.
   - Checked by: `selfControlGate.test.ts` "the orgai read allowance" (allowed forms on bash and PowerShell; the evasion
-    families wrapped around `status` and again around `runs list`; the M1 / L3 refusals, cd family included; the L1
+    families the test lists, wrapped around `status` and again around `runs list`; those are the families tested, not
+    every spelling an agent could use, see "Self-control gate: known limits" below; the M1 / L3 refusals, cd family included; the L1
     changers, PowerShell drive changes and provider-drive words; reserved words; paths and any other command beside a
     read; a folder outside the project or none; default context refuses; secret-reaching parts; `cliReadsAllowedForRun`
     with engagement, mismatched, untrusted and changed folder-config projects, the last on a real temporary folder) and
@@ -774,9 +775,13 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   `foreach ($x in <pipeline>)`), leading redirects (`>log`, `2>&1`, `<in`, `&>x`), assignments and wrappers
   (`Start-Process` / `saps` included). `time -p` and `command -p` / `-v` are flags; a word read as a wrapper option's
   value, a `coproc` name and the word after any later `]]` each start a command of their own (the rest of the segment,
-  after the redirects written before it, read with every rule: `exec -c bash -c '...'`; at most 64 per segment, past
-  that the command is unchecked), and the pipe-reader, code-runner and here-document rules read them too; the
-  environment-listing and ELECTRON_RUN_AS_NODE rules read past a wrapper's options too. A redirect or here-string
+  after the redirects written before it, read with every rule: `exec -c bash -c '...'`), and that reading collects such
+  words again (review 2026-12, A2: `exec -c timeout 5 setsid -c sh -c '...'`, `timeout` a candidate whose reading
+  finds `sh`; `programReadings`, each word index read once, one cap of 64 per segment across all readings, past that
+  the command is unchecked); the pipe-reader, code-runner and here-document rules read them too; the
+  environment-listing and ELECTRON_RUN_AS_NODE rules read past a wrapper's options too, the listing rule with the same
+  candidates-of-candidates reading (`exec -c 5 time env`) and with `command -v` / `-V` read as running nothing
+  (`command -v env` passes, A6). A redirect or here-string
   written before a shell, interpreter or `security` feeds it (`<file sh -s`). `2>&1` / `>&2` never split a segment; a
   PowerShell assignment's right side (`$x = <pipeline>`: the first `=` outside quotes, brackets, braces and block
   comments, chains `$a = $b = ...` up to 16, past that unchecked) is a segment of its own; a pipe into a compound
@@ -784,8 +789,9 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   here-string after a closing word (`done < <file>`) feeds the compound before it; bash `trap '<text>' SIG` and
   PowerShell `iex` / `Invoke-Expression` (also `iex (<text>)` and a pipe into `iex`) take a command text. On every
   platform a base name with a leading drive (`C:orgai.cmd`) or trailing dots and spaces (`orgai.cmd.`) is read as
-  Windows reads it (a loop, never a trailing-run RegExp). An index with spaces (`$h[ 0 ] = ...`) is refused with the
-  files text (an unreadable word may be a custodian name). The path
+  Windows reads it (a loop, never a trailing-run RegExp). An index with spaces (`$h[ 0 ] = ...`, even `$h[ 0 ] = 1`) is
+  refused with the files text (an unreadable word may be a custodian name; a known false positive, pinned by a test,
+  L-d). The path
   scan adds a second pass (definite mode only, its own word budgets) that ends segments at unquoted newlines and finds a
   cd after reserved words, `{`, `!`, assignments, `builtin` / `command` and redirects; it is added to the first pass,
   which keeps the folder for a cd it cannot place (a subshell, a false branch), never put in its place. Checked by
@@ -796,3 +802,32 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   a command PowerShell builds from a string at run time other than through `iex` (`[scriptblock]::Create(...)`,
   `InvokeScript`); PowerShell semantics (assignment and `foreach` operands, `return` / `throw` / `exit` pipelines) come
   from the language reference, not a run.
+- Self-control gate: scan work budget (review 2026-12, A1). Candidate readings, and the `-c` texts of candidate
+  readings whose program is a shell, multiplied the work of one segment: before this change a 591-character command
+  (three `-c` levels of `nice -n sh ...` candidates) took 3.8 s and a 2.4 KB one 29 s in the PreToolUse hook on the
+  main process, the same as a PowerShell assignment's right side, and 63 candidates before a 250 KB tail 5.6 s (author's
+  Windows machine, one run each). Now one scan has a work budget (`CliBudget`, `scanBudget`): the words every program
+  reading walks (`programReadings`: the CLI rule, the environment-listing, pipe-reader and code-runner readings) count
+  up to 8 per word of the command (at least 16,384, at most 160,000: 8 times the path scan's 20,000-word limit), and
+  the characters of every command text read up to 8 per character plus 65,536; past either the scan stops and the
+  command is refused with `SELF_CONTROL_UNCHECKED_MESSAGE`, never passed. A text the scan already read clean at the same
+  depth in the same grammar is not read again (`CliBudget.clean`). After: the fan-outs are refused in 3 to 9 ms and the
+  250 KB case in about 0.27 to 0.4 s, which is what a plain 250 KB `echo` costs (the text-level passes; that cost is
+  older than the candidate readings and unchanged). Ordinary commands stay under the budget: with both floors set to
+  zero, every ordinary-command test of `selfControlGate.test.ts` and a 200-line script (as given and inside `bash -c`)
+  still passed at 8 per word (a check run by hand once, not kept in the suite). Checked by `selfControlGate.test.ts`
+  "candidate readings: work budget and candidates of candidates" (the three hostile shapes with loose time limits, 1 s
+  for the fan-outs and three times a plain 250 KB scan plus 250 ms for the tail case; A2 strings, a three-deep chain and
+  the cap; `command -v`; `$h[ 0 ] = 1`). A command of more than about 80,000 plain words may be refused unchecked by the
+  budget alone (its program reading and its listing reading are two); the path scan refused those already past 20,000
+  words. Timings on CI runners are unmeasured.
+- Self-control gate: known limits (owner direction 2026-12: the gate is a speed bump, not a boundary). It reads command
+  text; it does not run it. Not seen, one example each: an option that takes a value on a wrapper the gate has no
+  option table for is read as a flag, so its value is read as the program (`xargs -a file orgai ...`; also `caffeinate
+  -t`, `chrt`); wrappers the gate does not list (`taskset`, `flock`, `strace`, `unshare`, `systemd-run`, `nsenter`,
+  `firejail`, `numactl` and similar); and a program word that is a variable or a parameter expansion (`p=orgai; $p
+  ...`, `${x:-sh} -c '...'`). What actually bounds an agent: the terminal access level (the scopes a socket connection
+  may hold, cli-spec.md), the host's peer check (a connection from an agent's process tree is refused where the OS lets
+  the host see the peer; not on Windows), the child environment scrub (`childEnv.ts`: an agent's shell gets no control,
+  data-folder or vault variables) and the normal permission flow (mode, rules, cards), which still decides every command
+  the gate lets through. The desktop app has no socket at all (cli-standalone-default.md).
