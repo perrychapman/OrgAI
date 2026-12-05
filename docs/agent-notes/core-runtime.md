@@ -232,6 +232,17 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   objects. `RunManager.pendingCards` (IPC `runs:pendingCards`) hands them to a fresh renderer, which otherwise only
   learns of cards from `*.request` events broadcast at request time. Verified by unit tests. No renderer code calls
   it yet.
+- `PermissionRequest.autoModeDenial` (`{ reason }`): an adapter sets it when the provider's auto mode blocked this exact
+  call and OrgAI asks the user instead. `RunManager.requestPermission` cleans `reason` with `clampText` (one line, no
+  control or bidi characters, at most 400; nothing printable left, a non-object or a non-string reason drops the field
+  and the card is ordinary), then treats it like `referenceFolder`: suggestions and rule labels are deleted,
+  `maxScope` is 'once' (set before the restricted-run 'session' branch, so it wins), the allow counter is neither read
+  nor bumped, and `decide` narrows any allow to 'once' (no rules, folders or mode switch saved). The headless policy is
+  unchanged and never allows a permission card: `deny` (the default) resolves a refusal, `fail` / `wait` leave it for
+  a human; the same cross-surface rules apply (a TUI, CLI or socket answer goes through `decide`). The terminal UI shows
+  `Auto mode: <reason>` as one sanitised line and offers only y / n / v (it also stopped offering `s` when `maxScope`
+  is 'once'). Checked by `runManagerAutoDenial.test.ts` and `cli/tui/decisions.test.ts` with fake adapters; the
+  desktop card (renderer) and live provider auto mode are not covered here.
 - Rules card, "Always allow for project" (`RunManager.decideRules`): only rules `allowRuleRefusal` passes (the check
   `permissions:add` uses) and that are not blanket are written to `.claude/settings.local.json`. A destructive rule
   such as `Bash(git push origin dev)` is dropped by `listRules` on every read, so it stays a run grant, is logged as

@@ -185,7 +185,7 @@ describe('bindingsFor', () => {
 
     it('is not offered when main limits the scope to session or once', () => {
       expect(keys(tray('permission', permission({ maxScope: 'session' })))).toEqual(['y', 's', 'n', 'v'])
-      expect(keys(tray('permission', permission({ maxScope: 'once' })))).toEqual(['y', 's', 'n', 'v'])
+      expect(keys(tray('permission', permission({ maxScope: 'once' })))).toEqual(['y', 'n', 'v'])
       expect(keys(modeCard({ projectMode: 'default' }, { maxScope: 'session' }))).not.toContain('a')
     })
 
@@ -217,6 +217,33 @@ describe('bindingsFor', () => {
     expect(keys(tray('permission', permission({ referenceFolder: '/ref' })))).toEqual(['y', 'n', 'v'])
     expect(keys(tray('permission', permission({ suggestions: [], ruleLabels: [] })))).toEqual(['y', 'n', 'v'])
     expect(keys(tray('permission', permission({ suggestions: undefined })))).toEqual(['y', 'n', 'v'])
+  })
+
+  it('permission: an auto-mode denial offers only y, n and v, even when suggestions or a wider maxScope arrive with it', () => {
+    const denial = { autoModeDenial: { reason: 'Auto mode blocked this call.' } }
+    expect(keys(tray('permission', permission({ ...denial, maxScope: 'once', suggestions: [], ruleLabels: [] })))).toEqual(['y', 'n', 'v'])
+    // the card itself is not trusted to have been narrowed: the field alone removes the scope keys
+    expect(keys(tray('permission', permission(denial), 1, { projectMode: 'default' }))).toEqual(['y', 'n', 'v'])
+    expect(keys(tray('permission', permission({ ...denial, maxScope: 'session' }), 1, { projectMode: 'default' }))).toEqual(['y', 'n', 'v'])
+    // answering is still an ordinary once / deny payload
+    const c = tray('permission', permission(denial))
+    expect(decisionFor(c, { kind: 'permission', act: 'allow-once' }).payload).toMatchObject({ decision: { behavior: 'allow', scope: 'once' } })
+  })
+
+  it('permission: the auto-mode reason is one plain sanitised line on the card, with no rule chips', () => {
+    const reason = 'Auto mode blocked "git push origin dev"‮\u001b[31m\nsecond line\u0000'
+    const lines = cardDetailLines(tray('permission', permission({ autoModeDenial: { reason } })), 400)
+    const line = lines.find((l) => l.startsWith('Auto mode: '))
+    expect(line).toBeDefined()
+    expect(line).toContain('Auto mode blocked "git push origin dev"')
+    expect(line).toContain('second line')
+    // no control, escape or bidi character reaches the terminal
+    expect(line).not.toMatch(/[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/)
+    expect(lines.some((l) => l.startsWith('Rule:'))).toBe(false)
+    expect(lines.some((l) => l.startsWith('No rule can cover'))).toBe(false)
+    expect(lines).toContain('Only Allow once or Deny: nothing is saved.')
+    // a malformed field shows no reason line (main drops it before a card reaches here)
+    expect(cardDetailLines(tray('permission', permission({ autoModeDenial: { reason: 5 } as never })), 400).some((l) => l.startsWith('Auto mode:'))).toBe(false)
   })
 
   it('rules, merge and install keys', () => {
