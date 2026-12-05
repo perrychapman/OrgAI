@@ -25,6 +25,11 @@ import {
 const sh = (command: string) => ({ toolName: 'Bash', input: { command }, summary: command })
 
 describe('inlineAllowable', () => {
+  it('never allows a request carrying an auto mode denial', () => {
+    const denied = { ...sh('npm test'), autoModeDenial: { reason: 'blocked' } }
+    expect(inlineAllowable(denied)).toBe(false)
+    expect(inlineAllowable(sh('npm test'))).toBe(true)
+  })
   it('allows a short one-line shell command', () => {
     expect(inlineAllowable(sh('npm test'))).toBe(true)
     expect(inlineAllowable(sh('git status --short'))).toBe(true)

@@ -952,6 +952,8 @@ and the frontend-design skill is not vendored in `.claude/skills` (only `run-des
     glance shows `perm-auto-denied` (fixed label plus the reason as React text through `showHidden`, wrapped; compact clamps
     the reason to one line while folded) and Allow once has `aria-describedby` on it. Checked by `permissionCopy.test.ts`,
     CSS read for both themes (tokens only); no component test exists, screen-reader speech and the 400-character wrap are unverified.
+    The Inbox inline row never offers Allow once for a request with `autoModeDenial` (`inlineAllowable` returns false, so the
+    row opens the full card with the reason); checked by `needsInline.test.ts`.
     `perm-settings-link` targets the `rules` section (Permissions pane, disclosure open, "Saved
     permission rules" focused); `team-assistant-settings` (gear in the Team assistant tray) opens Permissions >
     Advanced with `team-assistant-select` focused (`lib/openProjectSettings.ts`, `PROJECT_ADVANCED_SECTIONS` in

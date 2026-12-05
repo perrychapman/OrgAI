@@ -199,8 +199,11 @@ export function inlineRefusal(request: InlineRequest, _location?: PermissionLoca
  * - File tools: a path without hidden characters whose location (`permissionLocation` kind) is the project, a worktree,
  *   an allowed folder or a reference folder; `location` undefined or null (no project, unclear) is never inline.
  * - WebFetch / WebSearch: the URL or query, at most 200 characters, no hidden characters. Every other tool: never.
+ * - A request with `autoModeDenial` (the provider's auto mode blocked that exact call) is never inline: the full card
+ *   shows the reason before the user can allow.
  */
 export function inlineAllowable(request: InlineRequest, location?: PermissionLocationKind | null): boolean {
+  if ((request as { autoModeDenial?: unknown }).autoModeDenial) return false
   if (SHELL.has(request.toolName)) {
     const command = commandOf(request)
     return !!command && commandRefusal(command) === null
