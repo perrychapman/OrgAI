@@ -9,7 +9,7 @@ import { useOutputAnnouncements } from './outputs/useOutputAnnouncements'
 import { chipLabel } from '../lib/outputRevise'
 import { showHidden } from '../lib/hiddenChars'
 import { clampLabel } from '../lib/clampLabel'
-import { openOutputInPane, outputPaneAvailable } from './outputs/pane/openOutputPane'
+import { openOutputInPane } from './outputs/pane/openOutputPane'
 import '../styles/outputs.css'
 import '../styles/outputs-revise.css'
 import type { Project } from '@shared/types'
@@ -590,11 +590,7 @@ export default function RunMeta({
           data-prio="4"
           data-testid="run-meta-outputs"
           title={outputsCountLabel(outputCount)}
-          onClick={(e) => {
-            // The pane is on the stage and needs no dock (outputs-viewer.md 3.4); only the Files tab fallback does.
-            if (!outputPaneAvailable()) onReveal?.()
-            openOutputInPane(summary.id, null, e.detail === 0)
-          }}
+          onClick={(e) => openOutputInPane(summary.id, null, e.detail === 0)}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-outputs-count">{outputCount}</span>
@@ -609,10 +605,7 @@ export default function RunMeta({
           data-prio="5"
           data-testid="run-meta-revision"
           title={chipLabel(showHidden(revising.title))}
-          onClick={(e) => {
-            if (!outputPaneAvailable()) onReveal?.()
-            openOutputInPane(summary.id, revising.outputId, e.detail === 0)
-          }}
+          onClick={(e) => openOutputInPane(summary.id, revising.outputId, e.detail === 0)}
         >
           <Icon icon={Files} size="xs" />
           <span className="run-meta-revision-text">{chipLabel(showHidden(revising.title))}</span>

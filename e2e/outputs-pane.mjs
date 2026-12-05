@@ -92,11 +92,6 @@ const snap = (name) => screenshot(page, `outputs-pane-${name}`)
 const PANE = '[data-testid=output-pane]'
 const pane = () => page.locator(PANE)
 const tid = (id) => `[data-testid=${id}]`
-// The run's status chip lives in the canvas drawer (always on screen, even collapsed or with the dock hidden); the facts
-// line (run-meta) exists only while the dock is open. `data-run-status` carries the run's status (running, idle, ...).
-const STATUS_CHIP = '[data-testid=canvas-drawer] [data-testid=run-meta-status]'
-const runIdle = async () => (await page.locator(STATUS_CHIP).getAttribute('data-run-status', { timeout: 500 }).catch(() => null)) === 'idle'
-const drawerStatus = async () => clean(await page.locator(STATUS_CHIP).innerText().catch(() => ''))
 const inPane = (id) => page.locator(`${PANE} ${tid(id)}`)
 
 let project
@@ -148,7 +143,7 @@ async function startRun(prompt = 'Make the files') {
   await ta.waitFor({ timeout: t(10_000) })
   await ta.fill(prompt)
   await page.locator('.composer .btn.primary').click()
-  await page.locator(STATUS_CHIP).waitFor({ timeout: t(15_000) })
+  await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
   await page.locator('.live-composer-region .composer textarea').waitFor({ timeout: t(10_000) })
 }
 const composerEl = () => page.locator('.live-composer-region .composer textarea')
@@ -171,15 +166,6 @@ const measure = () =>
       composer: rect('.live-composer-region'),
       dock: rect('[data-testid=run-dock]'),
       toolbar: rect('.frame-toolbar'),
-      // The canvas drawer (canvas-drawer.css): its rect and whether each of its controls is the topmost element at its centre.
-      drawer: rect('[data-testid=canvas-drawer]'),
-      drawerHits: [...document.querySelectorAll('[data-testid=canvas-drawer] button, [data-testid=canvas-drawer] [role=switch], [data-testid=canvas-drawer] a')]
-        .filter((el) => el.getClientRects().length > 0)
-        .map((el) => {
-          const b = el.getBoundingClientRect()
-          const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
-          return { id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 20), ok: !!top && (top === el || el.contains(top) || top.contains(el)) }
-        }),
       dockState: document.querySelector('.run-body')?.getAttribute('data-dock') ?? null,
       preview: rect('[data-testid=output-pane] [data-testid=output-pane-body] [data-testid=output-preview]')
     }
@@ -201,21 +187,6 @@ async function geometry(what) {
   const s = m.stage
   check(p.l >= s.l - 1 && p.r <= s.r + 1 && p.t >= s.t - 1 && p.b <= s.b + 1, `${tag}: ${what}: the pane sits inside the stage`, JSON.stringify({ p, s }))
   check(!overlaps(p, m.tray) && !overlaps(p, m.composer) && !overlaps(p, m.dock) && !overlaps(p, m.toolbar), `${tag}: ${what}: the pane does not cover the tray, composer, dock or toolbar`, JSON.stringify({ p, tray: m.tray, composer: m.composer, dock: m.dock, toolbar: m.toolbar }))
-  // The drawer (floating over the stage's top-left) and the pane never intersect, and every drawer control stays reachable.
-  check(!!m.drawer && !overlaps(p, m.drawer), `${tag}: ${what}: the pane does not cover the canvas drawer`, JSON.stringify({ p, drawer: m.drawer }))
-  const hidden = m.drawerHits.filter((h) => !h.ok).map((h) => h.id)
-  check(m.drawerHits.length > 0 && hidden.length === 0, `${tag}: ${what}: every drawer control is the topmost element at its centre (reachable by pointer)`, hidden.join(', '))
-  // The collapsed handle (toggle, status, Conversation when the dock is closed) keeps clear of the pane too.
-  const drawerEl = page.locator(tid('canvas-drawer'))
-  if ((await drawerEl.getAttribute('data-collapsed').catch(() => null)) === 'false') {
-    await page.locator(tid('canvas-drawer-toggle')).click()
-    await sleep(250)
-    const c = await measure()
-    const chidden = c.drawerHits.filter((h) => !h.ok).map((h) => h.id)
-    check(!overlaps(c.pane, c.drawer) && c.drawerHits.length >= 1 && chidden.length === 0, `${tag}: ${what}: collapsed, the drawer handle clears the pane and its controls are reachable`, JSON.stringify({ pane: c.pane, drawer: c.drawer, chidden }))
-    await page.locator(tid('canvas-drawer-toggle')).click()
-    await sleep(250)
-  }
   if (S < 560) check(m.mode === 'takeover' && Math.abs(p.w - S) <= 1, `${tag}: ${what}: under 560 px of stage the pane takes over and is as wide as the stage`, `S=${S} w=${p.w} mode=${m.mode}`)
   else check(m.mode === 'beside' && p.w <= 680.5 && p.w <= S - 200 + 1 && p.w >= Math.min(380, S - 200) - 1, `${tag}: ${what}: from 560 px of stage the pane sits beside (380 to 680, at most S - 200)`, `S=${S} w=${p.w} mode=${m.mode}`)
   return m
@@ -302,6 +273,21 @@ const toolsState = () =>
 const paneLive = async () => clean(await inPane('output-pane-live').innerText().catch(() => ''))
 const paneStatus = async () => clean(await inPane('output-pane-status').innerText().catch(() => ''))
 const trayAnnounce = async () => clean(await page.locator(tid('tray-announce')).innerText().catch(() => ''))
+// The Ask the team status line is cleared when the mock's answer arrives and the pane follows the new version, which can
+// happen between two polls. Record every text the line shows from before the click, so a short-lived sentence is not missed.
+const watchAskStatus = () =>
+  page.evaluate(() => {
+    window.__askSeen = []
+    const grab = () => {
+      const text = (document.querySelector('[data-testid=ask-team-status]')?.textContent ?? '').replace(/\s+/g, ' ').trim()
+      if (text && window.__askSeen[window.__askSeen.length - 1] !== text) window.__askSeen.push(text)
+    }
+    window.__askObserver?.disconnect()
+    window.__askObserver = new MutationObserver(grab)
+    window.__askObserver.observe(document.body, { subtree: true, childList: true, characterData: true })
+    grab()
+  })
+const askStatusSeen = async () => clean(await page.evaluate(() => (window.__askSeen ?? []).join(' ')).catch(() => ''))
 
 // ---------- ink by pointer events ----------
 /** One stroke of fraction points on the ink layer (pointerdown, moves, pointerup dispatched on it). */
@@ -433,7 +419,9 @@ async function runA() {
   console.log(`  A: first pane frame state=${first?.state} op=${first?.op} tf=${first?.tf} td=${first?.td}`)
   // Geometry (dock open) and the status line.
   await geometry('dock open')
-  check(/^Opened beside the conversation\./.test(await paneStatus()), `${tag}: A: the status line says how to reach the pane`, await paneStatus())
+  // Right after the window shrank the stage can measure under 560 px for the first frame, so the pane opens in takeover
+  // and settles beside; its sentence keeps the wording of the moment it opened. Both sentences say how to reach it.
+  check(/^Opened (beside the conversation|in place of the view)\./.test(await paneStatus()), `${tag}: A: the status line says how to reach the pane`, await paneStatus())
   check(/Opened beside the conversation/.test(await trayAnnounce()), `${tag}: A: the frame announcer says "Produced ... Opened beside the conversation."`, await trayAnnounce())
   // The burst: two more files in the strip.
   check(await until(async () => /^2 more files arrived$/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))).valueOf() || /2 more files arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 8000), `${tag}: A: three outputs in a burst keep the first and show "2 more files arrived"`, clean(await inPane('output-pane-new').innerText().catch(() => '')))
@@ -732,15 +720,16 @@ async function runDAsk() {
       await sleep(1200)
     }
     check(await until(async () => (await page.locator('.frame-tray button').count()) === 0, 20_000), `${tag}: D: the decision card was answered`)
-    check(await until(runIdle, 40_000), `${tag}: D: the run went idle and can take the request`, await drawerStatus())
+    check(await until(async () => /Idle/.test(await page.locator(tid('run-meta')).innerText().catch(() => '')), 40_000), `${tag}: D: the run went idle and can take the request`, clean(await page.locator(tid('run-meta')).innerText().catch(() => '')))
     await ensureOpen()
     await showFile(svg.id)
   } else skip(`${tag}: D held refusal`, 'no decision card was open (the default script finished without one)')
   // ---- 13: now the same marks go to the run ----
+  await watchAskStatus()
   await inPane('ask-team').click()
   let statusText = ''
   const sentOrRefused = await until(async () => {
-    statusText = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => ''))
+    statusText = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => '')) || (await askStatusSeen())
     return !!statusText || (await inPane('ask-team-refused').count()) > 0
   }, 15_000)
   if (!sentOrRefused) {
@@ -1137,9 +1126,9 @@ async function runStale() {
     if (await allow.count()) {
       await allow.click().catch(() => {})
       await sleep(1000)
-    } else if (await until(runIdle, 1500)) break
+    } else if (await until(async () => /Idle/.test(await page.locator(tid('run-meta')).innerText().catch(() => '')), 1500)) break
   }
-  check(await until(runIdle, 40_000), `${tag}: S: the run is idle`, await drawerStatus())
+  check(await until(async () => /Idle/.test(await page.locator(tid('run-meta')).innerText().catch(() => '')), 40_000), `${tag}: S: the run is idle`)
   await ensureOpen()
   await showFile(dia.id)
   await previewReady()
@@ -1267,7 +1256,7 @@ async function runBackground() {
   }
   if (reachable) {
     if (reachable !== 'menu') await firstTab.locator('.run-tab').first().click()
-    await page.locator(STATUS_CHIP).waitFor({ timeout: t(10_000) })
+    await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) })
     await sleep(1500)
     check((await page.locator('.run-tab-wrap.selected').first().getAttribute('data-run')) === firstRun, `${tag}: B: the first run is in view again`)
     check((await pane().count()) === 0, `${tag}: B: returning to a run does not open the pane for an arrival that already happened`)
@@ -1276,7 +1265,7 @@ async function runBackground() {
   await projectTab(page, 'History').click()
   await page.locator('[data-testid=history-outputs]').first().waitFor({ timeout: t(10_000) })
   await page.locator('tr.hb-row', { hasText: 'Make a file later' }).first().locator('button.hb-main').dblclick()
-  await page.locator(STATUS_CHIP).waitFor({ timeout: t(10_000) })
+  await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) })
   await sleep(1500)
   check(/Make a file later/i.test(clean(await page.locator('.run-tab-wrap.selected').first().innerText().catch(() => ''))), `${tag}: B: History opened that run`)
   check((await pane().count()) === 0, `${tag}: B: opening an earlier run from History does not open the pane`)
@@ -1570,10 +1559,11 @@ async function runAskDraft() {
   await inPane('mark-draft').waitFor({ timeout: t(4000) })
   check((await inPane('ask-team').getAttribute('aria-label')) === 'Ask the team about 2 marks', `${tag}: X3: M6 the button counts the unkept draft ("Ask the team about 2 marks")`, String(await inPane('ask-team').getAttribute('aria-label')))
   await inPane('ask-team-text').fill('Please tighten both')
+  await watchAskStatus()
   await inPane('ask-team').click()
   // The mock answers within seconds and the pane then follows the new version (which clears the line): read it as it appears.
   let askStatus = ''
-  const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => ''))), askStatus !== ''), 15_000)
+  const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => '')) || (await askStatusSeen())), askStatus !== ''), 15_000)
   check(sentSaid, `${tag}: X3: M6 Ask the team with an unkept draft is sent`, clean(await inPane('ask-team-refused').innerText({ timeout: 300 }).catch(() => '')))
   check(/with the mark you had not kept yet/.test(askStatus), `${tag}: X3: M6 the status sentence says the draft went too`, askStatus)
   const notes = await notesOf(svg.id)
@@ -1597,10 +1587,9 @@ try {
   project = await createProject(page, { mode: 'existing', path: repo, name: NAME })
   check(!!project, 'project created on the mock adapter')
   let n = 0
-  // PANE_COMBOS=n limits the run to the first n size and theme pairs, PANE_SIZE="1024x640 dark" (a prefix) to one pair, PANE_ONLY=A,E to some flows (while working on this script).
+  // PANE_COMBOS=n limits the run to the first n size and theme pairs, PANE_ONLY=A,E to some flows (while working on this script).
   for (const c of COMBOS.slice(0, Number(process.env.PANE_COMBOS) || COMBOS.length)) {
     n++
-    if (process.env.PANE_SIZE && !`${c.w}x${c.h} ${c.theme}`.startsWith(process.env.PANE_SIZE)) continue
     tag = `${c.w}x${c.h} ${c.theme}`
     uniq = `${c.w}${c.theme[0]}`
     sizeNow = [c.w, c.h]
