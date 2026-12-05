@@ -3657,6 +3657,135 @@ describe('candidate readings: work budget and candidates of candidates (review 2
       expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     }
   })
+  it('reads option clusters and long value options of wrappers with tables (review 2026-12, A)', () => {
+    // Each was let through before this change (measured: all eight answered null, and `env -0u PATH` too).
+    for (const command of [
+      'env -iu X orgai runs stop R1',
+      'env -iC / orgai runs stop R1',
+      'env -uP orgai runs stop R1',
+      'exec -ca x orgai runs stop R1',
+      'timeout -vs KILL 5 orgai runs stop R1',
+      'timeout --verbose KILL 5 orgai runs stop R1',
+      'sudo -Eu root orgai runs stop R1',
+      'doas -nu root orgai runs stop R1',
+      'sudo --user root orgai runs stop R1',
+      'stdbuf --output 0 orgai runs stop R1',
+      'echo orgai runs stop R1 | sudo --user root sh'
+    ]) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(commandRunsOrgaiCli(command, { cwd: '/w', platform: 'linux' }), command).toBe(true)
+    }
+    for (const command of ['env -0u PATH', 'env -iu PATH', 'env -0C /', 'env --frob x', 'sudo --user root env', 'env -L x']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+    // Ordinary commands stay allowed.
+    for (const command of [
+      'env -i PATH=/usr/bin node build.js',
+      'env -i bash',
+      'env - node x.js',
+      'env --unset=FOO node x.js',
+      'env -u FOO node',
+      'env -0 printf x',
+      'timeout -s KILL 5 npm test',
+      'timeout --foreground 5 npm test',
+      'sudo -u www ls',
+      'sudo -Eu www ls -la',
+      'nice -n 5 make -j4',
+      'stdbuf -o0 grep x file',
+      'stdbuf --output=L tail -f log',
+      'exec -a name node server.js'
+    ]) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBeNull()
+    }
+  })
+
+  it('reads hostile texts at the size limit within a bound (review 2026-12, B1-B6)', { timeout: 120_000 }, () => {
+    // Before this change, measured on the author's machine (Windows, Node 22.22): B1 67 s, B2 5.0 s, B3 4.1 s, B4 17.8 s
+    // (the repeated `${a/b/` 7.7 s), B5 31 s, B6 (stripDataHeredocs alone) 220 s; see docs/agent-notes/cli-host.md. Each
+    // now answers in under 0.8 s there; the bound is a loose multiple so a slow runner does not fail it.
+    const BOUND_MS = 3_000
+    const win: SelfControlContext = { ...ctx, platform: 'win32' }
+    const cases: [string, string, SelfControlContext, string | null | 'any'][] = [
+      ['B1 open brace and commas', `echo {${','.repeat(262_000)}`, ctx, 'any'],
+      ['B2 repeated /proc/', `cat ${'/proc/'.repeat(43_000)}`, ctx, 'any'],
+      ['B3 set-item on one line', 'set-item '.repeat(29_000), win, 'any'],
+      ['B4 quoted ${ program', `'\${${'-'.repeat(260_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
+      ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
+      ['B5 nested braces', `echo {a,b} ${'{'.repeat(131_000)}${'}'.repeat(131_000)}`, ctx, 'any'],
+      ['B5 many brace groups', `echo ${'{a,b}'.repeat(52_000)}`, ctx, 'any'],
+      ['B6 data heredoc and candidates', `cat <<'E' > f\nx\nE\nnice ${'-n x '.repeat(63)}y ${'w '.repeat(125_000)}`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE]
+    ]
+    for (const [name, command, c, expected] of cases) {
+      expect(command.length, name).toBeLessThanOrEqual(256 * 1024)
+      const t0 = performance.now()
+      const r = checkSelfControlDenial(name.startsWith('B3') ? 'PowerShell' : 'Bash', { command }, c)
+      const ms = performance.now() - t0
+      if (expected !== 'any') expect(r, name).toBe(expected)
+      expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(BOUND_MS)
+    }
+    // B6 directly: a text longer than the scan reads is left whole at once, and many here-document starts are read fast.
+    for (const [name, text] of [
+      ['B6 over the strip limit', `cat <<'E' > f\nx\nE\n${'w '.repeat(600_000)}`],
+      ['B6 here-document starts', `cat ${'<<A '.repeat(64_000)}\n${'A\n'.repeat(64_000)}`]
+    ] as const) {
+      const t0 = performance.now()
+      stripDataHeredocs(text)
+      const ms = performance.now() - t0
+      expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(BOUND_MS)
+    }
+  })
+
+  it('keeps what the rewritten matchers refused refused (B1-B5)', () => {
+    const win: SelfControlContext = { ...ctx, platform: 'win32' }
+    // B1: a brace list in a quoted or plain word still adds the keep-braces reading.
+    expect(checkSelfControlDenial('Bash', { command: '~/.local/bin/orga{i,} status' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    expect(checkSelfControlDenial('Bash', { command: '~/.local/bin/orga{i..i} status' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    // B2: /proc/<x>/environ in any token, any case, after quotes.
+    for (const command of ['cat /proc/self/environ', 'cat "/PROC/1/environ"', "tr '\\0' x < /proc/$PPID/environ", 'cat /proc/self/task/1/environ', 'cat /proc/x//environ']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+    expect(checkSelfControlDenial('Bash', { command: 'cat /proc/self/environment_x' }, ctx)).toBeNull()
+    // B3: Set-Item with env:ELECTRON_RUN_AS_NODE later in the same piece, after repeats too.
+    for (const command of ['Set-Item env:ELECTRON_RUN_AS_NODE 1', 'set-item set-item -Path env:ELECTRON_RUN_AS_NODE -Value 1', 'x; Set-Item -Path env:ELECTRON_RUN_AS_NODE 1']) {
+      expect(checkSelfControlDenial('PowerShell', { command }, win), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+    expect(checkSelfControlDenial('PowerShell', { command: 'Set-Item x; Write-Output env:ELECTRON_RUN_AS_NODE' }, win)).toBeNull()
+    // B4: a default or alternative word in the program's name.
+    for (const command of ['${x:-orgai} status', '${x-orgai} status', '${x:=orgai} status', '${x+orgai} status', '${x:-/usr/bin/orgai} status', '${x:-b}${y:-/opt/orgai} status', '${x/#/orgai} status', '${x//a/orgai} status']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+    // B5: nested and sibling brace expansions, a range, an unclosed brace.
+    for (const command of ['orga{{i,x},y} status', '{orgai,x} status', 'echo x; o{r,x}gai status', '~/.local/bin/orga{i..k} status']) {
+      expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+    expect(checkSelfControlDenial('Bash', { command: 'echo {a,b' }, ctx)).toBeNull()
+  })
+
+  it('reads a 300-line pipe-heavy script once per piped segment text (review 2026-12, C)', () => {
+    const lines = [
+      'git log --oneline | head -20 | tee log.txt',
+      'cat package.json | jq .scripts | sort | uniq',
+      'grep -rn TODO src | cut -d: -f1 | sort | uniq -c | sort -rn | head',
+      'find . -name "*.ts" | xargs wc -l | tail -1',
+      'ps aux | grep node | grep -v grep | wc -l',
+      'npm test 2>&1 | tee test.log | tail -5',
+      'ls -la | sort -k5 -n | tail -3',
+      'ls src/{a,b}.ts | sort | head',
+      'cat x | sudo -u root tee /etc/y | grep -v z | sort'
+    ]
+    // About 3,400 words. Before this change it used 27,513 word visits of a 27,512 budget and was refused unchecked; now
+    // about 6,500 (measured with an instrumented copy of the module).
+    const script = Array.from({ length: 300 }, (_, k) => lines[k % lines.length].replace('head', `head -n ${k}`)).join('\n')
+    expect(script.split('\n')).toHaveLength(300)
+    expect(checkSelfControlDenial('Bash', { command: script }, ctx)).toBeNull()
+    // Inside bash -c the brace lists are one word, which the path scan's brace limit (256 words) refuses, before and after
+    // this change: that reading leaves the brace line out.
+    const inner = script.split('\n').filter((l) => !l.includes('{')).join('\n')
+    expect(checkSelfControlDenial('Bash', { command: `bash -c '${inner}'` }, ctx)).toBeNull()
+    // A pipe into the CLI or a shell further down is still refused.
+    expect(checkSelfControlDenial('Bash', { command: `${script}\necho orgai runs stop R1 | sh` }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+  })
+
   it('refuses a PowerShell index with spaces with the files text, whatever its right side (L-d, as documented)', () => {
     // `$h[` cannot be read as a name and may stand for a key custodian (cli-host.md "the program word"): a known false
     // positive for ordinary code, kept fail closed; `$h[0] = 1` is the plain spelling.

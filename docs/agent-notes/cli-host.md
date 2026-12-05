@@ -820,7 +820,51 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   for the fan-outs and three times a plain 250 KB scan plus 250 ms for the tail case; A2 strings, a three-deep chain and
   the cap; `command -v`; `$h[ 0 ] = 1`). A command of more than about 80,000 plain words may be refused unchecked by the
   budget alone (its program reading and its listing reading are two); the path scan refused those already past 20,000
-  words. Timings on CI runners are unmeasured.
+  words. Timings on CI runners are unmeasured. Pipe-heavy scripts (review 2026-12, C, measured with an instrumented copy
+  of the module): a piped segment's pipe-reader readings (`segmentReadsCode`, `segmentProgramWords`) ran and were
+  charged once per segment reading and repeat, so a realistic 300-line pipe script of about 3,400 words with one brace
+  line in nine (two segment readings) used 27,513 word visits of its 27,512 budget and was refused unchecked; the same
+  script without brace lines used 19,726 of 27,792 (71 %). Both are now cached per segment text within one text's
+  reading (`textRunsCliOnce`, as producer answers are): 6,533 and 5,988 visits (about 1.7 to 1.9 per word). Checked by
+  "reads a 300-line pipe-heavy script once per piped segment text". Still refused, before and after, by older limits:
+  300 identical piped lines of five segments with a brace list each pass MAX_SEGMENTS (2,000 segment readings), and a
+  `bash -c` text holding many brace lists is one word whose expansion passes the path scan's 256-word brace limit.
+- Self-control gate: option clusters and super-linear matchers (review 2026-12, last bounded round). Option clusters
+  and long value options on wrappers with tables: before this change `env -iu X orgai ...`, `env -iC / orgai ...`,
+  `exec -ca x orgai ...`, `timeout -vs KILL 5 orgai ...`, `sudo -Eu root orgai ...`, `doas -nu root orgai ...`,
+  `sudo --user root orgai ...`, `stdbuf --output 0 orgai ...` and the listing `env -0u PATH` were all let through
+  (measured: each answered null). Rule now (`takesClusterValue`, `programIndex`): a short cluster (`-[A-Za-z0-9]{2,}`)
+  whose last letter is a value option of that wrapper's table takes the next word, which is also read as a program
+  candidate; every option word read as a flag also pushes the word two on (the word after a possible value) as a
+  candidate, as `dumpProgramFrom` already did; in `timeout`, three on (past the duration) after a flag and two on after
+  a value option. The shared cap of 64 candidates per segment and the work budget bound it. The env listing rule
+  (`dumpsEnvironmentAt`, `envOptionKind`) reads env's options as getopt does: known flags (`-i`, `-0`, `-v`, `-`, their
+  clusters, known long flags, `--name=value`) go on one word, a value option (`-u`, `-C`, `-P`, `-L`, `-U`, a cluster
+  ending in one) two, an unknown option both ways; env lists the environment when any reading runs out of words. So
+  `env -i bash`, `env --unset=FOO node x.js` stay allowed and `env --frob x` is refused. Super-linear matchers on agent
+  text, measured on the author's Windows machine (Node 22.22, one run each, the whole gate call, before -> after):
+  B1 `BRACE_LIST` on `echo {` and 262,000 commas 67 s -> 0.38 s (now `hasBraceList`: `{body}` matched, then the body
+  tested); B2 `PROC_ENVIRON` on a 256 KB word of `/proc/` 5.0 s -> 0.32 s (`namesProcEnviron`: tokens split on
+  spaces and quotes, the first `/proc/`, then `environ\b`); B3 the `Set-Item ... env:ELECTRON_RUN_AS_NODE` regex on
+  `set-item` repeated 29,000 times on one line 4.1 s (Bash) / 4.5 s (PowerShell) -> 0.33 s / 0.78 s
+  (`setItemElectronAsNode`: per `;|&` / line piece from its first `set-item`); B4 programIsCli's default-word regex on
+  a quoted program word `'${` and 260,000 `-` 17.8 s -> 0.18 s (`paramOperandWords`, index based), and its sibling
+  replacement regex on `${a/b/` repeated 40,000 times 7.7 s -> 0.11 s (`paramReplaceWords`, plus: a program word over
+  4 KB holding `$` is refused unchecked, MAX_DOLLAR_PROGRAM_CHARS, because other `${...}` readings of that word were
+  still quadratic, 2.6 s); B5 `expandBraces` on `echo {a,b}` and 131,000 nested brace pairs 31 s -> 0.32 s (one stack
+  pass for matching braces and top-level commas, ranges read in place, and a 2,000,000-character work cap across the
+  recursion: past it null and the caller fails closed); B6 `stripDataHeredocs` alone on 64,000 here-document starts on
+  one line 220 s -> 1 ms (more than 16 open on one line leave the text whole), plus: texts over 1 MB are left whole, a
+  remainder over 256 KB is left whole, and the program readings of what remains run under a work budget. The brief's
+  "return when longer than 256 KB" was not taken as is: cliScan reads the text after the cut, and the existing test
+  "a large data-only heredoc is neither denied for its size nor read as commands" (a 320 KB body) would then be
+  refused. The rewritten matchers were compared with the old regexes (and the old `expandBraces`) on 1.8 million seeded
+  random strings over small alphabets (no difference; a throwaway check, not kept in the suite), and the whole existing
+  test file still passes. Checked by `selfControlGate.test.ts` "reads option clusters and long value options",
+  "reads hostile texts at the size limit within a bound" (3 s per case, a loose multiple), "keeps what the rewritten
+  matchers refused refused". Not audited for backtracking (an open item): the regexes of `CUSTODIAN_CODE`, glob
+  matching, `encodedCommandTexts` and `referenceDirectories.ts` (whose here-document handling is already known to grow
+  faster than linear, above).
 - Self-control gate: known limits (owner direction 2026-12: the gate is a speed bump, not a boundary). It reads command
   text; it does not run it. Not seen, one example each: an option that takes a value on a wrapper the gate has no
   option table for is read as a flag, so its value is read as the program (`xargs -a file orgai ...`; also `caffeinate
