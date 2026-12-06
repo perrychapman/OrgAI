@@ -816,8 +816,8 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   older than the candidate readings and unchanged). Ordinary commands stay under the budget: with both floors set to
   zero, every ordinary-command test of `selfControlGate.test.ts` and a 200-line script (as given and inside `bash -c`)
   still passed at 8 per word (a check run by hand once, not kept in the suite). Checked by `selfControlGate.test.ts`
-  "candidate readings: work budget and candidates of candidates" (the three hostile shapes with loose time limits, 1 s
-  for the fan-outs and three times a plain 250 KB scan plus 250 ms for the tail case; A2 strings, a three-deep chain and
+  "candidate readings: work budget and candidates of candidates" (the three hostile shapes with relative time limits: 3 x a plain
+  250 KB scan for the fan-outs and 8 x a plain 250 KB scan for the tail case, floor 500 ms; A2 strings, a three-deep chain and
   the cap; `command -v`; `$h[ 0 ] = 1`). A command of more than about 80,000 plain words may be refused unchecked by the
   budget alone (its program reading and its listing reading are two); the path scan refused those already past 20,000
   words. Timings on CI runners are unmeasured. Pipe-heavy scripts (review 2026-12, C, measured with an instrumented copy
@@ -861,7 +861,7 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
   refused. The rewritten matchers were compared with the old regexes (and the old `expandBraces`) on 1.8 million seeded
   random strings over small alphabets (no difference; a throwaway check, not kept in the suite), and the whole existing
   test file still passes. Checked by `selfControlGate.test.ts` "reads option clusters and long value options",
-  "reads hostile texts at the size limit within a bound" (3 s per case, a loose multiple), "keeps what the rewritten
+  "reads hostile texts at the size limit within a bound" (relative, not wall clock: each case under `max(10 x, 1 s)` of a plain command of the same length measured in the same test, best of 2 against best of 3, B3 13 x; a fixed 3 s flaked on the Windows CI runner at 3,193 ms; with the old `BRACE_LIST` regex put back B1 took 48.8 s against a 3.3 s bound and failed), "keeps what the rewritten
   matchers refused refused". Not audited for backtracking (an open item): the regexes of `CUSTODIAN_CODE`, glob
   matching, `encodedCommandTexts` and `referenceDirectories.ts` (whose here-document handling is already known to grow
   faster than linear, above).
