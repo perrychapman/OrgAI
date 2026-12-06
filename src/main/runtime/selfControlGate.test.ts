@@ -3550,16 +3550,30 @@ describe('H1: reserved words, redirects and headers before the program word (rev
 
 describe('candidate readings: work budget and candidates of candidates (review 2026-12, A1 / A2)', () => {
   const ctx: SelfControlContext = { protectedPaths: controlProtectedPaths('/home/u/.config/OrgAI'), cwd: '/home/u/work', home: '/home/u', platform: 'linux' }
-  const timed = (tool: string, command: string): { ms: number; r: string | null } => {
+  const timed = (tool: string, command: string, c: SelfControlContext = ctx, runs = 2): { ms: number; r: string | null } => {
     let ms = Infinity
     let r: string | null = null
-    for (let k = 0; k < 2; k++) {
+    for (let k = 0; k < runs; k++) {
       const t0 = performance.now()
-      r = checkSelfControlDenial(tool, { command }, ctx)
+      r = checkSelfControlDenial(tool, { command }, c)
       ms = Math.min(ms, performance.now() - t0)
     }
     return { ms, r }
   }
+  // Every time bound in this block is relative, not a fixed wall clock: a shared Windows runner is several times slower
+  // than the author's machine and runs test files in parallel, and a fixed 3 s bound flaked there (3,193 ms for a case that
+  // takes 0.33 to 0.78 s here). The baseline is a plain, benign command of the same length through the same tool and
+  // context, best of 3 in the same test on the same machine, so machine speed and load cancel out. A hostile case must then
+  // finish within `max(K x baseline, floor)`, best of 2 runs. On the author's machine the baseline for a 250 KB command is
+  // about 0.3 s and the hostile cases take 0.04 to 0.77 s (at most 2.6 x baseline), so K = 10 (B3: 13) leaves 5 x margin;
+  // the quadratic or worse behaviour the rewrites fixed took 5.0 s to 1,161 s there (16 x baseline and up; B3, the
+  // mildest, 4.1 to 4.5 s = 13.6 x and up), so each still fails its bound. The floor guards a baseline too small to divide
+  // by (a short command, a text the strip leaves whole).
+  const plainCommand = (tool: string, length: number): string => `${tool === 'PowerShell' ? 'Write-Output' : 'echo'} ${'x '.repeat(Math.ceil(length / 2))}`
+  const baselineMs = (tool: string, length: number, c: SelfControlContext = ctx): number => timed(tool, plainCommand(tool, length), c, 3).ms
+  const relativeBound = (base: number, k: number, floor: number): number => Math.max(k * base, floor)
+  // Machine speed for commands too short to have a measurable baseline of their own: a plain 250 KB command.
+  const calibrationMs = (): number => baselineMs('Bash', 250_000)
   // A1 as reported: 63 candidates before a 250 KB tail (64 full readings, about 5.6 s before the budget), and a fan-out
   // of candidate readings whose program is a shell, three `-c` levels deep (3.8 s at 591 characters, 29 s at 2.4 KB),
   // also as a PowerShell assignment's right side. With the budget each is refused unchecked: (b) and (c) in under 10 ms
@@ -3568,6 +3582,9 @@ describe('candidate readings: work budget and candidates of candidates (review 2
   const unit = `nice ${'-n sh '.repeat(15)}-c `
   const fanOut = (tail: number): string => `${unit.repeat(3)}nice ${'-n sh '.repeat(15)}y ${'w '.repeat(tail)}`
   it('refuses a fan-out of candidate shells unchecked, quickly (b, c)', { timeout: 60_000 }, () => {
+    // The commands are 0.6 to 5 KB, too short for a baseline of their own: the bound is 3 x the machine's plain 250 KB
+    // command (0.9 s here) with a floor of 500 ms. They take 3 to 9 ms here; before the budget 3.8 s (591 chars) and up.
+    const bound = relativeBound(calibrationMs(), 3, 500)
     for (const [tool, command] of [
       ['Bash', fanOut(100)],
       ['Bash', fanOut(1000)],
@@ -3576,15 +3593,17 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     ]) {
       const { ms, r } = timed(tool, command)
       expect(r, `${tool} ${command.length}`).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
-      expect(ms, `${tool} ${command.length} chars: ${ms.toFixed(1)} ms`).toBeLessThan(1_000)
+      expect(ms, `${tool} ${command.length} chars: ${ms.toFixed(1)} ms, bound ${bound.toFixed(0)} ms`).toBeLessThan(bound)
     }
   })
   it('reads 63 candidates before a 250 KB tail in about the time of one reading (a)', { timeout: 120_000 }, () => {
     const tail = 'w '.repeat(125_000)
     const a = timed('Bash', `nice ${'-n x '.repeat(63)}y ${tail}`)
-    const plain = timed('Bash', `echo ${tail}`)
+    const plain = timed('Bash', `echo ${tail}`, ctx, 3)
     expect(a.r).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
-    expect(a.ms, `${a.ms.toFixed(1)} ms with candidates, ${plain.ms.toFixed(1)} ms plain`).toBeLessThan(3 * plain.ms + 250)
+    // About 1.4 x plain here (0.38 s against 0.26 s); 5.6 s (21 x plain) before the budget. K = 8 keeps both margins.
+    const bound = relativeBound(plain.ms, 8, 500)
+    expect(a.ms, `${a.ms.toFixed(1)} ms with candidates, ${plain.ms.toFixed(1)} ms plain, bound ${bound.toFixed(0)} ms`).toBeLessThan(bound)
   })
   it('refuses work past the budget even with few candidates and no nesting', () => {
     // Nine readings of 20,000 words are more than eight times the command's words.
@@ -3734,20 +3753,23 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     expect(checkSelfControlDenial('Bash', { command: "env -iu X -S 'node x.js'" }, ctx)).toBeNull()
   })
 
-  it('gives stdbuf its own value options and guards a long $ program word (review 2026-12, round 3)', () => {
+  it('gives stdbuf its own value options and guards a long $ program word (review 2026-12, round 3)', { timeout: 60_000 }, () => {
     expect(checkSelfControlDenial('Bash', { command: 'stdbuf -oL make security' }, ctx)).toBeNull()
     expect(checkSelfControlDenial('Bash', { command: 'stdbuf -o L security dump-keychain' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(checkSelfControlDenial('Bash', { command: 'stdbuf -oL orgai status' }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
-    const t0 = performance.now()
-    checkSelfControlDenial('Bash', { command: `\$${'{a,b}'.repeat(50_000)} x` }, ctx)
-    expect(performance.now() - t0).toBeLessThan(3_000)
+    const dollar = `\$${'{a,b}'.repeat(50_000)} x`
+    const base = baselineMs('Bash', dollar.length)
+    const ms = timed('Bash', dollar).ms
+    // The guard refuses it in a few ms; the quadratic reading it replaced took 2.6 s (about 9 x a plain command here).
+    const bound = relativeBound(base, 5, 1_000)
+    expect(ms, `${ms.toFixed(1)} ms, baseline ${base.toFixed(1)} ms, bound ${bound.toFixed(0)} ms`).toBeLessThan(bound)
   })
 
-  it('reads hostile texts at the size limit within a bound (review 2026-12, B1-B6)', { timeout: 120_000 }, () => {
+  it('reads hostile texts at the size limit within a bound (review 2026-12, B1-B6)', { timeout: 240_000 }, () => {
     // Before this change, measured on the author's machine (Windows, Node 22.22): B1 67 s, B2 5.0 s, B3 4.1 s, B4 17.8 s
     // (the repeated `${a/b/` 7.7 s), B5 31 s, B6 (stripDataHeredocs alone) 220 s; see docs/agent-notes/cli-host.md. Each
-    // now answers in under 0.8 s there; the bound is a loose multiple so a slow runner does not fail it.
-    const BOUND_MS = 3_000
+    // now answers in under 0.8 s there. The bound is relative to a plain command of the same length measured here and now
+    // (see relativeBound above): K = 10 x baseline, B3 13 x, floor 1 s.
     const win: SelfControlContext = { ...ctx, platform: 'win32' }
     const cases: [string, string, SelfControlContext, string | null | 'any'][] = [
       ['B1 open brace and commas', `echo {${','.repeat(262_000)}`, ctx, 'any'],
@@ -3762,11 +3784,13 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     ]
     for (const [name, command, c, expected] of cases) {
       expect(command.length, name).toBeLessThanOrEqual(256 * 1024)
-      const t0 = performance.now()
-      const r = checkSelfControlDenial(name.startsWith('B3') ? 'PowerShell' : 'Bash', { command }, c)
-      const ms = performance.now() - t0
+      const tool = name.startsWith('B3') ? 'PowerShell' : 'Bash'
+      const base = baselineMs(tool, command.length, c)
+      const { ms, r } = timed(tool, command, c)
       if (expected !== 'any') expect(r, name).toBe(expected)
-      expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(BOUND_MS)
+      // B3 (the `set-item` regex) is only 13.6 x a plain command before the fix and 2.6 x after: its K is the widest that still fails.
+      const bound = relativeBound(base, name.startsWith('B3') ? 13 : 10, 1_000)
+      expect(ms, `${name}: ${ms.toFixed(0)} ms, baseline ${base.toFixed(0)} ms, bound ${bound.toFixed(0)} ms`).toBeLessThan(bound)
     }
     // B6 directly: a text longer than the scan reads is left whole at once, and many here-document starts are read fast.
     for (const [name, text] of [
@@ -3775,10 +3799,21 @@ describe('candidate readings: work budget and candidates of candidates (review 2
       ['B6 here-documents in one $( after a long command', `git commit ${'x '.repeat(64_000)}-m "$(${'\ncat <<A\nA'.repeat(10_000)}`],
       ['B6 here-documents in one $( after a 600 KB command', `git commit ${'x '.repeat(300_000)}-m "$(${'\ncat <<A\nA'.repeat(40_000)}`]
     ] as const) {
-      const t0 = performance.now()
-      stripDataHeredocs(text)
-      const ms = performance.now() - t0
-      expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(BOUND_MS)
+      // The baseline is the same strip on a plain command of the same length (0.1 to 0.2 ms: below the floor, which then
+      // decides). These take 0 to 30 ms here; before the fix 62 s to 1,161 s.
+      const bestOf = (runs: number, text: string): number => {
+        let m = Infinity
+        for (let k = 0; k < runs; k++) {
+          const t0 = performance.now()
+          stripDataHeredocs(text)
+          m = Math.min(m, performance.now() - t0)
+        }
+        return m
+      }
+      const base = bestOf(3, `echo ${'x '.repeat(Math.ceil(text.length / 2))}`)
+      const ms = bestOf(2, text)
+      const bound = relativeBound(base, 10, 1_000)
+      expect(ms, `${name}: ${ms.toFixed(0)} ms, baseline ${base.toFixed(1)} ms, bound ${bound.toFixed(0)} ms`).toBeLessThan(bound)
     }
   })
 
