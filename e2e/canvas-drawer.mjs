@@ -6,7 +6,7 @@
 // themes, 1024x640 and 1600x1000, keyboard paths. Screenshots: e2e/shots/canvas-drawer-*.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, finish, launch, makeFixtureRepo, sleep, t } from './lib.mjs'
+import { TMP, check, cleanup, createProject, finish, launch, makeFixtureRepo, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E canvas drawer (orgai test)'
@@ -79,7 +79,13 @@ try {
   const moreBtn = page.locator(`.side-run-details ${T('run-meta-more')}`)
   if (!/\d+ agents?/.test(line) && (await moreBtn.isVisible().catch(() => false))) {
     await moreBtn.click()
-    folded = (await page.locator(T('run-meta-more-panel')).innerText().catch(() => '')).replace(/\s+/g, ' ')
+    // The panel is always in the DOM but its rows mount only once the popover is open (the toggle event, a task after the
+    // click), and innerText of a closed panel is ''. The Windows CI run read it in that gap (CI run 47575680741), so wait
+    // for the open panel and for its rows, not a sleep.
+    const morePanel = page.locator(T('run-meta-more-panel'))
+    await morePanel.waitFor({ state: 'visible', timeout: t(5000) })
+    await until(async () => /\d+ agents?/.test(await morePanel.innerText()), 5000, 100)
+    folded = (await morePanel.innerText().catch(() => '')).replace(/\s+/g, ' ')
     await page.keyboard.press('Escape')
     await sleep(200)
   }

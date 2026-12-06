@@ -675,8 +675,27 @@ export async function showFinishedAgents(page, show = true) {
     try {
       const panel = await openViewMenu(page)
       const fold = panel.getByRole('switch', { name: 'Hide finished agents' })
-      if ((await fold.count()) === 0) {
-        lastError = 'the View menu has no Hide finished agents switch (yet)'
+      // The panel's rows mount a task after it opens (the popover's toggle event sets React state), so a count taken the
+      // moment the panel is visible can read an empty panel, and the Escape below then closed it before its rows rendered,
+      // on every pass (CI Windows run 47575680741: three scripts, 45 s each, "no switch (yet)"). Wait for the switch on the
+      // open panel; only a panel that stays without it for a while is "no switch yet", and what it showed is recorded.
+      const there = await fold.waitFor({ state: 'attached', timeout: t(2500) }).then(() => true, () => false)
+      if (!there) {
+        const shown = await page
+          .evaluate(() => {
+            const p = document.querySelector('.run-body [data-testid=canvas-style-popover]')
+            const body = document.querySelector('.run-body')
+            return {
+              panel: (p?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160),
+              open: p?.matches(':popover-open') ?? null,
+              layout: body?.getAttribute('data-layout') ?? null,
+              dock: body?.getAttribute('data-dock') ?? null,
+              drawerCollapsed: document.querySelector('[data-testid=canvas-drawer-toggle]')?.getAttribute('aria-expanded') === 'false',
+              window: `${window.innerWidth}x${window.innerHeight}`
+            }
+          })
+          .catch(() => ({}))
+        lastError = `the View menu has no Hide finished agents switch (yet) ${JSON.stringify(shown)}`
         await page.keyboard.press('Escape')
         return false
       }
@@ -724,6 +743,8 @@ export async function openViewMenu(page) {
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click()
   const panel = page.locator('.run-body [data-testid=canvas-style-popover]')
   await panel.waitFor({ state: 'visible', timeout: t(5000) })
+  // Visible is the platform popover; the rows are React's, mounted a task later (Popover: the toggle event sets `open`).
+  await panel.locator(':scope > *').first().waitFor({ state: 'attached', timeout: t(5000) })
   return panel
 }
 
