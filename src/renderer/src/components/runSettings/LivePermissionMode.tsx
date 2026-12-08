@@ -63,6 +63,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
   const [note, setNote] = useState<Note | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const alive = useRef(true)
+  const interrupting = useRef(false)
   useEffect(() => {
     alive.current = true
     return () => {
@@ -141,7 +142,9 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
   }
 
   const interruptAndChange = async (): Promise<void> => {
-    if (!note || pending) return
+    // The ref is set synchronously: `pending` lags a render, so a double click would send two interrupts.
+    if (!note || pending || interrupting.current) return
+    interrupting.current = true
     const target = note.mode
     // The baseline the choice was confirmed (or needed no confirmation) against; asked again when the run's mode moved.
     let covered = note.covered
@@ -205,6 +208,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
       setNote({ tone: 'refused', message, status: run.status, mode: target, covered, seen: inForce, canInterrupt: !interrupted })
       setAnnouncement(message)
     } finally {
+      interrupting.current = false
       if (alive.current) setPending(false)
       focusChip()
     }

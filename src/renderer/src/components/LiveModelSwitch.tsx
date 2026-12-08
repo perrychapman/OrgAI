@@ -32,6 +32,8 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   const epoch = useRef(0)
   const region = useRef<HTMLSpanElement>(null)
   const confirming = useRef(false)
+  // True from the start of a switch until it settles (a ref: `busy` state lags a render behind a double click).
+  const inflight = useRef(false)
   const reopening = useRef(false)
   const focusSearch = useCallback((node: HTMLInputElement | null) => {
     if (!node) return
@@ -66,17 +68,30 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   /** Choosing a model applies it: there is no staged selection and no apply button (docs/design/assistants-ui.md). */
   const apply = async (selected: ProviderModel, close: () => void): Promise<void> => {
     // `confirming` also covers the interrupt question below, so a double click or a key repeat asks once.
-    if (busy || confirming.current) return
+    if (busy || confirming.current || inflight.current) return
     if (selected.id === applied?.model && selected.connection === applied.connection) {
       close()
       requestAnimationFrame(focusTrigger)
       return
     }
+    // Set synchronously: `busy` lags a render, so a double click would start a second switch.
+    inflight.current = true
+    try {
+      await applyChosen(selected, close)
+    } finally {
+      inflight.current = false
+    }
+  }
+
+  const applyChosen = async (selected: ProviderModel, close: () => void): Promise<void> => {
     const key = modelKey(selected.connection, selected.id)
     const requiresHandoff = handoffFor === key
     const handoff = !nextMessage && (requiresHandoff || needsModelHandoff(run, selected))
     setError('')
     let stopped = false
+    // True once the user accepted a dialog that interrupts the reply or ends the session: the modal dismissed the picker,
+    // so a later failure must bring it back and say so.
+    let interrupted = false
     const operation = epoch.current
     const reopen = (): void => {
       if (epoch.current !== operation) return
@@ -95,6 +110,7 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
         confirming.current = false
       }
       if (!accepted) return reopen()
+      interrupted = true
     }
     setBusy(true)
     try {
@@ -105,9 +121,14 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
           // A native modal dismisses sibling auto popovers. This deliberate transition
           // keeps the captured operation; ordinary Escape/light dismiss still cancels it.
           confirming.current = true
-          const accepted = await confirm({ title: MODEL_HANDOFF_TITLE, body: MODEL_HANDOFF_BODY, confirmLabel: 'End session and select model', confirmTestId: 'live-model-confirm' })
-          confirming.current = false
+          let accepted = false
+          try {
+            accepted = await confirm({ title: MODEL_HANDOFF_TITLE, body: MODEL_HANDOFF_BODY, confirmLabel: 'End session and select model', confirmTestId: 'live-model-confirm' })
+          } finally {
+            confirming.current = false
+          }
           if (!accepted) reopen()
+          else interrupted = true
           return accepted
         },
         api: {
@@ -132,8 +153,11 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
       const record = await window.orgai.runs.get(run.id).catch(() => null)
       if (epoch.current !== operation) return
       if (record) { onRunChanged(record.summary); stopped ||= !modelSessionEnded(run) && modelSessionEnded(record.summary) }
-      setError(`${stopped ? 'The session ended, but the model was not selected. ' : ''}${message(e)}`)
-      if (handoff) reopen()
+      const failure = `${stopped ? 'The session ended, but the model was not selected. ' : ''}${message(e)}`
+      setError(failure)
+      // The status region says it too: the picker may be closed, and an alert in an unmounted popover is never announced.
+      setAnnouncement(failure)
+      if (handoff || interrupted) reopen()
     } finally { setBusy(false) }
   }
 

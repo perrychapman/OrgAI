@@ -311,10 +311,23 @@ try {
       await view.getByRole('button', { name: 'Cancel', exact: true }).click()
       await view.locator('[data-testid=live-model-search]').waitFor({ timeout: t(10000) })
       check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'running', 'cancelling the interrupt confirmation leaves the reply running')
+      // A failure after the accepted interrupt: the modal dismissed the picker, so the picker must come back with the error
+      // and the status region must say it too (the reply is already interrupted; a silent failure leaves the user guessing).
+      await app.evaluate(({ ipcMain }) => {
+        const handlers = ipcMain._invokeHandlers
+        const originalSwitch = handlers.get('runs:switchModel')
+        globalThis.modelInterruptGate = { originalSwitch }
+        handlers.set('runs:switchModel', async () => { throw new Error('Injected interrupt failure') })
+      })
       await option(held.next, held.connection).focus()
       await view.keyboard.press('Enter')
       await view.locator('[data-testid=live-model-interrupt-confirm]').click()
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'idle', run.id)
+      await view.locator('[data-testid=live-model-error]').filter({ hasText: 'Injected interrupt failure' }).waitFor({ state: 'visible', timeout: t(60_000) })
+      check(await view.locator('[data-testid=live-model-picker]').isVisible() && (await view.locator('[data-testid=live-model-status]').innerText()).includes('Injected interrupt failure'), 'a failure after an accepted interrupt reopens the picker with the error and says it in the status region')
+      await app.evaluate(({ ipcMain }) => ipcMain._invokeHandlers.set('runs:switchModel', globalThis.modelInterruptGate.originalSwitch))
+      // Explicit recovery: the run is idle now, so choosing again applies at once.
+      await option(held.next, held.connection).click()
       // The switch closes the picker once the run is idle and main has applied the model (a bounded wait of 100 reads inside
       // performModelSwitch). If it stays open say why (the line it shows, the run's status and selection), so a slow runner's
       // failure is a finding and not a bare timeout (macOS CI 2026-11-24: 30 s, no reason kept).
@@ -339,6 +352,19 @@ try {
     check(true, `${kind} next reply uses selected model`)
     if (kind === 'chat') {
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'idle', run.id)
+      // A double click (two clicks in one task, before any render) sends exactly one switch.
+      const rapid = await openPicker(primary)
+      await app.evaluate(({ ipcMain }) => {
+        const handlers = ipcMain._invokeHandlers
+        const originalSwitch = handlers.get('runs:switchModel')
+        globalThis.modelDoubleGate = { originalSwitch, switches: 0 }
+        handlers.set('runs:switchModel', async (...args) => { globalThis.modelDoubleGate.switches++; return originalSwitch(...args) })
+      })
+      await option(rapid.next, rapid.connection).evaluate((el) => { el.click(); el.click() })
+      await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden', timeout: t(30_000) })
+      await view.waitForFunction(() => document.querySelector('[data-testid=live-model-switch]')?.getAttribute('aria-busy') === 'false')
+      check(await app.evaluate(() => globalThis.modelDoubleGate.switches === 1), 'a double click on a model sends exactly one switch')
+      await app.evaluate(({ ipcMain }) => ipcMain._invokeHandlers.set('runs:switchModel', globalThis.modelDoubleGate.originalSwitch))
       const before = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
       const handoff = await openPicker(alternative)
       const next = handoff.next
@@ -352,6 +378,14 @@ try {
       await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
       check((await view.locator(`[data-testid=live-model-choice][aria-pressed=true]`).getAttribute('value')) === before.summary.modelSelection.model, 'confirmation Cancel keeps the applied model marked')
       check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'idle', 'confirmation Cancel leaves session live')
+      // A double click on a handoff model opens one dialog; Cancel then reopens the picker as before.
+      await option(next, alternative).evaluate((el) => { el.click(); el.click() })
+      await view.locator('[data-testid=live-model-confirm]').waitFor({ timeout: t(30_000) })
+      await sleep(300)
+      check((await view.locator('[data-testid=live-model-confirm]').count()) === 1, 'a double click on a handoff model opens one confirmation')
+      await view.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await view.locator('[data-testid=live-model-search]').waitFor()
+      await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
       // Fail apply after a successful stop; recovery must keep selection and never stop twice.
       await app.evaluate(({ ipcMain }) => {
         const handlers = ipcMain._invokeHandlers
@@ -364,7 +398,7 @@ try {
       await option(next, alternative).click()
       await view.locator('[data-testid=live-model-confirm]').click()
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'finished', run.id)
-      await view.getByText('The session ended, but the model was not selected.', { exact: false }).waitFor()
+      await view.locator('[data-testid=live-model-error]').filter({ hasText: 'The session ended, but the model was not selected.' }).waitFor()
       await view.screenshot({ path: 'e2e/shots/model-switch-partial-failure.png' })
       await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
       check((await view.locator('[data-testid=live-model-picker]').isVisible()) && (await option(next, alternative).count()) === 1, 'partial failure reopens the picker with the error, so recovery is explicit')

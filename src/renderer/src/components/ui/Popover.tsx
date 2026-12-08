@@ -155,11 +155,15 @@ export function Popover({
     const focusIn = (): void => {
       if (!el.matches(':popover-open')) return retry()
       if (el.contains(document.activeElement) && document.activeElement !== el) return
+      // A disabled control (or one inside a disabled fieldset) cannot take focus: fall through to the next target.
+      const canFocus = (node: HTMLElement): boolean => !node.matches(':disabled')
+      const first = (selector: string): HTMLElement | undefined =>
+        Array.from(el.querySelectorAll<HTMLElement>(selector)).find(canFocus)
       const target =
-        el.querySelector<HTMLElement>('input[type=search]') ??
-        el.querySelector<HTMLElement>('input[type=radio]:checked') ??
-        el.querySelector<HTMLElement>('[data-popover-focus="true"]') ??
-        el.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ??
+        first('input[type=search]') ??
+        first('input[type=radio]:checked') ??
+        first('[data-popover-focus="true"]') ??
+        first('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ??
         el
       target.focus()
       if (!el.contains(document.activeElement)) retry()
