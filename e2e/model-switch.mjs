@@ -69,27 +69,44 @@ async function open(run) {
     for (const type of ['beforetoggle', 'toggle', 'focusin', 'focusout', 'keydown', 'click']) document.addEventListener(type, record, true)
   })
 }
-async function choose(connection) {
+/** Open the picker with the keyboard and find a model (on `connection`) other than the one in use. Nothing is chosen yet. */
+async function openPicker(connection) {
   await viewShowsMainStatus()
-  const before = await view.locator('[data-testid=live-model-change]').getAttribute('title')
   const trigger = view.locator('[data-testid=live-model-change]')
   await trigger.focus()
   await view.keyboard.press('Enter')
   await view.waitForFunction(() => document.activeElement?.matches('[data-testid=live-model-search]'))
   await view.locator('[data-testid=live-model-choice]').first().waitFor({ timeout: t(15000) })
-  connection ||= await view.evaluate(() => document.querySelector('[data-testid=live-model-choice]:checked')?.dataset.connection)
-  const adapter = await view.evaluate(() => document.querySelector('[data-testid=live-model-choice]:checked')?.dataset.adapter)
+  const marked = '[data-testid=live-model-choice][aria-pressed=true]'
+  connection ||= await view.evaluate((sel) => document.querySelector(sel)?.dataset.connection, marked)
+  const adapter = await view.evaluate((sel) => document.querySelector(sel)?.dataset.adapter, marked)
   const select = view.locator(`[data-testid=live-model-choice]${connection ? `[data-connection="${connection}"]` : ''}${adapter ? `[data-adapter="${adapter}"]` : ''}`)
   await select.first().waitFor({ timeout: t(15000) })
-  const current = await view.evaluate(() => document.querySelector('[data-testid=live-model-choice]:checked')?.value)
-  const values = await select.evaluateAll((options) => options.filter((o) => !o.disabled).map((o) => o.value))
+  const current = await view.evaluate((sel) => document.querySelector(sel)?.value, marked)
+  const values = await select.evaluateAll((options) => options.map((o) => o.value))
   const next = values.find((value) => value !== current)
   if (!next) throw new Error('Mock catalog needs two selectable models')
-  await view.locator(`[data-testid=live-model-choice][value="${next}"]${connection ? `[data-connection="${connection}"]` : ''}`).first().check()
-  check((await view.locator('[data-testid=live-model-change]').getAttribute('title')) === before, 'pending choice does not replace applied model')
-  check(await view.locator('[data-testid=live-model-pending]').isVisible(), 'pending choice is explicitly labeled')
+  check(await view.locator('[data-testid=live-model-pending]').isVisible(), 'the picker says what choosing a model does')
+  return { next, connection }
+}
+/** The option for `next` (on `connection`). A click on it applies the model; the arrow keys only move focus. */
+const option = (next, connection) => view.locator(`[data-testid=live-model-choice][value="${next}"]${connection ? `[data-connection="${connection}"]` : ''}`).first()
+/** Open the picker and click a different model on `connection`: the one step that used to be "select, then Use model". */
+async function choose(connection) {
+  const { next, connection: where } = await openPicker(connection)
+  await option(next, where).click()
   return next
 }
+/** The live settings row's height, the nodes in its flex flow that are not chips, and each chip's offset in the scrollable row. */
+const rowGeometry = () => view.evaluate(() => {
+  const row = document.querySelector('[data-testid=run-settings][data-surface=live]')
+  const box = row.getBoundingClientRect()
+  return {
+    height: Math.round(box.height),
+    strays: [...row.children].filter((c) => c.matches('dialog, [role=status], p, .run-settings-note')).length,
+    chips: [...row.children].map((c) => `${c.className.split(' ')[0]}@${Math.round(c.getBoundingClientRect().left - box.left + row.scrollLeft)}`)
+  }
+})
 async function rapidReopen() {
   // One browser task guarantees Chromium coalesces the two native transitions
   // into a single open -> open toggle. Do not wait for React's closed state.
@@ -115,7 +132,7 @@ try {
     const explained = view.getByText('No connection is connected.', { exact: false })
     const listed = view.locator('[data-testid=live-model-choice]').first()
     await explained.or(listed).first().waitFor({ timeout: t(30000) })
-    if (await explained.isVisible()) check(await view.locator('[data-testid=live-model-apply]').isDisabled(), 'offline selection explains unavailable connection and disables Apply')
+    if (await explained.isVisible()) check((await view.locator('[data-testid=live-model-choice]').count()) === 0, 'offline selection explains unavailable connection and offers no model to apply')
     else log('SKIP offline explanation: this machine lists models without a connected connection')
     await view.keyboard.press('Escape')
     await page.evaluate((id) => window.orgai.runs.stop(id), offline.id)
@@ -136,7 +153,6 @@ try {
   await open(initialQuick)
   await view.locator('.composer textarea').fill('Keep initial conversation draft.')
   const initialChoice = await choose(alternative)
-  await view.locator('[data-testid=live-model-apply]').click()
   await view.locator('[data-testid=live-model-confirm]').click()
   await page.waitForFunction(async ({ id, connection, model }) => { const record = await window.orgai.runs.get(id); return record.summary.modelSelection?.connection === connection && record.summary.modelSelection?.model === model }, { id: initialQuick.id, connection: alternative, model: initialChoice })
   await sleep(1200)
@@ -168,17 +184,21 @@ try {
       await page.evaluate(async (theme) => { const settings = await window.orgai.settings.get(); await window.orgai.settings.set({ ...settings, appearance: { ...settings.appearance, theme } }) }, theme)
       const draft = view.locator('.composer textarea').first()
       await draft.fill('Keep this unsent message while changing models.')
-      const next = await choose(primary)
+      const rowBefore = await rowGeometry()
+      const { next, connection: pickerConnection } = await openPicker(primary)
       const bounds = await view.locator('[data-testid=live-model-picker]').boundingBox()
       check(bounds.y >= 0 && bounds.y + bounds.height <= height, `${kind} expanded picker bounded ${width} ${theme}`)
+      check((await view.locator('[data-testid=live-model-apply], [data-testid=live-model-cancel]').count()) === 0, `${kind} the picker has no apply or cancel button ${width} ${theme}`)
       await view.screenshot({ path: `e2e/shots/model-switch-picker-${kind}-${width}-${theme}.png` })
-      const apply = view.locator('[data-testid=live-model-apply]')
-      await apply.focus()
+      // Enter on a focused option applies it (a native button); arrowing to it only moved focus.
+      await option(next, pickerConnection).focus()
       await view.keyboard.press('Enter')
       await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
       await view.waitForFunction((next) => document.querySelector('[data-testid=live-model-change]')?.title.includes(next), next)
       check((await view.locator('[data-testid=live-model-change]').getAttribute('title')).includes(next), `${kind} applied selection ${width} ${theme}`)
       check(await view.locator('[data-testid=live-model-change]').evaluate((el) => el === document.activeElement), `${kind} returns keyboard focus ${width} ${theme}`)
+      const rowAfter = await rowGeometry()
+      check(rowAfter.height === rowBefore.height && rowAfter.strays === 0, `${kind} (a) the settings row keeps its height and holds only chips after a model change ${width} ${theme}`, `${JSON.stringify(rowBefore)} -> ${JSON.stringify(rowAfter)}`)
       const persisted = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
       check(persisted.summary.modelSelection.model === next && persisted.transcript.length > 0, `${kind} persists model and transcript ${width} ${theme}`)
       check((await draft.inputValue()) === 'Keep this unsent message while changing models.', `${kind} retains unsent draft ${width} ${theme}`)
@@ -186,6 +206,15 @@ try {
       await view.screenshot({ path: `e2e/shots/model-switch-${kind}-${width}-${theme}.png` })
     }
     if (kind === 'chat') {
+      // (a) The row after the model changes is the row of a fresh mount: reopen the run at the same size and compare.
+      const rowLive = await rowGeometry()
+      await open(run)
+      await app.evaluate(({ BrowserWindow }, { id }) => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes(id)).setContentSize(1600, 1000), { id: run.id })
+      await sleep(600)
+      const rowRemount = await rowGeometry()
+      check(rowLive.height === rowRemount.height && JSON.stringify(rowLive.chips) === JSON.stringify(rowRemount.chips), '(a) after model changes the row has the height and chip offsets of the reopened run', `${JSON.stringify(rowLive)} vs ${JSON.stringify(rowRemount)}`)
+      // The reopened window starts with an empty composer: put the draft the later checks look for back.
+      await view.locator('.composer textarea').first().fill('Keep this unsent message while changing models.')
       await view.locator('[data-testid=live-model-change]').click()
       const search = view.locator('[data-testid=live-model-search]')
       await search.waitFor()
@@ -218,20 +247,32 @@ try {
       })
       await view.locator('[data-testid=live-model-change]').click()
       await view.getByText('(not in the available catalog)', { exact: false }).waitFor()
-      check(await view.locator('[data-testid=live-model-apply]').isDisabled(), 'empty fresh catalog cannot apply stale cached choice')
+      check((await view.locator('[data-testid=live-model-choice]').count()) === 0, 'empty fresh catalog offers no stale cached choice to apply')
       check((await view.locator('[data-testid=live-model-change]').getAttribute('title')).includes(run.modelSelection.model), 'unavailable catalog retains exact current id')
       await view.keyboard.press('Escape')
       await app.evaluate(({ ipcMain }) => ipcMain._invokeHandlers.set('models:list', globalThis.modelCatalogOriginal))
-      await choose(primary)
-      const radio = view.locator('[data-testid=live-model-choice]:checked')
-      const radioBefore = await radio.inputValue()
-      await radio.focus()
+      await openPicker(primary)
+      const marked = view.locator('[data-testid=live-model-choice][aria-pressed=true]')
+      const markedBefore = await marked.getAttribute('value')
+      const titleBefore = await view.locator('[data-testid=live-model-change]').getAttribute('title')
+      await marked.focus()
+      await view.keyboard.press('Home')
+      const identity = () => view.evaluate(() => `${document.activeElement?.getAttribute('data-connection')}/${document.activeElement?.getAttribute('value')}`)
+      const first = await identity()
       await view.keyboard.press('ArrowDown')
-      check(await view.locator('[data-testid=live-model-choice]:checked').inputValue() !== radioBefore, 'native radio group responds to arrow keys')
-      await view.locator('[data-testid=live-model-cancel]').click()
+      check((await view.evaluate(() => document.activeElement?.matches('[data-testid=live-model-choice]'))) && (await identity()) !== first, 'ArrowDown moves focus to the next model')
+      await view.keyboard.press('ArrowDown')
+      await view.keyboard.press('ArrowUp')
+      check((await view.locator('[data-testid=live-model-choice][aria-pressed=true]').getAttribute('value')) === markedBefore && (await view.locator('[data-testid=live-model-change]').getAttribute('title')) === titleBefore, 'arrowing through models changes nothing')
+      check((await view.locator('[data-testid=live-model-confirm]').count()) === 0 && (await view.locator('[data-testid=live-model-picker]').isVisible()), 'arrowing through models opens no dialog and keeps the picker open')
+      await view.locator('[data-testid=live-model-search]').focus()
+      await view.keyboard.type('a')
+      check((await view.locator('[data-testid=live-model-change]').getAttribute('title')) === titleBefore, 'typing in the search only filters')
+      await view.keyboard.press('Escape')
+      await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
       // Dismiss and reopen while the pre-action read is pending: the captured operation must cancel.
       for (const dismissal of ['Escape', 'coalesced native close/reopen']) {
-        await choose(primary)
+        const target = await openPicker(primary)
         await app.evaluate(({ ipcMain }) => {
           const handlers = ipcMain._invokeHandlers
           const originalGet = handlers.get('runs:get'), originalSwitch = handlers.get('runs:switchModel')
@@ -239,7 +280,7 @@ try {
           handlers.set('runs:get', async (...args) => { if (!gate.captured) { gate.captured = true; await new Promise((resolve) => { gate.release = resolve }) }; return originalGet(...args) })
           handlers.set('runs:switchModel', async (...args) => { gate.switches++; return originalSwitch(...args) })
         })
-        await view.locator('[data-testid=live-model-apply]').click()
+        await option(target.next, target.connection).click()
         for (let i = 0; i < 50 && !await app.evaluate(() => globalThis.modelDismissGate.captured); i++) await sleep(20)
         if (dismissal === 'Escape') {
           await view.keyboard.press('Escape')
@@ -252,17 +293,27 @@ try {
         check(await app.evaluate(() => globalThis.modelDismissGate.switches === 0), `${dismissal}: dismissed pending operation never changes reopened picker selection`)
         check(await view.locator('[data-testid=live-model-error]').textContent() === '', `${dismissal}: dismissed operation does not overwrite reopened picker error`)
         await app.evaluate(({ ipcMain }) => { const gate = globalThis.modelDismissGate; ipcMain._invokeHandlers.set('runs:get', gate.originalGet); ipcMain._invokeHandlers.set('runs:switchModel', gate.originalSwitch) })
-        await view.locator('[data-testid=live-model-cancel]').click()
+        await view.keyboard.press('Escape')
+        await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
       }
-      await choose(primary)
+      const held = await openPicker(primary)
       // The token holds the mock's turn running until the interrupt below releases it. Without it the turn ended after a mock
       // delay of its own and a slow renderer pressed "Interrupt and switch" on a run that had gone idle in between
       // ("The session state changed (running to idle)", the picker stays open: macOS CI 2026-11-24).
       await page.evaluate((id) => window.orgai.runs.send({ runId: id, text: `${'A long reply to interrupt. '.repeat(200)} [mock:model-switch-hold]` }), run.id)
-      const interrupt = view.locator('[data-testid=live-model-apply]')
-      await interrupt.filter({ hasText: 'Interrupt and switch' }).waitFor()
-      await interrupt.focus()
+      // The picker (open since before the reply began) now knows the run is replying: wait for that, then choose.
+      await view.waitForFunction(() => document.querySelector('[data-testid=live-model-switch]')?.getAttribute('data-run-status') === 'running', undefined, { timeout: t(15000) })
+      check((await view.locator('[data-testid=live-model-pending]').innerText()).includes('interrupts'), 'a replying run says that choosing a model interrupts it')
+      // Choosing while the reply runs asks once; Cancel keeps the reply, the model and the picker.
+      await option(held.next, held.connection).click()
+      await view.locator('[data-testid=live-model-interrupt-confirm]').waitFor({ timeout: t(10000) })
+      check((await view.locator('[data-testid=live-model-interrupt-confirm]').count()) === 1, 'choosing a model during a reply opens one interrupt confirmation')
+      await view.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await view.locator('[data-testid=live-model-search]').waitFor({ timeout: t(10000) })
+      check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'running', 'cancelling the interrupt confirmation leaves the reply running')
+      await option(held.next, held.connection).focus()
       await view.keyboard.press('Enter')
+      await view.locator('[data-testid=live-model-interrupt-confirm]').click()
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'idle', run.id)
       // The switch closes the picker once the run is idle and main has applied the model (a bounded wait of 100 reads inside
       // performModelSwitch). If it stays open say why (the line it shows, the run's status and selection), so a slow runner's
@@ -289,16 +340,17 @@ try {
     if (kind === 'chat') {
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'idle', run.id)
       const before = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
-      const next = await choose(alternative)
+      const handoff = await openPicker(alternative)
+      const next = handoff.next
       check(await view.locator(`[data-testid=live-model-choice][value="${next}"]`).count() >= 2, 'duplicate model ids retain separate connection identities')
-      await view.locator('[data-testid=live-model-apply]').focus()
+      await option(next, alternative).focus()
       await view.keyboard.press('Enter')
       await view.locator('[data-testid=live-model-confirm]').waitFor({ timeout: t(30_000) }).catch((error) => whyStuck('handoff confirmation never appeared', error))
       await view.screenshot({ path: 'e2e/shots/model-switch-handoff-confirmation.png' })
       await view.getByRole('button', { name: 'Cancel', exact: true }).click()
       await view.locator('[data-testid=live-model-search]').waitFor()
       await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
-      check(await view.locator(`[data-testid=live-model-choice][data-connection="${alternative}"][value="${next}"]`).isChecked(), 'confirmation Cancel retains pending selection')
+      check((await view.locator(`[data-testid=live-model-choice][aria-pressed=true]`).getAttribute('value')) === before.summary.modelSelection.model, 'confirmation Cancel keeps the applied model marked')
       check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'idle', 'confirmation Cancel leaves session live')
       // Fail apply after a successful stop; recovery must keep selection and never stop twice.
       await app.evaluate(({ ipcMain }) => {
@@ -309,14 +361,14 @@ try {
         handlers.set('runs:stop', async (...args) => { globalThis.modelFailureGate.stops++; return originalStop(...args) })
         handlers.set('runs:switchModel', async (...args) => { if (++globalThis.modelFailureGate.switches === 1) throw new Error('Injected apply failure'); return originalSwitch(...args) })
       })
-      await view.locator('[data-testid=live-model-apply]').click()
+      await option(next, alternative).click()
       await view.locator('[data-testid=live-model-confirm]').click()
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'finished', run.id)
       await view.getByText('The session ended, but the model was not selected.', { exact: false }).waitFor()
       await view.screenshot({ path: 'e2e/shots/model-switch-partial-failure.png' })
       await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
-      check(await view.locator(`[data-testid=live-model-choice][data-connection="${alternative}"][value="${next}"]`).isChecked(), 'partial failure reopens picker retaining pending connection/model')
-      await view.locator('[data-testid=live-model-apply]').click()
+      check((await view.locator('[data-testid=live-model-picker]').isVisible()) && (await option(next, alternative).count()) === 1, 'partial failure reopens the picker with the error, so recovery is explicit')
+      await option(next, alternative).click()
       await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
       await view.waitForFunction((next) => document.querySelector('[data-testid=live-model-change]')?.title.includes(next), next)
       check(await app.evaluate(() => globalThis.modelFailureGate.stops === 1 && globalThis.modelFailureGate.switches === 2), 'explicit apply recovery does not stop a second time')
@@ -343,7 +395,6 @@ try {
     await open(run)
     const before = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
     const next = await choose(alternative)
-    await view.locator('[data-testid=live-model-apply]').click()
     await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
     check((await view.locator('[data-testid=live-model-change]').getAttribute('title')).includes(next), `${marker} selected recovery model`)
     const successor = await page.evaluate(({ id }) => window.orgai.runs.continue({ runId: id, text: 'Continue the same conversation.' }), { id: run.id })

@@ -1,5 +1,5 @@
-import type { ReactElement } from 'react'
-import { useCallback, useEffect, useId, useState } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ConnectionId, ConnectionInfo, ProviderModel } from '@shared/types'
 import { Button } from '../ui/Button'
 import { connectionLabel } from '../../lib/connectionLabel'
@@ -74,8 +74,9 @@ export function focusSearchWhenOpen(node: HTMLInputElement, valid: () => boolean
 }
 
 /**
- * Search box plus the radio list of models grouped by connection (friendly label, exact id under it), with the loading,
- * empty and retry states. It holds no selection logic: the caller owns `choice` (a modelKey) and what choosing means.
+ * Search box plus the list of models grouped by connection (friendly label, exact id under it), with the loading,
+ * empty and retry states. Each model is a native button (aria-pressed marks `choice`); the arrow keys and typing only move
+ * focus, and a click (or Enter / Space) calls `onChoose`, which applies it. The caller owns what choosing means.
  * Test ids: `${testIdPrefix}-search`, `-list`, `-choice` (value = model id, data-connection, data-adapter).
  */
 export function ModelPickerList({
@@ -96,7 +97,7 @@ export function ModelPickerList({
   catalog: ModelCatalog
   query: string
   onQuery: (value: string) => void
-  /** modelKey(connection, model) of the checked radio; '' when none. */
+  /** modelKey(connection, model) of the model marked as in use; '' when none. */
   choice: string
   onChoose: (model: ProviderModel) => void
   /** The selection the list marks ("Current", "Default"); null when unknown. */
@@ -112,6 +113,19 @@ export function ModelPickerList({
   const id = useId()
   const { connections, models, loading, error, retry } = catalog
   const available = filterLiveModels(models, query, connectionLabel)
+  // One Tab stop in the list: the marked model, else the first. Arrow keys only move focus; a click (or Enter / Space) chooses.
+  const tabStop = available.some((model) => modelKey(model.connection, model.id) === choice) ? choice : available[0] ? modelKey(available[0].connection, available[0].id) : ''
+  const search = useRef<HTMLInputElement | null>(null)
+  const optionsOf = (list: HTMLElement): HTMLButtonElement[] => [...list.querySelectorAll<HTMLButtonElement>('button[data-connection]')]
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = optionsOf(event.currentTarget)
+    const at = items.indexOf(document.activeElement as HTMLButtonElement)
+    if (!items.length || at < 0) return
+    event.preventDefault()
+    if (event.key === 'ArrowUp' && at === 0) return search.current?.focus()
+    items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : Math.min(items.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)))].focus()
+  }
   const groups = [...new Set(available.map((model) => model.connection))]
   const isCurrent = (model: string, connection: ConnectionId): boolean => !!current && current.model === model && current.connection === connection
   const suffix =
@@ -126,7 +140,10 @@ export function ModelPickerList({
     <>
       <label htmlFor={`${id}-search`}>Search models</label>
       <input
-        ref={searchRef}
+        ref={(node) => {
+          search.current = node
+          return searchRef?.(node)
+        }}
         id={`${id}-search`}
         className="input"
         type="search"
@@ -137,6 +154,14 @@ export function ModelPickerList({
             event.preventDefault()
             event.stopPropagation()
             onEscape()
+          } else if (event.key === 'ArrowDown') {
+            // Moves focus to the list (the marked model, else the first); never chooses.
+            const list = event.currentTarget.parentElement?.querySelector<HTMLElement>('.live-model-switch__list')
+            const target = list?.querySelector<HTMLButtonElement>('button[tabindex="0"]') ?? list?.querySelector<HTMLButtonElement>('button[data-connection]')
+            if (target) {
+              event.preventDefault()
+              target.focus()
+            }
           }
         }}
         data-testid={`${testIdPrefix}-search`}
@@ -145,7 +170,7 @@ export function ModelPickerList({
         {currentWord}: {currentText}
         {suffix}
       </p>
-      <div className="live-model-switch__list" data-testid={`${testIdPrefix}-list`} aria-busy={loading}>
+      <div className="live-model-switch__list" data-testid={`${testIdPrefix}-list`} aria-busy={loading} onKeyDown={moveFocus}>
         {loading ? (
           <p>Loading models…</p>
         ) : (
@@ -157,18 +182,21 @@ export function ModelPickerList({
               {available
                 .filter((model) => model.connection === connection)
                 .map((model) => (
-                  <label className="live-model-switch__option" key={modelKey(connection, model.id)}>
-                    <input
-                      type="radio"
-                      name={`${id}-model`}
-                      value={model.id}
-                      checked={choice === modelKey(connection, model.id)}
-                      disabled={disabled}
-                      data-testid={`${testIdPrefix}-choice`}
-                      data-connection={connection}
-                      data-adapter={model.adapter}
-                      onChange={() => onChoose(model)}
-                    />
+                  <button
+                    type="button"
+                    className="live-model-switch__option"
+                    key={modelKey(connection, model.id)}
+                    value={model.id}
+                    aria-pressed={choice === modelKey(connection, model.id)}
+                    aria-disabled={disabled || undefined}
+                    tabIndex={modelKey(connection, model.id) === tabStop ? 0 : -1}
+                    data-testid={`${testIdPrefix}-choice`}
+                    data-connection={connection}
+                    data-adapter={model.adapter}
+                    onClick={() => {
+                      if (!disabled) onChoose(model)
+                    }}
+                  >
                     <span>
                       <span>
                         {model.label || model.id}
@@ -176,7 +204,7 @@ export function ModelPickerList({
                       </span>
                       {model.label && model.label !== model.id && <span className="live-model-switch__id">{model.id}</span>}
                     </span>
-                  </label>
+                  </button>
                 ))}
             </fieldset>
           ))

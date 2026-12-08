@@ -1,13 +1,13 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import type { ConnectionId, RunSummary } from '@shared/types'
+import type { ConnectionId, ProviderModel, RunSummary } from '@shared/types'
 import { resolveModelSetting } from '@shared/defaults'
-import { Button } from './ui/Button'
 import { Icon } from './ui/Icon'
 import { Popover } from './ui/Popover'
 import { useConfirm } from './ui/ConfirmDialog'
 import { ModelPickerList, focusSearchWhenOpen, useModelCatalog } from './runSettings/ModelPickerList'
+import { NoteSlot } from './runSettings/RunSettingsRow'
 import { connectionLabel } from '../lib/connectionLabel'
 import { useAppStore } from '../store/useAppStore'
 import { LIVE_MODEL_HELP_ASSISTANT, LIVE_MODEL_HELP_TEAM } from '../lib/runSettings'
@@ -26,9 +26,9 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   const [error, setError] = useState('')
   const [announcement, setAnnouncement] = useState('')
   const [query, setQuery] = useState('')
-  const [choice, setChoice] = useState('')
   const [busy, setBusy] = useState(false)
-  const [requiresHandoff, setRequiresHandoff] = useState(false)
+  // The modelKey the host asked a transcript handoff for (after a refusal); choosing that model again confirms the handoff.
+  const [handoffFor, setHandoffFor] = useState('')
   const epoch = useRef(0)
   const region = useRef<HTMLSpanElement>(null)
   const confirming = useRef(false)
@@ -46,7 +46,6 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   const refreshModels = useAppStore((state) => state.loadModels)
   useEffect(() => { if (applied && !cachedModels) void refreshModels(applied.connection) }, [applied?.connection, cachedModels, refreshModels])
   const name = (connection: ConnectionId): string => connectionLabel(connection)
-  const selected = models.find((model) => modelKey(model.connection, model.id) === choice)
   const connections = useAppStore((state) => state.connections)
   const knownModels = cachedModels ?? models
   // A run can hold a tier alias ("everyday", "deep") as its model: show the model that alias maps to, with the catalog's
@@ -61,12 +60,21 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   const nextMessage = modelSessionEnded(run)
   // Only a team run has other roles that could follow the lead's model.
   const teamRun = run.kind === 'work' && !run.quick && run.team !== 'single'
-  const handoff = !!selected && !nextMessage && (requiresHandoff || needsModelHandoff(run, selected))
-  const unchanged = !!selected && selected.id === applied?.model && selected.connection === applied.connection
 
-  const apply = async (close: () => void): Promise<void> => {
-    if (!selected || busy) return
-    setBusy(true)
+  const focusTrigger = (): void => region.current?.querySelector<HTMLButtonElement>('[data-testid="live-model-change"]')?.focus()
+
+  /** Choosing a model applies it: there is no staged selection and no apply button (docs/design/assistants-ui.md). */
+  const apply = async (selected: ProviderModel, close: () => void): Promise<void> => {
+    // `confirming` also covers the interrupt question below, so a double click or a key repeat asks once.
+    if (busy || confirming.current) return
+    if (selected.id === applied?.model && selected.connection === applied.connection) {
+      close()
+      requestAnimationFrame(focusTrigger)
+      return
+    }
+    const key = modelKey(selected.connection, selected.id)
+    const requiresHandoff = handoffFor === key
+    const handoff = !nextMessage && (requiresHandoff || needsModelHandoff(run, selected))
     setError('')
     let stopped = false
     const operation = epoch.current
@@ -76,6 +84,19 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
       reopening.current = true
       region.current?.querySelector<HTMLButtonElement>('[data-testid="live-model-change"]')?.click()
     }
+    // A reply in progress is interrupted by the switch: ask once before that (a handoff asks its own, stronger question
+    // below). An idle or ended session applies with no dialog. Cancel keeps the model and reopens the picker.
+    if (run.status === 'running' && !handoff) {
+      confirming.current = true
+      let accepted = false
+      try {
+        accepted = await confirm({ title: 'Interrupt the reply and switch model?', body: 'The current reply stops, then the model changes once the session is idle. Your draft stays unsent.', confirmLabel: 'Interrupt and switch', confirmTestId: 'live-model-interrupt-confirm' })
+      } finally {
+        confirming.current = false
+      }
+      if (!accepted) return reopen()
+    }
+    setBusy(true)
     try {
       const result = await performModelSwitch({
         run, selected, handoff: requiresHandoff, valid: () => epoch.current === operation, pause,
@@ -100,12 +121,12 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
       if (result.run.id !== run.id) throw new Error(result.reason || 'This conversation continued elsewhere. Open its latest session before changing models.')
       onRunChanged(result.run)
       if (!result.applied && !(modelSessionEnded(result.run) && result.run.modelSelection?.model === selected.id && result.run.modelSelection.connection === selected.connection)) {
-        if (result.reason?.includes('transcript handoff')) setRequiresHandoff(true)
+        if (result.reason?.includes('transcript handoff')) setHandoffFor(key)
         throw new Error(result.reason || 'The model could not be changed.')
       }
       setAnnouncement(result.applied ? `Model changed to ${liveModelLabel(selected.id, selected.connection)}.` : 'Model selected for the next message. Your draft is unsent.')
       close()
-      region.current?.querySelector<HTMLButtonElement>('[data-testid="live-model-change"]')?.focus()
+      focusTrigger()
     } catch (e: unknown) {
       if (epoch.current !== operation) return
       const record = await window.orgai.runs.get(run.id).catch(() => null)
@@ -121,24 +142,22 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
       triggerClassName="run-chip live-model-switch__trigger" triggerTitle={exactTitle}
       triggerLabel={`${busy ? 'Changing model. ' : ''}Conversation model: ${nextMessage ? 'Next message: ' : ''}${current}${applied ? ` (${applied.model})` : ''}`}
       trigger={<><span className="run-chip__label">Model:</span><span className="run-chip__value" data-testid="live-model-current">{busy ? 'Changing model…' : <>{nextMessage && 'Next message: '}{current}</>}</span><Icon icon={ChevronDown} size="xs" /></>}
-      onOpenChange={(value) => { if (!value && !confirming.current) epoch.current++; setOpen(value); if (value) { if (reopening.current) { reopening.current = false; return }; setQuery(''); setChoice(applied ? modelKey(applied.connection, applied.model) : ''); setError(''); setRequiresHandoff(false) } }}>
+      onOpenChange={(value) => { if (!value && !confirming.current) epoch.current++; setOpen(value); if (value) { if (reopening.current) { reopening.current = false; return }; setQuery(''); setError(''); setHandoffFor('') } }}>
       {({ close }) => <>
-        <ModelPickerList testIdPrefix="live-model" catalog={catalog} query={query} onQuery={setQuery} choice={choice} disabled={busy} searchRef={focusSearch} onEscape={close}
+        <ModelPickerList testIdPrefix="live-model" catalog={catalog} query={query} onQuery={setQuery} choice={applied ? modelKey(applied.connection, applied.model) : ''} disabled={busy} searchRef={focusSearch} onEscape={close}
           current={applied ?? null} currentText={current}
-          onChoose={(model) => { setChoice(modelKey(model.connection, model.id)); setError(''); setRequiresHandoff(false) }} />
+          onChoose={(model) => void apply(model, close)} />
         <div className="live-model-switch__footer">
           <p data-testid="live-model-help">{teamRun ? LIVE_MODEL_HELP_TEAM : LIVE_MODEL_HELP_ASSISTANT}</p>
-          {selected && !unchanged && <p data-testid="live-model-pending">{handoff ? 'Starts a new session with a transcript handoff. Your draft stays unsent.' : run.status === 'running' ? 'Interrupts the current reply, then switches when idle.' : nextMessage ? 'Your next message uses this selection.' : 'Selection not applied yet.'}</p>}
+          <p data-testid="live-model-pending">{nextMessage ? 'Choosing a model saves it for your next message.' : run.status === 'running' ? 'Choosing a model interrupts the current reply, after you confirm.' : 'Choosing a model applies it now. Your draft stays unsent.'}</p>
           <p className="live-model-switch__error" role="alert" data-testid="live-model-error">{error}</p>
-          <div className="live-model-switch__actions">
-            <Button size="sm" variant="primary" loading={busy} disabled={!selected || unchanged || loading} onClick={() => void apply(close)} testId="live-model-apply">{handoff ? 'Review switch' : nextMessage ? 'Use for next message' : run.status === 'running' ? 'Interrupt and switch' : 'Use model'}</Button>
-            <Button size="sm" disabled={busy} onClick={close} testId="live-model-cancel">Cancel</Button>
-          </div>
         </div>
       </>}
     </Popover>
-    <span className="sr-only" role="status" data-testid="live-model-status">{announcement}</span>
-    {dialog}
+    <NoteSlot>
+      <span className="sr-only" role="status" data-testid="live-model-status">{announcement}</span>
+      {dialog}
+    </NoteSlot>
   </span>
 }
 
