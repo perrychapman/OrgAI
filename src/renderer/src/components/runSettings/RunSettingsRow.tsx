@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import '../../styles/run-settings.css'
 
@@ -17,9 +17,11 @@ const NoteHost = createContext<{ live: boolean; host: HTMLElement | null }>({ li
  */
 export function RunSettingsRow({ surface, children }: { surface: 'start' | 'live'; children: ReactNode }): ReactElement {
   const [host, setHost] = useState<HTMLElement | null>(null)
+  // A stable value: every chip's NoteSlot (and the dialog portalled through it) re-renders only when the host or surface changes.
+  const noteHost = useMemo(() => ({ live: surface === 'live', host }), [surface, host])
   return (
     <>
-      <NoteHost.Provider value={{ live: surface === 'live', host }}>
+      <NoteHost.Provider value={noteHost}>
         <div className="run-settings-row" role="group" aria-label="Run settings" data-testid="run-settings" data-surface={surface}>
           {children}
         </div>
