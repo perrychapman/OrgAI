@@ -21,7 +21,10 @@ the live view; `@dagrejs/dagre` for tree layout; zustand for renderer state.
   tools in `harnessTools.ts` through `RuntimeContext.updatePlan` (RunManager stores, persists and broadcasts it).
   `continuation.ts` holds the pure `nextNudge` decision and the `ContinuationDriver` every adapter calls at turn end
   (`turnEnded`), on user messages, on interrupt (`hold`) and at session end; the adapter only delivers the nudge
-  through its harness-message path (Claude: `notifyOrchestrator`). Never nudge setup runs.
+  through its harness-message path (Claude: `notifyOrchestrator`). Never nudge setup runs. The one exception for every
+  run kind is provider recovery: a root turn that ended on a transient provider error is failed (`turnFailed`), not an
+  answer, and is retried at most 4 times with backoff (`providerRecoveryDecision`), never while held, usage-limited or a
+  card is open (`docs/agent-notes/core-runtime.md`; fake-adapter tests only, live providers unverified).
 - Run staffing (`docs/design/orchestration-efficiency.md`): which tier and effort a report runs on is decided only in
   `runtime/staffing.ts` (`resolveStaffing`, pure) with the shared `runtime/staffingBook.ts`; an adapter only writes the
   result (Claude: a tier alias and an effort through the spawn hook; Codex: `spawn_report` `tier` / `effort`). A
