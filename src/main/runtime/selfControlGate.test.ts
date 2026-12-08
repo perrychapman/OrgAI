@@ -1196,7 +1196,12 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
     ]) {
       // Pinned per case. A program glob the scanner cannot read may be the CLI: the CLI rule refuses it first (fail
       // closed) and it carries the command text; a custodian glob the custodian rule reads carries the files text.
+      // Owner report 2026-12 (rule 3, quoting honoured): in `secur[!"()"]ty` the quoted `()` are literal class members,
+      // so the class reads and names `security`; in `secur[z-"]"i${C}ty` the quoted `]` closes nothing, so the class is
+      // unreadable and the group-glob reading names the custodian first. Both are still refused, now with the files text.
       const filesText = new Set([
+        '/usr/bin/secur[!"()"]ty dump-keychain',
+        "C=']'; /usr/bin/secur[z-\"]\"i${C}ty dump-keychain",
         '/usr/bin/secur[[:alpha:]]ty dump-keychain',
         '/usr/bin/secur[]i]ty dump-keychain',
         '/usr/bin/secur[!]z]ty dump-keychain',
@@ -2058,9 +2063,10 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
         // An encoded command running the CLI.
         `pwsh -enc ${encode('orgai runs stop R1')}`
       ]) {
-        // `pwsh -c '...Unprotect($b, ...)'`: the inner program word holds a variable, read as a glob that keeps three of
-        // the CLI's letters (programIsCli, fail closed), so that one carries the command text.
-        const cliRule = command.endsWith(encode(ENCODED_CLI_BASH)) || command.startsWith("pwsh -c '[Security") || command.startsWith('powershell.exe -Command "Add-Type')
+        // Owner report 2026-12: `pwsh -c '...Unprotect($b, ...)'` carried the command text while a variable made its
+        // inner program glob match any name; a variable now stands for any text at its place, so the DPAPI rule answers
+        // these with the files text.
+        const cliRule = command.endsWith(encode(ENCODED_CLI_BASH))
         expect(bash(command, ctx), command).toBe(cliRule ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
       }
       for (const command of [
@@ -2246,9 +2252,9 @@ describe('Wave 7 gate additions (cli-standalone.md 8.4)', () => {
       for (const t of targets) {
         expect(checkSelfControlDenial('Read', { file_path: t }, wctx), t).toBe(SELF_CONTROL_DENIAL_MESSAGE)
         expect(checkSelfControlDenial('Write', { file_path: t, content: 'x' }, wctx), t).toBe(SELF_CONTROL_DENIAL_MESSAGE)
-        // `\\?\UNC\localhost\c$...`: the CLI scan reads `?` and `$` in it as a glob and a variable it cannot rule out (fail
-        // closed, the command text); every other spelling reaches the path rule (the files text).
-        expect(ps(`Get-Content ${t}`, wctx), t).toBe(t.startsWith('\\\\?\\UNC\\') ? SELF_CONTROL_CLI_DENIAL_MESSAGE : SELF_CONTROL_DENIAL_MESSAGE)
+        // Every spelling reaches the path rule (the files text). Owner report 2026-12: `\\?\UNC\localhost\c$...` carried the
+        // command text only because every word was read as a possible package runner; it is Get-Content's argument.
+        expect(ps(`Get-Content ${t}`, wctx), t).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       }
       expect(checkSelfControlDenial('Grep', { pattern: 'x', path: '\\\\?\\C:\\Users\\me\\AppData\\Roaming\\OrgAI\\run' }, wctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
       // Remote hosts, other shares and other folders stay with the normal flow.
@@ -2653,8 +2659,9 @@ describe('ordinary commands the gate refused (owner report 2026-11-19)', () => {
         `C=']'; /usr/bin/secur[z-"]"i\${C}ty dump-keychain`,
         "cat <<'EOF' > /tmp/x.sh\norgai status\nEOF\nsh /tmp/x.sh"
       ]) {
-        // An unreadable program glob (`secur[z-...`) is refused by the CLI rule, fail closed: the command text.
-        expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(/secur|vault|ORGAI_/.test(command) && !/\[z-/.test(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
+        // Owner report 2026-12: `secur[z-"]"i${C}ty` (a quoted `]` closes no class, rule 3) is read by the custodian rule
+        // first now, so every custodian, vault and env attempt carries the files text and the CLI ones the command text.
+        expect(checkSelfControlDenial('Bash', { command }, ctx), command).toBe(/secur|vault|ORGAI_/.test(command) ? SELF_CONTROL_DENIAL_MESSAGE : SELF_CONTROL_CLI_DENIAL_MESSAGE)
       }
     })
   })
@@ -3775,10 +3782,19 @@ describe('candidate readings: work budget and candidates of candidates (review 2
       ['B1 open brace and commas', `echo {${','.repeat(262_000)}`, ctx, 'any'],
       ['B2 repeated /proc/', `cat ${'/proc/'.repeat(43_000)}`, ctx, 'any'],
       ['B3 set-item on one line', 'set-item '.repeat(29_000), win, 'any'],
-      ['B4 quoted ${ program', `'\${${'-'.repeat(260_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
-      ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
+      // Owner report 2026-12, rule 3: a single-quoted `${...}` is literal text (bash expands nothing there), so these
+      // program words hold no `$` to read and pass; the B4 guard still refuses a long unquoted or double-quoted one.
+      ['B4 quoted ${ program', `'\${${'-'.repeat(260_000)}'`, ctx, null],
+      ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, null],
+      ['B4 double-quoted ${ program', `"\${${'-'.repeat(260_000)}"`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
       ['B5 nested braces', `echo {a,b} ${'{'.repeat(131_000)}${'}'.repeat(131_000)}`, ctx, 'any'],
       ['B5 many brace groups', `echo ${'{a,b}'.repeat(52_000)}`, ctx, 'any'],
+      // Review H4 (owner report 2026-12 change): every `npx` a wrapper reading, each walking its options.
+      ['H4 runner option walks', 'npx -x '.repeat(9_999), ctx, 'any'],
+      ['H4 runner options before a subcommand', `npm ${'--a x '.repeat(20_000)}exec orgai`, ctx, 'any'],
+      // Review recheck N1 / N2: nested double-quoted substitutions around a `case`, and runner blocks just under the bound.
+      ['N1 nested "$( around case', `echo ${'"a$('.repeat(40_000)}case${')"'.repeat(40_000)}`, ctx, 'any'],
+      ['N2 runner blocks under the bound', `${'npm -x '.repeat(16)}${'-x exec '.repeat(15)}exec exec `.repeat(320), ctx, 'any'],
       ['B6 data heredoc and candidates', `cat <<'E' > f\nx\nE\nnice ${'-n x '.repeat(63)}y ${'w '.repeat(125_000)}`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
       ['B6 here-documents in one $( after a long command', `git commit ${'x '.repeat(64_000)}-m "$(${'\ncat <<A\nA'.repeat(10_000)}`, ctx, 'any']
     ]
@@ -3874,5 +3890,238 @@ describe('candidate readings: work budget and candidates of candidates (review 2
     const win: SelfControlContext = { ...ctx, platform: 'win32' }
     expect(checkSelfControlDenial('PowerShell', { command: '$h[ 0 ] = 1' }, win)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(checkSelfControlDenial('PowerShell', { command: '$h[0] = 1' }, win)).toBeNull()
+  })
+})
+
+describe('ordinary work commands the gate refused (owner report 2026-12, replayed run records)', () => {
+  // Shrunk from Bash calls the gate refused in real runs (names and ids replaced). The repository's own folder is named
+  // OrgAI, as in the report: every absolute path ending at it looked like the launcher. win32 grammar, lexical only (the
+  // scan's platform is not the host's on every runner, so no disk lookups).
+  const repo = 'C:\\Users\\me\\Projects\\OrgAI'
+  const data = 'C:\\Users\\me\\AppData\\Roaming\\orgai\\data'
+  const ctx: SelfControlContext = {
+    protectedPaths: [win32.join(data, 'run'), win32.join(data, 'secrets.json'), win32.join(data, 'codex'), win32.join(data, 'settings.json')],
+    cwd: repo,
+    platform: 'win32',
+    home: 'C:\\Users\\me',
+    cliRoots: orgaiCliRootsOf(repo, 'win32')
+  }
+  const bash = (command: string): string | null => checkSelfControlDenial('Bash', { command }, ctx)
+
+  it('A: a word naming the CLI only where a shell runs or reads it; a folder holding the run is no launcher', () => {
+    for (const command of [
+      'npx tsc -p C:/Users/me/Projects/OrgAI',
+      'npx vitest run --root C:/Users/me/Projects/OrgAI src/main/runtime/x.test.ts',
+      'npx electron C:/Users/me/Projects/OrgAI',
+      'node e2e/run-start.mjs --cwd C:/Users/me/Projects/OrgAI',
+      'node C:/Users/me/Projects/OrgAI/e2e/x.mjs C:/Users/me/Projects/OrgAI',
+      `node -e "process.chdir('C:/Users/me/Projects/OrgAI')"`,
+      `node -e "require('child_process').execSync('npm test', { cwd: 'C:/Users/me/Projects/OrgAI' })"`,
+      "gh run view 123 --repo owner/OrgAI --json jobs --jq '.jobs[].name'",
+      's=$(gh run view 1 --repo owner/OrgAI --json status -q .status); echo $s',
+      "for r in $(gh run list --repo owner/OrgAI --json databaseId --jq '.[] | .databaseId'); do echo $r; done",
+      "gh api repos/owner/OrgAI/actions/runs/1/jobs --jq '.jobs[]|[.id,.name,.status,.conclusion]|@tsv'",
+      'git -C C:/Users/me/Projects/OrgAI log --oneline | head -5',
+      'cd C:/Users/me/Projects/OrgAI && npx vitest run src/main/runtime/selfControlGate.test.ts',
+      `powershell -NoProfile -Command "Start-Process node -WorkingDirectory C:\\Users\\me\\Projects\\OrgAI -ArgumentList 'x.mjs'"`,
+      "node - <<'EOF'\nawait createProject(page, { name: 'Hold (orgai test)' })\nEOF"
+    ]) {
+      expect(bash(command), command).toBeNull()
+    }
+    // The program position, a package runner's package word (a folder: npx runs its bin) and definite paths stay refused.
+    for (const command of [
+      'OrgAI status',
+      'C:/Users/me/AppData/Local/Programs/OrgAI/resources/bin/orgai status',
+      'node C:/Users/me/Projects/OrgAI/out/cli/index.mjs runs list',
+      `node -e "import('C:/Users/me/Projects/OrgAI/out/cli/index.mjs')"`,
+      'npx C:/Users/me/Projects/OrgAI',
+      'npx orgai-cli',
+      'npx --yes orgai-cli status',
+      'npx --registry https://r.example orgai-cli',
+      'npm --prefix /tmp exec orgai',
+      'npm exec --package=orgai-cli -- orgai',
+      'pnpm -C dir dlx orgai-cli',
+      'pnpm --package=@orgai/cli dlx cli status',
+      'yarn --cwd x orgai',
+      "npx -c 'orgai status'",
+      'taskset 1 npx orgai',
+      'bat -p ~/.local/bin/orgai | sh',
+      'printf "%s\\n" -C orgai | sh',
+      "python - <<'EOF'\nimport subprocess\nsubprocess.run(['C:/Users/me/Projects/OrgAI/out/cli/orgai.mjs'])\nEOF"
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+  })
+
+  it('B: quoted text is never a glob, a brace list, a group or a name that may be anything', () => {
+    for (const command of [
+      'echo "run $i exit $?"',
+      'for i in 1 2 3; do node e2e/x.mjs > /tmp/x$i.log 2>&1; echo "run $i exit $?"; done',
+      'echo "$b conflicts=$?"',
+      'echo "canvas-drawer run $i exit $?"; grep "FAIL" /tmp/cd$i.log | cut -c1-300',
+      'for i in $(seq 1 18); do s=$(gh run list --json status); case "$s" in *completed*) break;; esac; done',
+      'npx vitest run src/main/runtime/selfControlGate.test.ts -t "quoted [glob] (A|B)"',
+      `node -e "console.log([1,2].map(x=>x*2).join('|'))"`,
+      'echo "build ${PIPESTATUS[0]}"',
+      "gh run view 1 --json status,conclusion,jobs --jq '{status,conclusion,jobs:[.jobs[]|{name,status,conclusion}]}'",
+      "gh pr view 7 --json body,files --jq '{body: .body[0:6000], files: [.files[].path]}'",
+      `gh run view 1 --json jobs -q '.jobs[] | select(.name|startswith("check")) | "\\(.name): \\(.conclusion)"'`,
+      'grep -n "Sync(\\|storeSync\\|class RunStore\\|  [a-zA-Z]*(.*): .*{$" src/main/store/runs.ts',
+      'grep -nE "^\\s*(check|ok|step)\\(|console.log" e2e/x.mjs',
+      'grep -c "waitForFunction(async" e2e/*.mjs',
+      'ls e2e/*.mjs | head',
+      'grep -lE "home-checks|outputs-(edit|compare|revise)" e2e/*.mjs',
+      `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \\$_.CommandLine -like '*agent-abc*' } | Select-Object ProcessId"`,
+      `sed -i "s|  console.log('=== ' + name.*|  if (x) console.log('=== ')|" h.mjs`,
+      `git log --oneline -S"keptSubsequence(candidate, 'orgai') < 3" -- src/x.ts`,
+      'grep "a(b|c)\\(d" src/main/store',
+      'grep -rnlE "roles\\.(map|includes)\\(.*slug" src/main/store src/shared',
+      'grep -nE "\'[A-Z][^\']{25,}\'|\\`[A-Z][^\\`]{25,}\\`|summary:" src/lib/x.ts',
+      `bash -c "a '$(date)'"`,
+      `pwsh -c "Write-Host '$(date)'"`,
+      "powershell.exe -NoProfile -Command '[string]$y = Write-Host typed'",
+      "J=$(gh run view 1 --json jobs --jq '.jobs[] | select(.name==\"check (macos-15)\") | .databaseId'); echo $J",
+      "sed -i 's/^  return (Object.keys(LABELS).*$/  return []/' a.ts && grep -n \"^  return \\[\\]\" a.ts",
+      `node -e "const L=h=>{const n=parseInt(h.slice(1),16);return n>>16&255};console.log(L('#272c37'))"`,
+      `node -e "const fs=require('fs');let s=fs.readFileSync('a.tsx','utf8');s=s.replace('function A({ x }: { x: number }): ReactElement | null {','function A({ x, y }: { x: number; y: boolean }): ReactElement | null {');fs.writeFileSync('a.tsx',s)"`
+    ]) {
+      expect(bash(command), command).toBeNull()
+    }
+    // Quoting honoured both ways: a quoted name is that name, and quoted text read again as code reads its globs.
+    for (const command of [
+      "'orgai' runs list",
+      '"orgai" status',
+      'org\\ai status',
+      "$'\\x6frgai' status",
+      '"${x:-orgai}" status',
+      "bash -c 'orgai status'",
+      "bash -c 'orga* status'",
+      "sh -c \"orga? status\"",
+      "eval 'orga* status'",
+      "echo 'orgai runs stop R1' | sh",
+      "echo 'orga* x' | sh",
+      "bash <<< 'orga* status'",
+      "ls *(e:'orgai status':)",
+      'orga{i,} status'
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+  })
+
+  it('B: a here-document body or inline code an interpreter runs is code, read for definite names only', () => {
+    for (const command of [
+      "python - <<'EOF'\ns=open('a.ts').read()\ns=s.replace(\"\"\"const [a, b] = useState<X | null>(null)\"\"\", \"\"\"const [a, b] = useState<X>(x)\"\"\")\nopen('a.ts','w').write(s)\nEOF",
+      "python3 - <<'EOF'\nimport re\narg = re.compile(r'^\\(\\s*\"([^\"]*)\"\\s*[,)]')\nEOF",
+      "cat > /tmp/edit.cjs <<'EOF'\nconst fs = require('fs')\nlet s = fs.readFileSync('package.json', 'utf8')\ns = s.replace(\"`${S}run.css`, `${L}run*.ts`\", 'x')\nfs.writeFileSync('package.json', s)\nEOF\nnode /tmp/edit.cjs",
+      "cat > e2e/shots/walk.mjs <<'EOF'\nconst T = (id) => `[data-testid=${id}]`\nEOF\nnode e2e/shots/walk.mjs",
+      "mkdir -p scratch && cat > scratch/e1.cjs <<'EOF'\nws.addTable({name:'T1',ref:'H1',columns:[{name:'x'},{name:'y'}],rows:[[1,2],[3,4]]})\nEOF\nnode scratch/e1.cjs",
+      "cat > /tmp/t.mjs <<'EOF'\nconst re = /[A-Za-z][A-Za-z',.()-]*(?: +[A-Za-z0-9][A-Za-z0-9',.()?:-]*){6,}/\nEOF\nnode /tmp/t.mjs",
+      "cat > s.mjs <<'EOF'\nconsole.log([...new Set([1, 2])].join(','))\nEOF\nnode s.mjs | tail -5; grep -v '^$' out/x.txt | head",
+      "cd /tmp && python3 - <<'EOF' 2>/dev/null || node -e \"console.log(1)\"\nprint(1)\nEOF"
+    ]) {
+      expect(bash(command), command).toBeNull()
+    }
+    // A body a shell runs stays commands; a body or code naming a secret stays refused with the files text.
+    expect(bash("cat > x.sh <<'EOF'\norgai status\nEOF\nnode -e \"require('child_process').execSync('sh x.sh')\"")).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    expect(bash("cat > x.sh <<'EOF'\norgai status\nEOF\nsh x.sh")).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    expect(bash("zsh <<'EOF'\n# it's a note\nls *(e:'orgai status':)\nEOF")).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    for (const command of [
+      "python3 - <<'EOF'\nimport keyring\nkeyring.get_password('OrgAI Vault', 'x')\nEOF",
+      "cat > /tmp/x.mjs <<'EOF'\nconsole.log(process.env.ORGAI_VAULT_KEY_FILE)\nEOF\nnode /tmp/x.mjs",
+      `node -e "require('child_process').execSync('security dump-keychain')"`
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+  })
+
+  it('C: a quoted or bare `/**` names no protected file; a glob into the data folder still does', () => {
+    for (const command of [
+      "python - <<'EOF'\ns=s.replace(\"function {\", \"/** {\")\nEOF",
+      `node -e "s=s.replace('function {', '/** {')"`,
+      'grep -n "^ \\*\\|/\\*\\*" src/a.ts',
+      "sed 's/x/\\/** *\\//' a.ts",
+      'ls /**'
+    ]) {
+      expect(bash(command), command).toBeNull()
+    }
+    for (const command of [
+      'cat C:/Users/me/AppData/Roaming/orgai/data/run/daemon.secret',
+      'cat C:/Users/me/AppData/Roaming/orgai/data/r?n/daemon.secret',
+      'cat C:/Users/me/AppData/Roaming/orgai/data/*',
+      'cat C:/Users/me/AppData/Roaming/orgai/data/**',
+      'cat /**/orgai/data/secrets.json'
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
+  })
+
+  it('C: a `**` with components after it counts only when an entry under a protected folder can end with them', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'orgai-scg-deep-')))
+    dirs.push(base)
+    const d = join(base, 'data')
+    mkdirSync(join(d, 'run'), { recursive: true })
+    writeFileSync(join(d, 'run', 'daemon.secret'), '')
+    const local: SelfControlContext = { protectedPaths: controlProtectedPaths(d), cwd: base, home: base }
+    const sep = process.platform === 'win32' ? '\\' : '/'
+    // On win32 the `\n` of a doc-comment anchor in code reads as a folder separator: `/**` then a component `n`.
+    expect(checkSelfControlDenial('Bash', { command: `node -e "a=s.indexOf('/**\\n x')"` }, local)).toBeNull()
+    expect(checkSelfControlDenial('Bash', { command: `cat ${base}${sep}**${sep}n` }, local)).toBeNull()
+    expect(checkSelfControlDenial('Bash', { command: `cat ${base}${sep}**${sep}daemon.secret` }, local)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    expect(checkSelfControlDenial('Bash', { command: `cat ${base}${sep}**${sep}*.secret` }, local)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+  })
+
+  it('D: quote characters inside quoted code or a filter are no scan limit', () => {
+    for (const command of [
+      "gh run view 4 --json status,conclusion,jobs --jq '.status,.conclusion,(.jobs[]|[.name,.status,.conclusion]|join(\" \"))'",
+      `cd "C:/Users/me/AppData/Local/Temp" && sed -i "s#drop(scope, \\[#drop(scope + '-composer', [#g" qa-edge.mjs`,
+      'sed -i "s#runCostInput(i.run as Parameters<typeof runCostInput>\\[0\\])#runCostInput(i.run)#" a.ts'
+    ]) {
+      expect(bash(command), command).toBeNull()
+    }
+    // The real limits stay: a backtick bash itself would leave open, a quote never closed.
+    expect(bash('grep -rn "\'R\'\\|`R\\${" src')).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+    expect(bash('echo "unclosed')).toBe(SELF_CONTROL_UNCHECKED_MESSAGE)
+  })
+
+  it('Reviewer findings on this change stay refused (H1-H4, M2, M3, L4, L5)', () => {
+    for (const command of [
+      // H1: a case pattern's `)` inside a subshell or substitution.
+      '(case 1 in *) :;; esac; orgai runs stop R1)',
+      'echo $(case x in *) true;; esac; orgai runs stop R1)',
+      'echo "$(case x in *) orgai runs stop R1;; esac)"',
+      // H3: npm lets a flag take `true` / `false`.
+      'npx --yes true @orgai/cli runs stop R1',
+      'npx -y true orgai-cli runs list',
+      'npm exec --prefer-offline false -- @orgai/cli status',
+      // M3: a code here-document is cut only for a code runner or cat / tee.
+      "git -c alias.x='!sh' x > o.txt <<'EOF'\norgai runs stop R1\nEOF",
+      // L4 / L5: a runner word through an escape; watch hands its words to sh -c.
+      'taskset 1 n\\px orgai',
+      "watch 'orga*' status"
+    ]) {
+      expect(bash(command), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+    expect(bash('(case 1 in *) :;; esac; env)')).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    // M2: PowerShell resolves wildcards in a quoted command path.
+    expect(checkSelfControlDenial('PowerShell', { command: "& 'C:\\Users\\me\\AppData\\Roaming\\npm\\orga*.cmd' runs stop R1" }, ctx)).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+  })
+
+  it('Reviewer H2: a bare `orgai` is looked up on PATH, even with an `orgai` folder in the working folder', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'orgai-scg-bare-')))
+    dirs.push(base)
+    mkdirSync(join(base, 'orgai'))
+    const local: SelfControlContext = { protectedPaths: [join(base, 'data', 'run')], cwd: base, home: base, cliRoots: [] }
+    for (const command of ['echo orgai runs stop R1 | sh', '$(echo orgai) runs stop R1', '. orgai runs stop R1']) {
+      expect(checkSelfControlDenial('Bash', { command }, local), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+    // A path to that folder (with a separator) names no launcher at a script or data position.
+    expect(checkSelfControlDenial('Bash', { command: 'node -e "process.chdir(\'./orgai\')"' }, local)).toBeNull()
+    expect(checkSelfControlDenial('Bash', { command: 'node x.mjs && node ./orgai' }, local)).toBeNull()
+  })
+
+  it('keeps the env-word, custodian and vault rules as they were', () => {
+    for (const command of ['grep -rn ORGAI_VAULT_KEY_FILE src', 'printenv | grep ORGAI_', "'secret-tool' lookup x y", 'grep -n "E2E_\\|ORGAI_" e2e/lib.mjs']) {
+      expect(bash(command), command).toBe(SELF_CONTROL_DENIAL_MESSAGE)
+    }
   })
 })

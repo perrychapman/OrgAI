@@ -329,10 +329,89 @@ Waves 0-7: host ownership, dispatcher, socket server, self-control gate, exec, T
     here-document bodies; a `${...}` holding a quote keeps stripDataHeredocs from cutting. Narrowed again by the recheck:
     a code here-document body line starting with a wildcard (a JS continuation `* 3`, Python star unpacking) is refused,
     and every `(` that continues a word is read as a possible zsh qualifier, quoted or commented or not (the bash
-    lexer models bash, not zsh, so a lexer filter was dropped; that false positive was not removed). Checked by unit tests only
+    lexer models bash, not zsh, so a lexer filter was dropped; that false positive was not removed; narrowed again in
+    2026-12, next item). Checked by unit tests only
     (`selfControlGate.test.ts` "inline code, array literals, destructuring braces, and Markdown heredocs" with the PR's
     seven commands, "PR 70 review: scanner loosening closed again", "PR 70 recheck: program globs and zsh qualifiers in
     here-document bodies"); never run in a real bash or zsh.
+  - Ordinary work commands (owner report 2026-12: reports refused with the CLI text while editing files and using
+    skills). Measured cause, not the `.orgai` folder: of 366 distinct refused Bash calls in the 60 newest run records,
+    241 were still refused on dev, almost none running the CLI or touching a control file. Rule: deny only definite hits.
+    (1) A word names the CLI only where a shell runs or reads it: the program word (and wrapper option values, as
+    before), an interpreter's options and its script (the first positional word not right after an option; the script's
+    own arguments are data: `node x.mjs --cwd <repo>`), a shell's script, `.` / `source`, a redirect into a shell or
+    interpreter, a package runner's own options and package word (`npx tsc -p <repo>` names `tsc`; a runner option
+    written without `=` may take the next word, so `npm --prefix /tmp exec orgai`, `pnpm -C d dlx x` and `yarn --cwd x
+    orgai` are read both ways, and a `true` / `false` after any option is its value (npm's parser: `npx --yes true
+    orgai-cli`); a walk past 64 option words is unchecked and every walk step counts against the scan's work budget; a word that is exactly a runner's name elsewhere, also
+    through backslash escapes, still starts a runner reading: `taskset 1 npx orgai`, `taskset 1 n\px orgai`; not through
+    globs, `taskset 1 np? orgai` is a limit like unlisted wrappers), a command text (`-c`, `-Command`, `--call`, `env -S`, `script -c`, `find -exec`, eval, trap,
+    iex, a here-string) and a word piped or substituted into a shell (producers: in `$(...)` and pipes, the value of
+    `--repo` / `--root` / `--prefix` / `--cwd` / `--dir` / `-WorkingDirectory`, gh / git `-C` / `-R` / `-p` and an
+    `owner/repo` slug given to gh or git are skipped, never for echo / printf; a program printing such a value into a shell,
+    `npm --prefix <x> prefix | sh`, is text a program generates, a documented limit). (2) A path (a word holding a
+    separator: a bare `orgai` is looked up on PATH, so `echo orgai x | sh` and `. orgai` stay refused) whose base name is
+    exactly `orgai` at a script or data position is no launcher when it is the run's working folder or an ancestor of it, or an
+    existing folder (a memoised stat per scan, host platform only): this repository's folder is named OrgAI. The program
+    position and a runner's package word keep plain matching (`npx <repo>` runs the folder's bin `orgai`). (3) Quoting is
+    honoured: the CLI scan's words keep a quoted `* ? [ ] { } ( ) |` (and `$` / backtick inside single quotes) as a
+    private-use stand-in (`cliWordsOf`), so a jq filter, a grep pattern or `"run $i exit $?"` is plain text to every name
+    check, the custodian rule included; where a word is read again as code (textRunsCli, producers, here-strings, inline
+    code) the stand-ins are turned back, so `bash -c 'orga* x'`, `eval 'orga* x'` and `echo 'orga* x' | sh` still glob.
+    One exception: a program word's quoted glob that keeps three letters of `orgai` or reaches a CLI folder still counts
+    (PowerShell's call operator resolves wildcards in a quoted path, `& '...\npm\orga*.cmd'`; `watch 'orga*'` runs `sh
+    -c`). A quoted program glob keeping fewer letters (`& '...\npm\o*.cmd'`) passes: a limit like `taskset 1 np? orgai`.
+    Inside double quotes `$`, backticks and a `${...}` / `$(...)` body stay active (`"${x:-orgai}" status` is refused). A
+    bash reading's segment is split into words with bash's quote escapes (`\"` inside double quotes, `\"` / `\'` / `\\`
+    outside; other backslashes kept for Windows paths): the PR 47 open class "segmentWords ignores backslashes" is closed
+    for the bash readings, not for the quote-only and PowerShell ones. A
+    variable inside a glob now stands for any text at its place instead of making the word match any name. Escaped
+    backticks and `\$(` open no substitution; a `$(...)` inside double quotes stays in its word (its body is read as
+    segments of its own; not when the body holds `case`, whose pattern `)` the paren matching cannot tell apart, and at
+    most 8 deep), so `bash -c "a '$(x)'"` keeps its whole `-c` text. (A rule dropping a segment before an unmatched `)`
+    as a `case` pattern was tried and removed after review: a case pattern inside `(...)` or `$(...)` pairs with the
+    opening parenthesis and hid the command after it.) A zsh qualifier needs a `(` unquoted in the bash full or plain reading or in a
+    here-document body read on its own (a body fed to zsh is zsh code; the H5 cases stay refused). (4) Code an
+    interpreter runs is read for definite names only (`inlineCodeNamesCli`): the scoped package, a path-like token or the
+    whole operand that is an orgai launcher or lies in this install's CLI folders; no glob reading, no letter counting.
+    `cutCodeHeredocs` cuts a quoted-delimiter body out of the CLI scan when a code runner reads it or cat / tee writes it
+    to a non-shell file (`.mjs`, `.py`, `.json`...), top level, its line pipes nowhere and no piece of the command runs
+    shell code (a shell, PowerShell, `.` / source, eval, iex, xargs, parallel, a non-interpreter run by its path); the
+    body is then read for definite names, vault / MCP words, `/proc/<x>/environ`, custodians and ELECTRON_RUN_AS_NODE
+    assignments (codeBodyHit). (5) Path scan: the cut text is read strictly; each code body and the extra spellings
+    (quotes read as spaces) read a glob group they cannot read as written (`groupsAsWritten`); a trailing `**` names
+    the folder's entries like `*` (with `shopt -s globstar` bash would name every file below, `cat ~/.config/**`: a
+    folder named as a whole, a limit like `grep -r x <parent>`); a `**` with components after it counts only when the
+    protected path itself or an entry under it (listed from disk once per gate call and shared by its spellings, at most
+    4,096 entries, no links followed; answers memoised, at most 256 deep globs read per check; fail closed past either
+    bound or on another platform than the host's) can end with them,
+    so the `/**\n` doc-comment anchors in edit scripts (read as `/**/n` on win32) pass and `/**/daemon.secret` does not;
+    a parenthesis after a blank or `$` is never a glob group, and quoted text inside a group is literal. (6) Unchecked
+    stays for real limits; `||` no longer counts as a pipe on a here-document's line, and `$'`, `((` and `case` stop the
+    here-document cut only outside quotes. Env-word rule kept as is (decision: a search pattern for `ORGAI_` is the leak
+    path `printenv | grep ORGAI_`, and a code body can read `process.env`). Measured with a replay of the 366 calls on a
+    fake data folder (win32, cwd the repository): HEAD 241 refused (168 CLI, 52 files, 21 unchecked), now 28 (14 CLI, 7
+    files, 7 unchecked). Left refused, by reason: 12 only through the quote-only and PowerShell readings misreading a
+    bash `\"` or `` \` `` inside double quotes in grep patterns, sed scripts and inline edit scripts (kept: review round 4
+    reads every grammar since the scan does not trust the tool's; with the bash readings alone these 12 pass, an owner
+    decision); 4 by the env-word rule (`ORGAI_` in a grep pattern or a code body, `orgai_` case-insensitively); 3 edits
+    of the gate's own tests carrying DPAPI, custodian or CLI-path attack text (1 of them also in the 12 above); 1 `case
+    "$q" in ... *) ...` whose bare `*` pattern reads as a program in the readings that do not model `case`; 1 python
+    body naming a file in this install's `src/cli` (rule 4: a CLI folder path in code is definite); 1 unquoted-delimiter
+    body (`<<E`) holding `name(…, '… orgai …')`, read as possible zsh qualifier code; 3 multi-line `node -e` scripts
+    whose object literals overflow the path scan's brace spelling (1,024 words; it expands quoted braces too because a
+    quoted text may be a `bash -c` text); 2 commands bash itself refuses (an unclosed backtick inside double quotes); 2
+    `python3 - <<'EOF'` with no closing `EOF` (open text). New
+    honest limits: a glob in inline code (`execSync('~/.local/bin/orga?')`) and a bare `orgai` in code are not read; a
+    code file written by cat that an interpreter's inline code later hands to a shell (`node -e "execSync('sh x.mjs')"`).
+    Checked by `selfControlGate.test.ts` "ordinary work commands the gate refused" (62 curated, shrunk corpus commands
+    expecting null, the true positives beside each family, and the security Reviewer's commands for this change: case
+    patterns in parentheses, bare `orgai` on PATH, `true` / `false` after a runner flag, a quoted PowerShell wildcard
+    path, `watch 'orga*'`, git with a here-document; plus two hostile-text timing entries for the runner walks), the
+    changed pins of earlier tests (same commands still refused, now with the text of the rule that reaches them),
+    `referenceDirectories.test.ts` (trailing and deep `**`, groups, `groupsAsWritten`), and the replay (a scratch test,
+    not kept). Unit tests and the replay only: never run in a real bash, zsh or PowerShell, nor by an agent; Codex and
+    PowerShell-tool paths only unit tested; the PowerShell wildcard behaviour of `&` is from the Reviewer's memory.
   - Agent runtimes: `runtime/claudeBinary.ts` `claudeExecutable(env)` is the one resolver (claude.ts runs, probes, completions and
     `anthropicAuth.ts`), evaluated per call: `ORGAI_CLAUDE_PATH` (absolute, existing regular file, not .cmd / .bat / .ps1 / .js /
     .mjs / .cjs; when set it decides), the app.asar.unpacked native package, the SDK per-platform package via `createRequire` from

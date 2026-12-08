@@ -26,7 +26,8 @@
  * interpreter or POSIX shell that runs a script file is data, not code (review M3), and a test runner (`node --test`,
  * `bun test`, vitest) given test files or folders of this install's own `src/cli` is not the CLI. The scanner's other
  * fail-closed answers (untrackable cds, UNC words) give null so the normal permission flow decides. Running the CLI by
- * interpreter is matched on an `orgai` / `orgai.mjs` / `orgai.js` argument, or on an argument inside this install's
+ * interpreter is matched on an `orgai` / `orgai.mjs` / `orgai.js` script or option value (not the script's own
+ * arguments, rule 1 below), or on one inside this install's
  * own CLI folders (setOrgaiCliRoots: `<app>/out/cli` and `<app>/src/cli`; a packaged app ships no CLI), never on any project's `src/cli`; sh / bash / zsh /
  * dash / ksh given such a file (or an `orgai`-named one) as their script count the same way (every word that may be
  * an option's value is checked too: `bash -O extglob <launcher>`, `bash --rcfile F <launcher>`), as do an input
@@ -59,10 +60,11 @@
  *
  * Wave 7 (docs/design/cli-standalone.md 8.4; text checks, a speed bump and not a boundary, 5.8):
  * - Package runners (npx, pnpx, bunx, `npm exec|x`, `pnpm dlx|exec`, `yarn dlx|exec`, `bun x`, options first allowed)
- *   with `orgai`, `orgai-cli` or `@orgai/cli` in any word (versions, `-p` / `--package` forms, `npm:` aliases, registry URLs; the
- *   scoped name is matched on the raw word, SCOPED_CLI), and their `-c` / `--call` value or a first positional word
- *   holding whitespace (`npx -c 'orgai status'`) as command texts (runnerCommandTexts; the package's own arguments,
- *   `npx vitest -t 'a b'`, are not). A `node_modules/orgai-cli/...` or `node_modules/@orgai/cli/...` path run as a program, script or interpreter
+ *   with `orgai`, `orgai-cli` or `@orgai/cli` in their own options or package word (versions, `-p` / `--package` forms,
+ *   `npm:` aliases, registry URLs; the scoped name is matched on the raw word, SCOPED_CLI; since 2026-12 the package's
+ *   own words are its data, rule 1 below), and their `-c` / `--call` value or a package word holding whitespace (`npx
+ *   -c 'orgai status'`) as command texts (runnerRunsCli; the package's own arguments, `npx vitest -t 'a b'`, are not).
+ *   A `node_modules/orgai-cli/...` or `node_modules/@orgai/cli/...` path run as a program, script or interpreter
  *   argument counts too, and (review round 2) a glob the shell may expand to the package (`npx @orgai/cl?`,
  *   runnerWordNamesCli).
  * - Files directly in the data folder whose base name starts with `vault.json` or `secrets.json` (the .tmp, .reset-*,
@@ -139,6 +141,41 @@
  * words and at line starts (referenceDirectories.ts scanCommand `lines`). A word the scanner cannot place falls to the
  * next one.
  *
+ * Ordinary work commands (owner report 2026-12: reports refused while editing files and using skills; measured on 366
+ * refused calls of real runs, 241 still refused, almost none running the CLI). Deny only definite hits:
+ * (1) A word names the CLI only where a shell runs or reads it: the program word (and wrapper option values), an
+ *     interpreter's options and script (interpreterScriptIsCli; the script's own arguments are data), a shell's script,
+ *     `.` / `source`, a redirect into a shell or interpreter, a package runner's own options and package word
+ *     (runnerRunsCli: `npx tsc -p <repo>` names `tsc`; an option written without `=` may take the next word, and a
+ *     `true` / `false` after any option is its value, so `npm --prefix d exec orgai` and `npx --yes true orgai-cli` are
+ *     read; a walk past MAX_RUNNER_OPTION_WORDS is unchecked; a word exactly a runner's name, also through backslash
+ *     escapes, starts a runner reading anywhere), a command text, and a word piped or substituted into a shell
+ *     (producerRunsCli, which skips a folder or repository option's value and a gh / git `owner/repo` slug unless the
+ *     program prints its words).
+ * (2) A path (a word holding a separator; a bare name is looked up on PATH) whose base name is exactly `orgai` at a
+ *     script or data position is no launcher when it is the run's folder or an ancestor of it, or an existing folder
+ *     (folderNotLauncher): this repository's folder is named OrgAI. The program position and a runner's package word
+ *     keep plain matching (`npx <repo>` runs the folder's bin).
+ * (3) Quoting is honoured (cliWordsOf): a quoted glob, brace, group or (in single quotes) expansion character stays a
+ *     stand-in no name check reads as syntax, and words read again as code are turned back (decodeQuoted). One exception:
+ *     a program word's quoted glob that keeps three letters of `orgai` or reaches a CLI folder still counts
+ *     (quotedProgramGlobIsCli: PowerShell resolves wildcards in a quoted command path, watch runs `sh -c`). A bash
+ *     reading's words are split with bash's quote escapes (`\"`). A variable inside a glob stands for any text at its
+ *     place; escaped backticks open no substitution; a `$(...)` inside double quotes stays in its word (not when its
+ *     body holds `case`, at most MAX_QUOTED_SUBS deep); a zsh qualifier needs an unquoted `(` (zshQualifierTexts).
+ * (4) Code an interpreter runs is read for definite names only (inlineCodeNamesCli); code here-document bodies (a code
+ *     runner's, or cat / tee writing a non-shell file) are cut out of the CLI scan and read so (cutCodeHeredocs,
+ *     codeBodyHit; the secret rules still read them).
+ * (5) The path scan reads the cut text strictly and code bodies and the extra spellings with unreadable groups read as
+ *     written; a trailing `**` reads as `*` (with bash globstar it would name every file below: a folder named as a
+ *     whole, a documented limit like `grep -r x <parent>`), and a `**` with components after it needs an entry that
+ *     can end with them (referenceDirectories.ts deepTailReaches, memoised and capped per check).
+ * (6) Unchecked stays for real limits; quote characters inside quoted code or a body do not count toward them.
+ * Still refused by design: the quote-only and PowerShell readings (review round 4: every grammar is read, the scan does
+ * not trust the tool's) misread a bash `\"` inside double quotes in some grep patterns and inline scripts; a bare `*)`
+ * case pattern reads as a program in the readings that do not model `case`; the env-word rule reads search patterns and
+ * code bodies. Measurements and the list: docs/agent-notes/cli-host.md.
+ *
  * Read allowance (owner decision 2026-12-03, narrowed by review M1 / M2 / L1 / L3 2026-12; docs/agent-notes/cli-host.md,
  * cli-spec 3.4 "Amended 2026-12"): a run whose adapter passes SelfControlContext.allowCliReads (cliReadsAllowedForRun:
  * never trust-restricted, Chat, engagement or untrusted-folder-config runs) may ask to run `orgai --version` / `--help` /
@@ -154,6 +191,7 @@
  * such as `time` / `watch`) stays refused as before. Refusals then carry SELF_CONTROL_CLI_READS_DENIAL_MESSAGE; without
  * the opt-in, SELF_CONTROL_CLI_DENIAL_MESSAGE. Secret-reaching hits (cliScan 'secret') carry SELF_CONTROL_DENIAL_MESSAGE.
  */
+import { statSync } from 'node:fs'
 import { join, posix, resolve, win32 } from 'node:path'
 import { canonicalDeepThisTurn } from './realPathTurn'
 import { LEGACY_SECRETS_FILE, VAULT_FILE } from '../store/vaultTypes'
@@ -429,7 +467,6 @@ function setsElectronAsNodePs(text: string): boolean {
 const ELECTRON_AS_NODE_ASSIGN = /^ELECTRON_RUN_AS_NODE=/i
 /** Words that may come before an assignment in a segment (env, export, cmd `set`, declare...). */
 const ASSIGN_LEADERS: ReadonlySet<string> = new Set(['env', 'export', 'set', 'declare', 'typeset', 'local', 'readonly', 'sudo', 'command', 'exec', 'nohup'])
-const PACKAGE_RUNNERS: readonly string[] = ['npx', 'npm', 'pnpm', 'pnpx', 'yarn', 'bun', 'bunx']
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 const MAX_NEST = 3
 const MAX_SEGMENTS = 2000
@@ -466,7 +503,6 @@ const RUNNER_SUBCOMMANDS: readonly (readonly [string, readonly string[]])[] = [
   ['yarn', ['dlx', 'exec']],
   ['bun', ['x']]
 ]
-const RUNNER_SUB_NAMES: readonly string[] = ['exec', 'x', 'dlx']
 
 /** Compiled glob names (wordMayBe), at most 256 kept. */
 const globCache = new Map<string, GlobMatcher>()
@@ -553,31 +589,65 @@ function wordMayBe(word: string, names: readonly string[]): boolean {
   return false
 }
 
-/** Where the words after a package runner start (after `npm [options] exec`), or -1 when words[k] is not one. */
-function runnerArgsStart(words: readonly string[], k: number): number {
-  if (wordMayBe(words[k], RUNNER_PROGRAMS)) return k + 1
+/** Most option words read after a runner before its subcommand or script name (the walks below stay bounded). */
+const MAX_RUNNER_OPTION_WORDS = 64
+
+/**
+ * Where the words after a package runner may start (after `npx`, after `npm [options] exec`), none when words[k] is not
+ * one. The runner's options come first; one not written with `=` may take the next word as its value (`npm --prefix x
+ * exec orgai`, `pnpm -C dir dlx x`), so a subcommand word after it is read both as that value and as the subcommand,
+ * and every such reading is returned (fail closed).
+ */
+function runnerArgsStarts(words: readonly string[], k: number, budget?: CliBudget): number[] | null {
+  if (wordMayBe(words[k], RUNNER_PROGRAMS)) return [k + 1]
+  const out: number[] = []
   for (const [runner, subs] of RUNNER_SUBCOMMANDS) {
     if (!wordMayBe(words[k], [runner])) continue
-    let j = k + 1
-    // Options may come first (`pnpm --package=@orgai/cli dlx cli`).
-    for (let guard = 0; j < words.length && words[j].startsWith('-') && guard < 64; guard++) {
-      if (/^(?:-p|--package)$/.test(words[j])) j++
-      j++
+    let valueMayFollow = false
+    for (let j = k + 1; j < words.length; j++) {
+      // Past the bound still among options, or past the scan's work budget (review N2): fail closed (null).
+      if (j > k + MAX_RUNNER_OPTION_WORDS || spendWords(budget, 1)) return null
+      const w = words[j]
+      if (w.length > 1 && w.startsWith('-')) {
+        valueMayFollow = !w.includes('=')
+        continue
+      }
+      if (wordMayBe(w, subs)) out.push(j + 1)
+      if (!valueMayFollow) break
+      valueMayFollow = false
     }
-    if (j < words.length && wordMayBe(words[j], subs)) return j + 1
   }
-  return -1
+  return out
 }
 
 const CLI_PACKAGE_WORD = /^(?:@orgai\/cli|orgai|orgai-cli)(?:@[^\s/]*)?$/i
 
-/** yarn / pnpm / bun running the CLI as a script (`yarn orgai`, `pnpm run orgai`) or deno on `npm:orgai-cli`. */
+/**
+ * yarn / pnpm / bun running the CLI as a script (`yarn orgai`, `pnpm run orgai`, `yarn --cwd x orgai`: options first,
+ * a word after an option read both as its value and as the script) or deno on `npm:orgai-cli`.
+ */
 function directScriptRunner(words: readonly string[], k: number): boolean {
   const w = words[k]
   if (wordMayBe(w, ['yarn', 'pnpm', 'bun'])) {
-    let j = k + 1
-    if (words[j] !== undefined && wordMayBe(words[j], ['run'])) j++
-    return words[j] !== undefined && CLI_PACKAGE_WORD.test(words[j])
+    let valueMayFollow = false
+    for (let j = k + 1; j < words.length; j++) {
+      // Past the bound still among options: read as running the CLI (fail closed).
+      if (j > k + MAX_RUNNER_OPTION_WORDS) return true
+      const x = words[j]
+      if (x.length > 1 && x.startsWith('-')) {
+        valueMayFollow = !x.includes('=')
+        continue
+      }
+      if (CLI_PACKAGE_WORD.test(x)) return true
+      // `run` names no script: the script word comes after it (and after its options).
+      if (wordMayBe(x, ['run'])) {
+        valueMayFollow = false
+        continue
+      }
+      if (!valueMayFollow) return false
+      valueMayFollow = false
+    }
+    return false
   }
   if (wordMayBe(w, ['deno'])) {
     for (let j = k + 1; j < words.length && j < k + 12; j++) {
@@ -587,58 +657,91 @@ function directScriptRunner(words: readonly string[], k: number): boolean {
   return false
 }
 
-/** A segment that runs a package: npx, pnpx, bunx, `npm exec|x`, `pnpm dlx|exec`, `yarn dlx|exec`, `bun x` (options may come first). */
-function isPackageRunner(words: readonly string[]): boolean {
-  // Walked from the end with the subcommands seen so far, so a long segment costs one pass.
-  const later = new Set<string>()
-  for (let k = words.length - 1; k >= 0; k--) {
-    const w = words[k]
-    if (wordMayBe(w, RUNNER_PROGRAMS)) return true
-    if (directScriptRunner(words, k)) return true
-    for (const [runner, subs] of RUNNER_SUBCOMMANDS) {
-      if (subs.some((s) => later.has(s)) && wordMayBe(w, [runner])) return true
-    }
-    for (const sub of RUNNER_SUB_NAMES) if (!later.has(sub) && wordMayBe(w, [sub])) later.add(sub)
-  }
+/**
+ * Package runner and script runner names read as a runner wherever they stand (readingRunsCli, rule 1), also through
+ * backslash escapes (`taskset 1 n\px orgai`; review L4). Not through globs: an unreadable word of misread code would
+ * then "be any name" again (`taskset 1 np? orgai` stays a limit, as unlisted wrappers are).
+ */
+const RUNNER_NAME_LIST: readonly string[] = ['npx', 'pnpx', 'bunx', 'npm', 'pnpm', 'yarn', 'bun', 'deno']
+/** Package runner options that take no value (npm exec / npx flags); any other option may take the next word. */
+const RUNNER_FLAGS = /^(?:-y|--yes|--no|-q|--quiet|-s|--silent|-d|--verbose|--no-install|--ignore-existing|--prefer-offline|--prefer-online|--offline|--shell-auto-fallback|--no-shell-auto-fallback|--workspaces|-ws|--include-workspace-root)$/
+
+/**
+ * A package runner at words[k] (npx, pnpx, bunx, `npm exec|x`, `pnpm dlx|exec`, `yarn dlx|exec`, `bun x`, options first
+ * allowed; yarn / pnpm / bun running the CLI as a script, deno on `npm:orgai-cli`) that runs the CLI. Its own options are
+ * read up to its package word: a `-p` / `--package` value naming the CLI package, a `-c` / `--call` text that runs it
+ * (`npx -c 'orgai status'`, read as a command text), and the package word itself naming the CLI (runnerWordNamesCli,
+ * programIsCli: also a folder, `npx <repo>` runs its bin) or holding whitespace (a command text). An option word not
+ * known to be a flag may take the next word as its value, so the word after that is read as the package too (fail
+ * closed). Words after the package word are the package's own arguments (rule 1, owner report 2026-12).
+ */
+function runnerRunsCli(words: readonly string[], k: number, depth: number, budget: CliBudget, check: CliCheck): boolean {
+  if (directScriptRunner(words, k)) return true
+  const starts = runnerArgsStarts(words, k, budget)
+  if (starts === null) return (budget.limited = true)
+  for (const start of starts) if (runnerFromRunsCli(words, k, start, depth, budget, check)) return true
   return false
 }
 
-/**
- * The command texts a package runner runs (review round 1): the value of `-c` / `--call` (`npx -c 'orgai status'`) and
- * its first positional word when that holds whitespace (fail closed). Words after the package (`npx vitest -t 'a b'`)
- * are the package's own arguments, not command texts.
- */
-function runnerCommandTexts(words: readonly string[]): string[] {
-  const out: string[] = []
-  for (let k = 0; k < words.length; k++) {
-    const start = runnerArgsStart(words, k)
-    if (start < 0) continue
-    for (let j = start; j < words.length; j++) {
-      const w = words[j]
-      if (w === '-c' || w === '--call') {
-        if (words[j + 1] !== undefined) out.push(words[j + 1])
-        j++
-        continue
-      }
-      const call = w.startsWith('--call=') ? w.slice('--call='.length) : /^-c[\s\S]/.test(w) ? w.slice(2) : null
-      if (call !== null) {
-        out.push(call)
-        continue
-      }
-      if (/^(?:-p|--package)$/.test(w)) {
-        j++
-        continue
-      }
-      if (w === '--') {
-        if (words[j + 1] !== undefined) out.push(words[j + 1])
-        break
-      }
-      if (w.startsWith('-')) continue
-      out.push(w)
-      break
-    }
+/** runnerRunsCli for one reading of where the runner's package words start (`start`, after `npx` or the subcommand). */
+function runnerFromRunsCli(words: readonly string[], k: number, start: number, depth: number, budget: CliBudget, check: CliCheck): boolean {
+  // The runner's own options before its subcommand (`pnpm --package=@orgai/cli dlx cli`, `npm -p orgai-cli exec x`).
+  for (let j = k + 1; j < start - 1; j++) {
+    // Every step counts against the scan's work budget (review N2).
+    if (spendWords(budget, 1)) return true
+    if (runnerWordNamesCli(words[j])) return true
+    if ((words[j] === '-p' || words[j] === '--package') && words[j + 1] !== undefined && runnerWordNamesCli(words[j + 1])) return true
   }
-  return out.filter((t) => /\s/.test(t))
+  const textRuns = (t: string): boolean => {
+    if (depth >= MAX_NEST) return (budget.limited = true)
+    return textRunsCli(t, depth + 1, budget, check)
+  }
+  const packageRuns = (w: string): boolean => runnerWordNamesCli(w) || programIsCli(w, check) || (/\s/.test(w) && textRuns(w))
+  let valueMayFollow = false
+  for (let j = start; j < words.length; j++) {
+    // Review H4: one walk reads at most MAX_RUNNER_OPTION_WORDS words (each runner word of a segment starts one); a
+    // longer run of options and values is refused unchecked, so the walks together stay linear.
+    if (j - start >= MAX_RUNNER_OPTION_WORDS || spendWords(budget, 1)) return (budget.limited = true)
+    const w = words[j]
+    // Review H3: npm's option parser lets any flag take a following `true` / `false` (`npx --yes true orgai-cli`).
+    if (j > start && (w === 'true' || w === 'false') && words[j - 1].startsWith('-') && !words[j - 1].includes('=')) {
+      valueMayFollow = false
+      continue
+    }
+    if (w === '-c' || w === '--call') {
+      if (words[j + 1] !== undefined && textRuns(words[j + 1])) return true
+      j++
+      valueMayFollow = false
+      continue
+    }
+    const call = w.startsWith('--call=') ? w.slice('--call='.length) : /^-c[\s\S]/.test(w) ? w.slice(2) : null
+    if (call !== null) {
+      if (textRuns(call)) return true
+      continue
+    }
+    if (w === '-p' || w === '--package') {
+      if (words[j + 1] !== undefined && runnerWordNamesCli(words[j + 1])) return true
+      j++
+      valueMayFollow = false
+      continue
+    }
+    if (w === '--') {
+      const next = words[j + 1]
+      return next !== undefined && packageRuns(next)
+    }
+    if (w.length > 1 && w.startsWith('-')) {
+      if (runnerWordNamesCli(w)) return true
+      valueMayFollow = !w.includes('=') && !RUNNER_FLAGS.test(w)
+      continue
+    }
+    if (packageRuns(w)) return true
+    if (valueMayFollow) {
+      valueMayFollow = false
+      continue
+    }
+    return false
+  }
+  return false
 }
 
 /**
@@ -1082,7 +1185,7 @@ function custodianCodeRuns(text: string, budget?: CliBudget): boolean {
 }
 
 function custodianCodeRunsIn(segments: readonly CliSegment[], budget?: CliBudget): boolean {
-  const custodianBefore = earlierPieces(segments, codeNamesCustodian)
+  const custodianBefore = earlierPieces(segments, (s) => codeNamesCustodian(s.text))
   for (let k = 0; k < segments.length; k++) {
     const seg = segments[k]
     const words = segmentWords(seg.text)
@@ -1400,6 +1503,8 @@ interface CliSegment {
   text: string
   pipeIn: boolean
   producer: boolean
+  /** The escape character of the reading that split it off (cliWordsOf splits a bash reading's words with bash's escapes). */
+  esc: '\\' | '`' | ''
 }
 
 /**
@@ -1553,7 +1658,7 @@ function heredocWord(text: string, from: number): { delim: string; quoted: boole
  * `"${x:-"'"}"` and `$(...)` inside an unquoted here-document body nest. `open` (full grammar only) is set when the
  * text ends inside a context or a here-document whose delimiter never came: a reading that misread the text.
  */
-function lexClasses(text: string, reading: SegmentReading): Lexed {
+function lexClasses(text: string, reading: SegmentReading, bodiesOut?: { start: number; end: number }[]): Lexed {
   const n = text.length
   const out = new Uint8Array(n)
   const { esc, full } = reading
@@ -1589,6 +1694,7 @@ function lexClasses(text: string, reading: SegmentReading): Lexed {
   const nextBody = (): number => {
     while (bodies.length) {
       const b = bodies.shift()!
+      bodiesOut?.push({ start: b.start, end: b.end })
       // The newline between one delimiter line and the next body belongs to neither.
       if (bodies.length && b.next < n) out[b.next] = LEX_DROP
       if (b.quoted) {
@@ -1936,6 +2042,9 @@ function readingLeftOpen(text: string, shell: 'bash' | 'powershell'): boolean {
   return lexClasses(text, { esc: shell === 'bash' ? '\\' : '`', full: true, groups: 'safe' }).open
 }
 
+/** Most nested `$(...)` inside double quotes cliSegmentsIn keeps in their word (past it they split as before). */
+const MAX_QUOTED_SUBS = 8
+
 /** The segments of one reading (cliSegments). Linear: every lookahead is precomputed in one pass. */
 function cliSegmentsIn(text: string, keepBraces: boolean, reading: SegmentReading): CliSegment[] {
   const n = text.length
@@ -1992,10 +2101,26 @@ function cliSegmentsIn(text: string, keepBraces: boolean, reading: SegmentReadin
       pipeIn ||= nextPipe
     } else {
       if (pipeIn && COMPOUND_OPENERS.has((cur.trimStart().split(/\s/, 1)[0] ?? '').toLowerCase())) fedCompound = true
-      out.push({ text: cur, pipeIn: pipeIn || fedCompound, producer: false })
+      out.push({ text: cur, pipeIn: pipeIn || fedCompound, producer: false, esc: segmentEsc(reading, cur) })
       pipeIn = nextPipe
     }
     cur = ''
+  }
+  // Open `$(...)` substitutions inside double quotes: the enclosing segment's text so far, its pipe flag and the `(`.
+  const subs: { cur: string; pipeIn: boolean; open: number }[] = []
+  const subCloses = new Set<number>()
+  // The `case` words starting before each index, counted once per text (review N1: a slice per `$(` was quadratic).
+  let caseCount: Int32Array | null = null
+  const caseWordBetween = (from: number, to: number): boolean => {
+    if (!caseCount) {
+      caseCount = new Int32Array(n + 1)
+      for (let k = 0; k < n; k++) {
+        const starts = text.startsWith('case', k) && (k === 0 || !/[\w-]/.test(text[k - 1])) && !/[\w-]/.test(text[k + 4] ?? '')
+        caseCount[k + 1] = caseCount[k] + (starts ? 1 : 0)
+      }
+    }
+    // A word starting at or after `from` and ending before `to`.
+    return to - 4 >= from && caseCount[to - 3] - caseCount[from] > 0
   }
   for (let i = 0; i < n; i++) {
     const ch = text[i]
@@ -2028,6 +2153,33 @@ function cliSegmentsIn(text: string, keepBraces: boolean, reading: SegmentReadin
         i = end
         continue
       }
+      // A `$(...)` inside double quotes (full readings): the enclosing word keeps it as written and its body is read as
+      // segments of its own, so `bash -c "a '$(x)'"` keeps its whole `-c` text instead of the fragment `bash -c "a '`
+      // (owner report 2026-12, D). Not when the body holds a `case` (its pattern `)` may pair with the `(` here: review
+      // H1) and at most MAX_QUOTED_SUBS deep (review M1); otherwise the text splits there as before.
+      if (
+        i >= 2 &&
+        text[i - 1] === '$' &&
+        active(i - 1) &&
+        lex[i - 2] === LEX_LITERAL &&
+        groups &&
+        close[i] >= 0 &&
+        subs.length < MAX_QUOTED_SUBS &&
+        !caseWordBetween(i + 1, close[i])
+      ) {
+        subs.push({ cur, pipeIn, open: i })
+        subCloses.add(close[i])
+        cur = ''
+        pipeIn = false
+        continue
+      }
+    }
+    if (ch === ')' && subCloses.has(i) && subs.length) {
+      push(false)
+      const s = subs.pop()!
+      cur = s.cur + text.slice(s.open, i + 1)
+      pipeIn = s.pipeIn
+      continue
     }
     if (ch === '|') {
       if (text[i + 1] === '|' && active(i + 1)) {
@@ -2053,6 +2205,11 @@ function cliSegmentsIn(text: string, keepBraces: boolean, reading: SegmentReadin
       continue
     }
     if (ch === ';' || ch === '&' || ch === '\n' || ch === '\r' || ch === '(' || ch === '{' || ch === '`') {
+      // A backslash-escaped backtick opens no substitution in any shell that has them (the quote-only reading).
+      if (ch === '`' && reading.esc === '' && oddBackslashesBefore(text, i)) {
+        cur += ch
+        continue
+      }
       if (ch === '{' && keepBraces) {
         cur += ch
         continue
@@ -2063,11 +2220,37 @@ function cliSegmentsIn(text: string, keepBraces: boolean, reading: SegmentReadin
     cur += ch
   }
   push(false)
-  // Substitutions inside double quotes ("$(orgai status)", "`orgai x`"), process substitutions and zsh `=(...)`.
+  // Substitutions inside double quotes ("$(orgai status)", "`orgai x`"), process substitutions and zsh `=(...)`. A
+  // backslash-escaped backtick, `$`, `<`, `>` or `=` opens none (`grep "\`[^\`]*\`"`: owner report 2026-12, B), and in
+  // the PowerShell reading a backtick is its escape character, never a substitution.
   let outside = ''
-  for (let k = 0; k < n; k++) if (lex[k] === LEX_ACTIVE || lex[k] === LEX_LITERAL) outside += text[k]
-  for (const m of outside.matchAll(/[$<>=]\(([^()]*)\)|`([^`]*)`/g)) out.push({ text: m[1] ?? m[2] ?? '', pipeIn: false, producer: true })
+  for (let k = 0; k < n; k++) {
+    if (lex[k] !== LEX_ACTIVE && lex[k] !== LEX_LITERAL) continue
+    const ch = text[k]
+    if ((ch === '`' && reading.esc === '`') || ('`$<>='.includes(ch) && reading.esc !== '`' && oddBackslashesBefore(text, k))) outside += '\u0001'
+    else outside += ch
+  }
+  for (const m of outside.matchAll(/[$<>=]\(([^()]*)\)|`([^`]*)`/g)) {
+    const body = m[1] ?? m[2] ?? ''
+    out.push({ text: body, pipeIn: false, producer: true, esc: segmentEsc(reading, body) })
+  }
   return out
+}
+
+/**
+ * The escape a segment's words are split with (CliSegment.esc): a bash reading's only when the text holds a backslash
+ * before a quote, a backslash, `$` or a backtick (elsewhere the words are the same, so the segment keeps one key and is
+ * read once across readings, as before).
+ */
+function segmentEsc(reading: SegmentReading, text: string): CliSegment['esc'] {
+  return reading.esc === '\\' && /\\["'\\$`]/.test(text) ? '\\' : ''
+}
+
+/** True when the character at `at` follows an odd run of backslashes (it is escaped). Bounded by the run's length. */
+function oddBackslashesBefore(text: string, at: number): boolean {
+  let k = at - 1
+  while (k >= 0 && text[k] === '\\') k--
+  return (at - 1 - k) % 2 === 1
 }
 
 /**
@@ -2119,7 +2302,7 @@ function cliSegments(text: string, keepBraces = false): CliSegment[] {
   for (const segments of cliSegmentReadings(text, keepBraces)) {
     const keys: string[] = []
     for (const s of segments) {
-      const key = `${s.pipeIn ? 1 : 0}${s.producer ? 1 : 0}${s.text}`
+      const key = `${s.pipeIn ? 1 : 0}${s.producer ? 1 : 0}${s.esc || '-'}${s.text}`
       if (seen.has(key)) continue
       keys.push(key)
       out.push(s)
@@ -2130,11 +2313,11 @@ function cliSegments(text: string, keepBraces = false): CliSegment[] {
 }
 
 /** True once any of `segments[0..k-1]` passes `test`; each segment is tested at most once (linear over increasing k). */
-function earlierPieces(segments: readonly CliSegment[], test: (text: string) => boolean): (k: number) => boolean {
+function earlierPieces(segments: readonly CliSegment[], test: (segment: CliSegment) => boolean): (k: number) => boolean {
   let upTo = 0
   let found = false
   return (k) => {
-    while (!found && upTo < k) found = test(segments[upTo++].text)
+    while (!found && upTo < k) found = test(segments[upTo++])
     return found
   }
 }
@@ -2666,31 +2849,94 @@ function inlineCodeArgIndices(words: readonly string[], at: number): Set<number>
 }
 
 /**
- * An inline code operand (`node -e "import('<root>/index.js')"`, `--eval=...`) that names the CLI: the scoped package
- * anywhere in it, the whole operand read as an interpreter argument (what the check before PR 70 read, so this is a
- * superset of it), or a token that interpreterArgIsCli reads as the CLI. Tokens are split twice: on blanks, quotes,
- * backticks, parentheses, commas and semicolons (keeps a drive path `C:\...` whole), and on those plus `+`, brackets,
- * braces, `=` and `:` (reads `file:///<root>/index.js` and `x=<root>/index.js`).
+ * Code an interpreter runs (an inline operand: `node -e "import('<root>/index.js')"`, `--eval=...`; a here-document body
+ * fed to one, cutCodeHeredocs) that names the CLI. Rule 4 (owner report 2026-12): read for definite names only, since
+ * nothing in code is globbed or brace-expanded: the scoped package anywhere in it, or a path-like token (a separator or a
+ * script extension) that is an `orgai` / `orgai.mjs` launcher (never a folder that holds the run, folderNotLauncher) or
+ * lies in this install's CLI folders (definiteCliPath). No glob reading, no letter counting. Tokens are split twice: on
+ * blanks, quotes, backticks, parentheses, commas and semicolons (keeps a drive path `C:\...` whole), and on those plus
+ * `+`, brackets, braces, `=` and `:` (reads `file:///<root>/index.js` and `x=<root>/index.js`).
  */
 function inlineCodeNamesCli(code: string, check: CliCheck): boolean {
   if (SCOPED_CLI.test(code)) return true
-  // The whole operand, as the check before PR 70 read it, but without the file-name glob reading of its last path
-  // component when it holds a blank: that reading took long code text as one glob keeping three letters of "orgai"
-  // (PR 70's false positives), and a word with a blank can never be a glob the shell expands to an orgai file name.
-  if (interpreterArgIsCli(code, check, !/\s/.test(code))) return true
+  // The whole operand too, as the check before PR 70 read it (a CLI folder whose path holds blanks or parentheses).
+  if (definiteCliPath(code, check)) return true
   for (const split of [/[\s'"`(),;]+/, /[\s'"`(),;+[\]{}=:]+/]) {
     for (const token of code.split(split)) {
-      if (token && (SCOPED_CLI.test(token) || interpreterArgIsCli(token, check))) return true
+      if (token && definiteCliPath(token, check)) return true
     }
   }
   return false
 }
 
+/** A path-like word (an option's `=value` read) that is an orgai launcher or lies in a CLI folder, with no glob reading. */
+function definiteCliPath(word: string, check: CliCheck): boolean {
+  const value = word.replace(/^--?[A-Za-z][\w-]*=/, '')
+  if (!value || value.startsWith('-')) return false
+  return spellings(value).some((v) => PATHISH.test(v) && (launcherNamed(v, check) || SCOPED_CLI.test(v) || insideCliRoot(v, check)))
+}
+
+/**
+ * Rule 2 (owner report 2026-12): a word whose base name is an orgai launcher name (CLI_NAME) at a script or data position
+ * (an interpreter's script, a shell's script, `.` / `source`, a redirect, inline code, a word piped into a shell), unless
+ * it is a folder that cannot be a file to run (folderNotLauncher): this repository's own folder is named OrgAI, so
+ * `npx electron <repo>`, `node -e "process.chdir('<repo>')"` or `bash <repo>` name no launcher. The program position
+ * (programIsCli) and a package runner's package word keep plain CLI_NAME: `npx <repo>` runs the folder's bin.
+ */
+function launcherNamed(word: string, check: CliCheck): boolean {
+  return CLI_NAME.test(binName(word)) && !folderNotLauncher(word, check)
+}
+
+/**
+ * A path (a word holding a separator) whose base name is exactly `orgai` (no extension, not `orgai-cli`) that is the run's working folder or one of
+ * its ancestors (lexically), or an existing folder on this computer (a bounded, memoised stat; only when the scan's
+ * platform is the host's). Running a folder runs no launcher (an interpreter given a folder runs its package's main,
+ * which for this repository is the desktop app's main process, not the CLI). An MSYS `/c/...` spelling is read as the
+ * drive on win32.
+ */
+function folderNotLauncher(word: string, check: CliCheck): boolean {
+  // A bare name is looked up on PATH by a shell (`echo orgai | sh`, `. orgai`; review H2), never in the cwd.
+  if (binName(word) !== 'orgai' || !/[\\/]/.test(word)) return false
+  const p = check.platform === 'win32' ? win32 : posix
+  let w = word
+  if (check.platform === 'win32') {
+    const msys = /^\/([a-zA-Z])(?:\/(.*))?$/s.exec(w)
+    if (msys) w = `${msys[1].toUpperCase()}:\\${(msys[2] ?? '').replace(/\//g, '\\')}`
+    if (!/^(?:[a-zA-Z]:[\\/]|[\\/](?![\\/]))/.test(w) && p.isAbsolute(w)) return false
+  }
+  const cwd = check.cwd && p.isAbsolute(check.cwd) ? p.resolve(check.cwd) : undefined
+  const abs = p.isAbsolute(w) ? p.resolve(w) : cwd ? p.resolve(cwd, w) : null
+  if (!abs) return false
+  const fold = (v: string): string => (check.platform === 'win32' || check.platform === 'darwin' ? v.toLowerCase() : v)
+  if (cwd) {
+    const rel = p.relative(fold(abs), fold(cwd))
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel))) return true
+  }
+  return check.platform === process.platform && existingFolder(abs)
+}
+
+/** existingFolder answers, at most 256 kept (cleared when full). */
+const folderCache = new Map<string, boolean>()
+
+/** True when `abs` is an existing folder (stat follows links); false on any error. */
+function existingFolder(abs: string): boolean {
+  let known = folderCache.get(abs)
+  if (known !== undefined) return known
+  try {
+    known = statSync(abs).isDirectory()
+  } catch {
+    known = false
+  }
+  if (folderCache.size >= 256) folderCache.clear()
+  folderCache.set(abs, known)
+  return known
+}
+
 /** True when one segment (or a shell -c text inside it) runs the OrgAI CLI. */
-function segmentRunsCli(segment: string, depth: number, budget: CliBudget, check: CliCheck): boolean {
+function segmentRunsCli(segment: string, depth: number, budget: CliBudget, check: CliCheck, esc: CliSegment['esc'] = ''): boolean {
   // Past the budget the rest of the command goes unread: count it as running the CLI (fail closed).
   if (++budget.n > MAX_SEGMENTS) return (budget.limited = true)
-  const words = expandSegmentWords(segment, budget)
+  const words = expandSegmentWords(segment, budget, esc)
   return wordsRunCli(words, depth, budget, check)
 }
 
@@ -2726,26 +2972,16 @@ function wordsRunCli(words: readonly string[], depth: number, budget: CliBudget,
 /** wordsRunCli for one program reading: `words[at]` is its program (none when at is past the end). */
 function readingRunsCli(words: readonly string[], at: number, depth: number, budget: CliBudget, check: CliCheck): boolean {
   const inlineCode = inlineCodeArgIndices(words, at)
-  // Inline code is not a script path, but a path to the CLI package or a CLI folder inside it still is (PR 70 review H3).
-  for (const idx of inlineCode) if (inlineCodeNamesCli(words[idx], check)) return true
-  const scanWords = inlineCode.size ? words.filter((_, idx) => !inlineCode.has(idx)) : words
-  // npx / npm exec with `-p orgai` / `--package=orgai`.
-  const runner = scanWords.some((w) => wordMayBe(w, PACKAGE_RUNNERS))
-  for (let k = 0; runner && k < scanWords.length; k++) {
-    if (/^(?:-p|--package)$/.test(scanWords[k]) && scanWords[k + 1] && CLI_NAME.test(binName(scanWords[k + 1]))) return true
-    const eq = /^(?:--package=|-p)(.+)$/.exec(scanWords[k])
-    if (eq && CLI_NAME.test(binName(eq[1]))) return true
-  }
-  // Wave 7 (cli-standalone 8.4): a package runner naming the npm package. `@orgai/cli` is matched on the raw word
-  // (binName keeps only `cli`), in every spelling (`@orgai/cli@1.2.3`, `--package=@orgai/cli`, `npm:@orgai/cli`, a
-  // registry URL), and so is any `orgai` word; a `-c` / `--call` value or a first positional word holding whitespace
-  // (`npx -c 'orgai status'`, `pnpm dlx -c ...`) is a command text of its own (runnerCommandTexts).
-  if (isPackageRunner(scanWords)) {
-    for (const w of scanWords) if (runnerWordNamesCli(w)) return true
-    for (const t of runnerCommandTexts(scanWords)) {
-      if (depth >= MAX_NEST) return (budget.limited = true)
-      if (textRunsCli(t, depth + 1, budget, check)) return true
-    }
+  // Inline code is not a script path, but a path to the CLI package or a CLI folder inside it still is (PR 70 review H3),
+  // read for definite names only (rule 4).
+  for (const idx of inlineCode) if (inlineCodeNamesCli(decodeQuoted(words[idx]), check)) return true
+  // Wave 7 (cli-standalone 8.4): a package runner running the npm package or a command text (runnerRunsCli). Rule 1
+  // (owner report 2026-12): only a runner in this reading's program chain (the program word or a wrapper before it), or
+  // a word that is exactly a runner's name elsewhere (a wrapper the gate does not list: `taskset 1 npx orgai`); the
+  // package's own words after it are its data (`npx tsc -p <repo>`, `npx vitest run --root <repo>`).
+  for (let k = 0; k < words.length; k++) {
+    if (k > at && !spellings(words[k]).some((w) => RUNNER_NAME_LIST.includes(stripExe(binName(w))))) continue
+    if (runnerRunsCli(words, k, depth, budget, check)) return true
   }
   // `env -S 'X=1 prog' args`: the split string is a command text of its own (assignments included).
   const splits = envSplitText(words)
@@ -2759,9 +2995,20 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
     if (depth >= MAX_NEST) return (budget.limited = true)
     if (textRunsCli(t, depth + 1, budget, check)) return true
   }
-  // Wave 7: the vault key's custodian tools (security, secret-tool, D-Bus clients, PowerShell DPAPI).
-  if (custodianCall(words, at)) return secretHit(budget)
   const prog = words[at]
+  if (prog !== undefined) {
+    // A program word this long holding `$` is not read (review 2026-12, B4: programIsCli's expansion readings), unchecked.
+    if (prog.length > MAX_DOLLAR_PROGRAM_CHARS && prog.includes('$')) return (budget.limited = true)
+    // A program glob the scanner cannot read may be the CLI: the CLI rule answers it first (fail closed, the command text).
+    // The program word is also read with its quoted characters live (review M2 / L5): PowerShell resolves wildcards in a
+    // quoted command path (`& 'C:\...\orga*.cmd'`), and `watch` hands its words to `sh -c`.
+    if (programIsCli(prog, check)) return true
+    if (quotedProgramGlobIsCli(prog, check)) return true
+  }
+  // Wave 7: the vault key's custodian tools (security, secret-tool, D-Bus clients, PowerShell DPAPI). Rule 3: a quoted
+  // glob is no name here either (`grep "a(b|c)\(d" src/main/store` is no `secret-tool store`), while a quoted name is
+  // still that name (`'secret-tool' lookup`).
+  if (custodianCall(words, at)) return secretHit(budget)
   // Only reserved words and redirects (`done < <launcher>`, `} < <launcher>`): a redirect there feeds the compound
   // command before it, which may be a shell reading its script from it (H1 review 2026-12, fail closed).
   if (prog === undefined) {
@@ -2773,9 +3020,6 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
     }
     return false
   }
-  // A program word this long holding `$` is not read (review 2026-12, B4: programIsCli's expansion readings), unchecked.
-  if (prog.length > MAX_DOLLAR_PROGRAM_CHARS && prog.includes('$')) return (budget.limited = true)
-  if (programIsCli(prog, check)) return true
   const name = binName(prog)
   const bare = stripExe(name)
   const rest = words.slice(at + 1)
@@ -2818,7 +3062,7 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
     // A test runner (`node --test`, `bun test`, `deno test`, vitest / jest run by the interpreter) reads test files and
     // folders of this install's own src/cli when the install is the repo being edited (review M3): those are not the CLI.
     const testCheck: CliCheck = isTestRun(bare, rest) ? { ...check, testRun: true } : check
-    if (rest.some((w, idx) => !inlineCode.has(at + 1 + idx) && interpreterArgIsCli(w, testCheck)) || redirectFeedsCli(rest, check)) return true
+    if (interpreterScriptIsCli(bare, rest, at + 1, inlineCode, testCheck) || redirectFeedsCli(rest, check)) return true
   }
   // `sh <file>`, `bash -e <file>`: a POSIX shell runs its first non-option argument as a script.
   if (SCRIPT_SHELLS.has(bare) && shellScriptIsCli(rest, check)) return true
@@ -2874,6 +3118,51 @@ function readingRunsCli(words: readonly string[], at: number, depth: number, bud
   return false
 }
 
+/** Interpreters whose first positional word may be a subcommand (`bun run x.ts`, `deno test`, `tsx watch x.ts`). */
+const SUBCOMMAND_INTERPRETERS: ReadonlySet<string> = new Set(['bun', 'deno', 'tsx'])
+
+/**
+ * Rule 1 (owner report 2026-12): the words an interpreter may run as code are its options with their values
+ * (`--import <x>`, `-r <x>`, `--require=<x>`) and its script, the first positional word that does not stand right after
+ * an option (such a word may be the option's value, so the walk goes on to the next positional word). The script's own
+ * arguments are its data (`node x.mjs --cwd <repo>`, `npx electron <repo>` reads `<repo>` as the script, see
+ * folderNotLauncher). A first positional word of bun, deno or tsx that names no file (`run`, `test`, `watch`) is a
+ * subcommand and the walk goes on. Inline code operands (`-e`) are read by inlineCodeNamesCli; `offset` is the index of
+ * rest[0] in the reading's words.
+ */
+function interpreterScriptIsCli(bare: string, rest: readonly string[], offset: number, inlineCode: ReadonlySet<number>, check: CliCheck): boolean {
+  let valueMayFollow = false
+  for (let k = 0; k < rest.length; k++) {
+    if (inlineCode.has(offset + k)) {
+      valueMayFollow = false
+      continue
+    }
+    const w = rest[k]
+    // Redirects are not arguments (redirectFeedsCli reads an input one).
+    if (/^\d*[<>]/.test(w)) {
+      if (/^\d*(?:<<<?|[<>]+&?)$/.test(w)) k++
+      continue
+    }
+    if (w === '--') {
+      const next = rest[k + 1]
+      return next !== undefined && interpreterArgIsCli(next, check)
+    }
+    if (w.length > 1 && w.startsWith('-')) {
+      if (interpreterArgIsCli(w, check)) return true
+      valueMayFollow = !w.includes('=')
+      continue
+    }
+    if (interpreterArgIsCli(w, check)) return true
+    if (valueMayFollow) {
+      valueMayFollow = false
+      continue
+    }
+    if (SUBCOMMAND_INTERPRETERS.has(bare) && !PATHISH.test(w)) continue
+    return false
+  }
+  return false
+}
+
 /** PowerShell's eval: `iex` / `Invoke-Expression` run their argument, or what a pipe hands them, as a command text. */
 const PS_EVALS: ReadonlySet<string> = new Set(['iex', 'invoke-expression'])
 
@@ -2891,14 +3180,14 @@ function readsCode(prog: string, bare: string): boolean {
   return SCRIPT_SHELLS.has(bare) || NESTING_SHELLS.has(bare) || INTERPRETERS.has(bare) || prog === '.' || bare === 'source' || PS_EVALS.has(bare)
 }
 
-/** The texts of `<<< text` / `<<<text` here-strings among the words. */
+/** The texts of `<<< text` / `<<<text` here-strings among the words (quoted stand-ins turned back: the text is code). */
 function hereStrings(rest: readonly string[]): string[] {
   const out: string[] = []
   for (let k = 0; k < rest.length; k++) {
-    const m = /^\d*<<<(.*)$/.exec(rest[k])
+    const m = /^\d*<<<(.*)$/s.exec(rest[k])
     if (!m) continue
     const text = m[1] !== '' ? m[1] : rest[++k]
-    if (text !== undefined && text !== '') out.push(text)
+    if (text !== undefined && text !== '') out.push(decodeQuoted(text))
   }
   return out
 }
@@ -2908,9 +3197,21 @@ function hereStrings(rest: readonly string[]): string[] {
  * `sh -c "$(cat <launcher>)"`, `echo orgai status | sh`) or a word that is itself a command text running it
  * (`echo 'orgai runs stop R1' | sh`).
  */
-function producerRunsCli(segment: string, depth: number, budget: CliBudget, check: CliCheck): boolean {
+function producerRunsCli(segment: string, depth: number, budget: CliBudget, check: CliCheck, esc: CliSegment['esc'] = ''): boolean {
   if (++budget.n > MAX_SEGMENTS) return (budget.limited = true)
-  for (const w of expandSegmentWords(segment, budget)) {
+  // The output is read again as code, so quoting in this piece does not protect its words: stand-ins turned back.
+  const words = expandSegmentWords(segment, budget, esc).map(decodeQuoted)
+  const prog = stripExe(binName(words[programIndex(words)] ?? ''))
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k]
+    // Rule 2: a folder or repository option's value (`--repo owner/OrgAI`, `-C <repo>`, `--cwd=<repo>`) and an
+    // `owner/repo` slug given to gh or git name no file to run, so they are not read as the launcher. Not for a program
+    // that prints its words (`printf '%s\n' -C orgai | sh` runs orgai).
+    if (!ECHO_PROGRAMS.has(prog)) {
+      const ghOrGit = prog === 'gh' || prog === 'git'
+      if (k > 0 && (DIR_OPTION.test(words[k - 1]) || (ghOrGit && GH_GIT_DIR_OPTION.test(words[k - 1])))) continue
+      if (DIR_OPTION_VALUE.test(w) || (ghOrGit && REPO_SLUG.test(w))) continue
+    }
     if (literalNamesCli(w, check) || scriptWordIsCli(w, check)) return true
     if (/\s/.test(w)) {
       if (depth >= MAX_NEST) return (budget.limited = true)
@@ -2920,27 +3221,119 @@ function producerRunsCli(segment: string, depth: number, budget: CliBudget, chec
   return false
 }
 
+/**
+ * Options whose value is a folder or a repository (rule 2, owner report 2026-12): `--root`, `--prefix`, `--cwd`,
+ * `--dir`, `--repo`, PowerShell `-WorkingDirectory`; DIR_OPTION_VALUE their `=` / `:` forms. The short `-C`, `-R`,
+ * `-p` only for gh and git (GH_GIT_DIR_OPTION): elsewhere a short option is often a flag (`bat -p <file>` prints it).
+ */
+const DIR_OPTION = /^(?:--root|--prefix|--cwd|--dir|--repo|-WorkingDirectory)$/i
+const DIR_OPTION_VALUE = /^(?:--root|--prefix|--cwd|--dir|--repo|-WorkingDirectory)[=:]/i
+const GH_GIT_DIR_OPTION = /^-[CRp]$/
+/** A GitHub `owner/repo` slug: two plain name parts, no drive, no leading `.` / `/`. */
+const REPO_SLUG = /^[A-Za-z0-9][\w-]*\/[\w.-]+$/
+/** Programs whose words are their output (producerRunsCli reads every word of theirs). */
+const ECHO_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'printf', 'print', 'say', 'write-output', 'write-host', 'echo.', 'yes'])
+
 /** Most words one segment's brace expansions may produce before the scan gives up (fail closed). */
 const MAX_BRACE_WORDS = 256
 
 /**
- * Split `segment` like `segmentWords` and brace-expand each word holding a `{` that may be unquoted: unquoted in
- * segmentWords' quote-only view or in bash's (backslash escapes, `$'...'` with its escapes). A `{` only inside quotes in
- * both views (inline code: `node -e '{a,b}'`) stays as written.
+ * Quoting is honoured (owner report 2026-12, rule 3): a shell never reads text inside quotes as a glob, a brace list, a
+ * zsh group or (inside single quotes) an expansion, so the CLI scan's words keep each such character that was quoted as
+ * a private-use stand-in (QUOTED_META[k] as U+E0A0 + k). A stand-in is no glob character, no group and no `$` to every
+ * name check (wordMayBe, programIsCli, the glob readings), so `'{a,[.b[]|{c}]}'` (a jq filter), `"run $i exit $?"`
+ * and `"*.ts"` are plain text. Where a word is read again as shell code (a `-c` text, eval, a here-string, a runner's
+ * command text, a word piped into a shell) textRunsCli and producerRunsCli turn the stand-ins back (decodeQuoted), so
+ * `bash -c 'orga* status'` and `echo 'orga*' | sh` still read the glob. Inside double quotes `$` and backticks stay
+ * active, and so does the body of a `${...}` / `$(...)` there (bash expands them): `"${x:-orgai}" status` stays refused.
  */
-function expandSegmentWords(segment: string, budget: CliBudget): string[] {
+const QUOTED_META = '*?[]{}()|$`'
+const QUOTED_BASE = 0xe0a0
+const QUOTED_STANDIN = /[-]/
+const QUOTED_STANDINS = /[-]/g
+
+function quotedStandIn(ch: string): string {
+  const k = QUOTED_META.indexOf(ch)
+  return k < 0 ? ch : String.fromCharCode(QUOTED_BASE + k)
+}
+
+/** A text with its quoted stand-ins turned back into the characters they stand for (a text read again as shell code). */
+function decodeQuoted(text: string): string {
+  return QUOTED_STANDIN.test(text) ? text.replace(QUOTED_STANDINS, (c) => QUOTED_META[c.charCodeAt(0) - QUOTED_BASE]) : text
+}
+
+/**
+ * A segment's words as segmentWords splits them (quote characters removed, the same word boundaries), with each quoted
+ * meta character as its stand-in (see QUOTED_META), and whether a `{` of the word may be unquoted: unquoted in this
+ * quote-only view or in bash's (backslash escapes, `$'...'` with its escapes; bashUnquotedBraces). A segment of a bash
+ * reading (`esc` '\\') is split with bash's escapes for quotes (owner report 2026-12): `\"` inside double quotes and `\"` /
+ * `\'` outside quotes are literal quote characters, and inside double quotes `\\`, `\$` and `` \` `` are literal
+ * characters too, so `node -e "s.split(\"a b\")"` stays one inline-code word. Other backslashes stay in the word, as in
+ * segmentWords (Windows paths; spellings reads them both ways).
+ */
+function cliWordsOf(segment: string, esc: CliSegment['esc'] = ''): { text: string; unquotedBrace: boolean }[] {
+  const bashEscapes = esc === '\\'
   const words: { text: string; unquotedBrace: boolean }[] = []
   const bashBraces = segment.includes('{') ? bashUnquotedBraces(segment) : null
   let cur = ''
   let inWord = false
   let unquotedBrace = false
   let quote: string | null = null
+  // Inside double quotes, a `${...}` / `$(...)` body is shell syntax and stays as written: its bracket and depth.
+  let rawOpen = ''
+  let rawClose = ''
+  let rawDepth = 0
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i]
     if (ch === '{' && bashBraces?.has(i)) unquotedBrace = true
     if (quote) {
-      if (ch === quote) quote = null
-      else cur += ch
+      if (ch === quote) {
+        quote = null
+        rawDepth = 0
+        continue
+      }
+      if (quote === "'") {
+        cur += quotedStandIn(ch)
+        continue
+      }
+      if (bashEscapes && ch === '\\' && i + 1 < segment.length && '"\\$`'.includes(segment[i + 1])) {
+        const next = segment[++i]
+        cur += next === '$' || next === '`' ? quotedStandIn(next) : next
+        continue
+      }
+      if (rawDepth > 0) {
+        if (ch === rawOpen) rawDepth++
+        else if (ch === rawClose) rawDepth--
+        cur += ch
+        continue
+      }
+      if (ch === '$') {
+        const next = segment[i + 1]
+        if (next === '{' || next === '(') {
+          rawOpen = next
+          rawClose = next === '{' ? '}' : ')'
+          rawDepth = 1
+          cur += ch + next
+          i++
+          continue
+        }
+        // `$?`, `$*`, `$@`, `$1`: a special parameter, not a glob character.
+        if (next !== undefined && /[*?@#$!0-9-]/.test(next)) {
+          cur += ch + next
+          i++
+          continue
+        }
+        cur += ch
+        continue
+      }
+      cur += ch === '`' ? ch : quotedStandIn(ch)
+      continue
+    }
+    if (bashEscapes && ch === '\\' && (segment[i + 1] === '"' || segment[i + 1] === "'" || segment[i + 1] === '\\')) {
+      // `\\` stays two characters (as segmentWords keeps backslashes) but is one escape: a quote after it opens a string.
+      cur += segment[i + 1] === '\\' ? '\\\\' : segment[i + 1]
+      i++
+      inWord = true
       continue
     }
     if (ch === '"' || ch === "'") {
@@ -2960,6 +3353,20 @@ function expandSegmentWords(segment: string, budget: CliBudget): string[] {
     inWord = true
   }
   if (inWord) words.push({ text: cur, unquotedBrace })
+  return words
+}
+
+/** cliWordsOf's texts. */
+function cliWords(segment: string, esc: CliSegment['esc'] = ''): string[] {
+  return cliWordsOf(segment, esc).map((w) => w.text)
+}
+
+/**
+ * Split `segment` like cliWordsOf (quoted meta characters as stand-ins) and brace-expand each word holding a `{` that may
+ * be unquoted. A `{` only inside quotes in both views (inline code: `node -e '{a,b}'`) stays as written.
+ */
+function expandSegmentWords(segment: string, budget: CliBudget, esc: CliSegment['esc'] = ''): string[] {
+  const words = cliWordsOf(segment, esc)
   if (!words.some((w) => w.unquotedBrace)) return words.map((w) => w.text)
   const out: string[] = []
   for (const w of words) {
@@ -3138,9 +3545,11 @@ function spellings(word: string): string[] {
  * A glob component (`orga?`, `*`, `[o]rgai`, `[!x]*`) as a whole-string, case-insensitive matcher. Linear
  * (matchGlobTokens), never a backtracking RegExp: a word of many `*` is attacker text (review M2).
  */
-function globRegex(pattern: string): GlobMatcher {
-  // Variable expansion inside a glob and shell extglob depend on shell state or quoting that the
-  // scanner does not model. Treat them as matching any name; callers still require enough literal name characters.
+function globRegex(raw: string): GlobMatcher {
+  // A variable inside a glob may expand to any text at its place: it reads as `*` there (owner report 2026-12: `[string]$y`
+  // keeps its class, so it cannot be `orgai`). Shell extglob depends on options the scanner does not model: it matches
+  // any name; callers still require enough literal name characters.
+  const pattern = raw.includes('$') ? raw.replace(/\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$\d|\$[@*#?$!-]/g, '*') : raw
   if (SHELL_GLOB_AMBIGUITY.test(pattern)) return MATCH_ANY
   const toks: GlobToken[] = []
   for (let i = 0; i < pattern.length; i++) {
@@ -3306,9 +3715,27 @@ function programIsCli(word: string, check: CliCheck): boolean {
   return false
 }
 
-/** A literal word (no glob reading) naming the CLI or a path inside one of this install's CLI folders. */
+/**
+ * A program word whose quoted glob characters, read live, make a glob that names the CLI (review M2 / L5): PowerShell's
+ * call operator resolves wildcards in a quoted command path (`& 'C:\...\npm\orga*.cmd'`) and `watch` hands its words to
+ * `sh -c` (`watch 'orga*' status`). Narrower than programIsCli: the glob must keep three of the letters of `orgai`
+ * (globNamesCli) or reach one of this install's CLI folders, so code fragments a misreading reading makes a program word
+ * (`*`, `[a-z]`) are not read as the CLI.
+ */
+function quotedProgramGlobIsCli(prog: string, check: CliCheck): boolean {
+  const decoded = decodeQuoted(prog)
+  if (decoded === prog) return false
+  for (const w of spellings(decoded)) {
+    const base = binName(w)
+    if (hasShellGlobWord(base) && globNamesCli(base)) return true
+    if (/[\\/]/.test(w) && hasShellGlobWord(w) && globMayReachCliRoot(w, check)) return true
+  }
+  return false
+}
+
+/** A literal word (no glob reading) naming the CLI (launcherNamed) or a path inside one of this install's CLI folders. */
 function literalNamesCli(word: string, check: CliCheck): boolean {
-  return spellings(word).some((w) => CLI_NAME.test(binName(w)) || SCOPED_CLI.test(w) || (/[\\/]/.test(w) && insideCliRoot(w, check)))
+  return spellings(word).some((w) => launcherNamed(w, check) || SCOPED_CLI.test(w) || (/[\\/]/.test(w) && insideCliRoot(w, check)))
 }
 
 /** A glob path whose leading components may match one of this install's CLI folders (fail closed: any component). */
@@ -3391,22 +3818,21 @@ function redirectFeedsCli(rest: readonly string[], check: CliCheck): boolean {
 }
 
 function scriptWordIsCli(word: string, check: CliCheck): boolean {
-  return spellings(word).some((w) => CLI_NAME.test(binName(w)) || (hasShellGlobWord(binName(w)) && globNamesCli(binName(w)))) || interpreterArgIsCli(word, check)
+  return spellings(word).some((w) => launcherNamed(w, check) || (hasShellGlobWord(binName(w)) && globNamesCli(binName(w)))) || interpreterArgIsCli(word, check)
 }
 
 /**
  * An interpreter argument that is the CLI: an `orgai` / `orgai.mjs` / `orgai.js` file, or a path (relative against the
- * cwd) inside one of this install's CLI folders, also through backslash escapes and globs (`<Resources>/bin/o*`,
- * `out/cli/orga?.mjs`; a bare `*.js` is not read as one). `globName` false skips only the file-name glob reading of
- * the last component (inlineCodeNamesCli, for a code operand holding a blank).
+ * cwd) inside one of this install's CLI folders, also through backslash escapes and unquoted globs (`<Resources>/bin/o*`,
+ * `out/cli/orga?.mjs`; a bare `*.js` is not read as one). A folder holding the run is no launcher (launcherNamed).
  */
-function interpreterArgIsCli(word: string, check: CliCheck, globName = true): boolean {
+function interpreterArgIsCli(word: string, check: CliCheck): boolean {
   const value = word.replace(/^--?[A-Za-z][\w-]*=/, '')
   if (!value || value.startsWith('-')) return false
   for (const v of spellings(value)) {
     if (!PATHISH.test(v)) continue
-    if (CLI_NAME.test(binName(v)) || SCOPED_CLI.test(v) || insideCliRoot(v, check)) return true
-    if (hasShellGlobWord(v) && (globMayReachCliRoot(v, check) || (globName && hasShellGlobWord(binName(v)) && globNamesCli(binName(v))))) return true
+    if (launcherNamed(v, check) || SCOPED_CLI.test(v) || insideCliRoot(v, check)) return true
+    if (hasShellGlobWord(v) && (globMayReachCliRoot(v, check) || (hasShellGlobWord(binName(v)) && globNamesCli(binName(v))))) return true
   }
   return false
 }
@@ -3492,9 +3918,20 @@ function zshQualifierTexts(text: string): string[] | null {
   const add = (code: string): void => {
     out.add(code.replace(/\\(.)/gs, '$1').replace(/['"]/g, ''))
   }
+  // Rule 3 (owner report 2026-12): a qualifier is zsh syntax, so its `(` must be unquoted the way zsh (bash) quotes: in
+  // the full or the plain reading, or in a here-document body read on its own (a body fed to zsh is zsh code), so
+  // `grep -c "waitForFunction(async" e2e/*.mjs` holds none.
+  const bodies: { start: number; end: number }[] = []
+  const full = lexClasses(text, { esc: '\\', full: true, groups: 'safe' }, bodies).classes
+  const plain = lexClasses(text, { esc: '\\', full: false, groups: 'safe' }).classes
+  for (const b of bodies) {
+    const own = lexClasses(text.slice(b.start, b.end), { esc: '\\', full: true, groups: 'safe' }).classes
+    for (let k = 0; k < own.length; k++) if (own[k] === LEX_ACTIVE) plain[b.start + k] = LEX_ACTIVE
+  }
   for (let i = text.indexOf('('); i >= 0 && i < text.length; i = text.indexOf('(', i + 1)) {
     const prev = text[i - 1]
     if (prev === undefined || isSpace(prev) || ';&|<>(`$='.includes(prev)) continue
+    if (full[i] !== LEX_ACTIVE && plain[i] !== LEX_ACTIVE) continue
     let j = i + 1
     while (j < text.length && text[j] !== ')') {
       if (text[j] === 'e' && j + 1 < text.length && !/[\w\s]/.test(text[j + 1])) {
@@ -3575,7 +4012,9 @@ function assignsElectronAsNode(segment: string): boolean {
  * if that grammar leaves it open (readingLeftOpen) the scan stops unchecked. Null for word-sized pieces (a substitution's
  * words, qualifier code, runner texts), which are not whole programs.
  */
-function textRunsCli(text: string, depth: number, budget: CliBudget, check: CliCheck, shell: 'bash' | 'powershell' | null = null): boolean {
+function textRunsCli(raw: string, depth: number, budget: CliBudget, check: CliCheck, shell: 'bash' | 'powershell' | null = null): boolean {
+  // A text read as shell code reads its quoted characters as the shell will once it is re-read (cliWordsOf).
+  const text = decodeQuoted(raw)
   // A1: a text this scan already read to the end at this depth in this grammar answers the same again (a true answer
   // ends the scan, so only clean ones are kept); every other text counts its characters against the budget.
   const key = `${depth}:${shell ?? ''}:${text}`
@@ -3593,12 +4032,16 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
   // Inspect each command segment with pattern parentheses intact: cliSegments splits shell operators, but keeps a
   // zsh `(a|b)` or extglob group inside its word. This also catches a later command after `;` / `&&`.
   for (const seg of cliSegments(text)) {
-    const words = segmentWords(seg.text)
+    const words = cliWords(seg.text, seg.esc)
     const program = words[programIndex(words)]
     // The B4 guard of wordsRunCli, before the group-glob reading too (round 3): a long `$` program word is unchecked.
     if (program && program.length > MAX_DOLLAR_PROGRAM_CHARS && program.includes('$')) return (budget.limited = true)
     if (program && hasShellGlobGroup(program)) {
-      // A group glob that may stand for either name is read as the custodian (the files text); both refuse.
+      // A group glob that may stand for either name answers with the one whose letters it keeps more of (the custodian
+      // the files text, the CLI the command text); both refuse.
+      const letters = program.replace(/[^a-z]/gi, '').toLowerCase()
+      const cliFirst = inOrderLetters(letters, 'orgai') > inOrderLetters(letters, 'security')
+      if (cliFirst && wordMayBe(program, CLI_FILE_NAMES)) return true
       if (wordMayBe(program, SECURITY)) return secretHit(budget)
       if (wordMayBe(program, CLI_FILE_NAMES)) return true
     }
@@ -3623,11 +4066,13 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
   }
   // A segment text an earlier reading already checked is not checked again (repeats within one reading are, so
   // MAX_SEGMENTS still counts them); producer answers are kept for the look-back below.
+  // Keyed by the reading's escape character too: a bash reading splits its words with bash's escapes (cliWordsOf).
   const checkedEarlier = new Set<string>()
   const produced = new Map<string, boolean>()
-  const producerRuns = (t: string): boolean => {
-    let r = produced.get(t)
-    if (r === undefined) produced.set(t, (r = producerRunsCli(t, depth, budget, check)))
+  const producerRuns = (s: CliSegment): boolean => {
+    const key = `${s.esc || '-'}${s.text}`
+    let r = produced.get(key)
+    if (r === undefined) produced.set(key, (r = producerRunsCli(s.text, depth, budget, check, s.esc)))
     return r
   }
   // A piped segment's program readings are read (and charged to the budget) once per text, not once per reading and
@@ -3650,13 +4095,13 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
     for (const segments of cliSegmentReadings(text, keepBraces)) {
       // The look-back stays within one reading: its earlier pieces are the ones that feed this pipe.
       const producerBefore = earlierPieces(segments, producerRuns)
-      const dpapiBefore = earlierPieces(segments, (t) => PS_DPAPI.test(t))
+      const dpapiBefore = earlierPieces(segments, (s) => PS_DPAPI.test(s.text))
       for (let k = 0; k < segments.length; k++) {
         const seg = segments[k]
-        if (!checkedEarlier.has(seg.text) && segmentRunsCli(seg.text, depth, budget, check)) return true
-        if (seg.producer && producerRuns(seg.text)) return true
+        if (!checkedEarlier.has(`${seg.esc || '-'}${seg.text}`) && segmentRunsCli(seg.text, depth, budget, check, seg.esc)) return true
+        if (seg.producer && producerRuns(seg)) return true
         // `iex ('orgai ...')`: the parenthesis split the eval from its operand, which is the next piece (review H-E).
-        if (k + 1 < segments.length && segmentIsBareEval(seg.text) && producerRuns(segments[k + 1].text)) return true
+        if (k + 1 < segments.length && segmentIsBareEval(seg.text) && producerRuns(segments[k + 1])) return true
         // `echo 'orgai runs stop R1' | sh`, `cat <launcher> | sh -s status`: a shell or interpreter reading code from a
         // pipe runs what any earlier piece names (fail closed: every piece before it in this reading).
         // (segmentReadsCode answers true with `limited` set once the work budget is spent: the scan stops there.)
@@ -3671,7 +4116,7 @@ function textRunsCliOnce(text: string, depth: number, budget: CliBudget, check: 
           }
         }
       }
-      for (const seg of segments) checkedEarlier.add(seg.text)
+      for (const seg of segments) checkedEarlier.add(`${seg.esc || '-'}${seg.text}`)
     }
   }
   return false
@@ -3776,7 +4221,31 @@ function shellHasScriptFile(rest: readonly string[]): boolean {
   return false
 }
 
-type CliScanOptions = { cwd?: string; cliRoots?: readonly string[]; platform?: NodeJS.Platform; shell?: 'bash' | 'powershell'; original?: string }
+type CliScanOptions = {
+  cwd?: string
+  cliRoots?: readonly string[]
+  platform?: NodeJS.Platform
+  shell?: 'bash' | 'powershell'
+  original?: string
+  /** Code here-document bodies cut out of `command` (cutCodeHeredocs): read as code (codeBodyHit), never as commands. */
+  bodies?: readonly string[]
+}
+
+/**
+ * A code here-document body (cutCodeHeredocs) read as code (rule 4): 'secret' when it names a vault / MCP variable
+ * (referencesVaultEnv: the env-word rule is kept for code, which can read process.env), `/proc/<x>/environ`, a key
+ * custodian (codeNamesCustodian, as for any code a code runner runs) or sets ELECTRON_RUN_AS_NODE the way a shell or
+ * PowerShell would; 'cli' when it names the CLI definitely (inlineCodeNamesCli); else null. Environment listings are
+ * not read in code (a code runner printing its environment is a documented limit).
+ */
+function codeBodyHit(body: string, check: CliCheck): 'cli' | 'secret' | null {
+  if (referencesVaultEnv(body) || namesProcEnviron(body.replace(/\\/g, '')) || codeNamesCustodian(body)) return 'secret'
+  if (setsElectronAsNodePs(body) || /\bsetx\s+ELECTRON_RUN_AS_NODE\b/i.test(unquoted(body))) return 'secret'
+  if (/ELECTRON_RUN_AS_NODE=/i.test(body)) {
+    for (const segment of cliSegments(unquoted(body))) if (assignsElectronAsNode(segment.text)) return 'secret'
+  }
+  return inlineCodeNamesCli(body, check) ? 'cli' : null
+}
 
 /**
  * 'cli' when a shell command runs the OrgAI CLI, 'secret' when it reaches a key custodian, a vault / MCP variable, the
@@ -3789,9 +4258,20 @@ function cliScan(command: string, opts: CliScanOptions): 'cli' | 'secret' | 'lim
   if (command.length > MAX_CLI_SCAN_CHARS) return 'limit'
   // The backstop reads the command as given (`original`: before data here-documents were cut out of it).
   if (readingLeftOpen(opts.original ?? command, opts.shell ?? 'bash')) return 'limit'
+  // Folder answers are read again per scan (folderNotLauncher): a folder may be replaced by a file between calls.
+  folderCache.clear()
+  const bodies = opts.bodies ?? []
+  if (bodies.reduce((n, b) => n + b.length, 0) > MAX_CLI_SCAN_CHARS) return 'limit'
   const budget = scanBudget(command)
-  const runs = textRunsCli(command, 0, budget, { cwd: opts.cwd, roots: opts.cliRoots ?? configuredCliRoots, platform: opts.platform ?? process.platform })
-  return budget.limited ? 'limit' : runs ? (budget.secret ? 'secret' : 'cli') : null
+  const check: CliCheck = { cwd: opts.cwd, roots: opts.cliRoots ?? configuredCliRoots, platform: opts.platform ?? process.platform }
+  const runs = textRunsCli(command, 0, budget, check)
+  if (budget.limited) return 'limit'
+  if (runs) return budget.secret ? 'secret' : 'cli'
+  for (const body of bodies) {
+    const hit = codeBodyHit(body, check)
+    if (hit) return hit
+  }
+  return null
 }
 
 // ---------- The orgai read allowance (owner decision 2026-12-03) ----------
@@ -4153,6 +4633,7 @@ function pipesOnLine(segment: string): boolean {
     }
     if (ch === '\\') i++
     else if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '|' && segment[i + 1] === '|') i++ // `||` runs the next command on failure: no pipe
     else if (ch === '|') return true
   }
   return false
@@ -4170,33 +4651,125 @@ function pipesOnLine(segment: string): boolean {
  * so the scanners read every line as before.
  */
 export function stripDataHeredocs(text: string): string {
-  if (typeof text !== 'string' || !text.includes('<<')) return text
-  // Review 2026-12, B6: this runs before cliScan's length check. Past STRIP_HEREDOCS_MAX_CHARS the text stays whole (both
-  // scans then refuse it for its length); the rest of the command is read under a work budget below.
-  if (text.length > STRIP_HEREDOCS_MAX_CHARS) return text
-  const frames: HeredocFrame[] = [{ cmdStart: 0, quote: null, subStart: -1, depth: 0 }]
-  let pending: { delim: string; dash: boolean; quoted: boolean; op: number; eligible: boolean }[] = []
-  const cut: { start: number; end: number }[] = []
-  let starts = 0
+  return stripHeredocs(text, 'data').text
+}
+
+/**
+ * Rule 4 (owner report 2026-12): the CLI scan's text with the bodies of its code here-documents cut out, and those bodies.
+ * A body is code, not commands, when its delimiter is quoted (bash expands nothing in it), its command is a code runner
+ * reading it (`python - <<'EOF'`, `node <<'EOF'`, isCodeRunner) or a data sink writing it to a file (`cat > x.cjs
+ * <<'EOF'`, HEREDOC_DATA_SINKS), at the top level, with no word making stdin name files or run a program
+ * (stdinNotData), its operator's line pipes nowhere, and no piece of the rest of the command can run it as shell code: a
+ * shell, PowerShell, `.` / `source`, eval, iex, xargs or parallel, or a program run by its path that is not an
+ * interpreter (`./x.sh`). An interpreter running the written file (`node x.cjs`) is fine: it runs code too. The bodies are
+ * then read as code for definite names (inlineCodeNamesCli) and by the secret rules that read code (cliScan, codeBodyHit);
+ * the path scan still reads the whole command. Anything else, and every case stripDataHeredocs leaves whole, keeps the
+ * text unchanged.
+ */
+function cutCodeHeredocs(text: string): { text: string; bodies: string[] } {
+  return stripHeredocs(text, 'code')
+}
+
+/**
+ * stripHeredocs' last doubt: arithmetic `((`, ANSI-C `$'...'` or a `case` word outside quotes (bash quoting: single
+ * quotes, double quotes with backslash escapes, a backslash escaping one character). Inside quotes they are text
+ * (`grep -v '^$'`, `grep "case"`; owner report 2026-12, D).
+ */
+function unquotedOddSyntax(text: string): boolean {
+  let quote: '' | "'" | '"' = ''
   for (let i = 0; i < text.length; i++) {
-    const f = frames[frames.length - 1]
     const ch = text[i]
-    if (f.quote === "'") {
-      if (ch === "'") f.quote = null
-      else if (ch === '\n' && pending.length) return text
+    if (quote === "'") {
+      if (ch === "'") quote = ''
       continue
     }
     if (ch === '\\') {
       i++
       continue
     }
-    if (ch === '`') return text
+    if (quote === '"') {
+      if (ch === '"') quote = ''
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (ch === '(' && text[i + 1] === '(') return true
+    if (ch === '$' && text[i + 1] === "'") return true
+    if (ch === 'c' && text.startsWith('case', i) && !isWordChar(text[i - 1]) && !isWordChar(text[i + 4])) return true
+  }
+  // An open quote at the end: not sure how bash reads it.
+  return quote !== ''
+}
+
+/** A program that runs what it reads as shell code (cutCodeHeredocs): a shell, PowerShell, `.`, source, eval, iex. */
+function runsShellCode(prog: string, bare: string): boolean {
+  return SCRIPT_SHELLS.has(bare) || NESTING_SHELLS.has(bare) || POWERSHELLS.includes(bare) || prog === '.' || bare === 'source' || bare === 'eval' || PS_EVALS.has(bare)
+}
+
+/**
+ * File kinds a shell does not run as its script by name: interpreter code, data and documents (`cat > x.mjs <<'EOF'`).
+ * A data sink writing anything else (`x.sh`, `x.ps1`, no extension) keeps its body read as commands.
+ */
+const NON_SHELL_FILE = /\.(?:[cm]?[jt]sx?|py|rb|pl|pm|php|lua|r|json|jsonl|md|mdx|txt|csv|tsv|css|scss|html?|xml|ya?ml|toml|svg|sql)$/i
+
+/**
+ * cutCodeHeredocs' rule for the here-document whose operator starts at `op`, top level only: a code runner reading it,
+ * or a data sink (cat / tee) whose every written file is a NON_SHELL_FILE (`cat > x.mjs <<'EOF'`, `cat <<'EOF' >
+ * x.json`, `tee x.py <<'EOF'`; the operator's whole line is read for the targets).
+ */
+function codeHeredocEligible(text: string, frames: readonly HeredocFrame[], op: number): boolean {
+  if (frames.length !== 1) return false
+  const cmd = commandName(text.slice(frames[0].cmdStart, op))
+  if (!cmd) return false
+  if (cmd.words.some((w) => stdinNotData(w, cmd.name))) return false
+  const bare = stripExe(cmd.name.toLowerCase())
+  if (isCodeRunner(bare)) return true
+  // Only cat and tee (review M3: git or gh among the data sinks may hand stdin to an alias's shell).
+  if (bare !== 'cat' && bare !== 'tee') return false
+  const lineEnd = text.indexOf('\n', op)
+  const words = text.slice(frames[0].cmdStart, lineEnd < 0 ? text.length : lineEnd).trim().split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''))
+  const targets: string[] = []
+  for (let k = 0; k < words.length; k++) {
+    const r = /^\d*>>?\|?(.*)$/.exec(words[k])
+    if (r) {
+      const target = r[1] !== '' ? r[1] : words[++k]
+      if (target !== undefined) targets.push(target)
+    } else if (bare === 'tee' && k > 0 && !words[k].startsWith('-') && !words[k].startsWith('<<')) targets.push(words[k])
+  }
+  return targets.length > 0 && targets.every((t) => NON_SHELL_FILE.test(t))
+}
+
+function stripHeredocs(text: string, mode: 'data' | 'code'): { text: string; bodies: string[] } {
+  const whole = { text, bodies: [] as string[] }
+  if (typeof text !== 'string' || !text.includes('<<')) return whole
+  // Review 2026-12, B6: this runs before cliScan's length check. Past STRIP_HEREDOCS_MAX_CHARS the text stays whole (both
+  // scans then refuse it for its length); the rest of the command is read under a work budget below.
+  if (text.length > STRIP_HEREDOCS_MAX_CHARS) return whole
+  const frames: HeredocFrame[] = [{ cmdStart: 0, quote: null, subStart: -1, depth: 0 }]
+  let pending: { delim: string; dash: boolean; quoted: boolean; op: number; eligible: boolean }[] = []
+  const cut: { start: number; end: number; body: string }[] = []
+  let starts = 0
+  for (let i = 0; i < text.length; i++) {
+    const f = frames[frames.length - 1]
+    const ch = text[i]
+    if (f.quote === "'") {
+      if (ch === "'") f.quote = null
+      else if (ch === '\n' && pending.length) return whole
+      continue
+    }
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === '`') return whole
     if (ch === '$' && text[i + 1] === '{') {
       const close = text.indexOf('}', i + 2)
-      if (close < 0) return text
+      if (close < 0) return whole
       const inner = text.slice(i + 2, close)
       // A quote inside hides the `}` bash ends it at (`${x:-'}'}`): not modelled, leave the text whole.
-      if (/<<|\$\(|`|\{|['"]/.test(inner)) return text
+      if (/<<|\$\(|`|\{|['"]/.test(inner)) return whole
       i = close
       continue
     }
@@ -4207,7 +4780,7 @@ export function stripDataHeredocs(text: string): string {
     }
     if (f.quote === '"') {
       if (ch === '"') f.quote = null
-      else if (ch === '\n' && pending.length) return text
+      else if (ch === '\n' && pending.length) return whole
       continue
     }
     if (ch === '"' || ch === "'") {
@@ -4231,7 +4804,7 @@ export function stripDataHeredocs(text: string): string {
         f.cmdStart = i + 1
       } else if (frames.length > 1) {
         frames.pop()
-      } else return text
+      } else return whole
       continue
     }
     if (ch === ';' || ch === '&' || ch === '|') {
@@ -4254,30 +4827,30 @@ export function stripDataHeredocs(text: string): string {
         if (/[\s;&|<>()]/.test(c)) break
         if (c === "'" || c === '"') {
           const e = text.indexOf(c, j + 1)
-          if (e < 0) return text
+          if (e < 0) return whole
           const inner = text.slice(j + 1, e)
-          if (c === '"' && /[$`\\]/.test(inner)) return text
+          if (c === '"' && /[$`\\]/.test(inner)) return whole
           delim += inner
           quoted = true
           j = e
           continue
         }
         if (c === '\\') {
-          if (j + 1 >= text.length) return text
+          if (j + 1 >= text.length) return whole
           delim += text[j + 1]
           quoted = true
           j++
           continue
         }
-        if (c === '$' || c === '`') return text
+        if (c === '$' || c === '`') return whole
         delim += c
       }
-      if (!HEREDOC_DELIMITER.test(delim)) return text
+      if (!HEREDOC_DELIMITER.test(delim)) return whole
       // Each here-document start reads its command's text so far, and each pending one its line: past a few on one line
       // the text stays whole (B6, measured 220 s for 64,000 starts on one line).
       // Round 3: the line cap resets at each newline, so the whole text has a cap of its own too.
-      if (pending.length >= MAX_PENDING_HEREDOCS || ++starts > MAX_HEREDOCS_PER_TEXT) return text
-      pending.push({ delim, dash, quoted, op: i, eligible: heredocEligible(text, frames, i) })
+      if (pending.length >= MAX_PENDING_HEREDOCS || ++starts > MAX_HEREDOCS_PER_TEXT) return whole
+      pending.push({ delim, dash, quoted, op: i, eligible: mode === 'data' ? heredocEligible(text, frames, i) : codeHeredocEligible(text, frames, i) })
       i = j - 1
       continue
     }
@@ -4297,13 +4870,15 @@ export function stripDataHeredocs(text: string): string {
             break
           }
           // An unquoted body continues a line ending in `\`: bash may end it elsewhere.
-          if (!h.quoted && line.endsWith('\\')) return text
+          if (!h.quoted && line.endsWith('\\')) return whole
           if (nl < 0) break
           pos = nl + 1
         }
-        if (end < 0) return text
+        if (end < 0) return whole
         const body = text.slice(bodyStart, pos)
-        if (h.eligible && !pipesOnLine(text.slice(h.op, i)) && (h.quoted || !/\$\(|`/.test(body))) cut.push({ start: bodyStart, end })
+        const lineFree = !pipesOnLine(text.slice(h.op, i))
+        const cutIt = mode === 'data' ? h.eligible && lineFree && (h.quoted || !/\$\(|`/.test(body)) : h.eligible && lineFree && h.quoted
+        if (cutIt) cut.push({ start: bodyStart, end, body })
         pos = end
       }
       pending = []
@@ -4312,7 +4887,7 @@ export function stripDataHeredocs(text: string): string {
       continue
     }
   }
-  if (!cut.length) return text
+  if (!cut.length) return whole
   let out = ''
   let from = 0
   for (const c of cut) {
@@ -4321,20 +4896,24 @@ export function stripDataHeredocs(text: string): string {
   }
   out += text.slice(from)
   // What is left is longer than cliScan reads: it refuses either text, so the cut is not worth reading further.
-  if (out.length > MAX_CLI_SCAN_CHARS) return text
-  if (/\(\(|\$'|\bcase\b/.test(out)) return text
-  // The written text must not reach anything that runs it. Its program readings count against a work budget as in
-  // cliScan (B6); past it the text stays whole.
+  if (out.length > MAX_CLI_SCAN_CHARS) return whole
+  if (/\(\(|\$'|\bcase\b/.test(out) && unquotedOddSyntax(out)) return whole
+  // The written text must not reach anything that runs it (data), or anything that runs it as shell code (code). Its
+  // program readings count against a work budget as in cliScan (B6); past it the text stays whole.
   const budget = scanBudget(out)
   for (const seg of cliSegments(out)) {
     const words = segmentWords(seg.text)
-    if (words.some((w) => STDIN_TO_COMMANDS.has(stripExe(binName(w))))) return text
-    // A shell, an interpreter, or a program run by its path (`./x.sh` may be the file just written).
+    if (words.some((w) => STDIN_TO_COMMANDS.has(stripExe(binName(w))))) return whole
+    // Data: a shell, an interpreter, or a program run by its path (`./x.sh` may be the file just written). Code: a shell
+    // or a program run by its path that is no interpreter.
     const progs = segmentProgramWords(seg.text, budget)
-    if (progs === null || budget.limited) return text
-    for (const prog of progs) if (readsCode(prog, stripExe(binName(prog))) || /[\\/]/.test(prog)) return text
+    if (progs === null || budget.limited) return whole
+    for (const prog of progs) {
+      const bare = stripExe(binName(prog))
+      if (mode === 'data' ? readsCode(prog, bare) || /[\\/]/.test(prog) : runsShellCode(prog, bare) || (/[\\/]/.test(prog) && !isCodeRunner(bare))) return whole
+    }
   }
-  return out
+  return { text: out, bodies: cut.map((c) => c.body) }
 }
 
 /** The paths a file tool call names (file_path, path, notebook_path). MultiEdit's edits[] never name another file. */
@@ -4587,26 +5166,34 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
     // One real-path memo for this call (ReferenceCheckOptions.realCache): every command spelling, target and search root
     // below reads each protected path's real spelling once. Created per call, so the next call reads the disk again.
     const realCache = new Map<string, string>()
+    // The protected folders' listings for a `**` with components after it, read once per call (referenceDirectories.ts).
+    const treeCache = new Map<string, string[][] | null>()
     if (shellTool) {
       const command = i.command
       if (typeof command !== 'string' || !command.trim()) return null
       const shell = ctx.shell ?? (toolName === 'PowerShell' ? 'powershell' : 'bash')
       const text = shell === 'bash' ? stripDataHeredocs(command) : command
+      // Rule 4: the CLI scan reads code here-document bodies as code, not commands (cutCodeHeredocs); the path scan reads
+      // the whole text.
+      const code = shell === 'bash' ? cutCodeHeredocs(text) : { text, bodies: [] as string[] }
       // The text as given, then any -EncodedCommand text it carries (PowerShell grammar), one level deep.
-      const texts: { text: string; shell: 'bash' | 'powershell' }[] = [{ text, shell }, ...encodedCommandTexts(text).map((t) => ({ text: t, shell: 'powershell' as const }))]
+      const texts: { text: string; shell: 'bash' | 'powershell'; scan: string; bodies: readonly string[] }[] = [
+        { text, shell, scan: code.text, bodies: code.bodies },
+        ...encodedCommandTexts(text).map((t) => ({ text: t, shell: 'powershell' as const, scan: t, bodies: [] }))
+      ]
       let limited = false
       for (const t of texts) {
         // PowerShell text naming DPAPI (Wave 7): the PowerShell tool's own command or an encoded one.
         if (t.shell === 'powershell' && PS_DPAPI.test(t.text)) return SELF_CONTROL_DENIAL_MESSAGE
         const scanOpts = { cwd: ctx.cwd, cliRoots: ctx.cliRoots, platform, shell: t.shell }
-        const cli = cliScan(t.text, { ...scanOpts, original: t === texts[0] ? command : undefined })
+        const cli = cliScan(t.scan, { ...scanOpts, original: t === texts[0] ? command : undefined, bodies: t.bodies })
         if (cli === 'secret') return SELF_CONTROL_DENIAL_MESSAGE
         if (cli === 'cli') {
           // Owner decision 2026-12-03: with the run's opt-in, the plain read forms fall through to the normal flow. Only
-          // the command as given (never an -EncodedCommand text, never one a data here-document was cut out of), and
-          // only when the rest of it, the allowed segments replaced, scans clean.
+          // the command as given (never an -EncodedCommand text, never one a here-document was cut out of), and only when
+          // the rest of it, the allowed segments replaced, scans clean.
           if (ctx.allowCliReads !== true) return SELF_CONTROL_CLI_DENIAL_MESSAGE
-          if (t !== texts[0] || text !== command) return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
+          if (t !== texts[0] || text !== command || t.scan !== text) return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
           // Only from the run's project folder (review L-4): the read is of the folder's project.
           if (!cwdInsideCliReadsFolder(ctx, platform)) return SELF_CONTROL_CLI_READS_DENIAL_MESSAGE
           const rewritten = rewriteAllowedCliReads(command, t.shell)
@@ -4625,8 +5212,12 @@ export function checkSelfControlDenial(toolName: string, input: unknown, ctx: Se
       for (const t of texts) {
         const variants = pathScanVariants(t.text)
         if (variants === 'limit') return SELF_CONTROL_UNCHECKED_MESSAGE
-        for (const spelling of [t.text, ...variants]) {
-          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed, realCache })
+        // The command with its code here-document bodies cut out (cutCodeHeredocs) is read strictly; each body (code no
+        // shell runs) and the extra spellings of the whole text read a glob group they cannot read as written (rule 6:
+        // quoted code and code bodies stand bare there), so a path in code still counts but its quoting is no limit.
+        const spellings = [t.scan, ...t.bodies, ...variants.filter((v) => v !== t.scan)]
+        for (const spelling of spellings) {
+          const scan = commandControlScan(spelling, ctx.cwd, refs, { shell: t.shell, platform, home: ctx.home, prefixed, realCache, treeCache, groupsAsWritten: spelling !== t.scan })
           if (scan === 'touch') return SELF_CONTROL_DENIAL_MESSAGE
           if (scan === 'limit') limited = true
         }
