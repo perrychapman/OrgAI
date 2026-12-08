@@ -33,8 +33,34 @@ const base = () =>
   })
 const run = (report, today = TODAY, list = EXEMPT) => evaluateAudit(report, list, today)
 
-test('the exempt entry is exactly one advisory with a 30 day review', () => {
-  assert.equal(EXEMPT.length, 1)
+const ZID = 'GHSA-2756-j7rr-9464'
+const zip = () =>
+  rpt({
+    unzipper: vuln([adv('unzipper', ZID)]),
+    exceljs: vuln(['archiver', 'unzipper']),
+    archiver: vuln(['zip-stream'], 'moderate'),
+    'zip-stream': vuln([], 'moderate')
+  })
+
+test('the unzipper entry covers exactly its advisory, with a 30 day review', () => {
+  const z = EXEMPT[1]
+  assert.equal(z.id, ZID)
+  assert.equal(z.package, 'unzipper')
+  assert.equal(z.added, '2026-12-08')
+  assert.equal(z.review, '2027-01-08')
+  const r = run(zip(), '2026-12-08')
+  assert.equal(r.ok, true)
+  assert.equal(r.exempted.length, 1)
+  assert.equal(r.exempted[0].id, ZID)
+  assert.equal(r.exempted[0].dependents, 1)
+  assert.equal(run(zip(), '2027-01-09').ok, false)
+  const other = zip()
+  other.vulnerabilities.unzipper.via.push(adv('unzipper', 'GHSA-aaaa-bbbb-cccc'))
+  assert.equal(run(other, '2026-12-08').ok, false)
+})
+
+test('the exempt list is exactly the picomatch and unzipper advisories', () => {
+  assert.equal(EXEMPT.length, 2)
   assert.equal(entry.id, ID)
   assert.equal(entry.package, 'picomatch')
   assert.equal(entry.added, '2026-11-17')
@@ -201,7 +227,7 @@ test('after the review date the exemption has expired and the gate fails', () =>
 test('an expired exemption fails even when nothing is vulnerable', () => {
   const r = run(rpt({}), '2027-06-01')
   assert.equal(r.ok, false)
-  assert.equal(r.expired.length, 1)
+  assert.equal(r.expired.length, 2)
 })
 
 test('exempt entry dates must be real YYYY-MM-DD calendar dates', () => {
