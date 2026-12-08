@@ -2,7 +2,7 @@ import { Agent, createServer, request as httpRequest, type Server, type Incoming
 import { connect } from 'node:net'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
-import { gzipSync } from 'node:zlib'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { canonicalToolResponse, gatewayFailureLogger, ProviderToolNames, startClaudeToolGateway, type ClaudeToolGateway, type GatewayFailure, type GatewayLimits } from './claudeToolGateway'
 
 const long = 'mcp__server_' + 's'.repeat(40) + '__' + 'tool'.repeat(15)
@@ -396,6 +396,191 @@ describe('provider gateway connection resets', () => {
     const second = await raw(g.baseUrl)
     expect(second.status).toBe(200)
     expect(requests).toBe(3)
+  })
+
+  /** Upstream counting requests; `handle` gets the request number and whether its socket served an earlier one. */
+  async function counting(handle: (n: number, reused: boolean, request: IncomingMessage, response: ServerResponse) => void): Promise<{ base: string; count: () => number }> {
+    let requests = 0
+    const used = new Set<unknown>()
+    const base = await upstream((request, response) => {
+      const reused = used.has(request.socket)
+      used.add(request.socket)
+      handle(++requests, reused, request, response)
+    })
+    return { base, count: () => requests }
+  }
+  const okJson = (response: ServerResponse): void => { response.setHeader('content-type', 'application/json'); response.end('{"content":[]}') }
+
+  it('does not retry a reset on a fresh socket', async () => {
+    const failures: GatewayFailure[] = []
+    const up = await counting((_n, _reused, request) => request.socket.resetAndDestroy())
+    const g = await timed(up.base, {}, failures)
+    expect((await raw(g.baseUrl)).status).toBe(502)
+    expect(up.count()).toBe(1)
+    expect(failures).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable' }])
+  })
+
+  it('does not retry a reset after the response headers or mid-stream on a reused socket', async () => {
+    let mode = 'json'
+    const up = await counting((n, _reused, request, response) => {
+      if (n % 2 === 1) return okJson(response)
+      response.writeHead(200, { 'content-type': mode === 'json' ? 'application/json' : 'text/event-stream' })
+      if (mode === 'json') response.flushHeaders()
+      else response.write('event: message_start\ndata: {"type":"message_start"}\n\n')
+      setTimeout(() => request.socket.resetAndDestroy(), 30)
+    })
+    const g = await timed(up.base, { upstreamFreeSocketMs: 60_000 })
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    expect((await raw(g.baseUrl)).status).toBe(502)
+    expect(up.count()).toBe(2)
+    mode = 'sse'
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    const streamed = await raw(g.baseUrl)
+    expect(streamed.body).toMatch(STREAM_ERROR)
+    expect(up.count()).toBe(4)
+  })
+
+  it('does not retry a reset on a reused socket that arrives after the stale-socket window', async () => {
+    const failures: GatewayFailure[] = []
+    const up = await counting((_n, reused, request, response) => {
+      if (!reused) return okJson(response)
+      setTimeout(() => request.socket.resetAndDestroy(), 200)
+    })
+    const g = await timed(up.base, { upstreamFreeSocketMs: 60_000, staleSocketRetryWindowMs: 50 }, failures)
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    expect((await raw(g.baseUrl)).status).toBe(502)
+    expect(up.count()).toBe(2)
+    expect(failures).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable' }])
+  })
+
+  it('makes exactly two attempts when the retry is reset too, the second on a one-shot connection, then answers 502', async () => {
+    const fresh: boolean[] = []
+    const up = await counting((n, reused, request, response) => {
+      if (n === 1) return okJson(response)
+      fresh.push(!reused)
+      request.socket.resetAndDestroy()
+    })
+    const g = await timed(up.base, { upstreamFreeSocketMs: 60_000 })
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    expect((await raw(g.baseUrl)).status).toBe(502)
+    expect(up.count()).toBe(3)
+    // The first try reused the pooled socket; the retry was a new connection that asked to close.
+    expect(fresh).toEqual([false, true])
+  })
+
+  it('retries on a new connection, not on a second stale pooled socket', async () => {
+    let stale = false
+    const fresh: boolean[] = []
+    const up = await counting((_n, reused, request, response) => {
+      if (!stale) { setTimeout(() => okJson(response), 50); return }
+      fresh.push(!reused)
+      if (reused) return request.socket.resetAndDestroy()
+      okJson(response)
+    })
+    const g = await timed(up.base, { upstreamFreeSocketMs: 60_000 })
+    // Two concurrent requests leave two idle sockets in the gateway's pool.
+    expect((await Promise.all([raw(g.baseUrl), raw(g.baseUrl)])).map(r => r.status)).toEqual([200, 200])
+    stale = true
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    expect(fresh).toEqual([false, true])
+  })
+
+  it('does not retry once the agent\'s request was aborted', async () => {
+    let held!: () => void
+    const holding = new Promise<void>(resolve => { held = resolve })
+    const up = await counting((_n, reused, request, response) => {
+      if (!reused) return okJson(response)
+      held()
+      request.once('close', () => request.socket.resetAndDestroy())
+    })
+    const g = await timed(up.base, { upstreamFreeSocketMs: 60_000 })
+    expect((await raw(g.baseUrl)).status).toBe(200)
+    const abort = new AbortController()
+    const pending = fetch(g.baseUrl + '/v1/messages', { method: 'POST', body: '{}', signal: abort.signal }).catch(() => undefined)
+    await holding
+    abort.abort()
+    await pending
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(up.count()).toBe(2)
+  })
+
+  it('bounds decompressed bodies: gzip and brotli bombs give response-too-large (JSON) and event-too-large (SSE)', async () => {
+    const failures: GatewayFailure[] = []
+    let mode = 'gzip-json'
+    const jsonBomb = ' '.repeat(16 * 1024 * 1024 + 1)
+    const sseBomb = 'event: message_start\ndata: {"type":"message_start"}\n\ndata: ' + 'x'.repeat(2 * 1024 * 1024)
+    const base = await upstream((_request, response) => {
+      const [coding, kind] = mode.split('-')
+      const text = kind === 'json' ? jsonBomb : sseBomb
+      response.writeHead(200, { 'content-type': kind === 'json' ? 'application/json' : 'text/event-stream', 'content-encoding': coding === 'gzip' ? 'gzip' : 'br' })
+      response.end(coding === 'gzip' ? gzipSync(text) : brotliCompressSync(text))
+    })
+    const g = await timed(base, {}, failures)
+    for (const next of ['gzip-json', 'br-json']) {
+      mode = next
+      expect((await raw(g.baseUrl)).status, next).toBe(502)
+    }
+    for (const next of ['gzip-sse', 'br-sse']) {
+      mode = next
+      expect((await raw(g.baseUrl)).body, next).toMatch(STREAM_ERROR)
+    }
+    expect(failures).toEqual([
+      { phase: 'stream', reason: 'response-too-large' }, { phase: 'stream', reason: 'response-too-large' },
+      { phase: 'stream', reason: 'event-too-large' }, { phase: 'stream', reason: 'event-too-large' }
+    ])
+  })
+
+  it('answers 502 for an unsupported content coding', async () => {
+    const failures: GatewayFailure[] = []
+    const base = await upstream((_request, response) => { response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'compress' }).end('{}') })
+    const g = await timed(base, {}, failures)
+    expect((await raw(g.baseUrl)).status).toBe(502)
+    expect(failures).toEqual([{ phase: 'stream', reason: 'response-invalid' }])
+  })
+
+  it('closes a connection that got 403 or 404 instead of keeping it open', async () => {
+    const base = await upstream((_request, response) => okJson(response))
+    const g = await gateway(base)
+    const url = new URL(g.baseUrl)
+    for (const path of ['/wrong/v1/messages', `${url.pathname}/other`]) {
+      const socket = connect(Number(url.port), '127.0.0.1')
+      socket.on('error', () => {})
+      await once(socket, 'connect')
+      let text = ''
+      socket.on('data', (chunk: Buffer) => { text += chunk.toString() })
+      const closed = once(socket, 'close')
+      socket.write(`POST ${path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: keep-alive\r\n\r\n{}`)
+      await closed
+      expect(text, path).toMatch(/^HTTP\/1\.1 40[34]/)
+      expect(text.toLowerCase(), path).toContain('connection: close')
+    }
+  })
+
+  it('ends the stream cleanly, without an error frame, when the upstream fails after message_stop', async () => {
+    const failures: GatewayFailure[] = []
+    const base = await upstream((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write('event: message_start\ndata: {"type":"message_start"}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
+      setTimeout(() => response.socket?.destroy(), 50)
+    })
+    const g = await timed(base, {}, failures)
+    const result = await raw(g.baseUrl)
+    expect(result.error).toBeUndefined()
+    expect(result.body).toContain('message_stop')
+    expect(result.body).not.toContain('event: error')
+    expect(failures).toEqual([{ phase: 'stream', reason: 'upstream-dropped' }])
+  })
+
+  it('cuts a stream that keeps sending at the total ceiling with an API error event', async () => {
+    const failures: GatewayFailure[] = []
+    const base = await upstream(pinging(50, 40))
+    const g = await timed(base, { upstreamIdleMs: 10_000, upstreamTotalMs: 300 }, failures)
+    const result = await raw(g.baseUrl)
+    expect(result.error).toBeUndefined()
+    expect(result.body).toContain('event: ping')
+    expect(result.body).toContain('(upstream-timeout)')
+    expect(result.body).not.toContain('message_stop')
+    expect(failures).toEqual([{ phase: 'stream', reason: 'upstream-timeout' }])
   })
 
   it('still refuses redirects and decodes a gzip response the proxy sent despite identity', async () => {

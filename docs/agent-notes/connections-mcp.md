@@ -37,8 +37,26 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     runs of the old code on Node 22.22 with a 305 s first byte and a 305 s silent gap mid-stream were NOT cut. What
     was reproduced: fetch does not retry when the proxy resets a pooled socket it reused (old code answered 502).
     Now node:http(s) with a per-gateway keep-alive agent (idle pooled sockets closed after 4 s, below uvicorn's 5 s;
-    the agent timeout does not cut an active request, tested), one retry on a fresh socket when a reused socket is
-    reset before any reply, gzip/deflate/br decoded, redirects still refused (502), no client-library timeouts.
+    the agent timeout does not cut an active request, tested), gzip/deflate/br decoded (decoded bytes count against
+    the 16 MB response and 1 MB frame limits, gzip and brotli bombs tested; another coding answers 502), redirects
+    still refused (502), no client-library timeouts.
+  - Stale-socket retry (Reviewer follow-up M1): a reset (ECONNRESET/EPIPE) of a reused pooled socket before any reply
+    is retried once, only when it arrives within `STALE_SOCKET_RETRY_WINDOW_MS` (1 s) of the write, and the retry is a
+    one-shot connection (`agent: false`, same TLS defaults) so it cannot land on another stale pooled socket. The proxy
+    may already have received the first attempt (a proxy can forward a request and then reset), so a retry can still
+    mean a second billed request; the window keeps that to resets that look like a stale socket. Not retried
+    (tested): a fresh socket, a reset after the window, after response headers or mid-stream, after the agent's
+    request was aborted; a reset retry gives exactly two attempts then 502.
+  - Bounds and memory (follow-ups M2, L1-L3): the request is read, parsed, mapped and serialized in one helper; only
+    the serialized bytes (dropped once written) and the names map outlive it, so a 32 MB request is not held for the
+    whole stream (by construction, no heap test). A 403 or 404 answers `Connection: close` (tested), so a caller
+    without the secret path cannot hold a connection open; `server.maxConnections` is `GATEWAY_MAX_CONNECTIONS` 256.
+    An upstream failure after `message_stop` was relayed ends the stream cleanly without the error frame and is still
+    reported (tested). `UPSTREAM_TOTAL_MS` (60 min) is a total backstop per request on top of the idle limit (tested
+    with shrunk limits).
+  - Environment proxies: the gateway's node:http(s) agents (and the one-shot retry) do not read `HTTPS_PROXY` /
+    `NODE_USE_ENV_PROXY`; a gateway that must reach the proxy through an outbound HTTP proxy is not supported. Whether
+    fetch would have honoured `NODE_USE_ENV_PROXY` under Electron's Node is unverified.
   - Request body limit raised from 16 MB to the Messages API's 32 MB. `headersTimeout` 15 s and `requestTimeout`
     60 s apply only while a request is being received (tested with shrunk limits: neither cuts a long response nor
     an idle kept-alive socket). SSE comment and ping frames were and are forwarded (tested).
