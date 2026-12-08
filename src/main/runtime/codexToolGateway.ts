@@ -1,4 +1,4 @@
-import { ProviderToolNames, startProviderToolGateway, type ClaudeToolGateway } from './claudeToolGateway'
+import { ProviderToolNames, startProviderToolGateway, type ClaudeToolGateway, type ProviderGatewayOptions } from './claudeToolGateway'
 
 type Json = Record<string, unknown>
 const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -77,10 +77,11 @@ export class CodexProviderTools {
   }
 }
 
-export function startCodexToolGateway(base: string, apiKey: string): Promise<ClaudeToolGateway> {
+/** No `streamError`: a Responses stream that fails after its first event is still cut (Codex retries a dropped stream). */
+export function startCodexToolGateway(base: string, apiKey: string, options: ProviderGatewayOptions = {}): Promise<ClaudeToolGateway> {
   const tools = new CodexProviderTools()
   return startProviderToolGateway(base, { token: apiKey }, {
     route: /^responses(?:\/compact)?(?:\?[^#]*)?$/,
     request: body => tools.request(body)
-  })
+  }, options)
 }

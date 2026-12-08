@@ -16,6 +16,39 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   dispatch with original arguments and replay of the same alias, exact AWS request ids and the real metadata
   fallback warning. No paid traffic was used; the deployed LiteLLM/Bedrock route remains unverified.
 
+- Gateway connection resets (2026-12-08, a user's repeated "API Error: Connection dropped (ECONNRESET)" on a
+  LiteLLM connection; on a proxy connection the CLI's `ANTHROPIC_BASE_URL` is this loopback gateway, not LiteLLM).
+  Reproduced in `claudeToolGateway.test.ts` against the previous code with a loopback fake upstream, then fixed:
+  - Server keep-alive: Node closes an idle client socket after `keepAliveTimeout` 5 s (+1 s buffer on Node 22.22),
+    racing a client that reuses its pooled socket. Now `keepAliveTimeout = 0` (no idle close, no Keep-Alive hint;
+    `close()` ends all connections). The race itself is timing-dependent; the test proves the socket now survives
+    6.5 s idle and serves the next request. Whether the CLI's Bun client honours the hint is unverified.
+  - Every failure after the first SSE event used to `destroy()` the socket. Now: an unknown tool name without the
+    reserved `orgai_fn_` prefix passes through unchanged (direct-connection parity; the SDK answers an unknown tool);
+    an unknown reserved alias is still refused. A final event lacking only its closing blank line is relayed. Any
+    other mid-stream failure (truncated or non-JSON event, frame over 1 MB, upstream drop, idle timeout) ends the
+    stream with Anthropic's in-stream error event, fixed text only:
+    `event: error` / `{"type":"error","error":{"type":"api_error","message":"OrgAI provider gateway: the provider stream failed (<reason>)."}}`.
+    How the CLI retries that event versus a reset is unverified. Codex keeps the reset (no `streamError`).
+  - The fixed 10-minute cap per request cut long generations that kept streaming (old code, scratch run). Now an
+    idle timeout: 10 minutes with no upstream bytes, refreshed by every chunk.
+  - The upstream call used `fetch`, whose undici dispatcher has 300 s headers and body timeouts: a slow first byte or
+    a 5-minute silent gap mid-stream (large context, long thinking, a proxy sending no pings) was cut. Now
+    node:http(s) with a per-gateway keep-alive agent (idle pooled sockets closed after 4 s, below uvicorn's 5 s; the
+    agent timeout does not cut an active request, tested), one retry on a fresh socket when a reused socket is
+    reset before any reply, gzip/deflate/br decoded, redirects still refused (502).
+  - Request body limit raised from 16 MB to the Messages API's 32 MB. `headersTimeout` 15 s and `requestTimeout`
+    60 s apply only while a request is being received (tested with shrunk limits: neither cuts a long response nor
+    an idle kept-alive socket). SSE comment and ping frames were and are forwarded (tested).
+  - Diagnosis: `startProviderToolGateway(..., { onFailure })` reports `{ phase, reason, status? }` (fixed enums in
+    `GatewayFailurePhase` / `GatewayFailureReason`); a client hanging up is not reported. Claude and Codex wire
+    `gatewayFailureLogger` to one run-log warn line per failure, at most 3 a minute, e.g.
+    `Proxy gateway failure in relaying the proxy's response (upstream-dropped). The agent sees this request fail with a provider error.`
+    and, at the next failure after a full minute, `Proxy gateway: N more failures in the minute before were not logged.`
+    Upstream non-2xx replies are logged with their status (`upstream-http-error, HTTP 529`).
+  Unverified live: the user's LiteLLM deployment, the CLI's handling of the error event, and resets produced by
+  LiteLLM itself or the network between the gateway and the proxy (those now log `upstream-dropped`).
+
 - Responses namespace compatibility evidence: installed Codex 0.166.0 sends MCP tools as a namespace plus nested
   function names. An offline app-server capture observed namespace length 52 and nested names 60/61/5; the combined
   name is not one Codex function name. LiteLLM commit `7bcc46246bb977aa206f23860b6aefc0d0101e23`

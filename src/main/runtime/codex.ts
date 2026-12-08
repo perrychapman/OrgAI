@@ -9,7 +9,7 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole,
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { startCodexToolGateway } from './codexToolGateway'
-import type { ClaudeToolGateway } from './claudeToolGateway'
+import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
   SERVER_REQUEST,
@@ -1477,7 +1477,7 @@ class CodexSession implements RuntimeSession {
   private buildLaunch(servers: Parameters<typeof buildLaunchConfig>[1], opts: Parameters<typeof buildLaunchConfig>[2]): LaunchConfig | Promise<LaunchConfig> {
     const connection = this.ctx.connection
     if (connection && !isBuiltinConnectionId(connection.connection) && connection.codexAuth === 'apiKey' && connection.apiKey && connection.openaiBaseUrl) {
-      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey)
+      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
       return this.toolGateway.then(gateway => {
         this.gatewaySecrets = [gateway.baseUrl, new URL(gateway.baseUrl).pathname.slice(1)]
         if (this.ending) { gateway.close(); throw new Error('Session ended.') }
