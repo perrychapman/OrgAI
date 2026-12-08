@@ -3556,8 +3556,18 @@ describe('H1: reserved words, redirects and headers before the program word (rev
 })
 
 describe('candidate readings: work budget and candidates of candidates (review 2026-12, A1 / A2)', () => {
-  const ctx: SelfControlContext = { protectedPaths: controlProtectedPaths('/home/u/.config/OrgAI'), cwd: '/home/u/work', home: '/home/u', platform: 'linux' }
-  const timed = (tool: string, command: string, c: SelfControlContext = ctx, runs = 2): { ms: number; r: string | null } => {
+  // The protected paths are written as the posix paths the pinned platform reads. `controlProtectedPaths('/home/u/...')`
+  // resolves them with the host's path module: on a Windows host they become `C:\home\u\...`, which a linux scan does not
+  // read as absolute, so every path scan in this block was skipped there and the answers differed from macOS's (CI failure
+  // 2026-12: "B4 repeated ${a/b/ program" was null on Windows and UNCHECKED on macOS).
+  const cfg = '/home/u/.config/OrgAI'
+  const ctx: SelfControlContext = {
+    protectedPaths: ['run', 'secrets.json', 'codex', 'settings.json', 'auth-cwd', 'evolution'].map((n) => `${cfg}/${n}`),
+    cwd: '/home/u/work',
+    home: '/home/u',
+    platform: 'linux'
+  }
+  const timed =(tool: string, command: string, c: SelfControlContext = ctx, runs = 2): { ms: number; r: string | null } => {
     let ms = Infinity
     let r: string | null = null
     for (let k = 0; k < runs; k++) {
@@ -3785,7 +3795,10 @@ describe('candidate readings: work budget and candidates of candidates (review 2
       // Owner report 2026-12, rule 3: a single-quoted `${...}` is literal text (bash expands nothing there), so these
       // program words hold no `$` to read and pass; the B4 guard still refuses a long unquoted or double-quoted one.
       ['B4 quoted ${ program', `'\${${'-'.repeat(260_000)}'`, ctx, null],
-      ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, null],
+      // The CLI scan reads this word as literal text, but the path scan (the protected paths are read) splits it at each
+      // `${`: 40,000 of them pass DEFINITE_MAX_PARTS (40,000; 30,000 do not) and the command is unchecked. Deterministic (a
+      // count, no clock) and the same on every host once the protected paths are absolute for the pinned platform.
+      ['B4 repeated ${a/b/ program', `'${'${a/b/'.repeat(40_000)}'`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
       ['B4 double-quoted ${ program', `"\${${'-'.repeat(260_000)}"`, ctx, SELF_CONTROL_UNCHECKED_MESSAGE],
       ['B5 nested braces', `echo {a,b} ${'{'.repeat(131_000)}${'}'.repeat(131_000)}`, ctx, 'any'],
       ['B5 many brace groups', `echo ${'{a,b}'.repeat(52_000)}`, ctx, 'any'],
@@ -3946,10 +3959,27 @@ describe('ordinary work commands the gate refused (owner report 2026-12, replaye
       "npx -c 'orgai status'",
       'taskset 1 npx orgai',
       'bat -p ~/.local/bin/orgai | sh',
+      `node -e "require('/usr/local/bin/orgai')"`,
+      `node -e "require('C:/Users/me/AppData/Local/Programs/OrgAI/resources/bin/orgai')"`,
       'printf "%s\\n" -C orgai | sh',
       "python - <<'EOF'\nimport subprocess\nsubprocess.run(['C:/Users/me/Projects/OrgAI/out/cli/orgai.mjs'])\nEOF"
     ]) {
       expect(bash(command), command).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+    }
+  })
+
+  it('A: the run folder exemption does not depend on the drive or folder of the process running the gate (CI failure 2026-12)', () => {
+    // Inline code is split at `:`, which leaves `/Users/me/Projects/OrgAI` of `C:/Users/...`: a rooted path with no drive.
+    // path.win32.resolve gave it the process's own drive, so this passed on a C: checkout and failed on D:\a\OrgAI\OrgAI
+    // and on macOS. Run folders on other drives (D:, Z:) pin the answer to the run folder's drive, whatever the host.
+    // (No one-letter first folder: `/a/x` is the MSYS spelling of `A:\x`, a different, deliberate reading.)
+    for (const root of ['D:\\work\\OrgAI\\OrgAI', 'Z:\\work\\OrgAI', 'C:\\Users\\me\\Projects\\OrgAI']) {
+      const other: SelfControlContext = { ...ctx, cwd: root, cliRoots: orgaiCliRootsOf(root, 'win32') }
+      const slashed = root.replace(/\\/g, '/')
+      expect(checkSelfControlDenial('Bash', { command: `node -e "process.chdir('${slashed}')"` }, other), root).toBeNull()
+      expect(checkSelfControlDenial('Bash', { command: `node -e "process.chdir('${slashed}/e2e')"` }, other), root).toBeNull()
+      expect(checkSelfControlDenial('Bash', { command: `node -e "require('/usr/local/bin/orgai')"` }, other), root).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
+      expect(checkSelfControlDenial('Bash', { command: `node -e "import('${slashed}/out/cli/index.mjs')"` }, other), root).toBe(SELF_CONTROL_CLI_DENIAL_MESSAGE)
     }
   })
 

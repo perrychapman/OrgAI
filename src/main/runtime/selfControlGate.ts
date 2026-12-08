@@ -2905,6 +2905,10 @@ function folderNotLauncher(word: string, check: CliCheck): boolean {
     if (!/^(?:[a-zA-Z]:[\\/]|[\\/](?![\\/]))/.test(w) && p.isAbsolute(w)) return false
   }
   const cwd = check.cwd && p.isAbsolute(check.cwd) ? p.resolve(check.cwd) : undefined
+  // A rooted path with no drive (`/Users/me/x`, what the inline-code token split leaves of `C:/Users/me/x`) belongs to the
+  // run folder's drive, not to the drive of this process's own working folder (path.win32.resolve would take the latter,
+  // so the answer would depend on the machine: D:\ on a CI runner).
+  if (check.platform === 'win32' && cwd && /^[a-zA-Z]:/.test(cwd) && /^[\\/](?![\\/])/.test(w)) w = `${cwd.slice(0, 2)}${w}`
   const abs = p.isAbsolute(w) ? p.resolve(w) : cwd ? p.resolve(cwd, w) : null
   if (!abs) return false
   const fold = (v: string): string => (check.platform === 'win32' || check.platform === 'darwin' ? v.toLowerCase() : v)
