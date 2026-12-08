@@ -24,3 +24,23 @@ export function adoptRecordRunState(placeholder: RunSummary, record: RunSummary,
     ...(endedWhile !== undefined ? { endedWhile } : {})
   }
 }
+
+/**
+ * What a run is, not what it is doing: the facts a placeholder is born without (it is made kind 'work' with nothing else) and
+ * that decide how the Live view lays the run out. `quick` and `team` pick the layout and the Goal chip; `rootEffort`,
+ * `overrides` and `permissionMode` are what the settings row shows. Taken from the record only where the placeholder holds
+ * nothing, so a value an event already wrote stays. Without this a window that learned of a run from a trailing event first
+ * (a continued Chat opened under load) drew a team run's canvas, an Effort, Permission "Auto" and Goal row until the next full
+ * summary replaced it, such as the one a model change returns (CI 2026-12-08, e2e/model-switch.mjs chat 1024 dark).
+ * `sessionPermissionMode` is left out on purpose: it is a live grant that events set and clear.
+ */
+const RECORD_IDENTITY_FIELDS = [
+  'quick', 'team', 'overrides', 'rootEffort', 'planning', 'permissionMode', 'permissionModeChosen',
+  'buildWorkspace', 'conversationBudgetUsd', 'runBudgetUsd', 'excludedRoleIds'
+] as const satisfies readonly (keyof RunSummary)[]
+
+export function adoptRecordIdentity(placeholder: RunSummary, record: RunSummary): RunSummary {
+  const adopted: Record<string, unknown> = {}
+  for (const key of RECORD_IDENTITY_FIELDS) if (placeholder[key] === undefined && record[key] !== undefined) adopted[key] = record[key]
+  return Object.keys(adopted).length ? { ...placeholder, ...adopted } : placeholder
+}
