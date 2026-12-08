@@ -25,7 +25,10 @@ import '../../styles/run-settings.css'
  * - A permissive current mode shows a tone (warning; danger for Bypass), always with an icon and the name (never colour
  *   alone). An untouched default keeps its tone but shows no "Changed" tag; only a picked change does.
  * - `onChoose` may be async (the live run's runs:setPermissionMode). A refusal or failure stays visible beside the chip
- *   (on the live row: on the notes line below it) and the popover stays open.
+ *   (always in the NoteSlot below the chip, on the live row on its notes line). A narrower mode that fails leaves the popover
+ *   open; after a widening the confirmation dialog has already dismissed it, so the note is the only place the error shows.
+ * - A key repeat (holding Enter or Space) never activates an option: holding Enter on the chip opens the menu and the
+ *   repeats would otherwise re-apply the checked mode and silently end a session grant.
  */
 export function PermissionModeControl({
   value,
@@ -184,7 +187,7 @@ export function PermissionModeControl({
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
-                      aria-label={permissionTitle(mode)}
+                      aria-label={defaultMode === mode ? `${permissionTitle(mode)}, ${defaultLabel}` : permissionTitle(mode)}
                       aria-describedby={`${id}-${mode}-help`}
                       aria-disabled={pending || undefined}
                       disabled={disabled}
@@ -194,6 +197,9 @@ export function PermissionModeControl({
                       data-tone={permissionTone(mode) ?? undefined}
                       data-testid="run-permission-choice"
                       value={mode}
+                      onKeyDown={(event) => {
+                        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+                      }}
                       onClick={() => void choose(mode, close)}
                     >
                       <span className="run-permission-option__mark" aria-hidden="true">

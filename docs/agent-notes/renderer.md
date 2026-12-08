@@ -1068,7 +1068,7 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
 - `ui/Popover` places itself again when its content resizes (a ResizeObserver while open, only when the panel's
   offsetWidth / offsetHeight differ from the last placement, so it cannot loop): the start model picker grew past the
   window after its catalog loaded. Focus moves into the panel in a requestAnimationFrame after placement, to a search input
-  (`input[type=search]`) if present, else the checked radio (`input[type=radio]:checked`), else the first control, retried for a few frames, and a control the content already
+  (`input[type=search]`) if present, else the checked radio (`input[type=radio]:checked`), else `[data-popover-focus="true"]`, else the first control (a disabled candidate is skipped, falling through to the next, then the panel), retried for a few frames, and a control the content already
   focused (the model picker's search box) is kept. Cause of the old "Enter leaves focus on the chip": on a popover's
   very first open the focus call ran inside the `toggle` event task, before the panel was rendered as an open popover, and
   was silently dropped (later opens worked, keys did not matter). This applies to every Popover user; no other screen's
@@ -1084,10 +1084,12 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   a double click on a widening option opens one dialog. Models (live and New run) are the same pattern: `ModelPickerList`
   is a search box plus native buttons (`aria-pressed` marks the model in use, `*-choice` test ids, ArrowDown from the
   search enters the list, ArrowUp from the first returns); a click or Enter applies. New run's model chip applies and
-  closes on click (the "Use this model" / Cancel buttons are gone, "Reset to default" stays). Live: `LiveModelSwitch`
+  closes on click (the "Use this model" / Cancel buttons are gone, the "Use default" reset link stays). Live: `LiveModelSwitch`
   has no apply button; a reply in progress asks once (`live-model-interrupt-confirm`, "Interrupt and switch", Cancel
-  reopens the picker), a handoff keeps its own confirmation, an ended session saves it for the next message, an error
-  stays in the popover (`live-model-error`) and the picker reopens after a failed handoff.
+  reopens the picker), a handoff keeps its own confirmation, an ended session saves it for the next message. A failure shows in the picker (`live-model-error`) and in the
+  `live-model-status` region; after an accepted interrupt or handoff dialog (which dismissed the picker) the picker
+  reopens on any failure. `apply` has an `inflight` ref, so a double click sends one switch and opens one dialog;
+  the permission chip ignores key repeats on its options and `interruptAndChange` has the same kind of ref guard.
 - The start model default always uses the project's connection: `Role.connection` is ignored on the root
   (`defaults.ts` `roleConnection`, `Role.connection` doc, main `runManager` / `claude.ts`), so a stale value on the root
   role does not move the chip or the "same as default" test (unit-pinned in `runSettings.test.ts`).
