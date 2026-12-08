@@ -1058,6 +1058,28 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
   run under only a project cap gets a `budget` hold. RunManager owns `run.hold`, `run.spendWarning` and `provider.retry` (an adapter's copy is dropped or rebuilt). Provider
   retries: Claude maps `api_retry` (`claudeProviderRetry.test.ts`), Codex `error` with `willRetry` (no delay known;
   `codex.test.ts`), the mock `[mock:provider-retry]` (`mockProviderRetry.test.ts`).
+- **Provider recovery after the SDK gives up (2026-12-08).** A root turn the provider ended (Claude: a `success` result
+  with `is_error` that is no auth failure, `errorSubtype` `'api_error'`, or `error_during_execution` when not interrupted;
+  Codex: a failed turn that is no auth failure and no usage limit) is a failed turn, never an answer: no `root.result`,
+  root `error` with "Provider connection failed" / "The provider returned an error" / "Retrying after a provider error…",
+  `RootTurnEnd.apiError` and `retrying`, and no `provider.retry` `ok`. `continuation.ts` `providerRecoveryDecision` (pure)
+  and `ContinuationDriver.turnFailed` / `wouldRecover` retry a transient one at most `PROVIDER_RECOVERY_MAX_ATTEMPTS` 4
+  times per streak, waiting 5 s, 15 s, 45 s, 120 s, through the nudge path with fixed OrgAI text (never the provider's),
+  for every run kind, independent of `autoContinue`, the plan and `maxAutoContinues`; never while held, stopping,
+  usage-limited, with cards open or thrash-stopped; re-checked when due (and dropped if the root is busy). An ok turn end
+  and the user's message reset the streak; hold / dispose cancel a pending try; the generation stays unsettled while it
+  waits. Give-up: one warn log and one user line per streak ("The provider connection kept failing (4 tries)…"). Claude
+  classifier `apiErrorFrom`: `api_error_status` 408/409/425/5xx transient, 429 only when not limited, other 4xx lasting;
+  without a status the last root assistant error decides (`server_error` / `overloaded` / `unknown` transient). The
+  adapters' `orchestratorBusy` no longer counts a root in `error` as busy. RunManager: an exec run's failed turn with
+  `retrying` is not finalized; a dropped retry (settled, last turn failed) finalizes `failed` and skips the turn-1 set-plan
+  rule (`execSettle.ts lastTurnFailed`). Mock markers `[mock:api-error]` (first turn fails once) and
+  `[mock:api-error-always]` (every turn fails), any run kind, first session only, waits `MOCK_PROVIDER_RECOVERY_DELAYS_MS`
+  400 ms (`RuntimeContext.providerRecoveryDelaysMs` overrides). Tests: `continuationRecovery.test.ts`,
+  `claudeApiError.test.ts`, `claudeExec.test.ts`, `codexExec.test.ts`, `mockApiError.test.ts`, `runManagerExec.test.ts`,
+  `execSettle.test.ts`. The SDK shapes come from `sdk.d.ts` 0.3.331 only: **no live provider or LiteLLM proxy confirmed
+  them**. Open: no hold card for a live run waiting after give-up (the `provider` hold still needs run status `error`), and
+  a report (subagent) that itself dies on an API error is not retried by this path.
 - **Add budget / retry / skip review / message / stop / retryAgent:** `addBudget` only on an ended run held on `budget`;
   refused above `project.maxBudgetUsd` or what is left of a day or month cap; the predecessor's hold is cleared and the log
   says "You added $X to this run's budget." `skipReview` sends a fixed sentence plus the user's note through `send()`;

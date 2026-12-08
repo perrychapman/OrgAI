@@ -128,7 +128,8 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     s.push('turn/completed', turnDone('th-1', 'tu-4', 'interrupted'))
     expect(ends).toEqual([
       { turnGen: 1, ok: true },
-      { turnGen: 2, ok: false, errorSubtype: 'failed', isAuthError: false },
+      // Provider recovery: a failed turn that is no auth failure and no usage limit gets a retry scheduled.
+      { turnGen: 2, ok: false, errorSubtype: 'failed', isAuthError: false, apiError: true, retrying: true },
       { turnGen: 3, ok: false, errorSubtype: 'failed', isAuthError: true },
       { turnGen: 4, ok: true, interrupted: true }
     ])
@@ -192,7 +193,7 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(2))
   })
 
-  it('settlement(): the set-plan nudge leaves the turn unsettled; the next completed turn settles; a failed one is skipped', async () => {
+  it('settlement(): the set-plan nudge leaves the turn unsettled; the next completed turn settles; a failed one waits for its retry', async () => {
     const { s, session: sess, activity } = await start({ autoContinue: true })
     s.push('item/started', command)
     s.push('turn/completed', turnDone('th-1', 'tu-1'))
@@ -204,7 +205,28 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     await vi.waitFor(() => expect(sess.settlement!()).toMatchObject({ rootTurnGen: 2, continuationSettled: true, quiescent: true }))
     expect(activity).toContain('continuation')
     s.push('turn/completed', turnDone('th-1', 'tu-3', 'failed', { message: 'boom', codexErrorInfo: null }))
-    expect(sess.settlement!()).toMatchObject({ rootTurnGen: 3, continuationSettled: true })
+    // Provider recovery: the failed turn's generation is not settled while its retry is pending.
+    expect(sess.settlement!()).toMatchObject({ rootTurnGen: 3, continuationSettled: false })
+  })
+
+  it('provider recovery: failed turns are retried with OrgAI text, at most 4 times, then the user is told once and the turn settles', async () => {
+    const { s, ends, ctx, session: sess } = await start({ providerRecoveryDelaysMs: [5] })
+    const fail = (n: number) => s.push('turn/completed', turnDone('th-1', `tu-${n}`, 'failed', { message: 'stream disconnected: secret-provider-text', codexErrorInfo: null }))
+    fail(1)
+    for (let i = 1; i <= 4; i++) {
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(i + 1))
+      const input = JSON.stringify(s.turnStarts('th-1')[i].params)
+      expect(input).toContain(`the connection to the model provider failed (attempt ${i} of 4)`)
+      expect(input).not.toContain('secret-provider-text')
+      fail(i + 1)
+    }
+    await vi.waitFor(() => expect(sess.settlement!()).toMatchObject({ rootTurnGen: 5, continuationSettled: true }))
+    expect(ends.map((e) => !!e.retrying)).toEqual([true, true, true, true, false])
+    expect(ends.every((e) => e.apiError === true && !e.ok)).toBe(true)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(s.turnStarts('th-1')).toHaveLength(5)
+    const told = ctx.events.filter((e) => e.type === 'transcript' && e.entry.source === 'harness' && e.entry.block.kind === 'system' && e.entry.block.text.startsWith('The provider connection kept failing'))
+    expect(told).toHaveLength(1)
   })
 
   it('settlement(): a pending app-server restart and a thread start in flight are not quiescent', async () => {

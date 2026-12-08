@@ -3809,7 +3809,8 @@ export class RunManager {
       void this.finalizeExecRun(runId, 'budget-exceeded', { endedBy: 'budget' })
       return
     }
-    if (!e.ok && !e.limited && !e.interrupted) {
+    // A provider error with a recovery try scheduled is not the end: settle and stall wait for the retry's turn.
+    if (!e.ok && !e.limited && !e.interrupted && !e.retrying) {
       void this.finalizeExecRun(runId, e.isAuthError ? 'auth-error' : 'failed')
       return
     }
@@ -3856,9 +3857,12 @@ export class RunManager {
       flushing: !!a.flushing,
       plan: a.record.plan,
       autoContinue: a.ctx?.autoContinue === true,
-      delegationCorrectionPending: a.correctionGen !== undefined && a.rootTurnGen <= a.correctionGen
+      delegationCorrectionPending: a.correctionGen !== undefined && a.rootTurnGen <= a.correctionGen,
+      lastTurnFailed: !!a.lastTurnEnd && !a.lastTurnEnd.ok && !a.lastTurnEnd.limited && !a.lastTurnEnd.interrupted
     }
     if (execQuiescent(input)) {
+      // A provider error whose recovery try was dropped: the run ends failed, never as completed.
+      if (input.lastTurnFailed) return void this.finalizeExecRun(a.summary.id, a.lastTurnEnd?.isAuthError ? 'auth-error' : 'failed')
       // A root with missing required reports gets its one correction and the run stays live (spec 5.6).
       if (this.sendRootCorrection(a)) return this.armSettle(a, EXEC_SETTLE_POLL_MS)
       this.finalizeDelegation(a, { sessionEnded: false })

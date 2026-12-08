@@ -622,6 +622,8 @@ export interface RuntimeContext {
   maxAutoContinues?: number
   /** Delay between a turn ending and the continuation check, in ms. Tests shorten it. */
   continuationDelayMs?: number
+  /** Provider recovery waits per try, in ms (continuation.ts PROVIDER_RECOVERY_DELAYS_MS when missing). Tests shorten them. */
+  providerRecoveryDelaysMs?: readonly number[]
   /**
    * Headless exec settlement (cli-spec 6.2(2)). Adapters call it on EVERY root turn end, failed ones included,
    * BEFORE emitting run.status 'idle'. Optional: missing = nobody listens.
@@ -1032,6 +1034,16 @@ export interface RootTurnEnd {
   limited?: boolean
   /** The user interrupted the turn. */
   interrupted?: boolean
+  /**
+   * The turn ended on a provider or API error after the provider SDK's own retries (Claude: a 'success' result with
+   * is_error, errorSubtype 'api_error', or 'error_during_execution'; Codex: a failed turn). Never set with ok.
+   */
+  apiError?: true
+  /**
+   * The continuation driver scheduled a bounded provider recovery try for this failed turn (continuation.ts
+   * providerRecoveryDecision): an exec run is not finalized for it, and RunManager waits for the retry's turn.
+   */
+  retrying?: true
 }
 
 /** Why RuntimeContext.noteActivity was called. */

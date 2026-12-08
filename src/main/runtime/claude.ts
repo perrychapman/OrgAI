@@ -90,12 +90,12 @@ import {
   referenceTouchOf
 } from './referenceDirectories'
 import { SHELL_TOOLS, isUnsafeSegment, matchOptionsFor, matchingRule, programRunsProgram, ruleCoversButRefused, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
-import { ContinuationDriver, agentSlots, compactionStateText, nextNudge, rootRoleNames, stepActivity } from './continuation'
+import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, compactionStateText, nextNudge, rootRoleNames, stepActivity } from './continuation'
 import { LIST_AGENTS_TOOL, MESSAGE_TOOL, buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
-import { authFailureMessage, describeTool, isAuthFailure, scrubAuthDetail } from './activity'
+import { PROVIDER_ERROR_ACTIVITY, PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, isAuthFailure, scrubAuthDetail } from './activity'
 import { isolateClaudeEnv, scrubControlEnv } from './childEnv'
 import { StreamingSecretRedactor } from './streamRedactor'
 import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
@@ -865,6 +865,41 @@ export function authFailureFrom(msg: SDKMessage): string | null {
   return null
 }
 
+/** Assistant error codes a new try can fix (provider recovery). 'rate_limit' counts only when it is not a usage limit. */
+export const TRANSIENT_ASSISTANT_ERRORS: ReadonlySet<string> = new Set(['server_error', 'overloaded', 'unknown'])
+
+/** HTTP statuses a new try can fix; 429 only when the session is not usage-limited, and every 5xx (529 included). */
+function transientStatus(status: number, limited: boolean): boolean {
+  if (status === 408 || status === 409 || status === 425) return true
+  if (status === 429) return !limited
+  return status >= 500 && status <= 599
+}
+
+/**
+ * Provider recovery: whether a result ends the root turn on a provider or API error after the CLI's own retries gave
+ * up, and whether a new try can fix it. Null when it is no API error: an ok result, an auth failure (failAuth handles
+ * it), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
+ * error_max_structured_output_retries). An API error is a 'success' result with `is_error` true, or
+ * 'error_during_execution' when not interrupted. Transient: `api_error_status` 408, 409, 425, 429 (not while
+ * `limited`), 5xx; with no status (a connection error) unless the last root assistant error names a lasting cause
+ * (invalid_request, model_not_found, billing_error, account_on_hold, verification_required, max_output_tokens, an auth
+ * code, or rate_limit while limited). Pure; never reads the provider's text beyond the auth check.
+ */
+export function apiErrorFrom(msg: SDKMessage, lastAssistantError: string | null | undefined, opts: { limited?: boolean; interrupted?: boolean } = {}): { transient: boolean } | null {
+  if (msg.type !== 'result') return null
+  if (msg.subtype === 'success') {
+    if (msg.is_error !== true) return null
+  } else if (msg.subtype !== 'error_during_execution' || opts.interrupted) return null
+  if (authFailureFrom(msg) !== null) return null
+  const limited = !!opts.limited
+  const status = (msg as { api_error_status?: number | null }).api_error_status
+  if (typeof status === 'number' && Number.isFinite(status)) return { transient: transientStatus(status, limited) }
+  if (!lastAssistantError) return { transient: true }
+  if (TRANSIENT_ASSISTANT_ERRORS.has(lastAssistantError)) return { transient: true }
+  if (lastAssistantError === 'rate_limit') return { transient: !limited }
+  return { transient: false }
+}
+
 /**
  * The run's bridged roles (RuntimeContext.bridge, read at call time); none inside a bridged child. Fails closed: when
  * bridge.roles() throws, every non-root role whose roleConnection differs from this session's connection counts as
@@ -1580,6 +1615,8 @@ export class ClaudeSession implements RuntimeSession {
   private pendingCapNote: string | null = null
   /** Set once the provider rejected a request on a usage limit. */
   private limited = false
+  /** The `error` of the root's newest assistant message in this turn (provider recovery's classifier reads it). */
+  private lastRootAssistantError: string | undefined
   private ending = false
   /** The CLI refused the credentials; the run ends 'error' with a readable message. */
   private authFailed = false
@@ -1921,15 +1958,27 @@ export class ClaudeSession implements RuntimeSession {
       stopping: () => this.ending || this.capTripped || this.abort.signal.aborted,
       orchestratorBusy: () => {
         const root = this.agents.get(ROOT_ID)
-        return !!root && root.state !== 'idle' && root.state !== 'done'
+        // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state).
+        return !!root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error'
       },
       nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const root = this.agents.get(ROOT_ID)
+        if (root?.state === 'error') root.state = 'idle'
         this.notifyOrchestrator(text, activity, { summary, nudge: true })
         this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
       },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      ...(ctx.providerRecoveryDelaysMs ? { recoveryDelaysMs: ctx.providerRecoveryDelaysMs } : {}),
+      recoveryDropped: () => {
+        const root = this.agents.get(ROOT_ID)
+        if (root && root.state === 'error' && root.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          root.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(root)
+        }
+      }
     })
     this.finished = this.run()
   }
@@ -6102,6 +6151,7 @@ export class ClaudeSession implements RuntimeSession {
           this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
         const agentId = this.resolveAgentId(msg)
+        if (agentId === ROOT_ID) this.lastRootAssistantError = msg.error ?? undefined
         const a = this.ensureAgent(agentId)
         const usage = msg.message.usage
         const messageId = msg.message.id || msg.uuid
@@ -6239,11 +6289,15 @@ export class ClaudeSession implements RuntimeSession {
           this.apportionCost(msg.modelUsage)
         }
         this.partial.clear(ROOT_ID, true)
+        // Read once per result: the next turn starts without the error of this one.
+        const lastAssistantError = this.lastRootAssistantError
+        this.lastRootAssistantError = undefined
         if (this.providerRetryAttempt > 0) {
           // A turn that ends after retries: success is the next successful answer; a failure emits no `ok` (RunManager sees the failed end).
+          // A 'success' result with is_error is the CLI giving up on the provider, not an answer.
           const attempt = this.providerRetryAttempt
           this.providerRetryAttempt = 0
-          if (msg.subtype === 'success') this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+          if (msg.subtype === 'success' && msg.is_error !== true) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
         const authRaw = authFailureFrom(msg)
         if (authRaw !== null) {
@@ -6263,7 +6317,16 @@ export class ClaudeSession implements RuntimeSession {
         this.interruptPending = false
         // The interrupted turn (or a later one) is over: spawns it cut before task_started stop counting (review L4).
         if (this.spawnsCutByInterrupt.size) this.sweepCutSpawns()
-        if (msg.subtype === 'success') {
+        // Provider recovery (continuation.ts): a turn the provider ended with an error is a failed turn, never an answer.
+        // At a usage limit the existing pause path stays as it was.
+        const apiError = this.limited ? null : apiErrorFrom(msg, lastAssistantError, { interrupted, limited: this.limited })
+        const retrying = apiError ? this.continuation.wouldRecover({ transient: apiError.transient }) : false
+        if (apiError) {
+          // The provider's text is already in the transcript (the assistant message); root.result never carries it.
+          root.state = 'error'
+          root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : apiError.transient ? PROVIDER_FAILED_ACTIVITY : PROVIDER_ERROR_ACTIVITY
+          this.log('warn', `Turn ended on a provider error (${msg.subtype === 'success' ? 'api_error' : msg.subtype}${apiError.transient ? ', transient' : ''})${retrying ? '; retrying' : ''}.`)
+        } else if (msg.subtype === 'success') {
           root.result = msg.result
           root.state = 'idle'
           const reportsRunning = [...this.agents.values()].some(
@@ -6283,10 +6346,12 @@ export class ClaudeSession implements RuntimeSession {
         this.upsert(root)
         // Exec settlement (cli-spec 6.2(2)): every root turn end is reported before 'idle', failed and interrupted
         // ones included (an interrupted turn is held by RunManager, never finalized as failed).
-        const ok = msg.subtype === 'success'
+        const ok = msg.subtype === 'success' && !apiError
         const turnGen = this.reportRootTurnEnd({
           ok,
-          ...(ok ? {} : { errorSubtype: msg.subtype }),
+          ...(ok ? {} : { errorSubtype: msg.subtype === 'success' ? 'api_error' : msg.subtype }),
+          ...(apiError ? { apiError: true as const } : {}),
+          ...(retrying ? { retrying: true as const } : {}),
           ...(interrupted ? { interrupted: true } : {}),
           ...(this.limited ? { limited: true } : {})
         })
@@ -6294,8 +6359,10 @@ export class ClaudeSession implements RuntimeSession {
         // Unattended execution: after a short delay (a report that just landed wakes the orchestrator
         // first), remind it of the plan's remaining steps. The driver re-checks every condition then.
         // With an MCP restart due, the restart's notice re-engages the orchestrator instead (onTurnEnded, review H1).
-        // A failed turn is never nudged; its generation is settled at once (skipTurn).
-        if (!ok) this.continuation.skipTurn(turnGen)
+        // A failed turn is never nudged; its generation is settled at once (skipTurn). A provider error may get a
+        // bounded recovery try instead (turnFailed; delivered through the nudge path).
+        if (apiError) this.continuation.turnFailed(turnGen, { transient: apiError.transient })
+        else if (!ok) this.continuation.skipTurn(turnGen)
         else if (this.isSetup) this.continuation.turnEnded(turnGen)
         else this.onTurnEnded(turnGen)
         // MCP servers approved this turn reach the agents through a restart once everything is idle.

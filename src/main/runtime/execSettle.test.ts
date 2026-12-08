@@ -32,6 +32,13 @@ describe('execQuiescent', () => {
     expect(execQuiescent(input())).toBe(true)
   })
 
+  it('provider recovery: a failed last turn is not held open by the turn-1 set-plan rule (no nudge will come)', () => {
+    expect(execNotQuiescentReason(input({ autoContinue: true }))).toBe('the set-plan nudge has not been sent')
+    expect(execQuiescent(input({ autoContinue: true, lastTurnFailed: true }))).toBe(true)
+    // Every other blocker still holds it.
+    expect(execQuiescent(input({ autoContinue: true, lastTurnFailed: true, settlement: { ...settled, continuationSettled: false } }))).toBe(false)
+  })
+
   it.each<[string, Partial<ExecSettleInput>]>([
     ['no settlement', { settlement: undefined }],
     ['no turn ended', { rootTurnGen: 0, settlement: { ...settled, rootTurnGen: 0 } }],

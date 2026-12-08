@@ -59,13 +59,13 @@ import {
   type SpawnRequest
 } from './codexAgents'
 import { SETUP_TOOLS_INSTRUCTIONS, bridgedResultText, datum, harnessToolsFor, isBlockingHarnessTool, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
-import { ContinuationDriver, agentSlots, rootRoleNames, stepActivity } from './continuation'
+import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
 import { HOST_CHANGE_LEAD, HOST_NOTICE_LIST_CAP, hostChangeNotice } from './hostConfigNotice'
 import { obligationsFor } from './delegation'
 import { buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
-import { describeTool, isAuthFailure } from './activity'
+import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
 import { WorktreeIntegrator } from './integration'
 import { StaffingBook } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
@@ -628,15 +628,27 @@ class CodexSession implements RuntimeSession {
       stopping: () => this.ending || this.restarting,
       orchestratorBusy: () => {
         const r = this.agents.get(ROOT_AGENT_ID)
-        return !!r && r.state !== 'idle' && r.state !== 'done'
+        // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state).
+        return !!r && r.state !== 'idle' && r.state !== 'done' && r.state !== 'error'
       },
       nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const r = this.agents.get(ROOT_AGENT_ID)
+        if (r?.state === 'error') r.state = 'idle'
         this.notifyOrchestrator(text, activity, { summary })
         this.emit({ type: 'run.status', runId: ctx.run.id, status: 'running' })
       },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_AGENT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      ...(ctx.providerRecoveryDelaysMs ? { recoveryDelaysMs: ctx.providerRecoveryDelaysMs } : {}),
+      recoveryDropped: () => {
+        const r = this.agents.get(ROOT_AGENT_ID)
+        if (r && r.state === 'error' && r.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          r.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(r)
+        }
+      }
     })
     this.finished = this.run()
   }
@@ -1843,13 +1855,17 @@ class CodexSession implements RuntimeSession {
   private rootTurnCompleted(u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const root = this.agents.get(ROOT_AGENT_ID)
     if (!root) return
+    // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit gets a bounded retry.
+    const isAuthError = u.status === 'failed' && isAuthFailure({ text: u.error?.message ?? '', isError: true })
+    const apiError = u.status === 'failed' && !this.limited && !isAuthError
+    const retrying = apiError && this.continuation.wouldRecover({ transient: true })
     if (u.status === 'failed' && this.limited) {
       root.state = 'idle'
       root.activity = 'Usage limit reached'
     } else if (u.status === 'failed') {
       root.state = 'error'
-      root.activity = this.redact(u.error?.message ?? 'Turn failed').slice(0, 80)
-      this.log('error', `Run turn failed: ${u.error?.message ?? 'unknown error'}`)
+      root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : this.redact(u.error?.message ?? 'Turn failed').slice(0, 80)
+      this.log('error', `Run turn failed: ${u.error?.message ?? 'unknown error'}${retrying ? ' (retrying)' : ''}`)
     } else {
       if (u.result) root.result = u.result
       root.state = 'idle'
@@ -1862,7 +1878,7 @@ class CodexSession implements RuntimeSession {
     const turnGen = this.rootTurnGen
     const end: RootTurnEnd =
       u.status === 'failed'
-        ? { turnGen, ok: false, errorSubtype: 'failed', isAuthError: isAuthFailure({ text: u.error?.message ?? '', isError: true }) }
+        ? { turnGen, ok: false, errorSubtype: 'failed', isAuthError, ...(apiError ? { apiError: true as const } : {}), ...(retrying ? { retrying: true as const } : {}) }
         : { turnGen, ok: true, ...(u.status === 'interrupted' ? { interrupted: true } : {}) }
     if (this.limited) end.limited = true
     try {
@@ -1873,6 +1889,7 @@ class CodexSession implements RuntimeSession {
     this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'idle' })
     // Only a completed turn may be nudged; a failed or interrupted one is settled at once.
     if (u.status === 'completed') this.continuation.turnEnded(turnGen)
+    else if (apiError) this.continuation.turnFailed(turnGen, { transient: true })
     else this.continuation.skipTurn(turnGen)
     this.noteRestartWait()
     if (this.limited && !this.ending) {

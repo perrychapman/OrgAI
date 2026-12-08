@@ -260,6 +260,42 @@ describe('exec settlement', () => {
     }
   })
 
+  it('provider recovery: a failed turn with a retry scheduled is not finalized; the retry turn ending ok settles normally', async () => {
+    const { m, fakes } = rig()
+    const run = await m.start({ project: proj(), prompt: 'go', team: 'single', overrides: exec() })
+    // The adapter's driver holds the generation unsettled while the retry waits.
+    endTurn(fakes[0], { ok: false, errorSubtype: 'api_error', apiError: true, retrying: true }, { continuationSettled: false })
+    await flush(5000)
+    expect(finalized()).toHaveLength(0)
+    expect(m.summary(run.id)?.status).toBe('idle')
+    endTurn(fakes[0])
+    await flush()
+    expect(m.summary(run.id)?.execOutcome).toBe('completed-unplanned')
+  })
+
+  it('provider recovery: the give-up turn end (retrying no longer set) finalizes failed', async () => {
+    const { m, fakes } = rig()
+    const run = await m.start({ project: proj(), prompt: 'go', team: 'single', overrides: exec() })
+    endTurn(fakes[0], { ok: false, errorSubtype: 'api_error', apiError: true, retrying: true }, { continuationSettled: false })
+    await flush()
+    endTurn(fakes[0], { ok: false, errorSubtype: 'api_error', apiError: true })
+    await flush()
+    expect(m.summary(run.id)).toMatchObject({ execOutcome: 'failed', status: 'error' })
+    expect(finalized()).toHaveLength(1)
+  })
+
+  it('provider recovery: a retry the driver dropped (generation settled, last turn failed) finalizes failed, even before the turn-1 nudge', async () => {
+    const { m, fakes } = rig()
+    // A team run with nudges on: without the failed-turn rule it would wait for a set-plan nudge that never comes.
+    const run = await m.start({ project: proj(), prompt: 'go', overrides: exec() })
+    endTurn(fakes[0], { ok: false, errorSubtype: 'api_error', apiError: true, retrying: true }, { continuationSettled: false })
+    await flush(3000)
+    expect(finalized()).toHaveLength(0)
+    fakes[0].settle.continuationSettled = true
+    await flush(1500)
+    expect(m.summary(run.id)).toMatchObject({ execOutcome: 'failed', status: 'error' })
+  })
+
   it('an adapter error status without finalization finalizes failed, or auth-error', async () => {
     const { m, fakes } = rig()
     const run = await m.start({ project: proj(), prompt: 'go', overrides: exec() })
