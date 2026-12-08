@@ -810,7 +810,9 @@ try {
     // A success is said in the polite status region and leaves no line behind (it used to stay as run-permission-note).
     check((await statusText(v)).startsWith('Permission mode is now Plan only.'), '5 (merged mock) the status region says "Permission mode is now Plan only."', await statusText(v))
     check((await v.locator(T('run-permission-note')).count()) === 0, '5 a successful change leaves no persistent note line')
-    check((await v.locator(T('run-permission-picker')).isHidden()), '5 the picker closes after one click')
+    // The status line is set inside onChoose; the picker closes in the same handler right after the await, so one more task
+    // later (macOS CI 2026-12-08 sampled it in between). Wait for the close; a picker that stays open still fails.
+    check(await v.locator(T('run-permission-picker')).waitFor({ state: 'hidden', timeout: t(5000) }).then(() => true, () => false), '5 the picker closes after one click')
     check((await activeTestId(v)) === 'run-permission-change', '5 focus returns to the permission chip', await activeTestId(v))
     check((await v.locator(T('run-permission-apply')).count()) === 0 && (await v.locator(T('run-permission-cancel')).count()) === 0, '5 there is no apply or cancel button')
     check((await text(v, T('run-permission-current'))).split(/\s+/).length === 1, '5 the chip value is one word', await text(v, T('run-permission-current')))

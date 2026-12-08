@@ -107,6 +107,21 @@ const rowGeometry = () => view.evaluate(() => {
     chips: [...row.children].map((c) => `${c.className.split(' ')[0]}@${Math.round(c.getBoundingClientRect().left - box.left + row.scrollLeft)}`)
   }
 })
+/**
+ * The row's geometry once it has stopped changing. A window resize reaches the chip folding through a ResizeObserver a
+ * frame or more later, so a sample taken right after setContentSize can still show the previous width's layout
+ * (CI 2026-12-08, first 1024 dark pass: 40 px / 4 chips before, 28 px / 3 chips after). Two equal samples 250 ms apart.
+ */
+async function settledRowGeometry() {
+  let last = JSON.stringify(await rowGeometry())
+  for (let i = 0; i < 20; i++) {
+    await sleep(250)
+    const now = JSON.stringify(await rowGeometry())
+    if (now === last) return JSON.parse(now)
+    last = now
+  }
+  return JSON.parse(last)
+}
 async function rapidReopen() {
   // One browser task guarantees Chromium coalesces the two native transitions
   // into a single open -> open toggle. Do not wait for React's closed state.
@@ -184,7 +199,7 @@ try {
       await page.evaluate(async (theme) => { const settings = await window.orgai.settings.get(); await window.orgai.settings.set({ ...settings, appearance: { ...settings.appearance, theme } }) }, theme)
       const draft = view.locator('.composer textarea').first()
       await draft.fill('Keep this unsent message while changing models.')
-      const rowBefore = await rowGeometry()
+      const rowBefore = await settledRowGeometry()
       const { next, connection: pickerConnection } = await openPicker(primary)
       const bounds = await view.locator('[data-testid=live-model-picker]').boundingBox()
       check(bounds.y >= 0 && bounds.y + bounds.height <= height, `${kind} expanded picker bounded ${width} ${theme}`)
@@ -207,11 +222,10 @@ try {
     }
     if (kind === 'chat') {
       // (a) The row after the model changes is the row of a fresh mount: reopen the run at the same size and compare.
-      const rowLive = await rowGeometry()
+      const rowLive = await settledRowGeometry()
       await open(run)
       await app.evaluate(({ BrowserWindow }, { id }) => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes(id)).setContentSize(1600, 1000), { id: run.id })
-      await sleep(600)
-      const rowRemount = await rowGeometry()
+      const rowRemount = await settledRowGeometry()
       check(rowLive.height === rowRemount.height && JSON.stringify(rowLive.chips) === JSON.stringify(rowRemount.chips), '(a) after model changes the row has the height and chip offsets of the reopened run', `${JSON.stringify(rowLive)} vs ${JSON.stringify(rowRemount)}`)
       // The reopened window starts with an empty composer: put the draft the later checks look for back.
       await view.locator('.composer textarea').first().fill('Keep this unsent message while changing models.')
