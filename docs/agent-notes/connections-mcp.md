@@ -30,13 +30,15 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     stream with Anthropic's in-stream error event, fixed text only:
     `event: error` / `{"type":"error","error":{"type":"api_error","message":"OrgAI provider gateway: the provider stream failed (<reason>)."}}`.
     How the CLI retries that event versus a reset is unverified. Codex keeps the reset (no `streamError`).
-  - The fixed 10-minute cap per request cut long generations that kept streaming (old code, scratch run). Now an
-    idle timeout: 10 minutes with no upstream bytes, refreshed by every chunk.
-  - The upstream call used `fetch`, whose undici dispatcher has 300 s headers and body timeouts: a slow first byte or
-    a 5-minute silent gap mid-stream (large context, long thinking, a proxy sending no pings) was cut. Now
-    node:http(s) with a per-gateway keep-alive agent (idle pooled sockets closed after 4 s, below uvicorn's 5 s; the
-    agent timeout does not cut an active request, tested), one retry on a fresh socket when a reused socket is
-    reset before any reply, gzip/deflate/br decoded, redirects still refused (502).
+  - The fixed 10-minute cap per request cuts a stream that is still sending: a scratch run of the old code with the
+    timer shrunk to 1.5 s gave the client ECONNRESET after 6 of 8 pings. (A real-time 630 s scratch run on Node 22.22
+    was not cut, unexplained.) Now an idle timeout: 10 minutes with no upstream bytes, refreshed by every chunk.
+  - The upstream call used `fetch`. Its documented undici defaults are 300 s headers and body timeouts, but scratch
+    runs of the old code on Node 22.22 with a 305 s first byte and a 305 s silent gap mid-stream were NOT cut. What
+    was reproduced: fetch does not retry when the proxy resets a pooled socket it reused (old code answered 502).
+    Now node:http(s) with a per-gateway keep-alive agent (idle pooled sockets closed after 4 s, below uvicorn's 5 s;
+    the agent timeout does not cut an active request, tested), one retry on a fresh socket when a reused socket is
+    reset before any reply, gzip/deflate/br decoded, redirects still refused (502), no client-library timeouts.
   - Request body limit raised from 16 MB to the Messages API's 32 MB. `headersTimeout` 15 s and `requestTimeout`
     60 s apply only while a request is being received (tested with shrunk limits: neither cuts a long response nor
     an idle kept-alive socket). SSE comment and ping frames were and are forwarded (tested).
