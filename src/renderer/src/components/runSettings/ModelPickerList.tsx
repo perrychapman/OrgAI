@@ -68,7 +68,13 @@ export function useModelCatalog(open: boolean): ModelCatalog {
  */
 export function focusSearchWhenOpen(node: HTMLInputElement, valid: () => boolean = () => true): () => void {
   const frame = requestAnimationFrame(() => {
-    if (valid() && node.isConnected && node.closest(':popover-open')) node.focus()
+    if (!valid() || !node.isConnected) return
+    const popover = node.closest<HTMLElement>(':popover-open')
+    if (!popover) return
+    // Once per open: never pull focus back from a model option (or any control) the user already reached in the popover.
+    const active = document.activeElement
+    if (active && active !== popover && popover.contains(active)) return
+    node.focus()
   })
   return () => cancelAnimationFrame(frame)
 }
@@ -116,6 +122,18 @@ export function ModelPickerList({
   // One Tab stop in the list: the marked model, else the first. Arrow keys only move focus; a click (or Enter / Space) chooses.
   const tabStop = available.some((model) => modelKey(model.connection, model.id) === choice) ? choice : available[0] ? modelKey(available[0].connection, available[0].id) : ''
   const search = useRef<HTMLInputElement | null>(null)
+  // A stable ref callback: an inline one is a new function every render, so React ran it again (cleanup, then ref) and the
+  // caller's focusSearch pulled focus from a model option back to the search box on any re-render of the picker.
+  const searchRefProp = useRef(searchRef)
+  searchRefProp.current = searchRef
+  const setSearch = useCallback((node: HTMLInputElement | null) => {
+    search.current = node
+    const cleanup = node ? searchRefProp.current?.(node) : undefined
+    return () => {
+      search.current = null
+      if (typeof cleanup === 'function') cleanup()
+    }
+  }, [])
   const optionsOf = (list: HTMLElement): HTMLButtonElement[] => [...list.querySelectorAll<HTMLButtonElement>('button[data-connection]')]
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -140,10 +158,7 @@ export function ModelPickerList({
     <>
       <label htmlFor={`${id}-search`}>Search models</label>
       <input
-        ref={(node) => {
-          search.current = node
-          return searchRef?.(node)
-        }}
+        ref={setSearch}
         id={`${id}-search`}
         className="input"
         type="search"
