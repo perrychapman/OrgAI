@@ -324,6 +324,8 @@ describe('ClaudeSession exec settlement (fake query)', () => {
     const q = await firstQuery()
     q.emit(init)
     await vi.waitFor(() => expect(q.inputs.length).toBe(1))
+    // The CLI retried the provider this turn before giving up: a provider-side signal (review follow-up 2).
+    q.emit({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u-r1', session_id: 'sess-1' })
     q.emit(result('error_during_execution'))
     await vi.waitFor(() => expect(session.settlement().rootTurnGen).toBe(1))
     expect(ends[0]).toMatchObject({ ok: false, errorSubtype: 'error_during_execution', apiError: true, retrying: true })

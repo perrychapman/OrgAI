@@ -73,9 +73,26 @@ describe('apiErrorFrom', () => {
     expect(t('rate_limit', { limited: true })).toEqual({ transient: false })
   })
 
-  it('error_during_execution that was not interrupted is an API error', () => {
-    expect(apiErrorFrom(r({ subtype: 'error_during_execution', is_error: true }), undefined)).toEqual({ transient: true })
-    expect(apiErrorFrom(r({ subtype: 'error_during_execution', is_error: true }), 'model_not_found')).toEqual({ transient: false })
+  it('error_during_execution is an API error only with a provider-side signal (review follow-up 2)', () => {
+    const ede = r({ subtype: 'error_during_execution', is_error: true })
+    // An api_retry this turn, or a transient assistant error: the provider's, transient.
+    expect(apiErrorFrom(ede, undefined, { providerRetried: true })).toEqual({ transient: true })
+    for (const e of ['server_error', 'overloaded', 'unknown']) expect(apiErrorFrom(ede, e)).toEqual({ transient: true })
+    expect(apiErrorFrom(ede, 'rate_limit')).toEqual({ transient: true })
+    // A lasting assistant error: the provider's, lasting.
+    expect(apiErrorFrom(ede, 'model_not_found')).toEqual({ transient: false })
+    expect(apiErrorFrom(ede, 'model_not_found', { providerRetried: true })).toEqual({ transient: false })
+    // A status decides as for any API error.
+    expect(apiErrorFrom(r({ subtype: 'error_during_execution', is_error: true, api_error_status: 503 }), undefined)).toEqual({ transient: true })
+    expect(apiErrorFrom(r({ subtype: 'error_during_execution', is_error: true, api_error_status: 400 }), undefined)).toEqual({ transient: false })
+    // No status, no assistant error, no api_retry: a CLI-internal failure, no API error at all.
+    expect(apiErrorFrom(ede, undefined)).toBeNull()
+    expect(apiErrorFrom(r({ subtype: 'error_during_execution', is_error: true, api_error_status: null }), undefined)).toBeNull()
+  })
+
+  it('the dropped-connection shape (success, is_error, null status) stays transient without any other signal', () => {
+    expect(apiErrorFrom(apiErrorResult(null) as never, undefined)).toEqual({ transient: true })
+    expect(apiErrorFrom(apiErrorResult(null) as never, undefined, { providerRetried: false })).toEqual({ transient: true })
   })
 })
 
@@ -129,6 +146,78 @@ describe('Claude provider recovery (fake SDK events)', () => {
     expect(ends.at(-1)).toEqual({ turnGen: 2, ok: true })
     expect(s.agents.get('root').result).toBe('done')
     expect(s.continuation.recoveryAttemptsSent).toBe(0)
+  })
+
+  it('error_during_execution after an api_retry this turn is retried; without any provider signal it is a plain failed turn', async () => {
+    vi.useFakeTimers()
+    const a = session()
+    a.s.handle({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u1', session_id: 's1' })
+    a.s.handle(result({ subtype: 'error_during_execution', is_error: true }))
+    expect(a.ends).toEqual([{ turnGen: 1, ok: false, errorSubtype: 'error_during_execution', apiError: true, retrying: true }])
+    await vi.advanceTimersByTimeAsync(20)
+    expect(a.s.continuation.recoveryAttemptsSent).toBe(1)
+
+    const b = session()
+    b.s.handle(assistant('m1'))
+    b.s.handle(result({ subtype: 'error_during_execution', is_error: true }))
+    expect(b.ends).toEqual([{ turnGen: 1, ok: false, errorSubtype: 'error_during_execution' }])
+    expect(b.s.agents.get('root').activity).toBe('during execution')
+    expect(b.s.continuation.isSettledForTurn(1)).toBe(true)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(b.s.continuation.recoveryAttemptsSent).toBe(0)
+    expect(b.ctx.events.some((e) => e.type === 'transcript' && e.entry.source === 'harness')).toBe(false)
+  })
+
+  it('an api_retry signal does not carry over to the next turn', () => {
+    const { s, ends } = session()
+    s.handle({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u1', session_id: 's1' })
+    s.handle(apiErrorResult(503))
+    s.handle(result({ subtype: 'error_during_execution', is_error: true }))
+    expect(ends[1]).toEqual({ turnGen: 2, ok: false, errorSubtype: 'error_during_execution' })
+  })
+
+  it('a due retry is dropped when the CLI started a turn by itself (a report hand-back) while the root row still shows the failure', async () => {
+    vi.useFakeTimers()
+    const { s, ctx } = session()
+    s.handle(apiErrorResult(null))
+    expect(s.continuation.isSettledForTurn(1)).toBe(false)
+    // The hand-back turn starts: its init sets turnInFlight; no assistant message yet, the root row is still 'error'.
+    s.handle({ type: 'system', subtype: 'init', session_id: 's1', model: 'opus', claude_code_version: 'test', tools: [], mcp_servers: [], uuid: 'i1' })
+    expect(s.turnInFlight).toBe(true)
+    expect(s.agents.get('root').state).toBe('error')
+    await vi.advanceTimersByTimeAsync(20)
+    expect(s.continuation.recoveryAttemptsSent).toBe(0)
+    expect(ctx.events.some((e) => e.type === 'transcript' && e.entry.source === 'harness' && e.entry.block.kind === 'system' && /Retrying after a provider/.test(e.entry.block.text))).toBe(false)
+    expect(s.agents.get('root').activity).toBe('Provider connection failed')
+    expect(s.continuation.isSettledForTurn(1)).toBe(true)
+  })
+
+  it('an ok turn end held for an MCP restart is never released after a later failed turn (streak and generation kept)', async () => {
+    vi.useFakeTimers()
+    const { s } = session()
+    // Turn 1 ends ok with a restart due: held back from the driver.
+    s.restartDue = () => true
+    s.handle(assistant('m1'))
+    s.handle(result())
+    expect(s.turnEndDeferred).toBe(true)
+    expect(s.continuation.turnGen).toBe(0)
+    s.restartDue = () => false
+    // Turn 2 fails on the provider: a retry is pending, the held turn end is superseded.
+    s.handle(apiErrorResult(null))
+    expect(s.turnEndDeferred).toBe(false)
+    expect(s.continuation.turnGen).toBe(2)
+    // The restart did not happen: its check releases the held turn end, which must change nothing now.
+    s.releaseTurnEnd()
+    expect(s.continuation.turnGen).toBe(2)
+    expect(s.continuation.isSettledForTurn(2)).toBe(false)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(s.continuation.recoveryAttemptsSent).toBe(1)
+    // Even a held turn end left set by another path is ignored once a later generation reached the driver.
+    s.turnEndDeferred = true
+    s.deferredTurnGen = 1
+    s.releaseTurnEnd()
+    expect(s.continuation.turnGen).toBe(2)
+    expect(s.continuation.recoveryAttemptsSent).toBe(1)
   })
 
   it('an interrupted turn and a usage-limited turn keep their paths', () => {

@@ -188,6 +188,28 @@ import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSel
 import type { ResolvedMcpServer } from './types'
 import { agentBriefOf } from './spawnCaps'
 
+/** Codex error infos (`codexErrorInfo`) a new try can fix: the connection, the response stream, the server's side. */
+export const CODEX_TRANSIENT_ERROR_INFOS: ReadonlySet<string> = new Set([
+  'httpConnectionFailed',
+  'responseStreamConnectionFailed',
+  'responseStreamDisconnected',
+  'internalServerError',
+  'serverOverloaded',
+  'responseTooManyFailedAttempts'
+])
+
+/**
+ * Provider recovery on Codex (review follow-up 1): whether a failed root turn is one a new try can fix. Transient only
+ * with no error info at all (no cause named) or one of CODEX_TRANSIENT_ERROR_INFOS; every other info is lasting
+ * (spend limits, bioPolicy, contextWindowExceeded, badRequest, unauthorized, sandboxError, and any name added later).
+ * Auth failures and usage limits are decided before this. Pure; reads only the info name, never the provider's text.
+ */
+export function codexFailureTransient(error: { info?: string } | undefined): boolean {
+  const info = error?.info
+  if (!info) return true
+  return CODEX_TRANSIENT_ERROR_INFOS.has(info)
+}
+
 /** Root turn ends with a restart pending but blocked by other turns before the run says so in a warning. */
 export const CODEX_RESTART_WAIT_WARN_TURNS = 3
 
@@ -1855,10 +1877,12 @@ class CodexSession implements RuntimeSession {
   private rootTurnCompleted(u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const root = this.agents.get(ROOT_AGENT_ID)
     if (!root) return
-    // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit gets a bounded retry.
+    // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit is an API error; only
+    // a transient one (codexFailureTransient: connection, stream, 5xx, overload) gets a bounded retry.
     const isAuthError = u.status === 'failed' && isAuthFailure({ text: u.error?.message ?? '', isError: true })
     const apiError = u.status === 'failed' && !this.limited && !isAuthError
-    const retrying = apiError && this.continuation.wouldRecover({ transient: true })
+    const transient = apiError && codexFailureTransient(u.error)
+    const retrying = transient && this.continuation.wouldRecover({ transient: true })
     if (u.status === 'failed' && this.limited) {
       root.state = 'idle'
       root.activity = 'Usage limit reached'
@@ -1889,7 +1913,7 @@ class CodexSession implements RuntimeSession {
     this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'idle' })
     // Only a completed turn may be nudged; a failed or interrupted one is settled at once.
     if (u.status === 'completed') this.continuation.turnEnded(turnGen)
-    else if (apiError) this.continuation.turnFailed(turnGen, { transient: true })
+    else if (apiError) this.continuation.turnFailed(turnGen, { transient })
     else this.continuation.skipTurn(turnGen)
     this.noteRestartWait()
     if (this.limited && !this.ending) {

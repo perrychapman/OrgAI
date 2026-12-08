@@ -1059,8 +1059,9 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
   retries: Claude maps `api_retry` (`claudeProviderRetry.test.ts`), Codex `error` with `willRetry` (no delay known;
   `codex.test.ts`), the mock `[mock:provider-retry]` (`mockProviderRetry.test.ts`).
 - **Provider recovery after the SDK gives up (2026-12-08).** A root turn the provider ended (Claude: a `success` result
-  with `is_error` that is no auth failure, `errorSubtype` `'api_error'`, or `error_during_execution` when not interrupted;
-  Codex: a failed turn that is no auth failure and no usage limit) is a failed turn, never an answer: no `root.result`,
+  with `is_error` that is no auth failure, `errorSubtype` `'api_error'`, or `error_during_execution` when not interrupted
+  and the turn shows a provider side; Codex: a failed turn that is no auth failure and no usage limit) is a failed turn,
+  never an answer: no `root.result`,
   root `error` with "Provider connection failed" / "The provider returned an error" / "Retrying after a provider error…",
   `RootTurnEnd.apiError` and `retrying`, and no `provider.retry` `ok`. `continuation.ts` `providerRecoveryDecision` (pure)
   and `ContinuationDriver.turnFailed` / `wouldRecover` retry a transient one at most `PROVIDER_RECOVERY_MAX_ATTEMPTS` 4
@@ -1070,8 +1071,19 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
   and the user's message reset the streak; hold / dispose cancel a pending try; the generation stays unsettled while it
   waits. Give-up: one warn log and one user line per streak ("The provider connection kept failing (4 tries)…"). Claude
   classifier `apiErrorFrom`: `api_error_status` 408/409/425/5xx transient, 429 only when not limited, other 4xx lasting;
-  without a status the last root assistant error decides (`server_error` / `overloaded` / `unknown` transient). The
-  adapters' `orchestratorBusy` no longer counts a root in `error` as busy. RunManager: an exec run's failed turn with
+  without a status the last root assistant error decides (`server_error` / `overloaded` / `unknown` transient); with
+  neither, the `success` + `is_error` + null-status shape (the CLI giving up on "Connection dropped (ECONNRESET)" behind a
+  proxy) is transient, while `error_during_execution` is an API error (transient) only after an `api_retry` this turn
+  (`providerRetried`, read before the per-turn reset) and otherwise a CLI-internal failure, no API error (plain failed
+  turn, skipTurn). Only transient Codex failures are retried: `codexFailureTransient` (codex.ts, pure) is true for no
+  error info or `httpConnectionFailed`, `responseStreamConnectionFailed`, `responseStreamDisconnected`,
+  `internalServerError`, `serverOverloaded`, `responseTooManyFailedAttempts`; every other info (the spend limits,
+  `bioPolicy`, `contextWindowExceeded`, `badRequest`, `unauthorized`, `sandboxError`, unknown names) is lasting: `apiError`
+  set, no `retrying`, settled at once. The adapters' `orchestratorBusy` no longer counts a root in `error` as busy; Claude's
+  does count a turn in flight (`rootBusy`: from the init of a turn the CLI started by itself, such as a report hand-back),
+  so a due try is dropped rather than queued into it. A Claude ok turn end held back for an MCP restart is cleared by a
+  later failed or skipped turn, and `releaseTurnEnd` ignores a generation older than the driver's, so it never resets a
+  failure streak or moves the generation back. RunManager: an exec run's failed turn with
   `retrying` is not finalized; a dropped retry (settled, last turn failed) finalizes `failed` and skips the turn-1 set-plan
   rule (`execSettle.ts lastTurnFailed`). Mock markers `[mock:api-error]` (first turn fails once) and
   `[mock:api-error-always]` (every turn fails), any run kind, first session only, waits `MOCK_PROVIDER_RECOVERY_DELAYS_MS`
