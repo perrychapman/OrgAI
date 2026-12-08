@@ -493,6 +493,76 @@ export function peerDeliveryBlocked(input: PeerDeliveryInput): 'held' | 'rate li
 }
 
 /**
+ * Provider recovery (2026-12-08): a root turn that ended on a transient provider or API error (a dropped connection, a
+ * 5xx, an overload) after the provider SDK's own retries gave up. The harness tries again on its own, bounded: at most
+ * PROVIDER_RECOVERY_MAX_ATTEMPTS consecutive tries with a growing wait, for every run kind, independent of
+ * autoContinue, the plan and maxAutoContinues (its own cap). Never while held by an interrupt, stopping, usage-limited,
+ * waiting on a card or stopped by compactions. The harness's sentences never carry the provider's text.
+ */
+export const PROVIDER_RECOVERY_MAX_ATTEMPTS = 4
+
+/** Wait before try 1, 2, 3, 4 (ms). A host may override it (`recoveryDelaysMs`, mock and tests). */
+export const PROVIDER_RECOVERY_DELAYS_MS: readonly number[] = [5_000, 15_000, 45_000, 120_000]
+
+export interface ProviderRecoveryInput {
+  /** The failure is one a new try can fix (connection, 5xx, overload, 408/409/425, a 429 that is not a usage limit). */
+  transient: boolean
+  /** Consecutive recovery tries already sent in this failure streak (0 for the first failure). */
+  attempts: number
+  /** Held by the user's interrupt until their next message. */
+  held: boolean
+  /** The session is ending or a window cap stopped it. */
+  stopping: boolean
+  /** The provider reported a usage-limit rejection. */
+  rateLimited: boolean
+  /** Cards waiting for the user. */
+  pendingInteractions: number
+  /** Compactions without progress stopped the automatic continues. */
+  compactionThrash: boolean
+  disposed: boolean
+  /** Waits per try; missing = PROVIDER_RECOVERY_DELAYS_MS. */
+  delaysMs?: readonly number[]
+}
+
+export type ProviderRecoveryDecision =
+  | { kind: 'retry'; delayMs: number; attempt: number }
+  | { kind: 'give-up'; reason: 'attempts' }
+  | { kind: 'none'; reason: string }
+
+/** Whether and when to try a failed root turn again. Live reports do not block it. Pure. */
+export function providerRecoveryDecision(i: ProviderRecoveryInput): ProviderRecoveryDecision {
+  if (i.disposed) return { kind: 'none', reason: 'disposed' }
+  if (!i.transient) return { kind: 'none', reason: 'not transient' }
+  if (i.held) return { kind: 'none', reason: 'held' }
+  if (i.stopping) return { kind: 'none', reason: 'stopping' }
+  if (i.rateLimited) return { kind: 'none', reason: 'rate limited' }
+  if (i.pendingInteractions > 0) return { kind: 'none', reason: 'waiting for the user' }
+  if (i.compactionThrash) return { kind: 'none', reason: 'compactions without progress' }
+  const done = Math.max(0, Math.floor(i.attempts) || 0)
+  if (done >= PROVIDER_RECOVERY_MAX_ATTEMPTS) return { kind: 'give-up', reason: 'attempts' }
+  const delays = i.delaysMs && i.delaysMs.length ? i.delaysMs : PROVIDER_RECOVERY_DELAYS_MS
+  const raw = delays[Math.min(done, delays.length - 1)]
+  const delayMs = Number.isFinite(raw) && raw >= 0 ? raw : PROVIDER_RECOVERY_DELAYS_MS[Math.min(done, PROVIDER_RECOVERY_DELAYS_MS.length - 1)]
+  return { kind: 'retry', delayMs, attempt: done + 1 }
+}
+
+/** What the orchestrator gets for recovery try `attempt` (OrgAI's own words only). */
+export function providerRecoveryText(attempt: number): string {
+  return `Harness: your last turn ended because the connection to the model provider failed (attempt ${attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}). Nothing you sent was lost on the harness side; check what you already did, then continue where you stopped.`
+}
+
+/** The transcript line for recovery try `attempt`. */
+export function providerRecoverySummary(attempt: number): string {
+  return `Retrying after a provider connection error (${attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}).`
+}
+
+/** What the user reads once the tries are used up. */
+export const PROVIDER_RECOVERY_GIVE_UP_TEXT = `The provider connection kept failing (${PROVIDER_RECOVERY_MAX_ATTEMPTS} tries), so the run is waiting. Reply to try again, or choose another model.`
+
+/** The root's activity while a recovery try is going out. */
+export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
+
+/**
  * What a ContinuationDriver needs from the adapter and the run manager. `autoContinue` and `maxAutoContinues` are read
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
@@ -541,11 +611,19 @@ export interface ContinuationHost {
    * skipped, or the driver is off). Adapters forward it as ctx.noteActivity('continuation'). Optional.
    */
   onSettled?(turnGen: number): void
+  /** Provider recovery waits (ms) per try; missing = PROVIDER_RECOVERY_DELAYS_MS. The mock and tests shorten them. */
+  recoveryDelaysMs?: readonly number[]
+  /**
+   * A scheduled recovery try was dropped when it was due (held, stopping, a card opened, the orchestrator is busy):
+   * the adapter shows the root's failed state instead of "retrying". Optional.
+   */
+  recoveryDropped?(): void
 }
 
 /**
  * Re-engages the orchestrator after a turn ends with plan steps left. The adapter calls `turnEnded(gen)`
- * at every successful root turn end, `skipTurn(gen)` at a failed or interrupted one, `userMessage` when
+ * at every successful root turn end, `skipTurn(gen)` at a failed or interrupted one (`turnFailed(gen, ...)` instead
+ * when the provider ended it: a bounded provider recovery try may follow), `userMessage` when
  * the user sends a message, `hold` on interrupt and `dispose` when the session ends.
  *
  * Turn generations (cli-spec 6.2(2)): each root turn end carries the adapter's monotonic `turnGen`. A
@@ -573,6 +651,10 @@ export class ContinuationDriver {
   private compactionTracks = new Map<string, CompactionTrack>()
   /** An agent's compactions stopped the automatic continues; lifted by the user's next message. */
   private thrashStopped = false
+  /** Provider recovery tries sent in the current failure streak; reset by an ok turn end and by the user's message. */
+  private recoveryAttempts = 0
+  /** The user was told the tries are used up (once per streak). */
+  private recoveryGaveUp = false
 
   constructor(private host: ContinuationHost) {}
 
@@ -623,6 +705,9 @@ export class ContinuationDriver {
   turnEnded(turnGen?: number): void {
     this.currentTurnGen = turnGen ?? this.currentTurnGen + 1
     this.cancel()
+    // A turn that ended well ends a provider failure streak.
+    this.recoveryAttempts = 0
+    this.recoveryGaveUp = false
     if (!this.enabled || this.disposed) {
       this.markSettled(this.currentTurnGen)
       return
@@ -645,6 +730,78 @@ export class ContinuationDriver {
     this.currentTurnGen = turnGen
     this.cancel()
     this.markSettled(turnGen)
+  }
+
+  private recoveryDecision(transient: boolean): ProviderRecoveryDecision {
+    return providerRecoveryDecision({
+      transient,
+      attempts: this.recoveryAttempts,
+      held: this.held,
+      stopping: this.host.stopping(),
+      rateLimited: this.host.rateLimited(),
+      pendingInteractions: this.host.pendingInteractions(),
+      compactionThrash: this.thrashStopped,
+      disposed: this.disposed,
+      ...(this.host.recoveryDelaysMs ? { delaysMs: this.host.recoveryDelaysMs } : {})
+    })
+  }
+
+  /**
+   * Read-only: whether turnFailed would schedule a recovery try right now, so the adapter can say so on the turn end
+   * it reports (RootTurnEnd.retrying) before calling turnFailed. Same inputs, same answer.
+   */
+  wouldRecover(input: { transient: boolean }): boolean {
+    return this.recoveryDecision(input.transient).kind === 'retry'
+  }
+
+  /** Provider recovery tries sent in the current failure streak. */
+  get recoveryAttemptsSent(): number {
+    return this.recoveryAttempts
+  }
+
+  /**
+   * A root turn ended on a provider or API error (`transient`: a new try can fix it). Schedules a bounded recovery try
+   * (providerRecoveryDecision) and returns true, or behaves exactly like skipTurn and returns false. While a try is
+   * pending the generation is not settled. The tries used up: one warning, one line to the user, then settled.
+   */
+  turnFailed(turnGen: number, input: { transient: boolean }): boolean {
+    this.currentTurnGen = turnGen
+    this.cancel()
+    const d = this.recoveryDecision(input.transient)
+    if (d.kind === 'give-up' && !this.recoveryGaveUp) {
+      // Once per failure streak: a report waking the root into another failed turn does not say it again.
+      this.recoveryGaveUp = true
+      this.host.log('warn', `The provider connection failed ${PROVIDER_RECOVERY_MAX_ATTEMPTS + 1} turns in a row; automatic retries stopped. The run waits for the user.`)
+      this.host.tellUser(PROVIDER_RECOVERY_GIVE_UP_TEXT)
+    }
+    if (d.kind !== 'retry') {
+      this.markSettled(turnGen)
+      return false
+    }
+    this.host.log('info', `Provider error ended the turn; retrying in ${Math.round(d.delayMs / 1000)} s (${d.attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}).`)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.fireRecovery(turnGen, d.attempt)
+    }, d.delayMs)
+    return true
+  }
+
+  /** A recovery try is due: re-check every condition, then send it, or settle the generation. */
+  private fireRecovery(gen: number, attempt: number): void {
+    const again = this.recoveryDecision(true)
+    const busy = this.host.orchestratorBusy()
+    if (again.kind !== 'retry' || busy) {
+      this.host.log('info', `Provider retry ${attempt} dropped: ${busy ? 'the orchestrator is busy' : again.kind === 'none' ? again.reason : 'no tries left'}.`)
+      try {
+        this.host.recoveryDropped?.()
+      } catch {
+        /* a listener never breaks the driver */
+      }
+      this.markSettled(gen)
+      return
+    }
+    this.recoveryAttempts = attempt
+    this.host.nudge(providerRecoveryText(attempt), PROVIDER_RECOVERY_ACTIVITY, providerRecoverySummary(attempt))
   }
 
   /**
@@ -678,6 +835,9 @@ export class ContinuationDriver {
     this.thrashStopped = false
     this.compactionTracks.clear()
     this.lastEvaluatedTurnGen = -1
+    // "Reply to try again": the user's message starts a new provider failure streak.
+    this.recoveryAttempts = 0
+    this.recoveryGaveUp = false
   }
 
   /** The user interrupted the turn: no automatic continues until they send a message. */

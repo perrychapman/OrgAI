@@ -30,6 +30,11 @@ export interface ExecSettleInput {
   autoContinue: boolean
   /** The exec root's one delegation correction was sent and its turn has not ended yet. */
   delegationCorrectionPending?: boolean
+  /**
+   * The newest root turn failed (not limited, not interrupted): a provider error whose recovery try was scheduled and
+   * then dropped. The turn-1 set-plan rule does not keep such a run open (no nudge will come); it ends as failed.
+   */
+  lastTurnFailed?: boolean
 }
 
 /** Why the run is not quiescent yet, or null when it is. For logs and tests. */
@@ -48,7 +53,7 @@ export function execNotQuiescentReason(i: ExecSettleInput): string | null {
   if (i.openCards > 0) return 'a decision card is open'
   if (i.inboxLength > 0 || i.flushing) return 'peer messages are pending'
   // Turn-1 rule: a planned run with nudges on gets the set-plan nudge (and its follow-up turn) before it may end unplanned.
-  if (i.plan === undefined && i.autoContinue && !s.nudgeTurn1Sent) return 'the set-plan nudge has not been sent'
+  if (i.plan === undefined && i.autoContinue && !s.nudgeTurn1Sent && !i.lastTurnFailed) return 'the set-plan nudge has not been sent'
   return null
 }
 

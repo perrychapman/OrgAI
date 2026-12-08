@@ -21,8 +21,8 @@ import {
   referenceRefusalEntry,
   referenceTouchOf
 } from './referenceDirectories'
-import { ContinuationDriver, PLAN_TOOLS, agentSlots, rootRoleNames, stepActivity } from './continuation'
-import { authFailureMessage, describeTool, harnessToolActivity } from './activity'
+import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
+import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
 import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
 import { quickEditCard, quickEditFree } from './quickEditCard'
@@ -185,6 +185,9 @@ import {
  * Provider retry marker (work runs, default script, first session only): [mock:provider-retry] (providerRetrySteps) emits two
  * `provider.retry` events (attempt 1 then 2, nextTryAt 1.5 s ahead, the run waits 1.5 s after each) and then one with
  * `ok: true`, then a closing text; no provider text is in the events.
+ * Provider recovery markers (any run kind, first session only): [mock:api-error] fails the first root turn once as a
+ * transient API error (the harness retries it), [mock:api-error-always] fails every root turn (the harness gives up after
+ * its tries); see API_ERROR_TOKEN.
  * Host change answer markers (hostConfigChanged, read from the first prompt; add [mock:model-switch] so the run idles):
  * [mock:host-after-idle] answers 'after-idle' (notice never in line, it waits for the next message); [mock:host-slow]
  * answers after MOCK_HOST_SLOW_MS (LIVE_RUN_CHANGE_WAIT_MS + 1.5 s), so the host reports 'pending' first; combined with
@@ -334,7 +337,11 @@ export type MockStep =
    * The root turn ends failed here (like a Claude result with subtype `subtype`, default 'error_during_execution'):
    * the rest of the turn is skipped, the root goes to 'error' and run.status 'idle' follows; the session stays open.
    */
-  | { type: 'fail'; subtype?: string }
+  /**
+   * With `apiError` the turn ends like a provider or API error after the SDK's own retries (RootTurnEnd.apiError, a
+   * transient failure): the continuation driver may schedule a bounded recovery try (turnFailed).
+   */
+  | { type: 'fail'; subtype?: string; apiError?: boolean }
   | MockHarnessAnswerStep
   | MockFirstProjectStep
   /**
@@ -988,6 +995,28 @@ export function turnFailSteps(): MockStep[] {
   return [
     { type: 'text', text: 'Starting on the request.' },
     { type: 'fail', subtype: 'error_during_execution' }
+  ]
+}
+
+/**
+ * Provider recovery markers (any run kind, any script, first session only; continuation.ts providerRecoveryDecision):
+ * [mock:api-error] makes the first root turn end like a Claude turn the provider ended with a dropped connection (a text
+ * with MOCK_API_ERROR_TEXT, then RootTurnEnd { ok: false, errorSubtype: 'api_error', apiError, retrying }); the driver's
+ * recovery try then runs a normal turn. [mock:api-error-always] fails every root turn that way, so the driver tries
+ * PROVIDER_RECOVERY_MAX_ATTEMPTS times and then tells the user it gave up. Waits are MOCK_PROVIDER_RECOVERY_DELAYS_MS
+ * unless RuntimeContext.providerRecoveryDelaysMs is set.
+ */
+export const API_ERROR_TOKEN = '[mock:api-error]'
+export const API_ERROR_ALWAYS_TOKEN = '[mock:api-error-always]'
+/** The provider's own words as the transcript shows them; never in a harness sentence. */
+export const MOCK_API_ERROR_TEXT = 'API Error: Connection dropped (ECONNRESET). (mock)'
+/** Short recovery waits so e2e and walkthroughs do not sit for minutes. */
+export const MOCK_PROVIDER_RECOVERY_DELAYS_MS: readonly number[] = [400, 400, 400, 400]
+export function apiErrorSteps(lead = 'Starting on the request.'): MockStep[] {
+  return [
+    { type: 'text', text: lead },
+    { type: 'text', text: MOCK_API_ERROR_TEXT },
+    { type: 'fail', subtype: 'api_error', apiError: true }
   ]
 }
 
@@ -1777,6 +1806,12 @@ export class MockSession implements RuntimeSession {
   private inTurn = false
   /** Set by a 'fail' step: the SDK-style subtype the current root turn failed with. */
   private turnFailure: string | null = null
+  /** Set by a 'fail' step with `apiError`: the current root turn failed on a (transient) provider error. */
+  private turnApiError = false
+  /** [mock:api-error]: the next root turn fails as a transient API error (then false). */
+  private apiErrorOnce = false
+  /** [mock:api-error-always]: every root turn fails as a transient API error. */
+  private apiErrorAlways = false
   /** Set by a tool step's `onDeny`: the rest of this turn's steps are skipped (the turn ends normally). */
   private turnHalt = false
   /** Set by a 'rateLimit' step: the turn ended on a usage limit. */
@@ -1853,6 +1888,11 @@ export class MockSession implements RuntimeSession {
     this.plugins.push(...(ctx.plugins?.() ?? []).filter((p) => p.enabled))
     if (ctx.connection) this.connection = { adapter: ctx.connection.adapter, connection: ctx.connection.connection }
     this.continueTurns = [...(script.continue ?? [])]
+    // Provider recovery markers: any run kind, first session only (a continuation goes on normally).
+    if (!ctx.resumeSessionId) {
+      this.apiErrorAlways = ctx.prompt.includes(API_ERROR_ALWAYS_TOKEN)
+      this.apiErrorOnce = !this.apiErrorAlways && ctx.prompt.includes(API_ERROR_TOKEN)
+    }
     // Background bridged reports are not agents of this session but still count as working reports.
     const live = (): number => [...this.agents.values()].filter((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
     // The plan tools count free agent slots from ctx.liveReports; only this adapter knows its live threads.
@@ -1887,12 +1927,26 @@ export class MockSession implements RuntimeSession {
       stopping: () => this.stopped,
       orchestratorBusy: () => {
         const root = this.agents.get(ROOT_AGENT_ID)
-        return !!root && root.state !== 'idle' && root.state !== 'done'
+        // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state).
+        return !!root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error'
       },
-      nudge: (text, activity, summary) => this.deliverHarness(text, activity, { summary }),
+      nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const root = this.agents.get(ROOT_AGENT_ID)
+        if (root?.state === 'error') root.state = 'idle'
+        this.deliverHarness(text, activity, { summary })
+      },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_AGENT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      recoveryDelaysMs: ctx.providerRecoveryDelaysMs ?? MOCK_PROVIDER_RECOVERY_DELAYS_MS,
+      recoveryDropped: () => {
+        const root = this.agents.get(ROOT_AGENT_ID)
+        if (root && root.state === 'error' && root.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          root.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(root)
+        }
+      }
     })
     this.stopSignal = new Promise((resolve) => (this.signalStop = () => resolve(STOPPED)))
     if (loadError) this.log('warn', loadError)
@@ -2700,8 +2754,14 @@ export class MockSession implements RuntimeSession {
   }
 
   private async turn(steps: MockStep[]): Promise<void> {
+    if (this.apiErrorAlways || this.apiErrorOnce) {
+      // [mock:api-error] / [mock:api-error-always]: this turn ends on a transient provider error instead.
+      steps = apiErrorSteps(this.apiErrorOnce || this.rootTurnGen === 0 ? 'Starting on the request.' : 'Picking up where I stopped.')
+      this.apiErrorOnce = false
+    }
     this.interrupted = false
     this.turnFailure = null
+    this.turnApiError = false
     this.turnHalt = false
     this.inTurn = true
     try {
@@ -2721,7 +2781,14 @@ export class MockSession implements RuntimeSession {
       this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: this.totalCost() })
       const root = this.ensureAgent(ROOT_AGENT_ID)
       const failure = this.turnFailure as string | null // set by a fail step (step() mutates it)
-      if (failure) {
+      const apiError = !!failure && (this.turnApiError as boolean)
+      // Provider recovery (continuation.ts), the Claude adapter's shape: say on the turn end whether a retry is scheduled.
+      const retrying = apiError && this.continuation.wouldRecover({ transient: true })
+      if (apiError) {
+        root.state = 'error'
+        root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : PROVIDER_FAILED_ACTIVITY
+        this.log('warn', `Turn ended on a provider error (${failure}, transient)${retrying ? '; retrying' : ''}.`)
+      } else if (failure) {
         root.state = 'error'
         root.activity = failure.replace(/^error_/, '').replace(/_/g, ' ')
         this.log('error', `Run ended: ${failure}`)
@@ -2734,9 +2801,14 @@ export class MockSession implements RuntimeSession {
       this.inTurn = false
       // Exec settlement (cli-spec 6.2(2)): every root turn end is reported before 'idle'.
       const interrupted = this.interrupted
-      const turnGen = this.reportRootTurnEnd(failure ? { ok: false, errorSubtype: failure } : { ok: true, ...(interrupted ? { interrupted: true } : {}) })
+      const turnGen = this.reportRootTurnEnd(
+        failure
+          ? { ok: false, errorSubtype: failure, ...(apiError ? { apiError: true as const } : {}), ...(retrying ? { retrying: true as const } : {}) }
+          : { ok: true, ...(interrupted ? { interrupted: true } : {}) }
+      )
       this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'idle' })
-      if (failure || interrupted) this.continuation.skipTurn(turnGen)
+      if (apiError) this.continuation.turnFailed(turnGen, { transient: true })
+      else if (failure || interrupted) this.continuation.skipTurn(turnGen)
       else this.continuation.turnEnded(turnGen)
     } finally {
       this.inTurn = false
@@ -2846,6 +2918,7 @@ export class MockSession implements RuntimeSession {
       }
       case 'fail':
         this.turnFailure = step.subtype ?? 'error_during_execution'
+        this.turnApiError = step.apiError === true
         return
       case 'compact': {
         const a = this.ensureAgent(step.agent ?? ROOT_AGENT_ID)

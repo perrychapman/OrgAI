@@ -146,6 +146,14 @@ export type RunOutcome = 'finished' | 'stopped' | 'failed'
 
 export const TERMINAL_ACTIVITY: Record<RunOutcome, string> = { finished: 'Finished', stopped: 'Stopped', failed: 'Failed' }
 
+/**
+ * The root's activity after a turn ended on a provider or API error (provider recovery, continuation.ts). Never the
+ * provider's own text. While a retry is scheduled the root shows PROVIDER_RECOVERY_ACTIVITY instead.
+ */
+export const PROVIDER_FAILED_ACTIVITY = 'Provider connection failed'
+/** A provider error a new try cannot fix (a bad request, an unknown model, an account state). */
+export const PROVIDER_ERROR_ACTIVITY = 'The provider returned an error'
+
 /** The outcome of a terminal run.status, or null while the run lives (and for 'paused', which continues later). */
 export function runOutcome(status: RunStatus, userStopped: boolean): RunOutcome | null {
   if (status === 'error') return 'failed'
