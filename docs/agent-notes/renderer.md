@@ -1090,6 +1090,19 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   `live-model-status` region; after an accepted interrupt or handoff dialog (which dismissed the picker) the picker
   reopens on any failure. `apply` has an `inflight` ref, so a double click sends one switch and opens one dialog;
   the permission chip ignores key repeats on its options and `interruptAndChange` has the same kind of ref guard.
+- Picker focus and confirm dialogs (CI red 2026-12-08, `e2e/model-switch.mjs`): the search box is focused once per open.
+  `ModelPickerList` gives the input one stable ref callback (the caller's `searchRef` is read through a ref); an inline
+  ref was a new function each render, React re-ran it, and `focusSearchWhenOpen` pulled focus from a model option back
+  to the search box on any re-render (a run status event, a catalog refresh), so Enter landed on search. The rAF step
+  also never moves focus while it is already inside the popover. e2e: with an option focused and the run starting to
+  reply, focus must still be on the option (fails on the old ref, verified). Confirm dialogs: `useConfirm` memoises its
+  `dialog` element (a host that re-renders on every run event does not re-render an open dialog) and `RunSettingsRow`
+  memoises the `NoteSlot` context value; the portal host (`.run-settings-notes`, `ref={setHost}`) is one stable node.
+  Measured locally on Windows with the mock: one mount of the dialog and one render of the host in 2.5 s of a held reply, with
+  and without 8 busy processes; the CI failure ("element is not stable", then "detached", click on
+  `live-model-interrupt-confirm`) did NOT reproduce, so its cause is not proven. The e2e now asserts the dialog node is the
+  same element a second after opening during a running reply with no dialog mount, unmount or open change in
+  `window.dialogTrace`, and a failed confirm click logs that trace and the focused element.
 - The start model default always uses the project's connection: `Role.connection` is ignored on the root
   (`defaults.ts` `roleConnection`, `Role.connection` doc, main `runManager` / `claude.ts`), so a stale value on the root
   role does not move the chip or the "same as default" test (unit-pinned in `runSettings.test.ts`).

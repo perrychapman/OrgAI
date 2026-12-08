@@ -58,6 +58,16 @@ async function open(run) {
   await view.evaluate(() => {
     window.modelFocusTrace = []
     window.modelStatusLog = []
+    // Every dialog node added or removed and every open attribute change, so a confirm that is remounted or reopened while
+    // it is up shows in the failure output (CI Windows 2026-12-08: "element is not stable", then "detached").
+    window.dialogTrace = []
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') { if (r.target.matches('dialog')) window.dialogTrace.push([Math.round(performance.now()), 'dialog open', r.target.hasAttribute('open')]) }
+        else for (const [kind, nodes] of [['added', r.addedNodes], ['removed', r.removedNodes]]) for (const n of nodes) if (n.nodeType === 1 && (n.matches('dialog, .dialog-panel') || n.querySelector('dialog, .dialog-panel'))) window.dialogTrace.push([Math.round(performance.now()), kind, n.className || n.tagName])
+      }
+      if (window.dialogTrace.length > 100) window.dialogTrace.splice(0, window.dialogTrace.length - 100)
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
     new MutationObserver((records) => {
       for (const r of records) if (r.target.getAttribute?.('data-testid') === 'live-model-switch') window.modelStatusLog.push([Math.round(performance.now()), r.target.getAttribute('data-run-status')])
     }).observe(document.body, { attributes: true, attributeFilter: ['data-run-status'], subtree: true })
@@ -212,7 +222,7 @@ try {
       await view.waitForFunction((next) => document.querySelector('[data-testid=live-model-change]')?.title.includes(next), next)
       check((await view.locator('[data-testid=live-model-change]').getAttribute('title')).includes(next), `${kind} applied selection ${width} ${theme}`)
       check(await view.locator('[data-testid=live-model-change]').evaluate((el) => el === document.activeElement), `${kind} returns keyboard focus ${width} ${theme}`)
-      const rowAfter = await rowGeometry()
+      const rowAfter = await settledRowGeometry()
       check(rowAfter.height === rowBefore.height && rowAfter.strays === 0, `${kind} (a) the settings row keeps its height and holds only chips after a model change ${width} ${theme}`, `${JSON.stringify(rowBefore)} -> ${JSON.stringify(rowAfter)}`)
       const persisted = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
       check(persisted.summary.modelSelection.model === next && persisted.transcript.length > 0, `${kind} persists model and transcript ${width} ${theme}`)
@@ -311,6 +321,10 @@ try {
         await view.locator('[data-testid=live-model-picker]').waitFor({ state: 'hidden' })
       }
       const held = await openPicker(primary)
+      // Focus on a model option survives re-renders of the open picker (the search box is focused once per open only). The
+      // run status change below re-renders it; focus must still be on the option afterwards and after a few frames more.
+      await option(held.next, held.connection).focus()
+      const focusOnOption = () => option(held.next, held.connection).evaluate((el) => el === document.activeElement)
       // The token holds the mock's turn running until the interrupt below releases it. Without it the turn ended after a mock
       // delay of its own and a slow renderer pressed "Interrupt and switch" on a run that had gone idle in between
       // ("The session state changed (running to idle)", the picker stays open: macOS CI 2026-11-24).
@@ -318,10 +332,18 @@ try {
       // The picker (open since before the reply began) now knows the run is replying: wait for that, then choose.
       await view.waitForFunction(() => document.querySelector('[data-testid=live-model-switch]')?.getAttribute('data-run-status') === 'running', undefined, { timeout: t(15000) })
       check((await view.locator('[data-testid=live-model-pending]').innerText()).includes('interrupts'), 'a replying run says that choosing a model interrupts it')
+      await sleep(400)
+      check(await focusOnOption(), 'a re-render of the open picker (the run started replying) leaves focus on the model option, not the search box')
       // Choosing while the reply runs asks once; Cancel keeps the reply, the model and the picker.
       await option(held.next, held.connection).click()
       await view.locator('[data-testid=live-model-interrupt-confirm]').waitFor({ timeout: t(10000) })
       check((await view.locator('[data-testid=live-model-interrupt-confirm]').count()) === 1, 'choosing a model during a reply opens one interrupt confirmation')
+      // The open dialog is one stable element while the reply keeps running: same node a second later, never remounted.
+      const dialogNode = await view.locator('[data-testid=live-model-interrupt-confirm]').elementHandle()
+      const traceBefore = await view.evaluate(() => window.dialogTrace.length)
+      await sleep(1000)
+      const dialogTrace = await view.evaluate((from) => window.dialogTrace.slice(from), traceBefore)
+      check(await dialogNode.evaluate((el) => el.isConnected && el === document.querySelector('[data-testid=live-model-interrupt-confirm]')) && dialogTrace.length === 0, 'the interrupt confirmation stays one stable element for a second while the reply runs (no remount, no reopen)', JSON.stringify(dialogTrace))
       await view.getByRole('button', { name: 'Cancel', exact: true }).click()
       await view.locator('[data-testid=live-model-search]').waitFor({ timeout: t(10000) })
       check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'running', 'cancelling the interrupt confirmation leaves the reply running')
@@ -335,7 +357,10 @@ try {
       })
       await option(held.next, held.connection).focus()
       await view.keyboard.press('Enter')
-      await view.locator('[data-testid=live-model-interrupt-confirm]').click()
+      await view.locator('[data-testid=live-model-interrupt-confirm]').click({ timeout: t(30_000) }).catch(async (error) => {
+        log(`interrupt confirm click failed; dialog trace ${JSON.stringify(await view.evaluate(() => window.dialogTrace.slice(-30)).catch(() => []))}; focus ${await view.evaluate(() => document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName).catch(() => '?')}`)
+        throw error
+      })
       await page.waitForFunction(async (id) => (await window.orgai.runs.get(id))?.summary.status === 'idle', run.id)
       await view.locator('[data-testid=live-model-error]').filter({ hasText: 'Injected interrupt failure' }).waitFor({ state: 'visible', timeout: t(60_000) })
       check(await view.locator('[data-testid=live-model-picker]').isVisible() && (await view.locator('[data-testid=live-model-status]').innerText()).includes('Injected interrupt failure'), 'a failure after an accepted interrupt reopens the picker with the error and says it in the status region')
