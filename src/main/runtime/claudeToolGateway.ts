@@ -34,14 +34,28 @@ class ClientGone extends Error {}
 export interface GatewayLimits {
   /** No upstream bytes for this long (before or between response chunks) ends the request. Matches the CLI's default 10-minute API timeout. */
   upstreamIdleMs: number
+  /** Backstop: no request lasts longer than this in total, even one that keeps streaming. */
+  upstreamTotalMs: number
   /** An idle pooled upstream socket is closed after this, below the 5 s keep-alive of common proxy servers (uvicorn, Node). */
   upstreamFreeSocketMs: number
+  /**
+   * A reset of a reused pooled socket is retried only when it arrives within this long of the request being written:
+   * a stale socket fails at once, while a later reset may come from a proxy that already received and forwarded it.
+   */
+  staleSocketRetryWindowMs: number
   headersTimeoutMs: number
   requestTimeoutMs: number
   connectionsCheckingIntervalMs: number
 }
+/** Total ceiling per request (backstop on top of the idle limit). */
+export const UPSTREAM_TOTAL_MS = 60 * 60 * 1000
+/** Window after writing a request on a reused socket in which a reset counts as a stale pooled socket. */
+export const STALE_SOCKET_RETRY_WINDOW_MS = 1000
+/** Client connections the gateway serves at once; the CLI needs a handful. */
+export const GATEWAY_MAX_CONNECTIONS = 256
 const DEFAULT_LIMITS: GatewayLimits = {
-  upstreamIdleMs: 10 * 60 * 1000, upstreamFreeSocketMs: 4000, headersTimeoutMs: 15000, requestTimeoutMs: 60000, connectionsCheckingIntervalMs: 30000
+  upstreamIdleMs: 10 * 60 * 1000, upstreamTotalMs: UPSTREAM_TOTAL_MS, upstreamFreeSocketMs: 4000,
+  staleSocketRetryWindowMs: STALE_SOCKET_RETRY_WINDOW_MS, headersTimeoutMs: 15000, requestTimeoutMs: 60000, connectionsCheckingIntervalMs: 30000
 }
 
 export interface ProviderGatewayOptions {
@@ -233,26 +247,60 @@ async function* guardedSource(source: AsyncIterable<Uint8Array>, touch: () => vo
 }
 
 interface UpstreamAgents { http: HttpAgent; https: HttpsAgent }
+/** The serialized upstream body; cleared once it is written so a long stream does not keep it in memory. */
+interface OutgoingBody { bytes?: Buffer }
+type AttemptError = NodeJS.ErrnoException & { reusedSocket?: boolean; elapsedMs?: number }
 
 /**
  * One POST through node:http(s), not fetch: fetch's dispatcher has 300 s headers and body timeouts that would cut a
  * slow first byte or a long silent gap a direct connection allows. Redirects are never followed (the caller refuses 3xx).
+ *
+ * A pooled socket the proxy closed while it sat idle fails at once, before any reply: that is retried once, on a
+ * one-shot connection (`agent: false`, same TLS defaults) so the retry cannot land on another stale pooled socket.
+ * The proxy may still have received the first attempt (it can forward a request and then reset), so the retry is
+ * limited to a reset within `retryWindowMs` of the write on a reused socket; a fresh socket, a later reset, a reset
+ * after the response headers, and an aborted request are never retried.
  */
-function upstreamCall(target: URL, headers: OutgoingHttpHeaders, body: string, signal: AbortSignal, agents: UpstreamAgents): Promise<IncomingMessage> {
-  const attempt = (): Promise<IncomingMessage> => new Promise((resolve, reject) => {
+async function upstreamCall(target: URL, headers: OutgoingHttpHeaders, outgoing: OutgoingBody, signal: AbortSignal, agents: UpstreamAgents, retryWindowMs: number): Promise<IncomingMessage> {
+  const length = outgoing.bytes?.byteLength ?? 0
+  const attempt = (pooled: boolean): Promise<IncomingMessage> => new Promise((resolve, reject) => {
     const https = target.protocol === 'https:'
     const request = (https ? httpsRequest : httpRequest)(target, {
-      method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) }, agent: https ? agents.https : agents.http, signal
+      method: 'POST', headers: { ...headers, 'content-length': length }, agent: pooled ? (https ? agents.https : agents.http) : false, signal
     })
+    const sentAt = Date.now()
     request.once('response', resolve)
-    request.once('error', error => reject(Object.assign(error, { reusedSocket: request.reusedSocket })))
-    request.end(body)
+    request.once('error', error => reject(Object.assign(error, { reusedSocket: request.reusedSocket, elapsedMs: Date.now() - sentAt })))
+    request.end(outgoing.bytes ?? Buffer.alloc(0))
   })
-  return attempt().catch((error: NodeJS.ErrnoException & { reusedSocket?: boolean }) => {
-    // A pooled socket the proxy closed while it sat idle fails before any reply: retry once on a fresh socket.
-    if (error.reusedSocket && !signal.aborted && (error.code === 'ECONNRESET' || error.code === 'EPIPE')) return attempt()
+  try {
+    return await attempt(true)
+  } catch (raw) {
+    const error = raw as AttemptError
+    const stale = error.reusedSocket === true && (error.code === 'ECONNRESET' || error.code === 'EPIPE') && (error.elapsedMs ?? Infinity) <= retryWindowMs
+    if (stale && !signal.aborted) return await attempt(false)
     throw error
-  })
+  } finally {
+    outgoing.bytes = undefined
+  }
+}
+
+/**
+ * Reads, parses, maps and serializes one agent request. The raw text, parsed body and mapped body are locals here,
+ * so only the serialized bytes and the protocol's decoder outlive the call.
+ */
+async function readAgentRequest(request: IncomingMessage, protocol: ProviderGatewayProtocol): Promise<{ outgoing: OutgoingBody; decode(value: unknown): unknown }> {
+  let text: string
+  try { text = await boundedBody(request, BODY_LIMIT, 'request-too-large') } catch (error) {
+    if (error instanceof GatewayFault) throw error
+    throw new ClientGone('Provider gateway client disconnected.')
+  }
+  let body: unknown
+  try { body = JSON.parse(text) } catch { throw new GatewayFault('request-invalid') }
+  if (!record(body)) throw new GatewayFault('request-invalid')
+  let mapped: ReturnType<ProviderGatewayProtocol['request']>
+  try { mapped = protocol.request(body) } catch { throw new GatewayFault('request-invalid') }
+  return { outgoing: { bytes: Buffer.from(JSON.stringify(mapped.body), 'utf8') }, decode: mapped.decode }
 }
 
 export interface ClaudeToolGateway {
@@ -268,6 +316,11 @@ export interface ProviderGatewayProtocol {
    * dropped connection. Fixed text only. Without it the connection is destroyed (the client sees a reset).
    */
   streamError?(reason: GatewayFailureReason): string
+  /**
+   * True for the upstream event that completes the answer (Claude: `message_stop`). A failure after it was relayed
+   * ends the stream cleanly, without `streamError`, and is still reported.
+   */
+  completes?(value: unknown): boolean
 }
 
 /** Anthropic's in-stream error event shape (as sent by the Messages API for a mid-stream failure). */
@@ -279,11 +332,13 @@ export async function startClaudeToolGateway(upstreamBase: string, credentials: 
   const registry = new ProviderToolNames()
   return startProviderToolGateway(upstreamBase, credentials, {
     route: /^v1\/messages(?:\/count_tokens)?(?:\?[^#]*)?$/,
-    request(body) {
-      const mapped = registry.request(body)
-      return { body: mapped.body, decode: value => canonicalToolResponse(value, mapped.names) }
+    request(input) {
+      // The decoder closes over the names map only, never the request body.
+      const { body, names } = registry.request(input)
+      return { body, decode: value => canonicalToolResponse(value, names) }
     },
-    streamError: claudeStreamError
+    streamError: claudeStreamError,
+    completes: value => record(value) && value.type === 'message_stop'
   }, options)
 }
 
@@ -303,30 +358,34 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
   const server = createServer({ connectionsCheckingInterval: limits.connectionsCheckingIntervalMs }, async (request, response) => {
     const path = request.url ?? ''
     const prefix = `/${secret}/`
-    if (!path.startsWith(prefix)) { response.writeHead(403).end(); return }
+    // A caller without the secret path or with an unknown route gets its answer and the connection is closed: the
+    // no-idle-close behaviour below is only for authenticated use.
+    if (!path.startsWith(prefix)) { response.writeHead(403, { connection: 'close' }).end(); return }
     const suffix = path.slice(prefix.length)
-    if (request.method !== 'POST' || !protocol.route.test(suffix)) { response.writeHead(404).end(); return }
+    if (request.method !== 'POST' || !protocol.route.test(suffix)) { response.writeHead(404, { connection: 'close' }).end(); return }
     const abort = new AbortController()
     let timedOut = false
     let clientGone = false
+    let completed = false
     let phase: GatewayFailurePhase = 'request'
-    // Idle, not total: refreshed by every upstream chunk, so a long generation that keeps streaming is never cut.
-    const idle = setTimeout(() => { timedOut = true; abort.abort() }, limits.upstreamIdleMs)
+    const expire = (): void => { timedOut = true; abort.abort() }
+    // Idle: refreshed by every upstream chunk, so a long generation that keeps streaming is not cut by it.
+    const idle = setTimeout(expire, limits.upstreamIdleMs)
     idle.unref()
+    // Total: a generous backstop on top of the idle limit.
+    const total = setTimeout(expire, limits.upstreamTotalMs)
+    total.unref()
     active.add(abort)
     const cancel = (): void => { if (!response.writableFinished) clientGone = true; abort.abort() }
     response.once('close', cancel)
     try {
-      let text: string
-      try { text = await boundedBody(request, BODY_LIMIT, 'request-too-large') } catch (error) {
-        if (error instanceof GatewayFault) throw error
-        throw new ClientGone('Provider gateway client disconnected.')
+      const prepared = await readAgentRequest(request, protocol)
+      const outgoing = prepared.outgoing
+      const decode = (value: unknown): unknown => {
+        const out = prepared.decode(value)
+        if (protocol.completes?.(value)) completed = true
+        return out
       }
-      let body: unknown
-      try { body = JSON.parse(text) } catch { throw new GatewayFault('request-invalid') }
-      if (!record(body)) throw new GatewayFault('request-invalid')
-      let mapped: ReturnType<ProviderGatewayProtocol['request']>
-      try { mapped = protocol.request(body) } catch { throw new GatewayFault('request-invalid') }
       const headers: Record<string, string> = { 'content-type': 'application/json', 'accept-encoding': 'identity' }
       for (const name of ['anthropic-version', 'anthropic-beta', 'accept']) {
         const value = request.headers[name]
@@ -338,7 +397,8 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       idle.refresh()
       let result: IncomingMessage
       try {
-        result = await upstreamCall(new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix), headers, JSON.stringify(mapped.body), abort.signal, agents)
+        // upstreamCall drops `outgoing.bytes` once the request is written (or has failed).
+        result = await upstreamCall(new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix), headers, outgoing, abort.signal, agents, limits.staleSocketRetryWindowMs)
       } catch { throw new GatewayFault(timedOut ? 'upstream-timeout' : 'upstream-unreachable') }
       idle.refresh()
       phase = 'upstream-status'
@@ -361,14 +421,14 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       }
       phase = 'stream'
       const source = guardedSource(decodedBody(result), () => idle.refresh(), () => timedOut ? 'upstream-timeout' : 'upstream-dropped')
-      if (type.includes('text/event-stream')) await relayToolEvents(source, response, mapped.decode)
+      if (type.includes('text/event-stream')) await relayToolEvents(source, response, decode)
       else {
         const text = await boundedBody(source, RESPONSE_LIMIT, 'response-too-large')
         let out = text
         if (type.includes('application/json') && text) {
           let parsed: unknown
           try { parsed = JSON.parse(text) } catch { throw new GatewayFault('response-invalid') }
-          out = JSON.stringify(mapped.decode(parsed))
+          out = JSON.stringify(prepared.decode(parsed))
         }
         await write(response, out)
       }
@@ -381,12 +441,16 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       // Never reflect credentials, request content or upstream addresses in SDK-visible errors: fixed text only.
       if (!response.headersSent) {
         response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: `Provider tool gateway request failed (${reason}).` } }))
+      } else if (completed && !response.destroyed && !response.writableEnded) {
+        // The answer was relayed whole (message_stop went out): an error frame after it would only confuse the client.
+        response.end()
       } else if (protocol.streamError && !response.destroyed && !response.writableEnded) {
         // Every relayed frame was written whole, so one more frame keeps the stream well formed.
         response.end(protocol.streamError(reason))
       } else response.destroy()
     } finally {
       clearTimeout(idle)
+      clearTimeout(total)
       response.off('close', cancel)
       abort.abort()
       active.delete(abort)
@@ -399,6 +463,7 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
   // timeout; close() ends every connection with the session.
   server.keepAliveTimeout = 0
   server.maxHeadersCount = 100
+  server.maxConnections = GATEWAY_MAX_CONNECTIONS
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve() })
