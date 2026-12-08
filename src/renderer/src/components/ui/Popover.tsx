@@ -158,6 +158,7 @@ export function Popover({
       const target =
         el.querySelector<HTMLElement>('input[type=search]') ??
         el.querySelector<HTMLElement>('input[type=radio]:checked') ??
+        el.querySelector<HTMLElement>('[data-popover-focus="true"]') ??
         el.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ??
         el
       target.focus()

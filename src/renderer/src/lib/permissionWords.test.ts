@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_APP_SETTINGS } from '@shared/defaults'
 import { PERMISSION_MODE_OPTIONS } from '@shared/types'
-import { PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE, permissionTitle, permissionWords } from './permissionWords'
+import { PERMISSION_CHIP, PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE, permissionChip, permissionTitle, permissionWords } from './permissionWords'
 
 describe('permissionWords', () => {
   it('names every mode once, with a distinct plain title', () => {
@@ -18,6 +18,16 @@ describe('permissionWords', () => {
   it('never uses the old overlapping names as a title', () => {
     for (const t of Object.values(PERMISSION_TITLE)) expect(t).not.toMatch(/Unattended|Work on its own|Ask about everything|Bypass all|Ask before every change/)
     expect(permissionTitle('acceptEdits')).toBe('Edit freely, ask for commands')
+  })
+  it('gives every mode a distinct one-word chip value and leaves the titles alone', () => {
+    const modes = PERMISSION_MODE_OPTIONS.map((o) => o.value)
+    expect(Object.keys(PERMISSION_CHIP).sort()).toEqual([...modes].sort())
+    for (const mode of modes) expect(permissionChip(mode)).toMatch(/^\S+$/)
+    expect(new Set(Object.values(PERMISSION_CHIP)).size).toBe(modes.length)
+    expect(modes.map(permissionChip)).toEqual(expect.arrayContaining(['Ask', 'Edits', 'Auto', 'Strict', 'Plan', 'Bypass']))
+    expect(permissionChip('default')).toBe('Ask')
+    expect(permissionChip('dontAsk')).toBe('Strict')
+    expect(PERMISSION_TITLE.default).toBe('Ask before risky actions')
   })
   it('marks Recommended only the mode the app uses by default for a new project', () => {
     expect(RECOMMENDED_PERMISSION_MODE).toBe(DEFAULT_APP_SETTINGS.defaultPermissionMode)

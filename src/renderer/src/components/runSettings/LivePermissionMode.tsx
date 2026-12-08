@@ -4,6 +4,7 @@ import type { PermissionMode, Project, RunSummary } from '@shared/types'
 import { Button } from '../ui/Button'
 import { pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { PermissionModeControl } from './PermissionModeControl'
+import { NoteSlot } from './RunSettingsRow'
 import { modelSessionEnded, modelSwitchBlock, waitForModelBoundary } from '../../lib/liveModelSwitch'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useConfirm } from '../ui/ConfirmDialog'
@@ -46,8 +47,9 @@ const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 
  * run.permissionMode event (useAppStore) keeps it current afterwards, including a card's accept-edits grant
  * (sessionPermissionMode, shown as "· edits accepted this session"). On an ended or paused run the chip shows the mode the next message uses ("Next message: ").
  *
- * Outcomes are always said twice, as visible text (run-permission-note) and in a polite status region
- * (run-permission-status): applied, saved for the next message, or refused with the reason (the chip keeps its value).
+ * Every outcome is said in a polite status region (run-permission-status): applied, saved for the next message, or refused
+ * with the reason. Only a refusal also stays as a visible line (run-permission-note, on the notes line below the row, never
+ * in the row's flex flow); a success leaves nothing behind, so the row is the same as after a remount.
  * A refusal while the run is replying is not a dead end: "Interrupt and change" interrupts once, waits for the idle
  * boundary and retries once. Open decision cards are never touched.
  */
@@ -71,9 +73,6 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
   useEffect(() => {
     setNote((current) => (current && current.status !== run.status ? null : current))
   }, [run.status])
-  useEffect(() => {
-    if (!note) setAnnouncement('')
-  }, [note])
   // A retry offer also belongs to the mode in force when it was written: a run.permissionMode event that moves it (a
   // project change narrowed the run, a card granted edits) makes the offer stale.
   const inForce = permissionBaseline(run, project)
@@ -109,15 +108,21 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
     }
     onRunChanged(result.run)
     const outcome = livePermissionOutcome(result, target)
-    setNote({
-      tone: outcome.tone,
-      message: outcome.message,
-      status: result.run.status,
-      mode: target,
-      covered,
-      seen: permissionBaseline(result.run, project),
-      canInterrupt: !tried && offersInterruptToChange(outcome, result.run.status)
-    })
+    // A success (applied, or saved for the next message) is said in the status region only: the chip shows the new value,
+    // and no line stays behind that would change the row. A refusal keeps its own line (with "Interrupt and change").
+    setNote(
+      outcome.tone === 'refused'
+        ? {
+            tone: outcome.tone,
+            message: outcome.message,
+            status: result.run.status,
+            mode: target,
+            covered,
+            seen: permissionBaseline(result.run, project),
+            canInterrupt: !tried && offersInterruptToChange(outcome, result.run.status)
+          }
+        : null
+    )
     setAnnouncement(outcome.message)
   }
 
@@ -125,6 +130,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
     if (pending) return
     setPending(true)
     setNote(null)
+    setAnnouncement('')
     try {
       // A thrown refusal propagates to PermissionModeControl, which shows it and keeps the popover open.
       // PermissionModeControl already confirmed a widening against `inForce` before calling this.
@@ -217,7 +223,6 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
         // "Next message:" marks a pending choice of the user; an untouched chip on an ended run just shows its mode.
         prefix={next && run.permissionModeChosen ? 'Next message: ' : ''}
         showState={false}
-        disabled={pending}
         busy={pending}
         onChoose={choose}
         footer={
@@ -226,27 +231,29 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
           </p>
         }
       />
-      {note && (
-        <div className={`run-settings-note run-permission-note${note.tone === 'refused' ? ' run-settings-note--warn' : ''}`} data-testid="run-permission-note" data-tone={note.tone}>
-          <span>{note.message}</span>
-          {note.canInterrupt && interruptBlock && <span data-testid="run-permission-interrupt-blocked">{interruptBlock}</span>}
-          {note.canInterrupt && !interruptBlock && (
-            <Button
-              size="sm"
-              testId="run-permission-interrupt"
-              loading={pending}
-              onClick={() => void interruptAndChange()}
-              title="Interrupts the reply, then changes the mode."
-            >
-              Interrupt and change
-            </Button>
-          )}
-        </div>
-      )}
-      <span className="sr-only" role="status" data-testid="run-permission-status">
-        {announcement}
-      </span>
-      {dialog}
+      <NoteSlot>
+        {note && (
+          <div className="run-settings-note run-permission-note run-settings-note--warn" data-testid="run-permission-note" data-tone={note.tone}>
+            <span>{note.message}</span>
+            {note.canInterrupt && interruptBlock && <span data-testid="run-permission-interrupt-blocked">{interruptBlock}</span>}
+            {note.canInterrupt && !interruptBlock && (
+              <Button
+                size="sm"
+                testId="run-permission-interrupt"
+                loading={pending}
+                onClick={() => void interruptAndChange()}
+                title="Interrupts the reply, then changes the mode."
+              >
+                Interrupt and change
+              </Button>
+            )}
+          </div>
+        )}
+        <span className="sr-only" role="status" data-testid="run-permission-status">
+          {announcement}
+        </span>
+        {dialog}
+      </NoteSlot>
     </>
   )
 }

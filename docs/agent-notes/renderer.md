@@ -1031,11 +1031,24 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   ShieldAlert icon for auto and acceptEdits; bypass is the danger tone with ShieldOff.
 - Effort is a native radio `SegmentedControl` ordered least to most inside a popover (the "slider": arrow keys step,
   every level named; a native range would hide the names). Live it is read-only: the contract has no mid-run effort.
-- Permission: the picker stages a choice and "Use this mode" applies it, because native radios fire change while arrow
-  keys pass over options (applying on change would open the bypass confirm on the way). A widening (`isWideningMode`)
-  goes through `ConfirmDialog` (`run-permission-confirm`, danger for bypass, cancel "Keep current mode"); narrowing
-  applies at once. Live outcomes: `run-permission-note` (visible, `data-tone` ok | saved | refused) plus sr-only
-  `run-permission-status`; thrown refusals in `run-permission-error`. A refusal while the run is replying offers
+- Permission (2026-12-08, run settings fix): the chip value is one word (`permissionChip`: Ask, Edits, Auto, Strict,
+  Plan, Bypass; `lib/permissionWords.ts`); the full title, engine name and help stay in the chip's `title`, its
+  `aria-label` ("Permission: Ask, Ask before risky actions") and the option list, and the session grant suffix is an
+  sr-only `run-permission-session` node plus title / name text (tone and icon stay). The picker is a `role=menu` of native
+  `menuitemradio` buttons (`run-permission-choice`, `value`, `aria-checked`), roving tabindex, `data-popover-focus` so
+  `ui/Popover` focuses the current one first. A click, Enter or Space applies and closes (focus back on the chip); arrows,
+  Home and End only move focus (so no confirmation per step); Escape closes unchanged; the current mode just closes
+  (except re-applying the run's own mode to end a session grant). There is no "Use this mode" or Cancel. A widening
+  (`isWideningMode`) goes through `ConfirmDialog` (`run-permission-confirm`, danger for bypass, cancel "Keep current mode")
+  exactly once (`inflight` ref guards double click and key repeat); narrowing applies at once. Live outcomes: a success
+  (applied or saved for the next message) is said only in the sr-only `run-permission-status` (no persistent line); a
+  refusal stays as `run-permission-note` (`data-tone=refused`); thrown refusals in `run-permission-error`. The live row's
+  notes, status regions and dialogs render through `NoteSlot` into `.run-settings-notes`, a sibling after the row
+  (`RunSettingsRow`), never inside its flex flow. Cause of the "jumbled row": in the open dock the row is one nowrap line
+  (`run.css` `.run-body[data-dock=open] .live-composer-bar .run-settings-row`) and the note (`flex-basis: 100%`) became a
+  flex item squeezed to 11 px, 352 px tall, so the row grew from 40 to 364 px; the note stayed until the status moved or the
+  run remounted. Measured by `e2e/run-start.mjs` section 5 (row height and chip offsets equal to the reopened run) and
+  `e2e/model-switch.mjs` (same, after a model change). A refusal while the run is replying offers
   `run-permission-interrupt` ("Interrupt and change": one interrupt, bounded wait for idle, one retry; blocked by open
   decisions or active reports like the model switch). Ended runs read "Permission: Next message: <mode>" and show the
   mode the continuation will carry. Open permission cards are never touched. The control is hidden on setup-like and
@@ -1068,7 +1081,13 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   elsewhere..." and never claims the mode changed. Start page: a staged mode resets when the project's own mode changes,
   and Start confirms a staged widening that was not confirmed against the project's current mode (declining restores
   the draft with no error banner). Permissive options in the list carry the hidden icon (ShieldAlert, ShieldOff for bypass) (`run-permission-option-icon`);
-  "Use this mode" is guarded so a double click opens one dialog.
+  a double click on a widening option opens one dialog. Models (live and New run) are the same pattern: `ModelPickerList`
+  is a search box plus native buttons (`aria-pressed` marks the model in use, `*-choice` test ids, ArrowDown from the
+  search enters the list, ArrowUp from the first returns); a click or Enter applies. New run's model chip applies and
+  closes on click (the "Use this model" / Cancel buttons are gone, "Reset to default" stays). Live: `LiveModelSwitch`
+  has no apply button; a reply in progress asks once (`live-model-interrupt-confirm`, "Interrupt and switch", Cancel
+  reopens the picker), a handoff keeps its own confirmation, an ended session saves it for the next message, an error
+  stays in the popover (`live-model-error`) and the picker reopens after a failed handoff.
 - The start model default always uses the project's connection: `Role.connection` is ignored on the root
   (`defaults.ts` `roleConnection`, `Role.connection` doc, main `runManager` / `claude.ts`), so a stale value on the root
   role does not move the chip or the "same as default" test (unit-pinned in `runSettings.test.ts`).

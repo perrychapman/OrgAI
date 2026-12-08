@@ -478,8 +478,7 @@ try {
     const chooseMode = async (mode) => {
       await NRT('run-permission-change').click()
       await NRT('run-permission-picker').waitFor({ state: 'visible' })
-      await page.locator(`[data-testid=run-permission-choice][value="${mode}"]`).check()
-      await NRT('run-permission-apply').click()
+      await page.locator(`[data-testid=run-permission-choice][value="${mode}"]`).click()
       if (await NRT('run-permission-confirm').isVisible().catch(() => false)) await NRT('run-permission-confirm').click()
     }
     await chooseMode('plan')

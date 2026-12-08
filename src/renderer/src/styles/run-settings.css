@@ -34,7 +34,7 @@
 .run-setting--model { max-width: calc(var(--space-16) * 3.75); }
 .run-setting--effort,
 .run-setting--goal { max-width: calc(var(--space-16) * 2.5); }
-.run-setting--permission { max-width: calc(var(--space-16) * 3.25); }
+.run-setting--permission { max-width: calc(var(--space-16) * 3.5); }
 .run-setting--model > .popover-wrap,
 .run-setting--permission > .popover-wrap,
 .run-setting--effort > .popover-wrap,
@@ -169,12 +169,23 @@
   color: var(--warning-text);
 }
 
-/* The live row: "Next message: Permission: Auto-accept edits" needs more room than the start page's chip. */
-.run-settings-row[data-surface='live'] .run-setting--permission { max-width: calc(var(--space-16) * 5); }
-/* A live permission outcome: its own line after the chips, the action beside the sentence. */
+/* The live row: "Permission: Next message: Strict" needs more room than the start page's chip (the value is one word). */
+.run-settings-row[data-surface='live'] .run-setting--permission { max-width: calc(var(--space-16) * 4.5); }
+/* The live row's notes line: a sibling after the row (RunSettingsRow), never a flex item of it. Refusals sit here, the
+   status regions and dialogs are out of flow. A success leaves nothing behind, so the row is the same as after a remount. */
+.run-settings-notes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.run-settings-notes > .run-settings-note {
+  flex: none;
+  order: 0;
+  margin-top: var(--space-1h);
+}
+.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .run-settings-notes { max-width: 90ch; margin-inline: auto; }
+/* A live permission refusal: its own line below the chips, the action beside the sentence. */
 .run-permission-note {
-  flex-basis: 100%;
-  order: 10;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -224,26 +235,42 @@
   font-size: var(--text-small);
   font-weight: var(--weight-semibold);
 }
+/* An option is a native button (menuitemradio): the current mode is marked by a dot and a fill, focus by the ring. */
 .run-permission-option {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
+  width: 100%;
   padding: var(--space-1h) var(--space-2);
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
-.run-permission-option input {
-  margin-top: var(--space-0h);
-  flex: none;
+.run-permission-option:hover {
+  background: var(--surface-2);
 }
-.run-permission-option:has(input:checked) {
+.run-permission-option[aria-checked='true'] {
   background: var(--surface-3);
 }
-.run-permission-option:focus-within {
+.run-permission-option[aria-disabled='true'] {
+  cursor: progress;
+}
+.run-permission-option:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-.run-permission-option > span {
+.run-permission-option__mark {
+  flex: none;
+  width: var(--space-3);
+  color: var(--text-secondary);
+  line-height: var(--text-small-lh);
+  text-align: center;
+}
+.run-permission-option > span:not(.run-permission-option__mark) {
   display: flex;
   flex-direction: column;
   min-width: 0;

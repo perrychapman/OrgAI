@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react'
 import { useCallback, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { Button } from '../ui/Button'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
 import { connectionLabel } from '../../lib/connectionLabel'
@@ -33,11 +32,8 @@ export function StartModelControl({
   const [open, setOpen] = useState(false)
   const catalog = useModelCatalog(open)
   const [query, setQuery] = useState('')
-  const [choice, setChoice] = useState('')
   const shown = picked ?? defaultModel
   const shownText = shown ? `${shown.label} · ${connectionLabel(shown.connection)}` : 'Project default'
-  const selected = catalog.models.find((m) => modelKey(m.connection, m.id) === choice)
-  const unchanged = !selected || (!!shown && selected.id === shown.model && selected.connection === shown.connection)
   const focusSearch = useCallback((node: HTMLInputElement | null) => (node ? focusSearchWhenOpen(node) : undefined), [])
 
   return (
@@ -62,10 +58,7 @@ export function StartModelControl({
         }
         onOpenChange={(value) => {
           setOpen(value)
-          if (value) {
-            setQuery('')
-            setChoice(shown ? modelKey(shown.connection, shown.model) : '')
-          }
+          if (value) setQuery('')
         }}
       >
         {({ close }) => (
@@ -75,8 +68,13 @@ export function StartModelControl({
               catalog={catalog}
               query={query}
               onQuery={setQuery}
-              choice={choice}
-              onChoose={(model) => setChoice(modelKey(model.connection, model.id))}
+              choice={shown ? modelKey(shown.connection, shown.model) : ''}
+              // A click (or Enter / Space) applies and closes; the arrow keys only move focus. Nothing is interrupted here: it is a draft.
+              onChoose={(model) => {
+                const same = !!defaultModel && model.id === defaultModel.model && model.connection === defaultModel.connection
+                onChange(same ? null : { model: model.id, connection: model.connection, adapter: mockProject ? 'mock' : model.adapter, label: model.label || model.id })
+                close()
+              }}
               current={defaultModel ? { model: defaultModel.model, connection: defaultModel.connection } : null}
               currentWord="Default"
               currentText={defaultModel ? `${defaultModel.label} · ${connectionLabel(defaultModel.connection)}` : 'set by the project'}
@@ -86,23 +84,6 @@ export function StartModelControl({
             <div className="live-model-switch__footer">
               <p data-testid="run-model-help">{ask ? MODEL_HELP_ASK : MODEL_HELP_TEAM}</p>
               <div className="live-model-switch__actions">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={unchanged || catalog.loading}
-                  testId="run-model-apply"
-                  onClick={() => {
-                    if (!selected) return
-                    const same = !!defaultModel && selected.id === defaultModel.model && selected.connection === defaultModel.connection
-                    onChange(same ? null : { model: selected.id, connection: selected.connection, adapter: mockProject ? 'mock' : selected.adapter, label: selected.label || selected.id })
-                    close()
-                  }}
-                >
-                  Use this model
-                </Button>
-                <Button size="sm" onClick={close} testId="run-model-cancel">
-                  Cancel
-                </Button>
                 {picked && (
                   <button
                     type="button"
