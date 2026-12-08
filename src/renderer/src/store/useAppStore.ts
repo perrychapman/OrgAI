@@ -2,7 +2,7 @@ import { normalizeView } from '../lib/teamView'
 import { applyRunDelegation } from '@shared/delegationView'
 import { droppedExtrasMessage } from '../lib/folderLists'
 import { rulesChangedProject } from '../lib/rulesChange'
-import { adoptRecordRunState } from '../lib/runPlaceholder'
+import { adoptRecordIdentity, adoptRecordRunState } from '../lib/runPlaceholder'
 import { reportLiveEvent } from './liveChangeStore'
 import { applyPermissionModePatch, permissionModeEventPatch } from '../lib/runSettings'
 import { clearKnowledgePrefs } from '../lib/knowledgePrefs'
@@ -2669,7 +2669,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // No run.status reached this window since the placeholder: the record's status is the newest (not the default 'starting').
         const statusSeen = !placeholderStatusUnseen.has(runId)
         placeholderStatusUnseen.delete(runId)
-        const withStatus = adoptRecordRunState(summary, record.summary, statusSeen)
+        const withStatus = adoptRecordRunState(adoptRecordIdentity(summary, record.summary), record.summary, statusSeen)
         // A placeholder that saw no transcript event shows the conversation so far from the record.
         const transcript = !statusSeen && run.transcript.length === 0 ? record.transcript : run.transcript
         // A paused run the user is looking at was resumed automatically: follow it to its continuation.

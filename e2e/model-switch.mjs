@@ -114,13 +114,29 @@ const rowGeometry = () => view.evaluate(() => {
   return {
     height: Math.round(box.height),
     strays: [...row.children].filter((c) => c.matches('dialog, [role=status], p, .run-settings-note')).length,
-    chips: [...row.children].map((c) => `${c.className.split(' ')[0]}@${Math.round(c.getBoundingClientRect().left - box.left + row.scrollLeft)}`)
+    chips: [...row.children].map((c) => `${c.className.split(' ')[0]}@${Math.round(c.getBoundingClientRect().left - box.left + row.scrollLeft)}`),
+    names: [...row.children].map((c) => c.getAttribute('data-testid') || c.querySelector('[data-testid]')?.getAttribute('data-testid') || c.className.split(' ')[0]),
+    // What a failure needs to say which chip went and why the height moved (a horizontal scrollbar is 12 px).
+    detail: {
+      children: [...row.children].map((c) => `${c.getAttribute('data-testid') || c.querySelector('[data-testid]')?.getAttribute('data-testid') || c.className.split(' ')[0]} "${(c.textContent || '').trim().slice(0, 50)}" w${Math.round(c.getBoundingClientRect().width)}`),
+      scrollWidth: row.scrollWidth,
+      clientWidth: row.clientWidth,
+      offsetHeight: row.offsetHeight,
+      clientHeight: row.clientHeight,
+      scrollbar: row.offsetHeight - row.clientHeight > 0,
+      layout: document.querySelector('.run-body')?.getAttribute('data-layout'),
+      dock: document.querySelector('.run-body')?.getAttribute('data-dock'),
+      viewport: `${innerWidth}x${innerHeight}`
+    }
   }
 })
 /**
- * The row's geometry once it has stopped changing. A window resize reaches the chip folding through a ResizeObserver a
- * frame or more later, so a sample taken right after setContentSize can still show the previous width's layout
- * (CI 2026-12-08, first 1024 dark pass: 40 px / 4 chips before, 28 px / 3 chips after). Two equal samples 250 ms apart.
+ * The row's geometry once it has stopped changing: two equal samples 250 ms apart (a resize reaches the chip folding a frame
+ * later). Waiting does not hide a real difference: the 2026-12-08 CI failure (40 px / 4 chips before, 28 px / 3 chips after)
+ * was stable for as long as it was watched. The cause was a product bug, not timing: a window that learned of the run from
+ * a trailing event first held a placeholder summary (no `quick`, `team`, `rootEffort`, `permissionMode`), so it drew a team
+ * run's canvas layout, a Goal chip and Permission "Auto" until a model change brought the full summary
+ * (fillSummary now adopts those fields; reproduced under CPU load, `E2E_ROW_TRACE=1` prints both samples with each chip).
  */
 async function settledRowGeometry() {
   let last = JSON.stringify(await rowGeometry())
@@ -223,7 +239,9 @@ try {
       check((await view.locator('[data-testid=live-model-change]').getAttribute('title')).includes(next), `${kind} applied selection ${width} ${theme}`)
       check(await view.locator('[data-testid=live-model-change]').evaluate((el) => el === document.activeElement), `${kind} returns keyboard focus ${width} ${theme}`)
       const rowAfter = await settledRowGeometry()
-      check(rowAfter.height === rowBefore.height && rowAfter.strays === 0, `${kind} (a) the settings row keeps its height and holds only chips after a model change ${width} ${theme}`, `${JSON.stringify(rowBefore)} -> ${JSON.stringify(rowAfter)}`)
+      if (process.env.E2E_ROW_TRACE) log(`ROWTRACE ${kind} ${width} ${theme} ${JSON.stringify(rowBefore)} -> ${JSON.stringify(rowAfter)}`)
+      // The same chips in the same order (a model change may not drop or add one), not only the same height.
+      check(rowAfter.height === rowBefore.height && rowAfter.strays === 0 && rowAfter.names.join() === rowBefore.names.join(), `${kind} (a) the settings row keeps its height and holds only chips after a model change ${width} ${theme}`, `${JSON.stringify(rowBefore)} -> ${JSON.stringify(rowAfter)}`)
       const persisted = await page.evaluate((id) => window.orgai.runs.get(id), run.id)
       check(persisted.summary.modelSelection.model === next && persisted.transcript.length > 0, `${kind} persists model and transcript ${width} ${theme}`)
       check((await draft.inputValue()) === 'Keep this unsent message while changing models.', `${kind} retains unsent draft ${width} ${theme}`)
