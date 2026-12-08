@@ -1,4 +1,4 @@
-// CI dependency audit gate: `npm audit --audit-level=high` minus ONE owner-approved, time-limited exemption.
+// CI dependency audit gate: `npm audit --audit-level=high` minus the owner-approved, time-limited exemptions in EXEMPT.
 //
 //   node scripts/audit-gate.mjs
 //
@@ -8,14 +8,14 @@
 //
 // Changing EXEMPT, an entry's review date or this script's rules needs a new owner decision and Reviewer sign-off.
 //
-// To remove the exemption: delete the entry from EXEMPT (and, once nothing is exempt, this script can go back to a plain
+// To remove an exemption: delete its entry from EXEMPT (and, once nothing is exempt, this script can go back to a plain
 // `npm audit --audit-level=high --ignore-scripts` in .github/workflows/ci.yml).
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { npmInvocation } from './build-npm-package.mjs'
 
-/** Owner decision 2026-11-17. Exactly one advisory; nothing else may be added without a new owner decision. */
+/** Owner decisions 2026-11-17 and 2026-12-08. Exactly these two advisories; nothing else may be added without a new owner decision. */
 export const EXEMPT = [
   {
     id: 'GHSA-fc5q-39xc-vjpf',
@@ -24,6 +24,14 @@ export const EXEMPT = [
       'picomatch ReDoS (single-branch repeated extglobs): no patched release exists (4.0.7 is the latest); reachable only through dev and build dependencies (npm audit --omit=dev reports 0 vulnerabilities)',
     added: '2026-11-17',
     review: '2026-12-17'
+  },
+  {
+    id: 'GHSA-2756-j7rr-9464',
+    package: 'unzipper',
+    reason:
+      'unzipper Zip Slip (<= 0.12.3) via exceljs 4.4.0 (latest, pins unzipper ^0.10.11; an override to 0.12.5 breaks the CLI build); unzipper is required only by exceljs stream/xlsx/workbook-reader.js (unzip.Parse), and OrgAI reads xlsx only through workbook.xlsx.load (JSZip) behind zipGuard and never uses stream.xlsx, WorkbookReader or unzipper directly',
+    added: '2026-12-08',
+    review: '2027-01-08'
   }
 ]
 
