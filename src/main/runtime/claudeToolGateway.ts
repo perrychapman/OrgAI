@@ -21,11 +21,75 @@ export type GatewayFailureReason =
   | 'response-invalid' | 'response-too-large' | 'unknown-tool-alias'
   | 'upstream-dropped' | 'event-invalid' | 'event-too-large' | 'event-incomplete'
   | 'internal'
-export interface GatewayFailure { phase: GatewayFailurePhase; reason: GatewayFailureReason; status?: number }
+/** Which route a request used (from the gateway's own route allowlist, never the raw path). */
+export type GatewayRouteKind = 'messages' | 'count_tokens' | 'responses' | 'compact'
+/** A Node network error code from a fixed allowlist; every TLS / certificate code is `tls`, any other code `other`. */
+export type GatewayErrorCode = 'ECONNRESET' | 'ETIMEDOUT' | 'ECONNREFUSED' | 'ENOTFOUND' | 'EPIPE' | 'EAI_AGAIN'
+  | 'EHOSTUNREACH' | 'ENETUNREACH' | 'ECONNABORTED' | 'tls' | 'other'
+export interface GatewayFailure {
+  phase: GatewayFailurePhase
+  reason: GatewayFailureReason
+  status?: number
+  /** Milliseconds from the request reaching the gateway to the failure. */
+  elapsedMs: number
+  /** The underlying Node error's code, classified; absent when the failure was not a Node error. */
+  code?: GatewayErrorCode
+  route: GatewayRouteKind
+}
+
+const NETWORK_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNABORTED'])
+const TLS_CODES: ReadonlySet<string> = new Set([
+  'EPROTO', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID'
+])
+
+/** The fixed-value code of a Node error: an allowlisted network code, `tls`, `other`, or undefined when it has none. */
+export function gatewayErrorCode(error: unknown): GatewayErrorCode | undefined {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  if (typeof code !== 'string' || !code) return undefined
+  if (NETWORK_CODES.has(code)) return code as GatewayErrorCode
+  if (TLS_CODES.has(code) || /^(?:CERT_|ERR_TLS_|ERR_SSL_)/.test(code)) return 'tls'
+  return 'other'
+}
+
+/** Route kind of an allowlisted route suffix (path only; the query is ignored). */
+function routeKind(suffix: string): GatewayRouteKind {
+  const path = suffix.split('?')[0] ?? ''
+  if (path.endsWith('/count_tokens')) return 'count_tokens'
+  if (path.endsWith('/compact')) return 'compact'
+  return path.startsWith('responses') ? 'responses' : 'messages'
+}
+
+/**
+ * Upstream error types relayed to the SDK as they are (Anthropic's error vocabulary): the CLI chooses its retry and
+ * its error code by them. Any other value becomes `api_error`. The upstream's message text is never relayed.
+ */
+export const RELAYED_ERROR_TYPES: ReadonlySet<string> = new Set([
+  'overloaded_error', 'rate_limit_error', 'authentication_error', 'permission_error', 'invalid_request_error',
+  'not_found_error', 'request_too_large', 'timeout_error', 'api_error'
+])
+/** The allowlisted `error.type` of an upstream error object, else `api_error`. */
+export function relayedErrorType(value: unknown): string {
+  const type = record(value) && record(value.error) ? value.error.type : undefined
+  return typeof type === 'string' && RELAYED_ERROR_TYPES.has(type) ? type : 'api_error'
+}
+/** Bytes of a non-2xx upstream body read to find its error type; a longer body is not parsed. */
+const ERROR_BODY_LIMIT = 64 * 1024
 
 /** A classified gateway failure; its message is fixed text. */
 export class GatewayFault extends Error {
-  constructor(readonly reason: GatewayFailureReason, message = 'Provider gateway request failed.') { super(message) }
+  constructor(readonly reason: GatewayFailureReason, message = 'Provider gateway request failed.', readonly code?: GatewayErrorCode) { super(message) }
+}
+
+/** What the agent gets for a failure before any response header was sent: status, error type and fixed text per cause. */
+export function preHeaderAnswer(reason: GatewayFailureReason): { status: number; type: string; message: string } {
+  switch (reason) {
+    case 'upstream-timeout': return { status: 504, type: 'timeout_error', message: 'OrgAI provider gateway: the proxy did not answer in time.' }
+    case 'upstream-unreachable': return { status: 502, type: 'api_error', message: 'OrgAI provider gateway: the proxy could not be reached or closed the connection.' }
+    case 'request-too-large': return { status: 413, type: 'request_too_large', message: 'OrgAI provider gateway: the request is larger than the 32 MB limit.' }
+    case 'request-invalid': return { status: 400, type: 'invalid_request_error', message: 'OrgAI provider gateway: the request is not valid JSON or has invalid tools.' }
+    default: return { status: 502, type: 'api_error', message: `OrgAI provider gateway: the proxy's response could not be relayed (${reason}).` }
+  }
 }
 /** The SDK side went away: nothing to report and nobody to answer. */
 class ClientGone extends Error {}
@@ -88,7 +152,10 @@ export function gatewayFailureLogger(log: (line: string) => void, opts: { perMin
     }
     if (logged >= perMinute) { suppressed++; return }
     logged++
-    log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${info.reason}${info.status !== undefined ? `, HTTP ${info.status}` : ''}). The agent sees this request fail with a provider error.`)
+    // Fixed values only: never the upstream address, headers, bodies or error text.
+    const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code].filter(Boolean).join(', ')
+    const elapsed = Number.isFinite(info.elapsedMs) ? Math.max(0, Math.round(info.elapsedMs)) : 0
+    log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${detail}) on ${info.route} after ${elapsed} ms. The agent sees this request fail with a provider error.`)
   }
 }
 
@@ -145,7 +212,7 @@ export class ProviderToolNames {
  */
 export function canonicalToolResponse(value: unknown, names: ReadonlyMap<string, string>): unknown {
   if (!record(value)) return value
-  if (value.type === 'error') return { type: 'error', error: { type: 'api_error', message: 'Provider request failed.' } }
+  if (value.type === 'error') return { type: 'error', error: { type: relayedErrorType(value), message: 'Provider request failed.' } }
   if (value.type === 'tool_use') {
     if (typeof value.name !== 'string') throw new GatewayFault('response-invalid', 'Unknown provider tool name.')
     const name = names.get(value.name)
@@ -236,7 +303,7 @@ async function* guardedSource(source: AsyncIterable<Uint8Array>, touch: () => vo
   try {
     while (true) {
       let next: IteratorResult<Uint8Array>
-      try { next = await iterator.next() } catch { throw new GatewayFault(reason(), 'Provider stream failed.') }
+      try { next = await iterator.next() } catch (error) { throw new GatewayFault(reason(), 'Provider stream failed.', gatewayErrorCode(error)) }
       if (next.done) return
       touch()
       yield next.value
@@ -347,7 +414,7 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
   const upstream = new URL(upstreamBase)
   if (!['https:', 'http:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Invalid provider gateway upstream URL.')
   const limits = { ...DEFAULT_LIMITS, ...options.limits }
-  const report = (info: GatewayFailure): void => { try { options.onFailure?.(info) } catch { /* diagnostics never break the relay */ } }
+  const notify = (info: GatewayFailure): void => { try { options.onFailure?.(info) } catch { /* diagnostics never break the relay */ } }
   // Idle pooled sockets close before a typical proxy's 5 s keep-alive; an active request is never cut by this timeout.
   const agents: UpstreamAgents = {
     http: new HttpAgent({ keepAlive: true, timeout: limits.upstreamFreeSocketMs }),
@@ -363,6 +430,12 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     if (!path.startsWith(prefix)) { response.writeHead(403, { connection: 'close' }).end(); return }
     const suffix = path.slice(prefix.length)
     if (request.method !== 'POST' || !protocol.route.test(suffix)) { response.writeHead(404, { connection: 'close' }).end(); return }
+    const startedAt = Date.now()
+    const route = routeKind(suffix)
+    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code'>): void => notify({
+      phase: info.phase, reason: info.reason, ...(info.status !== undefined ? { status: info.status } : {}),
+      elapsedMs: Date.now() - startedAt, ...(info.code !== undefined ? { code: info.code } : {}), route
+    })
     const abort = new AbortController()
     let timedOut = false
     let clientGone = false
@@ -399,7 +472,7 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       try {
         // upstreamCall drops `outgoing.bytes` once the request is written (or has failed).
         result = await upstreamCall(new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix), headers, outgoing, abort.signal, agents, limits.staleSocketRetryWindowMs)
-      } catch { throw new GatewayFault(timedOut ? 'upstream-timeout' : 'upstream-unreachable') }
+      } catch (error) { throw new GatewayFault(timedOut ? 'upstream-timeout' : 'upstream-unreachable', undefined, gatewayErrorCode(error)) }
       idle.refresh()
       phase = 'upstream-status'
       const status = result.statusCode ?? 502
@@ -414,9 +487,13 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
         if (typeof value === 'string' && value) response.setHeader(name, value)
       }
       if (!ok) {
+        // Only the error type is read from the body (bounded; a non-JSON page such as a CDN's 524 gives api_error).
+        let errorType = 'api_error'
+        try { errorType = relayedErrorType(JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large'))) } catch { /* fixed type */ }
         result.destroy()
+        if (clientGone) { response.destroy(); return }
         report({ phase, reason: 'upstream-http-error', status })
-        response.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: `Provider request failed (HTTP ${status}).` } }))
+        response.end(JSON.stringify({ type: 'error', error: { type: errorType, message: `Provider request failed (HTTP ${status}).` } }))
         return
       }
       phase = 'stream'
@@ -437,10 +514,13 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       if (clientGone || error instanceof ClientGone) { response.destroy(); return }
       const reason: GatewayFailureReason = error instanceof GatewayFault ? error.reason
         : timedOut ? 'upstream-timeout' : phase === 'stream' ? 'response-invalid' : 'internal'
-      report({ phase, reason })
+      // An own-timeout abort carries no network cause worth naming.
+      const code = error instanceof GatewayFault && !timedOut ? error.code : undefined
+      report({ phase, reason, code })
       // Never reflect credentials, request content or upstream addresses in SDK-visible errors: fixed text only.
       if (!response.headersSent) {
-        response.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: `Provider tool gateway request failed (${reason}).` } }))
+        const answer = preHeaderAnswer(reason)
+        response.writeHead(answer.status, { 'content-type': 'application/json' }).end(JSON.stringify({ type: 'error', error: { type: answer.type, message: answer.message } }))
       } else if (completed && !response.destroyed && !response.writableEnded) {
         // The answer was relayed whole (message_stop went out): an error frame after it would only confuse the client.
         response.end()

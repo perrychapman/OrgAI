@@ -231,6 +231,40 @@ export function scrubAuthDetail(text: string): string {
     .slice(0, AUTH_FAILURE_MAX_CHARS)
 }
 
+// ---------- Proxy connection errors ----------
+
+/**
+ * How the Claude Code CLI words a lost connection to its base URL: "API Error: Connection dropped (ECONNRESET). Check
+ * the gateway set in ANTHROPIC_BASE_URL, then try again.", "Connection lost before a response was produced",
+ * "Connection lost mid-response". Anchored at the start (after an optional "API Error:"), or "API Error:" at the start
+ * with the CLI's own closing hint at the end; trusted only when the adapter reports the message as an error (`isError`).
+ */
+const CONNECTION_ERROR_LEAD = /^(?:api error:\s*)?(?:connection dropped \([^()\n]{1,40}\)|connection lost before a response was produced|connection lost mid-response)/i
+const CONNECTION_ERROR_HINT = /^api error:[^\n]{0,200}check the gateway set in anthropic_base_url, then try again\.?$/i
+/** Longer text is a model's own answer (the CLI's messages are one short line). */
+const CONNECTION_ERROR_MAX_CHARS = 400
+
+/**
+ * True when an errored message is the CLI's connection-error text rather than a reply. Vendor-neutral: the adapter
+ * passes the message text and whether its SDK flagged the message as an error (Claude: an assistant `error` code or a
+ * result with `is_error`). Without `isError` it is never true, so a reply that quotes the wording is left alone.
+ */
+export function isProviderConnectionError(input: { text?: string | null; isError?: boolean }): boolean {
+  if (!input.isError) return false
+  const text = (input.text ?? '').trim()
+  if (!text || text.length > CONNECTION_ERROR_MAX_CHARS || text.includes('\n')) return false
+  return CONNECTION_ERROR_LEAD.test(text) || CONNECTION_ERROR_HINT.test(text)
+}
+
+/**
+ * Transcript text for a connection error on a proxy connection, in place of the CLI's hint (which names an environment
+ * variable the user never set: on a proxy connection it points at OrgAI's own gateway). Names the connection.
+ */
+export function providerConnectionErrorMessage(name?: string): string {
+  const label = snippet(name, 60)
+  return `The proxy connection ${label ? `${label} ` : ''}dropped the response. OrgAI retries this by itself; if it keeps happening, check the proxy or the network in front of it.`
+}
+
 /**
  * The one-line run error for an authentication failure on `connection`. It names the connection and says where
  * to fix it. Never includes the raw provider text (it may echo a key fragment).

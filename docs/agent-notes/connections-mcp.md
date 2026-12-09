@@ -66,6 +66,41 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     `Proxy gateway failure in relaying the proxy's response (upstream-dropped). The agent sees this request fail with a provider error.`
     and, at the next failure after a full minute, `Proxy gateway: N more failures in the minute before were not logged.`
     Upstream non-2xx replies are logged with their status (`upstream-http-error, HTTP 529`).
+  - Issue #74 follow-ups (2026-12-08, `claudeToolGateway.test.ts`, `activity.test.ts`, `claudeConnectionError.test.ts`,
+    loopback fakes and fake SDK events only):
+    - Error types: an upstream in-stream `type: "error"` event and a non-2xx JSON body keep `error.type` when it is in
+      `RELAYED_ERROR_TYPES` (overloaded_error, rate_limit_error, authentication_error, permission_error,
+      invalid_request_error, not_found_error, request_too_large, timeout_error, api_error); anything else, a non-JSON
+      body (a CDN's HTML 524 page) or a body over 64 KB gives `api_error`. The message stays fixed
+      (`Provider request failed.` in-stream, `Provider request failed (HTTP <status>).` for non-2xx); upstream text is
+      never relayed. Status and `retry-after` pass through unchanged (529, 503, 524, 429 tested). Auth: a relayed
+      `authentication_error` is what a direct connection would show; it is not newly spoofable by a model (only the
+      proxy writes error events) and `isAuthFailure` / `authFailureFrom` are unchanged (tested).
+    - Failures before any response header: upstream timeout 504 `timeout_error` "OrgAI provider gateway: the proxy did
+      not answer in time."; unreachable or reset 502 `api_error` "... the proxy could not be reached or closed the
+      connection."; request over 32 MB 413 `request_too_large` "... the request is larger than the 32 MB limit.";
+      invalid request JSON or tools 400 `invalid_request_error` "... the request is not valid JSON or has invalid
+      tools."; anything else 502 `api_error` "... the proxy's response could not be relayed (<reason>)." (`preHeaderAnswer`).
+      How the CLI retries each status and error type is unverified live (OrgAI's own `apiErrorFrom` treats 504 / 502
+      as transient and 400 / 413 as lasting).
+    - `onFailure` also carries `elapsedMs` (from the request reaching the gateway), `route` (`messages`,
+      `count_tokens`, `responses`, `compact`) and `code` (Node error code from a fixed allowlist: ECONNRESET,
+      ETIMEDOUT, ECONNREFUSED, ENOTFOUND, EPIPE, EAI_AGAIN, EHOSTUNREACH, ENETUNREACH, ECONNABORTED; TLS and
+      certificate codes as `tls`; any other `other`; absent for the gateway's own timeout). Line, e.g.
+      `Proxy gateway failure in relaying the proxy's response (upstream-dropped, ECONNRESET) on messages after 61235 ms. The agent sees this request fail with a provider error.`
+      Main log: no extra hook was needed. The adapters' `this.log('warn', ...)` is a run `log` event, and
+      `logRunEvent` (`src/main/log.ts`) already writes every warn/error run log to main.log as `run <id>: <line>`.
+    - Transcript wording (Claude, proxy sessions only): an assistant message the SDK flagged with `error` whose text is
+      the CLI's connection-error wording (`isProviderConnectionError` in activity.ts: anchored at "Connection dropped
+      (...)", "Connection lost before a response was produced", "Connection lost mid-response" after an optional
+      "API Error:", or "API Error: ... Check the gateway set in ANTHROPIC_BASE_URL, then try again."; one line, at most
+      400 characters) is shown as a harness system line for the root or the report:
+      `The proxy connection <name> dropped the response. OrgAI retries this by itself; if it keeps happening, check the proxy or the network in front of it.`
+      A failed report's summary with that text reads the same. The CLI's text goes to the run log (and main.log) only,
+      redacted (`Provider connection error[ for <agent id>]: ...`). The SDK message is not changed, so
+      `apiErrorFrom` and the retry see the same error code and result (tested). The CLI's exact strings come from the
+      issue's report; they were not found in the installed SDK package (the CLI is a native binary), so a wording
+      change in a CLI update would show the CLI's text again (no harm beyond that).
   Unverified live: the user's LiteLLM deployment, the CLI's handling of the error event, and resets produced by
   LiteLLM itself or the network between the gateway and the proxy (those now log `upstream-dropped`).
 
