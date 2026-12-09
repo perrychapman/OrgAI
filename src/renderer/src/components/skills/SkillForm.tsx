@@ -145,7 +145,6 @@ export default function SkillForm({
         open
         onClose={() => void requestClose()}
         title={editing ? `Edit ${editing.spec.name}` : 'New skill'}
-        description="A skill is instructions an agent loads when its description matches the task."
         size="lg"
         testId="skill-form"
         footer={
@@ -186,7 +185,7 @@ export default function SkillForm({
             onBlur={() => touch('name')}
           />
           <span id={`${base}-name-msg`} className={show('name') ? 'field-error' : 'hint'}>
-            {show('name') ?? 'Lowercase letters, numbers and hyphens, like api-design.'}
+            {show('name') ?? 'Lowercase letters, numbers and hyphens.'}
           </span>
         </div>
         <div className="field mcp-field">
@@ -202,7 +201,7 @@ export default function SkillForm({
             onBlur={() => touch('description')}
           />
           <span id={`${base}-desc-msg`} className={show('description') ? 'field-error' : 'hint'}>
-            {show('description') ?? `When to use it, in one or two sentences (${description.length} of ${SKILL_DESCRIPTION_MAX}).`}
+            {show('description') ?? `When to use it (${description.length} of ${SKILL_DESCRIPTION_MAX}).`}
           </span>
         </div>
         <div className="field mcp-field">

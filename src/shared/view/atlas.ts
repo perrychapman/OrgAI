@@ -126,7 +126,7 @@ export interface AtlasSurface {
   id: AtlasSurfaceId
   /** The surface's own name as the UI shows it. */
   label: string
-  /** Breadcrumb from the top, ending with `label`, e.g. ['App settings', 'General', 'Appearance']. */
+  /** Breadcrumb from the top, ending with `label`, e.g. ['Settings', 'App', 'Appearance']. */
   path: readonly string[]
   kind: AtlasSurfaceKind
   scope: AtlasScope
@@ -233,7 +233,7 @@ export const PROJECT_SETTINGS_SECTIONS = {
   engagementPlan: 'settings-section-engagement-plan',
   /** General > Context notes (engagements only). */
   contextNotes: 'settings-section-context-notes',
-  /** Maintenance pane (the Dashboard tile's "N branches waiting" chip). */
+  /** Maintenance pane (the Home tile's "N branches waiting" chip). */
   maintenance: 'settings-section-maintenance'
 } as const
 export type ProjectSettingsSection = (typeof PROJECT_SETTINGS_SECTIONS)[keyof typeof PROJECT_SETTINGS_SECTIONS]
@@ -288,35 +288,36 @@ export function appPaneForSection(id: string): AppSettingsPane | undefined {
 
 // ---------- Surfaces ----------
 
-const APP = 'App settings'
+const APP = ['Settings', 'App'] as const
+const PRJ_SETTINGS = ['Project', 'Settings'] as const // the renderer swaps the first element for the project's name
 const PROJ = 'Project'
 
 export const ATLAS_SURFACES: readonly AtlasSurface[] = [
-  // ----- Dashboard and New project -----
+  // ----- Home and New project -----
   {
     id: 'dashboard',
-    label: 'Dashboard',
-    path: ['Dashboard'],
+    label: 'Home',
+    path: ['Home'],
     kind: 'view',
     scope: 'app',
     summary: 'See what needs you, running and paused runs, what happened since you last looked and every project at a glance. Open, delete or start a project from here.',
-    reach: [{ via: 'sidebar', label: 'Dashboard' }],
+    reach: [{ via: 'sidebar', label: 'Home' }],
     testIds: ['dashboard-hero', 'dash-projects', 'project-tile', 'dash-usage', 'dash-cost', 'dash-connections']
   },
   {
     id: 'dashboard-needs-you',
-    label: 'Needs you',
-    path: ['Dashboard', 'Needs you'],
+    label: 'Waiting on you',
+    path: ['Home', 'Waiting on you'],
     kind: 'section',
     scope: 'app',
-    summary: 'The decisions waiting on you across projects, plus running, paused and recently ended runs. A row opens the run and its card.',
-    reach: [{ via: 'sidebar', label: 'Dashboard' }],
-    testIds: ['dash-needs-you', 'dash-needs-row', 'dash-running', 'dash-since', 'dash-paused']
+    summary: 'The decisions waiting on you across projects, first on the Home; Working now lists live runs and Pick up where you left off lists paused, ended and recent runs. A row opens the run and its card.',
+    reach: [{ via: 'sidebar', label: 'Home' }],
+    testIds: ['dash-needs-you', 'dash-needs-row', 'dash-now', 'dash-running-row', 'dash-resume', 'dash-resume-row']
   },
   {
     id: 'dashboard-new-project',
     label: 'New project',
-    path: ['Dashboard', 'New project'],
+    path: ['Home', 'New project'],
     kind: 'dialog',
     scope: 'app',
     summary: 'Create a project from a folder. Choose Code or Engagement, name it, pick the folder, and choose how the team is set up (setup interview, found agents, a template or the default chart).',
@@ -330,7 +331,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'dashboard-new-project-github',
     label: 'From GitHub',
-    path: ['Dashboard', 'New project', 'From GitHub'],
+    path: ['Home', 'New project', 'From GitHub'],
     kind: 'section',
     scope: 'app',
     summary: 'Clone, or fork and clone, a repository by address into a folder you choose, then continue creating the project. Code projects only.',
@@ -340,7 +341,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'dashboard-new-project-template',
     label: 'Start from a template',
-    path: ['Dashboard', 'New project', 'Start from a template'],
+    path: ['Home', 'New project', 'Start from a template'],
     kind: 'section',
     scope: 'app',
     summary: 'Give the new project a saved team template instead of the default chart or the setup interview.',
@@ -350,7 +351,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'dashboard-new-project-import',
     label: 'Import found agents',
-    path: ['Dashboard', 'New project', 'Import found agents'],
+    path: ['Home', 'New project', 'Import found agents'],
     kind: 'section',
     scope: 'app',
     summary: 'When the folder already holds agent definitions from other tools, choose to import them, run the setup interview or keep the default chart. Import opens a review after the project is created.',
@@ -418,7 +419,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: ['Sidebar'],
     kind: 'view',
     scope: 'app',
-    summary: 'Navigate to the Dashboard, the Assistants and your projects, with their open runs. It collapses to a narrow rail and can be resized.',
+    summary: 'Navigate to the Home, the Assistants and your projects, with their open runs. It collapses to a narrow rail and can be resized.',
     reach: [{ via: 'menu', action: 'toggle-sidebar' }, { via: 'shortcut', label: 'Ctrl/Cmd+B' }],
     testIds: ['sidebar-toggle', 'sidebar-resize', 'nav-project', 'nav-assistant', 'app-settings-button']
   },
@@ -518,12 +519,12 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'project-outputs',
-    label: 'Outputs',
-    path: [PROJ, 'Outputs'],
+    label: 'Files',
+    path: [PROJ, 'Files'],
     kind: 'tab',
     scope: 'project',
     summary: 'Documents, spreadsheets, diagrams and files the agents produced, shown here as a list with a preview. Open, save or remove one from its actions.',
-    reach: [{ via: 'tab', label: 'Outputs' }],
+    reach: [{ via: 'tab', label: 'Files' }],
     testIds: ['tab-outputs', 'outputs-search', 'outputs-list', 'output-row']
   },
   {
@@ -644,8 +645,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   // ----- Project settings -----
   {
     id: 'project-settings-general',
-    label: 'General',
-    path: [PROJ, 'Settings', 'General'],
+    label: 'Basics',
+    path: [...PRJ_SETTINGS, 'Basics'],
     kind: 'pane',
     scope: 'project',
     summary: 'The project\'s name, client or case, working directory and brief, plus its connection. Engagements add the plan and context notes.',
@@ -660,7 +661,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-connection',
     label: 'Connection',
-    path: [PROJ, 'Settings', 'General', 'Connection'],
+    path: [...PRJ_SETTINGS, 'Basics', 'Connection'],
     kind: 'section',
     scope: 'project',
     summary: 'Choose the default connection for this project\'s roles and see the models its roles use; a role can run on another connection through Runs on in the Team tab.',
@@ -671,7 +672,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-engagement-plan',
     label: 'Engagement plan',
-    path: [PROJ, 'Settings', 'General', 'Engagement plan'],
+    path: [...PRJ_SETTINGS, 'Basics', 'Engagement plan'],
     kind: 'section',
     scope: 'engagement',
     summary: 'Read and edit the engagement plan agents receive in their prompts, or start the setup interview again. Engagements only.',
@@ -681,7 +682,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-context-notes',
     label: 'Context notes',
-    path: [PROJ, 'Settings', 'General', 'Context notes'],
+    path: [...PRJ_SETTINGS, 'Basics', 'Context notes'],
     kind: 'section',
     scope: 'engagement',
     summary: 'See a count of the recorded knowledge, open the Knowledge tab and choose whether known items are added to what agents receive. Engagements only.',
@@ -692,7 +693,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-permissions',
     label: 'Permissions',
-    path: [PROJ, 'Settings', 'Permissions'],
+    path: [...PRJ_SETTINGS, 'Permissions'],
     kind: 'pane',
     scope: 'project',
     summary: 'How much the agents may do without asking: permission mode, worktree isolation, merge review, run messaging and automatic continues.',
@@ -710,7 +711,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-allowed-folders',
     label: 'Allowed folders',
-    path: [PROJ, 'Settings', 'Permissions', 'Allowed folders'],
+    path: [...PRJ_SETTINGS, 'Permissions', 'Allowed folders'],
     kind: 'section',
     scope: 'project',
     summary: 'Extra folders agents may read and edit like the project folder.',
@@ -721,7 +722,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-reference-folders',
     label: 'Reference folders',
-    path: [PROJ, 'Settings', 'Permissions', 'Reference folders'],
+    path: [...PRJ_SETTINGS, 'Permissions', 'Reference folders'],
     kind: 'section',
     scope: 'project',
     summary: 'Folders agents may read but not change, such as client material.',
@@ -731,7 +732,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-rules',
     label: 'Saved permission rules',
-    path: [PROJ, 'Settings', 'Permissions', 'Saved permission rules'],
+    path: [...PRJ_SETTINGS, 'Permissions', 'Saved permission rules'],
     kind: 'section',
     scope: 'project',
     summary: 'Review, add and remove the rules saved when you chose "Always allow for project", including rules OrgAI does not use.',
@@ -741,7 +742,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-folder-trust',
     label: 'Folder config trust',
-    path: [PROJ, 'Settings', 'Permissions', 'Folder config trust'],
+    path: [...PRJ_SETTINGS, 'Permissions', 'Folder config trust'],
     kind: 'section',
     scope: 'project',
     summary: 'Review the agent settings that came with the folder and allow or stop using them. Agents ignore them until you allow them.',
@@ -752,7 +753,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-team-assistant',
     label: 'Team assistant',
-    path: [PROJ, 'Settings', 'Permissions', 'Advanced', 'Team assistant'],
+    path: [...PRJ_SETTINGS, 'Permissions', 'Advanced', 'Team assistant'],
     kind: 'section',
     scope: 'project',
     summary: 'Choose whether the Team assistant is off, runs free checks or also asks the model for suggestions.',
@@ -762,8 +763,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'project-settings-limits',
-    label: 'Limits',
-    path: [PROJ, 'Settings', 'Limits'],
+    label: 'Spending limits',
+    path: [...PRJ_SETTINGS, 'Spending limits'],
     kind: 'pane',
     scope: 'project',
     summary: 'Caps for a run: estimated cost, how many runs to keep, subagent depth and concurrency, and the plan window share.',
@@ -779,7 +780,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'project-settings-plan-guard',
     label: 'Plan guard',
-    path: [PROJ, 'Settings', 'Limits', 'Advanced', 'Plan guard'],
+    path: [...PRJ_SETTINGS, 'Spending limits', 'Advanced', 'Plan guard'],
     kind: 'section',
     scope: 'project',
     summary: 'Automatic, on or off: move new deep-tier reports to the everyday tier when a subscription plan window is nearly used up.',
@@ -789,11 +790,11 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'project-settings-maintenance',
-    label: 'Maintenance',
-    path: [PROJ, 'Settings', 'Maintenance'],
+    label: 'Branches or Maintenance',
+    path: [...PRJ_SETTINGS, 'Branches or Maintenance'],
     kind: 'pane',
     scope: 'project',
-    summary: 'Refresh the architecture document, remove OrgAI files from the folder, forget an engagement, clear recorded knowledge or delete the project.',
+    summary: 'Branches for code projects, Maintenance for engagements: refresh the architecture document, remove OrgAI files from the folder, forget an engagement, clear recorded knowledge or delete the project.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.maintenance }],
     testIds: ['knowledge-clear', 'forget-confirm', 'maintenance-notice']
   },
@@ -802,10 +803,10 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general',
     label: 'General',
-    path: [APP, 'General'],
+    path: [...APP, 'General'],
     kind: 'pane',
     scope: 'app',
-    summary: 'Appearance, notifications, canvas style and the starting values for new projects; Advanced holds motion, assistant models and the orgai command.',
+    summary: 'Notifications and the starting values for new projects; On this computer holds the orgai command; Advanced holds the helper models.',
     reach: [
       { via: 'sidebar', label: 'App settings' },
       { via: 'menu', action: 'open-app-settings' },
@@ -816,7 +817,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-appearance',
     label: 'Appearance',
-    path: [APP, 'General', 'Appearance'],
+    path: [...APP, 'Appearance'],
     kind: 'section',
     scope: 'app',
     summary: 'Choose the theme (Dark, Light or System) and the accent colour.',
@@ -827,7 +828,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-notifications',
     label: 'Notifications',
-    path: [APP, 'General', 'Notifications'],
+    path: [...APP, 'General', 'Notifications'],
     kind: 'section',
     scope: 'app',
     summary: 'Turn desktop notifications on or off for runs that need attention or finish.',
@@ -838,7 +839,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-canvas',
     label: 'Canvas',
-    path: [APP, 'General', 'Canvas'],
+    path: [...APP, 'Appearance', 'Canvas'],
     kind: 'section',
     scope: 'app',
     summary: 'Pick how the org chart and live canvases look: background, layout, lines, how agents are drawn, accent tint and minimap, with a live sample.',
@@ -856,7 +857,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-new-projects',
     label: 'New projects',
-    path: [APP, 'General', 'New projects'],
+    path: [...APP, 'General', 'New projects'],
     kind: 'section',
     scope: 'app',
     summary: 'The permission mode new projects start with. Existing projects keep their own.',
@@ -867,7 +868,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-motion',
     label: 'Motion',
-    path: [APP, 'General', 'Advanced', 'Motion'],
+    path: [...APP, 'Appearance', 'Motion'],
     kind: 'section',
     scope: 'app',
     summary: 'Follow the system setting or always reduce motion.',
@@ -876,11 +877,11 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-general-assistant-models',
-    label: 'Assistant models',
-    path: [APP, 'General', 'Advanced', 'Assistant models'],
+    label: 'Helper models',
+    path: [...APP, 'General', 'Advanced', 'Helper models'],
     kind: 'section',
     scope: 'app',
-    summary: 'Choose the model tier for the setup interview, the MCP assistant, the Skill assistant and Chat.',
+    summary: 'Choose the model tier for the setup interview, the Tools helper model (MCP assistant), the Skills helper model (Skill assistant) and Chat.',
     reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.assistantModels }],
     settings: ['setupModel', 'mcpAssistModel', 'skillAssistModel', 'quickRunModel'],
     testIds: ['assistant-models-note', 'skill-assist-model-row', 'quick-run-model-row']
@@ -888,7 +889,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-general-new-projects-advanced',
     label: 'New projects (advanced)',
-    path: [APP, 'General', 'Advanced', 'New projects (advanced)'],
+    path: [...APP, 'General', 'Advanced', 'New projects (advanced)'],
     kind: 'section',
     scope: 'app',
     summary: 'The starting model tier for a new project\'s orchestrator and for its reports.',
@@ -898,8 +899,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-general-terminal',
-    label: 'Terminal',
-    path: [APP, 'General', 'Advanced', 'Terminal'],
+    label: 'On this computer',
+    path: [...APP, 'General', 'On this computer'],
     kind: 'section',
     scope: 'app',
     summary: 'Install or update the orgai command with npm (orgai-cli, tag latest or next to match this app), copy the install command, cancel a running install, or remove the old command an older OrgAI app put on your PATH. The orgai command is a separate app with its own projects and settings.',
@@ -909,8 +910,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-connections',
-    label: 'Connections',
-    path: [APP, 'Connections'],
+    label: 'AI providers',
+    path: [...APP, 'AI providers'],
     kind: 'pane',
     scope: 'app',
     summary: 'Connect, test and disconnect providers, choose the one new projects use, and manage proxy connections. Advanced holds cost sources and model prices.',
@@ -924,7 +925,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-connections-proxies',
     label: 'Proxies',
-    path: [APP, 'Connections', 'Proxies'],
+    path: [...APP, 'AI providers', 'Proxies'],
     kind: 'section',
     scope: 'app',
     summary: 'Add, test, edit and remove proxy connections that serve models over your own gateway.',
@@ -934,7 +935,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-connections-costs',
     label: 'Costs',
-    path: [APP, 'Connections', 'Advanced', 'Costs'],
+    path: [...APP, 'AI providers', 'Advanced', 'Costs'],
     kind: 'section',
     scope: 'app',
     summary: 'Choose whether a community price list fills in prices for models with no built-in price.',
@@ -945,7 +946,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-connections-model-prices',
     label: 'Model prices',
-    path: [APP, 'Connections', 'Advanced', 'Model prices'],
+    path: [...APP, 'AI providers', 'Advanced', 'Model prices'],
     kind: 'section',
     scope: 'app',
     summary: 'Set your own per-model prices, which win over every other source.',
@@ -955,8 +956,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-connectors',
-    label: 'Connectors',
-    path: [APP, 'Connectors'],
+    label: 'Tools and services',
+    path: [...APP, 'Tools and services'],
     kind: 'pane',
     scope: 'app',
     summary: 'A gallery of services to sign in to or add, with search and filters, then your presets and custom servers.',
@@ -969,7 +970,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-connectors-custom',
     label: 'Custom servers',
-    path: [APP, 'Connectors', 'Custom servers'],
+    path: [...APP, 'Tools and services', 'Custom servers'],
     kind: 'section',
     scope: 'app',
     summary: 'Add, edit, test and remove your own MCP servers, or ask the MCP assistant to configure one.',
@@ -978,8 +979,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-skill-library',
-    label: 'Skill library',
-    path: [APP, 'Skill library'],
+    label: 'Skills',
+    path: [...APP, 'Skills'],
     kind: 'pane',
     scope: 'app',
     summary: 'The app-wide skills you can link into projects, with the projects and roles that use each.',
@@ -991,8 +992,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-kit',
-    label: 'Templates and kit',
-    path: [APP, 'Templates and kit'],
+    label: 'Templates',
+    path: [...APP, 'Templates'],
     kind: 'pane',
     scope: 'app',
     summary: 'Manage team templates and export or import a practice kit of skills, servers, presets and templates in one file.',
@@ -1002,7 +1003,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-kit-templates',
     label: 'Team templates',
-    path: [APP, 'Templates and kit', 'Team templates'],
+    path: [...APP, 'Templates', 'Team templates'],
     kind: 'section',
     scope: 'app',
     summary: 'The saved team templates you can apply to a project or start a project from.',
@@ -1011,8 +1012,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'app-settings-about',
-    label: 'About',
-    path: [APP, 'About'],
+    label: 'About and updates',
+    path: [...APP, 'About and updates'],
     kind: 'pane',
     scope: 'app',
     summary: 'The version, data folder and links.',
@@ -1036,7 +1037,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
       { via: 'shortcut', label: 'Ctrl/Cmd+Shift+N' }
     ],
     settings: ['quickRunModel'],
-    testIds: ['assistant-start-quick', 'assistant-instruction', 'assistant-start', 'chat-folder-input', 'chat-allow-edits']
+    testIds: ['assistant-start-quick', 'assistant-instruction', 'assistant-start', 'chat-folder-toggle', 'chat-allow-edits']
   },
   {
     id: 'mcp-assistant-start',
@@ -1068,7 +1069,8 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [PROJ, 'Live', 'Run strip'],
     kind: 'section',
     scope: 'run',
-    summary: 'Run tabs, one per conversation, with Interrupt, End session and Org retrospective for the shown run.',
+    summary:
+      'Run tabs, one per conversation, with Interrupt, an optional End session and Org retrospective for the shown run. Hiding the tab of an idle run with nothing pending ends its session too; a working run, or one waiting on a card, keeps going when hidden, and a tab stays when its session ends; sending continues the conversation.',
     reach: [
       { via: 'tab', label: 'Run tabs' },
       { via: 'menu', action: 'close-tab' },
@@ -1147,12 +1149,12 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   },
   {
     id: 'run-outputs',
-    label: 'Outputs',
-    path: [PROJ, 'Live', 'Side panel', 'Outputs'],
+    label: 'Files',
+    path: [PROJ, 'Live', 'Side panel', 'Files'],
     kind: 'tab',
     scope: 'run',
     summary: 'The documents, spreadsheets, diagrams and files this run produced, with an in-window preview.',
-    reach: [{ via: 'button', label: 'Outputs', on: 'run-side-panel' }],
+    reach: [{ via: 'button', label: 'Files', on: 'run-side-panel' }],
     testIds: ['side-tab-outputs', 'run-output-row', 'run-meta-outputs']
   },
   {
@@ -1246,7 +1248,7 @@ export function atlasSurface(id: AtlasSurfaceId): AtlasSurface {
   return BY_ID.get(id) as AtlasSurface
 }
 
-/** "App settings › General › Appearance" (the path joined with ' › '); the id itself for an id with no surface. */
+/** "Settings › App › Appearance" (the path joined with ' › '); the id itself for an id with no surface. */
 export function atlasPath(id: AtlasSurfaceId): string {
   const s = BY_ID.get(id)
   return s ? s.path.join(' › ') : id
@@ -1399,7 +1401,24 @@ export const APP_SETTING_DOCS: Readonly<Record<keyof AppSettings, AtlasSettingDo
     control: 'user'
   },
   // PLACEHOLDER (Schedules contract): the renderer engineer points this at the Schedules surface. Never proposable.
-  schedulesPaused: { summary: 'Pause every schedule at once. Nothing fires while it is on.', surface: 'schedules', control: 'user' }
+  schedulesPaused: { summary: 'Pause every schedule at once. Nothing fires while it is on.', surface: 'schedules', control: 'user' },
+  // The person's own name for the Home greeting. Never proposable and never sent to a model.
+  displayName: { summary: 'Your own name, shown only in the Home greeting. Optional, up to 40 characters, kept on this computer and never sent to a model.', surface: 'dashboard', control: 'user' },
+  // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). Surfaces move to the new settings pages when the renderer lands them.
+  playSound: { summary: 'Play a sound when something needs you. Off unless turned on.', surface: 'none', control: 'user' },
+  spendWarnPercent: { summary: 'Warn in the run (and the Inbox) when spending reaches this percent of a limit, for example 80. Off unless set.', surface: 'none', control: 'user' },
+  openAtLogin: { summary: 'Start OrgAI when you sign in to this computer. Off unless turned on.', surface: 'none', control: 'user' },
+  closeBehavior: { summary: 'What closing the last window does: quit (the default) or keep running in the background while runs or schedules are live.', surface: 'none', control: 'user' },
+  keepAwakeDuringRuns: { summary: 'Keep the computer from sleeping while a run is live. Off unless turned on.', surface: 'none', control: 'user' },
+  notifyNeedsMe: { summary: 'Older combined switch for "needs you" notifications; now only seeds the four below when they are missing.', surface: 'none', control: 'user' },
+  notifyApprovals: { summary: 'Notify when an agent needs approval (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyQuestions: { summary: 'Notify when a question, proposal or review is waiting (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyTurnEnded: { summary: 'Notify when a turn finishes and waits for your reply (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyUsageLimit: { summary: 'Notify when a run pauses at a usage limit (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyRunFailed: { summary: 'Notify when a run fails (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyRunFinished: { summary: 'Notify when a run finishes (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  notifyScheduleFindings: { summary: 'Notify when a scheduled run finds something (under the main notifications switch). On unless turned off.', surface: 'none', control: 'user' },
+  dateFormat: { summary: 'How dates are written in the app.', surface: 'none', control: 'user' }
 }
 
 export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDoc>> = {
@@ -1533,6 +1552,18 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
     control: 'user'
   },
   roles: { summary: 'The org chart\'s roles.', surface: 'project-team', control: 'user' },
+  // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). Surfaces move to the new settings pages when the renderer lands them.
+  maxDailyUsd: { summary: 'Most this project may spend in a day across all its runs and schedules. No cap unless set.', surface: 'none', control: 'user' },
+  maxMonthlyUsd: { summary: 'Most this project may spend in a calendar month across all its runs and schedules. No cap unless set.', surface: 'none', control: 'user' },
+  onSpendLimit: { summary: 'What a run does when the daily or monthly cap is reached: pause until the period resets (the default) or stop.', surface: 'none', control: 'user' },
+  maxAgentsPerRun: { summary: 'Most agents one run may start in total. No cap unless set.', surface: 'none', control: 'user' },
+  schedulesNearPlanLimit: { summary: 'Let scheduled runs start while the plan window is near its limit. Off unless turned on.', surface: 'none', control: 'user' },
+  mainBranch: { summary: 'The branch finished work merges into. The detected default branch unless set.', surface: 'none', control: 'user' },
+  requireTestsPass: { summary: 'Run the test command in a finished copy before merging it; a failure stops the merge. Off unless turned on.', surface: 'none', control: 'user' },
+  testCommand: { summary: 'The command that runs the tests for "Require tests to pass".', surface: 'none', control: 'user' },
+  askBeforeStrongerModel: { summary: 'Ask before automatic staffing moves work to a stronger model than the role\'s own. Off unless turned on.', surface: 'none', control: 'user' },
+  branchNamePattern: { summary: 'How OrgAI names the branches it creates for reports, for example orgai/{task}. Branches a provider names itself keep their names.', surface: 'none', control: 'user' },
+  keepFailedBranchesDays: { summary: 'Remove failed or discarded finished copies after this many days. Kept unless set.', surface: 'none', control: 'user' },
   mcpServers: {
     summary: 'The MCP servers and connected services this project\'s roles may use.',
     surface: 'project-team-catalog-connections',
@@ -1569,16 +1600,16 @@ export const MENU_ACTION_DOCS: Readonly<Record<MenuAction, string>> = {
   'show-history': 'View > History: shows the project\'s History tab.',
   'show-team': 'View > Team: shows the project\'s Team tab.',
   'show-project-settings': 'View > Project settings: shows the project\'s Settings tab.',
-  'open-app-settings': 'File > App settings: opens App settings on General.',
-  'open-connections': 'File > Connections: opens App settings on Connections.',
-  'open-connectors': 'File > Connectors: opens App settings on Connectors.',
-  'open-skill-library': 'File > Skill library: opens App settings on the Skill library.',
-  'open-about': 'Help > About OrgAI: opens App settings on About.',
+  'open-app-settings': 'File > App settings: opens Settings on General.',
+  'open-connections': 'File > Connections: opens Settings on AI providers.',
+  'open-connectors': 'File > Connectors: opens Settings on Tools and services.',
+  'open-skill-library': 'File > Skill library: opens Settings on Skills.',
+  'open-about': 'Help > About OrgAI: opens Settings on About and updates.',
   'toggle-sidebar': 'View > Toggle sidebar: collapses or expands the sidebar.',
   'toggle-hide-finished': 'View > Canvas > Hide finished agents: folds finished agents on the live canvas.',
   'canvas-fit': 'View > Canvas > Fit canvas: fits the canvas to the window.',
   'keyboard-shortcuts': 'Help > Keyboard shortcuts: opens the shortcuts dialog.',
-  'close-tab': 'File > Close tab: closes the shown run tab.',
+  'close-tab': 'File > Close tab: hides the shown run tab; an idle session with nothing pending ends with it (find it in History), a working one keeps going (reopen it from the sidebar or History).',
   'go-to-decision': 'Run > Go to decision: jumps to the open decision card.',
   'show-needs-you': 'Run > Show what needs you: opens the list of waiting decisions.',
   'toggle-conversation': 'View > Canvas > Show conversation: switches the run between canvas and conversation layout.',
@@ -1589,5 +1620,5 @@ export const MENU_ACTION_DOCS: Readonly<Record<MenuAction, string>> = {
   'ask-about-orgai': 'Help > Ask OrgAI about itself…: opens Chat ready for a question about the app.',
   'show-usage': 'View > Usage: opens the app-wide Usage page (every project and the assistants).',
   'show-schedules': 'View > Schedules: opens the Schedules page (recurring team and Chat runs).',
-  'check-for-updates': 'Help > Check for Updates… (the OrgAI menu on macOS): checks GitHub for a newer release and shows the result in App settings > About.'
+  'check-for-updates': 'Help > Check for Updates… (the OrgAI menu on macOS): checks GitHub for a newer release and shows the result in Settings > App > About and updates.'
 }

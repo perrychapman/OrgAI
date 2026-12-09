@@ -4,11 +4,11 @@
  * contract is StartRunInput.modelSelection / effort / permissionMode, RunSummary.rootEffort / permissionMode /
  * permissionModeChosen and runs:setPermissionMode (src/shared/types.ts). Nothing here changes project settings.
  */
-import type { ConnectionId, Effort, ModelTier, ModelRef, PermissionMode, Project, ProviderId, ProviderModel, RunSummary, StaffingGoal, StartRunInput } from '@shared/types'
+import type { ConnectionId, Effort, ModelTier, ModelRef, PermissionMode, PlanningMode, Project, ProviderId, ProviderModel, RunSummary, StaffingGoal, StartRunInput } from '@shared/types'
 import { EFFORTS, isPermissionMode, runPermissionModeChoices } from '@shared/types'
 import { adapterOnConnection, effortOptionsFor, modelFamily, projectConnection, resolveModelSetting, staffingGoalOf } from '@shared/defaults'
 import { showsGoalChoice } from './runGoal'
-import { PERMISSION_MODE_SHORT } from '@shared/view/settingsCopy'
+import { permissionTitle } from './permissionWords'
 import { PERMISSION_MODE_TRADEOFF } from '@shared/view/permissionCopy'
 
 // ---------- Effort ----------
@@ -17,7 +17,7 @@ import { PERMISSION_MODE_TRADEOFF } from '@shared/view/permissionCopy'
 export const EFFORT_LABEL: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
 
 /** The effort control's help line. */
-export const EFFORT_HELP = 'How hard the lead agent thinks. Higher is slower and costs more. Team members keep their own effort.'
+export const EFFORT_HELP = 'How hard the lead agent thinks. Higher is slower and costs more.'
 
 /** "Model default" when no effort is set: the adapter decides. */
 export const EFFORT_UNSET_LABEL = 'Model default'
@@ -147,9 +147,9 @@ export function permissionTone(mode: PermissionMode): 'danger' | 'warning' | nul
   return isPermissiveMode(mode) ? 'warning' : null
 }
 
-/** Short name for the chip ("Plan only"). */
+/** Plain name for the chip and notes ("Ask before risky actions"); the exact mode name is secondary (permissionWords). */
 export function permissionModeName(mode: PermissionMode): string {
-  return PERMISSION_MODE_SHORT[mode]
+  return permissionTitle(mode)
 }
 
 /** One line on what the mode does (the settings select's trade-off line). */
@@ -189,14 +189,14 @@ export function wideningCopy(from: PermissionMode, to: PermissionMode): { title:
   if (to === 'bypassPermissions') {
     return {
       title: 'Let this run act without asking?',
-      body: 'Bypass skips every permission prompt, including shell commands and edits outside the project. Nothing is checked. Use it only on a folder you can restore. Open approval cards stay open.',
+      body: 'Bypass skips every prompt and check, including shell commands and edits outside the project. Open cards still wait. Use it only on a folder you can restore.',
       confirmLabel: 'Use bypass for this run',
       danger: true
     }
   }
   return {
     title: `Switch this run to ${name}?`,
-    body: `${WIDENING_STOPS[to] || permissionModeHelp(to)} This applies to this run only (now ${permissionModeName(from)}). Open approval cards stay open.`,
+    body: `${WIDENING_STOPS[to] || permissionModeHelp(to)} This applies to this run only (now ${permissionModeName(from)}).`,
     confirmLabel: `Use ${name} for this run`,
     danger: false
   }
@@ -411,12 +411,44 @@ export function modeInForce(run: object, mode: PermissionMode): PermissionMode {
 export const RESET_TO_DEFAULT_LABEL = 'Use default'
 
 /** The model chip's help line (start page title, live picker footer): which agents the choice reaches. */
-export const MODEL_HELP_TEAM = 'Model for the lead agent. Roles set to inherit follow it; other team members keep the models set in the Team tab.'
+export const MODEL_HELP_TEAM = 'Model for the lead agent. Roles set to inherit follow it.'
 export const MODEL_HELP_ASK = 'Model for the assistant.'
-export const LIVE_MODEL_HELP_TEAM = 'Applies to this conversation’s lead agent. Roles set to inherit follow it; other team members keep the models set in the Team tab.'
-export const LIVE_MODEL_HELP_ASSISTANT = 'Applies to this conversation’s lead agent.'
+export const LIVE_MODEL_HELP_TEAM = 'Applies to the lead agent. Roles set to inherit follow it.'
+export const LIVE_MODEL_HELP_ASSISTANT = 'Applies to the lead agent.'
+
+// ---------- Planning ----------
+
+/** Friendly planning names. Never "Plan mode" or "Plan only": those mean the permission mode that forbids changes. */
+export const PLANNING_LABEL: Record<PlanningMode, string> = { quick: 'Quick plan', thorough: 'Plan first', approve: 'Plan first, then ask me' }
+
+/** One line per choice. */
+export const PLANNING_HELP: Record<PlanningMode, string> = {
+  quick: 'The lead plans as it starts working.',
+  thorough: 'The lead is asked to read the project first and write a detailed plan.',
+  approve: 'The lead is asked to only read until you approve its plan. Team members cannot start before that.'
+}
+
+/** The planning control's title line: it spends planning time, it does not change what the run may do. */
+export const PLANNING_NOTE = 'Planning time, not a permission: the run can still make changes once it starts.'
+
+/** RunMeta's fact chip text (null for quick or absent). */
+export function planningChipLabel(planning: PlanningMode | undefined): string | null {
+  if (planning === 'thorough') return 'Plan first'
+  if (planning === 'approve') return 'Plan first, approval'
+  return null
+}
+
+/** Team work runs only: hidden for Ask, the single assistant and anything setup-like (the start page shows no row there). */
+export function showsPlanningChoice(opts: { ask: boolean; canChooseMode: boolean }): boolean {
+  return opts.canChooseMode && !opts.ask
+}
 
 // ---------- What a start sends ----------
+
+/** `planning` for runs:start: omitted for 'quick' (main stores it as absent) and wherever the choice is hidden. */
+export function planningToSend(planning: PlanningMode, shown: boolean): Pick<StartRunInput, 'planning'> {
+  return shown && planning !== 'quick' ? { planning } : {}
+}
 
 export interface RunSettingsDraft {
   /** The user's model pick; null = the default. */

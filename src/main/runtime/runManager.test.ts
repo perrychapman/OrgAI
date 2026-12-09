@@ -6,7 +6,7 @@ import type { AgentInstance, ImageAttachment, McpServerSpec, ModelPriceOverride,
 import { setModelTokens, type UsageOverviewNames } from './runUsage'
 import type { RunSkill, RuntimeAdapter, RuntimeContext, RuntimeSession } from './types'
 import { ROOT_AGENT_ID } from './types'
-import { RESUME_TEXT, RUN_MESSAGE_INBOUND_LIMIT, RUN_MESSAGE_LIMIT, RUN_MESSAGE_QUEUE_LIMIT, RUN_MESSAGE_RECEIVE_TIMEOUT_MS, RUN_SKILL_LOAD_LIMIT, RunManager, refreshRoleGrants, sessionChain, type RunManagerOptions } from './runManager'
+import { RESUME_TEXT, RUN_MESSAGE_INBOUND_LIMIT, RUN_MESSAGE_LIMIT, RUN_MESSAGE_QUEUE_LIMIT, RUN_MESSAGE_RECEIVE_TIMEOUT_MS, RUN_SKILL_LOAD_LIMIT, RunManager, quitEndedWhile, refreshRoleGrants, sessionChain, type RunManagerOptions } from './runManager'
 import { MockAdapter, type MockScript, type MockSession } from './mock'
 import { harnessToolsFor } from './harnessTools'
 import { RunStore } from '../store/runs'
@@ -438,6 +438,64 @@ describe('RunManager usage and pricing', () => {
     expect(up.agent.usage!.models.some((x) => x.priceSource === 'provider')).toBe(false)
   })
 
+  describe('RunUsage.decisions (decisionsOpened)', () => {
+    const question = (runId: string, id: string): RunEvent => ({ type: 'question.request', runId, question: { id, runId, agentId: 'root', question: 'Which?', options: [{ label: 'A' }], allowMultiple: false, allowFreeText: true, createdAt: 1 } })
+    const permission = (runId: string, id: string): RunEvent => ({ type: 'permission.request', runId, request: { id, runId, agentId: 'root', toolName: 'Bash', input: {}, summary: 'Run ls' } })
+
+    it('starts at 0 and counts each *.request once, not the resolutions', async () => {
+      const { m, p, ctxs } = setup()
+      const run = await m.start({ project: p, prompt: 'go' })
+      expect(m.summaryOf(run.id)!.usage!.decisions).toBe(0)
+      ctxs[0]!.emit(permission(run.id, 'p1'))
+      ctxs[0]!.emit(question(run.id, 'q1'))
+      ctxs[0]!.emit(permission(run.id, 'p2'))
+      // resolutions never count
+      ctxs[0]!.emit({ type: 'permission.resolved', runId: run.id, requestId: 'p1' })
+      ctxs[0]!.emit({ type: 'permission.resolved', runId: run.id, requestId: 'p2' })
+      const requests = events.filter((e) => e.type.endsWith('.request') && 'runId' in e && e.runId === run.id).length
+      expect(requests).toBe(3)
+      // push a usage recompute through a cost event, then read the stored usage
+      ctxs[0]!.emit({ type: 'run.cost', runId: run.id, totalCostUsd: 0.01 })
+      expect(m.summaryOf(run.id)!.usage!.decisions).toBe(3)
+    })
+
+    it('reaches the usage queries for a live run', async () => {
+      const { m, p, ctxs } = setup()
+      const run = await m.start({ project: p, prompt: 'go' })
+      ctxs[0]!.emit(question(run.id, 'q1'))
+      const stats = m.usageStats({ projectId: p.id })
+      expect(stats.runs.find((r) => r.runId === run.id)!.usage.decisions).toBe(1)
+    })
+
+    it('leaves decisions unset on a run stored before the field existed, and a resumed run counts only its own cards', async () => {
+      const writer = setup()
+      const { p, store } = writer
+      // A pre-field run: current-format usage, no decisions key (an unknown count, not 0).
+      const first = await writer.m.start({ project: p, prompt: 'old' })
+      const bare = { ...writer.m.summaryOf(first.id)!.usage! }
+      delete (bare as { decisions?: number }).decisions
+      await writer.m.stop(first.id)
+      store.upsert({ ...store.get(first.id)!, usage: bare, status: 'paused' })
+      expect(store.get(first.id)!.usage!.decisions).toBeUndefined()
+      // A fresh manager over the same store: the run is only stored, as after an app restart.
+      const ctxs: RuntimeContext[] = []
+      const adapter: RuntimeAdapter = { id: 'mock', complete: async () => '', start: async (ctx) => (ctxs.push(ctx), { send: async () => {}, interrupt: async () => {}, stop: async () => {}, finished: new Promise<void>(() => {}) }) }
+      const m = new RunManager({ mock: adapter }, sink(), store, fakeSetup(p).service, () => 100)
+      // The usage query keeps it unknown (no 0 is invented).
+      const old = m.usageStats({ projectId: p.id }).runs.find((r) => r.runId === first.id)!
+      expect(old.usage.decisions).toBeUndefined()
+      // Resuming starts a NEW run (own id, resumedFrom): it counts from 0 for its own cards only.
+      const next = await m.start({ project: p, prompt: 'more', resumedFrom: first.id })
+      expect(next.id).not.toBe(first.id)
+      ctxs.at(-1)!.emit(question(next.id, 'q9'))
+      const stats = m.usageStats({ projectId: p.id })
+      expect(stats.runs.find((r) => r.runId === next.id)!.usage.decisions).toBe(1)
+      // and the old run is still unknown, never rewritten to a small number
+      expect(stats.runs.find((r) => r.runId === first.id)!.usage.decisions).toBeUndefined()
+      expect(store.get(first.id)!.usage!.decisions).toBeUndefined()
+    })
+  })
+
   it('ignores the adapter run.cost on a priced (LiteLLM) connection but keeps it elsewhere', async () => {
     const proxy = setup({ resolveConnection: () => ({ connection: 'litellm', env: {}, pricing: { m: { inputPerToken: 0.000001, outputPerToken: 0.000002 } } }) as never })
     const r1 = await proxy.m.start({ project: proxy.p, prompt: 'go' })
@@ -693,6 +751,75 @@ describe('RunManager usage and pricing', () => {
     expect(u.limitHoldMs).toBe(3000)
   })
 
+  it('counts nothing for the idle stretch after the last turn, even when the session ends much later', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_500_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(4000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    // Live and idle: the open stretch is already left out.
+    vi.advanceTimersByTime(3_600_000)
+    expect(m.usageStats({ projectId: p.id, kinds: ['work'] }).runs[0]!.usage).toMatchObject({ idleMs: 0, trailingIdleMs: 3_600_000 })
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'stopping' })
+    vi.advanceTimersByTime(500)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    vi.advanceTimersByTime(60_000)
+
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(0)
+    expect(u.trailingIdleMs).toBe(3_600_000)
+    expect(u.wallMs).toBeLessThan(10_000)
+    // Statuses and the end time are untouched.
+    expect(m.summaryOf(run.id)).toMatchObject({ status: 'finished' })
+    expect(m.summaryOf(run.id)!.endedAt! - m.summaryOf(run.id)!.startedAt).toBeGreaterThan(3_600_000)
+  })
+
+  it('counts an idle stretch the user ended by sending, and only the last one is trailing', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_600_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(1000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(20_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(3000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(500_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    vi.advanceTimersByTime(1000)
+
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(20_000)
+    expect(u.trailingIdleMs).toBe(500_000)
+    expect(u.wallMs).toBe(24_000)
+  })
+
+  it('a paused run that resumes turns its formerly trailing stretch back into idle time', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(2_700_000)
+    const { m, p, ctxs } = setup()
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxs[0]!
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+    vi.advanceTimersByTime(10_000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'paused', autoResume: false })
+    expect(m.summaryOf(run.id)!.usage).toMatchObject({ idleMs: 0, trailingIdleMs: 10_000, wallMs: 0 })
+    vi.advanceTimersByTime(5000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    vi.advanceTimersByTime(1000)
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'finished' })
+    const u = m.summaryOf(run.id)!.usage!
+    expect(u.idleMs).toBe(10_000)
+    expect(u.trailingIdleMs).toBe(0)
+  })
+
   it('closes an open usage-limit hold when the run ends', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(3_000_000)
@@ -937,10 +1064,65 @@ describe('RunManager with the mock adapter', () => {
       const req = await waitFor(isType('rules.request'))
       m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
       await waitFor(isType('run.status', (e) => e.status === 'idle'))
-      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
       // Bash(gh:*) covers every gh verb: like permissions:add, it is never saved for the project (reviewer-4 M-2).
-      expect(saved.permissions.allow).toEqual(['Bash(git push:*)'])
+      // Bash(git push:*) is destructive (allowRuleRefusal), so nothing here is saved.
+      expect(existsSync(join(p.path, '.claude', 'settings.local.json'))).toBe(false)
       expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Not saved for the project: "Bash\(gh:\*\)" would allow far more than one command.*It applies to this run only/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'log' && /Kept to this run, not saved for the project.*Bash\(git push:\*\)/.test(e.message))).toBe(true)
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'run' })
+      await m.stop(run.id)
+    })
+
+    const rulesScript = (rules: string[], command: string): MockScript => ({
+      work: [
+        { type: 'harness', name: 'request_permission_rules', args: { rules, reason: 'Publish the repo' } },
+        { type: 'tool', name: 'Bash', input: { command }, ask: true, result: 'published' }
+      ]
+    })
+
+    it('a project answer for a destructive rule alone writes nothing, resolves run, logs run-only and still allows it in the run', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(git push origin dev)'], 'git push origin dev'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      expect(existsSync(join(p.path, '.claude', 'settings.local.json'))).toBe(false)
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'run' })
+      expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Kept to this run.*Bash\(git push origin dev\)/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'log' && /Allowed Bash\(git push origin dev\) for this run/.test(e.message))).toBe(true)
+      // Still in force for the run: the retried call ran without a permission card.
+      expect(events.some((e) => e.type === 'permission.request')).toBe(false)
+      expect(events.filter(isType('transcript')).some((e) => e.entry.block.kind === 'tool_result' && e.entry.block.content === 'published')).toBe(true)
+      await m.stop(run.id)
+    })
+
+    it('a mixed project answer saves only the safe rule and names the run-only one', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(gh repo view:*)', 'Bash(git push origin dev)'], 'git push origin dev'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
+      expect(saved.permissions.allow).toEqual(['Bash(gh repo view:*)'])
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'project' })
+      expect(events.some((e) => e.type === 'log' && e.level === 'warn' && /Kept to this run.*Bash\(git push origin dev\)/.test(e.message))).toBe(true)
+      expect(events.some((e) => e.type === 'permission.request')).toBe(false)
+      await m.stop(run.id)
+    })
+
+    it('a safe project set is saved and resolves project, with no run-only warning', async () => {
+      const p = makeProject({ path: join(dir, 'repo') })
+      const { m } = manager(p, rulesScript(['Bash(gh repo view:*)'], 'gh repo view'))
+      const run = await m.start({ project: p, prompt: 'Publish' })
+      const req = await waitFor(isType('rules.request'))
+      m.decideRules(run.id, req.request.id, { behavior: 'grant', scope: 'project' })
+      await waitFor(isType('run.status', (e) => e.status === 'idle'))
+      const saved = JSON.parse(readFileSync(join(p.path, '.claude', 'settings.local.json'), 'utf8')) as { permissions: { allow: string[] } }
+      expect(saved.permissions.allow).toEqual(['Bash(gh repo view:*)'])
+      expect(events.find(isType('rules.resolved'))?.decision).toMatchObject({ behavior: 'grant', scope: 'project' })
+      expect(events.some((e) => e.type === 'log' && /Kept to this run/.test(e.message))).toBe(false)
       expect(events.filter(isType('transcript')).some((e) => e.entry.block.kind === 'tool_result' && /GRANTED \(saved for this project\)/.test(String(e.entry.block.content)))).toBe(true)
       await m.stop(run.id)
     })
@@ -2175,7 +2357,7 @@ describe('who ended a run (RunSummary.endedBy)', () => {
     const disk = new RunStore(join(dir, 'data'))
     for (const id of [a.id, b.id]) {
       expect(store.get(id)).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true })
-      expect(disk.get(id)).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'waiting' })
+      expect(disk.get(id)).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'idle' })
       expect(disk.get(id)!.autoResume).toBeUndefined()
     }
     // The root still settles as a cut run (not "Waiting for you").
@@ -2204,6 +2386,28 @@ describe('who ended a run (RunSummary.endedBy)', () => {
       endedWithApp: true,
       endedWhile: 'working'
     })
+  })
+
+  it('stopAll on quit counts an idle run with a blocked plan and no card as waiting', async () => {
+    const p = makeProject({ path: join(dir, 'repo') })
+    const { m, store } = manager(
+      p,
+      { work: [{ type: 'plan', goal: 'G', steps: ['A', 'B'] }, { type: 'harness', name: 'mark_blocked', args: { reason: 'Pick a database' } }] },
+      { continuationDelayMs: 5 }
+    )
+    const run = await m.start({ project: p, prompt: 'Go' })
+    await waitFor(isType('plan.updated', (e) => e.plan.status === 'blocked'))
+    await waitFor(isType('run.status', (e) => e.status === 'idle'))
+    expect(m.pendingCards(run.id).questions).toHaveLength(0)
+    await m.stopAll({ reason: 'quit' })
+    expect(store.get(run.id)).toMatchObject({ status: 'finished', endedBy: 'app', endedWhile: 'waiting' })
+  })
+
+  it('quitEndedWhile: an open decision is waiting whatever the status, idle without one is idle, paused and ended get none', () => {
+    for (const st of ['starting', 'running', 'idle', 'stopping'] as const) expect(quitEndedWhile(st, true)).toBe('waiting')
+    expect(quitEndedWhile('idle', false)).toBe('idle')
+    for (const st of ['starting', 'running', 'stopping'] as const) expect(quitEndedWhile(st, false)).toBe('working')
+    for (const st of ['paused', 'finished', 'error'] as const) expect(quitEndedWhile(st, true)).toBeUndefined()
   })
 
   it('stopAll on quit counts a running run with an open card as waiting', async () => {
@@ -2291,7 +2495,7 @@ describe('who ended a run (RunSummary.endedBy)', () => {
       await m.stopAll({ reason: 'quit' })
       const fin = statusesOf(run.id).filter((e) => e.status === 'finished')
       expect(fin.length).toBeGreaterThan(0)
-      for (const e of fin) expect(e).toMatchObject({ endedBy: 'app', endedWhile: 'waiting' })
+      for (const e of fin) expect(e).toMatchObject({ endedBy: 'app', endedWhile: 'idle' })
       expect(statusesOf(run.id).some((e) => e.status === 'stopping')).toBe(false)
     })
 
@@ -3651,7 +3855,7 @@ describe('approved installs and proposals keep the run current (setLive)', () =>
     await m.stopAll()
   })
 
-  it('wires the library and the skill catalog into work runs only (not setup runs)', async () => {
+  it('wires the library and the skill catalog into work runs and, scoped to the project, setup runs', async () => {
     const catalog = vi.fn(() => ({ library: [], project: [] }))
     const read = vi.fn(() => null)
     const libraryEntries = vi.fn(() => [])
@@ -3676,8 +3880,13 @@ describe('approved installs and proposals keep the run current (setLive)', () =>
     work.readSkill!({ libraryId: 'lib1' })
     expect(read).toHaveBeenCalledWith(p.id, { libraryId: 'lib1' })
     expect(setupCtx.mcpLibrary).toBeTypeOf('function')
-    expect(setupCtx.skillCatalog).toBeUndefined()
-    expect(setupCtx.readSkill).toBeUndefined()
+    // The Architect attaches skills through propose_skills (project scope, behind the card), never the orgai command.
+    catalog.mockClear()
+    read.mockClear()
+    setupCtx.skillCatalog!()
+    expect(catalog).toHaveBeenCalledWith(p.id)
+    setupCtx.readSkill!({ skillId: 's1' })
+    expect(read).toHaveBeenCalledWith(p.id, { skillId: 's1' })
     await m.stopAll()
   })
 

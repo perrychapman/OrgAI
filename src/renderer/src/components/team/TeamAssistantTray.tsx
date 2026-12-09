@@ -1,6 +1,6 @@
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, RefreshCw, Settings2, Sparkles, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, RefreshCw, Settings2, Sparkles, X } from 'lucide-react'
 import type { Project, TeamReview } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { EMPTY_SESSION, useTeamAssistantStore, useTeamReviewSummary, type CardState, type TeamSession } from '../../store/teamAssistant'
@@ -26,30 +26,23 @@ import {
 } from '../../lib/capabilities'
 import { cleanIpcError } from '../../lib/ipcError'
 import { openConnectorSetup } from './openConnectorSetup'
-import DraftPanel from '../DraftPanel'
 import { OrgChangePointer } from './OrgChangePointer'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox } from '../ui/Checkbox'
 import { Icon } from '../ui/Icon'
 import { IconButton } from '../ui/IconButton'
+import { Input } from '../ui/Input'
 import { openProjectSettings } from '../../lib/openProjectSettings'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 import { Select } from '../ui/Select'
-import { Tabs, panelDomId } from '../ui/Tabs'
 import { AppliedRow, CapabilityCard, DismissedList, DismissedRow, type AppliedInfo } from './CapabilityCard'
 import { CapabilityGaps } from './CapabilityGaps'
+import { useArchitectForm } from './ArchitectDialog'
 
 /** What the Team assistant is looking at: the whole team, or one role. Follows the canvas selection unless pinned. */
 export type TeamScope = { kind: 'team' } | { kind: 'role'; roleId: string }
 
-/** Which mode the tray shows. Recommend finds tools and skills; Design is the Architect (always the whole team). */
-export type TeamAssistantMode = 'recommend' | 'design'
-
-const MODE_TABS = [
-  { id: 'recommend', label: 'Recommend', testId: 'team-mode-recommend' },
-  { id: 'design', label: 'Design', testId: 'architect-open' }
-]
 
 const outsideKey = (projectId: string): string => `orgai.teamOutside.${projectId}`
 function readOutside(projectId: string): boolean {
@@ -76,29 +69,57 @@ function writeSeenAt(projectId: string): void {
 }
 
 /**
- * Body of the canvas frame's tray on the Team tab: the Team assistant. Both modes stay mounted (the inactive one is
- * hidden) so a search keeps running while the user designs, and the other way round. Design starts an org change
- * session, an ordinary setup run on Live; the tray only points at it.
+ * Body of the canvas frame's tray on the Team tab: the Team assistant (tools and skills suggestions). Team tab phase 2
+ * removed the Design tab: the Architect is reached only from the header's Start from menu (one `org-change-start` on
+ * the tab); "Open the Architect" here calls `onOpenArchitect`, which opens that same dialog.
  */
 export default function TeamAssistantTray({
   project,
   scope,
-  mode,
-  onModeChange
+  onOpenArchitect
 }: {
   project: Project
   scope?: TeamScope
-  mode: TeamAssistantMode
-  onModeChange: (mode: TeamAssistantMode) => void
+  onOpenArchitect: () => void
 }): ReactElement {
   const hasResults = useTeamAssistantStore((s) => !!s.sessions[project.id]?.result)
-  const trayPhase = mode === 'design' ? 'design' : hasResults ? 'results' : 'recommend'
+  const trayPhase = hasResults ? 'results' : 'recommend'
+  // On a short window the tray is one line (the Ask bar): the recommendations fold away so the chart keeps its room
+  // (review M8). A role's "Ask the Team assistant" opens them. Elsewhere, and whenever results exist, they are open.
+  const short = useShortWindow()
+  // The user's last fold choice outlives a tab switch (module-level, not saved to disk); null follows the window and results.
+  const [more, setMoreState] = useState<boolean | null>(lastFold)
+  const setMore = (v: boolean): void => {
+    lastFold = v
+    setMoreState(v)
+  }
+  // Results with something to show (a recommendation or a gap) keep the pane open; an empty check does not.
+  const hasCards = useTeamAssistantStore((s) => {
+    const r = s.sessions[project.id]?.result
+    return !!r && (r.recommendations.length > 0 || r.gaps.length > 0)
+  })
+  const open = more ?? (!short || hasCards)
+  useEffect(() => {
+    const expand = (): void => setMore(true)
+    window.addEventListener(TEAM_ASSISTANT_EXPAND, expand)
+    return () => window.removeEventListener(TEAM_ASSISTANT_EXPAND, expand)
+  }, [])
   return (
-    <div className="team-assistant" data-testid="team-assistant" data-mode={mode} data-tray-phase={trayPhase}>
+    <div className="team-assistant" data-testid="team-assistant" data-mode="recommend" data-tray-phase={trayPhase}>
       <div className="team-tray-head">
         <h2>Team assistant</h2>
         <div className="grow" />
-        <Tabs tabs={MODE_TABS} value={mode} onChange={(id) => onModeChange(id as TeamAssistantMode)} label="Assistant mode" idPrefix="team-mode" compact />
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={() => setMore(!open)}
+          aria-expanded={open}
+          aria-controls="team-mode-pane"
+          data-testid="team-assistant-more"
+        >
+          <Icon icon={open ? ChevronUp : ChevronDown} size="sm" />
+          {open ? 'Hide recommendations' : 'Recommend tools and skills'}
+        </button>
         {/* The Off / Free checks / AI suggestions select lives in Project settings > Permissions > Advanced (ux-review-config-2 N6). */}
         <IconButton
           icon={Settings2}
@@ -108,14 +129,81 @@ export default function TeamAssistantTray({
           onClick={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.teamAssistant)}
         />
       </div>
-      {/* Both modes: an open org change session is never hidden behind the Design tab (walk H1). */}
+      <AskBar project={project} />
+      {/* An open org change session is always pointed at here (walk H1); the notice row says it too. */}
       <OrgChangePointer project={project} />
-      <div role="tabpanel" id={panelDomId('team-mode', 'recommend')} hidden={mode !== 'recommend'} className="team-mode-pane">
-        <RecommendPane project={project} scope={scope} active={mode === 'recommend'} onDesign={() => onModeChange('design')} />
+      <div className="team-mode-pane" id="team-mode-pane" hidden={!open}>
+        <RecommendPane project={project} scope={scope} active onDesign={onOpenArchitect} />
       </div>
-      <div role="tabpanel" id={panelDomId('team-mode', 'design')} hidden={mode !== 'design'} className="team-mode-pane team-tray-body">
-        <DraftPanel project={project} />
+    </div>
+  )
+}
+
+let lastFold: boolean | null = null
+
+/** Window event that unfolds the tray's recommendations (the role panel's "Ask the Team assistant"). */
+export const TEAM_ASSISTANT_EXPAND = 'orgai:team-assistant-expand'
+
+/** True while the window is short (the 1024 x 640 laptop size): the tray folds to its Ask bar. */
+function useShortWindow(): boolean {
+  const query = '(max-height: 760px)'
+  const [short, setShort] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined
+    const mq = window.matchMedia(query)
+    const on = (): void => setShort(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  return short
+}
+
+/**
+ * The glass "Ask the Architect" bar (UI overhaul, Team board): one line to describe a change. Ask starts the same org
+ * change session as the Start from menu's dialog (or sends to the open one) through `useArchitectForm`, so nothing changes
+ * until the user approves a proposal on Live. Empty text does nothing here: a full review is asked for in the dialog.
+ */
+function AskBar({ project }: { project: Project }): ReactElement {
+  const form = useArchitectForm(project)
+  const text = form.revision.trim()
+  const ask = (): void => {
+    if (text && !form.busy) void form.submit()
+  }
+  return (
+    <div className="team-ask" data-testid="team-ask">
+      <div className="team-ask-bar">
+        <Icon icon={Sparkles} size="sm" />
+        <label className="sr-only" htmlFor="team-ask-input">
+          Ask the Architect
+        </label>
+        <Input
+          id="team-ask-input"
+          data-testid="team-ask-input"
+          value={form.revision}
+          placeholder="Ask the Architect to change the team"
+          aria-describedby="team-ask-hint"
+          autoComplete="off"
+          onChange={form.setRevision}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              ask()
+            }
+          }}
+        />
+        <Button variant="primary" size="sm" loading={form.busy} disabled={!text} onClick={ask} testId="team-ask-send">
+          Ask
+        </Button>
       </div>
+      <span className="hint team-ask-hint" id="team-ask-hint">
+        {form.liveRunId ? 'A session is open, so this goes to it.' : `You approve every change. ${form.cost}`}
+      </span>
+      {form.error && (
+        <p className="capability-warn" role="alert" data-testid="team-ask-error">
+          {form.error}
+        </p>
+      )}
+      {form.confirmDialog}
     </div>
   )
 }
@@ -538,10 +626,10 @@ function RecommendPane({ project, scope, active, onDesign }: { project: Project;
           }
         }}
         label="Also search outside sources (MCP Registry, anthropics/skills, GitHub)"
-        description="Searches the internet. Results are unverified."
+        description="Searches the internet. Unverified."
         testId="team-include-outside"
       />
-      <p className="hint team-cost">Recommend asks the AI and counts toward your usage. Re-check setup is free.</p>
+      <p className="hint team-cost">Recommend uses the AI and counts toward your usage. Re-check is free.</p>
 
       {working_ && (
         <ul className="team-progress" data-testid="team-progress" aria-label="Progress">
@@ -599,17 +687,16 @@ function RecommendPane({ project, scope, active, onDesign }: { project: Project;
         </p>
       )}
 
-      {empty && !working_ && (
+      {empty && !working_ && summary && summary.evidenceCount > 0 && (
         <div className="team-empty" data-testid="team-empty">
           <p className="rationale">
-            Find tools and skills for your team. I look at this repo, your computer and your library first.
-            {summary && summary.evidenceCount > 0 ? ` ${summary.evidenceCount} signal${summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.` : ''}
+            {summary.evidenceCount} signal{summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.
           </p>
         </div>
       )}
       {result && !empty && shown.length === 0 && gaps.length === 0 && !working_ && (
         <div className="team-empty" data-testid="team-no-match">
-          <p className="rationale">Nothing matched {scopeName}. Add one yourself from What it can use, or describe the need to the Architect.</p>
+          <p className="rationale">Nothing matched {scopeName}. Add one from What it can use, or ask the Architect.</p>
           <Button size="sm" onClick={onDesign}>
             Open the Architect
           </Button>

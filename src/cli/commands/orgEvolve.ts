@@ -279,6 +279,29 @@ async function reviewAndApply(ctx: CliContext, client: HostClient, project: Proj
   const base: { [k: string]: Json } = { project: projectJson(project), diagnosis: analysis.diagnosis as unknown as Json, analysisPlan: plan as unknown as Json, spendRaises: raises as unknown as Json }
 
   if (plan.empty || !plan.gate.ok) {
+    // An active trial whose window filled still needs applyCore to settle (promote or roll back) it on a no-op pass.
+    const history = await hostCall<EvolutionHistory>(client, EVOLVE_IPC.orgEvolveHistory, [{ projectId: project.id }])
+    if (history.trialId) {
+      const res = await hostCall<EvolveApplyResult>(
+        client,
+        EVOLVE_IPC.orgEvolveApply,
+        [{ ...analyzeIn, strategy: 'deterministic', expectedFingerprint: plan.fingerprint }],
+        { timeoutMs: EVOLVE_CALL_TIMEOUT_MS }
+      )
+      emit(
+        ctx,
+        {
+          ...base,
+          applied: res.applied,
+          reason: res.reason ?? (plan.empty ? 'nothing to change' : 'the safety gate refused the plan'),
+          generation: (res.generation ?? null) as unknown as Json,
+          teamFilesSynced: res.teamFilesSynced,
+          heldSpendRaises: (res.heldSpendRaises ?? []) as unknown as Json
+        },
+        () => [...shown, '', res.reason ? safeLine(res.reason) : res.applied ? 'Applied.' : 'Nothing would be applied.']
+      )
+      return EXIT.ok
+    }
     emit(ctx, { ...base, applied: false, reason: plan.empty ? 'nothing to change' : 'the safety gate refused the plan', generation: null, teamFilesSynced: false, heldSpendRaises: [] }, () => [...shown, '', 'Nothing would be applied.'])
     return EXIT.ok
   }
@@ -467,7 +490,7 @@ async function evolveLoop(ctx: CliContext, args: string[]): Promise<number> {
   // The same cwd refusals exec has, before any host starts.
   if (ctx.globals.project === undefined) refuseManagedWorktree(ctx.resolveProject([]).managedWorktree)
   const snap = await ctx.readStore().catch(() => undefined)
-  if (snap && snap.hostState === 'stopped') {
+  if (snap && !snap.soleOwner) {
     const res = ctx.resolveProject(snap.projects)
     if (res.error) throw usage(res.error)
     refuseManagedWorktree(res.managedWorktree)

@@ -28,7 +28,9 @@ import { SELF_KNOWLEDGE_IPC, type AppNavigateEvent, type AppReferenceQuery } fro
 import { isAtlasSurfaceId } from '../shared/view/atlas'
 import { KIT_IPC, MCP_SCOPE_IPC, OUTPUTS_IPC, SCHEDULES_IPC, SECRETS_IPC, TEAM_FILES_IPC } from '../shared/types'
 import type { SchedulesChangedEvent } from '../shared/types'
+import { TODOS_IPC, type TodosChangedEvent } from '../shared/types'
 import { UPDATES_IPC, type UpdateState } from '../shared/types'
+import { OVERHAUL_IPC } from '../shared/types'
 
 const api: OrgAIApi = {
   projects: {
@@ -44,7 +46,8 @@ const api: OrgAIApi = {
     scanAgents: (path: string) => ipcRenderer.invoke(IPC.projectsScanAgents, path),
     previewImport: (input) => ipcRenderer.invoke(IPC.projectsPreviewImport, input),
     applyImport: (input) => ipcRenderer.invoke(IPC.projectsApplyImport, input),
-    exportOrg: (projectId: string) => ipcRenderer.invoke(IPC.projectsExportOrg, projectId)
+    exportOrg: (projectId: string) => ipcRenderer.invoke(IPC.projectsExportOrg, projectId),
+    commitActivity: () => ipcRenderer.invoke(IPC.projectsCommitActivity)
   },
   connections: {
     list: () => ipcRenderer.invoke(IPC.connectionsList),
@@ -412,6 +415,18 @@ const api: OrgAIApi = {
     ipcRenderer.on(SCHEDULES_IPC.schedulesChanged, listener)
     return () => ipcRenderer.removeListener(SCHEDULES_IPC.schedulesChanged, listener)
   },
+  todos: {
+    list: (scope) => ipcRenderer.invoke(TODOS_IPC.todosList, scope),
+    save: (input) => ipcRenderer.invoke(TODOS_IPC.todosSave, input),
+    remove: (input) => ipcRenderer.invoke(TODOS_IPC.todosRemove, input),
+    clearDone: (scope) => ipcRenderer.invoke(TODOS_IPC.todosClearDone, scope),
+    linkRun: (input) => ipcRenderer.invoke(TODOS_IPC.todosLinkRun, input)
+  },
+  onTodosChanged: (cb) => {
+    const listener = (_e: IpcRendererEvent, event: TodosChangedEvent): void => cb(event)
+    ipcRenderer.on(TODOS_IPC.todosChanged, listener)
+    return () => ipcRenderer.removeListener(TODOS_IPC.todosChanged, listener)
+  },
   // Desktop updater: no argument carries a URL, path or version; install sends only { force: true } when confirmed.
   updates: {
     get: () => ipcRenderer.invoke(UPDATES_IPC.updatesGet),
@@ -424,6 +439,45 @@ const api: OrgAIApi = {
     const listener = (_e: IpcRendererEvent, state: UpdateState): void => cb(state)
     ipcRenderer.on(UPDATES_IPC.updatesChanged, listener)
     return () => ipcRenderer.removeListener(UPDATES_IPC.updatesChanged, listener)
+  },
+  // ---- UI overhaul (desktop-only channels, main/overhaulIpc.ts) ----
+  runInsights: {
+    estimate: (query) => ipcRenderer.invoke(OVERHAUL_IPC.runsEstimate, query),
+    scheduleCosts: () => ipcRenderer.invoke(OVERHAUL_IPC.schedulesCosts),
+    scheduleHistory: (scheduleId) => ipcRenderer.invoke(OVERHAUL_IPC.schedulesPeekHistory, scheduleId),
+    projectSpend: (projectId) => ipcRenderer.invoke(OVERHAUL_IPC.projectsSpend, projectId)
+  },
+  runActions: {
+    hold: (runId) => ipcRenderer.invoke(OVERHAUL_IPC.runsHold, runId),
+    addBudget: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsAddBudget, input),
+    retry: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsRetry, input),
+    skipReview: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsSkipReview, input),
+    messageAgent: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsMessageAgent, input),
+    stopAgent: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsStopAgent, { runId: input?.runId, agentId: input?.agentId }),
+    retryAgent: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsRetryAgent, { runId: input?.runId, agentId: input?.agentId, tier: input?.tier })
+  },
+  skillsExtra: {
+    duplicate: (input) => ipcRenderer.invoke(OVERHAUL_IPC.skillsDuplicate, { projectId: input?.projectId, skillId: input?.skillId }),
+    export: (input) => ipcRenderer.invoke(OVERHAUL_IPC.skillsExport, { projectId: input?.projectId, skillId: input?.skillId })
+  },
+  maintenanceExtra: {
+    finishedCopiesSize: (projectId) => ipcRenderer.invoke(OVERHAUL_IPC.maintFinishedCopiesSize, projectId),
+    deleteBranch: (input) => ipcRenderer.invoke(OVERHAUL_IPC.maintDeleteBranch, { projectId: input?.projectId, branch: input?.branch })
+  },
+  gitInfo: {
+    summary: (projectId) => ipcRenderer.invoke(OVERHAUL_IPC.gitSummary, projectId),
+    branches: (projectId) => ipcRenderer.invoke(OVERHAUL_IPC.gitBranches, projectId)
+  },
+  importSources: {
+    pickAgentFolder: () => ipcRenderer.invoke(OVERHAUL_IPC.pickAgentFolder)
+  },
+  templatesExtra: {
+    duplicate: (templateId) => ipcRenderer.invoke(OVERHAUL_IPC.templatesDuplicate, templateId)
+  },
+  about: {
+    supportDetails: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutSupportDetails),
+    reportProblem: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutReportProblem),
+    openLicences: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutOpenLicences)
   }
 }
 

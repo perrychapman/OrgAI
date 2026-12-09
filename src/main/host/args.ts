@@ -83,6 +83,7 @@ import {
   isBuiltinConnectionId,
   isEffort,
   isPermissionMode,
+  isPlanningMode,
   isProxyConnectionId,
   KNOWLEDGE_FACT_MAX_CHARS,
   KNOWLEDGE_LINK_ID_RE,
@@ -100,12 +101,14 @@ import { isSafeId, projectKindOf } from '../../shared/defaults'
 import { stripSettingsInfo } from '../appInfo'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { harnessProject as buildHarnessProject } from '../mcp/assist'
+import { isBuiltinTemplateId } from '../setup/builtinTemplates'
 import { scratchDirFor, validateQuickFolder } from '../quick/scratch'
 import { sanitizeImages } from '../runtime/attachments'
 import { runOverridesArgs } from '../runtime/runOverrides'
 import { allowRuleRefusal, ruleSaveRefusal } from '../runtime/permissionRules'
 import { isValidRule } from '../runtime/ruleMatch'
 import { knowledgeNodeCount } from '../store/knowledge'
+import { cleanInkStrokes } from '../outputs/notes'
 import { checkProjectPath } from '../store/projects'
 import type { TeamFilesService } from '../teamFiles/service'
 import { appRulesExist, engagementDocumentExists, listNotes, skillEvaluationFile, teamReviewFile } from '../store/projectData'
@@ -294,7 +297,9 @@ export const templateEngagementArgs = {
     return storedIdArg(input)
   },
   templateId(input: unknown): string {
-    if (!isSafeId(input)) throw new Error('Template not found')
+    // A saved template's id, or one of the two built-in starting teams ('builtin:code' / 'builtin:engagement'; the
+    // colon is not in the safe id alphabet, so they are named exactly).
+    if (!isSafeId(input) && !isBuiltinTemplateId(input)) throw new Error('Template not found')
     return input
   },
   saveTemplate(input: unknown): OrgTemplateSaveInput {
@@ -701,10 +706,14 @@ export function settingsSetArgs(raw: unknown, stored: AppSettings): AppSettings 
   // A field whose kind differs from the stored one's (a non-array modelPrices, a string flag, null) is dropped, so a
   // malformed save never wipes a stored value. undefined still clears an optional field; a field with nothing stored
   // goes through to SettingsStore normalization.
+  // `number | null` fields (spendWarnPercent: a percentage, or null for off) accept either kind whatever is stored,
+  // otherwise turning the warning on or off would be dropped as a kind change. SettingsStore normalizes the value.
   const kindOf = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v)
+  const NUMBER_OR_NULL_FIELDS: ReadonlySet<string> = new Set(['spendWarnPercent'])
   const storedFields = stored as unknown as Record<string, unknown>
   for (const [key, value] of Object.entries(rest)) {
     const was = Object.hasOwn(storedFields, key) ? storedFields[key] : undefined
+    if (NUMBER_OR_NULL_FIELDS.has(key) && (value === null || typeof value === 'number')) continue
     if (value !== undefined && was !== undefined && kindOf(value) !== kindOf(was)) delete (rest as Record<string, unknown>)[key]
   }
   const out: AppSettings = { ...stored, ...rest }
@@ -1109,7 +1118,31 @@ function evolveStartArg(v: unknown): boolean | EvolveStrategy | undefined {
   throw badInput("evolve must be true, false, 'deterministic' or 'hybrid'.")
 }
 
-/** runs:start: { projectId, prompt, scaffold?, images?, team?, overrides?, modelSelection?, effort?, permissionMode?, evolve?, evolveWindowRuns? }, rebuilt; team only 'single'. */
+/** The most role ids one run may leave out (StartRunInput.excludeRoleIds). */
+const EXCLUDE_ROLE_IDS_ARG_MAX = 200
+
+/**
+ * StartRunInput.excludeRoleIds, rebuilt: undefined and null are absent, otherwise a list of at most 200 text ids (no control
+ * characters, at most 200 characters each). Shape only; RunManager checks them against the project's roles.
+ */
+function excludeRoleIdsArg(v: unknown): string[] | undefined {
+  if (v === undefined || v === null) return undefined
+  if (!Array.isArray(v) || v.length > EXCLUDE_ROLE_IDS_ARG_MAX) throw badInput('excludeRoleIds must be a list of role ids.')
+  return v.map((id) => {
+    // eslint-disable-next-line no-control-regex
+    if (typeof id !== 'string' || !id || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) throw badInput('excludeRoleIds must be a list of role ids.')
+    return id
+  })
+}
+
+/** StartRunInput.maxBudgetUsd, rebuilt: undefined and null are absent, otherwise a finite number above 0. */
+function maxBudgetArg(v: unknown): number | undefined {
+  if (v === undefined || v === null) return undefined
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw badInput('maxBudgetUsd must be a number above 0.')
+  return v
+}
+
+/** runs:start: { projectId, prompt, scaffold?, images?, team?, overrides?, modelSelection?, effort?, permissionMode?, evolve?, evolveWindowRuns?, excludeRoleIds?, maxBudgetUsd? }, rebuilt; team only 'single'. The last two are the desktop's alone (the dispatcher refuses them from any other surface). */
 export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns?: number } {
   if (!isPlain(input)) throw badInput('Unknown run input.')
   if (!isValidId(input.projectId)) throw badInput('Project not found')
@@ -1126,6 +1159,10 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
   }
   if (input.effort !== undefined && input.effort !== null && !isEffort(input.effort)) throw badInput('effort is not a known reasoning effort.')
   if (input.permissionMode !== undefined && input.permissionMode !== null && !isPermissionMode(input.permissionMode)) throw badInput('permissionMode is not a known permission mode.')
+  const excludeRoleIds = excludeRoleIdsArg(input.excludeRoleIds)
+  const maxBudgetUsd = maxBudgetArg(input.maxBudgetUsd)
+  if (input.planning !== undefined && input.planning !== null && !isPlanningMode(input.planning)) throw badInput('planning is not a known planning choice.')
+  const planning = isPlanningMode(input.planning) ? input.planning : undefined
   return {
     projectId: input.projectId,
     prompt: text,
@@ -1137,7 +1174,10 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
     ...(evolve !== undefined ? { evolve } : {}),
     ...(evolve !== undefined && evolve !== false && evolveWindowRuns !== undefined ? { evolveWindowRuns } : {}),
     ...(isEffort(input.effort) ? { effort: input.effort } : {}),
-    ...(isPermissionMode(input.permissionMode) ? { permissionMode: input.permissionMode } : {})
+    ...(isPermissionMode(input.permissionMode) ? { permissionMode: input.permissionMode } : {}),
+    ...(excludeRoleIds ? { excludeRoleIds } : {}),
+    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
+    ...(planning !== undefined ? { planning } : {})
   }
 }
 
@@ -1334,6 +1374,17 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
     case 'region': {
       if (a.shape !== 'box' && a.shape !== 'ellipse') throw new Error('The note position is not valid.')
       const out: OutputNoteAnchor = { type: 'region', shape: a.shape, x: outputFrac(a.x, 'x'), y: outputFrac(a.y, 'y'), w: outputFrac(a.w, 'w'), h: outputFrac(a.h, 'h') }
+      if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
+      if (a.labels !== undefined && a.labels !== null) {
+        if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')
+        out.labels = a.labels.map((l) => outputText(l, 'note label', 10_000))
+      }
+      return out
+    }
+    case 'ink': {
+      if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error('The note position is not valid.')
+      // Same rules as the service (counts checked before any point is read, coordinates clamped and rounded).
+      const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')

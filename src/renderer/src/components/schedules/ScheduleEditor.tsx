@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PermissionMode, Schedule } from '@shared/types'
 import { SCHEDULE_NAME_MAX_CHARS, SCHEDULE_PROMPT_MAX_CHARS, isVirtualProjectId } from '@shared/types'
 import { describeScheduleTiming } from '@shared/schedule'
@@ -24,6 +24,7 @@ import { cleanIpcError } from '../../lib/ipcError'
 import { scrollWithin } from '../../lib/scrollWithin'
 import { CHAT_CHANGES_SWITCH, chatChangesHint } from '../../lib/chatPermissions'
 import { adapterOfModel, isWideningMode, permissionModeHelp, permissionModeName, scheduleWideningConfirmOptions, type RunModel } from '../../lib/runSettings'
+import { shortScheduleName, type ScheduleSeed } from '../newRun/newRunData'
 import { Dialog } from '../ui/Dialog'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
@@ -73,12 +74,15 @@ const TIMING_FIELD: Record<TimingPreset, string> = {
 export default function ScheduleEditor({
   open,
   editing,
+  initial,
   onClose,
   onSaved
 }: {
   open: boolean
   /** The schedule being edited; null = a new one. */
   editing: Schedule | null
+  /** A new schedule's starting values (the New run page's "Save as a schedule instead"). Ignored when editing. */
+  initial?: ScheduleSeed
   onClose: () => void
   onSaved: (saved: Schedule, created: boolean) => void
 }): ReactElement {
@@ -96,13 +100,28 @@ export default function ScheduleEditor({
   const uid = useId()
   const id = (name: string): string => `${uid}-${name}`
 
-  // A fresh form each time the dialog opens.
-  useEffect(() => {
+  // A fresh form each time the dialog opens. A layout effect: the form is filled before the browser paints the opened
+  // dialog, so no frame (and no read by a script or a screen reader) ever sees it empty before the seed from New run lands.
+  useLayoutEffect(() => {
     if (!open) return
     const t = Date.now()
     setNow(t)
     const pid = selected && !isVirtualProjectId(selected) && projects.some((p) => p.id === selected) ? selected : projects[0]?.id
-    setForm(editing ? scheduleToForm(editing, t) : newScheduleForm({ projectId: pid, now: t }))
+    const start = initial?.projectId && projects.some((p) => p.id === initial.projectId) ? initial.projectId : pid
+    const prompt = initial?.prompt?.slice(0, SCHEDULE_PROMPT_MAX_CHARS) ?? ''
+    setForm(
+      editing
+        ? scheduleToForm(editing, t)
+        : {
+            ...newScheduleForm({ projectId: start, now: t }),
+            ...(prompt ? { prompt, name: (initial?.name?.trim() || shortScheduleName(prompt)).slice(0, SCHEDULE_NAME_MAX_CHARS) } : {}),
+            ...(initial?.single ? { single: true } : {}),
+            // New run's settings a schedule can hold ride along (never Bypass: the seed already dropped it).
+            ...(initial?.model ? { model: initial.model } : {}),
+            ...(initial?.permissionMode ? { permissionMode: initial.permissionMode } : {}),
+            ...(typeof initial?.budgetUsd === 'number' ? { budget: String(initial.budgetUsd) } : {})
+          }
+    )
     setTried(false)
     setSaveError(null)
     setPickError(null)
@@ -243,7 +262,7 @@ export default function ScheduleEditor({
               aria-describedby={err('prompt').describedBy ?? id('prompt-hint')}
             />
             <span className="hint" id={id('prompt-hint')}>
-              Each run starts fresh with these instructions as its first message.
+              Each run starts fresh with these instructions.
             </span>
             {errorText('prompt')}
           </div>
@@ -266,7 +285,7 @@ export default function ScheduleEditor({
                   <label htmlFor={id('project')}>Project</label>
                   {projects.length === 0 ? (
                     <p className="hint" data-testid="schedule-no-projects">
-                      There are no projects yet. Choose Chat, or create a project first.
+                      No projects yet. Choose Chat, or create a project.
                     </p>
                   ) : (
                     <select
@@ -382,7 +401,7 @@ export default function ScheduleEditor({
                   <label htmlFor={id('cron')}>Cron expression</label>
                   <Input id={id('cron')} mono data-testid="schedule-field-cron" value={form.cron} spellCheck={false} autoComplete="off" onChange={(v) => set('cron', v)} invalid={!!problems.timing} aria-describedby={`${id('cron-hint')} ${timingDesc}`} />
                   <span className="hint" id={id('cron-hint')}>
-                    Five fields in local time: minute, hour, day of month, month, day of week. At least 15 minutes apart.
+                    Minute, hour, day of month, month, day of week. Local time, at least 15 minutes apart.
                   </span>
                 </div>
               )}
@@ -497,12 +516,18 @@ export default function ScheduleEditor({
                 aria-describedby={err('budget').describedBy ?? id('budget-hint')}
               />
               <span className="hint" id={id('budget-hint')}>
-                The run stops when it reaches the cap. {form.targetKind === 'team' ? "Empty uses the project's own cap, if any." : 'Empty means no cap of its own.'}
+                {form.targetKind === 'team' ? "Empty uses the project's own cap, if any." : 'Empty means no cap of its own.'}
               </span>
               {errorText('budget')}
             </div>
           </div>
 
+          {!editing && initial?.notKept && (
+            <p className="schedule-unattended" data-testid="schedule-not-kept-note">
+              {initial.notKept.length > 0 ? `Not carried over from New run: ${initial.notKept.join(', ')}. ` : ''}
+              {initial.single ? 'A schedule cannot hold effort or goal.' : 'A schedule always starts with the whole team and the project’s own effort and goal.'}
+            </p>
+          )}
           <p className="schedule-unattended" data-testid="schedule-unattended-note">
             {SCHEDULE_UNATTENDED_NOTE}
           </p>

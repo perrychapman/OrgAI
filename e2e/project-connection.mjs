@@ -4,7 +4,7 @@
 // themes, no page scroll. Keyboard: the Select and the radio list.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, deleteProject, finish, gotoProjects, launch, makeFixtureRepo, openProjectForm, projectTab, removeFixture, sleep } from './lib.mjs'
+import { TMP, check, checkRadio, cleanup, deleteProject, finish, gotoProjects, launch, makeFixtureRepo, openProjectForm, pickSetup, projectTab, removeFixture, sleep } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const A = 'E2E proxy project A (orgai test)'
@@ -28,12 +28,11 @@ const noOverflow = async (what) => {
 async function makeProject(name, dir) {
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]').check({ force: true })
-  await form.getByRole('radio', { name: 'Existing code', exact: true }).check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
+  await checkRadio(form.getByRole('radio', { name: 'Existing code', exact: true }), 'the Existing code choice')
   await form.locator('input[placeholder*="repo"]').fill(dir)
   await form.locator('input[placeholder*="Defaults to the folder name"]').fill(name)
-  const arch = form.locator('[data-testid=architect-setup]')
-  if (await arch.isChecked()) await form.locator('label.checkbox', { hasText: 'Set up with the Architect' }).click()
+  await pickSetup(form, true)
   const mock = form.locator('[data-testid=use-mock]')
   if ((await mock.count()) && (await mock.isChecked())) await form.locator('label.checkbox', { hasText: 'Use the mock adapter' }).click()
   return { form, select: form.locator('[data-testid=new-project-connection-select]') }
@@ -136,7 +135,7 @@ try {
       // Project A (on the proxy)
       await page.locator(`.sidebar [data-testid=nav-project][data-name="${A}"]`).first().click()
       await projectTab(page, 'Settings').click()
-      await page.getByRole('tab', { name: 'General', exact: true }).click()
+      await page.getByRole('tab', { name: 'Basics', exact: true }).click()
       await page.waitForSelector('#settings-section-connection', { timeout: 10_000 })
       await page.locator('#settings-section-connection').scrollIntoViewIfNeeded()
       const rows = page.locator('[data-testid=project-connection-option]')
@@ -148,7 +147,7 @@ try {
       check(((await page.locator(`[data-testid=project-connection-option][data-id="${proxyId}"]`).textContent()) ?? '').includes(PROXY), 'the row names the proxy by its own name')
       const idleRow = page.locator(`[data-testid=project-connection-option][data-id="${idleId}"]`)
       check(await idleRow.locator('input').isDisabled(), `the not-connected proxy radio is inert at ${tag}`)
-      check(/Not connected\. Connect it in App settings > Connections\./.test((await idleRow.locator('[data-testid=project-connection-why]').textContent()) ?? ''), 'the not-connected row says why')
+      check(/Not connected\. Connect it in Settings > AI providers\./.test((await idleRow.locator('[data-testid=project-connection-why]').textContent()) ?? ''), 'the not-connected row says why')
       check((await page.locator('#settings-section-connection').getByText('This project cannot start as configured').count()) === 0, 'no mixed-family danger banner')
       await noOverflow(`Project settings > Connection ${tag}`)
       await shot(`settings-${w}x${h}-${theme}`)
@@ -165,7 +164,7 @@ try {
       // Project B (on the default, usually Anthropic): pick the proxy, review the mapping
       await page.locator(`.sidebar [data-testid=nav-project][data-name="${B}"]`).first().click()
       await projectTab(page, 'Settings').click()
-      await page.getByRole('tab', { name: 'General', exact: true }).click()
+      await page.getByRole('tab', { name: 'Basics', exact: true }).click()
       await page.waitForSelector('#settings-section-connection', { timeout: 10_000 })
       await page.locator(`[data-testid=project-connection-option][data-id="${proxyId}"]`).click()
       await page.getByRole('button', { name: 'Review changes', exact: true }).click()

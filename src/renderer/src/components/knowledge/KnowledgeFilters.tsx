@@ -8,6 +8,7 @@ import { IconButton } from '../ui/IconButton'
 import { Popover } from '../ui/Popover'
 import { Switch } from '../ui/Switch'
 import { KindMark } from './KindMark'
+import { KnowledgeChip } from './KnowledgeChip'
 
 /** How long typing in the search box waits before the list filters (spec 2). */
 export const SEARCH_DEBOUNCE_MS = 150
@@ -111,19 +112,33 @@ export function KnowledgeFilters({
     const on = filter.kinds.includes(kind)
     onChange({ kinds: on ? filter.kinds.filter((k) => k !== kind) : [...filter.kinds, kind] })
   }
-  const toggleOrigin = (origin: ItemOrigin): void => {
-    const on = filter.origins.includes(origin)
-    onChange({ origins: on ? filter.origins.filter((o) => o !== origin) : [...filter.origins, origin] })
-  }
+  // "Recorded by" is one exclusive choice over the existing origin filter: Everyone = no origin filter (or both origins),
+  // You = ['user'], Team = ['agent']. Each segment keeps the `knowledge-origin` test id and its `data-origin`.
+  const originValue: 'all' | ItemOrigin = filter.origins.length === 1 ? filter.origins[0] : 'all'
+  const pickOrigin = (value: 'all' | ItemOrigin): void => onChange({ origins: value === 'all' ? [] : [value] })
+  const originSegments: { value: 'all' | ItemOrigin; label: string; count: number }[] = [
+    { value: 'all', label: 'Everyone', count: origins.user + origins.agent },
+    { value: 'user', label: 'You', count: origins.user },
+    { value: 'agent', label: 'Team', count: origins.agent }
+  ]
   const originChips = (
-    <>
-      <button type="button" className="knowledge-chip" data-testid="knowledge-origin" data-origin="user" aria-pressed={filter.origins.includes('user')} onClick={() => toggleOrigin('user')}>
-        You<span className="knowledge-chip-n"> {origins.user}</span>
-      </button>
-      <button type="button" className="knowledge-chip" data-testid="knowledge-origin" data-origin="agent" aria-pressed={filter.origins.includes('agent')} onClick={() => toggleOrigin('agent')}>
-        Agents<span className="knowledge-chip-n"> {origins.agent}</span>
-      </button>
-    </>
+    <div className="seg knowledge-origin-seg">
+      {originSegments.map((s) => (
+        <label key={s.value} className={`seg-item${originValue === s.value ? ' on' : ''}`}>
+          <input
+            type="radio"
+            name={`${uid}-origin`}
+            value={s.value}
+            checked={originValue === s.value}
+            data-testid="knowledge-origin"
+            data-origin={s.value}
+            onChange={() => pickOrigin(s.value)}
+          />
+          {s.label}
+          <span className="tabular"> {s.count}</span>
+        </label>
+      ))}
+    </div>
   )
   const retiredSwitch = (
     <div className="knowledge-switch-row">
@@ -139,7 +154,7 @@ export function KnowledgeFilters({
   )
   const moreOn = filter.origins.length + (filter.showRetired ? 1 : 0) + (showInferred ? 1 : 0)
   const shownKinds = band ? kinds.filter((k) => k.kind !== NOTE_KIND) : kinds
-  const mark = (kind: string): ReactNode => (kind === NOTE_KIND ? <span className="knowledge-kind-mark knowledge-note-dot" data-testid="knowledge-kind-mark" data-mark="dot" aria-hidden="true" /> : <KindMark kind={kind} />)
+  const mark = (kind: string): ReactNode => <KindMark kind={kind} />
 
   return (
     <form
@@ -238,15 +253,13 @@ export function KnowledgeFilters({
       <fieldset className="knowledge-chips-set knowledge-kinds">
         <legend className={band ? 'knowledge-legend sr-only' : 'knowledge-legend'}>Kind</legend>
         <div className="knowledge-chips">
-          <button type="button" className="knowledge-chip" data-testid="knowledge-kind-all" aria-pressed={filter.kinds.length === 0} onClick={() => onChange({ kinds: [] })}>
+          <KnowledgeChip testId="knowledge-kind-all" selected={filter.kinds.length === 0} onClick={() => onChange({ kinds: [] })}>
             All kinds
-          </button>
+          </KnowledgeChip>
           {shownKinds.map((k) => (
-            <button key={k.kind} type="button" className="knowledge-chip" data-testid="knowledge-kind" data-kind={k.kind} aria-pressed={filter.kinds.includes(k.kind)} onClick={() => toggleKind(k.kind)}>
-              {mark(k.kind)}
+            <KnowledgeChip key={k.kind} testId="knowledge-kind" kind={k.kind} mark={mark(k.kind)} selected={filter.kinds.includes(k.kind)} count={k.count} onClick={() => toggleKind(k.kind)}>
               {k.label}
-              <span className="knowledge-chip-n"> {k.count}</span>
-            </button>
+            </KnowledgeChip>
           ))}
         </div>
       </fieldset>

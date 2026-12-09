@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ClipboardCheck,
+  Copy,
   Download,
   Ellipsis,
   ExternalLink,
@@ -29,6 +30,7 @@ import {
   skillElevatedHint,
   type SkillAddVerb
 } from '../../lib/skills'
+import { LiveChangeNote } from '../LiveChangeNote'
 import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
@@ -202,14 +204,14 @@ export default function SkillsSection({ project, onSelectRole }: { project: Proj
     try {
       await useAppStore.getState().startSkillAssist({ scope: 'project', projectId: project.id })
     } catch (e) {
-      setAskError(cleanIpcError(e, 'Could not start the Skill assistant.'))
+      setAskError(cleanIpcError(e, 'Could not start the Skills helper.'))
     } finally {
       setAskBusy(false)
     }
   }
   const askButton = (
     <Button icon={Sparkles} testId="skill-ask-assistant" loading={askBusy} onClick={() => void askAssistant()}>
-      Ask the Skill assistant
+      Ask the Skills helper
     </Button>
   )
   const evaluateButton = (
@@ -234,7 +236,7 @@ export default function SkillsSection({ project, onSelectRole }: { project: Proj
       id="catalog-section-skills"
       title="Skills"
       count={loading ? undefined : skills.length}
-      description="Instructions an agent loads on demand when a task matches. You choose which roles may load each one."
+      description="Instructions agents load when a task matches. You choose which roles may load each."
       actions={
         loading ? undefined : (
           <>
@@ -246,9 +248,10 @@ export default function SkillsSection({ project, onSelectRole }: { project: Proj
       testId="catalog-skills"
     >
       <div className="mcp-body" data-testid="skills-section">
+        <LiveChangeNote projectId={project.id} surface="skills" />
         {askError && (
           <div role="alert">
-            <Banner tone="danger" title="Could not start the Skill assistant" onDismiss={() => setAskError(null)}>
+            <Banner tone="danger" title="Could not start the Skills helper" onDismiss={() => setAskError(null)}>
               {askError}
             </Banner>
           </div>
@@ -391,6 +394,7 @@ function SkillRow({
   const { spec } = info
   const linked = !!spec.libraryId
   const [error, setError] = useState<string | null>(null)
+  const [exported, setExported] = useState<string | null>(null)
   const [rolesOpen, setRolesOpen] = useState(false)
   const [flashing, setFlashing] = useState(false)
   const row = useRef<HTMLLIElement>(null)
@@ -520,6 +524,40 @@ function SkillRow({
                 <Button
                   variant="ghost"
                   size="sm"
+                  icon={Copy}
+                  testId="skill-duplicate"
+                  title="Make a copy of this skill in this project. Roles are not copied."
+                  onClick={() => {
+                    close()
+                    setExported(null)
+                    void mutate(async () => {
+                      await window.orgai.skillsExtra.duplicate({ projectId: project.id, skillId: spec.id })
+                      await Promise.all([skillsApi.reload(), useAppStore.getState().loadProjects()])
+                    })
+                  }}
+                >
+                  Duplicate
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={Download}
+                  testId="skill-export"
+                  title="Save this skill's files to a folder you choose"
+                  onClick={() => {
+                    close()
+                    setExported(null)
+                    void mutate(async () => {
+                      const path = await window.orgai.skillsExtra.export({ projectId: project.id, skillId: spec.id })
+                      if (path) setExported(path)
+                    })
+                  }}
+                >
+                  Export…
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   icon={linked ? Unlink : Trash2}
                   testId="skill-remove"
                   onClick={() => {
@@ -553,13 +591,18 @@ function SkillRow({
       {info.libraryMissing && (
         <p className="mcp-row-note warn" role="status" data-testid="skill-library-missing">
           <Icon icon={TriangleAlert} size="sm" />
-          <span>Its library entry was removed. Agents will not get this skill. Unlink it, or add it back to the library.</span>
+          <span>Its library entry was removed, so agents will not get this skill. Unlink it or restore the entry.</span>
         </p>
       )}
       {hint && (
         <p className="mcp-row-note warn" data-testid="skill-elevated">
           <Icon icon={TriangleAlert} size="sm" />
           <span>{hint}</span>
+        </p>
+      )}
+      {exported && (
+        <p className="mcp-row-note" role="status" data-testid="skill-exported">
+          <span>Exported to {exported}</span>
         </p>
       )}
       {error && (

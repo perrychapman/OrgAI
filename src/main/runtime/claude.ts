@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { startClaudeToolGateway, type ClaudeToolGateway } from './claudeToolGateway'
+import { gatewayFailureLogger, startClaudeToolGateway, type ClaudeToolGateway } from './claudeToolGateway'
 import { obligationsFor } from './delegation'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
@@ -24,18 +24,43 @@ import {
   type PermissionUpdate,
   type PreToolUseHookInput,
   type PostToolUseHookInput,
+  type PostToolUseFailureHookInput,
   type SessionStartHookInput,
   type SubagentStartHookInput,
   type SubagentStopHookInput,
   type SDKMessage,
+  type SDKPermissionDeniedMessage,
   type SDKUserMessage,
   type Query
 } from '@anthropic-ai/claude-agent-sdk'
+import {
+  DeniedCallLedger,
+  OnceAllowances,
+  deniedCallAnswerText,
+  deniedCallLeadText,
+  decideDeniedCall,
+  fingerprintOf,
+  onceAnswerText,
+  onceCanonical,
+  onceCardInput,
+  onceLeadText,
+  realFolder,
+  sightingOf,
+  type OnceAnswer
+} from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
-import type { PermissionDecision, PermissionMode, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, KNOWLEDGE_RECALL_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
-import { CLAUDE_TIER_ALIAS, recordStaffing, roleModelTier } from './staffing'
+import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
+
+/**
+ * PreToolUse hook timeout (seconds) while Project.askBeforeStrongerModel is on: the spawn hook may wait for the user's
+ * answer. The shared wait (STRONGER_MODEL_ASK_TIMEOUT_MS, staffing.ts) must end before it, so a hook timeout can never
+ * let the stronger spawn through.
+ */
+const STRONGER_MODEL_HOOK_TIMEOUT_S = 600
+if (STRONGER_MODEL_ASK_TIMEOUT_MS >= STRONGER_MODEL_HOOK_TIMEOUT_S * 1000) throw new Error('STRONGER_MODEL_ASK_TIMEOUT_MS must stay below the spawn hook timeout')
 import { StaffingBook } from './staffingBook'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
@@ -51,6 +76,7 @@ import { countUsage, setModelTokens } from './runUsage'
 import { requireClaudeExecutable } from './claudeBinary'
 import { PartialText } from './claudePartial'
 import { buildSkillPlugin, livePluginNames, pluginStale, skillGate, type SkillPlugin } from './claudeSkills'
+import { HOST_CHANGE_LEAD } from './hostConfigNotice'
 import { SETUP_TOOLS_INSTRUCTIONS, datum, harnessToolsFor, isBlockingHarnessTool, type BackgroundReport, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolAudience, type HarnessToolCaller, type McpAttachResult } from './harnessTools'
 import { agentInstalledServers, isMcpGated, mcpCallDenial, rolesGrantedServer, withoutServerRules } from './mcpGrants'
 import {
@@ -64,19 +90,20 @@ import {
   referenceTouchOf
 } from './referenceDirectories'
 import { SHELL_TOOLS, isUnsafeSegment, matchOptionsFor, matchingRule, programRunsProgram, ruleCoversButRefused, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
-import { ContinuationDriver, agentSlots, compactionStateText, rootRoleNames, stepActivity } from './continuation'
+import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, compactionStateText, nextNudge, rootRoleNames, stepActivity } from './continuation'
 import { LIST_AGENTS_TOOL, MESSAGE_TOOL, buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
-import { authFailureMessage, describeTool, isAuthFailure, scrubAuthDetail } from './activity'
+import { PROVIDER_ERROR_ACTIVITY, PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, isAuthFailure, isProviderConnectionError, providerConnectionErrorMessage, scrubAuthDetail } from './activity'
 import { isolateClaudeEnv, scrubControlEnv } from './childEnv'
 import { StreamingSecretRedactor } from './streamRedactor'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import { WorktreeIntegrator } from './integration'
 import { CLAUDE_HOOK_CONTEXT_INLINE_MAX, ReadTextStore, briefFiles, buildContextPackFromTexts, completeReadText, contextPackBlock, contextPackRefusal, contextPackResultLine, contextPackRoots, type ContextPack } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { resolveParent } from './agentTree'
+import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
 import {
   mapRateLimitEvent,
   mapUsageResponse,
@@ -268,6 +295,25 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
+const DENIED_CALL_SIGHTINGS = 200
+
+/**
+ * A call as PreToolUse saw it after every deny gate (deniedSightings): the capped fields the rule and summary code reads
+ * (sightingOf), the exact call for an allow-once answer (onceCanonical: the full command or MCP input, null when it
+ * cannot be given one) with the input the card shows, the hook's agent id and cwd.
+ */
+interface DeniedSighting {
+  toolName: string
+  input: Record<string, string>
+  oversize: boolean
+  canonical: string | null
+  cardInput: Record<string, unknown> | null
+  agentId: string
+  /** The hook's agent_type (for the MCP grant gate's caller role). */
+  agentType?: string
+  cwd: string
+}
 /** Handbacks captured and not yet consumed by a SubagentStop; a run can have many agents. */
 const HANDBACK_CAPTURE_LIMIT = 200
 
@@ -419,7 +465,23 @@ interface RestartConfig {
   removed: string[]
   /** The skills or skill grants changed. */
   skills: boolean
+  /** Approved org changes (ConfigChange.roles, role ids, accumulated): definitions and the root's prompt / tools to rebuild. */
+  roles?: { added: string[]; changed: string[]; removed: string[] }
+  /** Some of it came from the user's change in OrgAI (hostConfigChanged). */
+  host?: boolean
+  /** Some of it came from this run's own tool calls (an approved proposal or request_mcp_install). */
+  tool?: boolean
 }
+
+/** How a host change's notice reads: 'only' = the user's change alone (held while the orchestrator is idle), 'also' = with this run's. */
+function hostPart(c: Pick<RestartConfig, 'host' | 'tool'> | undefined): 'only' | 'also' | undefined {
+  if (!c?.host) return undefined
+  return c.tool ? 'also' : 'only'
+}
+
+/** Root turn ends with a config restart due but blocked before the run says so in a warning, and then every this many more. */
+export const RESTART_WAIT_WARN_TURNS = 3
+export const RESTART_WAIT_REPEAT_TURNS = 5
 
 /** What a spawn runs on, as staffSpawn sent it (or the definition carries it): the staffing row's tier, model and effort. */
 type StaffingRan = { model: string; tier?: ModelTier; effort?: Effort }
@@ -480,8 +542,13 @@ export interface McpRestartState {
   held: boolean
   /** The provider rejected a request on a usage limit. */
   limited: boolean
-  /** The orchestrator's turn has ended. */
+  /** The orchestrator's turn has ended (no root turn in flight: a turn the CLI started counts from its init). */
   rootIdle: boolean
+  /**
+   * A background report ended while the orchestrator was idle and the CLI has not started the turn that hands its
+   * report back yet (bounded, BACKGROUND_HANDBACK_WAIT_MS). Closing the input then could lose that hand-back.
+   */
+  handingBack?: boolean
   /** Reports still running. */
   liveReports: number
   /** Open decision cards. */
@@ -496,6 +563,7 @@ export function mcpRestartBlocker(s: McpRestartState): string | undefined {
   if (s.held) return 'the run is held for the user'
   if (s.limited) return 'the run is at a usage limit'
   if (!s.rootIdle) return 'the orchestrator is mid-turn'
+  if (s.handingBack) return 'a finished report is being handed back to the orchestrator'
   if (s.liveReports > 0) return 'reports are still running'
   if (s.pendingInteractions > 0) return 'a decision card is open'
   if (s.backgroundTasks > 0) return 'background tasks are still running'
@@ -512,7 +580,9 @@ export function safeMcpToolNames(names: readonly unknown[]): string[] {
  * roles granted them. Tool names come from the server (untrusted): only plain identifiers are listed, at most
  * MCP_NOTICE_TOOL_CAP per server, and every name (server, tools, roles) goes through datum().
  */
-export function mcpAttachedNotice(servers: { name: string; tools: string[]; roles?: Pick<Role, 'name' | 'slug'>[] }[]): string {
+export function mcpAttachedNotice(servers: { name: string; tools: string[]; roles?: Pick<Role, 'name' | 'slug'>[]; regranted?: boolean }[]): string {
+  const roleList = (roles: Pick<Role, 'name' | 'slug'>[]): string =>
+    roles.slice(0, MCP_NOTICE_TOOL_CAP).map((r) => `${datum(r.name, 60)} (${datum(r.slug, 60)})`).join(', ') + (roles.length > MCP_NOTICE_TOOL_CAP ? `, and ${roles.length - MCP_NOTICE_TOOL_CAP} more` : '')
   const parts = servers.map((s) => {
     const name = datum(s.name, 64)
     const prefix = `mcp__${name}__`
@@ -525,12 +595,16 @@ export function mcpAttachedNotice(servers: { name: string; tools: string[]; role
     const roles = !s.roles
       ? 'Only roles the org chart grants it may call it.'
       : s.roles.length
-        ? `Roles that may use it: ${s.roles.map((r) => `${datum(r.name, 60)} (${datum(r.slug, 60)})`).join(', ')}.`
+        ? `Roles that may use it: ${roleList(s.roles)}.`
         : 'No role in the org chart is granted it, so no agent can call it in this run.'
-    return `The MCP server ${name} is attached now. ${tools} ${roles}`
+    // regranted: attached already with the same definition; only which roles may use it changed (an ungrant included).
+    const lead = s.regranted ? `The MCP server ${name} was already attached; which roles may use it changed.` : `The MCP server ${name} is attached now.`
+    return `${lead} ${tools} ${roles}`
   })
   return `[OrgAI harness] ${parts.join(' ')} Calls to it may still ask the user for permission under the project's permission mode. Reports you spawn from now on get it if their role is granted it.`
 }
+
+export { HOST_CHANGE_LEAD }
 
 /**
  * The harness message after a restart that applied an approved config change: the attached or re-granted servers (as
@@ -542,23 +616,64 @@ export function configChangeNotice(c: {
   servers: Parameters<typeof mcpAttachedNotice>[0]
   removed: string[]
   skills?: { name: string; roles: Pick<Role, 'name' | 'slug'>[] }[] | null
+  /** An approved org change is in the session now (RosterNotice). */
+  roster?: RosterNotice
+  /**
+   * The user changed the project in OrgAI (hostConfigChanged), not a proposal this run made: 'only' = nothing else is in
+   * this notice, 'also' = it comes with changes approved in this run.
+   */
+  host?: 'only' | 'also'
 }): string {
-  let text = c.servers.length ? mcpAttachedNotice(c.servers) : '[OrgAI harness] The configuration change approved this run is in effect now.'
+  const fallback = c.host === 'only' ? 'It is in effect now.' : 'The configuration change approved this run is in effect now.'
+  let text = c.servers.length ? mcpAttachedNotice(c.servers) : `[OrgAI harness] ${fallback}`
+  if (c.host) {
+    const lead = c.host === 'only' ? HOST_CHANGE_LEAD : `${HOST_CHANGE_LEAD} This notice also covers changes approved in this run.`
+    text = text.replace(/^\[OrgAI harness\] /, `[OrgAI harness] ${lead} `)
+  }
   if (c.removed.length) {
     const one = c.removed.length === 1
-    text += ` The MCP server${one ? '' : 's'} ${c.removed.map((n) => datum(n, 64)).join(', ')} ${one ? 'was' : 'were'} removed or turned off: ${one ? 'its' : 'their'} tools are no longer available.`
+    const more = c.removed.length > MCP_NOTICE_TOOL_CAP ? `, and ${c.removed.length - MCP_NOTICE_TOOL_CAP} more` : ''
+    text += ` The MCP server${one ? '' : 's'} ${c.removed.slice(0, MCP_NOTICE_TOOL_CAP).map((n) => datum(n, 64)).join(', ')}${more} ${one ? 'was' : 'were'} removed or turned off: ${one ? 'its' : 'their'} tools are no longer available.`
   }
   if (c.skills === null) text += ' The project\'s skills changed and are loaded in this session now; load one with the Skill tool and its full name.'
   else if (c.skills && !c.skills.length) text += ' No skills are granted in this session now.'
   else if (c.skills) {
     const listed = c.skills.slice(0, MCP_NOTICE_TOOL_CAP).map((s) => {
-      const roles = s.roles.length ? s.roles.map((r) => `${datum(r.name, 60)} (${datum(r.slug, 60)})`).join(', ') : 'no role'
+      const roles = s.roles.length
+        ? s.roles.slice(0, MCP_NOTICE_TOOL_CAP).map((r) => `${datum(r.name, 60)} (${datum(r.slug, 60)})`).join(', ') + (s.roles.length > MCP_NOTICE_TOOL_CAP ? `, and ${s.roles.length - MCP_NOTICE_TOOL_CAP} more` : '')
+        : 'no role'
       return `${datum(s.name, 140)} for ${roles}`
     })
     const more = c.skills.length > MCP_NOTICE_TOOL_CAP ? `, and ${c.skills.length - MCP_NOTICE_TOOL_CAP} more` : ''
     text += ` Skills in this session now: ${listed.join('; ')}${more}. Agents load one with the Skill tool and its full name, prefix included.`
   }
+  if (c.roster) text += ` ${rosterNoticeText(c.roster)}`
+  // mcpAttachedNotice already ends with its own sentence on new reports.
+  if (!c.servers.length) text += ' Reports you spawn from now on get the new configuration.'
   return text
+}
+
+/** The org chart part of the config notice: what an approved org change made available in this session. */
+export type RosterNotice = {
+  /** Added or changed reports whose agent definitions the session holds now. */
+  roles: Pick<Role, 'name' | 'slug'>[]
+  /** The root's own prompt and tools changed. */
+  root: boolean
+  /** Names of roles removed from this run. */
+  removed: string[]
+}
+
+/** The roster sentences of the config notice; every name goes through datum(), at most MCP_NOTICE_TOOL_CAP roles listed. Pure. */
+export function rosterNoticeText(r: RosterNotice): string {
+  const parts = ['The approved org chart is in place in this session now.']
+  if (r.roles.length) {
+    const listed = r.roles.slice(0, MCP_NOTICE_TOOL_CAP).map((x) => `${datum(x.name, 60)} (${datum(x.slug, 60)})`)
+    const more = r.roles.length > MCP_NOTICE_TOOL_CAP ? `, and ${r.roles.length - MCP_NOTICE_TOOL_CAP} more` : ''
+    parts.push(`Added or changed roles you can delegate to now (where the chart lets you): ${listed.join(', ')}${more}.`)
+  }
+  if (r.root) parts.push("Your own role's instructions and tools are the new chart's now.")
+  if (r.removed.length) parts.push(`Removed from this run (no new agents of these): ${r.removed.slice(0, MCP_NOTICE_TOOL_CAP).map((n) => datum(n, 60)).join(', ')}.`)
+  return parts.join(' ')
 }
 
 /** Names of the MCP servers a role may use (mcpServersForRole), root included. */
@@ -689,11 +804,16 @@ export function completionEnv(connection: RunConnection | undefined, base: NodeJ
  * OrgAI's settings, the project's API key on the anthropic path, then the connection's env. A non-anthropic
  * connection authenticates with its own token only.
  */
-export function buildEnv(ctx: RuntimeContext, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+export function buildEnv(
+  ctx: RuntimeContext,
+  base: NodeJS.ProcessEnv = process.env,
+  /** `limitRoles`: the roles the automatic depth is derived from (a session passes its start-time roles); default ctx.roles. */
+  opts: { limitRoles?: readonly Pick<Role, 'id' | 'reportsTo'>[] } = {}
+): Record<string, string | undefined> {
   const { project } = ctx
   const proxy = usesProxy(ctx)
   // Explicit project limits win; otherwise derived from the roles this run actually has (setup runs: the Architect's).
-  const limits = effectiveSubagentLimits({ ...project, roles: ctx.roles })
+  const limits = effectiveSubagentLimits({ ...project, roles: opts.limitRoles ?? ctx.roles })
   const env: Record<string, string | undefined> = {
     ...isolateClaudeEnv(base, { proxy, keepApiKey: false }),
     CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: String(limits.depth),
@@ -743,6 +863,53 @@ export function authFailureFrom(msg: SDKMessage): string | null {
     return isAuthFailure({ text: msg.result, isError: msg.is_error }) ? msg.result : null
   }
   return null
+}
+
+/** Assistant error codes a new try can fix (provider recovery). 'rate_limit' counts only when it is not a usage limit. */
+export const TRANSIENT_ASSISTANT_ERRORS: ReadonlySet<string> = new Set(['server_error', 'overloaded', 'unknown'])
+
+/** HTTP statuses a new try can fix; 429 only when the session is not usage-limited, and every 5xx (529 included). */
+function transientStatus(status: number, limited: boolean): boolean {
+  if (status === 408 || status === 409 || status === 425) return true
+  if (status === 429) return !limited
+  return status >= 500 && status <= 599
+}
+
+/**
+ * Provider recovery: whether a result ends the root turn on a provider or API error after the CLI's own retries gave
+ * up, and whether a new try can fix it. Null when it is no API error: an ok result, an auth failure (failAuth handles
+ * it), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
+ * error_max_structured_output_retries). An API error is a 'success' result with `is_error` true, or
+ * 'error_during_execution' when not interrupted and the turn shows a provider side: an `api_error_status`, a root
+ * assistant error, or an `api_retry` this turn (`providerRetried`). 'error_during_execution' with none of them is a
+ * CLI-internal failure, not the provider's: null (review follow-up 2). Transient: `api_error_status` 408, 409, 425, 429
+ * (not while `limited`), 5xx; with no status (a connection error, e.g. the Claude CLI giving up on "Connection dropped
+ * (ECONNRESET)" behind a proxy: 'success', is_error, api_error_status null) unless the last root assistant error names a
+ * lasting cause (invalid_request, model_not_found, billing_error, account_on_hold, verification_required,
+ * max_output_tokens, an auth code, or rate_limit while limited). Pure; never reads the provider's text beyond the auth check.
+ */
+export function apiErrorFrom(
+  msg: SDKMessage,
+  lastAssistantError: string | null | undefined,
+  opts: { limited?: boolean; interrupted?: boolean; providerRetried?: boolean } = {}
+): { transient: boolean } | null {
+  if (msg.type !== 'result') return null
+  if (msg.subtype === 'success') {
+    if (msg.is_error !== true) return null
+  } else if (msg.subtype !== 'error_during_execution' || opts.interrupted) return null
+  if (authFailureFrom(msg) !== null) return null
+  const limited = !!opts.limited
+  const status = (msg as { api_error_status?: number | null }).api_error_status
+  if (typeof status === 'number' && Number.isFinite(status)) return { transient: transientStatus(status, limited) }
+  if (!lastAssistantError) {
+    // No status, no assistant error: the dropped-connection 'success' shape is the provider's; an
+    // error_during_execution is only when the CLI was retrying the provider this turn.
+    if (msg.subtype === 'success' || opts.providerRetried) return { transient: true }
+    return null
+  }
+  if (TRANSIENT_ASSISTANT_ERRORS.has(lastAssistantError)) return { transient: true }
+  if (lastAssistantError === 'rate_limit') return { transient: !limited }
+  return { transient: false }
 }
 
 /**
@@ -852,7 +1019,12 @@ export function buildAgents(
   isolation: boolean,
   mcpSpecs: Pick<Project, 'mcpServers'> = ctx.project,
   /** Run skills actually loaded in the run plugin, keyed by qualified name ("<plugin>:<name>"; empty = none). */
-  skills: Map<string, RunSkill> = new Map()
+  skills: Map<string, RunSkill> = new Map(),
+  /**
+   * cliReads: the session's orgai read allowance (cliReadsAllowedForRun, read once per query start by the session),
+   * so the prompts say what the self-control gate will let through. Missing: no allowance.
+   */
+  extra: { cliReads?: boolean } = {}
 ): Record<string, AgentDefinition> {
   const isSetup = isSetupLikeRun(ctx.run.kind)
   const engagementDocument = ctx.engagementDocument?.()
@@ -883,6 +1055,8 @@ export function buildAgents(
       prompt: buildRolePrompt(role, ctx.roles, ctx.project, {
         isSetup,
         isolation,
+        // The orgai read allowance, the same value the session's self-control gate checks with.
+        ...(extra.cliReads === true ? { cliReads: true } : {}),
         ...(ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}),
         ...(ctx.run.quick ? { quick: ctx.run.quick } : {}),
         // Run staffing: the rubric paragraph names the run's goal (the per-run override included).
@@ -896,6 +1070,8 @@ export function buildAgents(
         // Engagements: the approved engagement document, read now (a restart rebuilds agents and re-reads it).
         ...(engagementDocument ? { engagementDocument } : {}),
         ...(knowledgeBrief ? { knowledgeBrief } : {}),
+        // To-dos: the root of a run with todo_list gets the paragraph; prompts.ts keeps it off reports, and a bridged child is a report.
+        ...(ctx.todos && !ctx.bridgedChild ? { todos: true } : {}),
         ...(granted.length ? { skills: granted.map(([q, s]) => ({ name: q, description: s.description })), skillTool: 'Skill' as const } : {}),
         // Multi-provider org charts: bridged reports are marked "delegate with delegate_agent"; a bridged child's root is a report.
         ...(bridgedRoles.length ? { bridgedRoles, bridgeVia: 'delegate_agent' as const } : {}),
@@ -1279,7 +1455,9 @@ export function buildHarnessServer(
   reportsLive: () => boolean,
   instructions?: string,
   /** The role id recorded for a report's agent id (delegate_agent passes it as parentRoleId so RunManager checks spawnable). */
-  roleOf?: (agentId: string) => string | undefined
+  roleOf?: (agentId: string) => string | undefined,
+  /** An agent's working folder (its worktree when isolated, else the project folder); read_document and edit_document resolve relative paths against it. */
+  cwdOf?: (agentId: string) => string | undefined
 ): McpSdkServerConfigWithInstance {
   // In-process tool calls are "effectively unbounded by default" (0.3.312 sdk.d.ts createSdkMcpServer: options.timeout,
   // else MCP_TOOL_TIMEOUT), so a long delegate_agent (a whole bridged report) is not cut; no timeout is set here.
@@ -1291,15 +1469,30 @@ export function buildHarnessServer(
       tool(t.name, t.description, t.inputSchema.shape, async (args, extra) => {
         const meta = (extra as { _meta?: unknown } | undefined)?._meta
         // knowledge_recall dedupes per agent, so a guessed caller must read as unknown (no agentId), never as the root.
-        const agentId = t.name === KNOWLEDGE_RECALL_TOOL ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
-        // delegate_agent: the delegating report's role too (missing = the root role, which is right for the root).
-        const roleId = t.name === BRIDGE_HARNESS_TOOLS.delegate && agentId && agentId !== ROOT_ID ? roleOf?.(agentId) : undefined
-        const caller = agentId ? { agentId, ...(roleId ? { roleId } : {}) } : undefined
+        // read_document and edit_document gate on the caller's role, so they too must never see a guessed caller as the root.
+        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL
+        const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
+        const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
+        // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
+        const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || doc
+        const roleId = wantsRole && agentId && agentId !== ROOT_ID ? roleOf?.(agentId) : undefined
+        // read_document and edit_document only: the caller's working folder, used to resolve a relative path (never a root).
+        const cwd = doc && agentId ? cwdOf?.(agentId) : undefined
+        // An unknown caller on a role-gated tool is an explicit {} (never a guess); the handler then applies the root role,
+        // which is safe only because the PreToolUse hook has already denied every report that lacks Read (read_document)
+        // or both Edit and Write (edit_document).
+        const caller = agentId ? { agentId, ...(roleId ? { roleId } : {}), ...(cwd ? { cwd } : {}) } : known ? {} : undefined
         return { content: [{ type: 'text' as const, text: await t.call(args, caller) }] }
       })
     )
   })
 }
+
+/** The deny text for read_document from a role whose tools do not include Read. */
+export const READ_DOCUMENT_NO_READ_DENIAL = 'Your role has no Read tool, so read_document is not available to you.'
+
+/** The deny text for edit_document from a role whose tools include neither Edit nor Write. */
+export const EDIT_DOCUMENT_NO_WRITE_DENIAL = 'Your role has no Edit or Write tool, so edit_document is not available to you.'
 
 /** Appended to the deny text an agent gets for an edit under a reference folder (referenceFolderMessage stays as is). */
 export const REFERENCE_COPY_HINT = '; write a copy in the working folder instead'
@@ -1336,8 +1529,45 @@ export class ClaudeSession implements RuntimeSession {
    */
   private pendingPermissionIssuers = new Map<string, string[]>()
   private harnessCallers = new HarnessCallerTracker()
-  private rolesBySlug: Map<string, Role>
-  private root: Role
+  /**
+   * Every slug a role of this run has had -> its role id (start-time roles, then each org change's), so a running agent
+   * of a role an org change renamed or removed still resolves a name (roleOfSlug). Never used to allow a spawn.
+   */
+  private slugIds = new Map<string, string>()
+  /**
+   * RuntimeSession.liveRoster: configChanged handles ConfigChange.roles (definitions rebuilt at the idle restart, spawn
+   * gate on the live roster, removed and not-yet-defined roles refused at once). Team work runs only.
+   */
+  readonly liveRoster: boolean
+  /** The root role's id (fixed: an org change never moves the root). The live object is read from ctx.roles (root). */
+  private rootId: string
+  /** The root role as the session started, for the rare case ctx.roles has lost it (never by an org change). */
+  private rootAtStart: Role
+  /** A live model switch (switchModel): the root's model and tier now; the chart's other fields stay live. */
+  private switchedRoot?: { model: string; tier?: ModelTier }
+  /**
+   * Required-delegation obligations as the run started (role id -> required report ids). An org change never moves them
+   * (RunManager defers what would break one; a new or changed role's requiredReports count from the next run).
+   */
+  private startObligations: Record<string, string[]>
+  /** The roles' id / reportsTo as the session started: the automatic subagent depth stays as the run started. */
+  private limitRoles: Pick<Role, 'id' | 'reportsTo'>[]
+  /**
+   * Org changes in the same run: role id -> configGen of the change that added or changed it (set by rosterApplied in
+   * the tick RunManager moves ctx.roles, and again by configChanged). Such a role's agent
+   * definition in the running query is missing or stale, so the spawn gate refuses it until a query built at or after
+   * that generation starts (startRestartedQuery). Cleared for removed roles (the live roster refuses them anyway).
+   */
+  private rosterStale = new Map<string, { gen: number; added: boolean }>()
+  /**
+   * Built options -> the configGen read before the build began (an org change at or below it is in its definitions)
+   * and the root slug it was built for.
+   */
+  private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string }>()
+  /** The running query's root slug as built (its whitelist is queryGrants under it): the root's lost tools are refused until a restart. */
+  private queryRootSlug?: string
+  /** The root's whitelist under the live roster, as of the latest org change that changed the root (rootLostToolDenial). */
+  private rootToolsLive?: Set<string>
   private isSetup: boolean
   /** Writing reports get their own git worktree. Only for work runs inside a git repository. */
   private isolation: boolean
@@ -1397,9 +1627,13 @@ export class ClaudeSession implements RuntimeSession {
   private pendingCapNote: string | null = null
   /** Set once the provider rejected a request on a usage limit. */
   private limited = false
+  /** The `error` of the root's newest assistant message in this turn (provider recovery's classifier reads it). */
+  private lastRootAssistantError: string | undefined
   private ending = false
   /** The CLI refused the credentials; the run ends 'error' with a readable message. */
   private authFailed = false
+  /** The last `provider.retry` attempt emitted, while the CLI is retrying a failed API call (0 = not retrying). */
+  private providerRetryAttempt = 0
   /** Unattended execution: re-engages the orchestrator when a turn ends with plan steps left. */
   private continuation: ContinuationDriver
   /** Root turn ends so far (every result, failures and auth failures included): RootTurnEnd.turnGen. */
@@ -1426,7 +1660,7 @@ export class ClaudeSession implements RuntimeSession {
   private pluginInFlight?: SkillPlugin
   /** Approved config changes waiting for a restart (pendingMcp holds the servers whose tools are announced). */
   private pendingConfig: RestartConfig & { due: boolean } = { due: false, regranted: [], removed: [], skills: false }
-  /** Counts configChanged calls, so a restart built before a later change leaves that change pending. */
+  /** Counts configChanged and rosterApplied calls, so a restart built before a later change leaves that change pending. */
   private configGen = 0
   /** Server name -> mcpDefinitionKey as this session last saw it: a new or changed definition counts as installed this run. */
   private knownDefs = new Map<string, string>()
@@ -1439,6 +1673,32 @@ export class ClaudeSession implements RuntimeSession {
   private rootToolCalls = 0
   /** Skill tool_use ids the gate allowed, until PostToolUse confirms the call ran (then skill.used is emitted). */
   private gatedSkillCalls = new Map<string, { agentId: string; skill: RunSkill }>()
+  /**
+   * Auto mode denials (deniedCalls.ts): tool_use id -> the call as PreToolUse saw it after every deny gate passed (newest
+   * DENIED_CALL_SIGHTINGS kept). The SDK's permission_denied message names the reason type but not the input; this
+   * supplies the input, the agent and its cwd for the card's rule.
+   */
+  private deniedSightings = new Map<string, DeniedSighting>()
+  /** Which auto mode rule sets and exact calls were asked, answered or are open in this run, and how many cards were raised. */
+  private deniedLedger = new DeniedCallLedger()
+  /** Report agent id -> answers to its auto mode cards, delivered as PreToolUse additionalContext on its next call. */
+  private deniedAnswers = new Map<string, string[]>()
+  /**
+   * Allow-once answers to auto mode cards (deniedCalls.ts OnceAllowances): at most one per agent, consumed by the
+   * identical call at PreToolUse after every deny gate, expired after five minutes, cleared on stop, interrupt, a usage
+   * limit and a model switch. Never carried to another session.
+   */
+  private onceAllowances = new OnceAllowances()
+  /**
+   * tool_use id -> the cwd PreToolUse saw for the call (newest DENIED_CALL_SIGHTINGS kept), for canUseTool's
+   * self-control backstop; dropped at PostToolUse / PostToolUseFailure.
+   */
+  private hookCwds = new Map<string, string>()
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun): computed at each query start
+   * (buildOptions: session start, resume, restart), so the gate and the agents' prompts always agree. False until then.
+   */
+  private cliReads = false
   /** The harness tools of this run, bound once (prepare()); a restart re-serves the same tools. */
   private harnessTools: HarnessTool[] = []
   /** Harness tool name -> audience, for the PreToolUse MCP gate. */
@@ -1460,8 +1720,19 @@ export class ClaudeSession implements RuntimeSession {
   private lastRestart: Omit<NextQuery, 'options' | 'dropped' | 'droppedSkills'> = { servers: [], tools: new Map() }
   /** The latest restart (or its fallback) came from a config change: the pause wording names that. */
   private restartForConfig = false
+  /**
+   * The latest restart carried only the user's own change in OrgAI (hostConfigChanged), nothing this run asked for: if
+   * it cannot start, the run waits for the user rather than auto-resuming into a turn nobody asked for (endPausedAfterRestart).
+   */
+  private restartHostOnly = false
   /** Restarted queries that failed before their init since the last one that started (reset at init). */
   private restartFailures = 0
+  /**
+   * Restarted queries that died before their init. Marked before recoverRestart awaits the next build, while `this.q`
+   * still points at the dead one: an attach notice for it that resolves late (announceAttached waits on its
+   * mcpServerStatus) must not land after dropFailedRestartNotes ran, or the retry / fallback adds a second notice.
+   */
+  private deadQueries = new WeakSet<Query>()
   /** Servers left out of every later query after a restart with them could not start. */
   private droppedMcp = new Set<string>()
   /** The latest successful turn end was held back from the continuation driver because an MCP restart was due. */
@@ -1486,12 +1757,39 @@ export class ClaudeSession implements RuntimeSession {
   /** Open non-subagent tasks (task_started with another task_type) until their notification: restart blockers. */
   private backgroundTasks = new Set<string>()
   /**
+   * The root's foreground shell calls (Bash / PowerShell tool_use ids, not run_in_background) from their assistant
+   * block until their tool_result, with where a backgroundTasks(id) request for each stands: undefined (not asked),
+   * 'asking', 'wanted' (answered false while still in flight: not a registered task yet, asked again at its
+   * task_started), 'done' or 'failed' (rejected: not asked again for this call). See backgroundRootShells.
+   */
+  private rootShellCalls = new Map<string, 'asking' | 'wanted' | 'done' | 'failed' | undefined>()
+  /** A root shell call's tool_use id -> its task id (its task_started), until that task ends. */
+  private rootShellTasks = new Map<string, string>()
+  /** Root shell calls (tool_use ids) the harness moved to the background, until their task ends or an interrupt stops them. */
+  private harnessBackgroundedShells = new Set<string>()
+  /**
    * Harness messages pushed to the input, by kind. When an interrupt holds the run across a restart, unread plan nudges
    * are dropped and other unread harness notices wait for the user's next message (dropHeldHarnessMessages).
    */
   private harnessMessages = new WeakMap<SDKUserMessage, { nudge: boolean; text: string; restart?: boolean }>()
   /** Attach notices that arrived while the run was held: prepended to the user's next message. */
   private heldNotices: string[] = []
+  /**
+   * Notices about a change the user made in OrgAI (hostConfigChanged) that arrived while the orchestrator was idle: they
+   * never start a turn of their own and come with the next message to the orchestrator (the user's, or a harness one).
+   */
+  private hostNotices: string[] = []
+  /**
+   * Notices of the restart being started that wait in heldNotices / hostNotices (or rode on a message) until the restarted
+   * query's init; a query that dies before it drops them (dropFailedRestartNotes), and the retry sends its own.
+   */
+  private restartNotes = new Set<string>()
+  /** Messages that carry waiting notices ahead of their own text: which notices, and how to compose them without some. */
+  private noteCarriers = new WeakMap<SDKUserMessage, { notes: string[]; rebuild: (notes: string[]) => SDKUserMessage['message']['content'] }>()
+  /** Where the changes waiting for the next restart came from (RestartConfig.host / tool); reset when a restart takes them. */
+  private restartOrigin = { host: false, tool: false }
+  /** Root turn ends in a row with a restart due but blocked (RESTART_WAIT_WARN_TURNS). */
+  private restartWaits = 0
   /** Bridged reports delegate_agent started in the background and still working (not in `agents`): agent id -> report. */
   private bridgedLive = new Map<string, BackgroundReport>()
   /** Epoch ms the newest background bridged report ended; bookkeeping for the continuation wait. */
@@ -1526,7 +1824,7 @@ export class ClaudeSession implements RuntimeSession {
    * `caller` is the agent whose Agent call it is. A spawn cut before task_started without an error result (review L4)
    * goes at a query restart (dropSpawnsAtRestart) or after an interrupt (sweepCutSpawns).
    */
-  private spawnModes = new Map<string, { modes: PermissionMode[]; caller: string }>()
+  private spawnModes = new Map<string, { modes: PermissionMode[]; caller: string; /** The spawned role's id (spawn caps count unstarted spawns by it). */ roleId?: string; /** The brief the caller wrote, cut (AgentInstance.brief at task_started). */ brief?: string }>()
   /** Approved, unstarted spawns that existed when interrupt() was called: swept once their caller's turn is over. */
   private spawnsCutByInterrupt = new Set<string>()
   /**
@@ -1595,7 +1893,11 @@ export class ClaudeSession implements RuntimeSession {
   constructor(private ctx: RuntimeContext) {
     const root = ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0]
     if (!root) throw new Error('Project has no roles')
-    this.root = root
+    this.rootId = root.id
+    this.rootAtStart = root
+    for (const r of ctx.roles) this.slugIds.set(r.slug, r.id)
+    this.startObligations = obligationsFor(ctx.roles, ctx.run.overrides?.strictDelegation === true)
+    this.limitRoles = ctx.roles.map((r) => ({ id: r.id, reportsTo: r.reportsTo }))
     this.staffingBook = new StaffingBook({
       // Live: RunManager may replace ctx.project; only `staffing` is read.
       project: {
@@ -1613,8 +1915,11 @@ export class ClaudeSession implements RuntimeSession {
       ...staffingProfileDep(ctx)
     })
     this.isSetup = isSetupLikeRun(ctx.run.kind)
-    this.isolation = !this.isSetup && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
-    this.rolesBySlug = new Map(ctx.roles.map((r) => [r.slug, r]))
+    // Approved spawns that have no agent yet, read live by the bridge's cap checks (RuntimeContext.spawnCapPending).
+    ctx.spawnCapPending?.(() => [...this.spawnModes.values()].map((e) => e.roleId))
+    // Org changes in the same run (configChanged with `roles`): team work runs only; a bridged child is one report.
+    this.liveRoster = ctx.run.kind === 'work' && !this.isSetup && !ctx.bridgedChild && !ctx.run.quick && ctx.run.team !== 'single'
+    this.isolation =!this.isSetup && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
     // A proxy connection (LiteLLM) has no subscription plan windows: treat it like an API key.
     this.authMode = usesProxy(ctx) || ctx.project.provider.auth.kind === 'apiKey' ? 'apiKey' : 'unknown'
     this.integrator = new WorktreeIntegrator(ctx, {
@@ -1628,7 +1933,7 @@ export class ClaudeSession implements RuntimeSession {
       notify: (text) => this.notifyOrchestrator(text)
     })
     // Background bridged reports (delegate_agent background: true) are not subagents of this session but still count.
-    const live = (): number => [...this.agents.values()].filter((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
+    const live = (): number => this.liveReportCount()
     // The plan tools count free agent slots from ctx.liveReports; only this adapter knows its live threads.
     // A child or fake context without it reads as zero live reports.
     ctx.liveReports = live
@@ -1642,15 +1947,16 @@ export class ClaudeSession implements RuntimeSession {
       get maxAutoContinues() {
         return ctx.maxAutoContinues
       },
+      get planning() {
+        return ctx.run.planning
+      },
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
       updatePlan: (plan) => ctx.updatePlan(plan),
       liveReports: live,
       // Interactive work runs only: a headless exec run has nobody to read a turn-1 text-only reply ("I'll look at the
       // tests"), so it keeps the set-plan nudge rather than settling as completed-unplanned.
-      directAnswerTurn: () =>
-        ctx.run.kind === 'work' && !ctx.run.overrides?.execMode && !this.isSetup && this.continuation.turnGen === 1 && this.rootToolCalls === 0 && live() === 0 && ctx.pendingInteractions() === 0 &&
-        (obligationsFor(ctx.roles, ctx.run.overrides?.strictDelegation === true)[this.root.id]?.length ?? 0) === 0,
+      directAnswerTurn: () => this.directAnswerTurn(this.continuation.turnGen),
       slots: () => agentSlots(ctx, live()),
       ownRoles: () => rootRoleNames(ctx.roles),
       lastReportEndedAt: () => {
@@ -1662,17 +1968,28 @@ export class ClaudeSession implements RuntimeSession {
       rateLimited: () => this.limited,
       // A window-cap stop waits for the user like an interrupt does.
       stopping: () => this.ending || this.capTripped || this.abort.signal.aborted,
-      orchestratorBusy: () => {
-        const root = this.agents.get(ROOT_ID)
-        return !!root && root.state !== 'idle' && root.state !== 'done'
-      },
+      // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state); a turn the
+      // CLI started by itself (a report hand-back) is, from its init on, even while the root row still shows 'error'
+      // (turnInFlight, review follow-up 3).
+      orchestratorBusy: () => this.rootBusy(),
       nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const root = this.agents.get(ROOT_ID)
+        if (root?.state === 'error') root.state = 'idle'
         this.notifyOrchestrator(text, activity, { summary, nudge: true })
         this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
       },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      ...(ctx.providerRecoveryDelaysMs ? { recoveryDelaysMs: ctx.providerRecoveryDelaysMs } : {}),
+      recoveryDropped: () => {
+        const root = this.agents.get(ROOT_ID)
+        if (root && root.state === 'error' && root.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          root.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(root)
+        }
+      }
     })
     this.finished = this.run()
   }
@@ -1685,7 +2002,8 @@ export class ClaudeSession implements RuntimeSession {
     // After a window-cap stop, the orchestrator learns why with the user's next message, and the cap
     // measures afresh from here.
     // Attach notices that arrived while the run was held come with it too.
-    const notes = [this.pendingCapNote, ...this.heldNotices.splice(0)].filter((n): n is string => !!n)
+    // So do notices about changes the user made in OrgAI while the orchestrator was idle (hostConfigChanged).
+    const notes = [this.pendingCapNote, ...this.heldNotices.splice(0), ...this.hostNotices.splice(0)].filter((n): n is string => !!n)
     const note = notes.length ? notes.join('\n\n') : null
     this.pendingCapNote = null
     if (this.capTripped) {
@@ -1695,15 +2013,13 @@ export class ClaudeSession implements RuntimeSession {
     // The transcript entry is what the user typed; the knowledge block's own row follows it.
     this.transcript(ROOT_ID, userBlock(text, images))
     const body = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
-    const composed = note ? (body ? `${note}\n\n---\n${body}` : note) : body
-    this.pushInput(
-      {
-        type: 'user',
-        message: { role: 'user', content: userContent(composed, images) },
-        parent_tool_use_id: null
-      },
-      { userTurn: true }
-    )
+    const compose = (parts: string[]) => {
+      const n = parts.length ? parts.join('\n\n') : null
+      return userContent(n ? (body ? `${n}\n\n---\n${body}` : n) : body, images)
+    }
+    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content: compose(notes) }, parent_tool_use_id: null }
+    if (note) this.noteCarriers.set(message, { notes, rebuild: compose })
+    this.pushInput(message, { userTurn: true })
     this.setState(ROOT_ID, 'thinking', 'Thinking…')
   }
 
@@ -1711,6 +2027,11 @@ export class ClaudeSession implements RuntimeSession {
     // An interrupted turn waits for the user; no automatic continue (and no MCP restart) until they reply.
     this.continuation.hold()
     this.held = true
+    // Allow-once answers never outlive a hold (deniedCalls.ts OnceAllowances).
+    this.onceAllowances.clear()
+    // Harness messages queued but not read yet would start a turn once the interrupted one ends: unread plan nudges go,
+    // other unread notices (their rows are written) wait for the user's next message. User messages stay queued.
+    this.dropHeldHarnessMessages()
     // The result that ends this turn reports it as interrupted (RootTurnEnd.interrupted), never as a failed turn.
     if (this.turnInFlight) this.interruptPending = true
     // Approved spawns the interrupt may cut before task_started (review L4): swept when their caller's turn is over.
@@ -1724,6 +2045,47 @@ export class ClaudeSession implements RuntimeSession {
     // Background reports stop with the interrupt, as every Codex thread does: without perTaskStopAffordance the CLI's
     // interrupt kills them (sdk.d.ts, not checked live), and stopTask makes sure. They are settled here, not integrated.
     this.stopBackgroundReports('Interrupted', true)
+    this.stopHarnessBackgroundedShells()
+  }
+
+  /**
+   * UI overhaul runs:stopAgent: stop one running report and the reports under it with the SDK's per-task stop
+   * (Query.stopTask(taskId); an agent's task id is its agent id, sdk-facts). Never the root; false for an unknown or
+   * ended agent, when the query has no stopTask, or when the CLI refuses it (already gone). Each stopped agent is settled
+   * as an interrupted background report is (done, "Stopped by you", ledger entry and staffing row closed, branch neither
+   * merged nor held), so the task_notification or SubagentStop that follows changes nothing. Whether the CLI stops a
+   * foreground report mid-call and what its parent's Agent call then returns is not verified live.
+   */
+  async stopAgent(agentId: string): Promise<boolean> {
+    if (typeof agentId !== 'string' || agentId === ROOT_ID) return false
+    const target = this.agents.get(agentId)
+    if (!target || target.state === 'done' || target.state === 'error') return false
+    const q = this.q as Partial<Query> | undefined
+    if (typeof q?.stopTask !== 'function') return false
+    // Deepest first: a child is stopped before the report that spawned it.
+    const tree: string[] = []
+    const visit = (id: string, depth: number): void => {
+      if (depth > 50) return
+      for (const a of this.agents.values()) if (a.parentId === id && a.id !== ROOT_ID && !tree.includes(a.id)) visit(a.id, depth + 1)
+      if (!tree.includes(id)) tree.push(id)
+    }
+    visit(agentId, 0)
+    for (const id of tree) {
+      const a = this.agents.get(id)
+      if (!a || a.state === 'done' || a.state === 'error') continue
+      try {
+        await q.stopTask.call(this.q, id)
+      } catch (e) {
+        // The target itself refusing means nothing was stopped; a descendant that is already gone is expected.
+        if (id === agentId) {
+          this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
+          return false
+        }
+      }
+      this.settleBackground(id, 'Stopped by you')
+    }
+    this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
+    return true
   }
 
   /**
@@ -1769,10 +2131,11 @@ export class ClaudeSession implements RuntimeSession {
       throw new Error('Switch models when the agents are idle and all decision cards are answered.')
     }
     await this.q.setModel(input.model)
+    // An allow-once answer was given to the old model's call: it does not carry over.
+    this.onceAllowances.clear()
     // The chart's tier described the old model; the root's tier now is the new model's (liveRootTier).
-    const { tier: _chartTier, ...rest } = this.root
     const tier = modelRefTier(input.model, this.ctx.connection?.tierModels)
-    this.root = { ...rest, model: input.model, ...(tier ? { tier } : {}) }
+    this.switchedRoot = { model: input.model, ...(tier ? { tier } : {}) }
     const root = this.agents.get(ROOT_ID)
     if (root) {
       root.model = input.model
@@ -1825,6 +2188,8 @@ export class ClaudeSession implements RuntimeSession {
       if (this.ending || this.abort.signal.aborted) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
       if (this.q !== q || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
       this.liveMode = mode
+      // An allow-once answer was given under the old mode: it does not carry over.
+      this.onceAllowances.clear()
       if (this.acceptEditsGrants !== grantsBefore) {
         // A card's accept-edits grant reached the CLI while the change was in flight and may have landed after it
         // (review M2): apply the chosen mode once more. If that fails or another grant lands, the flag stays set.
@@ -1889,6 +2254,7 @@ export class ClaudeSession implements RuntimeSession {
   }
 
   async stop(): Promise<void> {
+    this.onceAllowances.clear()
     this.logSpawnSummary()
     this.continuation.dispose()
     this.clearRestartTimers()
@@ -1998,15 +2364,20 @@ export class ClaudeSession implements RuntimeSession {
     const live = [...this.agents.values()]
       .filter((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error' && !this.stoppedBackground.has(a.id))
       .map((a) => ({ name: a.handle ? `${a.handle} (${a.name})` : a.name, ...(a.activity ? { activity: a.activity } : {}) }))
-    const required = obligationsFor(this.ctx.roles, this.ctx.run.overrides?.strictDelegation === true)[this.root.id] ?? []
+    const required = this.startObligations[this.rootId] ?? []
     const delivered = new Set([...this.agents.values()].filter((a) => a.id !== ROOT_ID && a.state === 'done' && !!a.result).map((a) => a.roleId))
-    const owed = required.filter((id) => !delivered.has(id)).map((id) => this.ctx.roles.find((r) => r.id === id)?.name ?? id)
+    const owed = required.filter((id) => !delivered.has(id)).map((id) => this.roleOfId(id)?.name ?? id)
     return compactionStateText({ plan: this.ctx.getPlan(), live, owed })
   }
 
-  private reportFinished(): void {
+  private reportFinished(agentId?: string): void {
     this.handBackSince = Date.now()
+    // A background report that ends while the orchestrator is idle is handed back by a turn the CLI starts itself; its
+    // task_notification (backgroundReported) may come after the restart check reportSettled schedules, so the wait for
+    // that hand-back starts here already (the restart must not close the input before it).
+    if (agentId && this.backgroundReports.has(agentId) && !this.turnInFlight && !this.ending && !this.abort.signal.aborted) this.backgroundHandBackSince = Date.now()
     this.noteActivity('report')
+    this.reportSettled()
   }
 
   // ---------- background reports (split-execution 3.3) ----------
@@ -2263,7 +2634,7 @@ export class ClaudeSession implements RuntimeSession {
       callerIsRoot: meta.byRoot,
       callerRunningReports: rootReports.size,
       spawnedRoleId: meta.roleId,
-      requiredRoleIds: obligationsFor(this.ctx.roles, this.ctx.run.overrides?.strictDelegation === true)[this.root.id] ?? [],
+      requiredRoleIds: this.startObligations[this.rootId] ?? [],
       plan: this.ctx.getPlan(),
       assignments,
       runningAgentIds: ids,
@@ -2318,7 +2689,7 @@ export class ClaudeSession implements RuntimeSession {
     let a = this.agents.get(id)
     if (!a) {
       const slug = init?.roleSlug ?? 'general-purpose'
-      const role = this.rolesBySlug.get(slug)
+      const role = this.roleOfSlug(slug)
       a = {
         id,
         roleId: role?.id ?? null,
@@ -2444,7 +2815,8 @@ export class ClaudeSession implements RuntimeSession {
   /** Required delegation: `target` is an obligation of `caller`, or has obligations itself (run-start roles, strict mode). */
   private receiptBearingSpawn(caller: Role | undefined, target: Role): boolean {
     if (!this.ctx.delegation) return false
-    const obligations = obligationsFor(this.ctx.roles, this.ctx.run.overrides?.strictDelegation === true)
+    // As the run started: an org change never adds or drops an obligation in this run.
+    const obligations = this.startObligations
     return (!!caller && !!obligations[caller.id]?.includes(target.id)) || (obligations[target.id]?.length ?? 0) > 0
   }
 
@@ -2456,7 +2828,7 @@ export class ClaudeSession implements RuntimeSession {
     if (caller.agentId !== undefined && caller.agentId !== ROOT_ID) return 'only the orchestrator can delegate in the background'
     // The caller is a first-in-first-out guess: no agent id is the root only while no report that may delegate is live.
     if (caller.agentId === undefined) {
-      const spawnerLive = [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error' && !!this.ctx.roles.find((r) => r.id === a.roleId)?.canSpawn)
+      const spawnerLive = [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error' && !!a.roleId && !!this.roleOfId(a.roleId)?.canSpawn)
       if (spawnerLive) return 'the caller could not be confirmed as the orchestrator'
     }
     const target = this.ctx.roles.find((r) => r.id === roleId)
@@ -2495,8 +2867,15 @@ export class ClaudeSession implements RuntimeSession {
     activity = 'Integrating a report…',
     opts: { transcript?: boolean; summary?: string; nudge?: boolean; restart?: boolean } = {}
   ): void {
-    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null }
-    this.harnessMessages.set(message, { nudge: !!opts.nudge, text, ...(opts.restart ? { restart: true } : {}) })
+    // Notices about the user's own changes waiting for the next message ride on this one (their rows are written). A
+    // restart notice is re-sent by a retried restart without them, so they wait for the next message instead.
+    const host = opts.restart ? [] : this.hostNotices.splice(0)
+    const compose = (notes: string[]) => (notes.length ? `${notes.join('\n\n')}\n\n---\n${text}` : text)
+    const content = compose(host)
+    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
+    if (host.length) this.noteCarriers.set(message, { notes: host, rebuild: compose })
+    // A plan nudge carrying host notices is no longer only a nudge: a held run keeps it for the user's next message.
+    this.harnessMessages.set(message, { nudge: !!opts.nudge && !host.length, text: content, ...(opts.restart ? { restart: true } : {}) })
     this.pushInput(message)
     this.noteActivity('message')
     if (opts.transcript !== false) {
@@ -2517,6 +2896,71 @@ export class ClaudeSession implements RuntimeSession {
     if (opts.userTurn) this.turnInFlight = true
     this.input.push(message)
     if (!this.queryInitSeen) this.preInit.push(message)
+    // The CLI reads queued input only at the root's next tool round: a foreground shell call must not hold it back.
+    this.backgroundRootShells()
+  }
+
+  /**
+   * A message was queued for the root (user send, peer message, harness notice): move each of the root's foreground
+   * shell calls to the background so the message is read now rather than when the command returns or times out.
+   * Query.backgroundTasks(toolUseId) (sdk.d.ts, typings only, not checked live) makes that call return at once with a
+   * "running in the background" tool_result; the command continues as a task (task_started is already counted in
+   * backgroundTasks, its task_notification ends it). Always by id: a call without one would also background the
+   * root's foreground Agent calls, which required delegation and receipt-bearing spawns rely on. Never awaited and
+   * never throws: a rejection or false is logged and the message stays queued as before.
+   */
+  private backgroundRootShells(): void {
+    for (const [id, state] of this.rootShellCalls) if (state === undefined || state === 'wanted') this.backgroundRootShell(id)
+  }
+
+  private backgroundRootShell(toolUseId: string): void {
+    const q = this.q as Partial<Query> | undefined
+    if (typeof q?.backgroundTasks !== 'function') return
+    this.rootShellCalls.set(toolUseId, 'asking')
+    let request: Promise<boolean>
+    try {
+      request = q.backgroundTasks.call(this.q, toolUseId)
+    } catch (e) {
+      request = Promise.reject(e)
+    }
+    request.then(
+      (moved) => {
+        if (moved) {
+          if (this.rootShellCalls.has(toolUseId)) this.rootShellCalls.set(toolUseId, 'done')
+          this.harnessBackgroundedShells.add(toolUseId)
+          this.log('info', 'A shell command was moved to the background so the orchestrator can read a new message.')
+          return
+        }
+        // Finished in the meantime: nothing to do. Still running: not registered as a task yet, retried at its task_started.
+        if (!this.rootShellCalls.has(toolUseId)) {
+          this.rootShellTasks.delete(toolUseId)
+          return
+        }
+        this.rootShellCalls.set(toolUseId, 'wanted')
+        this.log('warn', 'A running shell command could not be moved to the background yet; the new message waits for it.')
+      },
+      (e: unknown) => {
+        if (this.rootShellCalls.has(toolUseId)) this.rootShellCalls.set(toolUseId, 'failed')
+        else this.rootShellTasks.delete(toolUseId)
+        this.log('warn', `Could not move a running shell command to the background; the new message waits for it: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    )
+  }
+
+  /**
+   * An interrupt stops the shell commands the harness backgrounded (as it would have stopped them in the foreground);
+   * commands the agent itself started in the background are left as before.
+   */
+  private stopHarnessBackgroundedShells(): void {
+    const q = this.q as Partial<Query> | undefined
+    for (const toolUseId of [...this.harnessBackgroundedShells]) {
+      this.harnessBackgroundedShells.delete(toolUseId)
+      const taskId = this.rootShellTasks.get(toolUseId)
+      if (!taskId || !this.backgroundTasks.has(taskId)) continue
+      if (typeof q?.stopTask === 'function') {
+        void q.stopTask.call(this.q, taskId).catch((e: Error) => this.log('warn', `Could not stop a backgrounded shell command: ${e.message}`))
+      }
+    }
   }
 
   /** A subagent's SubagentHandback delivered its report: kept until its SubagentStop (newest wins; the map stays bounded). */
@@ -2657,6 +3101,7 @@ export class ClaudeSession implements RuntimeSession {
     if (this.authMode === 'apiKey') return
     if (!this.limited) {
       this.limited = true
+      this.onceAllowances.clear()
       const when = until ? new Date(until).toLocaleString() : 'unknown'
       this.log('warn', `Usage limit reached${window ? ` (${window.replace(/_/g, ' ')} window)` : ''}; resets ${when}. The run pauses and continues then.`)
     }
@@ -2678,6 +3123,11 @@ export class ClaudeSession implements RuntimeSession {
    */
   private liveRootTier(): ModelTier | undefined {
     return definitionTier(this.root, undefined) ?? modelRefTier(this.agents.get(ROOT_ID)?.model, claudeStaffingTierModels(this.ctx))
+  }
+
+  /** The tier of the agent that spawns (the book's, else the root's live tier for a spawn by the root). */
+  private parentTierOf(parentAgentId: string | undefined): ModelTier | undefined {
+    return parentAgentId ? this.staffingBook.tierOf(parentAgentId) : this.liveRootTier()
   }
 
   /**
@@ -2724,12 +3174,12 @@ export class ClaudeSession implements RuntimeSession {
    * What was sent is kept under `key` for the row (staffingStarted): a written alias as aliasTarget, else the
    * definition's model (an 'inherit' report of the root: the root's live model; a nested one: 'inherit').
    */
-  private staffSpawn(
+  private async staffSpawn(
     key: string,
     parentAgentId: string | undefined,
     target: Role,
     toolInput: Record<string, unknown>
-  ): { model?: string; effort?: Effort; drop: Array<'model' | 'effort'>; stepId?: string } {
+  ): Promise<{ model?: string; effort?: Effort; drop: Array<'model' | 'effort'>; stepId?: string }> {
     const callModel = typeof toolInput.model === 'string' ? toolInput.model.trim() : undefined
     const callAlias = callModel && SPAWN_MODEL_ALIASES.has(callModel) ? callModel : undefined
     if ('model' in toolInput && !callAlias) {
@@ -2740,12 +3190,25 @@ export class ClaudeSession implements RuntimeSession {
     const callEffort = isEffort(toolInput.effort) ? toolInput.effort : undefined
     const onCall = callTier || callEffort ? { ...(callTier ? { tier: callTier } : {}), ...(callEffort ? { effort: callEffort } : {}) } : undefined
     const planGuard = this.planGuardSteers()
-    const decision = this.staffingBook.decide({
-      key,
+    // Project.askBeforeStrongerModel: a result on a stronger model than the role's own waits for the user's answer here
+    // (the spawn hook is async); "keep" re-decides on the role's tier. Off: one decide, as before.
+    const decision = await decideWithStrongerGate({
       role: target,
-      ...(parentAgentId ? { parentAgentId } : {}),
-      ...(onCall ? { onCall } : {}),
-      planGuard
+      project: this.ctx.project,
+      ...(this.parentTierOf(parentAgentId) ? { parentTier: this.parentTierOf(parentAgentId) } : {}),
+      decide: (keepTier) => {
+        const call = keepTier ? { ...onCall, tier: keepTier } : onCall
+        return this.staffingBook.decide({
+          key,
+          role: target,
+          ...(parentAgentId ? { parentAgentId } : {}),
+          ...(call ? { onCall: call } : {}),
+          planGuard
+        })
+      },
+      cancel: () => this.staffingBook.cancel(key),
+      ask: (card, signal) => this.ctx.requestQuestion({ agentId: ROOT_ID, ...card }, { signal }),
+      log: (level, text) => this.log(level, text)
     })
     const resolved = decision.resolved
     const auto = resolved.mode === 'auto'
@@ -2968,16 +3431,236 @@ export class ClaudeSession implements RuntimeSession {
       this.selfControlSkipLogged = true
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
-    const denial = checkSelfControlDenial(toolName, toolInput, {
-      protectedPaths: paths,
-      pathsUnavailable: unavailable,
-      cwd,
-      shell: toolName === 'PowerShell' ? 'powershell' : 'bash'
-    })
+    const denial = checkSelfControlDenial(toolName, toolInput, this.selfControlContext(paths, unavailable, cwd, toolName))
     if (!denial) return null
     this.log('warn', selfControlLogLine(toolName, this.agents.get(agentId)?.name ?? agentId))
     this.transcript(agentId, { kind: 'system', text: SELF_CONTROL_REFUSAL_TEXT }, { source: 'harness' })
     return denial
+  }
+
+  /**
+   * The gate's context, the same for every check of this session (the hook, canUseTool's backstop and the auto mode
+   * card's "would the gate refuse" test): the run's orgai read allowance (cliReads, opted in for this adapter) with the
+   * project folder it is bounded by. `cwd` is the agent's real current folder (the hook's cwd, else its worktree or the
+   * project), so a report in a worktree outside the project folder gets no read allowance.
+   */
+  private selfControlContext(paths: string[], unavailable: boolean, cwd: string, toolName: string): Parameters<typeof checkSelfControlDenial>[2] {
+    return {
+      protectedPaths: paths,
+      pathsUnavailable: unavailable,
+      cwd,
+      shell: toolName === 'PowerShell' ? 'powershell' : 'bash',
+      allowCliReads: this.cliReads,
+      cliReadsFolder: this.ctx.project.path
+    }
+  }
+
+  /** The self-control gate's verdict alone (no log, no row): true when it would refuse this call. */
+  private selfControlled(toolName: string, toolInput: unknown, cwd: string): boolean {
+    const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
+    return checkSelfControlDenial(toolName, toolInput, this.selfControlContext(paths, unavailable, cwd, toolName)) !== null
+  }
+
+  /**
+   * The SDK's permission_denied message (SDKPermissionDeniedMessage; best-effort, it carries agent_id and
+   * decision_reason_type but not the input): when auto mode's classifier blocked a call, OrgAI asks the user itself
+   * (deniedCalls.ts decides how): a request_permission_rules card with the narrowest safe rule, or, when no rule can be
+   * offered for a shell or MCP call, the ordinary permission card with autoModeDenial (Allow once / Deny for this exact
+   * call). The input, agent and cwd come from the call's PreToolUse sighting (matched by tool_use id), which exists only
+   * for calls every deny gate let through; without one nothing is offered. Decided synchronously, so two denials for the
+   * same call arriving together raise one card. The card is raised asynchronously, never inside a hook (a blocking
+   * PermissionDenied hook would rely on hook timeouts that are unverified): the denial reaches the model as usual and
+   * the answer follows as a harness message. A rule grant or an allow-once answer is applied by PreToolUse after every
+   * deny gate, so it never opens a path those gates close.
+   */
+  private permissionDenied(msg: SDKPermissionDeniedMessage): void {
+    const seen = this.deniedSightings.get(msg.tool_use_id)
+    this.deniedSightings.delete(msg.tool_use_id)
+    try {
+      this.decideDenied(msg, seen)
+    } catch (e) {
+      this.log('warn', `Could not handle a call auto mode blocked: ${(e as Error)?.message ?? String(e)}`)
+    }
+  }
+
+  /** True when a deny gate (or the reference shell guard, which always asks) would stop this call before any allow path. */
+  private deniedCallGated(seen: DeniedSighting, toolName: string, input: unknown): boolean {
+    if (this.selfControlled(toolName, input, seen.cwd)) return true
+    if (buildConfigWriteDenial(this.ctx.run, toolName, input)) return true
+    const record = (input ?? {}) as Record<string, unknown>
+    if (this.referenceEditRefusal(toolName, input, seen.cwd)) return true
+    if (SHELL_TOOLS.has(toolName) && this.shellReferenceTouch(toolName, record, seen.cwd)) return true
+    if (isMcpGated(toolName)) {
+      const hookInput = { tool_name: toolName, tool_input: input, ...(seen.agentId !== ROOT_ID ? { agent_id: seen.agentId } : {}), ...(seen.agentType ? { agent_type: seen.agentType } : {}) }
+      if (this.mcpGateDenial(hookInput as PreToolUseHookInput)) return true
+    }
+    return false
+  }
+
+  /** One denial: decided against the ledger, then a rule card, an allow-once card or a quiet row. */
+  private decideDenied(msg: SDKPermissionDeniedMessage, seen: DeniedSighting | undefined): void {
+    const sdkAgent = seen?.agentId ?? msg.agent_id ?? ROOT_ID
+    const agentId = this.agents.has(sdkAgent) ? sdkAgent : ROOT_ID
+    const toolName = seen?.toolName ?? msg.tool_name
+    const cwd = seen?.cwd ?? this.agentCwd(agentId)
+    // A cut field (sightingOf) is not the call: no rule, only the quiet row.
+    const suggest = seen && !seen.oversize ? this.suggestOptions(toolName, cwd) : null
+    // Held for the user (interrupt, window-share cap; the same test every harness notice uses, holdNotice) or on a
+    // usage limit (RunManager's limitHold; the session ends at the next result): a card would be an open decision on a
+    // paused run, so the quiet row only.
+    const held = this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
+    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
+    // The exact call for an allow-once answer: its canonical form and the hook's cwd by real path. Missing or cut: none.
+    // Only when the hook's agent is the one the card names (an agent not yet known would name the root): else the quiet row.
+    const fingerprint = seen && !seen.oversize && seen.toolName === toolName && seen.agentId === agentId ? fingerprintOf(seen.canonical, realFolder(seen.cwd)) : null
+    const decision = decideDeniedCall(
+      { toolName, toolInput: seen?.input, reasonType: msg.decision_reason_type, reason: msg.decision_reason, agentId, agentName, fingerprint },
+      {
+        headless: !!this.ctx.run.overrides?.execMode,
+        trustRestricted: isTrustRestrictedRun(this.ctx.run),
+        canAsk: typeof this.ctx.requestPermissionRules === 'function',
+        suggest,
+        gateDenies: (tool, input) => (seen ? this.deniedCallGated(seen, tool, input) : this.selfControlled(tool, input, cwd)),
+        held
+      },
+      this.deniedLedger
+    )
+    if (decision.kind === 'skip') return
+    if (decision.kind === 'note') {
+      this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
+      return
+    }
+    if (decision.kind === 'once') {
+      // decideDeniedCall gives 'once' only with a fingerprint, which needs the sighting.
+      if (!seen || !seen.cardInput) return
+      this.askOnce(agentId, seen.agentId, toolName, seen.cardInput, decision.key, decision.summary, decision.reason)
+      return
+    }
+    const { key, rules, summary } = decision
+    this.deniedLedger.opened(agentId, key)
+    this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${rules.join(', ')}`)
+    let answer: Promise<PermissionRuleDecision>
+    try {
+      answer = this.ctx.requestPermissionRules!({ agentId, rules, reason: decision.reason })
+    } catch (e) {
+      answer = Promise.reject(e)
+    }
+    answer.then(
+      (d) => this.deniedCallAnswered(agentId, key, rules, summary, d),
+      (e) => {
+        // A card that could not be raised or answered counts as denied: it is never asked again.
+        this.deniedLedger.answered(agentId, key, false)
+        this.log('warn', `The permission card for a call auto mode blocked failed: ${(e as Error)?.message ?? String(e)}`)
+      }
+    )
+  }
+
+  /**
+   * The allow-once card: the ordinary permission request (the one canUseTool raises) with autoModeDenial set, so
+   * RunManager offers only Allow once and Deny. `hookAgent` is the agent id PreToolUse saw (the allowance is matched by
+   * it). Any allow is read as once; it is kept only when the run is not paused or ending by then.
+   */
+  private askOnce(agentId: string, hookAgent: string, toolName: string, input: Record<string, unknown>, key: string, summary: string, reason: string): void {
+    this.deniedLedger.openedOnce(agentId, key)
+    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
+    this.log('info', `Asked the user to allow once a call auto mode blocked for ${agentName}: ${summary}`)
+    let answer: Promise<PermissionDecision>
+    try {
+      answer = this.ctx.requestPermission({ agentId, toolName, input, summary: describe(toolName, input), autoModeDenial: { reason } })
+    } catch (e) {
+      answer = Promise.reject(e)
+    }
+    answer.then(
+      (d) => {
+        const allowed = d?.behavior === 'allow'
+        this.deniedLedger.answeredOnce(agentId, key, allowed)
+        const paused = this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted
+        if (allowed && !paused) this.onceAllowances.grant(hookAgent, toolName, key)
+        const a: OnceAnswer = allowed ? { allowed: true } : { allowed: false, ...(d && 'message' in d && typeof d.message === 'string' ? { message: d.message } : {}) }
+        this.onceAnswered(agentId, summary, a, !paused)
+      },
+      (e) => {
+        // A card that could not be raised or answered counts as denied: this exact call is never asked again.
+        this.deniedLedger.answeredOnce(agentId, key, false)
+        this.log('warn', `The permission card for a call auto mode blocked failed: ${(e as Error)?.message ?? String(e)}`)
+      }
+    )
+  }
+
+  /** Tell the agent (and a report's orchestrator) the answer to an allow-once card, as deniedCallAnswered does. */
+  private onceAnswered(agentId: string, summary: string, answer: OnceAnswer, kept: boolean): void {
+    if (this.ending || this.abort.signal.aborted) return
+    const text = onceAnswerText(summary, answer, kept)
+    const short = answer.allowed
+      ? kept
+        ? `Allowed once: the call auto mode blocked may run once, unchanged, within 5 minutes.`
+        : `Allowed once, but the run was paused, so the allowance was not kept.`
+      : `Denied: the call auto mode blocked stays blocked.`
+    const tell = (message: string, row: string): void => {
+      if (this.held || this.capTripped) this.holdNotice(message, row)
+      else this.notifyOrchestrator(message, 'Reading a permission answer…', { summary: row })
+    }
+    if (agentId === ROOT_ID) {
+      tell(text, short)
+      return
+    }
+    const a = this.agents.get(agentId)
+    this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+    if (a && a.state !== 'done' && a.state !== 'error') this.deniedAnswers.set(agentId, [...(this.deniedAnswers.get(agentId) ?? []), text])
+    const name = a?.name ?? 'A report'
+    tell(onceLeadText(name, summary, answer, kept), `${name}: ${short}`)
+  }
+
+  /**
+   * The user answered an auto mode card. The root is told through the harness-message path (held: kept for the user's
+   * next message, like any harness notice); a report gets the answer on its next tool call (PreToolUse additional
+   * context) and its orchestrator a harness message, since the report may already have reported back.
+   */
+  private deniedCallAnswered(agentId: string, key: string, rules: string[], summary: string, d: PermissionRuleDecision): void {
+    const granted = d?.behavior === 'grant'
+    this.deniedLedger.answered(agentId, key, granted)
+    if (this.ending || this.abort.signal.aborted) return
+    const decision: PermissionRuleDecision = granted ? d : { behavior: 'deny', ...(d && 'message' in d && typeof d.message === 'string' ? { message: d.message } : {}) }
+    const text = deniedCallAnswerText(rules, summary, decision)
+    const short = granted ? `Allowed ${rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${rules.join(', ')}: the call auto mode blocked stays blocked.`
+    const tell = (message: string, row: string): void => {
+      if (this.held || this.capTripped) this.holdNotice(message, row)
+      else this.notifyOrchestrator(message, 'Reading a permission answer…', { summary: row })
+    }
+    if (agentId === ROOT_ID) {
+      tell(text, short)
+      return
+    }
+    const a = this.agents.get(agentId)
+    this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+    if (a && a.state !== 'done' && a.state !== 'error') this.deniedAnswers.set(agentId, [...(this.deniedAnswers.get(agentId) ?? []), text])
+    const name = a?.name ?? 'A report'
+    tell(deniedCallLeadText(name, rules, summary, decision), `${name}: ${short}`)
+  }
+
+  /**
+   * PreToolUse, after every deny gate: true when this call is the one the agent was allowed once (same hook agent, same
+   * tool, identical input, same real cwd, within five minutes), which consumes the allowance. Never on a paused or
+   * ending run (the allowance is dropped then). Costs nothing when the agent holds no allowance.
+   */
+  private takeOnceAllowance(agentId: string, toolName: string, toolInput: unknown, hookCwd: string): boolean {
+    if (!this.onceAllowances.has(agentId)) return false
+    if (this.held || this.capTripped || this.limited || this.ending || this.abort.signal.aborted) {
+      this.onceAllowances.clear()
+      return false
+    }
+    return this.onceAllowances.take(agentId, toolName, fingerprintOf(onceCanonical(toolName, toolInput), realFolder(hookCwd)))
+  }
+
+  /** PreToolUse refusal for an agent's request_permission_rules that an auto mode card already covers, else undefined. */
+  private deniedRequestRefusal(toolInput: unknown): string | undefined {
+    const raw = toolInput && typeof toolInput === 'object' ? (toolInput as { rules?: unknown }).rules : undefined
+    const rules = Array.isArray(raw) ? raw.filter((r): r is string => typeof r === 'string') : []
+    const state = this.deniedLedger.stateCovering(rules)
+    if (state === 'open') return 'OrgAI already asked the user about these rules for you after auto mode blocked the call. Wait for the harness message with the answer; do not ask again.'
+    if (state === 'denied') return 'The user already denied these rules in this run. Do not retry the call or work around the denial; find another route, or report the block.'
+    if (state === 'granted') return 'These rules are already allowed in this run. Retry the blocked call now.'
+    return undefined
   }
 
   /**
@@ -3049,6 +3732,28 @@ export class ClaudeSession implements RuntimeSession {
       const selfCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : this.agentCwd(agentId)
       const selfDenial = this.selfControlDenial(agentId, input.tool_name, input.tool_input, selfCwd)
       if (selfDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: selfDenial } }
+      if (typeof input.tool_use_id === 'string' && input.tool_use_id) {
+        if (this.hookCwds.size >= DENIED_CALL_SIGHTINGS) this.hookCwds.delete(this.hookCwds.keys().next().value!)
+        this.hookCwds.set(input.tool_use_id, selfCwd)
+      }
+      // read_document reads files like the Read tool does, so a role without Read (and a report whose role cannot be
+      // resolved) is refused here, before any allow path. Reports see the harness tools whatever their whitelist holds.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${READ_DOCUMENT_TOOL}`) {
+        const role = this.callerRole(input)
+        if (!role || !role.tools.includes('Read')) {
+          this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: READ_DOCUMENT_NO_READ_DENIAL } }
+        }
+      }
+      // edit_document changes files like Edit / Write do, so a role with neither (and an unresolved report) is refused
+      // here, before any allow path.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${EDIT_DOCUMENT_TOOL}`) {
+        const role = this.callerRole(input)
+        if (!role || !(role.tools.includes('Edit') || role.tools.includes('Write'))) {
+          this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Edit or Write tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: EDIT_DOCUMENT_NO_WRITE_DENIAL } }
+        }
+      }
       // A background report the harness stopped (interrupt, session end) is settled and shown as stopped: it may not keep
       // acting, whatever the tool (its hand-back included), until a SendMessage resume makes it live again.
       if (input.agent_id && this.stoppedBackground.has(input.agent_id)) {
@@ -3084,6 +3789,13 @@ export class ClaudeSession implements RuntimeSession {
       if (mcpDenial) {
         this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: ${mcpDenial}`)
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: mcpDenial } }
+      }
+      // An approved org change took a tool off the root's role: the running query's whitelist still has it until the
+      // restart at idle, so the root's call is refused now, before any allow path (an org change never widens).
+      const lostDenial = input.agent_id ? undefined : this.rootLostToolDenial(input.tool_name)
+      if (lostDenial) {
+        this.log('warn', `Blocked ${input.tool_name} by the orchestrator: ${lostDenial}`)
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: lostDenial } }
       }
       // delegate_agent's own caller is a first-in-first-out guess (HarnessCallerTracker), so the org chart is enforced
       // here from the hook's agent_type, before any allow path.
@@ -3121,6 +3833,11 @@ export class ClaudeSession implements RuntimeSession {
         const reason = this.handbackDenial(input.agent_id, input.agent_type, input.tool_input)
         if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
       }
+      // An agent asking for rules OrgAI already asked about after an auto mode block (deniedCalls.ts): no second card.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${PERMISSION_HARNESS_TOOLS.request}`) {
+        const reason = this.deniedRequestRefusal(input.tool_input)
+        if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
+      }
       this.lastToolAgent.set(input.tool_name, agentId)
       if (input.tool_name.startsWith(ORGAI_TOOL_PREFIX)) this.harnessCallers.record(input.tool_name, input.tool_use_id, input.agent_id)
       const toolInput = (input.tool_input ?? {}) as Record<string, unknown>
@@ -3133,13 +3850,21 @@ export class ClaudeSession implements RuntimeSession {
         // delivered at SubagentStart; the one-report-and-waiting note goes on a background launch's PostToolUse; a
         // model-written run_in_background: true for a report that is not required is left as written (sdk-facts 12-14).
         const parentSlug = input.agent_type ?? this.root.slug
-        const parentRole = this.rolesBySlug.get(parentSlug)
+        // The caller as it runs (a running lead of a role an org change renamed or removed keeps its start-time role);
+        // its targets come only from the live roster below. callerRole judges an agent of a retired role on that copy.
+        const parentRole = input.agent_type ? this.callerRole(input) : this.root
         const requested = String(toolInput.subagent_type ?? '')
         // A bridged role runs in its own child session on another connection: never a native spawn (delegate_agent only).
         const bridgedDenial = bridgedSpawnDenial(this.ctx, requested)
         if (bridgedDenial) {
           this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (bridged role)`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: bridgedDenial } }
+        }
+        // Org changes in the same run: a role removed from this run's roster is refused at once, with its own reason.
+        const removedDenial = this.removedRoleDenial(requested)
+        if (removedDenial) {
+          this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (removed from the org chart in this run)`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: removedDenial } }
         }
         const bridgedSlugs = new Set(bridgedRolesOf(this.ctx).map((b) => b.slug))
         const allowedSlugs = parentRole
@@ -3159,15 +3884,44 @@ export class ClaudeSession implements RuntimeSession {
             }
           }
         }
+        // Org changes in the same run: a role added or changed after the running query was built has no (or a stale)
+        // agent definition there, so it waits for the restart at idle (the harness then messages the orchestrator).
+        const pendingDenial = this.pendingRoleDenial(requested)
+        if (pendingDenial) {
+          this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (its org chart change reaches the session at the next restart)`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: pendingDenial } }
+        }
+        // UI overhaul spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun), read live from ctx; approved spawns that have
+        // no agent yet (spawnModes) count, so parallel calls in one message cannot all slip under a cap.
+        // Plan first ('approve'): RunManager's refusal while the plan has no approval, checked before the caps.
+        const planDenial = this.ctx.planSpawnRefusal?.()
+        if (planDenial) {
+          this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (plan not approved)`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: planDenial } }
+        }
+        const capRole = this.liveRoleBySlug(requested)
+        const capDenial = capRole
+          ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [], pending: [...this.spawnModes.values()].map((e) => e.roleId) })
+          : undefined
+        if (capDenial) {
+          this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested} (spawn cap)`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: capDenial } }
+        }
         // The spawn is approved: what it may run under is fixed now, its caller's modes included (review M1a/b). A live
         // switch before task_started counts it; task_started moves this onto the report.
-        this.spawnModes.set(input.tool_use_id, { modes: [...new Set([...this.modesInForce(), ...(this.parentModes(agentId) ?? [])])], caller: agentId })
+        const spawnBrief = agentBriefOf(toolInput.prompt)
+        this.spawnModes.set(input.tool_use_id, {
+          modes: [...new Set([...this.modesInForce(), ...(this.parentModes(agentId) ?? [])])],
+          caller: agentId,
+          ...(capRole ? { roleId: capRole.id } : {}),
+          ...(spawnBrief ? { brief: spawnBrief } : {})
+        })
         this.setState(agentId, 'delegating', describe(input.tool_name, toolInput))
         // Writing reports get their own worktree when their parent is the orchestrator or is itself
         // isolated (nested isolation). A nested spawn runs from the parent's worktree, so Claude Code
         // cuts the child's branch from the parent's branch; the integrator merges it back into the
         // parent's worktree (see worktrees.ts). Writers under a non-isolated parent share its checkout.
-        const target = this.rolesBySlug.get(requested)
+        const target = this.liveRoleBySlug(requested)
         const parentIsolated = !input.agent_id || !!this.integrator.worktreeOf(input.agent_id)
         const updates: Record<string, unknown> = {}
         // Every report gets a handle so peers and its lead can reach it with SendMessage({to: handle}).
@@ -3191,7 +3945,7 @@ export class ClaudeSession implements RuntimeSession {
         // the resolver did not confirm are dropped. Decided only here, after every denial above.
         const brief = typeof toolInput.prompt === 'string' ? toolInput.prompt : ''
         if (target) {
-          const staff = this.staffSpawn(input.tool_use_id, input.agent_id, target, toolInput)
+          const staff = await this.staffSpawn(input.tool_use_id, input.agent_id, target, toolInput)
           for (const k of staff.drop) drop.add(k)
           // A value the call already carries is left as it is (no updatedInput for an unchanged call).
           if (staff.model !== undefined && staff.model !== toolInput.model) updates.model = staff.model
@@ -3236,6 +3990,21 @@ export class ClaudeSession implements RuntimeSession {
       // scripts/smoke-permission-hook.mjs). The harness's own tools carry their approval inside their round-trip,
       // and rules granted while the run is live (request_permission_rules, the rules panel) apply without a restart.
       if (harness) return hookAllow('OrgAI harness tool')
+      // Every deny gate above let this call through: should auto mode's classifier deny it next, the permission_denied
+      // message finds the input here (permissionDenied). Spawns returned above and never get an auto mode card.
+      // Only the capped fields the rule and summary code reads (sightingOf), never Write / Edit contents, plus the exact
+      // call for an allow-once answer (onceCanonical: the full shell command or MCP input, bounded; none for other tools);
+      // PostToolUse and PostToolUseFailure drop the sighting of a call that ran.
+      if (this.deniedSightings.size >= DENIED_CALL_SIGHTINGS) this.deniedSightings.delete(this.deniedSightings.keys().next().value!)
+      this.deniedSightings.set(input.tool_use_id, {
+        toolName: input.tool_name,
+        ...sightingOf(toolInput),
+        canonical: onceCanonical(input.tool_name, toolInput),
+        cardInput: onceCardInput(input.tool_name, toolInput),
+        agentId,
+        ...(input.agent_type ? { agentType: input.agent_type } : {}),
+        cwd: hookCwd
+      })
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
       // grants), an edit whose every file is inside the chat's folder (quick/sessionEdits.ts; never .git, .claude, other
       // protected folders or config files, judged lexically and by real path) needs no card once the user answered
@@ -3278,6 +4047,12 @@ export class ClaudeSession implements RuntimeSession {
       const usable = rules.length && input.tool_name.startsWith('mcp__') ? withoutServerRules(rules, this.agentInstalledMcp()) : rules
       const hit = matchingRule(input.tool_name, toolInput, usable, matchOpts)
       if (hit) return hookAllow(`OrgAI: allowed by saved rule ${hit}`)
+      // An allow-once answer to an auto mode card (deniedCalls.ts): only here, after every deny gate above and beside the
+      // rule allow. The identical call from the same agent in the same real folder consumes it (deleted first).
+      if (this.takeOnceAllowance(agentId, input.tool_name, toolInput, hookCwd)) {
+        this.log('info', `Allowed once by the user after auto mode blocked it: ${describe(input.tool_name, toolInput)} by ${this.agents.get(agentId)?.name ?? agentId}`)
+        return hookAllow('OrgAI: allowed once by the user after auto mode blocked this exact call')
+      }
       // Reviewer-4 H-A and its follow-up review (H1, M1-M3): the only shell allow rules the CLI still holds are those of
       // <project>/.claude/settings.json, and its matcher approves shapes ruleMatch refuses (`timeout 5 npm test
       // --script-shell=calc` under `Bash(npm test:*)`). When that file has a rule for this tool (or cannot be read), a
@@ -3298,6 +4073,9 @@ export class ClaudeSession implements RuntimeSession {
     const postToolUse: HookCallback = async (raw) => {
       const input = raw as PostToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      // The call ran: auto mode did not block it, so its sighting is not needed (deniedSightings).
+      this.deniedSightings.delete(input.tool_use_id)
+      this.hookCwds.delete(input.tool_use_id)
       const gated = this.gatedSkillCalls.get(input.tool_use_id)
       if (gated) {
         this.gatedSkillCalls.delete(input.tool_use_id)
@@ -3367,7 +4145,7 @@ export class ClaudeSession implements RuntimeSession {
       const input = raw as SubagentStartHookInput
       // A report the harness stopped before it started stays settled: no live row, no pack.
       if (this.stoppedBackground.has(input.agent_id)) return {}
-      const role = this.rolesBySlug.get(input.agent_type)
+      const role = this.roleOfSlug(input.agent_type)
       const existing = this.agents.get(input.agent_id)
       if (!existing) this.noteActivity('subagent')
       this.upsert({
@@ -3416,7 +4194,7 @@ export class ClaudeSession implements RuntimeSession {
       this.staffingBook.ended(a.id, { failed })
       this.partial.clear(a.id, true)
       this.upsert(a)
-      this.reportFinished()
+      this.reportFinished(a.id)
       if (failed) void this.integrator.holdFailed(a.id, decision.missing ?? 'required reports missing')
       else void this.integrator.onSubagentFinished(a.id)
       return {}
@@ -3439,9 +4217,35 @@ export class ClaudeSession implements RuntimeSession {
       return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }
     }
 
+    // A report's answered auto mode cards ride on its next tool call as additional context (whatever the decision; a
+    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered).
+    const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
+      const out = await preToolUse(raw, toolUseId, options)
+      const agentId = (raw as PreToolUseHookInput).agent_id
+      const notes = agentId ? this.deniedAnswers.get(agentId) : undefined
+      if (!agentId || !notes?.length) return out
+      this.deniedAnswers.delete(agentId)
+      const prior = 'hookSpecificOutput' in out && out.hookSpecificOutput?.hookEventName === 'PreToolUse' ? out.hookSpecificOutput : { hookEventName: 'PreToolUse' as const }
+      return { ...out, hookSpecificOutput: { ...prior, additionalContext: notes.join('\n\n') } }
+    }
+
+    // Review L1 (2026-12-04): a call that ran and failed reaches PostToolUseFailure instead of PostToolUse; it was not
+    // blocked by auto mode either, so its sighting goes too (deniedSightings). That the CLI never fires this hook for a
+    // permission denial is from the typings ("excludes permission-prompt time") and sdk-facts.md check 16 (a deny-rule
+    // denial fired no hook); a classifier denial is UNVERIFIED live. Nothing else happens here.
+    const postToolUseFailure: HookCallback = async (raw) => {
+      const input = raw as PostToolUseFailureHookInput
+      if (typeof input.tool_use_id === 'string') {
+        this.deniedSightings.delete(input.tool_use_id)
+        this.hookCwds.delete(input.tool_use_id)
+      }
+      return {}
+    }
+
     return {
-      PreToolUse: [{ hooks: [preToolUse] }],
+      PreToolUse: [{ hooks: [preToolUseWithAnswers], ...(this.ctx.project.askBeforeStrongerModel === true ? { timeout: STRONGER_MODEL_HOOK_TIMEOUT_S } : {}) }],
       PostToolUse: [{ hooks: [postToolUse] }],
+      PostToolUseFailure: [{ hooks: [postToolUseFailure] }],
       SubagentStart: [{ hooks: [subagentStart] }],
       SubagentStop: [{ hooks: [subagentStop] }],
       Stop: [{ hooks: [stop] }],
@@ -3500,13 +4304,60 @@ export class ClaudeSession implements RuntimeSession {
    * subagent_type the spawn gate approved. The record is second-hand: ensureAgent() creates an entry with the guessed
    * slug 'general-purpose' when a message arrives before task_started, so it may be a guess until task_started lands
    * (stream messages and hook calls are not ordered against each other). Neither value comes from the model.
+   * Exception (defence in depth): when the recorded role id is one an org change retired, the agent is judged on that
+   * retired copy, so a later role reusing its slug never lends its canSpawn, spawnable or grants to an older agent.
    */
   private callerRole(input: { agent_id?: string; agent_type?: string }): Role | undefined {
     if (!input.agent_id) return this.root
-    const byType = input.agent_type ? this.rolesBySlug.get(input.agent_type) : undefined
+    const recorded = this.agents.get(input.agent_id)?.roleId
+    const retired = recorded ? this.retiredRoles().find((r) => r.id === recorded) : undefined
+    if (retired) return retired
+    const byType = input.agent_type ? this.roleOfSlug(input.agent_type) : undefined
     if (byType) return byType
     const roleId = this.agents.get(input.agent_id)?.roleId
-    return roleId ? this.ctx.roles.find((r) => r.id === roleId) : undefined
+    return roleId ? this.roleOfId(roleId) : undefined
+  }
+
+  /**
+   * The root role now: the live ctx.roles object (an org change rewrites its prompt, tools and spawnable in place), with
+   * the model and tier a live model switch chose. Read at call time; never cache it.
+   */
+  private get root(): Role {
+    const live = this.ctx.roles.find((r) => r.id === this.rootId) ?? this.rootAtStart
+    if (!this.switchedRoot) return live
+    const { tier: _chartTier, ...rest } = live
+    return { ...rest, model: this.switchedRoot.model, ...(this.switchedRoot.tier ? { tier: this.switchedRoot.tier } : {}) }
+  }
+
+  /** A role of the live roster by slug: the only lookup a spawn may be allowed from. */
+  private liveRoleBySlug(slug: string): Role | undefined {
+    return this.ctx.roles.find((r) => r.slug === slug)
+  }
+
+  /** A role by id: live first, else as an org change retired it (running agents of it finish on their start-time role). */
+  private roleOfId(id: string): Role | undefined {
+    return this.ctx.roles.find((r) => r.id === id) ?? this.retiredRoles().find((r) => r.id === id)
+  }
+
+  /**
+   * The role behind an agent_type for attribution and the caller gates: the live role with that slug; else the role that
+   * had that slug earlier in this run (renamed by an org change: its live object; removed: its retired copy). Never for
+   * allowing a spawn (liveRoleBySlug).
+   */
+  private roleOfSlug(slug: string): Role | undefined {
+    const live = this.liveRoleBySlug(slug)
+    if (live) return live
+    const id = this.slugIds.get(slug)
+    return (id ? this.roleOfId(id) : undefined) ?? this.retiredRoles().find((r) => r.slug === slug)
+  }
+
+  /** Roles an org change removed from this run (ctx.retiredRoles); [] when unreadable. */
+  private retiredRoles(): readonly Role[] {
+    try {
+      return this.ctx.retiredRoles?.() ?? []
+    } catch {
+      return []
+    }
   }
 
   /**
@@ -3524,6 +4375,36 @@ export class ClaudeSession implements RuntimeSession {
     if (caller?.canSpawn && caller.spawnable.includes(target.roleId)) return undefined
     const callerName = caller?.name ?? input.agent_type ?? input.agent_id ?? 'this agent'
     return `Role ${callerName} may not delegate to ${target.name}.`
+  }
+
+  /** A native spawn of a role an approved org change removed from this run (its slug is not in the live roster). */
+  private removedRoleDenial(slug: string): string | undefined {
+    if (!slug || this.liveRoleBySlug(slug)) return undefined
+    const id = this.slugIds.get(slug)
+    const retired = this.retiredRoles().find((r) => r.slug === slug || (!!id && r.id === id && !this.ctx.roles.some((x) => x.id === id)))
+    if (!retired) return undefined
+    return `${datum(retired.name, 60)} was removed from the org chart in this run: no new agents of this role start (running ones finish as they started). Delegate to a role the chart still has, or do the work yourself.`
+  }
+
+  /** A native spawn of a role added or changed by an org change the running query's agent definitions do not hold yet. */
+  private pendingRoleDenial(slug: string): string | undefined {
+    const role = this.liveRoleBySlug(slug)
+    const mark = role ? this.rosterStale.get(role.id) : undefined
+    if (!role || !mark) return undefined
+    const what = mark.added ? 'joined this run\'s org chart' : 'changed in this run\'s org chart'
+    return `${datum(role.name, 60)} ${what}; it can be delegated to once the agents are idle and the session restarts, and the harness will message you then. Until then delegate to another role or carry on yourself.`
+  }
+
+  /**
+   * A root call to a tool an approved org change took off the root's role while the running query (built before it)
+   * still whitelists it: refused until the restart brings the root's definition in line. Only while the root's change
+   * is pending, and only exact whitelist entries (MCP and Skill calls have their own live gates).
+   */
+  private rootLostToolDenial(toolName: string): string | undefined {
+    if (!this.rosterStale.has(this.rootId) || !this.rootToolsLive || !this.queryRootSlug) return undefined
+    const was = this.queryGrants?.get(this.queryRootSlug)?.tools
+    if (!was?.has(toolName) || this.rootToolsLive.has(toolName)) return undefined
+    return `The approved org chart took ${toolName} off the orchestrator's role, so it is not available in this run any more.`
   }
 
   /** The MCP gate for one call (mcp__ tools and the resource tools). Fails closed if the live server list cannot be read. */
@@ -3585,6 +4466,7 @@ export class ClaudeSession implements RuntimeSession {
     if (error) throw new Error(redactSecrets(error, this.secrets))
     const tools = await this.serverTools(spec.name, MCP_STATUS_WAIT_MS)
     this.pendingMcp.set(spec.name, tools)
+    this.restartOrigin.tool = true
     this.log('info', `MCP server ${spec.name} is connected; the agents get its tools once the orchestrator's turn ends and no report is running (the session is resumed with the new tools).`)
     return { prefix: `mcp__${spec.name}__`, availability: 'after-idle', ...(tools.length ? { tools } : {}) }
   }
@@ -3608,9 +4490,139 @@ export class ClaudeSession implements RuntimeSession {
    * session is not running or the live config cannot be read.
    */
   private async configChanged(change: ConfigChange): Promise<ConfigChangeResult> {
+    return (await this.applyConfigChange(change, 'tool')).result
+  }
+
+  /**
+   * RuntimeSession.hostConfigChanged: the user changed this run's project in OrgAI (or approved it in another session)
+   * and RunManager has already moved ctx (project, roles, grants; rosterApplied for roles), exactly as before
+   * configChanged. Applied the same way (setMcpServers now, a restart at idle when a whitelist grows, the skill plugin is
+   * stale or the roster needs definitions; the live gates follow an ungrant or removal at once), with two differences:
+   * - The orchestrator did not ask, so it is told: one harness message naming what changed and what is callable now
+   *   (names through datum(), tool names through safeMcpToolNames, capped). When a restart is needed the restart notice
+   *   carries it (one notice).
+   * - It never starts a turn: the notice is never pushed to the input on its own, mid-turn or idle. It waits for the
+   *   next message that goes to the orchestrator anyway (the user's, or a harness message the run itself causes such as
+   *   a report hand-back or a plan nudge), and a restart notice that holds only the user's change waits the same way. A
+   *   held run keeps it for the user's next message. The SDK writes every pushed message to the CLI at once
+   *   (Query.streamInput in sdk.mjs loops over the prompt), so a notice pushed mid-turn could not be taken back if the
+   *   turn ended before the CLI read it: the CLI would run it as a turn of its own. The orchestrator therefore learns of
+   *   the change only with its next message, although the gates follow it at once. A restart still happens at once
+   *   when the run is idle with nothing running.
+   * Rejects for a setup-like or ending session and a session that is not running (the change applies from the next run).
+   */
+  async hostConfigChanged(change: ConfigChange): Promise<ConfigChangeResult> {
+    if (this.ending || this.authFailed || this.abort.signal.aborted) throw new Error('The session is ending; the change applies from the next run.')
+    const applied = await this.applyConfigChange(change, 'host')
+    if (applied.restart) return applied.result
+    let text: string
+    try {
+      text = this.hostNowNotice(change, applied)
+    } catch (e) {
+      // Never fails the change itself (the gates already follow it): a plain notice without the lists.
+      this.log('warn', `Could not list the changed configuration for the orchestrator: ${redactSecrets((e as Error)?.message ?? String(e), this.secrets)}`)
+      text = configChangeNotice({ servers: [], removed: [], host: 'only' })
+    }
+    this.deliverHostNotice(text, 'The user changed the configuration; in effect now')
+    return applied.result
+  }
+
+  /** The 'now' notice of a host change: what it attached, removed or regranted, the skills and roles in the session now. */
+  private hostNowNotice(change: ConfigChange, applied: { tools: Record<string, string[]>; upserted: string[]; lost: string[]; regranted: string[] }): string {
+    const live = this.liveMcpServers()
+    const on = new Set(live.filter((s) => s.enabled && !this.droppedMcp.has(s.name)).map((s) => s.name))
+    // A server whose definition did not change only had its grants changed (an ungrant included): not "attached now".
+    const servers = applied.upserted
+      .filter((n) => on.has(n) && !applied.lost.includes(n))
+      .map((name) => ({ name, tools: applied.tools[name] ?? [], roles: rolesGrantedServer(this.ctx.roles, live, name), ...(applied.regranted.includes(name) ? { regranted: true } : {}) }))
+    let skills: SkillNoticeEntry[] | null | undefined
+    if (change.skills) {
+      try {
+        skills = [...this.skillNamesFor(this.skillPlugin)]
+          .filter(([, s]) => s.roleIds.length)
+          .map(([name, s]) => ({ name, roles: this.ctx.roles.filter((r) => s.roleIds.includes(r.id)) }))
+      } catch {
+        skills = null
+      }
+    }
+    return configChangeNotice({
+      servers,
+      removed: applied.lost,
+      ...(skills !== undefined ? { skills } : {}),
+      ...(change.roles ? { roster: this.rosterNotice(change.roles) } : {}),
+      host: 'only'
+    })
+  }
+
+  /** The orchestrator is in a turn (or one is about to start for a message already queued). */
+  private rootBusy(): boolean {
+    const root = this.agents.get(ROOT_ID)
+    return this.turnInFlight || (!!root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error')
+  }
+
+  /**
+   * Deliver a notice about the user's own change without starting a turn (review H1, third round): it is never pushed to
+   * the input on its own, because the SDK hands every pushed message to the CLI at once (Query.streamInput) and the CLI
+   * runs one that arrives after a turn's last tool round as a turn of its own. Held runs keep it for the user's next
+   * message; otherwise it waits in hostNotices for the next message to the orchestrator. `restart`: the notice of the
+   * restarted query being started (dropped again if that query dies before its init, dropFailedRestartNotes).
+   */
+  private deliverHostNotice(text: string, summary: string, opts: { restart?: boolean } = {}): void {
+    if (opts.restart) this.noteRestartNotice(text)
+    if (this.held || this.capTripped) {
+      this.holdNotice(text, summary)
+      return
+    }
+    this.hostNotices.push(text)
+    this.transcript(ROOT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
+    this.log('info', 'The user changed the configuration; the orchestrator is told with the next message to it.')
+  }
+
+  /** A notice of the restarted query being started waits (held or for the next message): remember it until its init. */
+  private noteRestartNotice(text: string): void {
+    // After the restarted query's init the notice belongs to a query that started: no later failure takes it back.
+    if (this.restarts > 0 && !this.queryInitSeen) this.restartNotes.add(text)
+  }
+
+  /**
+   * A restarted query died before its init (review L, third round): the notices its restart left waiting (in heldNotices
+   * or hostNotices, or carried by a message the dead query may have read) are taken out, so a retry's notice is the only
+   * one and a fallback's "could not be applied" never follows an "in effect" for the same change.
+   */
+  private dropFailedRestartNotes(): void {
+    const drop = this.restartNotes
+    if (!drop.size) return
+    this.restartNotes = new Set()
+    this.heldNotices = this.heldNotices.filter((t) => !drop.has(t))
+    this.hostNotices = this.hostNotices.filter((t) => !drop.has(t))
+    for (const m of new Set([...this.preInit, ...this.input.peek()])) {
+      const carrier = this.noteCarriers.get(m)
+      if (!carrier) continue
+      const kept = carrier.notes.filter((t) => !drop.has(t))
+      if (kept.length === carrier.notes.length) continue
+      const content = carrier.rebuild(kept)
+      m.message.content = content
+      this.noteCarriers.set(m, { ...carrier, notes: kept })
+      const h = this.harnessMessages.get(m)
+      if (h && typeof content === 'string') h.text = content
+    }
+  }
+
+  /**
+   * configChanged's work for both callers (`origin`): the tool path (an approved proposal of this run) and the host path
+   * (hostConfigChanged). `restart` = this change made a config restart due (its notice will say what is in effect).
+   */
+  private async applyConfigChange(
+    change: ConfigChange,
+    origin: 'tool' | 'host'
+  ): Promise<{ result: ConfigChangeResult; restart: boolean; tools: Record<string, string[]>; upserted: string[]; lost: string[]; regranted: string[] }> {
     if (this.isSetup) throw new Error('Setup-like runs do not take project config changes.')
     if (!this.q) throw new Error('The session is not running yet.')
+    if (change.roles && !this.liveRoster) throw new Error('This session does not take org chart changes; they apply from the next run.')
     this.configGen += 1
+    // Normally rosterApplied has marked the roles already (same tick as ctx.roles moved); marking again is idempotent
+    // and covers a RunManager that did not call it.
+    const roster = change.roles ? this.noteRosterChange(change.roles) : undefined
     const upserted = [...new Set(change.mcp?.upserted ?? [])]
     const removedNames = [...new Set(change.mcp?.removed ?? [])]
     const live = this.liveMcpServers()
@@ -3654,24 +4666,46 @@ export class ClaudeSession implements RuntimeSession {
     const skillsPending = !!change.skills || this.pendingConfig.skills
     const stale = skillsPending && pluginStale(this.skillPlugin, this.ctx.skills?.() ?? [])
     const now = this.grantsNow()
-    const gainedNow = grantsGained(this.liveGrants, now) || (!!change.skills && stale)
-    const needRestart = grantsGained(this.queryGrants, now) || stale
+    if (roster?.root) this.rootToolsLive = new Set(now.get(this.root.slug)?.tools ?? [])
+    // Org changes: definitions for added / changed roles (and none for removed ones) and the root's prompt and tools
+    // only come with a re-created query, so any roster change still waiting for one keeps a restart due.
+    const gainedNow = grantsGained(this.liveGrants, now) || (!!change.skills && stale) || !!roster?.needsDefinitions
+    const needRestart = grantsGained(this.queryGrants, now) || stale || !!this.pendingConfig.roles || !!roster
     this.liveGrants = now
     if (needRestart) {
       this.pendingConfig.due = true
+      this.restartOrigin[origin] = true
       for (const n of fresh) this.pendingMcp.set(n, tools[n] ?? [])
       for (const n of regranted) if (!this.pendingConfig.regranted.includes(n)) this.pendingConfig.regranted.push(n)
       for (const n of lost) if (!this.pendingConfig.removed.includes(n)) this.pendingConfig.removed.push(n)
       if (change.skills) this.pendingConfig.skills = true
+      if (change.roles) {
+        const acc = (this.pendingConfig.roles ??= { added: [], changed: [], removed: [] })
+        for (const k of ['added', 'changed', 'removed'] as const) for (const id of change.roles[k]) if (!acc[k].includes(id)) acc[k].push(id)
+        // A role removed after it was added or changed in the same wait is only removed (and a re-added one only added).
+        acc.added = acc.added.filter((id) => !change.roles!.removed.includes(id))
+        acc.changed = acc.changed.filter((id) => !change.roles!.removed.includes(id))
+        acc.removed = acc.removed.filter((id) => !change.roles!.added.includes(id))
+      }
       this.log('info', 'A configuration change was approved; the agents get it once the orchestrator\'s turn ends and no report is running (the session is resumed with the new config).')
       // Normally the orchestrator is mid-turn (it called the proposal tool); if it is already idle, check now.
       if (!mcpRestartBlocker(this.restartState())) this.scheduleMcpRestart()
     } else {
       // Nothing a restart would add: an earlier pending config restart is not needed any more.
       this.pendingConfig = { due: false, regranted: [], removed: [], skills: false }
-      if (!this.restartDue()) this.releaseTurnEnd()
+      if (!this.restartDue()) {
+        this.restartOrigin = { host: false, tool: false }
+        this.releaseTurnEnd()
+      }
     }
-    return { availability: gainedNow ? 'after-idle' : 'now', ...(Object.keys(tools).length ? { tools } : {}) }
+    return {
+      result: { availability: gainedNow ? 'after-idle' : 'now', ...(Object.keys(tools).length ? { tools } : {}) },
+      restart: needRestart,
+      tools,
+      upserted,
+      lost,
+      regranted
+    }
   }
 
   /**
@@ -3702,6 +4736,72 @@ export class ClaudeSession implements RuntimeSession {
     names.forEach((n, i) => {
       if (lists[i]!.length) tools[n] = lists[i]!
     })
+  }
+
+  /**
+   * An approved org change (ConfigChange.roles; RunManager already rewrote ctx.roles in place): added and changed roles
+   * are marked stale for the running query (the spawn gate refuses them until a query built after this generation
+   * starts), removed ones need no mark (the live roster refuses them), and every live slug is remembered so running
+   * agents of a renamed role still resolve a name.
+   */
+  private noteRosterChange(roles: NonNullable<ConfigChange['roles']>): { root: boolean; needsDefinitions: boolean } {
+    this.markRoster(roles)
+    this.log('info', 'An org chart change was approved: the added and changed roles can be delegated to once the session restarts at idle; removed roles start no new agents from now on.')
+    return { root: roles.changed.includes(this.rootId), needsDefinitions: roles.added.length + roles.changed.length > 0 }
+  }
+
+  /**
+   * RuntimeSession.rosterApplied: RunManager has just rewritten ctx.roles in place (same tick, before configChanged).
+   * The spawn gate learns of the change here, so an added role (no agent definition in the running query) and a changed
+   * one (a stale definition) are refused from this moment, and the root's lost tools with them. Synchronous, never
+   * throws and never touches the query: a configChanged that later throws (or never comes) leaves these marks in place,
+   * so the roles stay refused until a query built after this point starts (as the give-up path).
+   */
+  rosterApplied(change: { added: string[]; changed: string[]; removed: string[] }): void {
+    try {
+      // A new generation: a restart whose options are being built now does not count as holding this change.
+      this.configGen += 1
+      this.markRoster(change)
+    } catch (e) {
+      this.log('warn', `Could not note an approved org chart change: ${(e as Error)?.message ?? String(e)}`)
+    }
+  }
+
+  /**
+   * Mark added and changed roles stale for the running query at the current configGen (idempotent: a role keeps its
+   * "added" flag), drop marks of removed ones (the live roster refuses them), remember every live slug, and, when the
+   * root changed, read the root's whitelist under the live roster for rootLostToolDenial.
+   */
+  private markRoster(roles: { added: readonly string[]; changed: readonly string[]; removed: readonly string[] }): void {
+    for (const r of this.ctx.roles) this.slugIds.set(r.slug, r.id)
+    for (const id of [...roles.added, ...roles.changed]) {
+      if (!this.ctx.roles.some((r) => r.id === id)) continue
+      const added = roles.added.includes(id) || (this.rosterStale.get(id)?.added ?? false)
+      this.rosterStale.set(id, { gen: this.configGen, added })
+    }
+    for (const id of roles.removed) this.rosterStale.delete(id)
+    if (roles.changed.includes(this.rootId)) this.rootToolsLive = this.rootToolsUnderLiveRoster()
+  }
+
+  /**
+   * The root's whitelist under the live roster. If the live MCP or skill config cannot be read, the role's own tools
+   * and harness tools without them, keeping the old whitelist's MCP and Skill entries (those calls have their own live
+   * gates); if even that fails, the previous value stays.
+   */
+  private rootToolsUnderLiveRoster(): Set<string> | undefined {
+    try {
+      return new Set(this.grantsNow().get(this.root.slug)?.tools ?? [])
+    } catch {
+      try {
+        const own = grantSnapshot(buildAgents(this.ctx, this.harnessTools, this.isolation, { mcpServers: [] })).get(this.root.slug)?.tools ?? new Set<string>()
+        const was = this.queryRootSlug ? this.queryGrants?.get(this.queryRootSlug)?.tools : undefined
+        for (const t of was ?? []) if (t === 'Skill' || t.startsWith('mcp__')) own.add(t)
+        return own
+      } catch (e) {
+        this.log('warn', `Could not read the orchestrator's tools under the approved org chart: ${(e as Error)?.message ?? String(e)}`)
+        return this.rootToolsLive
+      }
+    }
   }
 
   /** A server left the project: drop it from every attach record so no restart, fallback or rule path brings it back. */
@@ -3784,7 +4884,10 @@ export class ClaudeSession implements RuntimeSession {
       stopping: this.ending || this.authFailed || this.abort.signal.aborted,
       held: this.held || this.capTripped,
       limited: this.limited,
-      rootIdle: !!root && root.state === 'idle',
+      // A turn the CLI started on its own (a report hand-back) shows as idle until its first assistant message arrives;
+      // turnInFlight is set from its init, so the restart never closes the input under it.
+      rootIdle: !!root && root.state === 'idle' && !this.turnInFlight,
+      handingBack: this.backgroundHandBackPending(),
       liveReports: [...this.agents.values()].filter((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error').length,
       pendingInteractions: this.ctx.pendingInteractions(),
       backgroundTasks: this.backgroundTasks.size
@@ -3816,14 +4919,54 @@ export class ClaudeSession implements RuntimeSession {
 
   /** A non-subagent task ended; the last one to end lets a waiting MCP restart go ahead. */
   private backgroundTaskEnded(taskId: string): void {
+    for (const [toolUseId, id] of this.rootShellTasks) {
+      if (id !== taskId) continue
+      this.rootShellTasks.delete(toolUseId)
+      this.harnessBackgroundedShells.delete(toolUseId)
+    }
     if (!this.backgroundTasks.delete(taskId)) return
     if (!this.backgroundTasks.size && this.restartDue()) this.scheduleMcpRestart()
+  }
+
+  /**
+   * A report reached done / error. If it was the last thing holding a due restart back while the orchestrator is idle,
+   * nothing else may come to check again (the CLI need not start a turn for it), so check shortly.
+   */
+  private reportSettled(): void {
+    // Mid-turn the turn's own end checks again.
+    if (this.rootBusy() || !this.restartDue() || this.ending || this.abort.signal.aborted || this.restarting || this.nextQuery) return
+    this.scheduleMcpRestart()
+  }
+
+  /**
+   * A root turn ended with a restart due: count the turn ends it could not happen at, and say so in the run log
+   * (RESTART_WAIT_WARN_TURNS, then every RESTART_WAIT_REPEAT_TURNS) rather than wait silently. An unattended orchestrator
+   * that keeps reports or background tasks running at every turn end never reaches the safe point.
+   */
+  private noteRestartWait(): void {
+    if (!this.restartDue()) {
+      this.restartWaits = 0
+      return
+    }
+    const why = mcpRestartBlocker(this.restartState())
+    if (!why) return
+    this.restartWaits += 1
+    const n = this.restartWaits
+    if (n === RESTART_WAIT_WARN_TURNS || (n > RESTART_WAIT_WARN_TURNS && (n - RESTART_WAIT_WARN_TURNS) % RESTART_WAIT_REPEAT_TURNS === 0)) {
+      this.log(
+        'warn',
+        `An approved configuration change has waited ${n} turns for the session to restart (${why}). It reaches the agents once the orchestrator ends a turn with no report, background task or decision card open.`
+      )
+    }
   }
 
   /** Give the continuation driver the turn end held back for a restart that did not happen. */
   private releaseTurnEnd(): void {
     if (!this.turnEndDeferred) return
     this.turnEndDeferred = false
+    // A later turn end already reached the driver (a failed or skipped one clears the hold too): handing it this older
+    // ok end would reset a provider failure streak and move its generation backwards (review follow-up 4).
+    if (this.deferredTurnGen < this.continuation.turnGen) return
     this.continuation.turnEnded(this.deferredTurnGen)
   }
 
@@ -3834,7 +4977,14 @@ export class ClaudeSession implements RuntimeSession {
       this.restartTimer = null
       void this.maybeRestartForMcp()
         .then((started) => {
-          if (!started) this.releaseTurnEnd()
+          if (started) return
+          // Waiting on the CLI to hand a finished background report back (bounded, BACKGROUND_HANDBACK_WAIT_MS): check
+          // again, so a hand-back that never comes cannot leave the restart waiting for an event that never fires.
+          if (this.restartDue() && !this.ending && !this.abort.signal.aborted && this.backgroundHandBackPending()) {
+            this.scheduleMcpRestart()
+            return
+          }
+          this.releaseTurnEnd()
         })
         .catch((e) => {
           this.log('warn', `MCP restart check failed: ${redactSecrets((e as Error).message ?? String(e), this.secrets)}`)
@@ -3882,8 +5032,17 @@ export class ClaudeSession implements RuntimeSession {
     // What this restart covers; anything a config change adds while the options are built stays pending (next restart).
     const pending = new Map(this.pendingMcp)
     const gen = this.configGen
+    const pendingRoles = this.pendingConfig.roles
     const config: RestartConfig | undefined = this.pendingConfig.due
-      ? { regranted: [...this.pendingConfig.regranted], removed: [...this.pendingConfig.removed], skills: this.pendingConfig.skills }
+      ? {
+          regranted: [...this.pendingConfig.regranted],
+          removed: [...this.pendingConfig.removed],
+          skills: this.pendingConfig.skills,
+          ...(pendingRoles ? { roles: { added: [...pendingRoles.added], changed: [...pendingRoles.changed], removed: [...pendingRoles.removed] } } : {}),
+          // Servers request_mcp_install attached count as the run's own (addMcpServer sets restartOrigin.tool).
+          ...(this.restartOrigin.host ? { host: true } : {}),
+          ...(this.restartOrigin.tool ? { tool: true } : {})
+        }
       : undefined
     let plugin: SkillPlugin | null | undefined
     let built: Options
@@ -3914,8 +5073,13 @@ export class ClaudeSession implements RuntimeSession {
     const tools = pending
     const servers = [...tools.keys()]
     for (const [name, t] of pending) if (this.pendingMcp.get(name) === t) this.pendingMcp.delete(name)
-    if (this.configGen === gen) this.pendingConfig = { due: false, regranted: [], removed: [], skills: false }
+    if (this.configGen === gen) {
+      this.pendingConfig = { due: false, regranted: [], removed: [], skills: false }
+      this.restartOrigin = { host: false, tool: false }
+    }
+    this.restartWaits = 0
     this.restartForConfig = !!config
+    this.restartHostOnly = !!config?.host && !config.tool
     this.nextQuery = {
       options: built,
       servers,
@@ -3991,35 +5155,49 @@ export class ClaudeSession implements RuntimeSession {
     this.pendingMcp.clear()
     const config = this.pendingConfig
     this.pendingConfig = { due: false, regranted: [], removed: [], skills: false }
-    const other = config.due ? { regranted: config.regranted.filter((n) => !names.includes(n)), skills: config.skills } : undefined
-    if (!names.length && !other?.regranted.length && !other?.skills) return
-    this.tellNotAttached(names, why, false, other)
+    const origin = this.restartOrigin
+    this.restartOrigin = { host: false, tool: false }
+    this.restartWaits = 0
+    const other = config.due ? { regranted: config.regranted.filter((n) => !names.includes(n)), skills: config.skills, roles: !!config.roles } : undefined
+    if (!names.length && !other?.regranted.length && !other?.skills && !other?.roles) return
+    this.tellNotAttached(names, why, false, other, hostPart(origin))
   }
 
   /**
    * Warn and tell the orchestrator (or, while held, the user's next message) that servers could not be attached, or
    * that the role changes (`other.regranted`) and skill changes of an approved config change could not be applied.
    */
-  private tellNotAttached(names: string[], why: string, restart = false, other?: { regranted: string[]; skills: boolean }): void {
+  private tellNotAttached(names: string[], why: string, restart = false, other?: { regranted: string[]; skills: boolean; roles?: boolean }, host?: 'only' | 'also'): void {
     const plural = names.length === 1 ? '' : 's'
     const parts: string[] = []
     if (other?.regranted.length) parts.push(`the role changes for the MCP server${other.regranted.length === 1 ? '' : 's'} ${other.regranted.map((n) => datum(n, 64)).join(', ')}`)
     if (other?.skills) parts.push('the skill changes')
+    // The spawn gate keeps refusing the added and changed roles (rosterStale), so "from the next run" stays true.
+    if (other?.roles) parts.push('the org chart changes (added or changed roles)')
     const rest = parts.join(' and ')
+    // The user's change alone was not approved in this run (review L3).
+    const whose = host === 'only' ? 'the user made in OrgAI' : 'approved this run'
     let text: string
     let summary: string
     if (names.length) {
       this.log('warn', `Could not attach the MCP server${plural} ${names.join(', ')} to this session: ${why}`)
       text = `[OrgAI harness] The MCP server${plural} ${names.map((n) => datum(n, 64)).join(', ')} could not be attached to this session (${datum(why, 300)}). It is available from the next run; continue without it.`
-      if (rest) text += ` ${rest[0]!.toUpperCase()}${rest.slice(1)} approved this run could not be applied either; they apply from the next run.`
+      if (rest) text += ` ${rest[0]!.toUpperCase()}${rest.slice(1)} ${whose} could not be applied either; they apply from the next run.`
       summary = `Could not attach the MCP server${plural} ${names.join(', ')}`
     } else {
-      this.log('warn', `Could not apply the approved configuration change to this session: ${why}`)
-      text = `[OrgAI harness] ${rest[0]!.toUpperCase()}${rest.slice(1)} approved this run could not be applied to this session (${datum(why, 300)}). They apply from the next run; continue without them.`
+      this.log('warn', `Could not apply the ${host === 'only' ? '' : 'approved '}configuration change to this session: ${why}`)
+      text = `[OrgAI harness] ${rest[0]!.toUpperCase()}${rest.slice(1)} ${whose} could not be applied to this session (${datum(why, 300)}). They apply from the next run; continue without them.`
       summary = 'Could not apply the configuration change to this session'
     }
-    if (this.held || this.capTripped) this.holdNotice(text, summary)
-    else this.notifyOrchestrator(text, 'Thinking…', { summary, restart })
+    if (host) text = text.replace(/^\[OrgAI harness\] /, `[OrgAI harness] ${HOST_CHANGE_LEAD} `)
+    // The user's change alone never starts a turn (hostConfigChanged).
+    if (host === 'only') {
+      this.deliverHostNotice(text, summary, { restart })
+      this.releaseTurnEnd()
+    } else if (this.held || this.capTripped) {
+      if (restart) this.noteRestartNotice(text)
+      this.holdNotice(text, summary)
+    } else this.notifyOrchestrator(text, 'Thinking…', { summary, restart })
   }
 
   /**
@@ -4048,7 +5226,15 @@ export class ClaudeSession implements RuntimeSession {
           ...(rebuilt ? ['the rebuilt skills'] : [])
         ].join(' and ')
         this.log('warn', `The resumed session failed to start again (${why}); resuming without ${left}.`)
-        next = { servers: [], tools: new Map(), dropped: servers, ...(rebuilt ? { plugin: prevPlugin ?? null, droppedSkills: true } : {}) }
+        next = {
+          servers: [],
+          tools: new Map(),
+          dropped: servers,
+          ...(rebuilt ? { plugin: prevPlugin ?? null, droppedSkills: true } : {}),
+          // Definitions come from the live roster in every build, so an org change is in the fallback too. The origin
+          // stays with it either way: a fallback for the user's change alone never starts a turn with its notice.
+          ...(config ? { config: { regranted: [], removed: [], skills: false, ...(config.roles ? { roles: config.roles } : {}), ...(config.host ? { host: true } : {}), ...(config.tool ? { tool: true } : {}) } } : {})
+        }
       } else return { why }
       try {
         return { next: { ...next, options: await this.buildOptions(this.sessionId, { maxBudgetUsd: budget, plugin: next.plugin }) }, why }
@@ -4079,12 +5265,28 @@ export class ClaudeSession implements RuntimeSession {
     if (!this.held && !this.capTripped) return
     const queued = this.input.drain()
     let dropped = 0
+    const moved = new Set<SDKUserMessage>()
     for (const m of queued) {
       const h = this.harnessMessages.get(m)
-      if (!h) this.input.push(m)
-      else if (h.nudge) dropped += 1
-      else this.heldNotices.push(h.text)
+      if (!h) {
+        this.input.push(m)
+        continue
+      }
+      moved.add(m)
+      if (h.nudge) dropped += 1
+      else {
+        // A restart notice moved here is sent again by a retried restart: the failed one's copy goes (dropFailedRestartNotes).
+        if (h.restart) this.noteRestartNotice(h.text)
+        // The notices it carried are kept one by one, so a failed restart can still take its own back.
+        const carrier = this.noteCarriers.get(m)
+        const own = carrier?.rebuild([])
+        if (carrier && typeof own === 'string') this.heldNotices.push(...carrier.notes, own)
+        else this.heldNotices.push(h.text)
+      }
     }
+    // Taken out of the input, so a restarted query that dies before its init must not replay them too (review L, third
+    // round: the same notice reached heldNotices twice).
+    if (moved.size) this.preInit = this.preInit.filter((m) => !moved.has(m))
     if (dropped) this.log('info', `Dropped ${dropped} queued plan nudge${dropped === 1 ? '' : 's'}: the run is held for the user.`)
   }
 
@@ -4097,8 +5299,19 @@ export class ClaudeSession implements RuntimeSession {
     this.spawnsCutByInterrupt.clear()
     this.restarts += 1
     this.queryInitSeen = false
+    // No turn of the old query is running any more (review M2): the new query's init marks the next one.
+    this.turnInFlight = false
+    this.interruptPending = false
     // What the new query may read before its init: everything queued now plus what is pushed until then.
     this.preInit = this.input.peek()
+    // A hand-back turn the CLI ran on the closing query left the root working / thinking, and that query's result is
+    // skipped (nextQuery): no turn of the old query runs any more, so the root is idle (review M, third round), unless a
+    // message already waits for the new query. Otherwise restartState().rootIdle stayed false and no restart came again.
+    const root = this.agents.get(ROOT_ID)
+    if (root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error' && !this.preInit.length) {
+      const reportsRunning = [...this.agents.values()].some((x) => x.id !== ROOT_ID && x.state !== 'done' && x.state !== 'error')
+      this.setState(ROOT_ID, 'idle', reportsRunning ? 'Waiting on reports…' : 'Waiting for you')
+    }
     this.lastRestart = {
       servers: next.servers,
       tools: next.tools,
@@ -4113,6 +5326,7 @@ export class ClaudeSession implements RuntimeSession {
     if (next.plugin !== undefined) this.skillPlugin = next.plugin ?? undefined
     this.queryGrants = this.optionGrants.get(next.options)
     this.liveGrants = this.queryGrants
+    this.rosterQueryStarted(next.options)
     this.queryBypass = next.options.allowDangerouslySkipPermissions === true
     this.queryMode = next.options.permissionMode ?? this.ctx.project.permissionMode
     this.q = query({ prompt: this.input, options: next.options })
@@ -4120,16 +5334,20 @@ export class ClaudeSession implements RuntimeSession {
     const config = next.config
     if (next.dropped?.length || next.droppedSkills) {
       const why = `the resumed session would not start with ${(next.dropped?.length ?? 0) + (next.droppedSkills ? 1 : 0) === 1 ? 'it' : 'them'}`
-      this.tellNotAttached(next.dropped ?? [], why, true, next.droppedSkills ? { regranted: [], skills: true } : undefined)
+      this.tellNotAttached(next.dropped ?? [], why, true, next.droppedSkills ? { regranted: [], skills: true } : undefined, hostPart(config))
+      // The fallback is built from the live roster too: an org change it carries is in place, and the orchestrator hears so.
+      if (config?.roles) this.sendAttachNotice(this.q, [], [], { removed: [], roster: this.rosterNotice(config.roles), ...(hostPart(config) ? { host: hostPart(config) } : {}) })
     } else if (next.servers.length || config) {
       const q = this.q
       // Never left unhandled (review N4): a failure still sends a notice with the known tool names and releases a
       // deferred turn end, so an unattended run does not stall.
       void this.announceAttached(next.servers, next.tools, q, config).catch((e) => {
+        // A query that died before its init: its retry or fallback announces (and releases the turn end) instead.
+        if (this.deadQueries.has(q)) return
         this.log('warn', `Could not read the attached MCP servers' grants: ${redactSecrets((e as Error)?.message ?? String(e), this.secrets)}`)
         try {
           const names = [...new Set([...next.servers, ...(config?.regranted ?? [])])]
-          this.sendAttachNotice(q, names.map((name) => ({ name, tools: next.tools.get(name) ?? [] })), next.servers, config && { removed: config.removed, skills: config.skills ? null : undefined })
+          this.sendAttachNotice(q, names.map((name) => ({ name, tools: next.tools.get(name) ?? [] })), next.servers, config && { removed: config.removed, skills: config.skills ? null : undefined, ...(config.roles ? { roster: this.rosterNotice(config.roles) } : {}), ...(hostPart(config) ? { host: hostPart(config) } : {}) })
         } catch (e2) {
           this.log('warn', `Could not send the MCP attach notice: ${redactSecrets((e2 as Error)?.message ?? String(e2), this.secrets)}`)
         } finally {
@@ -4156,7 +5374,7 @@ export class ClaudeSession implements RuntimeSession {
       const fresh = await this.serverTools(name, MCP_STATUS_WAIT_MS, q)
       entries.push({ name, tools: fresh.length ? fresh : (known.get(name) ?? []), roles: rolesGrantedServer(this.ctx.roles, live, name) })
     }
-    let extra: { removed: string[]; skills?: SkillNoticeEntry[] | null } | undefined
+    let extra: Parameters<ClaudeSession['sendAttachNotice']>[3]
     if (config) {
       let skills: SkillNoticeEntry[] | null | undefined
       if (config.skills) {
@@ -4168,9 +5386,29 @@ export class ClaudeSession implements RuntimeSession {
           skills = null
         }
       }
-      extra = { removed: config.removed.filter((n) => !liveNames.has(n)), ...(skills !== undefined ? { skills } : {}) }
+      extra = {
+        removed: config.removed.filter((n) => !liveNames.has(n)),
+        ...(skills !== undefined ? { skills } : {}),
+        ...(config.roles ? { roster: this.rosterNotice(config.roles) } : {}),
+        ...(hostPart(config) ? { host: hostPart(config) } : {})
+      }
     }
     this.sendAttachNotice(q, entries, servers, extra)
+  }
+
+  /**
+   * What the post-restart notice says about an org change: the added / changed reports the new query holds definitions
+   * for (live, not still marked stale by a later change), whether the root changed, and the removed roles' names.
+   */
+  private rosterNotice(ids: NonNullable<RestartConfig['roles']>): RosterNotice {
+    const roles: Role[] = []
+    for (const id of new Set([...ids.added, ...ids.changed])) {
+      const r = this.ctx.roles.find((x) => x.id === id)
+      if (r && r.id !== this.rootId && !this.rosterStale.has(r.id)) roles.push(r)
+    }
+    const live = new Set(this.ctx.roles.map((r) => r.id))
+    const removed = ids.removed.filter((id) => !live.has(id)).map((id) => this.retiredRoles().find((r) => r.id === id)?.name ?? id)
+    return { roles: roles.map((r) => ({ name: r.name, slug: r.slug })), root: ids.changed.includes(this.rootId) && !this.rosterStale.has(this.rootId), removed }
   }
 
   /**
@@ -4181,25 +5419,40 @@ export class ClaudeSession implements RuntimeSession {
     q: Query,
     entries: Parameters<typeof mcpAttachedNotice>[0],
     servers: string[],
-    extra?: { removed: string[]; skills?: SkillNoticeEntry[] | null }
+    extra?: { removed: string[]; skills?: SkillNoticeEntry[] | null; roster?: RosterNotice; host?: 'only' | 'also' }
   ): void {
-    if (this.abort.signal.aborted || this.q !== q) return
+    if (this.abort.signal.aborted || this.q !== q || this.deadQueries.has(q)) return
     let text: string
     let summary: string
     if (extra) {
-      text = configChangeNotice({ servers: entries, removed: extra.removed, ...(extra.skills !== undefined ? { skills: extra.skills } : {}) })
+      text = configChangeNotice({
+        servers: entries,
+        removed: extra.removed,
+        ...(extra.skills !== undefined ? { skills: extra.skills } : {}),
+        ...(extra.roster ? { roster: extra.roster } : {}),
+        ...(extra.host ? { host: extra.host } : {})
+      })
       const parts = [
         ...(entries.length ? [`MCP server${entries.length === 1 ? '' : 's'} ${entries.map((e) => e.name).join(', ')} attached`] : []),
         ...(extra.removed.length ? [`${extra.removed.join(', ')} removed`] : []),
-        ...(extra.skills !== undefined ? ['skills updated'] : [])
+        ...(extra.skills !== undefined ? ['skills updated'] : []),
+        ...(extra.roster ? ['org chart in place'] : [])
       ]
       summary = `Configuration change in effect${parts.length ? `: ${parts.join('; ')}` : ''}`
     } else {
       text = mcpAttachedNotice(entries)
       summary = `MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')} attached`
     }
+    // Only the user's own change (hostConfigChanged): never a turn of its own. The turn end held back for this restart
+    // goes to the continuation driver, whose nudge (if any) then carries the notice.
+    if (extra?.host === 'only') {
+      this.deliverHostNotice(text, summary, { restart: true })
+      this.releaseTurnEnd()
+      return
+    }
     // Held by an interrupt meanwhile: no new turn now; the notice goes with the user's next message.
     if (this.held || this.capTripped) {
+      this.noteRestartNotice(text)
       this.holdNotice(text, summary)
       return
     }
@@ -4261,13 +5514,16 @@ export class ClaudeSession implements RuntimeSession {
    */
   private async buildOptions(resume?: string, opts: { maxBudgetUsd?: number; plugin?: SkillPlugin | null } = {}): Promise<Options> {
     const { project } = this.ctx
+    // Read before any await: an org change approved while this build runs counts as not in it (rosterQueryStarted).
+    const rosterGen = this.configGen
     // Resolved first and per build (cli-standalone 6.1): no runtime fails the run before anything else is set up.
     const executable = requireClaudeExecutable(process.env)
-    const env = buildEnv(this.ctx)
+    // The automatic subagent depth stays as the run started: an org change never moves the subagent limits.
+    const env = buildEnv(this.ctx, process.env, { limitRoles: this.limitRoles })
     if (usesProxy(this.ctx) && env.ANTHROPIC_BASE_URL) {
       this.toolGateway ??= startClaudeToolGateway(env.ANTHROPIC_BASE_URL, {
         token: env.ANTHROPIC_AUTH_TOKEN, apiKey: env.ANTHROPIC_API_KEY
-      })
+      }, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
       const gateway = await this.toolGateway
       this.secrets.add(gateway.baseUrl)
       this.secrets.add(new URL(gateway.baseUrl).pathname.slice(1))
@@ -4279,7 +5535,7 @@ export class ClaudeSession implements RuntimeSession {
     const skillNames = [...skillMap.keys()]
     const tools = this.harnessTools
     const reportsLive = (): boolean => [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')
-    const harnessServer = buildHarnessServer(tools, this.harnessCallers, reportsLive, this.isSetup ? SETUP_TOOLS_INSTRUCTIONS : undefined, (id) => this.agents.get(id)?.roleId ?? undefined)
+    const harnessServer = buildHarnessServer(tools, this.harnessCallers, reportsLive, this.isSetup ? SETUP_TOOLS_INSTRUCTIONS : undefined, (id) => this.agents.get(id)?.roleId ?? undefined, (id) => this.agentCwd(id))
 
     // MCP servers: the project's (plus run-scoped installs) with secrets filled in, only these load (strictMcpConfig).
     // Servers a restarted query could not start with stay out of this session (recoverRestart).
@@ -4290,9 +5546,13 @@ export class ClaudeSession implements RuntimeSession {
     // One read per query: a restarted query asks again, so an agent's mid-run edit gets settingSources [] on the restart.
     const settingSources = claudeSettingSources(this.ctx)
     this.cliSettingsLoaded = (settingSources?.length ?? 0) > 0
+    // The orgai read allowance, read once per query (it reads the folder's config files): a resume or restart after the
+    // project became untrusted (or an engagement) loses it, and the gate and the agents' prompts change together.
+    // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
+    this.cliReads = !isSetupLikeRun(this.ctx.run.kind) && cliReadsAllowedForRun(this.ctx.run, this.ctx.project)
     const options: Options = {
       cwd: project.path,
-      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap),
+      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads }),
       agent: this.root.slug,
       // Setup never edits files, so a plan-only project setting must not block the Architect's read tools.
       // An unattended ('auto') project keeps the classifier for the Architect's shell work too.
@@ -4316,8 +5576,10 @@ export class ClaudeSession implements RuntimeSession {
         const key = permissionKey(toolName, input)
         const agentId = this.takeIssuer(key) ?? this.lastToolAgent.get(toolName) ?? ROOT_ID
         const cwd = this.agentCwd(agentId)
-        // Backstop for the PreToolUse self-control gate (a call that reached canUseTool without the hook).
-        const selfDenial = this.selfControlDenial(agentId, toolName, input, cwd)
+        const toolUseId = typeof permOptions.toolUseID === 'string' && permOptions.toolUseID ? permOptions.toolUseID : undefined
+        // Backstop for the PreToolUse self-control gate (a call that reached canUseTool without the hook). The hook's cwd
+        // for this call (stashed by tool_use id) is the CLI's real one; the agent's worktree or the project otherwise.
+        const selfDenial = this.selfControlDenial(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd)
         if (selfDenial) return { behavior: 'deny', message: selfDenial }
         // Backstop for the PreToolUse reference gate: never a card for an edit under a reference folder. The refusal row
         // is written here only when the hook did not already refuse (and write it for) this call.
@@ -4335,7 +5597,6 @@ export class ClaudeSession implements RuntimeSession {
         // (RunManager narrows any allow to 'once'), and an allow grants this call only.
         // The hook's finding for this exact call: keyed by tool_use id (permOptions.toolUseID, 0.3.312 typings), else
         // permissionKey + agent (review L6).
-        const toolUseId = typeof permOptions.toolUseID === 'string' && permOptions.toolUseID ? permOptions.toolUseID : undefined
         let ref = this.cardReferenceTouch({ key, agentId, ...(toolUseId ? { toolUseId } : {}) }, toolName, input, cwd)
         // Folder lists unreadable now (review L1): no suggestions; a shell call is asked like an unreadable reference
         // list (an allow grants this call only).
@@ -4418,7 +5679,19 @@ export class ClaudeSession implements RuntimeSession {
     const resumeId = resume ?? this.ctx.resumeSessionId
     if (resumeId) options.resume = resumeId
     if (options.agents) this.optionGrants.set(options, grantSnapshot(options.agents))
+    this.optionRoster.set(options, { gen: rosterGen, rootSlug: options.agent ?? this.root.slug })
     return options
+  }
+
+  /**
+   * A query built from `options` is starting: its agent definitions hold every org change up to the generation read
+   * before its build, so those roles may be spawned from now on; later ones stay refused until the next restart.
+   */
+  private rosterQueryStarted(options: Options): void {
+    const built = this.optionRoster.get(options)
+    if (!built) return
+    this.queryRootSlug = built.rootSlug
+    for (const [id, mark] of this.rosterStale) if (mark.gen <= built.gen) this.rosterStale.delete(id)
   }
 
   /** Allow result for a decision; session and project scopes add the suggested rules for the rest of the session. */
@@ -4499,6 +5772,7 @@ export class ClaudeSession implements RuntimeSession {
       this.harnessServer = harnessServerOf(first)
       this.queryGrants = this.optionGrants.get(first)
       this.liveGrants = this.queryGrants
+      this.rosterQueryStarted(first)
       this.queryBypass = first.allowDangerouslySkipPermissions === true
       this.queryMode = first.permissionMode ?? this.ctx.project.permissionMode
       this.q = query({ prompt: this.input, options: first })
@@ -4510,7 +5784,11 @@ export class ClaudeSession implements RuntimeSession {
           if (this.nextQuery) {
             // The old query was closed for an MCP restart; the next one takes over below.
           } else if (this.restarts > 0 && !this.queryInitSeen && this.sessionId) {
-            // A restarted query failed before it started: never fail the run for it (review M4).
+            // A restarted query failed before it started: never fail the run for it (review M4). The notices its restart
+            // left waiting go; a retry sends its own, a fallback says what could not be applied. The dead query is marked
+            // first: its attach notice may still be on its way (announceAttached) while this.q points at it.
+            if (this.q) this.deadQueries.add(this.q)
+            this.dropFailedRestartNotes()
             const { next, why } = await this.recoverRestart(redactSecrets((e as Error).message ?? String(e), this.secrets))
             if (!next) {
               this.endPausedAfterRestart(why)
@@ -4567,22 +5845,82 @@ export class ClaudeSession implements RuntimeSession {
    * the pause reason asks the user to send it again, so it cannot arrive twice and RESUME_TEXT never replaces it.
    */
   private endPausedAfterRestart(why: string): void {
+    // A restart for the user's own change in OrgAI alone, with no message waiting for the orchestrator and no turn end
+    // held back for it that the continuation driver would have nudged for: nothing was going to start a turn, so an
+    // automatic resume (RESUME_TEXT) would be a turn nobody asked for (review H1; a deferred turn end of a run with no
+    // plan left, auto-continue off or the limit reached counts as nothing). It waits for the user like a held run.
+    // Asked before `ending` is set: the driver's inputs would read it as stopping.
+    const wouldNudge = this.turnEndDeferred && this.deferredTurnWouldNudge()
     this.pausedEnd = true
     this.ending = true
     const undelivered = this.undeliveredUserMessages()
+    const unreadHarness = [...new Set([...this.preInit, ...this.input.peek()])].filter((m) => this.harnessMessages.has(m)).length
+    const hostOnly = this.restartHostOnly && !wouldNudge && unreadHarness === 0 && undelivered === 0
     // A run the user interrupted (or the window cap stopped) waits for the user, never auto-resumes (review N1).
-    const autoResume = !(this.held || this.capTripped || undelivered > 0)
+    const autoResume = !(this.held || this.capTripped || undelivered > 0 || hostOnly)
     const pausedUntil = autoResume ? Date.now() + MCP_RESTART_PAUSE_MS : undefined
-    const base = this.restartForConfig ? 'The session could not be resumed after a configuration change.' : 'The session could not be resumed after attaching an MCP server.'
+    const base = hostOnly
+      ? 'The session could not be resumed after the change you made in OrgAI.'
+      : this.restartForConfig
+        ? 'The session could not be resumed after a configuration change.'
+        : 'The session could not be resumed after attaching an MCP server.'
     const resend = undelivered
       ? ` ${undelivered === 1 ? 'Your last message was' : `Your last ${undelivered} messages were`} not delivered; send ${undelivered === 1 ? 'it' : 'them'} again to continue.`
-      : ''
+      : hostOnly
+        ? ' Your change could not be applied to this session; the run waits for your next message.'
+        : ''
     const reason = base + resend
     const when = pausedUntil ? `it resumes at ${new Date(pausedUntil).toLocaleString()} or when you continue it` : 'it waits until you continue it'
     this.log('error', `${base} Pausing the run; ${when}. Last error: ${why}`)
     this.transcript(ROOT_ID, { kind: 'system', text: `${base} The run is paused.${resend}`, detail: why }, { source: 'harness' })
     this.setState(ROOT_ID, 'idle', 'Paused')
     this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'paused', ...(pausedUntil ? { pausedUntil } : {}), pauseReason: reason, autoResume })
+  }
+
+  /** Reports still working: subagents of this session plus background bridged reports (the driver's liveReports). */
+  private liveReportCount(): number {
+    return [...this.agents.values()].filter((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
+  }
+
+  /**
+   * The root turn `gen` was a pure direct answer (the driver's directAnswerTurn). Interactive work runs only: a headless
+   * exec run has nobody to read a turn-1 text-only reply ("I'll look at the tests"), so it keeps the set-plan nudge.
+   */
+  private directAnswerTurn(gen: number): boolean {
+    return (
+      this.ctx.run.kind === 'work' && !this.ctx.run.overrides?.execMode && !this.isSetup && gen === 1 && this.rootToolCalls === 0 && this.liveReportCount() === 0 &&
+      this.ctx.pendingInteractions() === 0 && (this.startObligations[this.rootId]?.length ?? 0) === 0
+    )
+  }
+
+  /**
+   * Would the continuation driver have nudged for the turn end held back for a restart (turnEndDeferred)? Asked purely
+   * through nextNudge with the driver's inputs as they are now: nothing is consumed, counted or sent. Plan-less turns
+   * count as the first only while the driver has not sent its set-plan nudge (it counts them the same way). Call before
+   * the session is marked ending (stopping would read true).
+   */
+  private deferredTurnWouldNudge(): boolean {
+    const ctx = this.ctx
+    const liveReports = this.liveReportCount()
+    const decision = nextNudge({
+      plan: ctx.getPlan(),
+      kind: ctx.run.kind,
+      autoContinue: ctx.autoContinue !== false,
+      maxAutoContinues: ctx.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES,
+      liveReports,
+      pendingInteractions: ctx.pendingInteractions(),
+      rateLimited: this.limited,
+      stopping: this.continuation.isHeld() || this.ending || this.capTripped || this.abort.signal.aborted,
+      turnsWithoutPlan: this.continuation.nextTurnsWithoutPlan,
+      ...(this.continuation.readySignatureSent !== undefined ? { lastReadySignature: this.continuation.readySignatureSent } : {}),
+      orchestratorBusy: false,
+      projectKind: projectKindOf(ctx.project),
+      slots: agentSlots(ctx, liveReports),
+      ownRoles: rootRoleNames(ctx.roles),
+      ...(this.directAnswerTurn(this.deferredTurnGen) ? { directAnswerOnly: true } : {}),
+      ...(this.continuation.compactionStopped ? { compactionThrash: true } : {})
+    })
+    return decision.kind !== 'none'
   }
 
   /** The run's closing status: 'error' with the readable message after an auth failure, else 'finished'. */
@@ -4593,6 +5931,18 @@ export class ClaudeSession implements RuntimeSession {
   }
 
   /** An agent's turn was an auth failure: say so once, mark the root and end the session. */
+  /**
+   * Proxy sessions: OrgAI's wording for the CLI's connection-error text in a message the SDK flagged as an error, or
+   * null when it is not one. The CLI's own text (it names ANTHROPIC_BASE_URL, which on a proxy connection is OrgAI's
+   * gateway) goes to the log only, redacted. The SDK message itself is untouched, so retry classification
+   * (apiErrorFrom, lastRootAssistantError) sees what it always saw.
+   */
+  private proxyConnectionCopy(agentId: string, text: string): string | null {
+    if (!usesProxy(this.ctx) || !isProviderConnectionError({ text, isError: true })) return null
+    this.log('warn', `Provider connection error${agentId === ROOT_ID ? '' : ` for ${agentId}`}: ${authFailureDetail(text, this.secrets)}`)
+    return providerConnectionErrorMessage(this.ctx.connection?.name)
+  }
+
   private failAuth(raw: string): void {
     if (this.authFailed) return
     this.authFailed = true
@@ -4614,6 +5964,9 @@ export class ClaudeSession implements RuntimeSession {
     switch (msg.type) {
       case 'system': {
         if (msg.subtype === 'init') {
+          // The trailing init of a query closed for a restart (sdk-facts check 12): no turn starts on it. Taking it as one
+          // would leave turnInFlight set (rootBusy for ever) if the close timer kills the query before its result.
+          if (this.nextQuery) break
           const root = this.ensureAgent(ROOT_ID)
           root.model = msg.model
           this.upsert(root)
@@ -4623,6 +5976,8 @@ export class ClaudeSession implements RuntimeSession {
           this.backgroundHandBackSince = undefined
           this.queryInitSeen = true
           this.preInit = []
+          // The restarted query started: the notices its restart left waiting are its own now.
+          this.restartNotes.clear()
           // A restarted query that starts clears the failure count, so a later restart gets its own retries.
           this.restartFailures = 0
           // A query that started holds its own plugin: plugins it replaced (or a failed restart built) can go now.
@@ -4642,6 +5997,11 @@ export class ClaudeSession implements RuntimeSession {
           // housekeeping) are left out: the SDK says they are not activity, and some never end.
           if (msg.task_type && msg.task_type !== 'local_agent') {
             if (!msg.ambient && !msg.skip_transcript) this.backgroundTasks.add(msg.task_id)
+            // A root shell call's task: kept for an interrupt, and asked again when a message is waiting on it.
+            if (msg.tool_use_id && this.rootShellCalls.has(msg.tool_use_id)) {
+              this.rootShellTasks.set(msg.tool_use_id, msg.task_id)
+              if (this.rootShellCalls.get(msg.tool_use_id) === 'wanted' && msg.is_backgrounded !== true) this.backgroundRootShell(msg.tool_use_id)
+            }
             break
           }
           // A SendMessage to a finished subagent resumes it with parent_task_id = the messenger (possibly its own
@@ -4658,7 +6018,7 @@ export class ClaudeSession implements RuntimeSession {
           // Run staffing: the spawn decided under this Agent call started; its row is recorded once.
           if (msg.tool_use_id) this.staffingStarted(msg.tool_use_id, msg.task_id)
           const slug = msg.subagent_type ?? 'general-purpose'
-          const role = this.rolesBySlug.get(slug)
+          const role = this.roleOfSlug(slug)
           const existing = this.agents.get(msg.task_id)
           if (msg.description) this.integrator.noteBrief(msg.task_id, msg.description)
           const handle = (msg.tool_use_id ? this.spawnHandles.get(msg.tool_use_id) : undefined) ?? existing?.handle
@@ -4678,8 +6038,12 @@ export class ClaudeSession implements RuntimeSession {
                     : { mergeTarget: 'main' as const })
                 })
               : undefined)
+          // AgentInstance.brief: what the parent wrote on the Agent call, set once on the call's own task_started.
+          const spawnBrief = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id)?.brief : undefined
           this.upsert({
-            ...(existing ?? this.ensureAgent(msg.task_id, { roleSlug: slug, parentId })),
+            // The brief goes into the creation too, so the agent.upsert that first creates the agent already carries it.
+            ...(existing ?? this.ensureAgent(msg.task_id, { roleSlug: slug, parentId, ...(spawnBrief ? { brief: spawnBrief } : {}) })),
+            ...(spawnBrief && !existing?.brief ? { brief: spawnBrief } : {}),
             roleId: role?.id ?? null,
             roleSlug: slug,
             name: role?.name ?? slug,
@@ -4726,6 +6090,8 @@ export class ClaudeSession implements RuntimeSession {
             this.ctx.delegation?.resumed(msg.task_id)
             this.setState(msg.task_id, 'thinking', 'Thinking…')
           }
+        } else if (msg.subtype === 'permission_denied') {
+          this.permissionDenied(msg)
         } else if (msg.subtype === 'status') {
           // The CLI's own compaction of the orchestrator's conversation (subagent compactions emit nothing here; sdk-facts
           // "Compaction"): 'compacting' while the summary is written, null with compact_result when it is over.
@@ -4738,6 +6104,16 @@ export class ClaudeSession implements RuntimeSession {
           const root = this.ensureAgent(ROOT_ID)
           countUsage(root, 'retries')
           this.upsert(root)
+          // Numbers only, never the provider's error text. The attempt is 1-based and strictly rising within one streak.
+          const attempt = Math.max(Math.floor(Number(msg.attempt)) || 0, this.providerRetryAttempt + 1)
+          this.providerRetryAttempt = attempt
+          const delay = Number(msg.retry_delay_ms)
+          this.emit({
+            type: 'provider.retry',
+            runId,
+            attempt,
+            ...(Number.isFinite(delay) && delay >= 0 ? { nextTryAt: Date.now() + delay } : {})
+          })
         } else if (msg.subtype === 'task_updated') {
           const st = msg.patch?.status
           if (st === 'completed' || st === 'failed' || st === 'killed') this.backgroundTaskEnded(msg.task_id)
@@ -4776,11 +6152,13 @@ export class ClaudeSession implements RuntimeSession {
             const captured = this.handbacks.get(a.id)
             this.handbacks.delete(a.id)
             a.result = captured ?? notified ?? a.result ?? (hb.handback === undefined ? msg.summary : undefined)
+            // A failed report whose summary is the CLI's connection-error text reads in OrgAI's words (proxy sessions).
+            if (msg.status !== 'completed' && a.result) a.result = this.proxyConnectionCopy(a.id, a.result) ?? a.result
             a.endedAt = Date.now()
             this.readTexts.forget(a.id)
             this.staffingBook.ended(a.id, { failed: msg.status === 'failed' })
             this.upsert(a)
-            if (firstFinish) this.reportFinished()
+            if (firstFinish) this.reportFinished(a.id)
             else this.noteActivity('report')
             void this.integrator.onSubagentFinished(a.id)
             if (background) this.backgroundReported(a.id, msg.status)
@@ -4794,7 +6172,14 @@ export class ClaudeSession implements RuntimeSession {
           this.failAuth(authRaw)
           break
         }
+        // The next answer that is not an API error ends a retry streak: one `ok` for it.
+        if (this.providerRetryAttempt > 0 && !msg.error) {
+          const attempt = this.providerRetryAttempt
+          this.providerRetryAttempt = 0
+          this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+        }
         const agentId = this.resolveAgentId(msg)
+        if (agentId === ROOT_ID) this.lastRootAssistantError = msg.error ?? undefined
         const a = this.ensureAgent(agentId)
         const usage = msg.message.usage
         const messageId = msg.message.id || msg.uuid
@@ -4847,8 +6232,11 @@ export class ClaudeSession implements RuntimeSession {
           if (this.seenBlocks.has(blockKey)) continue
           if (block.type === 'text' && block.text.trim()) {
             this.seenBlocks.add(blockKey)
-            a.lastText = block.text.trim().slice(0, 200)
-            this.transcript(agentId, { kind: 'text', text: block.text })
+            // Only an errored message (msg.error) is checked, so a reply quoting the CLI's wording is shown as written.
+            const copy = msg.error ? this.proxyConnectionCopy(agentId, block.text) : null
+            a.lastText = (copy ?? block.text.trim()).slice(0, 200)
+            if (copy) this.transcript(agentId, { kind: 'system', text: copy }, { source: 'harness' })
+            else this.transcript(agentId, { kind: 'text', text: block.text })
           } else if ((block as { type: string }).type === 'image') {
             this.seenBlocks.add(blockKey)
             this.transcript(agentId, { kind: 'media', media: normalizeTranscriptMedia(block) })
@@ -4862,6 +6250,11 @@ export class ClaudeSession implements RuntimeSession {
             if (agentId === ROOT_ID) this.rootToolCalls++
             this.seenBlocks.add(blockKey)
             this.toolUseIssuer.set(block.id, agentId)
+            // A root foreground shell call holds back queued input until it returns (backgroundRootShells).
+            // Only the root's own calls: a subagent's message names its Agent call even before its task is known.
+            if (agentId === ROOT_ID && !msg.parent_tool_use_id && !(msg as { agent_id?: string }).agent_id && SHELL_TOOLS.has(block.name) && (block.input as { run_in_background?: unknown } | undefined)?.run_in_background !== true) {
+              this.rootShellCalls.set(block.id, undefined)
+            }
             this.transcript(agentId, { kind: 'tool_use', id: block.id, name: block.name, input: block.input })
           }
         }
@@ -4887,6 +6280,12 @@ export class ClaudeSession implements RuntimeSession {
         if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'tool_result') {
+              // A root shell call returned (or was moved to the background): no longer holding back input.
+              // Its task id stays while a background request may have moved it (the placeholder result can come first).
+              const shellState = this.rootShellCalls.get(block.tool_use_id)
+              if (this.rootShellCalls.delete(block.tool_use_id) && shellState !== 'asking' && shellState !== 'done' && !this.harnessBackgroundedShells.has(block.tool_use_id)) {
+                this.rootShellTasks.delete(block.tool_use_id)
+              }
               // An Agent call that failed before its agent started (refused, rejected input): forget its staffing.
               if (block.is_error) {
                 this.staffingRefused(block.tool_use_id)
@@ -4921,17 +6320,47 @@ export class ClaudeSession implements RuntimeSession {
           this.apportionCost(msg.modelUsage)
         }
         this.partial.clear(ROOT_ID, true)
+        // Read once per result: the next turn starts without the error of this one.
+        const lastAssistantError = this.lastRootAssistantError
+        this.lastRootAssistantError = undefined
+        // Read before the reset below: an api_retry this turn is the provider-side signal apiErrorFrom needs for an
+        // error_during_execution with no status (review follow-up 2).
+        const providerRetried = this.providerRetryAttempt > 0
+        if (this.providerRetryAttempt > 0) {
+          // A turn that ends after retries: success is the next successful answer; a failure emits no `ok` (RunManager sees the failed end).
+          // A 'success' result with is_error is the CLI giving up on the provider, not an answer.
+          const attempt = this.providerRetryAttempt
+          this.providerRetryAttempt = 0
+          if (msg.subtype === 'success' && msg.is_error !== true) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+        }
         const authRaw = authFailureFrom(msg)
         if (authRaw !== null) {
           this.failAuth(authRaw)
           break
         }
+        // A query whose input was closed for a restart emits one more init and an empty result as it exits (sdk-facts
+        // check 12): no turn of the session's, so no turn end is reported, counted or nudged (review M2).
+        if (this.nextQuery) {
+          this.rootShellCalls.clear()
+          break
+        }
         const root = this.ensureAgent(ROOT_ID)
+        // The turn is over, so none of its shell calls is still in the foreground.
+        this.rootShellCalls.clear()
         const interrupted = this.interruptPending
         this.interruptPending = false
         // The interrupted turn (or a later one) is over: spawns it cut before task_started stop counting (review L4).
         if (this.spawnsCutByInterrupt.size) this.sweepCutSpawns()
-        if (msg.subtype === 'success') {
+        // Provider recovery (continuation.ts): a turn the provider ended with an error is a failed turn, never an answer.
+        // At a usage limit the existing pause path stays as it was.
+        const apiError = this.limited ? null : apiErrorFrom(msg, lastAssistantError, { interrupted, limited: this.limited, providerRetried })
+        const retrying = apiError ? this.continuation.wouldRecover({ transient: apiError.transient }) : false
+        if (apiError) {
+          // The provider's text is already in the transcript (the assistant message); root.result never carries it.
+          root.state = 'error'
+          root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : apiError.transient ? PROVIDER_FAILED_ACTIVITY : PROVIDER_ERROR_ACTIVITY
+          this.log('warn', `Turn ended on a provider error (${msg.subtype === 'success' ? 'api_error' : msg.subtype}${apiError.transient ? ', transient' : ''})${retrying ? '; retrying' : ''}.`)
+        } else if (msg.subtype === 'success') {
           root.result = msg.result
           root.state = 'idle'
           const reportsRunning = [...this.agents.values()].some(
@@ -4951,10 +6380,12 @@ export class ClaudeSession implements RuntimeSession {
         this.upsert(root)
         // Exec settlement (cli-spec 6.2(2)): every root turn end is reported before 'idle', failed and interrupted
         // ones included (an interrupted turn is held by RunManager, never finalized as failed).
-        const ok = msg.subtype === 'success'
+        const ok = msg.subtype === 'success' && !apiError
         const turnGen = this.reportRootTurnEnd({
           ok,
-          ...(ok ? {} : { errorSubtype: msg.subtype }),
+          ...(ok ? {} : { errorSubtype: msg.subtype === 'success' ? 'api_error' : msg.subtype }),
+          ...(apiError ? { apiError: true as const } : {}),
+          ...(retrying ? { retrying: true as const } : {}),
           ...(interrupted ? { interrupted: true } : {}),
           ...(this.limited ? { limited: true } : {})
         })
@@ -4962,12 +6393,17 @@ export class ClaudeSession implements RuntimeSession {
         // Unattended execution: after a short delay (a report that just landed wakes the orchestrator
         // first), remind it of the plan's remaining steps. The driver re-checks every condition then.
         // With an MCP restart due, the restart's notice re-engages the orchestrator instead (onTurnEnded, review H1).
-        // A failed turn is never nudged; its generation is settled at once (skipTurn).
-        if (!ok) this.continuation.skipTurn(turnGen)
+        // A failed turn is never nudged; its generation is settled at once (skipTurn). A provider error may get a
+        // bounded recovery try instead (turnFailed; delivered through the nudge path). Either way an ok turn end still
+        // held for an MCP restart is superseded by this one and never released (review follow-up 4).
+        if (!ok) this.turnEndDeferred = false
+        if (apiError) this.continuation.turnFailed(turnGen, { transient: apiError.transient })
+        else if (!ok) this.continuation.skipTurn(turnGen)
         else if (this.isSetup) this.continuation.turnEnded(turnGen)
         else this.onTurnEnded(turnGen)
         // MCP servers approved this turn reach the agents through a restart once everything is idle.
         if (this.restartDue()) this.scheduleMcpRestart()
+        this.noteRestartWait()
         if (this.limited && !this.ending) {
           // Every further request would be rejected too. End the session; the run manager pauses the
           // run and continues it when the window resets.

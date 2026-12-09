@@ -6,7 +6,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TMP, check, createProject, deleteProject, findProject, finish, gotoProjects, launch, makeFixtureRepo, openProject, openProjectForm, projectTab, removeFixture, sleep, windowShift } from './lib.mjs'
+import { TMP, check, checkRadio, createProject, deleteProject, findProject, finish, gotoProjects, launch, makeFixtureRepo, openProject, openProjectForm, projectTab, removeFixture, sleep, windowShift, pickSetup, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const base = fs.mkdtempSync(path.join(TMP, 'orgai-e2e-knowledge-'))
@@ -35,7 +35,7 @@ const setTheme = async (theme) => {
 }
 const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
 const until = async (fn, ms = 10_000) => {
-  const end = Date.now() + ms
+  const end = Date.now() + t(ms)
   while (Date.now() < end) {
     try {
       if (await fn()) return true
@@ -80,12 +80,11 @@ const todayText = new Date().toLocaleDateString('en-GB', { day: 'numeric', month
 async function createEngagement({ name, client, dir }) {
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]').check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
   await form.getByLabel('Name', { exact: true }).fill(name)
   if (client) await form.locator('[data-testid=new-project-client]').fill(client)
   await form.getByLabel('Working folder', { exact: true }).fill(dir)
-  const arch = form.locator('[data-testid=architect-setup]')
-  if (await arch.isChecked()) await form.locator('label.checkbox', { hasText: 'Start with the setup interview' }).click()
+  await pickSetup(form, true)
   await form.getByRole('button', { name: 'Create project', exact: true }).click()
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
   return findProject(page, name)
@@ -148,7 +147,29 @@ try {
   check((await row('Jane Doe').locator('.badge', { hasText: 'Agent' }).count()) === 1, 'an agent row carries the Agent badge on the All view')
   const kindChips = await page.locator('[data-testid=knowledge-kind]').evaluateAll((els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()))
   check(JSON.stringify(kindChips) === JSON.stringify(['People 1', 'Organisations 1', 'Decisions 1', 'Risks 1', 'Notes 1']), 'kind chips carry counts', JSON.stringify(kindChips))
-  check(/Agents 5/.test(clean(await page.locator('[data-testid=knowledge-origin][data-origin=agent]').innerText())), 'the Agents chip counts 5')
+  const originSeg = (o) => page.locator(`label:has([data-testid=knowledge-origin][data-origin=${o}])`)
+  check(/Team 5/.test(clean(await originSeg('agent').innerText())), 'the Team segment counts 5')
+  check(/You 0/.test(clean(await originSeg('user').innerText())), 'the You segment counts 0 (the team recorded everything so far)', clean(await originSeg('user').innerText()))
+  check(/Everyone 5/.test(clean(await originSeg('all').innerText())) && (await page.locator('[data-testid=knowledge-origin]:checked').getAttribute('data-origin')) === 'all', '"Recorded by" starts on Everyone with its count')
+  await originSeg('agent').click()
+  check(await until(async () => (await page.locator('[data-testid=knowledge-origin]:checked').getAttribute('data-origin')) === 'agent' && (await page.locator('[data-testid=knowledge-row]').count()) === 5), 'Team keeps the five rows the team recorded', String(await page.locator('[data-testid=knowledge-row]').count()))
+  await originSeg('user').click()
+  check(await until(async () => (await page.locator('[data-testid=knowledge-row]').count()) === 0), 'You shows none of them')
+  await originSeg('all').click()
+  check(await until(async () => (await page.locator('[data-testid=knowledge-row]').count()) === 5), 'Everyone shows all five again')
+  check((await page.locator('[data-testid=knowledge-row] [data-testid=knowledge-kind-mark]').count()) === 5 && (await page.locator('[data-testid=knowledge-group-title] [data-testid=knowledge-kind-mark]').count()) === 5, 'rows and group titles carry their kind mark')
+  check((await page.locator('[data-testid=knowledge-limit]').count()) === 0, 'a small graph shows no "most connected" note')
+  // The line is real data: it shows only while a run of this project is working, and its count is what that run recorded.
+  const liveLine = page.locator('[data-testid=knowledge-live]')
+  const liveText = (await liveLine.count()) ? clean(await liveLine.innerText()) : ''
+  check(liveText === '' || /^The team is working( · \d+ recorded in the current runs?)?$/.test(liveText), 'the "team is working" line is absent or reads from real run data', liveText)
+  if (liveText) {
+    const anim = () => page.locator('[data-testid=knowledge-live] [data-breathe]').evaluate((el) => getComputedStyle(el).animationName)
+    check((await anim()) === 'breathe', 'the working dot breathes with motion on', await anim())
+    await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', 'on'))
+    check((await anim()) === 'none', 'and is still under reduced motion', await anim())
+    await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'))
+  }
   await fitsWindow('Knowledge list (1600x1000 dark)')
   await shot('list-1600-dark')
 
@@ -608,6 +629,9 @@ try {
     check(await sw.isVisible(), 'wide band: the Inferred links switch is inline')
     check((await page.locator('[data-testid=knowledge-filters-more]').count()) === 0, 'wide band: no More filters button')
   }
+  // The chip click above queued the 400 ms count-line announcement; let it land first, or it overwrites
+  // "Showing N inferred links." (a later announcement wins, as designed) before a slow poll can read it.
+  await settle()
   await sw.focus()
   await page.keyboard.press('Space')
   check(await until(async () => (await sw.getAttribute('aria-checked')) === 'true'), 'Space turns Inferred links on')
@@ -631,12 +655,13 @@ try {
   await page.keyboard.press('Enter')
   const morePanel = page.locator('[data-testid=knowledge-filters-more-panel]')
   check(await until(async () => await morePanel.evaluate((el) => el.matches(':popover-open'))), 'Enter opens the More filters popover')
-  check(await until(async () => (await morePanel.locator('[data-testid=knowledge-origin]').count()) === 2 && (await morePanel.locator('[data-testid=knowledge-show-retired]').count()) === 1 && (await morePanel.locator('[data-testid=knowledge-inferred-links]').count()) === 1), 'the popover holds You, Agents, Show retired and Inferred links')
+  check(await until(async () => (await morePanel.locator('[data-testid=knowledge-origin]').count()) === 3 && (await morePanel.locator('[data-testid=knowledge-show-retired]').count()) === 1 && (await morePanel.locator('[data-testid=knowledge-inferred-links]').count()) === 1), 'the popover holds Everyone, You, Team, Show retired and Inferred links')
   await morePanel.locator('[data-testid=knowledge-origin][data-origin=agent]').focus()
   await page.keyboard.press('Space')
   check(await until(async () => (await more.innerText()).trim() === 'More filters, 1 on'), 'one filter set reads "More filters, 1 on"', clean(await more.innerText()))
-  await morePanel.locator('[data-testid=knowledge-origin][data-origin=agent]').focus()
+  await morePanel.locator('[data-testid=knowledge-origin][data-origin=all]').focus()
   await page.keyboard.press('Space')
+  check(await until(async () => (await more.innerText()).trim() === 'More filters'), 'Everyone clears it again', clean(await more.innerText()))
   await page.keyboard.press('Escape')
   check(await until(async () => !(await morePanel.evaluate((el) => el.matches(':popover-open')))), 'Esc closes the popover')
   check(await until(async () => (await active()).includes('knowledge-filters-more')), 'focus returns to More filters', await active())

@@ -9,10 +9,30 @@ import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
-import { composerPlaceholder } from '../lib/assistants'
 import { cleanIpcError } from '../lib/ipcError'
+import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
+
+/** The keyboard part stays in a narrow composer; the paste and drop part is hidden there (run.css). */
+function HintText({ hint }: { hint: string }): ReactElement {
+  const at = hint.indexOf(' · paste')
+  if (at < 0) return <span className="composer-hint-text">{hint}</span>
+  return (
+    <span className="composer-hint-text">
+      {hint.slice(0, at)}
+      <span className="composer-hint-extra">{hint.slice(at)}</span>
+    </span>
+  )
+}
+
+/** After a handoff (Home opened New run), Enter in any composer does nothing for this long: a quick second Enter never sends. */
+export const HANDOFF_ENTER_HOLD_MS = 600
+let enterHeldUntil = 0
+/** Called by a handoff just before it opens the page whose composer would otherwise take the user's next Enter. */
+export function holdEnterAfterHandoff(): void {
+  enterHeldUntil = performance.now() + HANDOFF_ENTER_HOLD_MS
+}
 
 interface Props {
   /** Key of the draft in the store: a run's chain key (one draft per conversation), or newRunDraftKey(projectId). */
@@ -27,10 +47,12 @@ interface Props {
   settings?: ReactNode
   /** Look of the primary button ("secondary" for a start that skips a recommended step). Default primary. */
   primaryVariant?: 'primary' | 'secondary'
-  /** Use `placeholder` as written, without the appended keyboard hint (the hint line already says it). */
+  /** No effect: the placeholder is always used as written (the hint line says the keys). Kept so callers still compile. */
   plainPlaceholder?: boolean
   /** Notices above the field (continued-by link, blocked session). */
   notices?: ReactNode
+  /** Id of a note shown under the composer that describes the message box (read after its label and hint). */
+  describedBy?: string
   /** Take focus on mount. */
   autoFocus?: boolean
   /** Take focus whenever this number changes (and is not 0). */
@@ -39,14 +61,53 @@ interface Props {
   onSubmit: (text: string, images: ImageAttachment[] | undefined) => Promise<void>
   /** Return true when the error was handled elsewhere; otherwise it shows as a notice. */
   onFail?: (err: unknown) => boolean
+  /**
+   * Content that belongs to the composer's own element but is laid out beside the field (the New run page's "Who will
+   * work on it" panel, which carries the one visible Start). Rendered after the field, inside `.composer`.
+   */
+  side?: (api: ComposerSendApi) => ReactNode
+  /** The single Start is drawn by `side` (through the api), so the field shows no button of its own. Needs `side`. */
+  sendInSide?: boolean
+  /**
+   * The primary action hands the draft to another page instead of sending it (project Home opens New run): the draft stays
+   * in the store as it is, text and images, and an empty draft may be handed over too.
+   */
+  handoff?: boolean
+  /** The keyboard hint beside the label (default: Enter to send ...). */
+  hint?: string
+  /** Draw the label as this heading level instead of a span (a page whose box is one of its regions). */
+  labelAs?: 'h2'
+  /** Test ids: the composer element, its text field and its primary button. */
+  testId?: string
+  fieldTestId?: string
+  primaryTestId?: string
+  /**
+   * Also take an image pasted anywhere inside the nearest `[data-paste-scope]` ancestor (or with nothing focused) when no
+   * other text field has focus. A paste into a text field is never taken. One mounted composer per page should set it.
+   */
+  pasteAnywhere?: boolean
+  /** The field's accessible name when the placeholder is too long to be one (default: the placeholder). */
+  fieldLabel?: string
+}
+
+/** What `side` needs to draw the Start of this composer. */
+export interface ComposerSendApi {
+  /** Same as the field's own button and Enter: sends the draft. */
+  submit: () => void
+  canSend: boolean
+  busy: boolean
+  /** Why Start is off (empty draft); read it through `reasonId` on the button. */
+  reason: string
+  reasonId: string
 }
 
 /**
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', plainPlaceholder, notices, autoFocus, focusToken, onSubmit, onFail }: Props): ReactElement {
-  const fieldPlaceholder = plainPlaceholder ? placeholder : composerPlaceholder(placeholder)
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
+  // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
+  const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
   const setDraft = useAppStore((s) => s.setComposerDraft)
   const text = draft?.text ?? ''
@@ -63,7 +124,8 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const hintId = useId()
   const reasonId = useId()
   const sendRef = useRef<HTMLSpanElement>(null)
-  const canSend = (text.trim().length > 0 || images.length > 0) && !busy
+  const Label = labelAs ?? 'span'
+  const canSend = (handoff || text.trim().length > 0 || images.length > 0) && !busy
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -74,6 +136,28 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     if (focusToken && focusToken !== mountToken.current) ref.current?.focus()
   }, [focusToken])
   useEffect(() => setNotice(null), [draftKey])
+  // An Enter that went down before this field had focus (it opened the page, or pressed a button that moved focus here)
+  // must never send: only a fresh keydown that starts in the field does. Cleared when the key comes up or the window blurs.
+  const enterDownElsewhere = useRef(false)
+  useEffect(() => {
+    const down = (e: KeyboardEvent): void => {
+      if (e.key === 'Enter' && e.target !== ref.current) enterDownElsewhere.current = true
+    }
+    const up = (e: KeyboardEvent): void => {
+      if (e.key === 'Enter') enterDownElsewhere.current = false
+    }
+    const clear = (): void => {
+      enterDownElsewhere.current = false
+    }
+    window.addEventListener('keydown', down, true)
+    window.addEventListener('keyup', up, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', down, true)
+      window.removeEventListener('keyup', up, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [])
   // Button takes no aria-describedby; point the Send button at the reason it is disabled.
   useEffect(() => {
     const btn = sendRef.current?.querySelector('button')
@@ -88,9 +172,50 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     if (added.length > 0) setDraft(draftKey, { text: useAppStore.getState().composerDrafts[draftKey]?.text ?? '', images: [...(current?.images ?? []), ...added].slice(0, MAX_IMAGES_PER_MESSAGE) })
     setNotice(n ? { text: n, tone: 'warning' } : null)
   }
+  const addImagesRef = useRef(addImages)
+  addImagesRef.current = addImages
+
+  // An image pasted on the page outside the field (focus on a button, or nowhere) lands here; text pastes are never taken.
+  useEffect(() => {
+    if (!pasteAnywhere) return undefined
+    const onPaste = (e: ClipboardEvent): void => {
+      const field = ref.current
+      if (!field || !e.clipboardData) return
+      const target = e.target instanceof Element ? e.target : null
+      const scope = field.closest('[data-paste-scope]')
+      const take = pasteBelongsToBox({
+        target: target as (Element & PasteTargetLike) | null,
+        isField: target === field,
+        isBody: target === document.body || target === document.documentElement || target === null,
+        inScope: !!(scope && target && scope.contains(target)),
+        inDialog: !!(target?.closest('dialog, [role=dialog], [role=alertdialog], [popover], [role=menu], [role=listbox]') || document.querySelector('dialog[open]')),
+        handled: e.defaultPrevented
+      })
+      if (!take) return
+      const files = imageFilesFrom(e.clipboardData.items)
+      if (files.length === 0) return
+      e.preventDefault()
+      void addImagesRef.current(files)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [pasteAnywhere])
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
+    if (handoff) {
+      // Handing over: the draft stays where it is (the next page reads the same store draft).
+      setNotice(null)
+      setBusy(true)
+      try {
+        await onSubmit(text.trim(), images.length > 0 ? images : undefined)
+      } catch (err) {
+        if (!onFail?.(err)) setNotice({ text: cleanIpcError(err, 'Could not open New run.'), tone: 'danger' })
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
     const sending = images
     const sentText = text
     setDraft(draftKey, { text: '', images: [] })
@@ -110,7 +235,8 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
 
   return (
     <div
-      className={`composer ${dragOver ? 'drag' : ''}`}
+      className={`composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
+      data-testid={testId}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault()
@@ -130,13 +256,13 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     >
       <div className="composer-field">
         <div className="composer-mode">
-          <span className="composer-mode-label" id={labelId}>
+          <Label className="composer-mode-label" id={labelId}>
             {modeLabel}
-          </span>
+          </Label>
           {modeSwitch}
           <span className="composer-hint" id={hintId}>
             <Icon icon={CircleHelp} size="xs" />
-            <span className="composer-hint-text">{HINT}</span>
+            <HintText hint={hint ?? HINT} />
           </span>
         </div>
         {settings && <div className="composer-settings">{settings}</div>}
@@ -151,7 +277,6 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           onRemove={(i) => setDraft(draftKey, { text, images: images.filter((_, j) => j !== i) })}
         />
         <div className="composer-row">
-          <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
           <input
             ref={fileRef}
             type="file"
@@ -169,15 +294,13 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           <textarea
             ref={ref}
             className="textarea"
-            aria-label={fieldPlaceholder}
-            aria-describedby={`${labelId} ${hintId}`}
+            aria-label={fieldLabel ?? fieldPlaceholder}
+            aria-describedby={describedBy ? `${labelId} ${hintId} ${describedBy}` : `${labelId} ${hintId}`}
             value={text}
             onChange={(e) => setDraft(draftKey, { text: e.target.value, images })}
+            data-testid={fieldTestId}
             onPaste={(e) => {
-              const files = Array.from(e.clipboardData.items)
-                .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-                .map((it) => it.getAsFile())
-                .filter((f): f is File => !!f)
+              const files = imageFilesFrom(e.clipboardData.items)
               if (files.length === 0) return
               if (!e.clipboardData.getData('text/plain')) e.preventDefault()
               void addImages(files)
@@ -185,22 +308,30 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
+                // Enter and Ctrl+Enter send once per press: a held key (repeat) or a press that began elsewhere does not.
+                if (e.repeat || enterDownElsewhere.current || performance.now() < enterHeldUntil) return
                 void submit()
               }
             }}
             placeholder={fieldPlaceholder}
             rows={2}
           />
-          <span ref={sendRef}>
-            <Button variant={primaryVariant} disabled={!canSend} title={canSend ? undefined : `Type a message to enable ${primaryLabel}`} onClick={() => void submit()}>
-              {primaryLabel}
-            </Button>
-            <span id={reasonId} className="sr-only">
-              {canSend ? '' : `Type a message to enable ${primaryLabel}`}
-            </span>
-          </span>
+          <div className="composer-actions">
+            <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
+            {!(side && sendInSide) && (
+              <span ref={sendRef}>
+                <Button variant={primaryVariant} disabled={!canSend} title={canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`} onClick={() => void submit()} testId={primaryTestId}>
+                  {primaryLabel}
+                </Button>
+                <span id={reasonId} className="sr-only">
+                  {canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
+                </span>
+              </span>
+            )}
+          </div>
         </div>
       </div>
+      {side?.({ submit: () => void submit(), canSend, busy, reason: canSend ? '' : `Type a message to enable ${primaryLabel}`, reasonId })}
     </div>
   )
 }

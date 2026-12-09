@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactElement } from 'react'
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { OutputNote, SheetPreview } from '@shared/types'
 import { Tabs, tabDomId, panelDomId } from '../ui/Tabs'
@@ -96,6 +96,46 @@ export function useGridNotes(sheetName: string, rowCount: number, colCount: numb
     setAnc((a) => (extend && a ? a : { r, c }))
   }, [])
 
+  // A mouse drag from one cell to another selects the range between them (M2), like a drag over text or a slide does. The
+  // native text selection is switched off while the button is down (`data-dragging`), so a drag never selects unrelated
+  // cell text and a row header; a click, Shift+click and the keyboard work as before.
+  const dragFrom = useRef<{ r: number; c: number } | null>(null)
+  const dragged = useRef(false)
+  const dragHandlers = useCallback(
+    (r: number, c: number) => ({
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>): void => {
+        dragged.current = false
+        if (e.button !== 0 || e.shiftKey || e.pointerType === 'touch') return
+        dragFrom.current = { r, c }
+        const region = e.currentTarget.closest<HTMLElement>('.output-sheet-region')
+        region?.setAttribute('data-dragging', 'true')
+        const end = (): void => {
+          dragFrom.current = null
+          region?.removeAttribute('data-dragging')
+          window.removeEventListener('pointerup', end, true)
+          window.removeEventListener('pointercancel', end, true)
+        }
+        window.addEventListener('pointerup', end, true)
+        window.addEventListener('pointercancel', end, true)
+      },
+      onPointerEnter: (e: ReactPointerEvent<HTMLElement>): void => {
+        const from = dragFrom.current
+        if (!from || (e.buttons & 1) === 0 || (from.r === r && from.c === c && !dragged.current)) return
+        dragged.current = true
+        window.getSelection()?.removeAllRanges()
+        setAnc(from)
+        setCur({ r, c })
+      },
+      /** A click that ends a drag must not collapse the range to the cell it landed on. */
+      consumeDragClick: (): boolean => {
+        const was = dragged.current
+        dragged.current = false
+        return was
+      }
+    }),
+    []
+  )
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === 'Escape' && cur) {
@@ -114,7 +154,7 @@ export function useGridNotes(sheetName: string, rowCount: number, colCount: numb
     setAnc(e.shiftKey ? (anc ?? base) : next)
   }
 
-  return { range, noted, choose, onKeyDown, cur, cellId }
+  return { range, noted, choose, onKeyDown, cur, cellId, dragHandlers }
 }
 
 function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
@@ -127,7 +167,7 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
     <>
       {hasFormulaText ? (
         <p className="output-preview-note" data-testid="output-sheet-formula-note">
-          Shown as text. OrgAI does not calculate formulas.
+          Formulas show as text, not calculated.
         </p>
       ) : null}
       <div ref={scroller} className="output-scroll output-sheet-region" role="group" aria-label={`${sheet.name} cells`} tabIndex={0} data-testid="output-sheet-region" onKeyDown={grid.onKeyDown} aria-activedescendant={grid.cur ? grid.cellId(grid.cur.r, grid.cur.c) : undefined}>
@@ -164,7 +204,10 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
                       onMouseDown={(e) => {
                         if (e.shiftKey) e.preventDefault()
                       }}
+                      onPointerDown={grid.dragHandlers(r, c).onPointerDown}
+                      onPointerEnter={grid.dragHandlers(r, c).onPointerEnter}
                       onClick={(e) => {
+                        if (grid.dragHandlers(r, c).consumeDragClick()) return
                         if (window.getSelection()?.toString()) return
                         grid.choose(r, c, e.shiftKey)
                       }}

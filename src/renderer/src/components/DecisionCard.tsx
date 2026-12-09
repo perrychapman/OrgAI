@@ -2,22 +2,40 @@ import type { ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { initials } from '../lib/layout'
+import { focusIsFree, keys } from '../lib/keysHeld'
+import { resolveRunRole } from '../lib/runRoster'
 import { useFrameCompact } from './layout/CanvasFrame'
 import { selectedProject, useAppStore } from '../store/useAppStore'
 import { Badge, type BadgeTone } from './ui/Badge'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { RunLabel } from './RunLabel'
+import { useMinuteNow, waitingAbsolute, waitingLabel } from '../lib/decisionCard'
+
+/** How long a decision has waited: a relative time on a minute tick, the absolute time in the title and description. Nothing when unknown. */
+function WaitingTime({ since }: { since: number | undefined }): ReactElement | null {
+  const now = useMinuteNow()
+  const label = waitingLabel(since, now)
+  if (!label) return null
+  const abs = waitingAbsolute(since)
+  return (
+    <span className="decision-waiting" data-testid="decision-waiting" title={abs ?? undefined}>
+      <span aria-hidden="true">Waiting {label}</span>
+      <span className="sr-only">{`Waiting ${label}${abs ? `. ${abs}` : ''}`}</span>
+    </span>
+  )
+}
 
 export type DecisionKind = 'permission' | 'rules' | 'question' | 'proposal' | 'install' | 'merge'
 
+/** Every decision waits on the person, so every kind chip is amber (UI overhaul Components board); the word says which. */
 const KIND: Record<DecisionKind, { label: string; tone: BadgeTone }> = {
   permission: { label: 'Permission', tone: 'attention' },
   rules: { label: 'Rule', tone: 'attention' },
-  question: { label: 'Question', tone: 'info' },
-  proposal: { label: 'Proposal', tone: 'accent' },
-  install: { label: 'MCP install', tone: 'attention' },
-  merge: { label: 'Merge', tone: 'neutral' }
+  question: { label: 'Question', tone: 'attention' },
+  proposal: { label: 'Proposal', tone: 'attention' },
+  install: { label: 'New tool', tone: 'attention' },
+  merge: { label: 'Review and merge', tone: 'attention' }
 }
 
 interface Props {
@@ -35,6 +53,8 @@ interface Props {
    * size, so a folded compact card still names its content. Untrusted text: plain React text only.
    */
   summary?: string
+  /** When the decision was raised (epoch ms). Shows "Waiting 2 min" in the meta line; absent shows nothing. */
+  waitingSince?: number
   /** Extra content at the end of the meta line (a time, a branch name, an outcome badge). */
   headerExtra?: ReactNode
   /** What the decision changes when that is not the run's own project (a Badge), before the run line. */
@@ -127,18 +147,32 @@ function useOverflows(ref: { current: HTMLElement | null }, active: boolean): bo
 /** Set by the tray stepper just before it swaps cards: the next card mount keeps focus where it is. */
 export const decisionFocus = { suppress: false }
 
-/** True when the user is in the middle of typing in a text field; a new card must not steal focus then. */
-function typingElsewhere(card: HTMLElement | null): boolean {
+/**
+ * THE RULE: no decision is ever answered by a key press that began before the card's action had focus. A card that took
+ * focus under a held Enter would be answered by its key repeat. Every path that moves focus onto an answering button (this
+ * card mounting, the Needs-you jump in LiveRunView, the go-to-decision menu action) goes through `whenKeysReleased`: while
+ * a key is down focus rests on something that is not a button, and the button takes it after the last key-up, only if
+ * focus is still free (`focusIsFree`) and the user is not typing elsewhere (`typingElsewhere`).
+ */
+export const keysAreHeld = (): boolean => keys.held()
+export const whenKeysReleased = (fn: () => void): (() => void) => keys.whenReleased(fn)
+export { focusIsFree }
+
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image'])
+/** True when focus is in something the user types in (input, textarea, contenteditable: the composer included) outside the card. */
+export function typingElsewhere(card: HTMLElement | null): boolean {
   const el = document.activeElement
-  if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) return false
-  return !card?.contains(el) && el.value.length > 0
+  if (!(el instanceof HTMLElement) || card?.contains(el)) return false
+  if (el instanceof HTMLTextAreaElement) return true
+  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(el.type)
+  return el.isContentEditable
 }
 
 /**
  * The one shape of every decision (spec 12.1): header (kind chip, who, what, run), a body that scrolls on its own, and
  * a footer that is always visible. On mount focus goes to the primary button (M15) unless the user is typing.
  */
-export default function DecisionCard({ kind, runId, who, agentId, title, summary, headerExtra, target, children, helper, primary, secondary, deny, focusDetails, inline, noAutoFocus, expandSignal, error, testId }: Props): ReactElement {
+export default function DecisionCard({ kind, runId, who, agentId, title, summary, waitingSince, headerExtra, target, children, helper, primary, secondary, deny, focusDetails, inline, noAutoFocus, expandSignal, error, testId }: Props): ReactElement {
   const ref = useRef<HTMLElement>(null)
   const k = KIND[kind]
   const [expanded, setExpanded] = useState(false)
@@ -152,8 +186,9 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
     if (expandSignal && frameCompact) setExpanded(true)
   }, [expandSignal, frameCompact])
   const color = useAppStore((st) => {
-    const roleId = agentId ? st.runs[runId]?.agents[agentId]?.roleId : undefined
-    return roleId ? selectedProject(st)?.roles.find((r) => r.id === roleId)?.color : undefined
+    const run = st.runs[runId]
+    const agent = agentId ? run?.agents[agentId] : undefined
+    return agent?.roleId ? resolveRunRole(run?.roster, selectedProject(st)?.roles, agent.roleId, undefined)?.color : undefined
   })
   const hasBody = (children !== undefined && children !== null) || !!helper
   const hasDetails = inline ? !!helper : hasBody
@@ -167,18 +202,31 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
     }
     if (noAutoFocus) return
     const card = ref.current
+    // A text field the user is in keeps focus, empty or not: a Send empties the composer just before a card can arrive,
+    // so the card waits (the tray announces it; Tab, a click or the Needs-you jump reach it).
     if (!card || typingElsewhere(card)) return
-    // The Details toggle is only displayed in compact mode (container query), where the body is collapsed.
-    const details = focusDetails ? card.querySelector<HTMLElement>('.decision-details') : null
-    if (details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true') {
-      details.focus()
+    const take = (): void => {
+      // The Details toggle is only displayed in compact mode (container query), where the body is collapsed.
+      const details = focusDetails ? card.querySelector<HTMLElement>('.decision-details') : null
+      if (details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true') {
+        details.focus()
+        return
+      }
+      const target =
+        card.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
+        card.querySelector<HTMLElement>('.decision-body input:not([disabled]), .decision-body textarea:not([disabled]), .decision-body summary, .decision-body button:not([disabled])') ??
+        card.querySelector<HTMLElement>('.decision-footer button:not([disabled])')
+      target?.focus()
+    }
+    if (!keysAreHeld()) {
+      take()
       return
     }
-    const target =
-      card.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
-      card.querySelector<HTMLElement>('.decision-body input:not([disabled]), .decision-body textarea:not([disabled]), .decision-body summary, .decision-body button:not([disabled])') ??
-      card.querySelector<HTMLElement>('.decision-footer button:not([disabled])')
-    target?.focus()
+    // A key is still down (an Enter that answered the card before this one): its repeat must not land on this card's
+    // default button. Focus follows once every key is up, and only if the user has not gone anywhere else meanwhile.
+    return whenKeysReleased(() => {
+      if (card.isConnected && focusIsFree(document.activeElement, document.body) && !typingElsewhere(card)) take()
+    })
     // Mount only: later renders (a body change) must not pull focus back.
   }, [noAutoFocus, focusDetails])
   return (
@@ -208,6 +256,7 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
             <RunLabel runId={runId} />
           </span>
           {headerExtra}
+          <WaitingTime since={waitingSince} />
         </div>
         <div className="decision-titlebar">
           <span className="decision-title" title={title}>

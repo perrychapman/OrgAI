@@ -18,8 +18,8 @@ export interface CliCommandView {
 }
 
 export const CLI_COMMAND_CHECKING = 'Checking…'
-export const CLI_COMMAND_LOAD_FAILED = 'OrgAI could not check the orgai command. Open App settings again to retry.'
-export const CLI_NO_NPM = 'npm was not found on your PATH. Install Node.js, or run the command below in a terminal.'
+export const CLI_COMMAND_LOAD_FAILED = 'Could not check the orgai command. Reopen App settings to retry.'
+export const CLI_NO_NPM = 'npm not found on your PATH. Install Node.js, or run the command below.'
 const MAX_SHOWN = 400
 
 /** Drops control, zero-width and bidi characters so text from a path or from npm cannot disguise itself. */

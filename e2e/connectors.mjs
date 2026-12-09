@@ -23,7 +23,7 @@ const noHScroll = async (what) => {
 }
 async function openGallery() {
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Connectors', exact: true }).click()
+  await page.getByRole('tab', { name: 'Tools and services', exact: true }).click()
   await page.locator('[data-testid=connectors-section]').waitFor({ timeout: 10_000 })
   await tile('notion').waitFor({ timeout: 10_000 })
 }
@@ -77,10 +77,25 @@ try {
   check((await search.inputValue()) === '', 'a connector deep link clears the search that hid the tile')
   check(/Showing GitHub/.test((await page.locator('[data-testid=connector-announce]').textContent()) ?? ''), 'a connector deep link announces "Showing GitHub"')
 
+  // Tools board detail panel: follows the focused tile; says what the team could do and what this setup is not for.
+  const detail = page.locator('[data-testid=connector-detail]')
+  check((await detail.getAttribute('data-connector')) === 'github', 'the detail panel describes the deep-linked tile')
+  check(/^Selected service: GitHub$/.test((await detail.getAttribute('aria-label')) ?? ''), 'the detail panel is named for the service')
+  check((await detail.locator('[data-testid=connector-detail-can] .settings-detail-label').textContent()) === 'The team could', 'a service not added yet lists what the team could do')
+  check((await detail.locator('[data-testid=connector-detail-can] li').count()) >= 1, 'the could list has at least one line from the preset')
+  await page.keyboard.press('ArrowRight')
+  await sleep(150)
+  const movedTo = await page.evaluate(() => document.activeElement?.closest('[data-testid=connector-tile]')?.getAttribute('data-connector'))
+  check(!!movedTo && (await detail.getAttribute('data-connector')) === movedTo, 'arrowing to another tile moves the detail panel with it', String(movedTo))
+  check((await detail.locator('[data-testid=connector-detail-action]').textContent())?.trim() === (await tile(movedTo).locator('[data-testid=connector-action]').textContent())?.trim(), 'the panel offers the same action as the tile')
+
   // method badge, ordering, filters, ranked search, live count, roving focus
   const easeText = async (id) => ((await tile(id).locator('[data-testid=connector-ease]').textContent()) ?? '').trim()
-  check((await easeText('notion')) === 'Sign in', 'Notion shows the "Sign in" method badge')
-  if ((await tile('gmail').count()) === 1) check((await easeText('gmail')) === 'Needs your own app', 'Gmail shows "Needs your own app"')
+  check((await tile('notion').locator('[data-testid=connector-ease]').count()) === 0 && (await tile('notion').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'Notion shows the "Sign in" button and no duplicate method badge')
+  if ((await tile('gmail').count()) === 1) {
+    const grp = await tile('gmail').evaluate((el) => ({ group: el.closest('[data-testid=connector-group]')?.getAttribute('data-group'), title: el.closest('[data-testid=connector-group]')?.querySelector('.connector-group-title')?.textContent ?? '', badge: el.querySelectorAll('[data-testid=connector-ease]').length }))
+    check(grp.group === 'ownApp' && /Needs your own app/.test(grp.title) && grp.badge === 0, 'Gmail sits under "Needs your own app" without repeating it as a tile badge', JSON.stringify(grp))
+  }
   if ((await tile('deepwiki').count()) === 1) check((await easeText('deepwiki')) === 'No sign-in needed', 'DeepWiki shows "No sign-in needed"')
   check((await tile('github').locator('[data-testid=connector-action]').textContent())?.trim() === 'Add token', 'token tiles say "Add token"')
   check((await tile('notion').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'one-click tiles say "Sign in"')
@@ -348,8 +363,29 @@ try {
       await openGallery()
       await noHScroll(`gallery ${tag}`)
       const cols = await page.locator('.connector-grid').first().evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-      check(w >= 1600 ? cols === 3 : cols >= 1, `gallery uses ${w >= 1600 ? 3 : 'at least 1'} columns at ${tag}`, String(cols))
+      // Tools board: the detail panel shares the row at wide sizes, so the grid is two columns there.
+      check(w >= 1600 ? cols >= 2 : cols >= 1, `gallery uses ${w >= 1600 ? 'at least 2' : 'at least 1'} columns at ${tag}`, String(cols))
+      if (w >= 1600) {
+        const g = await page.locator('.connectors-gallery .settings-gallery-main').boundingBox()
+        const d = await page.locator('[data-testid=connector-detail]').boundingBox()
+        check(!!g && !!d && d.x >= g.x + g.width - 1, `the detail panel sits beside the gallery at ${tag}`, JSON.stringify({ g, d }))
+      }
       await shot(`gallery-${tag}`)
+      if (w < 1600) {
+        // M10: stacked below the grid, the panel comes into view when a tile is picked; focus stays on the tile.
+        const last = page.locator('[data-testid=connector-tile]').last()
+        await last.scrollIntoViewIfNeeded()
+        await last.click({ position: { x: 12, y: 12 } })
+        await sleep(500)
+        const seen = await page.evaluate(() => {
+          const d = document.querySelector('[data-testid=connector-detail]')
+          const r = d?.getBoundingClientRect()
+          return { top: r?.top ?? -1, bottom: r?.bottom ?? -1, h: window.innerHeight, tileFocus: !!document.activeElement?.closest?.('[data-testid=connector-tile]'), win: document.documentElement.scrollTop }
+        })
+        check(seen.top >= 0 && seen.top < seen.h - 100 && seen.bottom > 100, `M10 picking a tile brings "The team can / cannot" into view at ${tag}`, JSON.stringify(seen))
+        check(seen.win === 0, `M10 the window itself did not scroll at ${tag}`, JSON.stringify(seen))
+        await shot(`gallery-detail-${tag}`)
+      }
       await openDialog('github')
       await noHScroll(`token dialog ${tag}`)
       await shot(`dialog-token-${tag}`)

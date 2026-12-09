@@ -324,7 +324,7 @@ function PlanSection({ usage, now, reading }: { usage: UsageStatus | undefined; 
       })}
       {missingFiveHour(usage) && (
         <div className="usage-hint" data-testid="usage-no-five-hour">
-          Five-hour window: not reported by your plan right now.
+          Five-hour window: not reported
         </div>
       )}
       <Stale usage={usage} now={now} />

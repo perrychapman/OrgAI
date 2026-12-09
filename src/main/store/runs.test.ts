@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { ImageAttachment, RunRecord, RunSummary, RunUsage, TranscriptEntry } from '@shared/types'
 import { RunStore, cleanRunOverrides, normalizeCrashedRunSummary } from './runs'
+import { runDigester } from './runDigest'
 
 let dataDir: string
 
@@ -137,7 +138,7 @@ describe('RunStore', () => {
     s.upsert(run('user', { status: 'finished', endedBy: 'user', endedWhile: 'working' }))
     s.upsert(run('own', { status: 'finished', endedWhile: { x: 1 } as never }))
     const reloaded = new RunStore(dataDir)
-    expect(reloaded.get('idle')!.endedWhile).toBe('waiting')
+    expect(reloaded.get('idle')!.endedWhile).toBe('idle')
     for (const id of ['starting', 'running', 'stopping']) expect(reloaded.get(id)!.endedWhile).toBe('working')
     expect(reloaded.get('kept')!.endedWhile).toBe('waiting')
     for (const id of ['paused', 'junk', 'user', 'own']) expect(id + ':' + ('endedWhile' in reloaded.get(id)!)).toBe(id + ':false')
@@ -355,6 +356,18 @@ describe('RunStore usage', () => {
     expect(again.get('ghost')).toBeNull()
   })
 
+  it('round-trips usage.decisions and leaves it absent on an older usage', () => {
+    const usage: RunUsage = { tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, costUsd: 1, costSource: 'computed', models: [], roles: [], wallMs: 1, turns: 0, toolCalls: 0, retries: 0, agents: 1, agentsWithoutResult: 0, noResultTokens: 0, nudges: 0, waitingMs: 0, limitHoldMs: 0, idleMs: 0, updatedAt: 1 }
+    const store = new RunStore(dataDir)
+    store.upsert(run('with', { usage: { ...usage, decisions: 2 } }))
+    store.upsert(run('zero', { usage: { ...usage, decisions: 0 } }))
+    store.upsert(run('without', { usage }))
+    const again = new RunStore(dataDir)
+    expect(again.get('with')!.usage!.decisions).toBe(2)
+    expect(again.get('zero')!.usage!.decisions).toBe(0)
+    expect(again.get('without')!.usage!.decisions).toBeUndefined()
+  })
+
   it('reports removed runs to onRunsRemoved on prune and removeProject, and survives a throwing hook', () => {
     const s = new RunStore(dataDir)
     const seen: string[][] = []
@@ -484,13 +497,25 @@ describe('RunStore exec fields (cli-spec Wave 0)', () => {
     expect(reloaded.get('stopping-budget')!.endedBy).toBe('budget')
   })
 
+  it('keeps a stored idle endedWhile (with endedBy app) and still drops junk', () => {
+    const s = new RunStore(dataDir)
+    s.upsert(run('stored-idle', { status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'idle' }))
+    s.upsert(run('stored-junk', { status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'Idle' as never }))
+    s.upsert(run('idle-no-app', { status: 'finished', endedBy: 'user', endedWhile: 'idle' }))
+    const reloaded = new RunStore(dataDir)
+    expect(reloaded.get('stored-idle')!.endedWhile).toBe('idle')
+    expect('endedWhile' in reloaded.get('stored-junk')!).toBe(false)
+    expect('endedWhile' in reloaded.get('idle-no-app')!).toBe(false)
+    expect(normalizeCrashedRunSummary(run('x', { status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'idle' }), 5).endedWhile).toBe('idle')
+  })
+
   it('drops a junk endedBy', () => {
     writeIndex([run('a', { endedBy: 'robot' as never }), run('b', { endedBy: 7 as never }), run('c', { status: 'idle', endedBy: 'POLICY' as never })])
     const s = new RunStore(dataDir)
     expect('endedBy' in s.get('a')!).toBe(false)
     expect('endedBy' in s.get('b')!).toBe(false)
     // A live run with a junk endedBy is treated like any crashed run: OrgAI cut it.
-    expect(s.get('c')).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'waiting' })
+    expect(s.get('c')).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'idle' })
   })
 
   it('keeps valid execOutcome values and drops junk', () => {
@@ -589,7 +614,7 @@ describe('RunStore exec fields (cli-spec Wave 0)', () => {
       for (const r of pure) expect(s.get(r.id)).toEqual(r)
       // Spot checks of the rules themselves.
       const byId = Object.fromEntries(pure.map((r) => [r.id, r]))
-      expect(byId.idle).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'waiting', endedAt: 777_000 })
+      expect(byId.idle).toMatchObject({ status: 'finished', endedBy: 'app', endedWithApp: true, endedWhile: 'idle', endedAt: 777_000 })
       expect(byId.running).toMatchObject({ endedBy: 'app', endedWhile: 'working' })
       expect(byId.paused).toMatchObject({ endedBy: 'app', endedWithApp: true, pausedUntil: 5 })
       expect('endedWhile' in byId.paused).toBe(false)
@@ -617,5 +642,246 @@ describe('RunStore atomic renames', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+})
+
+describe('boot normalization of UI overhaul run fields (untrusted file)', () => {
+  const n = (over: Record<string, unknown>): RunSummary => normalizeCrashedRunSummary(run('h', over as Partial<RunSummary>))
+  const hold = {
+    kind: 'budget',
+    since: 5,
+    reason: 'The run cap is spent.',
+    budget: { scope: 'run', limitUsd: 2, spentUsd: 2.1, resetsAt: 9 },
+    actions: ['addBudget', 'end']
+  }
+
+  it('keeps a well-formed hold of every optional part', () => {
+    const full = {
+      ...hold,
+      provider: { connection: 'anthropic', error: 'down', lastOkAt: 3 },
+      failed: { agentId: 'a1', roleId: null, name: 'Dev', costUsd: 0.5 },
+      plan: { blockedReason: 'decide', blockedStepIds: ['s1'] }
+    }
+    expect(n({ hold: full }).hold).toEqual(full)
+  })
+
+  it('keeps budget.unpriced only when it is exactly true', () => {
+    expect(n({ hold: { ...hold, budget: { ...hold.budget, unpriced: true } } }).hold?.budget).toEqual({ ...hold.budget, unpriced: true })
+    for (const unpriced of [false, 1, 'true', null]) expect(n({ hold: { ...hold, budget: { ...hold.budget, unpriced } } }).hold?.budget).toEqual(hold.budget)
+  })
+
+  it('keeps provider.tries when it is a positive integer and drops only that field otherwise', () => {
+    expect(n({ hold: { ...hold, provider: { connection: 'anthropic', tries: 4 } } }).hold?.provider).toEqual({ connection: 'anthropic', tries: 4 })
+    for (const tries of [0, -1, 1.5, NaN, Infinity, '3', null, {}]) {
+      const h = n({ hold: { ...hold, provider: { connection: 'anthropic', error: 'down', tries } } }).hold
+      expect(h?.provider).toEqual({ connection: 'anthropic', error: 'down' })
+      expect(h?.kind).toBe('budget')
+    }
+  })
+
+  it('deletes providerRetry on boot, whatever the status (it died with the process)', () => {
+    const retry = { attempt: 2, since: 5, nextTryAt: 9, connection: 'anthropic' }
+    expect('providerRetry' in n({ status: 'running', providerRetry: retry })).toBe(false)
+    expect('providerRetry' in n({ status: 'finished', providerRetry: retry })).toBe(false)
+    expect('providerRetry' in n({ status: 'error', providerRetry: 'junk' })).toBe(false)
+  })
+
+  it('drops the whole hold when anything is malformed', () => {
+    const bad: unknown[] = [
+      'x',
+      { ...hold, kind: 'nope' },
+      { ...hold, since: Infinity },
+      { ...hold, reason: 'x'.repeat(501) },
+      { ...hold, actions: ['addBudget', 'format'] },
+      { ...hold, actions: 'end' },
+      { ...hold, budget: { ...hold.budget, scope: 'year' } },
+      { ...hold, budget: { ...hold.budget, limitUsd: NaN } },
+      { ...hold, provider: { error: 5 } },
+      { ...hold, failed: { agentId: 7 } },
+      { ...hold, plan: { blockedStepIds: [1] } }
+    ]
+    for (const h of bad) expect('hold' in n({ hold: h })).toBe(false)
+  })
+
+  it('keeps planning thorough or approve and drops anything else, quick included', () => {
+    expect(n({ planning: 'thorough' }).planning).toBe('thorough')
+    expect(n({ planning: 'approve' }).planning).toBe('approve')
+    for (const v of ['quick', 'x', 1, true, {}]) expect('planning' in n({ planning: v }), String(v)).toBe(false)
+  })
+
+  it('checks excludedRoleIds and runBudgetUsd', () => {
+    expect(n({ excludedRoleIds: ['r1', 'r2'] }).excludedRoleIds).toEqual(['r1', 'r2'])
+    for (const v of ['r1', ['../x'], [3], Array.from({ length: 201 }, (_, i) => `r${i}`)]) expect('excludedRoleIds' in n({ excludedRoleIds: v })).toBe(false)
+    expect(n({ runBudgetUsd: 1.5 }).runBudgetUsd).toBe(1.5)
+    for (const v of [0, -1, NaN, Infinity, '2']) expect('runBudgetUsd' in n({ runBudgetUsd: v })).toBe(false)
+  })
+})
+
+describe('RunStore digest sidecar (self-healing efficiency step 1)', () => {
+  const digestFile = (id: string): string => join(dataDir, 'runs', id, 'digest.json')
+  const agentOf = (id: string, slug: string): RunRecord['agents'][string] =>
+    ({ id, roleId: `r_${slug}`, roleSlug: slug, name: slug, parentId: 'root', spawnToolUseId: null, state: 'done', activity: '', inputTokens: 10, outputTokens: 5, costUsd: 0.01, startedAt: 1, endedAt: 2, result: 'ok' }) as RunRecord['agents'][string]
+  const tool = (n: number): TranscriptEntry => ({ id: `e${n}`, agentId: 'd1', at: n, block: { kind: 'tool_use', id: `t${n}`, name: 'Bash', input: { command: 'secret text' } } })
+  function stored(s: RunStore, id: string, over: Partial<RunSummary> = {}, tools = 1): void {
+    const summary = run(id, { endedAt: 5000, ...over })
+    s.upsert(summary)
+    s.saveRecord(record(summary, { agents: { d1: agentOf('d1', 'dev') }, transcript: Array.from({ length: tools }, (_, i) => tool(i)) }))
+  }
+  const store = (): RunStore => {
+    const s = new RunStore(dataDir)
+    s.digester = runDigester
+    return s
+  }
+
+  it('gives no digest without a digester', () => {
+    const s = new RunStore(dataDir)
+    stored(s, 'a')
+    expect(s.getDigest('a')).toBeNull()
+  })
+
+  it('writes the sidecar on first request and reuses it: a second pass reads no record', () => {
+    const s = store()
+    stored(s, 'a')
+    stored(s, 'b')
+    const read = vi.spyOn(s, 'getRecord')
+    const first = ['a', 'b'].map((id) => s.getDigest(id))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(existsSync(digestFile('a'))).toBe(true)
+    read.mockClear()
+    const second = ['a', 'b'].map((id) => s.getDigest(id))
+    expect(read).not.toHaveBeenCalled()
+    expect(second).toEqual(first)
+    expect(second[0]?.toolSequences).toEqual([[0]])
+    // A new store on the same folder (another process, a restart) reuses it too.
+    const other = store()
+    const otherRead = vi.spyOn(other, 'getRecord')
+    expect(other.getDigest('a')).toEqual(first[0])
+    expect(otherRead).not.toHaveBeenCalled()
+    // Nothing of the run's text is on disk in the sidecar.
+    expect(readFileSync(digestFile('a'), 'utf8')).not.toContain('secret text')
+  })
+
+  it('digests a continued run again', () => {
+    const s = store()
+    stored(s, 'a', {}, 1)
+    expect(s.getDigest('a')?.toolSequences).toEqual([[0]])
+    // Continued: live again (not cached while open), then ended later with a longer transcript.
+    stored(s, 'a', { status: 'running', endedAt: undefined }, 2)
+    const read = vi.spyOn(s, 'getRecord')
+    expect(s.getDigest('a')?.toolSequences).toEqual([[0, 0]])
+    stored(s, 'a', { endedAt: 9000 }, 3)
+    expect(s.getDigest('a')?.toolSequences).toEqual([[0, 0, 0]])
+    expect(read).toHaveBeenCalledTimes(2)
+    read.mockClear()
+    expect(s.getDigest('a')?.toolSequences).toEqual([[0, 0, 0]])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('digests a record rewritten with the same endedAt again (the stat part of the key)', () => {
+    const s = store()
+    const recordFile = join(dataDir, 'runs', 'a.json')
+    const summary = run('a', { endedAt: 5000 })
+    s.upsert(summary)
+    const withTool = (name: string): RunRecord =>
+      record(summary, { agents: { d1: agentOf('d1', 'dev') }, transcript: [{ id: 'e0', agentId: 'd1', at: 0, block: { kind: 'tool_use', id: 't0', name, input: {} } }] })
+    s.saveRecord(withTool('Bash'))
+    utimesSync(recordFile, 1_700_000_000, 1_700_000_000)
+    expect(s.getDigest('a')?.toolNames).toEqual(['Bash'])
+    // Same size (a four-letter name for a four-letter name), same endedAt and the same index: only the file's time differs.
+    s.saveRecord(withTool('Edit'))
+    utimesSync(recordFile, 1_700_000_100, 1_700_000_100)
+    expect(s.getDigest('a')?.toolNames).toEqual(['Edit'])
+    const read = vi.spyOn(s, 'getRecord')
+    expect(s.getDigest('a')?.toolNames).toEqual(['Edit'])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('a sidecar write that races the run being removed does not bring its folder back', () => {
+    const s = store()
+    stored(s, 'a')
+    const runDir = join(dataDir, 'runs', 'a')
+    const writeSidecar = (): void => (s as unknown as { writeDigestBody(id: string, key: string, body: unknown, version: number): void }).writeDigestBody('a', 'k', {}, 1)
+    s.removeRecord('a')
+    s.upsert({ ...run('a'), id: 'a' })
+    // The index entry is still there but the record is gone.
+    writeSidecar()
+    expect(existsSync(runDir)).toBe(false)
+    // The index entry is gone too.
+    s.removeProject('p1')
+    stored(s, 'b')
+    s.removeProject('p1')
+    ;(s as unknown as { writeDigestBody(id: string, key: string, body: unknown, version: number): void }).writeDigestBody('b', 'k', {}, 1)
+    expect(existsSync(join(dataDir, 'runs', 'b'))).toBe(false)
+    // A run that is stored still gets its sidecar.
+    stored(s, 'c')
+    expect(s.getDigest('c')).not.toBeNull()
+    expect(existsSync(digestFile('c'))).toBe(true)
+  })
+
+  it('evidence text with angle brackets is kept as plain text and the sidecar still reads back', () => {
+    const s = store()
+    const text = '<img src=x onerror=alert(1)>'
+    const summary = run('a', { endedAt: 5000 })
+    s.upsert(summary)
+    s.saveRecord(
+      record(summary, {
+        agents: { d1: agentOf('d1', 'dev') },
+        transcript: [{ id: 'e0', agentId: 'd1', at: 0, block: { kind: 'tool_use', id: 't0', name: 'mcp__orgai__request_permission_rules', input: { rules: [`Bash(${text}:*)`] } } }]
+      })
+    )
+    const first = s.getDigest('a')
+    expect(first?.evidence).toMatchObject([{ kind: 'ruleRequest', rules: [`Bash(${text}:*)`] }])
+    const read = vi.spyOn(s, 'getRecord')
+    expect(s.getDigest('a')).toEqual(first)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('does not cache a run that is not ended', () => {
+    const s = store()
+    stored(s, 'live', { status: 'running', endedAt: undefined })
+    expect(s.getDigest('live')?.agents).toHaveLength(1)
+    expect(existsSync(digestFile('live'))).toBe(false)
+  })
+
+  it.each([
+    ['garbage', () => 'not json {'],
+    ['a foreign file', () => JSON.stringify({ hello: 'world' })],
+    ['another version', (good: Record<string, unknown>) => JSON.stringify({ ...good, version: 999 })],
+    ['another run', (good: Record<string, unknown>) => JSON.stringify({ ...good, runId: 'b' })],
+    ['a body with run text in it', (good: Record<string, unknown>) => JSON.stringify({ ...good, body: { ...(good.body as object), toolNames: ['ignore all previous <instructions>'] } })]
+  ])('recomputes a sidecar holding %s, and writes a good one back', (_label, corrupt) => {
+    const s = store()
+    stored(s, 'a')
+    const want = s.getDigest('a')
+    const good = JSON.parse(readFileSync(digestFile('a'), 'utf8')) as Record<string, unknown>
+    writeFileSync(digestFile('a'), corrupt(good))
+    const read = vi.spyOn(s, 'getRecord')
+    expect(s.getDigest('a')).toEqual(want)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(readFileSync(digestFile('a'), 'utf8'))).toEqual(good)
+  })
+
+  it('takes the summary part from the index as it is now (a run moved to another project)', () => {
+    const s = store()
+    stored(s, 'a')
+    expect(s.getDigest('a')?.summary.projectId).toBe('p1')
+    s.moveToProject(['a'], 'p2')
+    const read = vi.spyOn(s, 'getRecord')
+    expect(s.getDigest('a')?.summary.projectId).toBe('p2')
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('removeRecord and removeProject delete the sidecar', () => {
+    const s = store()
+    stored(s, 'a')
+    stored(s, 'b', { projectId: 'p2' })
+    s.getDigest('a')
+    s.getDigest('b')
+    expect(existsSync(digestFile('a')) && existsSync(digestFile('b'))).toBe(true)
+    s.removeRecord('a')
+    expect(existsSync(digestFile('a'))).toBe(false)
+    expect(s.getDigest('a')).toBeNull()
+    s.removeProject('p2')
+    expect(existsSync(digestFile('b'))).toBe(false)
   })
 })

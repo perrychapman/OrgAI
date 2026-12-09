@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync, unlinkSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type {
   OutputCompareInput,
@@ -38,7 +39,7 @@ import {
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { log } from '../log'
 import { isInsideEither } from '../quick/scratch'
-import type { OutputScope, OutputSource, OutputWriteResult, OutputReadResult, OutputsServiceApi, OutputsServiceEvents, OutputsServiceOptions } from './api'
+import type { OutputEditFileInput, OutputEditFileResult, OutputScope, OutputSource, OutputWriteResult, OutputReadResult, OutputsServiceApi, OutputsServiceEvents, OutputsServiceOptions } from './api'
 import type { DeckImageReader, textForAgent } from './formats'
 import {
   NOT_OPENABLE_MESSAGE,
@@ -67,7 +68,10 @@ import {
   writeNotes,
   writeRevisions
 } from './notes'
+import { PREVIEW_BUSY, queuedHeavy } from './heavyQueue'
 import { type OutputVersionMeta, type StoredOutput, applyVersionFields, createOutputStore, newOutputId } from './store'
+import { withNamedLock } from '../store/shared/namedLock'
+import { storeSyncFor } from '../store/shared/storeSync'
 import {
   VersionStorageFullError,
   assertVersionRoom,
@@ -101,24 +105,6 @@ let formatsLoad: Promise<typeof import('./formats')> | undefined
 const writersModule = (): Promise<typeof import('./writers')> => (writersLoad ??= import('./writers'))
 const previewModule = (): Promise<typeof import('./preview')> => (previewLoad ??= import('./preview'))
 const formatsModule = (): Promise<typeof import('./formats')> => (formatsLoad ??= import('./formats'))
-
-const PREVIEW_QUEUE_MAX = 8
-const PREVIEW_BUSY = 'Too many previews are loading. Try again in a moment.'
-let previewTail: Promise<unknown> = Promise.resolve()
-let previewsPending = 0
-
-function queuedHeavy<T>(run: () => Promise<T>, busy: T): Promise<T> {
-  if (previewsPending >= PREVIEW_QUEUE_MAX) return Promise.resolve(busy)
-  previewsPending++
-  const p = previewTail.then(run)
-  previewTail = p.then(
-    () => undefined,
-    () => undefined
-  )
-  return p.finally(() => {
-    previewsPending--
-  })
-}
 
 /** Wraps a union-result job so a full version store answers { refused } instead of throwing. */
 function refuseWhenFull<R>(fn: () => Promise<R>): () => Promise<R> {
@@ -230,6 +216,9 @@ const statOf = (file: string): { size: number; mtimeMs: number } | undefined => 
 const currentMeta = (e: StoredOutput): OutputVersionMeta | undefined => e.versions[e.versions.length - 1]
 const nextVersionNumber = (e: StoredOutput): number => Math.max(e.version ?? 1, ...e.versions.map((v) => v.n)) + 1
 
+/** edit_document copies of non-output files kept per project (the newest; older ones are removed). */
+export const EDIT_BACKUPS_MAX = 20
+
 export function createOutputsService(dataDir: string, options: OutputsServiceOptions & OutputsServiceEvents & { versionsBytesMax?: number } = {}): OutputsServiceApi {
   const now = options.now ?? Date.now
   const bytesMax = options.versionsBytesMax
@@ -244,7 +233,10 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   const tails = new Map<string, Promise<void>>()
   function queued<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     const key = `p:${projectId}`
-    const run = (tails.get(key) ?? Promise.resolve()).then(fn)
+    // One at a time per project in this process, and across the orgai sessions that share the data folder (namedLock.ts).
+    const run = (tails.get(key) ?? Promise.resolve()).then(() =>
+      withNamedLock(dataDir, `outputs:${projectId}`, fn, { busy: "This project's outputs are being changed by another orgai session; try again in a moment." })
+    )
     const tail = run.then(
       () => undefined,
       () => undefined
@@ -306,6 +298,12 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
    * next version simply becomes v2). Call BEFORE the file is changed. Returns the fresh entry.
    */
   function ensureV1(scope: OutputScope, id: string): StoredOutput {
+    // Read, snapshot and index as one step: under the write lock, like every other change of a project's outputs
+    // (a call from inside a queued operation holds only that project's named lock).
+    return storeSyncFor(dataDir).locked(() => ensureV1Unlocked(scope, id))
+  }
+
+  function ensureV1Unlocked(scope: OutputScope, id: string): StoredOutput {
     const e = entryOf(scope.projectId, id)
     if (e.versions.length) return e
     try {
@@ -344,6 +342,12 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
 
   /** Snapshot (first), then the index: add the version, apply the caps. Reads the entry fresh. */
   function commitVersion(projectId: string, id: string, a: Commit): StoredOutput {
+    // Read, snapshot and index as one step: under the write lock, like every other change of a project's outputs
+    // (a call from inside a queued operation holds only that project's named lock).
+    return storeSyncFor(dataDir).locked(() => commitVersionUnlocked(projectId, id, a))
+  }
+
+  function commitVersionUnlocked(projectId: string, id: string, a: Commit): StoredOutput {
     const fresh = entryOf(projectId, id)
     const n = nextVersionNumber(fresh)
     assertRoom(projectId, a.bytes.length, id)
@@ -398,6 +402,12 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   }
 
   function markAnswered(projectId: string, outputId: string, requestId: string, n: number): void {
+    // Read, snapshot and index as one step: under the write lock, like every other change of a project's outputs
+    // (a call from inside a queued operation holds only that project's named lock).
+    return storeSyncFor(dataDir).locked(() => markAnsweredUnlocked(projectId, outputId, requestId, n))
+  }
+
+  function markAnsweredUnlocked(projectId: string, outputId: string, requestId: string, n: number): void {
     try {
       const all = revisionsForWrite(dataDir, projectId, outputId)
       const r = all.find((x) => x.id === requestId)
@@ -429,6 +439,17 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
 
   // ---------- produce / register ----------
 
+  /** Deck images (produce_output pptx, edit_document append_slides): register confinement, strict names, the image cap. */
+  function deckImagesFor(scope: OutputScope): DeckImageReader {
+    return {
+      read(path: string): Buffer {
+        const c = checkRegisteredPath(path, scope, dataDir, { strictNames: true })
+        if (c.bytes > OUTPUT_PPTX_IMAGE_MAX_BYTES) throw new Error(`That image is larger than ${Math.round(OUTPUT_PPTX_IMAGE_MAX_BYTES / 1024 / 1024)} MB.`)
+        return readRegularCapped(c.path, OUTPUT_PPTX_IMAGE_MAX_BYTES, c)
+      }
+    }
+  }
+
   function produce(scope: OutputScope, input: OutputProduceInput, source: OutputSource): Promise<OutputWriteResult> {
     return queued(scope.projectId, async () => {
       checkScope(scope)
@@ -436,13 +457,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const title = cleanTitle(input.title)
       const description = cleanDescription(input.description)
       if (input.fileName !== undefined && typeof input.fileName !== 'string') throw new Error('The file name must be text.')
-      const images: DeckImageReader = {
-        read(path: string): Buffer {
-          const c = checkRegisteredPath(path, scope, dataDir, { strictNames: true })
-          if (c.bytes > OUTPUT_PPTX_IMAGE_MAX_BYTES) throw new Error(`That image is larger than ${Math.round(OUTPUT_PPTX_IMAGE_MAX_BYTES / 1024 / 1024)} MB.`)
-          return readRegularCapped(c.path, OUTPUT_PPTX_IMAGE_MAX_BYTES, c)
-        }
-      }
+      const images = deckImagesFor(scope)
       const bytes = await (await writersModule()).renderProduced(input, images)
       const separate = input.separate === true
       const realOf = (abs: string): string | undefined => {
@@ -580,6 +595,80 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       }
       if (description) entry.description = description
       return { output: publicEntry(store.add(projectId, entry)), created: true }
+    })
+  }
+
+  // ---------- edit_document ----------
+
+  /**
+   * Copy of a non-output file's bytes before edit_document replaces it: `<data>/projects/<id>/edit-backups/<time>-<hex>/
+   * <name>` (generated folder, the file's own base name), at most EDIT_BACKUPS_MAX per project, oldest removed. Throws a
+   * sentence when the copy cannot be made, so the edit is not written without it.
+   */
+  function backupBeforeEdit(projectId: string, real: string, bytes: Buffer): string {
+    const root = join(dataDir, 'projects', projectId, 'edit-backups')
+    const name = `${String(now()).padStart(15, '0')}-${randomBytes(4).toString('hex')}`
+    try {
+      mkdirSync(join(root, name), { recursive: true })
+      writeFileSync(join(root, name, basename(real)), bytes, { flag: 'wx' })
+    } catch (e) {
+      // The fs message holds the data folder's path: log it, never hand it to the agent (review L-a).
+      log.warn(`outputs: edit backup failed in project ${projectId}: ${(e as Error).message}`)
+      throw new Error('OrgAI could not keep a copy of the file before editing it, so nothing was written.')
+    }
+    try {
+      const all = readdirSync(root).filter((d) => /^\d{15}-[0-9a-f]{8}$/.test(d)).sort()
+      for (const old of all.slice(0, Math.max(0, all.length - EDIT_BACKUPS_MAX))) rmSync(join(root, old), { recursive: true, force: true })
+    } catch (e) {
+      log.warn(`outputs: could not prune edit backups of project ${projectId}: ${(e as Error).message}`)
+    }
+    return name
+  }
+
+  const EDIT_CHANGED ='The file changed while OrgAI was editing it, so nothing was written. Read it again and retry.'
+
+  function editFile<T extends { buffer: Buffer }>(scope: OutputScope, input: OutputEditFileInput<T>, source: OutputSource): Promise<OutputEditFileResult<T>> {
+    return queued(scope.projectId, async () => {
+      checkScope(scope)
+      if (!input || typeof input.edit !== 'function' || !input.expect) throw new Error('The edit request is not valid.')
+      const checked = checkRegisteredPath(input.path, scope, dataDir)
+      if (checked.dev !== input.expect.dev || checked.ino !== input.expect.ino) throw new Error(EDIT_CHANGED)
+      const projectId = scope.projectId
+      const known = store.byPath(projectId, checked.path)
+      if (known) {
+        // The old content is snapshotted (v1) and an unseen outside change captured BEFORE the file is replaced.
+        ensureV1(scope, known.id)
+        captureIfChanged(scope, known.id)
+      }
+      // The stat is taken before the read and compared after it, so a save landing during the read is noticed (review L3).
+      const st0 = lstatSync(checked.path)
+      const before = readRegularCapped(checked.path, OUTPUT_FILE_MAX_BYTES, checked)
+      const stRead = lstatSync(checked.path)
+      if (stRead.dev !== st0.dev || stRead.ino !== st0.ino || stRead.size !== st0.size || stRead.mtimeMs !== st0.mtimeMs || before.length !== st0.size) throw new Error(EDIT_CHANGED)
+      const edited = await input.edit(before, deckImagesFor(scope))
+      if (!edited || !Buffer.isBuffer(edited.buffer)) throw new Error('The edit produced no file.')
+      if (edited.buffer.equals(before)) return { edit: edited, relPath: checked.relPath, changed: false, indexed: !!known }
+      // Right before the write: the same rules again, and the same file (identity, size and time) as the one edited.
+      const real = checkWritablePath(checked.path, scope, dataDir)
+      let st1: ReturnType<typeof lstatSync>
+      try {
+        st1 = lstatSync(real)
+      } catch {
+        throw new Error(EDIT_CHANGED)
+      }
+      if (st1.dev !== st0.dev || st1.ino !== st0.ino || st1.size !== st0.size || st1.mtimeMs !== st0.mtimeMs) throw new Error(EDIT_CHANGED)
+      if (known) assertRoom(projectId, edited.buffer.length, known.id)
+      // A file that is not an output has no versions: keep the bytes it had (Reviewer M1) before replacing it.
+      const backup = known ? undefined : backupBeforeEdit(projectId, real, before)
+      writeFileAtomic(real, edited.buffer)
+      if (!known) return { edit: edited, relPath: checked.relPath, changed: true, indexed: false, ...(backup ? { backup } : {}) }
+      const e = entryOf(projectId, known.id)
+      try {
+        const result = agentVersion(projectId, e, edited.buffer, snapshotExt(real), e.title, source, statOf(real), { relPath: checked.relPath })
+        return { edit: edited, relPath: checked.relPath, changed: true, indexed: true, result }
+      } catch (err) {
+        throw new Error(`The file was changed at ${checked.relPath} but its new version could not be added to the outputs list: ${(err as Error).message}`)
+      }
     })
   }
 
@@ -949,6 +1038,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   return {
     produce,
     register,
+    editFile,
     list,
     get(projectId: string, outputId: string): RunOutput | undefined {
       const e = typeof outputId === 'string' ? store.get(projectId, outputId) : undefined
@@ -982,7 +1072,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const e = entryOf(projectId, input.outputId)
       if (!versionExists(e, input.version)) throw new Error(NO_VERSION)
       if (e.kind === 'pdf' || e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
-      const { note, all } = addNote(dataDir, projectId, e.id, input, now())
+      const { note, all } = addNote(dataDir, projectId, e.id, input, now(), e.kind)
       syncOpenCount(projectId, e.id, all)
       return note
     },

@@ -306,15 +306,34 @@ describe('ClaudeSession exec settlement (fake query)', () => {
     expect(activity).toContain('continuation')
   })
 
-  it('a failed turn is skipped by the driver (settled at once, no nudge)', async () => {
-    const { session } = start({ autoContinue: true, continuationDelayMs: 10 })
+  it('a failed turn that is no provider error is skipped by the driver (settled at once, no nudge)', async () => {
+    const { session, ends } = start({ autoContinue: true, continuationDelayMs: 10 })
     const q = await firstQuery()
     q.emit(init)
-    q.emit(result('error_during_execution'))
+    q.emit(result('error_max_turns'))
     await vi.waitFor(() => expect(session.settlement().rootTurnGen).toBe(1))
+    expect(ends[0]).not.toHaveProperty('apiError')
+    expect(ends[0]).not.toHaveProperty('retrying')
     expect(session.settlement()).toMatchObject({ continuationSettled: true, nudgeTurn1Sent: false })
     await new Promise((r) => setTimeout(r, 50))
     expect(session.settlement().nudgeTurn1Sent).toBe(false)
+  })
+
+  it('provider recovery: a turn the provider ended (error_during_execution) is not settled while its retry is pending, then the retry goes out', async () => {
+    const { session, ends, ctx } = start({ autoContinue: false, providerRecoveryDelaysMs: [300] })
+    const q = await firstQuery()
+    q.emit(init)
+    await vi.waitFor(() => expect(q.inputs.length).toBe(1))
+    // The CLI retried the provider this turn before giving up: a provider-side signal (review follow-up 2).
+    q.emit({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u-r1', session_id: 'sess-1' })
+    q.emit(result('error_during_execution'))
+    await vi.waitFor(() => expect(session.settlement().rootTurnGen).toBe(1))
+    expect(ends[0]).toMatchObject({ ok: false, errorSubtype: 'error_during_execution', apiError: true, retrying: true })
+    expect(session.settlement().continuationSettled).toBe(false)
+    expect(q.inputs.length).toBe(1)
+    await vi.waitFor(() => expect(q.inputs.length).toBe(2))
+    expect(JSON.stringify(q.inputs.at(-1))).toContain('the connection to the model provider failed (attempt 1 of 4)')
+    expect(ctx.events.some((e) => e.type === 'transcript' && e.entry.source === 'harness' && e.entry.block.kind === 'system' && e.entry.block.text === 'Retrying after a provider connection error (1 of 4).')).toBe(true)
   })
 
   it('subagent start and report finish note activity', async () => {

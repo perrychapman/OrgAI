@@ -3,8 +3,8 @@ import { useId, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { CanvasEdgeStyle, CanvasLayout, CanvasNodeStyle, CanvasPattern } from '@shared/types'
 import { CANVAS_PATTERNS } from '@shared/types'
-import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
-import { canvasAnnouncement, SCENE_PALETTE_OPTIONS, type CanvasSettings } from '../../lib/canvasSettings'
+import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, isScenePresentation, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
+import { canvasAnnouncement, presentationLabel, SCENE_PALETTE_OPTIONS, type CanvasSettings } from '../../lib/canvasSettings'
 import { CanvasPresetGroup } from '../canvas/CanvasPresetGroup'
 import { CanvasPreview } from '../canvas/CanvasPreview'
 import { CanvasPresentationChoices } from '../canvas/CanvasPresentationChoices'
@@ -96,13 +96,13 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
     >
       <div className="canvas-section">
         <SettingsCard>
-          <CanvasPresentationChoices canvas={canvas} onPresentation={(presentation) => { change({ presentation }); setSaid(`Canvas presentation: ${presentation === 'graph' ? 'Graph' : 'Pocket Office'}.`) }} onPalette={(scenePalette) => { change({ scenePalette }); setSaid(`Office palette: ${SCENE_PALETTE_OPTIONS.find(option => option.value === scenePalette)?.label}.`) }} />
+          <CanvasPresentationChoices canvas={canvas} onPresentation={(presentation) => { change({ presentation }); setSaid(`Canvas presentation: ${presentationLabel(presentation)}.`) }} onPalette={(scenePalette) => { change({ scenePalette }); setSaid(`Office palette: ${SCENE_PALETTE_OPTIONS.find(option => option.value === scenePalette)?.label}.`) }} />
         </SettingsCard>
         <div className="canvas-section-body" data-presentation={canvas.presentation}>
           <div className="canvas-section-preview">
             <CanvasPreview />
           </div>
-          {canvas.presentation !== 'pocket-office' && <div className="canvas-section-main">
+          {!isScenePresentation(canvas.presentation) && <div className="canvas-section-main">
             <h3>Graph styles</h3>
             <CanvasPresetGroup canvas={canvas} onPick={pick} variant="gallery" groupRef={groupRef} label="Graph style" />
             <div className="canvas-customise">
@@ -118,7 +118,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       id="canvas-backdrop-row"
                       title="Background"
-                      description="The pattern behind your agents. It moves and zooms with the canvas."
+                      description="Moves and zooms with the canvas."
                       width="select"
                       control={
                         <select
@@ -139,7 +139,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Layout"
-                      description="Where each agent sits around the one it reports to."
                       width="select"
                       control={
                         <div data-testid="canvas-layout">
@@ -149,7 +148,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Lines"
-                      description="How reporting lines are drawn. In the radial layout, right angles draw straight."
+                      description="In the radial layout, right angles draw straight."
                       width="select"
                       control={
                         <div data-testid="canvas-edges">
@@ -160,7 +159,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     {styleOptions.length > 1 && (
                       <SettingRow
                         title="Agents as"
-                        description="Name tags, stations and honeycomb tiles fit more agents. Activity and tokens move to the tooltip and side panel."
+                        description="Smaller styles fit more agents. Details move to the tooltip and side panel."
                         width="select"
                         control={
                           <div data-testid="canvas-node-style">
@@ -172,13 +171,12 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       id="canvas-tint-row"
                       title="Accent tint"
-                      description="A soft wash of your accent colour at the top of the canvas."
-                      control={<Switch checked={canvas.tint} label="Accent tint" testId="canvas-tint" describedBy={settingDescId('canvas-tint-row')} onChange={(tint) => change({ tint })} />}
+                      control={<Switch checked={canvas.tint} label="Accent tint" testId="canvas-tint" onChange={(tint) => change({ tint })} />}
                     />
                     <SettingRow
                       id="canvas-minimap-row"
                       title="Minimap"
-                      description="A small map of the whole chart in a corner. Hidden when the canvas is short."
+                      description="Hidden when the canvas is short."
                       control={<Switch checked={canvas.minimap} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => change({ minimap })} />}
                     />
                   </SettingsCard>

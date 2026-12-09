@@ -1,11 +1,13 @@
-import { app, BrowserWindow, dialog, nativeImage, nativeTheme, safeStorage, screen, shell } from 'electron'
-import { parseLargerThanScreen, parseWindowHidden, parseWindowInactive, windowPlacement } from './windowPlacement'
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, screen, shell, type MenuItemConstructorOptions } from 'electron'
+import { buildTextContextMenu } from './textContextMenu'
+import { parseQuiet } from './quietMode'
+import { parseLargerThanScreen, parseWindowHidden, parseWindowInactive, windowPlacement, windowShowMode } from './windowPlacement'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, FocusRunTarget, RunEvent } from '@shared/types'
-import { IPC, SCHEDULES_IPC, TEAM_FILES_IPC, UPDATES_IPC, runWindowHash } from '@shared/types'
+import { IPC, SCHEDULES_IPC, TEAM_FILES_IPC, TODOS_IPC, UPDATES_IPC, runWindowHash } from '@shared/types'
 import { createDesktopUpdates } from './updaterRuntime'
 import type { UpdateController } from './updater'
 import { Scheduler, testTickMs } from './schedules/scheduler'
@@ -14,7 +16,8 @@ import { applyShellPath } from './shellEnv'
 import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
 import { registerIpc } from './ipc'
-import { Notifier } from './notifications'
+import { Notifier, notifyCategoryEnabled } from './notifications'
+import { AppBehaviour, closeActionFor } from './appBehaviour'
 import { APP_USER_MODEL_ID, appDetailsFor, registerWindowsAppIdentity, resolveIconPath, shouldRegisterIdentity, stableIconPath } from './appIdentity'
 import { canWriteDir, dataDirOverride, installLogging, log, pickLogsDir } from './log'
 import { installElectronLogHooks } from './electronLogHooks'
@@ -85,6 +88,8 @@ function canonicalUserData(dir: string): string {
 /** The booted host (stores, services, runs, the event bus; host/bootstrap.ts); set once whenReady has built it. */
 let host: OrgAIHost | undefined
 let notifier: Notifier | undefined
+/** Open at login, keep awake during runs and the close behaviour setting (appBehaviour.ts), once booted. */
+let appBehaviour: AppBehaviour | undefined
 /** Schedules' timer (schedules/scheduler.ts): the desktop shell only; stopped as soon as a quit drains the host. */
 let scheduler: Scheduler | undefined
 /** This process's ownership of <dataDir>/run (cli-spec 3.2(2)); released by the shutdown and on process exit. */
@@ -214,8 +219,18 @@ function refuseExternal(url: string): void {
 
 function showWindow(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  // ORGAI_WINDOW_HIDDEN / ORGAI_WINDOW_INACTIVE (test plumbing): never take focus. The one place the show mode is decided.
+  const mode = windowShowMode(WINDOW_HIDDEN, WINDOW_INACTIVE)
+  if (mode === 'ghost') {
+    win.setOpacity(0)
+    win.setIgnoreMouseEvents(true)
+    win.showInactive()
+  } else if (mode === 'inactive') win.showInactive()
+  else if (mode === 'normal') {
+    win.show()
+    win.focus()
+  }
+  // 'never' (hidden on Linux): the window stays hidden.
 }
 
 function showDockIcon(): void {
@@ -255,8 +270,14 @@ function openRunWindow(target: FocusRunTarget): void {
 // test and walkthrough windows open on another monitor without taking focus. Unset = the default behaviour.
 const WINDOW_DISPLAY = process.env.ORGAI_WINDOW_DISPLAY
 const WINDOW_INACTIVE = parseWindowInactive(process.env.ORGAI_WINDOW_INACTIVE)
-// ORGAI_WINDOW_HIDDEN=1: windows load but are never shown (scripts/verify-pack.mjs boots the packed app this way).
-const WINDOW_HIDDEN = parseWindowHidden(process.env.ORGAI_WINDOW_HIDDEN)
+// ORGAI_WINDOW_HIDDEN=1: "ghost" windows (Windows, macOS): shown inactive but opacity 0, click-through and off the taskbar,
+// so they paint and keep frames without appearing or taking focus; on Linux (no setOpacity) they are never shown, as
+// before (scripts/verify-pack.mjs boots the packed app this way). Honoured only with a non-empty ORGAI_DATA_DIR.
+const WINDOW_HIDDEN = parseWindowHidden(process.env.ORGAI_WINDOW_HIDDEN, process.env.ORGAI_DATA_DIR)
+// ORGAI_QUIET=1 (test plumbing, quietMode.ts): no OS notification, taskbar flash or Dock bounce. Environment at process
+// start only: no setting, file, IPC channel, socket call or agent tool reaches it. Also needs ORGAI_DATA_DIR.
+const QUIET = parseQuiet(process.env.ORGAI_QUIET, process.env.ORGAI_DATA_DIR)
+if (WINDOW_HIDDEN || QUIET) log.info(`Test switches active (ORGAI_DATA_DIR is set): ${[WINDOW_HIDDEN ? 'ORGAI_WINDOW_HIDDEN' : '', QUIET ? 'ORGAI_QUIET' : ''].filter(Boolean).join(', ')}.`)
 // ORGAI_WINDOW_LARGER_THAN_SCREEN=1 (CI only, macOS): lets e2e windows exceed a small work area (constructor-only,
 // ignored off macOS). Unset = unchanged.
 const WINDOW_LARGER_THAN_SCREEN = parseLargerThanScreen(process.env.ORGAI_WINDOW_LARGER_THAN_SCREEN)
@@ -307,7 +328,9 @@ function createWindow(scope?: FocusRunTarget): BrowserWindow {
       preload: join(__dirname, '../preload/index.cjs'),
       sandbox: true,
       contextIsolation: true
-    }
+    },
+    // Test plumbing behind ORGAI_WINDOW_HIDDEN: no taskbar button for the invisible window.
+    ...(WINDOW_HIDDEN ? { skipTaskbar: true } : {})
   })
 
   if (process.platform === 'win32') {
@@ -328,9 +351,8 @@ function createWindow(scope?: FocusRunTarget): BrowserWindow {
     host?.services.outputWatcher?.dropOwner(`window:${webContentsId}`)
   })
   win.on('ready-to-show', () => {
-    if (WINDOW_HIDDEN) return
-    if (WINDOW_INACTIVE) win.showInactive()
-    else win.show()
+    // Test plumbing (ORGAI_WINDOW_HIDDEN=1 ghost: painting but invisible, click-through, never active) lives in showWindow.
+    showWindow(win)
   })
   notifier?.attach(win)
   // window.open and target=_blank never create a window: http(s) links go to the user's browser, anything else
@@ -349,6 +371,24 @@ function createWindow(scope?: FocusRunTarget): BrowserWindow {
     e.preventDefault()
     console.warn(`Blocked a navigation away from the app to ${String(e.url).slice(0, 200)}`)
   }
+  // Native text menu (cut/copy/paste, selection copy, link address). Surfaces whose renderer code calls preventDefault()
+  // on the DOM contextmenu event never emit this, so their own menus are untouched.
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = buildTextContextMenu(params)
+    if (!items || win.isDestroyed()) return
+    try {
+      const menu = Menu.buildFromTemplate(
+        items.map((item): MenuItemConstructorOptions => {
+          if (item.kind === 'separator') return { type: 'separator' }
+          if (item.kind === 'copyLink') return { label: item.label, click: () => clipboard.writeText(item.url) }
+          return { role: item.role, label: item.label, enabled: item.enabled }
+        })
+      )
+      menu.popup({ window: win })
+    } catch (err) {
+      log.warn(`Could not show the text context menu: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  })
   win.webContents.on('will-navigate', guard)
   win.webContents.on('will-redirect', guard)
   win.webContents.on('will-frame-navigate', guard)
@@ -449,7 +489,7 @@ app.whenReady().then(async () => {
       openRunWindow,
       // open_in_app: the live main window only, queued until its renderer is ready; focused only while OrgAI is the
       // foreground app, else flashed (appMenu.ts navigateSender, review M2). No main window open: false, never a new one.
-      navigate: (event) => navigateSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes)(event),
+      navigate: (event) => navigateSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes, QUIET)(event),
       // outputs:delete moves the file to the OS trash (the service deletes for good when this is missing or throws).
       trashItem: (p) => shell.trashItem(p),
       teamFilesChanged: (status) => {
@@ -463,6 +503,12 @@ app.whenReady().then(async () => {
           if (!win.isDestroyed()) win.webContents.send(SCHEDULES_IPC.schedulesChanged, event)
         }
         scheduler?.poke()
+      },
+      // To-dos: every window hears about a change (docs/design/todos.md).
+      todosChanged: (event) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send(TODOS_IPC.todosChanged, event)
+        }
       }
     },
     mock: process.env.ORGAI_MOCK === '1',
@@ -505,6 +551,7 @@ app.whenReady().then(async () => {
       if (!win.isDestroyed()) win.webContents.send(channel, payload)
     }
     if (channel !== IPC.runEvent) return
+    appBehaviour?.runEvent()
     try {
       notifier?.handle(payload as RunEvent)
     } catch (e) {
@@ -522,8 +569,25 @@ app.whenReady().then(async () => {
     windows: liveWindowScopes,
     // AppSettings.notifications is the single source of truth, read fresh at every decision.
     enabled: () => settings.get().notifications !== false,
-    iconPath: () => (process.platform === 'linux' ? appIconPath() : undefined)
+    categoryEnabled: (category) => notifyCategoryEnabled(settings.get(), category),
+    iconPath: () => (process.platform === 'linux' ? appIconPath() : undefined),
+    quiet: QUIET,
+    reveal: showWindow
   })
+  // Open at login and keep awake while runs work (appBehaviour.ts); the close behaviour is read in window-all-closed.
+  appBehaviour = new AppBehaviour({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    portable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE?.trim()),
+    settings: () => settings.get(),
+    liveRuns: () => h.runs.workingRunCount(),
+    loginItem: { get: () => app.getLoginItemSettings().openAtLogin, set: (openAtLogin) => app.setLoginItemSettings({ openAtLogin }) },
+    powerBlocker: powerSaveBlocker,
+    log: { info: (m) => log.info(m), warn: (m) => log.warn(m) }
+  })
+  settings.onChange(() => appBehaviour?.settingsChanged())
+  appBehaviour.start()
+  app.once('will-quit', () => appBehaviour?.dispose())
   // Open windows keep the desktop host busy (cli-spec 3.2(4) interactiveClients).
   h.activity.addSource('interactiveClients', () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length)
   // Schedules (docs/design/schedules.md 4): one timer, in this process only (the single-instance lock is the "one
@@ -717,9 +781,14 @@ app.on('window-all-closed', () => {
   if (!booted) return
   const workingRuns = host ? host.runs.workingRunCount() : 0
   const pendingSchedules = host?.settings.get().schedulesPaused ? 0 : (host?.services.schedules?.pendingCount() ?? 0)
-  const action = windowAllClosedAction({ platform: process.platform, quitting, workingRuns, pendingSchedules })
+  const action = closeActionFor(windowAllClosedAction({ platform: process.platform, quitting, workingRuns, pendingSchedules }), host?.settings.get().closeBehavior)
   if (action === 'quit') {
     quitReason = 'window-closed'
     app.quit()
   } else if (action === 'ask') void askClose(workingRuns, pendingSchedules)
+  else if (action === 'background') {
+    // closeBehavior 'keepRunning': the user already chose, so no prompt. A second launch or the Dock icon brings a window back.
+    log.info(`The last window closed with "keep running" chosen (${workingRuns} working run(s), ${pendingSchedules} schedule(s) due).`)
+    goBackground()
+  }
 })

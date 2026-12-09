@@ -8,7 +8,7 @@
 // The Notes tab and the toolbar mount come from the detail shell; the revise dialog is asserted only if it renders.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, deleteProject, finish, launch, makeFixtureRepo, projectTab, screenshot, settleMotion, sleep } from './lib.mjs'
+import { TMP, check, cleanup, createProject, deleteProject, finish, launch, makeFixtureRepo, projectTab, screenshot, setThemeAndWait, setWindowSize, settleMotion, sleep, t, errDetail } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E notes (orgai test)'
@@ -50,21 +50,10 @@ await app.evaluate((_e, file) => {
   process.env.ORGAI_MOCK_SCRIPT = file
 }, scriptFile)
 
-const setSize = async (w, h) => {
-  await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
-  await page.waitForFunction((cw) => Math.abs(window.innerWidth - cw) <= 1, w, { timeout: 10_000 }).catch(() => {})
-  await page.evaluate(() => window.dispatchEvent(new Event('resize')))
-  await sleep(600)
-}
-const setTheme = async (theme) => {
-  await page.evaluate(async (t) => {
-    const s = await window.orgai.settings.get()
-    await window.orgai.settings.set({ ...s, appearance: { ...s.appearance, theme: t } })
-  }, theme)
-  await sleep(500)
-}
+const setSize = (w, h) => setWindowSize(app, page, w, h, 600)
+const setTheme = (theme) => setThemeAndWait(page, theme, 500)
 const until = async (fn, ms = 10_000) => {
-  const end = Date.now() + ms
+  const end = Date.now() + t(ms)
   while (Date.now() < end) {
     try {
       if (await fn()) return true
@@ -109,35 +98,31 @@ async function startRun() {
   await projectTab(page, 'Live').click()
   if (!(await page.locator('.new-run').count())) {
     await page.keyboard.press('Control+t')
-    await page.locator('.new-run').waitFor({ timeout: 8000 })
+    await page.locator('.new-run').waitFor({ timeout: t(8000) })
   }
   const ta = page.locator('.composer textarea')
-  await ta.waitFor({ timeout: 10_000 })
+  await ta.waitFor({ timeout: t(10_000) })
   await ta.fill('Produce the files')
   await page.locator('.composer .btn.primary').click()
-  await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
+  await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
 }
 async function openRunOutputsTab() {
   await projectTab(page, 'Live').click()
-  await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
+  await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
   const railed = page.locator('aside.side-panel[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)
   }
   const tab = page.locator('[data-testid=side-tab-outputs]')
-  await tab.waitFor({ state: 'visible', timeout: 8000 })
+  await tab.waitFor({ state: 'visible', timeout: t(8000) })
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
-  await page.locator('[data-testid=run-outputs-list], [data-testid=output-detail]').first().waitFor({ timeout: 8000 })
+  await page.locator('[data-testid=run-outputs-list]').first().waitFor({ timeout: t(8000) })
 }
+// The Files tab is a list; Show opens the output in the output pane beside the chat (outputs-viewer.md 1.2).
 async function show(kind) {
-  const back = page.locator('[data-testid=run-output-back]')
-  if (await back.count()) {
-    await back.click()
-    await page.locator('[data-testid=run-outputs-list]').waitFor({ timeout: 5000 })
-  }
   await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
-  await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: 8000 })
+  await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: t(8000) })
   await toTab('preview')
 }
 /**
@@ -145,13 +130,13 @@ async function show(kind) {
  * note tools live on Preview; the list, its filter, Resolve, Edit, Delete and "Revise with notes" on Notes.
  */
 async function toTab(which) {
-  const t = detail().locator(`[data-testid=output-tab-${which}]`)
-  if (!(await t.count())) return
-  if ((await t.getAttribute('aria-selected')) !== 'true') await t.click()
+  const tab = detail().locator(`[data-testid=output-tab-${which}]`)
+  if (!(await tab.count())) return
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
   await detail()
     .locator(which === 'notes' ? '[data-testid=output-notes]' : '[data-testid=output-preview]')
     .first()
-    .waitFor({ timeout: 8000 })
+    .waitFor({ timeout: t(8000) })
     .catch(() => undefined)
 }
 const addBtn = () => detail().locator('[data-testid=output-note-add]').first()
@@ -164,16 +149,16 @@ const addIsMenu = async () => (await addBtn().getAttribute('aria-haspopup')) ===
 // the items current. The trigger reports expanded one task after the click (the platform's toggle event).
 const openAddMenu = async () => {
   if ((await addBtn().getAttribute('aria-expanded')) !== 'true') await addBtn().click()
-  await detail().locator('[data-testid=output-note-add][aria-expanded=true]').waitFor({ state: 'attached', timeout: 4000 })
-  await detail().locator('[data-testid=output-note-menu][data-state=in]').waitFor({ state: 'attached', timeout: 4000 })
-  await detail().locator('[data-testid=output-note-selection]').waitFor({ state: 'visible', timeout: 4000 })
+  await detail().locator('[data-testid=output-note-add][aria-expanded=true]').waitFor({ state: 'attached', timeout: t(4000) })
+  await detail().locator('[data-testid=output-note-menu][data-state=in]').waitFor({ state: 'attached', timeout: t(4000) })
+  await detail().locator('[data-testid=output-note-selection]').waitFor({ state: 'visible', timeout: t(4000) })
 }
 const closeAddMenu = async () => {
   if ((await addBtn().getAttribute('aria-expanded')) !== 'true') return
   await page.keyboard.press('Escape')
   // Closed for real: the trigger says so and the retained exit render is gone, so nothing can take focus from the viewport.
-  await detail().locator('[data-testid=output-note-add][aria-expanded=false]').waitFor({ state: 'attached', timeout: 4000 })
-  await detail().locator('[data-testid=output-note-selection]').waitFor({ state: 'detached', timeout: 4000 })
+  await detail().locator('[data-testid=output-note-add][aria-expanded=false]').waitFor({ state: 'attached', timeout: t(4000) })
+  await detail().locator('[data-testid=output-note-selection]').waitFor({ state: 'detached', timeout: t(4000) })
 }
 const addEnabled = async () => {
   if (!(await addIsMenu())) return (await addBtn().getAttribute('aria-disabled')) !== 'true'
@@ -188,21 +173,18 @@ const addNote = async () => {
     await detail().locator('[data-testid=output-note-selection]').click()
   } else await addBtn().click()
 }
-const chooseRegion = async (tool) => {
-  await openAddMenu()
-  await detail().locator(`[data-testid=output-note-region-${tool}]`).click()
-}
 const composer = () => page.locator('[data-testid=output-note-composer]')
-const liveText = async () => clean(await page.locator('[data-testid=output-live], [data-testid=output-live-temp]').allInnerTexts().then((a) => a.join(' ')))
+// In the output pane the surface's one live region is `output-pane-live` (`output-live` is not mounted there).
+const liveText = async () => clean(await page.locator('[data-testid=output-live], [data-testid=output-live-temp], [data-testid=output-pane-live]').allInnerTexts().then((a) => a.join(' ')))
 
 async function typeNote(text) {
-  await composer().waitFor({ state: 'visible', timeout: 4000 })
+  await composer().waitFor({ state: 'visible', timeout: t(4000) })
   const ta = composer().locator('textarea')
   check(await ta.evaluate((el) => document.activeElement === el), 'the composer takes focus in its field')
   check((await composer().locator('label', { hasText: 'Note' }).count()) === 1, 'the composer field is labelled "Note"')
   await ta.fill(text)
   await page.keyboard.press('Control+Enter')
-  await composer().waitFor({ state: 'hidden', timeout: 4000 })
+  await composer().waitFor({ state: 'hidden', timeout: t(4000) })
 }
 /** Select the first occurrence of `needle` in the text of `scope` (a CSS selector). */
 const selectText = (scope, needle) =>
@@ -253,6 +235,32 @@ async function textFlow(label) {
   await page.keyboard.press('Escape')
   await composer().waitFor({ state: 'hidden' })
   check(await addBtn().evaluate((el) => document.activeElement === el), `${label}: Esc closes the composer and focus returns to Add note`)
+  // The hand-back after Esc runs on a timer. A busy or throttled window (CI windows-latest: the composer opened again with
+  // focus on Add note, not in its field) runs it late, after the person has already reopened the composer and started to
+  // type: the late focus must not pull them out of the field. Timers of 100 ms or less are held for 1.5 s here, so the
+  // order (Esc, reopen, the late hand-back) is the same on every machine.
+  await page.locator(src).focus()
+  check(await selectText(src, 'quick brown fox'), `${label}: (late hand-back) selected again`)
+  await page.keyboard.press('Control+Shift+m')
+  await composer().waitFor({ state: 'visible' })
+  await page.evaluate(() => {
+    const real = window.setTimeout.bind(window)
+    window.__realSetTimeout = real
+    window.setTimeout = (cb, ms, ...rest) => real(cb, (ms ?? 0) <= 100 ? 1500 : ms, ...rest)
+  })
+  await page.keyboard.press('Escape')
+  await composer().waitFor({ state: 'hidden' })
+  await page.locator(src).focus()
+  check(await selectText(src, 'quick brown fox'), `${label}: (late hand-back) selected once more`)
+  await page.keyboard.press('Control+Shift+m')
+  await composer().waitFor({ state: 'visible' })
+  await sleep(2000)
+  check(await composer().locator('textarea').evaluate((el) => document.activeElement === el), `${label}: a late hand-back after Esc does not pull focus out of the reopened composer`, await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.getAttribute('data-testid') ?? ''}`))
+  await page.evaluate(() => {
+    window.setTimeout = window.__realSetTimeout
+  })
+  await page.keyboard.press('Escape')
+  await composer().waitFor({ state: 'hidden' })
   // Ctrl+Shift+M from the preview.
   await page.locator(src).focus()
   check(await selectText(src, 'quick brown fox'), `${label}: reselected`)
@@ -261,7 +269,10 @@ async function textFlow(label) {
   check(await until(async () => (await notesOf(await idOfKind('markdown'))).length === 1), `${label}: the note was saved`)
   const n = (await notesOf(await idOfKind('markdown')))[0]
   check(n.anchor.type === 'text' && n.anchor.quote === 'quick brown fox' && n.status === 'open', `${label}: a text anchor with the quote`, JSON.stringify(n.anchor))
-  check(/Note added\./.test(await liveText()), `${label}: "Note added." is spoken`, await liveText())
+  // The note shows in the store (main) as soon as noteAdd writes it; the sentence is spoken when the renderer's await on that
+  // call resumes and React renders it (in the pane, one animation frame later). A slow window (windows-latest, 10 ms after
+  // "the note was saved") can read the region in between, so wait for the speech instead of reading it once.
+  check(await until(async () => /Note added\./.test(await liveText()), 3000), `${label}: "Note added." is spoken`, await liveText())
   const mark = detail().locator('mark.output-note-mark[data-status=open]')
   check(await until(async () => (await mark.count()) >= 1), `${label}: the source view marks the range (open)`)
   const markFacts = await mark.first().evaluate((el) => ({ text: el.textContent, deco: getComputedStyle(el).textDecorationLine, tab: el.tabIndex }))
@@ -313,7 +324,8 @@ async function textFlow(label) {
   await detail().locator('[data-testid=output-note-delete]').first().click()
   await page.locator('[data-testid=output-note-delete-confirm]').click()
   check(await until(async () => (await notesOf(await idOfKind('markdown'))).length === 0), `${label}: Delete asks first, then removes`)
-  check(/No (open )?notes/.test(clean(await detail().innerText())), `${label}: the empty state is plain text`)
+  // The store reports zero notes before the renderer repaints from it, so poll the panel instead of reading it once.
+  check(await until(async () => /No (open )?notes/.test(clean(await detail().innerText())), 5000), `${label}: the empty state is plain text`)
   await noScroll(`${label}: text notes`)
 }
 
@@ -399,23 +411,20 @@ async function regionFlow(label) {
   await clearNotes()
   await show('mermaid')
   const vp = detail().locator('[data-testid=diagram-viewport]').first()
-  await vp.waitFor({ timeout: 30_000 })
+  await vp.waitFor({ timeout: t(30_000) })
   await sleep(500)
-  check(/Mark an area to add a note\./.test(clean(await detail().locator('[data-testid=output-note-hint]').innerText())), `${label}: the hint names an area`)
-  check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: the Off / Box / Circle row is not in the toolbar at rest`)
-  await openAddMenu()
-  const group = detail().locator('[data-testid=output-note-region]')
-  check((await group.getAttribute('role')) === 'group' && (await group.locator('[role=menuitemradio]').count()) === 3, `${label}: "Mark an area" is a group of three radio items in the Add note menu`)
-  check((await group.locator('[data-testid=output-note-region-off]').getAttribute('aria-checked')) === 'true', `${label}: the tool starts Off`)
-  await group.locator('[data-testid=output-note-region-box]').click()
-  check(await until(async () => /Marking: Box/.test(clean(await addBtn().innerText()))), `${label}: Add note says "Marking: Box" while the tool is on`)
-  await openAddMenu()
-  check((await detail().locator('[data-testid=output-note-region-box]').getAttribute('aria-checked')) === 'true', `${label}: the Box tool is checked`)
-  await closeAddMenu()
+  // In the output pane the mark-up strip replaces the Add note "Mark an area" menu (outputs-viewer.md 4.1).
+  const tools = page.locator('[data-testid=output-pane] [data-testid=mark-tools]')
+  await tools.waitFor({ timeout: t(8000) })
+  check((await tools.getAttribute('role')) === 'toolbar' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the pane's mark-up strip is a toolbar of six tools`)
+  check((await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true', `${label}: the tool starts on Select`)
+  check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: no Add note area menu in the pane`)
+  await tools.locator('[data-testid=mark-tool-box]').click()
+  check(await until(async () => (await tools.locator('[data-testid=mark-tool-box]').getAttribute('aria-pressed')) === 'true'), `${label}: the Box tool is pressed`)
   const before = await vp.evaluate((el) => ({ x: el.dataset.x, y: el.dataset.y }))
   await vp.focus()
   await page.keyboard.press('Enter')
-  await page.locator('[data-testid=diagram-viewport] .output-region-shape.draft').first().waitFor({ timeout: 3000 })
+  await page.locator('[data-testid=diagram-viewport] .output-region-shape.draft').first().waitFor({ timeout: t(3000) })
   const box0 = await vp.locator('.output-region-shape.draft').first().evaluate((el) => el.getBoundingClientRect().toJSON())
   for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Shift+ArrowDown')
@@ -439,7 +448,13 @@ async function regionFlow(label) {
   for (let i = 0; i < 60 && !(await coversLabel()); i++) await page.keyboard.press('Shift+ArrowRight')
   check(await coversLabel(), `${label}: the box covers a drawn label before it is confirmed`)
   await page.keyboard.press('Enter')
-  await typeNote('This arrow looks wrong.')
+  // A keyboard-confirmed area becomes the pane's mark draft, and focus moves to its comment field.
+  const draft = page.locator('[data-testid=mark-draft]')
+  await draft.waitFor({ timeout: t(4000) })
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'mark-draft-text', 3000), `${label}: a keyboard mark moves focus to the comment field`)
+  await page.keyboard.type('This arrow looks wrong.')
+  await page.locator('[data-testid=mark-draft-keep]').click()
+  await draft.waitFor({ state: 'detached', timeout: t(4000) })
   const id = await idOfKind('mermaid')
   check(await until(async () => (await notesOf(id)).length === 1), `${label}: the region note was saved`)
   const a = (await notesOf(id))[0].anchor
@@ -447,13 +462,12 @@ async function regionFlow(label) {
   check(await until(async () => (await vp.locator('[data-testid=output-region-pin]').count()) === 1), `${label}: a numbered pin sits on the drawing`)
   check(clean(await vp.locator('[data-testid=output-region-pin]').first().innerText()) === '1', `${label}: the pin number matches the list`)
   await snap(`${label}-diagram`)
-  // Esc order: the tool is still on; Esc on the viewport turns it off.
+  check(clean((await notesOf(id))[0].text) === 'This arrow looks wrong.', `${label}: the comment is the note's text`)
+  // Esc order: the tool is still on; Esc on the viewport turns it back to Select (the pane stays open).
   await vp.focus()
   await page.keyboard.press('Escape')
-  check(await until(async () => !/Marking:/.test(clean(await addBtn().innerText()))), `${label}: Esc turns the area tool off (Add note no longer says Marking)`)
-  await openAddMenu()
-  check((await detail().locator('[data-testid=output-note-region-off]').getAttribute('aria-checked')) === 'true', `${label}: Off is the checked tool after Esc`)
-  await closeAddMenu()
+  check(await until(async () => (await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true'), `${label}: Esc returns to Select`)
+  check((await page.locator('[data-testid=output-pane][data-state=open]').count()) === 1, `${label}: the first Esc does not close the pane`)
   check(!(await running(detail())), `${label}: nothing animates in the detail`, await running(detail()))
   // SVG by pointer drag.
   await clearNotes()
@@ -461,8 +475,8 @@ async function regionFlow(label) {
   const svgVp = detail().locator('[data-testid=diagram-viewport]').first()
   await svgVp.waitFor()
   await sleep(500)
-  await chooseRegion('ellipse')
-  // In the 360 px panel at 1024x640 the drawing sits below the fold of the detail's scroller: bring it on screen first.
+  await page.locator('[data-testid=output-pane] [data-testid=mark-tool-circle]').click()
+  // At 1024x640 the drawing can sit below the fold of the pane's scroller: bring it on screen first.
   await svgVp.scrollIntoViewIfNeeded()
   await sleep(200)
   // The layer covers the drawing itself (a small SVG sits centred in a large viewport), so drag inside it.
@@ -471,10 +485,12 @@ async function regionFlow(label) {
   await page.mouse.down()
   await page.mouse.move(r.left + r.width * 0.5, r.top + r.height * 0.5, { steps: 5 })
   await page.mouse.up()
-  check(await until(addEnabled, 3000), `${label}: a dragged circle enables Add note`)
+  const focusBefore = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)
+  check(await until(async () => (await page.locator('[data-testid=mark-draft]').count()) === 1, 3000), `${label}: a dragged circle makes a mark draft`)
+  check((await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)) === focusBefore, `${label}: a pointer mark does not move focus`)
   check((await svgVp.evaluate((el) => el.dataset.mode)) === 'fit', `${label}: the drag drew instead of panning`)
-  await addNote()
-  await typeNote('Check the logo colour.')
+  await page.locator('[data-testid=mark-draft-text]').fill('Check the logo colour.')
+  await page.locator('[data-testid=mark-draft-keep]').click()
   const sid = await idOfKind('svg')
   const sa = (await until(async () => (await notesOf(sid)).length === 1)) ? (await notesOf(sid))[0].anchor : null
   check(sa?.type === 'region' && sa.shape === 'ellipse', `${label}: ellipse region anchor on an SVG`, JSON.stringify(sa))
@@ -508,7 +524,7 @@ try {
       try {
         await fn(label)
       } catch (e) {
-        check(false, `${label}: ${name} notes`, e.message.split('\n')[0])
+        check(false, `${label}: ${name} notes`, errDetail(e))
       }
     }
   }

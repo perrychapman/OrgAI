@@ -1,15 +1,15 @@
 import { ordinal } from '@shared/view/compactionText'
 import type { AgentInstance, AgentMessage, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
-import { KNOWLEDGE_RECALL_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
-import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
+import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { startCodexToolGateway } from './codexToolGateway'
-import type { ClaudeToolGateway } from './claudeToolGateway'
+import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
   SERVER_REQUEST,
@@ -58,21 +58,22 @@ import {
   type NetworkHost,
   type SpawnRequest
 } from './codexAgents'
-import { SETUP_TOOLS_INSTRUCTIONS, bridgedResultText, harnessToolsFor, isBlockingHarnessTool, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
-import { ContinuationDriver, agentSlots, rootRoleNames, stepActivity } from './continuation'
+import { SETUP_TOOLS_INSTRUCTIONS, bridgedResultText, datum, harnessToolsFor, isBlockingHarnessTool, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
+import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
+import { HOST_CHANGE_LEAD, HOST_NOTICE_LIST_CAP, hostChangeNotice } from './hostConfigNotice'
 import { obligationsFor } from './delegation'
 import { buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
-import { describeTool, isAuthFailure } from './activity'
+import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
 import { WorktreeIntegrator } from './integration'
 import { StaffingBook } from './staffingBook'
-import { recordStaffing } from './staffing'
+import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, isOfferableDirectory, listRules, suggestionLabels } from './permissionRules'
 import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isGitRepo } from './worktrees'
 import { canonicalDeep, isInsideEither, isNetworkPath, isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
 import { lstatSync } from 'node:fs'
@@ -183,8 +184,34 @@ export function offerableByRealPath(dir: string, opts: Parameters<typeof isOffer
 }
 import { tmpdir } from 'node:os'
 import { scrubControlEnv } from './childEnv'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import type { ResolvedMcpServer } from './types'
+import { agentBriefOf } from './spawnCaps'
+
+/** Codex error infos (`codexErrorInfo`) a new try can fix: the connection, the response stream, the server's side. */
+export const CODEX_TRANSIENT_ERROR_INFOS: ReadonlySet<string> = new Set([
+  'httpConnectionFailed',
+  'responseStreamConnectionFailed',
+  'responseStreamDisconnected',
+  'internalServerError',
+  'serverOverloaded',
+  'responseTooManyFailedAttempts'
+])
+
+/**
+ * Provider recovery on Codex (review follow-up 1): whether a failed root turn is one a new try can fix. Transient only
+ * with no error info at all (no cause named) or one of CODEX_TRANSIENT_ERROR_INFOS; every other info is lasting
+ * (spend limits, bioPolicy, contextWindowExceeded, badRequest, unauthorized, sandboxError, and any name added later).
+ * Auth failures and usage limits are decided before this. Pure; reads only the info name, never the provider's text.
+ */
+export function codexFailureTransient(error: { info?: string } | undefined): boolean {
+  const info = error?.info
+  if (!info) return true
+  return CODEX_TRANSIENT_ERROR_INFOS.has(info)
+}
+
+/** Root turn ends with a restart pending but blocked by other turns before the run says so in a warning. */
+export const CODEX_RESTART_WAIT_WARN_TURNS = 3
 
 /**
  * MCP servers without OrgAI's control variables in their env (cli-spec 3.4(3)): plain values go into the `-c
@@ -321,6 +348,13 @@ export function codexModelFor(model: string | undefined): string | undefined {
   return validModelId(m) ? m : undefined
 }
 
+/** Same strings in any order. */
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(b)
+  return a.every((x) => set.has(x))
+}
+
 function userBlock(text: string, images?: ImageAttachment[]): TranscriptBlock {
   return images?.length ? { kind: 'user', text, images } : { kind: 'user', text }
 }
@@ -337,6 +371,8 @@ interface ThreadInfo {
 /** Turns in which one agent may use Codex's built-in multi-agent tools before it fails (the third one fails it). */
 const NATIVE_STRIKE_LIMIT = 3
 const NATIVE_FAIL_ACTIVITY = 'Used native multi-agent tools'
+/** The activity of a report the user stopped one by one (stopAgent), as in the Claude adapter. */
+const STOPPED_ACTIVITY = 'Stopped by you'
 const NATIVE_AGENTS_NOTICE =
   `Harness: Codex's built-in multi-agent tools are not available in OrgAI and their agents do not count. Delegate with spawn_report (role exactly as listed); the harness records only those reports. ${NATIVE_RULE_NOTE}`
 
@@ -350,6 +386,8 @@ const POLICY_UNKNOWN = 'unknown' as const
 
 class CodexSession implements RuntimeSession {
   readonly finished: Promise<void>
+  /** configChanged handles ConfigChange.roles (RuntimeSession.liveRoster): see configChanged. */
+  readonly liveRoster = true
   private server!: CodexServerLike
   private unsubscribers: (() => void)[] = []
   /** The Codex version warning (ORGAI_CODEX_PATH outside the tested range) was shown for this session. */
@@ -357,6 +395,8 @@ class CodexSession implements RuntimeSession {
   private metadataWarned = false
   private toolGateway?: Promise<ClaudeToolGateway>
   private gatewaySecrets: string[] = []
+  /** Env and header values of the MCP servers this session launched with (redact): they may echo in an error. */
+  private mcpSecretValues = new Set<string>()
   private agents = new Map<string, AgentInstance>()
   private threads = new Map<string, ThreadInfo>()
   private agentThread = new Map<string, string>()
@@ -379,6 +419,13 @@ class CodexSession implements RuntimeSession {
   private staffedModel = new Map<string, string>()
   private setupLike: boolean
   private isolation: boolean
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun), read once when the session starts (it
+   * reads the folder's config files): the self-control gate and every thread's instructions use this one value. A
+   * continuation or resume is a new session, so it is read again then; a mid-session trust change applies from the next
+   * session (the gate and the prompts keep agreeing until then).
+   */
+  private cliReads: boolean
   private harness: HarnessTool[] = []
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
@@ -389,6 +436,8 @@ class CodexSession implements RuntimeSession {
   private contextWindows = new Map<string, number>()
   /** Agent id -> compactions of its thread in this session (log wording only; RunManager keeps the run's count). */
   private compactionCounts = new Map<string, number>()
+  /** Consecutive `error` notifications with willRetry the app-server sent without output since (0 = not retrying). */
+  private providerRetryAttempt = 0
   /** Messages the user sent before the root thread existed. */
   private earlySends: { text: string; images?: ImageAttachment[] }[] = []
   /** Rules granted with "allow for this run". */
@@ -437,7 +486,41 @@ class CodexSession implements RuntimeSession {
   private retryableStart?: CodexServerLike
   /** Bridged results that landed while the run was held for the user (interrupt) or for a stopped child, delivered after the user's next message. */
   private heldBridged: { parentId: string; text: string }[] = []
+  /**
+   * Notices about a change the user made in OrgAI (hostConfigChanged) that arrived while the orchestrator was idle: they
+   * never start a turn and come with the next message to the orchestrator (the user's, or a harness message).
+   */
+  private hostNotes: string[] = []
+  /** Where the changes the next restart applies came from: this run's tools, the user's change in OrgAI, or both. */
+  private restartOrigin = { host: false, tool: false }
+  /** Root turn ends in a row with a restart pending while other turns kept it from starting. */
+  private restartWaits = 0
   private mcpRestartPending = false
+  /** MCP servers the running app-server was launched with (enabled, not skipped): callable by every thread until it restarts. */
+  private launchedMcp = new Set<string>()
+  /**
+   * The waiting notice that told the orchestrator removed servers stay reachable until the restart (stillReachable); the
+   * restart's own notice replaces it, so it is taken back if still unsent then.
+   */
+  private reachableNotes: { names: string[]; text: string }[] = []
+  /**
+   * An approved org chart (configChanged roles) left the root thread's developer instructions behind the live roster:
+   * the next restart at idle resumes the root with instructions rebuilt from ctx.roles, then messages the orchestrator.
+   */
+  private rosterRestartPending = false
+  /** Role ids added or changed by roster changes still waiting for that restart (named in the harness message). */
+  private pendingRosterRoles: string[] = []
+  /** threadId -> the developer instructions Codex last received for it (thread/start or thread/resume). */
+  private sentInstructions = new Map<string, string>()
+  /** The root thread's network and harness tool names at thread start (Codex cannot change a thread's dynamic tools). */
+  private rootToolNames?: string[]
+  /** agentId -> its role as it was when its thread started (spawnChildNow), for pinning after an org change. */
+  private startRoles = new Map<string, Role>()
+  /**
+   * Agents whose role an org change rewrote or removed while their thread existed: they keep their start-time definition
+   * (the role snapshot and the instructions they were given) through any later restart. New threads use ctx.roles.
+   */
+  private pinnedAgents = new Set<string>()
   /** Root turn ends so far (completed, failed and interrupted): RootTurnEnd.turnGen. */
   private rootTurnGen = 0
   /** Tool calls the root made this session (any kind, spawns included); a pure direct-answer turn 1 has none. */
@@ -450,6 +533,8 @@ class CodexSession implements RuntimeSession {
   private bindWaiters: (() => void)[] = []
   /** Foreign threads whose turn was already interrupted. */
   private foreignInterrupted = new Set<string>()
+  /** Reports the user stopped one by one (stopAgent) whose interrupted turn is still to complete: agent id -> tell its parent. */
+  private userStopped = new Map<string, boolean>()
   /** Native multi-agent items seen this run (Phase 3 wires it into the run summary). */
   private nativeItems = 0
   /** Strikes per agent: turns in which it used Codex's built-in multi-agent tools. */
@@ -462,6 +547,7 @@ class CodexSession implements RuntimeSession {
   private heldReports = new Map<string, { result: string | undefined; waiting: boolean }>()
   private restarting = false
   private pendingMcpPrefixes: string[] = []
+  private reportChangeWaiters = new Map<string, Set<(reason: 'changed' | 'interrupted') => void>>()
   private closeSignal!: () => void
   private readonly closed: Promise<void>
 
@@ -473,7 +559,9 @@ class CodexSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.setupLike = isSetupLikeRun(ctx.run.kind)
-    this.isolation = !this.setupLike && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
+    // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
+    this.cliReads = !this.setupLike && cliReadsAllowedForRun(ctx.run, ctx.project)
+    this.isolation =!this.setupLike && isolateWritersOn(ctx.project) && isGitRepo(ctx.project.path)
     // Explicit project limits win; otherwise derived from the roles this run actually has (effectiveSubagentLimits).
     const limits = effectiveSubagentLimits({ ...ctx.project, roles: ctx.roles })
     this.staffing = new StaffingBook({
@@ -487,7 +575,8 @@ class CodexSession implements RuntimeSession {
       // The project profile's default pick for an unrequested spawn (spec 4.5); none on a fixed project.
       ...staffingProfileDep(ctx)
     })
-    this.net = new CodexAgentNetwork({ roles: ctx.roles, root, maxDepth: limits.depth, maxConcurrent: limits.concurrency })
+    // `project` is read at each spawn: Project.maxAgentsPerRun can change mid-run (Role.maxConcurrent comes with the live roles).
+    this.net = new CodexAgentNetwork({ roles: ctx.roles, root, maxDepth: limits.depth, maxConcurrent: limits.concurrency, project: () => this.ctx.project, extraAgents: () => this.ctx.spawnCapAgents?.() ?? [], planRefusal: () => this.ctx.planSpawnRefusal?.() })
     this.closed = new Promise((resolve) => (this.closeSignal = resolve))
     this.partial = new ThrottledPartial((agentId, text) => this.emit({ type: 'agent.partial', runId: ctx.run.id, agentId, text }))
 
@@ -537,6 +626,9 @@ class CodexSession implements RuntimeSession {
       get maxAutoContinues() {
         return ctx.maxAutoContinues
       },
+      get planning() {
+        return ctx.run.planning
+      },
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
       updatePlan: (plan) => ctx.updatePlan(plan),
@@ -558,15 +650,27 @@ class CodexSession implements RuntimeSession {
       stopping: () => this.ending || this.restarting,
       orchestratorBusy: () => {
         const r = this.agents.get(ROOT_AGENT_ID)
-        return !!r && r.state !== 'idle' && r.state !== 'done'
+        // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state).
+        return !!r && r.state !== 'idle' && r.state !== 'done' && r.state !== 'error'
       },
       nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const r = this.agents.get(ROOT_AGENT_ID)
+        if (r?.state === 'error') r.state = 'idle'
         this.notifyOrchestrator(text, activity, { summary })
         this.emit({ type: 'run.status', runId: ctx.run.id, status: 'running' })
       },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_AGENT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      ...(ctx.providerRecoveryDelaysMs ? { recoveryDelaysMs: ctx.providerRecoveryDelaysMs } : {}),
+      recoveryDropped: () => {
+        const r = this.agents.get(ROOT_AGENT_ID)
+        if (r && r.state === 'error' && r.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          r.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(r)
+        }
+      }
     })
     this.finished = this.run()
   }
@@ -577,7 +681,8 @@ class CodexSession implements RuntimeSession {
     this.continuation.userMessage()
     // Bridged results held for the user (bridgedFinished): the orchestrator's come with this message, a report's go to it now.
     const held = this.heldBridged.splice(0)
-    const rootNotes = held.filter((h) => h.parentId === ROOT_AGENT_ID).map((h) => h.text)
+    // Notices about the user's own changes in OrgAI that waited for the next message come with it too.
+    const rootNotes = [...held.filter((h) => h.parentId === ROOT_AGENT_ID).map((h) => h.text), ...this.hostNotes.splice(0)]
     this.transcript(ROOT_AGENT_ID, userBlock(text, images))
     this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
     // The transcript entry above is what the user typed; the knowledge block goes only to the model.
@@ -592,7 +697,74 @@ class CodexSession implements RuntimeSession {
     // An interrupted turn waits for the user; no automatic continue until they reply.
     this.continuation.hold()
     this.nativeTag.clear()
+    this.wakeReportWaiters('all', 'interrupted')
     await this.interruptAll()
+  }
+
+  /**
+   * UI overhaul runs:stopAgent: stop one running report and the reports under it. Never the root; false for an unknown,
+   * bridged (no thread here) or ended agent, or when the app-server refuses the interrupt of the target's turn. A
+   * report in a turn gets turn/interrupt (its turn then completes as interrupted and the usual path ends it, "Stopped by
+   * you", its ledger entry and staffing slot closed, branch neither merged nor held); one waiting for its own reports
+   * (no turn) is settled here. The parent is told once with a harness message, so it does not wait for a report that
+   * will not come.
+   */
+  async stopAgent(agentId: string): Promise<boolean> {
+    if (typeof agentId !== 'string' || agentId === ROOT_AGENT_ID || this.ending || !this.server) return false
+    const target = this.agents.get(agentId)
+    if (!target || target.state === 'done' || target.state === 'error') return false
+    const threadOf = (id: string): string | undefined => [...this.threads].find(([, t]) => t.agentId === id)?.[0]
+    if (!threadOf(agentId)) return false
+    const tree: string[] = []
+    const visit = (id: string, depth: number): void => {
+      if (depth > 50 || tree.includes(id)) return
+      for (const a of this.agents.values()) if (a.parentId === id && a.id !== ROOT_AGENT_ID) visit(a.id, depth + 1)
+      tree.push(id)
+    }
+    visit(agentId, 0)
+    for (const id of tree) {
+      const a = this.agents.get(id)
+      if (!a || a.state === 'done' || a.state === 'error') continue
+      const threadId = threadOf(id)
+      if (!threadId) continue
+      const turnId = this.activeTurn.get(threadId)
+      if (turnId) {
+        this.userStopped.set(id, id === agentId)
+        try {
+          await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+        } catch (e) {
+          this.userStopped.delete(id)
+          this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
+          if (id === agentId) return false
+        }
+        continue
+      }
+      // No turn running (waiting for its own reports): nothing to interrupt, so end it here.
+      this.ctx.delegation?.ended(id)
+      this.heldReports.delete(id)
+      this.finishAgent(id)
+      this.wakeReportWaiters(a.parentId ?? ROOT_AGENT_ID, 'changed')
+      a.state = 'done'
+      a.activity = STOPPED_ACTIVITY
+      a.endedAt = Date.now()
+      this.upsert(a)
+      this.noteActivity('report')
+      if (id === agentId) {
+        this.tellParentStopped(a)
+        this.recheckParent(a)
+      }
+    }
+    this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
+    return true
+  }
+
+  /** Tell a stopped report's parent it will not report (the user stopped it), as a harness message. */
+  private tellParentStopped(child: AgentInstance): void {
+    if (this.ending) return
+    const parentId = child.parentId ?? ROOT_AGENT_ID
+    const who = `${child.handle ?? child.roleSlug} (${child.name})`
+    const text = `Harness: ${who} was stopped by the user before it finished, so it sent no report. Carry on without its work, or ask the user how to proceed.`
+    this.deliverTo(parentId, text).catch((e: Error) => this.log('warn', `Could not tell ${this.agents.get(parentId)?.handle ?? parentId} that ${who} was stopped: ${e.message}`))
   }
 
   /** A message from another run's orchestrator. RunManager writes the transcript block, so none is written here. */
@@ -644,7 +816,7 @@ class CodexSession implements RuntimeSession {
     if (this.ctx.bridgedChild) throw new PermissionModeRefusal('Only the run root can change the permission mode.')
     if (this.setupLike) throw new PermissionModeRefusal('This run keeps its own permission mode.')
     if (this.ending || this.ended || !this.rootThreadId || !this.threads.has(this.rootThreadId)) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
-    if (this.restarting || this.mcpRestartPending || this.threadStarts > 0) throw new PermissionModeRefusal('The session is starting a thread or restarting. Try again in a moment.')
+    if (this.restarting || this.mcpRestartPending || this.rosterRestartPending || this.threadStarts > 0) throw new PermissionModeRefusal('The session is starting a thread or restarting. Try again in a moment.')
     if (isTrustRestrictedRun(this.ctx.run) && (mode === 'auto' || mode === 'acceptEdits' || mode === 'bypassPermissions')) {
       throw new PermissionModeRefusal('This run asks before each change, so it cannot use that permission mode.')
     }
@@ -780,7 +952,7 @@ class CodexSession implements RuntimeSession {
     const rootIdle =
       (!this.rootThreadId || !this.activeTurn.has(this.rootThreadId)) && (!root || root.state === 'idle' || root.state === 'done' || root.state === 'error')
     const quiescent =
-      !this.mcpRestartPending && !this.restarting && this.queues.size === 0 && this.threadStarts === 0 && this.earlySends.length === 0 && !this.integrator.hasPendingWork()
+      !this.mcpRestartPending && !this.rosterRestartPending && !this.restarting && this.queues.size === 0 && this.threadStarts === 0 && this.earlySends.length === 0 && this.bridgedLive.size === 0 && !this.integrator.hasPendingWork()
     return {
       rootTurnGen: this.rootTurnGen,
       rootIdle,
@@ -795,6 +967,7 @@ class CodexSession implements RuntimeSession {
     this.ending = true
     this.continuation.dispose()
     this.nativeTag.clear()
+    this.wakeReportWaiters('all', 'interrupted')
     await this.interruptAll()
     this.server?.close()
     if (this.toolGateway) await this.toolGateway.then(gateway => gateway.close(), () => {})
@@ -828,8 +1001,27 @@ class CodexSession implements RuntimeSession {
     this.ctx.emit(this.scrubGateway(e) as RunEvent)
   }
 
+  /** An error text fit for the run log: the connection key, gateway path, MCP env / header values and key-like tokens masked. */
+  private redact(text: string): string {
+    const secrets = [this.ctx.connection?.apiKey ?? '', ...this.gatewaySecrets, ...this.mcpSecretValues]
+    return maskKeyLike(redactSecrets(text, secrets))
+  }
+
+  private noteMcpSecrets(servers: readonly ResolvedMcpServer[]): void {
+    for (const s of servers) {
+      // Only the secret slots: plain env values (paths, flags) would mangle ordinary words in a message.
+      const values = [...(s.spec.secretEnv ?? []).map((k) => s.env?.[k]), ...(s.spec.secretHeaders ?? []).map((k) => s.headers?.[k])]
+      for (const v of values) if (typeof v === 'string' && v.length >= 4) this.mcpSecretValues.add(v)
+    }
+  }
+
+  /**
+   * Every run log line is redacted here (this.redact: connection key, gateway path, MCP secret slot values, key-like
+   * tokens), so an error text a call site passes through (a refused thread/resume, an app-server error, a failed
+   * delivery) never reaches the log raw. Redacting an already redacted text again changes nothing.
+   */
   private log(level: 'info' | 'warn' | 'error', message: string): void {
-    this.emit({ type: 'log', runId: this.ctx.run.id, level, message })
+    this.emit({ type: 'log', runId: this.ctx.run.id, level, message: this.redact(message) })
   }
 
   /** Exec settlement: adapter-internal activity (a listener's throw never breaks the session). */
@@ -863,7 +1055,11 @@ class CodexSession implements RuntimeSession {
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
     const shell = process.platform === 'win32' ? 'powershell' : 'bash'
-    const hit = checks.find((c) => checkSelfControlDenial(c.toolName, c.input, { protectedPaths, pathsUnavailable: unavailable, cwd, shell }))
+    // The run's orgai read allowance (cliReads, opted in for this adapter) bounded by the project folder: `cwd` is the
+    // command's own folder (an approval's cwd), so a report whose worktree is outside the project folder gets none.
+    const hit = checks.find((c) =>
+      checkSelfControlDenial(c.toolName, c.input, { protectedPaths, pathsUnavailable: unavailable, cwd, shell, allowCliReads: this.cliReads, cliReadsFolder: this.ctx.project.path })
+    )
     if (!hit) return false
     this.log('warn', selfControlLogLine(hit.label ?? hit.toolName, this.agents.get(agentId)?.name ?? agentId))
     this.transcript(agentId, { kind: 'system', text: SELF_CONTROL_REFUSAL_TEXT }, { source: 'harness' })
@@ -1017,8 +1213,17 @@ class CodexSession implements RuntimeSession {
    * `agentMessage` deliveries: those carry another agent's words and stay unmarked, like Claude's native SendMessage.
    */
   private notifyOrchestrator(text: string, activity = 'Integrating a report…', opts: { transcript?: boolean; summary?: string; agentMessage?: boolean } = {}): void {
+    // Notices about the user's own changes that waited for the next message ride on a harness message (their rows are
+    // written already); another agent's words stay as they are.
+    const host = opts.agentMessage ? [] : this.hostNotes.splice(0)
+    if (host.length) {
+      // The transcript row keeps the original text (the waiting notices have rows of their own).
+      if (opts.transcript !== false) this.transcript(ROOT_AGENT_ID, { kind: 'system', text: opts.summary ?? text, ...(opts.summary ? { detail: text } : {}) }, { source: 'harness' })
+      opts = { ...opts, transcript: false }
+      text = `${host.join('\n\n')}\n\n---\n${text}`
+    }
     this.sendToRoot(text, activity, opts).catch((e: Error) => {
-      if (e !== ROOT_DROPPED) this.log('warn', `Could not deliver a harness message to the orchestrator: ${e.message}`)
+      if (e !== ROOT_DROPPED) this.log('warn', `Could not deliver a harness message to the orchestrator: ${this.redact(e?.message ?? String(e))}`)
     })
     this.noteActivity('message')
   }
@@ -1093,7 +1298,7 @@ class CodexSession implements RuntimeSession {
     // Constant for the run (RunManager computes it once), so every thread's instructions carry the same index.
     const knowledgeBrief = this.ctx.knowledgeBrief?.()
     // spawnFiles: spawn_report takes `files` (contextPack.ts); only where a pack can be inlined (contextPackRefusal).
-    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, isolation: this.isolation, ...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
+    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
     const { names } = this.toolsFor(role, isRoot)
     const notes = codexToolNotes(names, { renamedPlanTool: names.includes('orgai_update_plan'), nativeRule: !this.nativeAgentsOff })
     const parts = [base]
@@ -1125,7 +1330,9 @@ class CodexSession implements RuntimeSession {
   private async startThread(params: Record<string, unknown>, method: string = METHOD.threadStart): Promise<{ threadId: string; model?: string }> {
     this.threadStarts += 1
     try {
-      return await this.startThreadNow(params, method)
+      const started = await this.startThreadNow(params, method)
+      if (typeof params.developerInstructions === 'string') this.sentInstructions.set(started.threadId, params.developerInstructions)
+      return started
     } finally {
       this.threadStarts -= 1
       if (this.threadStarts === 0) {
@@ -1292,7 +1499,7 @@ class CodexSession implements RuntimeSession {
   private buildLaunch(servers: Parameters<typeof buildLaunchConfig>[1], opts: Parameters<typeof buildLaunchConfig>[2]): LaunchConfig | Promise<LaunchConfig> {
     const connection = this.ctx.connection
     if (connection && !isBuiltinConnectionId(connection.connection) && connection.codexAuth === 'apiKey' && connection.apiKey && connection.openaiBaseUrl) {
-      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey)
+      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
       return this.toolGateway.then(gateway => {
         this.gatewaySecrets = [gateway.baseUrl, new URL(gateway.baseUrl).pathname.slice(1)]
         if (this.ending) { gateway.close(); throw new Error('Session ended.') }
@@ -1322,18 +1529,21 @@ class CodexSession implements RuntimeSession {
   }
 
   /** The run ended because the process died or startup failed. */
-  private fail(message: string): void {
+  private fail(raw: string): void {
     if (this.ended) return
+    // The text also becomes the root's activity and the run's error (run.status), not only a log line.
+    const message = this.redact(raw)
     this.log('error', message)
     this.setState(ROOT_AGENT_ID, 'error', message.slice(0, 80))
     this.endRun(message)
   }
 
-  private endRun(error?: string): void {
+  private endRun(error?: string, paused?: { reason: string }): void {
     if (this.ended) return
     this.ended = true
     this.ending = true
     this.continuation.dispose()
+    this.wakeReportWaiters('all', 'interrupted')
     this.partial.clearAll()
     for (const a of this.agents.values()) {
       if (a.state !== 'done' && a.state !== 'error') {
@@ -1342,7 +1552,9 @@ class CodexSession implements RuntimeSession {
         this.upsert(a)
       }
     }
-    this.emit(error ? { type: 'run.status', runId: this.ctx.run.id, status: 'error', error } : { type: 'run.status', runId: this.ctx.run.id, status: 'finished' })
+    // Paused for the user (never auto-resumed, no pausedUntil): the run waits for their next message.
+    if (paused) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'paused', pauseReason: paused.reason, autoResume: false })
+    else this.emit(error ? { type: 'run.status', runId: this.ctx.run.id, status: 'error', error } : { type: 'run.status', runId: this.ctx.run.id, status: 'finished' })
     this.server?.close()
     if (this.toolGateway) void this.toolGateway.then(gateway => gateway.close(), () => {})
     this.closeSignal()
@@ -1362,9 +1574,11 @@ class CodexSession implements RuntimeSession {
         if (leftover) firstMessage += `\n\n---\n${leftover}`
       }
       const servers = withoutControlEnv(ctx.resolvedMcpServers ? await ctx.resolvedMcpServers() : [])
+      this.noteMcpSecrets(servers)
       const writableRoots = codexWritableRoots(ctx)
       const launch = this.buildLaunch(servers, { ...trustLaunchOpts(ctx), writableRoots })
       this.launch = launch instanceof Promise ? await launch : launch
+      this.noteLaunchedMcp(servers, this.launch)
       this.launchWritableRoots = writableRoots
       for (const s of this.launch.skipped) this.log('warn', `MCP server ${s.name} was skipped: ${s.reason}`)
       for (const line of this.launch.summary) this.log('info', `Codex: ${line}`)
@@ -1378,6 +1592,7 @@ class CodexSession implements RuntimeSession {
 
       const policy = this.policyFor(this.root)
       const params = this.threadParams(this.root, true, ctx.project.path)
+      this.rootToolNames = this.toolsFor(this.root, true).names
       let started: { threadId: string; model?: string } | undefined
       if (ctx.resumeSessionId) {
         try {
@@ -1386,7 +1601,7 @@ class CodexSession implements RuntimeSession {
           void _service
           started = await this.startThread({ threadId: ctx.resumeSessionId, ...resumeParams }, METHOD.threadResume)
         } catch (e) {
-          this.log('warn', `Could not resume Codex thread ${ctx.resumeSessionId} (${(e as Error).message}); starting a new thread.`)
+          this.log('warn', `Could not resume Codex thread ${ctx.resumeSessionId} (${this.redact((e as Error)?.message ?? String(e))}); starting a new thread.`)
           this.transcript(ROOT_AGENT_ID, { kind: 'system', text: 'The earlier Codex conversation could not be resumed; this run starts a new one.' }, { source: 'harness' })
         }
       }
@@ -1438,6 +1653,12 @@ class CodexSession implements RuntimeSession {
       return
     }
     const agent = this.agents.get(agentId)
+    // Output after a retried error is the next successful answer: one `ok` ends the streak.
+    if (this.providerRetryAttempt > 0 && (u.type === 'text' || u.type === 'partial' || u.type === 'thinking' || u.type === 'toolUse' || (u.type === 'turnCompleted' && u.status === 'completed'))) {
+      const attempt = this.providerRetryAttempt
+      this.providerRetryAttempt = 0
+      this.emit({ type: 'provider.retry', runId: this.ctx.run.id, attempt, ok: true })
+    }
     switch (u.type) {
       case 'text':
         if (agent) {
@@ -1543,6 +1764,11 @@ class CodexSession implements RuntimeSession {
           countUsage(agent, 'retries')
           this.upsert(agent)
         }
+        if (u.willRetry) {
+          // The app-server reports neither an attempt number nor a delay: count the retried errors, send no nextTryAt, never the message.
+          this.providerRetryAttempt += 1
+          this.emit({ type: 'provider.retry', runId: this.ctx.run.id, attempt: this.providerRetryAttempt })
+        } else this.providerRetryAttempt = 0
         if (u.usageLimit && !u.willRetry) void this.onUsageLimit()
         return
     }
@@ -1627,6 +1853,7 @@ class CodexSession implements RuntimeSession {
     this.ctx.delegation?.ended(agent.id)
     this.heldReports.delete(agent.id)
     this.finishAgent(agent.id, true)
+    this.wakeReportWaiters(agent.parentId ?? ROOT_AGENT_ID, 'changed')
     if (result) agent.result = result
     agent.state = 'error'
     agent.activity = NATIVE_FAIL_ACTIVITY
@@ -1650,17 +1877,23 @@ class CodexSession implements RuntimeSession {
   private rootTurnCompleted(u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const root = this.agents.get(ROOT_AGENT_ID)
     if (!root) return
+    // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit is an API error; only
+    // a transient one (codexFailureTransient: connection, stream, 5xx, overload) gets a bounded retry.
+    const isAuthError = u.status === 'failed' && isAuthFailure({ text: u.error?.message ?? '', isError: true })
+    const apiError = u.status === 'failed' && !this.limited && !isAuthError
+    const transient = apiError && codexFailureTransient(u.error)
+    const retrying = transient && this.continuation.wouldRecover({ transient: true })
     if (u.status === 'failed' && this.limited) {
       root.state = 'idle'
       root.activity = 'Usage limit reached'
     } else if (u.status === 'failed') {
       root.state = 'error'
-      root.activity = (u.error?.message ?? 'Turn failed').slice(0, 80)
-      this.log('error', `Run turn failed: ${u.error?.message ?? 'unknown error'}`)
+      root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : this.redact(u.error?.message ?? 'Turn failed').slice(0, 80)
+      this.log('error', `Run turn failed: ${u.error?.message ?? 'unknown error'}${retrying ? ' (retrying)' : ''}`)
     } else {
       if (u.result) root.result = u.result
       root.state = 'idle'
-      const reportsRunning = [...this.agents.values()].some((x) => x.id !== ROOT_AGENT_ID && x.state !== 'done' && x.state !== 'error')
+      const reportsRunning = [...this.agents.values()].some((x) => x.id !== ROOT_AGENT_ID && x.state !== 'done' && x.state !== 'error') || this.bridgedLive.size > 0
       root.activity = u.status === 'interrupted' ? 'Interrupted' : reportsRunning ? 'Waiting on reports…' : 'Waiting for you'
     }
     this.upsert(root)
@@ -1669,7 +1902,7 @@ class CodexSession implements RuntimeSession {
     const turnGen = this.rootTurnGen
     const end: RootTurnEnd =
       u.status === 'failed'
-        ? { turnGen, ok: false, errorSubtype: 'failed', isAuthError: isAuthFailure({ text: u.error?.message ?? '', isError: true }) }
+        ? { turnGen, ok: false, errorSubtype: 'failed', isAuthError, ...(apiError ? { apiError: true as const } : {}), ...(retrying ? { retrying: true as const } : {}) }
         : { turnGen, ok: true, ...(u.status === 'interrupted' ? { interrupted: true } : {}) }
     if (this.limited) end.limited = true
     try {
@@ -1680,7 +1913,9 @@ class CodexSession implements RuntimeSession {
     this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'idle' })
     // Only a completed turn may be nudged; a failed or interrupted one is settled at once.
     if (u.status === 'completed') this.continuation.turnEnded(turnGen)
+    else if (apiError) this.continuation.turnFailed(turnGen, { transient })
     else this.continuation.skipTurn(turnGen)
+    this.noteRestartWait()
     if (this.limited && !this.ending) {
       this.log('info', 'Ending the session at the usage limit; it continues when the window resets.')
       void this.stop()
@@ -1690,6 +1925,9 @@ class CodexSession implements RuntimeSession {
   private childTurnCompleted(agentId: string, u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const child = this.agents.get(agentId)
     if (!child) return
+    // A stop that lost the race to a normal end counts for nothing (read once per turn end).
+    const stoppedByUser = this.userStopped.get(agentId)
+    this.userStopped.delete(agentId)
     if (u.status === 'completed' && this.ctx.delegation && !this.ending) {
       this.evaluateChild(child, u.result)
       return
@@ -1698,13 +1936,14 @@ class CodexSession implements RuntimeSession {
     if (u.status !== 'completed') this.ctx.delegation?.ended(agentId)
     this.heldReports.delete(agentId)
     this.finishAgent(agentId, u.status === 'failed')
+    this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
     if (u.result) child.result = u.result
     if (u.status === 'interrupted') {
       child.state = 'done'
-      child.activity = 'Interrupted'
+      child.activity = stoppedByUser === undefined ? 'Interrupted' : STOPPED_ACTIVITY
     } else if (u.status === 'failed') {
       child.state = 'error'
-      child.activity = (u.error?.message ?? 'Failed').slice(0, 80)
+      child.activity = this.redact(u.error?.message ?? 'Failed').slice(0, 80)
     } else {
       child.state = 'done'
       child.activity = 'Reported back'
@@ -1714,10 +1953,11 @@ class CodexSession implements RuntimeSession {
     this.noteActivity('report')
     if (u.status === 'completed') void this.integrator.onSubagentFinished(child.id)
     if (u.status === 'interrupted') {
+      if (stoppedByUser) this.tellParentStopped(child)
       this.recheckParent(child)
       return
     }
-    const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message } : { status: 'completed', result: u.result })
+    const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message === undefined ? undefined : this.redact(u.error.message) } : { status: 'completed', result: u.result })
     this.deliverTo(child.parentId ?? ROOT_AGENT_ID, text).catch((e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`))
     this.recheckParent(child)
   }
@@ -1746,6 +1986,7 @@ class CodexSession implements RuntimeSession {
     this.heldReports.delete(child.id)
     const failed = d.action === 'fail'
     this.finishAgent(child.id, failed)
+    this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
     if (result) child.result = result
     child.state = 'done'
     child.endedAt = Date.now()
@@ -1874,7 +2115,10 @@ class CodexSession implements RuntimeSession {
       const resolved = agentId === ROOT_AGENT_ID ? this.root : this.net.roleOf(agentId)
       // knowledge_recall dedupes per agent, so a thread OrgAI never bound reads as unknown (no agentId), not as the root.
       const unknownCaller = tool.name === KNOWLEDGE_RECALL_TOOL && !this.threads.has(call.threadId)
-      const text = await tool.call(call.arguments, unknownCaller ? {} : resolved ? { agentId, roleId: resolved.id } : { agentId })
+      // read_document and edit_document also get the folder the thread runs in (its worktree when isolated, else the
+      // project folder; the same value the thread was started with), only to resolve a relative path.
+      const cwd = tool.name === READ_DOCUMENT_TOOL || tool.name === EDIT_DOCUMENT_TOOL ? { cwd: this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path } : {}
+      const text = await tool.call(call.arguments, unknownCaller ? {} : resolved ? { agentId, roleId: resolved.id, ...cwd } : { agentId, ...cwd })
       return toolResponse(text, true)
     } catch (e) {
       return toolResponse(`${tool.name} failed: ${(e as Error).message}`, false)
@@ -2019,7 +2263,9 @@ class CodexSession implements RuntimeSession {
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
     // Self-control gate first (cli-spec 3.4(1)): declined without a card before the policy, reference checks and rules.
-    const selfCwd = typeof req.cwd === 'string' && req.cwd && isAbsolute(req.cwd) ? req.cwd : this.ctx.project.path
+    // A missing or relative approval cwd: the agent's worktree (else the project), a relative one resolved against it.
+    const baseCwd = this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path
+    const selfCwd = typeof req.cwd === 'string' && req.cwd ? (isAbsolute(req.cwd) ? req.cwd : resolve(baseCwd, req.cwd)) : baseCwd
     if (this.selfControlDenied(agentId, [{ toolName: process.platform === 'win32' ? 'PowerShell' : 'Bash', input: { command: req.command } }], selfCwd)) {
       return { decision: 'decline' }
     }
@@ -2258,7 +2504,36 @@ class CodexSession implements RuntimeSession {
     },
     spawnBridged: (req) => this.spawnBridged(req),
     bridgedAgents: () => this.bridgedLive.values(),
+    waitForReportChange: (callerId) => this.waitForReportChange(callerId),
     afterSpawn: (callerId, roleId) => this.waitingNoteFor(callerId, roleId)
+  }
+
+  private wakeReportWaiters(parentId: string | 'all', reason: 'changed' | 'interrupted'): void {
+    if (parentId === 'all') {
+      for (const set of this.reportChangeWaiters.values()) for (const fn of set) fn(reason)
+      this.reportChangeWaiters.clear()
+      return
+    }
+    const set = this.reportChangeWaiters.get(parentId)
+    if (!set) return
+    this.reportChangeWaiters.delete(parentId)
+    for (const fn of set) fn(reason)
+  }
+
+  private async waitForReportChange(callerId: string): Promise<'changed' | 'interrupted'> {
+    if (this.ending || this.continuation.isHeld()) return 'interrupted'
+    if (this.net.liveChildren(callerId).length === 0) return 'changed'
+    this.setState(callerId, 'waiting', 'Waiting on reports…')
+    try {
+      return await new Promise<'changed' | 'interrupted'>((resolve) => {
+        let set = this.reportChangeWaiters.get(callerId)
+        if (!set) this.reportChangeWaiters.set(callerId, (set = new Set()))
+        set.add(resolve)
+      })
+    } finally {
+      const a = this.agents.get(callerId)
+      if (a && a.state === 'waiting') this.setState(callerId, 'thinking', 'Thinking…')
+    }
   }
 
   /** Set once the one-report-and-waiting note was given (at most once per run). */
@@ -2364,8 +2639,8 @@ class CodexSession implements RuntimeSession {
         (e) => {
           if (!started) reject(e)
           else {
-            this.log('warn', `Bridged report ${started.handle} ended without a result: ${(e as Error)?.message ?? String(e)}`)
-            this.bridgedFinished({ ...started, ok: false, text: (e as Error)?.message ?? 'It ended without a result.' }, req.role.name)
+            this.log('warn', `Bridged report ${started.handle} ended without a result: ${this.redact((e as Error)?.message ?? String(e))}`)
+            this.bridgedFinished({ ...started, ok: false, text: this.redact((e as Error)?.message ?? 'It ended without a result.') }, req.role.name)
           }
         }
       )
@@ -2384,10 +2659,13 @@ class CodexSession implements RuntimeSession {
     this.lastBridgedEndedAt = Date.now()
     this.net.finish(r.agentId)
     this.noteActivity('report')
-    if (this.ending) return
     const parentId = live?.parentId ?? ROOT_AGENT_ID
-    const text = `Harness: ${bridgedResultText(r, roleName)}`
-    if (r.stopped || this.continuation.isHeld()) {
+    const blocked = r.stopped || this.continuation.isHeld()
+    this.wakeReportWaiters(parentId, blocked ? 'interrupted' : 'changed')
+    if (this.ending) return
+    // The bridge's text (a failed report's error, or a result) came from another run: redact it before any event or log.
+    const text = this.redact(`Harness: ${bridgedResultText(r, roleName)}`)
+    if (blocked) {
       const summary = r.stopped ? `${r.handle} was stopped.` : r.ok ? `${r.handle} reported back.` : `${r.handle} failed.`
       this.heldBridged.push({ parentId, text })
       this.transcript(this.agents.has(parentId) ? parentId : ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
@@ -2414,11 +2692,25 @@ class CodexSession implements RuntimeSession {
     const parent = this.agents.get(req.parentId)
     const parentRole = this.net.roleOf(req.parentId) ?? this.root
     // Run staffing: bind to the plan step and resolve tier / effort before anything is created (cancelled below on failure).
-    const decision = this.staffing.decide({
-      key: req.id,
+    // Project.askBeforeStrongerModel: a result on a stronger model than the role's own waits for the user's answer
+    // (spawn_report is an async tool call); "keep" re-decides on the role's tier. Off: one decide, as before.
+    const parentTier = req.parentId !== ROOT_AGENT_ID ? this.staffing.tierOf(req.parentId) : codexRootTier(this.root, this.rootModelOverride, this.ctx.connection?.tierModels)
+    const decision = await decideWithStrongerGate({
       role: req.role,
-      ...(req.parentId !== ROOT_AGENT_ID ? { parentAgentId: req.parentId } : {}),
-      ...(req.onCall ? { onCall: req.onCall } : {})
+      project: this.ctx.project,
+      ...(parentTier ? { parentTier } : {}),
+      decide: (keepTier) => {
+        const call = keepTier ? { ...req.onCall, tier: keepTier } : req.onCall
+        return this.staffing.decide({
+          key: req.id,
+          role: req.role,
+          ...(req.parentId !== ROOT_AGENT_ID ? { parentAgentId: req.parentId } : {}),
+          ...(call ? { onCall: call } : {})
+        })
+      },
+      cancel: () => this.staffing.cancel(req.id),
+      ask: (card, signal) => this.ctx.requestQuestion({ agentId: ROOT_AGENT_ID, ...card }, { signal }),
+      log: (level, text) => this.log(level, text)
     })
     // The model only when the tier changed, the effort only when the effort changed: an effort-only pick keeps the
     // model the role would run on anyway (its own, or its parent's when it inherits).
@@ -2477,6 +2769,8 @@ class CodexSession implements RuntimeSession {
     let registered = false
     try {
       const params = this.threadParams(req.role, false, cwd, parent?.model, staffed.model)
+      // The definition this thread starts on (taken with its params): an org change later pins it (configChanged roles).
+      this.startRoles.set(req.id, structuredClone(req.role))
       const started = await this.startThread(params)
       this.bindThread(started.threadId, req.id, policy)
       if (staffed.model) this.staffedModel.set(req.id, staffed.model)
@@ -2488,6 +2782,8 @@ class CodexSession implements RuntimeSession {
         handle: req.handle,
         state: 'thinking',
         activity: (req.description ?? req.brief).replace(/\s+/g, ' ').slice(0, 90) || 'Reading the brief…',
+        // AgentInstance.brief: what the parent wrote on spawn_report (before known items or a context pack are added).
+        ...(agentBriefOf(req.brief) ? { brief: agentBriefOf(req.brief) } : {}),
         ...(started.model ?? parent?.model ? { model: started.model ?? parent?.model } : {}),
         ...(worktree ? { worktree } : {})
       })
@@ -2525,6 +2821,7 @@ class CodexSession implements RuntimeSession {
   private async addMcpServer(spec: McpServerSpec): Promise<McpAttachResult> {
     if (!this.ctx.resolvedMcpServers) throw new Error('This run cannot attach MCP servers; the server is available from the next run.')
     this.mcpRestartPending = true
+    this.restartOrigin.tool = true
     this.pendingMcpPrefixes.push(mcpToolPrefix(spec.name))
     this.log('info', `MCP server ${spec.name} will be attached when the agents are idle (Codex reads MCP servers at start-up).`)
     void this.maybeRestartForMcp()
@@ -2538,30 +2835,312 @@ class CodexSession implements RuntimeSession {
    * not in it) and answers 'after-idle'. A skills-only change is 'now': list_skills / load_skill read ctx.skills() at
    * call time. Codex's native skill lock is not redone here: a newly linked skill is not re-locked natively, which
    * only matters for native skills, and those stay locked.
+   *
+   * Roles (an approved org chart, ConfigChange.roles; RunManager already rewrote ctx.roles in place): spawn_report reads
+   * the live roster at call time (CodexAgentNetwork holds ctx.roles itself and the root's Role object), so the next spawn
+   * already uses it and a removed or unknown role is refused at once. Threads that exist keep their start-time
+   * definition (pinRosterAgents). The root thread's developer instructions (its prompt, the reports it lists, the tool
+   * notes) were fixed at thread start: when instructionsFor(root) now differs from what Codex last received, the root
+   * is resumed with the new ones at the next restart at idle (shared with MCP, coalesced) and told once it is in place:
+   * 'after-idle'. When they are the same, 'now'. A change of the root's own tool list (canSpawn flipped) cannot reach a
+   * running thread (Codex fixes dynamic tools at thread/start). RunManager never moves the root's canSpawn mid-run, so
+   * this is a defensive path only: rejected, so the tool says the chart applies from the next run (were ctx.roles moved
+   * anyway, the spawn gate already follows it).
+   * The combined answer is 'after-idle' when any part is.
    */
   private async configChanged(change: ConfigChange): Promise<ConfigChangeResult> {
-    if (!change.mcp) return { availability: 'now' }
-    if (!this.ctx.resolvedMcpServers) throw new Error('This run cannot attach MCP servers; the change applies from the next run.')
-    const live = new Set((this.ctx.mcpServers?.() ?? []).map((s) => s.name))
-    for (const name of change.mcp.upserted) {
-      const prefix = mcpToolPrefix(name)
-      if (live.has(name) && !this.pendingMcpPrefixes.includes(prefix)) this.pendingMcpPrefixes.push(prefix)
+    return this.applyConfigChange(change, 'tool')
+  }
+
+  /**
+   * RuntimeSession.hostConfigChanged: the user changed this run's project in OrgAI (or approved it in another session);
+   * RunManager already moved ctx (project, servers, skills, roles; rosterApplied for roles) as for configChanged, and it
+   * is applied the same way. The orchestrator did not ask, so it is told once, never with a turn of its own:
+   * - 'after-idle' (an MCP change, or a roster change the root's instructions must take): the restart at idle (at once
+   *   when nothing runs) carries the notice; a restart that holds only the user's change keeps it for the next message.
+   * - 'now' (skills: list_skills / load_skill read ctx.skills() at call time; a roster change the root's instructions
+   *   already match): one notice naming the skills and roles in effect, in line while the orchestrator is in a turn,
+   *   else with the next message to it (the user's, or a harness message). A held run keeps it for the user's next message.
+   * Rejects for a setup-like or ending session (the change applies from the next run).
+   */
+  async hostConfigChanged(change: ConfigChange): Promise<ConfigChangeResult> {
+    if (this.setupLike) throw new Error('Setup-like runs do not take project config changes.')
+    if (this.ending || this.ended) throw new Error('The session is ending; the change applies from the next run.')
+    const result = await this.applyConfigChange(change, 'host')
+    if (result.availability === 'after-idle') return result
+    let text: string
+    try {
+      const skills = change.skills
+        ? (this.ctx.skills?.() ?? []).filter((s) => s.roleIds.length).map((s) => ({ name: s.name, roles: this.ctx.roles.filter((r) => s.roleIds.includes(r.id)) }))
+        : undefined
+      const roster = change.roles
+        ? {
+            roles: [...change.roles.added, ...change.roles.changed].map((id) => this.ctx.roles.find((r) => r.id === id)).filter((r): r is Role => !!r && r.reportsTo !== null),
+            removed: change.roles.removed.filter((id) => !this.ctx.roles.some((r) => r.id === id)).map((id) => this.ctx.retiredRoles?.().find((r) => r.id === id)?.name ?? id)
+          }
+        : undefined
+      text = hostChangeNotice({ prefix: 'Harness:', ...(skills ? { skills, skillTool: SKILL_HARNESS_TOOLS.load } : {}), ...(roster ? { roster } : {}) })
+    } catch (e) {
+      this.log('warn', `Could not list the changed configuration for the orchestrator: ${this.redact((e as Error)?.message ?? String(e))}`)
+      text = hostChangeNotice({ prefix: 'Harness:' })
     }
-    this.mcpRestartPending = true
-    this.log('info', 'The MCP configuration changed; Codex is restarted to apply it when the agents are idle.')
-    void this.maybeRestartForMcp()
-    return { availability: 'after-idle' }
+    this.deliverHostNotice(text, 'The user changed the configuration; in effect now')
+    return result
+  }
+
+  /** The orchestrator is in a turn (or one is starting for a message already sent). */
+  private rootBusy(): boolean {
+    const root = this.agents.get(ROOT_AGENT_ID)
+    return (!!this.rootThreadId && this.activeTurn.has(this.rootThreadId)) || (!!root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error')
+  }
+
+  /**
+   * Deliver a notice about the user's own change without starting a turn: a held run keeps it for the user's next
+   * message, a busy orchestrator reads it in line, an idle one gets it with the next message to it. True when it waits.
+   */
+  private deliverHostNotice(text: string, summary: string): boolean {
+    if (this.continuation.isHeld()) {
+      this.heldBridged.push({ parentId: ROOT_AGENT_ID, text })
+      this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
+      return true
+    }
+    if (this.rootBusy()) {
+      // Steer only (review M1): sendToThread falls back to turn/start when the steer fails or no turn is running, which
+      // would start a turn of its own. Not steerable: the notice waits for the next message to the orchestrator.
+      this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
+      this.noteActivity('message')
+      void this.steerRootWithHostNotice(text)
+      return false
+    }
+    this.hostNotes.push(text)
+    this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
+    this.log('info', 'The user changed the configuration while the orchestrator was idle; it is told with the next message.')
+    return true
+  }
+
+  /**
+   * Put a host notice into the root's running turn with turn/steer, in the root thread's FIFO (so a turn/start queued
+   * before it has its id by then). Never turn/start: with no running root turn, or when the steer is refused, the
+   * notice waits in hostNotes for the next message to the orchestrator (or, once the run is held, the user's next message).
+   */
+  private steerRootWithHostNotice(text: string): Promise<void> {
+    const threadId = this.rootThreadId
+    const wait = (): void => {
+      if (this.ending) return
+      if (this.continuation.isHeld()) this.heldBridged.push({ parentId: ROOT_AGENT_ID, text })
+      else this.hostNotes.push(text)
+    }
+    if (!threadId) {
+      wait()
+      return Promise.resolve()
+    }
+    return this.serialized(threadId, async () => {
+      const turnId = this.activeTurn.get(threadId)
+      if (turnId && !this.ending && !this.continuation.isHeld()) {
+        try {
+          await this.server.request(METHOD.turnSteer, { threadId, input: userInput(text), expectedTurnId: turnId })
+          return
+        } catch (e) {
+          this.log('info', `Could not steer the running turn with the configuration change (${this.redact((e as Error)?.message ?? String(e))}); it is told with the next message.`)
+        }
+      }
+      wait()
+    }).catch((e: unknown) => {
+      this.log('warn', `Could not deliver the configuration change notice: ${this.redact((e as Error)?.message ?? String(e))}`)
+      wait()
+    })
+  }
+
+  /** configChanged's work for the tool path and the host path (`origin`, which the restart notice names). */
+  private async applyConfigChange(change: ConfigChange, origin: 'tool' | 'host'): Promise<ConfigChangeResult> {
+    let after = false
+    if (change.roles) after = this.rosterChanged(change.roles) || after
+    if (change.mcp) {
+      if (!this.ctx.resolvedMcpServers) throw new Error('This run cannot attach MCP servers; the change applies from the next run.')
+      const live = new Set((this.ctx.mcpServers?.() ?? []).map((s) => s.name))
+      for (const name of change.mcp.upserted) {
+        const prefix = mcpToolPrefix(name)
+        if (live.has(name) && !this.pendingMcpPrefixes.includes(prefix)) this.pendingMcpPrefixes.push(prefix)
+      }
+      this.mcpRestartPending = true
+      this.log('info', 'The MCP configuration changed; Codex is restarted to apply it when the agents are idle.')
+      after = true
+      this.stillReachable(change.mcp, origin)
+    }
+    if (after) {
+      this.restartOrigin[origin] = true
+      void this.maybeRestartForMcp()
+    }
+    return { availability: after ? 'after-idle' : 'now' }
+  }
+
+  /** Record which MCP servers the app-server being started runs (enabled and not skipped by buildLaunchConfig). */
+  private noteLaunchedMcp(servers: readonly ResolvedMcpServer[], launch: LaunchConfig): void {
+    const skipped = new Set(launch.skipped.map((s) => s.name))
+    this.launchedMcp = new Set(servers.filter((s) => s.spec.enabled && !skipped.has(s.spec.name)).map((s) => s.spec.name))
+  }
+
+  /**
+   * An MCP change removed or switched off servers the running app-server has. Codex runs MCP tools inside its app-server:
+   * the app-server protocol (0.167.0 typings) sends OrgAI no request before a native MCP tool call runs (its server
+   * requests are command / file / permission approvals, OrgAI's own dynamic tools, user input and MCP elicitations an
+   * MCP server starts; item/started is a notification), and thread/settings/update has no MCP or tool fields. So OrgAI
+   * cannot refuse such a call before the restart at idle, and says so plainly: a run warning, and for the user's change
+   * a notice to the orchestrator (never a turn of its own) asking it not to call them. Codex does not enforce per-role
+   * grants either (review M6), so an ungrant changes nothing here before or after the restart.
+   */
+  private stillReachable(mcp: NonNullable<ConfigChange['mcp']>, origin: 'tool' | 'host'): void {
+    let liveEnabled: Set<string>
+    try {
+      liveEnabled = new Set((this.ctx.mcpServers?.() ?? []).filter((s) => s.enabled).map((s) => s.name))
+    } catch {
+      liveEnabled = new Set()
+    }
+    const names = [...new Set([...mcp.removed, ...mcp.upserted])].filter((n) => this.launchedMcp.has(n) && !liveEnabled.has(n))
+    if (!names.length) return
+    const list = names.slice(0, HOST_NOTICE_LIST_CAP).join(', ') + (names.length > HOST_NOTICE_LIST_CAP ? `, and ${names.length - HOST_NOTICE_LIST_CAP} more` : '')
+    this.log(
+      'warn',
+      `MCP server${names.length === 1 ? '' : 's'} ${list} ${names.length === 1 ? 'was' : 'were'} removed or turned off, but ${names.length === 1 ? 'stays' : 'stay'} reachable to every agent of this run until Codex restarts when the agents are idle: Codex runs MCP tools itself and gives OrgAI no point to refuse a call before it runs.`
+    )
+    if (origin !== 'host') return
+    const text = hostChangeNotice({ prefix: 'Harness:', reachableUntilRestart: names })
+    this.reachableNotes.push({ names: [...names], text })
+    this.deliverHostNotice(text, `MCP server${names.length === 1 ? '' : 's'} ${list} removed; reachable until Codex restarts`)
+  }
+
+  /** configChanged's roles part. True when the root must be brought in line at the next restart ('after-idle'). Throws when it cannot. */
+  private rosterChanged(roles: NonNullable<ConfigChange['roles']>): boolean {
+    if (this.setupLike) throw new Error('This run keeps its own roles; the org chart applies from the next run.')
+    const toolNames = this.toolsFor(this.root, true).names
+    // Defensive: RunManager keeps the root's canSpawn as the run started, so this only fires on a caller that did not.
+    if (this.rootToolNames && !sameList(toolNames, this.rootToolNames)) {
+      throw new Error("the orchestrator's own tools would change, which a running Codex thread cannot take")
+    }
+    this.pinRosterAgents([...roles.changed, ...roles.removed])
+    for (const id of [...roles.added, ...roles.changed]) if (!this.pendingRosterRoles.includes(id)) this.pendingRosterRoles.push(id)
+    if (!this.rootInstructionsStale()) {
+      // Nothing the root was told moved: in effect now. An earlier change's pending refresh still sends its message
+      // (maybeRestartForMcp skips the restart itself once the root is in line).
+      if (!this.rosterRestartPending) this.pendingRosterRoles = []
+      this.log('info', 'The org chart changed; new reports use it now.')
+      return false
+    }
+    this.rosterRestartPending = true
+    this.log('info', "The org chart changed; the orchestrator's instructions are updated when the agents are idle (Codex restart).")
+    return true
+  }
+
+  /** The root thread's developer instructions differ from what instructionsFor builds from the live roster now. */
+  private rootInstructionsStale(): boolean {
+    if (!this.rootThreadId) return false // the root thread starts with the live roster
+    const sent = this.sentInstructions.get(this.rootThreadId)
+    return sent === undefined || sent !== this.instructionsFor(this.root, true)
+  }
+
+  /** Threads of these roles that exist now keep their start-time definition (never the root). */
+  private pinRosterAgents(roleIds: string[]): void {
+    const ids = new Set(roleIds)
+    for (const info of this.threads.values()) {
+      if (info.agentId === ROOT_AGENT_ID) continue
+      const roleId = this.startRoles.get(info.agentId)?.id ?? this.agents.get(info.agentId)?.roleId
+      if (roleId && ids.has(roleId)) this.pinnedAgents.add(info.agentId)
+    }
+  }
+
+  /** The role a thread is resumed with after a restart: a pinned agent's start-time snapshot, else the live one. */
+  private resumeRoleOf(agentId: string): Role {
+    if (agentId === ROOT_AGENT_ID) return this.root
+    const pinned = this.pinnedAgents.has(agentId) ? this.startRoles.get(agentId) : undefined
+    if (pinned) {
+      // Grants still follow the live role (grant changes reach running agents); nothing else moves. Both are taken from
+      // the live role as they are, absent included: a full ungrant deletes the field, and the pin must never restore it.
+      const live = this.net.roleOf(agentId)
+      const role: Role = { ...pinned }
+      delete role.mcpServers
+      delete role.skills
+      if (live?.mcpServers) role.mcpServers = [...live.mcpServers]
+      if (live?.skills) role.skills = [...live.skills]
+      return role
+    }
+    return this.net.roleOf(agentId) ?? this.root
+  }
+
+  /** The harness message once a roster refresh is in place, or '' when none was pending. */
+  private rosterNotice(ids: string[]): string {
+    const names = ids
+      .map((id) => this.ctx.roles.find((r) => r.id === id))
+      .filter((r): r is Role => !!r && r.reportsTo !== null)
+      .map((r) => datum(r.name, 60))
+    return `Harness: the org chart change is in place now: your instructions list the roles as they are in this run.${names.length ? ` You can delegate to ${names.join(', ')}.` : ''}`
+  }
+
+  /** Where the pending restart's changes came from; reset, since the restart about to run takes them all. */
+  private takeRestartOrigin(): { host: boolean; tool: boolean } {
+    const origin = this.restartOrigin
+    this.restartOrigin = { host: false, tool: false }
+    this.restartWaits = 0
+    // A change of the run's own with no recorded origin (an older caller) counts as the run's.
+    return origin.host || origin.tool ? origin : { host: false, tool: true }
+  }
+
+  /**
+   * The message after a restart (or a roster refresh that needed none). The run's own change was promised a message, so
+   * it starts a turn when the orchestrator is idle; while the run is held for the user it waits for their next message
+   * (review fix: it used to start a turn against the interrupt). The user's change alone (hostConfigChanged) never starts
+   * a turn (deliverHostNotice). Returns true when the notice waits.
+   */
+  private deliverRestartNotice(text: string, activity: string, origin: { host: boolean; tool: boolean }): boolean {
+    const body = origin.host ? text.replace(/^Harness: /, `Harness: ${HOST_CHANGE_LEAD}${origin.tool ? ' This message also covers changes approved in this run.' : ''} `) : text
+    const summary = origin.host ? 'The user changed the configuration; in effect now' : 'Configuration change in effect'
+    if (origin.host && !origin.tool) return this.deliverHostNotice(body, summary)
+    if (this.continuation.isHeld()) {
+      this.heldBridged.push({ parentId: ROOT_AGENT_ID, text: body })
+      this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: body }, { source: 'harness' })
+      return true
+    }
+    this.notifyOrchestrator(body, activity)
+    return false
+  }
+
+  /**
+   * A root turn ended with a restart pending that other turns (reports still working) keep from starting: count it and,
+   * after a few, say so in the run log rather than wait silently (the Claude adapter's noteRestartWait).
+   */
+  private noteRestartWait(): void {
+    if (!(this.mcpRestartPending || this.rosterRestartPending) || this.restarting || this.activeTurn.size === 0) {
+      if (!(this.mcpRestartPending || this.rosterRestartPending)) this.restartWaits = 0
+      return
+    }
+    this.restartWaits += 1
+    const n = this.restartWaits
+    if (n === CODEX_RESTART_WAIT_WARN_TURNS || (n > CODEX_RESTART_WAIT_WARN_TURNS && (n - CODEX_RESTART_WAIT_WARN_TURNS) % 5 === 0)) {
+      this.log('warn', `An approved configuration change has waited ${n} turns for Codex to restart (reports are still working). It reaches the agents once no agent is in a turn.`)
+    }
   }
 
   private async maybeRestartForMcp(): Promise<void> {
-    if (!this.mcpRestartPending || this.restarting || this.ending || this.activeTurn.size > 0) return
+    if (!(this.mcpRestartPending || this.rosterRestartPending) || this.restarting || this.ending || this.activeTurn.size > 0) return
+    // A roster-only restart that an earlier restart already covered (the root was resumed with the live roster): no
+    // restart, just the message the tool promised.
+    if (!this.mcpRestartPending && !this.rootInstructionsStale()) {
+      this.rosterRestartPending = false
+      const origin = this.takeRestartOrigin()
+      this.deliverRestartNotice(this.rosterNotice(this.pendingRosterRoles.splice(0)), 'Reading the new org chart…', origin)
+      return
+    }
+    const mcpRestart = this.mcpRestartPending
+    const rosterRestart = this.rosterRestartPending
+    const origin = this.takeRestartOrigin()
     this.restarting = true
     this.mcpRestartPending = false
+    this.rosterRestartPending = false
     this.noteActivity('restart')
     // End session can land during any await below. stop() / endRun() close whatever `this.server` is at that moment,
     // so a server this restart created after that would never be closed: check `ending` before creating one, and close
     // the one we made when the run ended while it started (review round 2).
     let created: CodexServerLike | undefined
+    let notified = false
     const abandon = (): void => {
       this.restarting = false
       if (created) {
@@ -2570,7 +3149,9 @@ class CodexSession implements RuntimeSession {
       }
     }
     try {
-      const servers = withoutControlEnv(await this.ctx.resolvedMcpServers!())
+      // A roster-only restart of a run without resolvedMcpServers relaunches with what the run started with: none.
+      const servers = withoutControlEnv(this.ctx.resolvedMcpServers ? await this.ctx.resolvedMcpServers() : [])
+      this.noteMcpSecrets(servers)
       if (this.ending) return abandon()
       const writableRoots = codexWritableRoots(this.ctx)
       const launch = await this.buildLaunch(servers, {
@@ -2583,6 +3164,7 @@ class CodexSession implements RuntimeSession {
       await Promise.race([old.exited, new Promise((r) => setTimeout(r, EXIT_WAIT_MS))])
       if (this.ending) return abandon()
       this.launch = launch
+      this.noteLaunchedMcp(servers, launch)
       this.launchWritableRoots = writableRoots
       this.workspaceTemp = undefined
       await this.startServer(launch, (server) => {
@@ -2593,39 +3175,99 @@ class CodexSession implements RuntimeSession {
       if (this.ending) return abandon()
       this.readWorkspaceTempAtLaunch(this.server)
       for (const [threadId, info] of this.threads) {
-        const role = this.net.roleOf(info.agentId) ?? this.root
+        // A thread whose role an org change rewrote or removed keeps its start-time definition (resumeRoleOf); the root
+        // and every other thread are resumed from the live roster.
+        const role = this.resumeRoleOf(info.agentId)
         const wt = this.integrator.worktreeOf(info.agentId)
         // threadParams re-derives the policy (mode and reference folders read now); the thread keeps the new one.
         const { dynamicTools: _t, serviceName: _s, ...resume } = this.threadParams(role, info.agentId === ROOT_AGENT_ID, wt?.path ?? this.ctx.project.path, undefined, this.staffedModel.get(info.agentId))
         void _t
         void _s
+        const pinnedText = this.pinnedAgents.has(info.agentId) ? this.sentInstructions.get(threadId) : undefined
+        if (pinnedText !== undefined) resume.developerInstructions = pinnedText
         info.policy = this.policyFor(role)
         try {
           await this.startThread({ threadId, ...resume }, METHOD.threadResume)
         } catch (e) {
           if (info.agentId === ROOT_AGENT_ID) throw e
-          this.log('warn', `Could not resume the thread of ${this.agents.get(info.agentId)?.name ?? info.agentId}: ${(e as Error).message}`)
+          this.log('warn', `Could not resume the thread of ${this.agents.get(info.agentId)?.name ?? info.agentId}: ${this.redact((e as Error)?.message ?? String(e))}`)
           this.setState(info.agentId, 'error', 'Lost its session in a restart')
         }
       }
       this.activeTurn.clear()
-      const prefixes = this.pendingMcpPrefixes.splice(0)
+      // The removed servers are gone now: a "still reachable until the restart" notice nobody read yet is out of date, and
+      // this restart's notice says what is in place.
+      // A note whose server this app-server was launched with is still true (the removal landed after the server list was
+      // read): the unsent ones are merged into one fresh notice naming only those servers, and one more restart is due.
+      let stillLaunched = false
+      if (this.reachableNotes.length) {
+        const notes = this.reachableNotes.splice(0)
+        const kept = new Set<string>()
+        for (const note of notes) {
+          const live = note.names.filter((n) => this.launchedMcp.has(n))
+          if (live.length) stillLaunched = true
+          const unsent = this.hostNotes.includes(note.text) || this.heldBridged.some((m) => m.text === note.text)
+          this.hostNotes = this.hostNotes.filter((t) => t !== note.text)
+          this.heldBridged = this.heldBridged.filter((m) => m.text !== note.text)
+          if (unsent) for (const n of live) kept.add(n)
+        }
+        if (kept.size) {
+          const names = [...kept]
+          const text = hostChangeNotice({ prefix: 'Harness:', reachableUntilRestart: names })
+          this.reachableNotes.push({ names, text })
+          const list = names.slice(0, HOST_NOTICE_LIST_CAP).join(', ') + (names.length > HOST_NOTICE_LIST_CAP ? `, and ${names.length - HOST_NOTICE_LIST_CAP} more` : '')
+          this.deliverHostNotice(text, `MCP server${names.length === 1 ? '' : 's'} ${list} removed; reachable until Codex restarts`)
+        }
+        if (stillLaunched) {
+          this.mcpRestartPending = true
+          this.restartOrigin.host = true
+        }
+      }
       this.log('info', `Codex restarted with ${servers.filter((s) => s.spec.enabled).length} MCP server(s).`)
-      this.notifyOrchestrator(
-        prefixes.length
-          ? `Harness: the MCP server${prefixes.length === 1 ? '' : 's'} you requested ${prefixes.length === 1 ? 'is' : 'are'} connected now. Tool names start with ${prefixes.join(' and ')}. Calls may still ask the user for permission.`
-          : 'Harness: the MCP configuration change is in place now. Tools of servers that were disabled or removed are gone.',
-        'Using a new MCP server…'
-      )
+      // One harness message for everything this restart brought in (MCP and / or the roster).
+      const parts: string[] = []
+      if (mcpRestart) {
+        const prefixes = this.pendingMcpPrefixes.splice(0)
+        const whose = origin.tool ? ' you requested' : ''
+        parts.push(
+          prefixes.length
+            ? `Harness: the MCP server${prefixes.length === 1 ? '' : 's'}${whose} ${prefixes.length === 1 ? 'is' : 'are'} connected now. Tool names start with ${prefixes.join(' and ')}. Calls may still ask the user for permission.`
+            : stillLaunched
+              ? 'Harness: the MCP configuration change is in place now.'
+              : 'Harness: the MCP configuration change is in place now. Tools of servers that were disabled or removed are gone.'
+        )
+      }
+      // The root was resumed with instructions built from the live roster just now. A roster change that landed during
+      // this restart is either already in them (told now) or still stale (rosterRestartPending stays for the next one).
+      if ((rosterRestart || this.rosterRestartPending) && !this.rootInstructionsStale()) {
+        this.rosterRestartPending = false
+        parts.push(this.rosterNotice(this.pendingRosterRoles.splice(0)))
+      }
+      // A held run, or a restart for the user's change alone, starts no turn: the notice waits (deliverRestartNotice).
+      notified = parts.length > 0 && !this.deliverRestartNotice(parts.join('\n\n'), mcpRestart ? 'Using a new MCP server…' : 'Reading the new org chart…', origin)
     } catch (e) {
       // stop() closed the new server while it started: the run is ending, not failing.
       if (this.ending) return abandon()
       this.restarting = false
-      this.fail(`Could not restart Codex to attach the MCP server: ${(e as Error).message}`)
+      const why = this.redact((e as Error)?.message ?? String(e))
+      if (origin.host && !origin.tool) {
+        // Only the user's own change in OrgAI asked for this restart (review M3): a desktop save must not fail the run.
+        // The old app-server is gone, so the session ends paused and waits for the user (no automatic resume: nothing
+        // was going to start a turn, as on Claude).
+        this.log('warn', `Could not restart Codex to apply the change you made in OrgAI: ${why}. The run is paused until you continue it.`)
+        this.transcript(ROOT_AGENT_ID, { kind: 'system', text: 'The session could not be restarted after the change you made in OrgAI. The run is paused.', detail: why }, { source: 'harness' })
+        this.setState(ROOT_AGENT_ID, 'idle', 'Paused')
+        this.endRun(undefined, { reason: 'The session could not be restarted after the change you made in OrgAI. Your change could not be applied to this session; the run waits for your next message.' })
+        return
+      }
+      this.fail(`Could not restart Codex to ${mcpRestart ? 'attach the MCP server' : 'apply the org chart change'}: ${why}`)
       return
     }
     this.restarting = false
     this.noteActivity('restart')
+    // A change that arrived while this restart ran is not lost: the root turn the message starts ends in
+    // maybeRestartForMcp (turnCompleted); with no message there is no turn, so check now.
+    if ((!notified || this.reachableNotes.length > 0) && (this.mcpRestartPending || this.rosterRestartPending)) void this.maybeRestartForMcp()
   }
 }
 

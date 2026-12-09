@@ -28,7 +28,7 @@ const META: Record<string, { name: string; icon: typeof Bot; hint: string }> = {
 }
 
 const DISCONNECTED: Record<string, string> = {
-  anthropic: 'Signed out of OrgAI. Your Claude Code login on this machine is unchanged.',
+  anthropic: 'Signed out. Your Claude Code login is unchanged.',
   openai: 'Signed out. Connect again to use OpenAI models.'
 }
 
@@ -37,7 +37,7 @@ const statusWord = (state: ConnectionInfo['status']['state']): string =>
 
 const errText = (e: unknown): string => appSecretReason(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
 
-export default function ConnectionCard({ info }: { info: ConnectionInfo }): ReactElement {
+export default function ConnectionCard({ info, embedded }: { info: ConnectionInfo; embedded?: boolean }): ReactElement {
   const id = info.connection.id
   const meta = META[id]
   const setInfo = useAppStore((s) => s.setConnectionInfo)
@@ -45,8 +45,10 @@ export default function ConnectionCard({ info }: { info: ConnectionInfo }): Reac
   const models = useAppStore((s) => s.models[id])
   const modelsError = useAppStore((s) => s.modelsError[id])
   // Collapsed by default, connected or not: a provider the user did not ask about stays one line with a Connect
-  // button. Opens by itself only when something is wrong or a sign-in is pending.
-  const [open, setOpen] = useState(info.status.state === 'error' || info.status.state === 'connecting')
+  // button. Opens by itself only when something is wrong or a sign-in is pending. In the AI providers detail panel
+  // (`embedded`) the card is always open and has no collapse button.
+  const [openState, setOpen] = useState(info.status.state === 'error' || info.status.state === 'connecting')
+  const open = embedded || openState
   const card = useRef<HTMLElement>(null)
   const focusOnOpen = useRef(false)
   const [busy, setBusy] = useState<null | 'refresh' | 'connect'>(null)
@@ -219,7 +221,7 @@ export default function ConnectionCard({ info }: { info: ConnectionInfo }): Reac
           onClick={() => void refresh()}
           testId="connection-refresh"
         />
-        <IconButton icon={open ? ChevronDown : ChevronRight} label={open ? `Collapse ${meta.name}` : `Expand ${meta.name}`} size="sm" expanded={open} onClick={() => setOpen((v) => !v)} />
+        {!embedded && <IconButton icon={open ? ChevronDown : ChevronRight} label={open ? `Collapse ${meta.name}` : `Expand ${meta.name}`} size="sm" expanded={open} onClick={() => setOpen((v) => !v)} />}
       </header>
       {(isDefault || connected) && (
         <div className="card-sec conn-default">
@@ -403,7 +405,7 @@ function AnthropicAuth({
           </Button>
         )}
       </div>
-      {connected && <More>OrgAI stops using this connection. Your Claude Code login on this machine is not changed.</More>}
+      {connected && <More>Your Claude Code login is not changed.</More>}
     </div>
   )
 }
@@ -482,7 +484,7 @@ function OpenAIAuth({
           onChange={(kind) => void onSaveProbe({ ...conn, auth: kind === 'apiKey' ? { kind: 'apiKey', envVar: envVar || 'OPENAI_API_KEY' } : { kind: 'chatgpt' } })}
         />
       </div>
-      {!isKey && <p className="muted">Uses your ChatGPT plan through Codex. No API key needed.</p>}
+      {!isKey && <p className="muted">Uses your ChatGPT plan. No API key needed.</p>}
       {isKey ? (
         <>
           <div className="field">
@@ -505,7 +507,7 @@ function OpenAIAuth({
           <div className="conn-actions">
             {connected ? <Button onClick={() => void onDisconnect()}>Sign out of OrgAI</Button> : <Button variant="primary" loading={busy} onClick={() => void onConnect()}>Connect</Button>}
           </div>
-          {connected && <More>OrgAI stops using this connection. The environment variable is not changed.</More>}
+          {connected && <More>The environment variable is not changed.</More>}
         </>
       ) : connected ? (
         <>
@@ -559,7 +561,7 @@ function OpenAIAuth({
               )}
             </div>
           )}
-          {signing && method === 'browser' && <p className="muted">Finish signing in in your browser. This page updates when you are done.</p>}
+          {signing && method === 'browser' && <p className="muted">Finish signing in in your browser.</p>}
           {error && (
             <Banner tone="danger" onDismiss={() => setError(null)}>
               {error}

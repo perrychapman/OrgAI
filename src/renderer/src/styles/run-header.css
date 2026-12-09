@@ -1,0 +1,339 @@
+/* ---------- Run header chips (UI overhaul Run board): RunMeta, FinishedList, DoneGroupNode ----------
+   RunMeta draws the run's facts as chips: status (dot and word), model, cost, time, files, then the rest. The line never
+   cuts a chip: RunMeta folds what does not fit into the "more" menu (useMetaFold), so the container-query rules in
+   layout.css, outputs.css and run.css that used to drop single chips are switched off here. Tokens only. */
+
+.run-meta {
+  gap: var(--space-2);
+  /* The "more" button's popover is in the top layer; only the chips are clipped. */
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+.run-meta > .run-meta-item,
+.run-meta > .run-meta-wrap > .run-meta-item,
+.frame-toolbar-float > .run-meta-status {
+  box-sizing: border-box;
+  min-height: var(--space-6);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+.run-meta > .run-meta-wrap {
+  display: contents;
+}
+/* A note that reads as a sentence (the team files pointer) is not a chip. */
+.run-meta > .run-meta-wrap > .team-files-pointer {
+  border-radius: var(--radius-md);
+  font-weight: var(--weight-regular);
+}
+.run-meta > button.run-meta-item:hover {
+  background: color-mix(in oklab, var(--text-primary) 7%, transparent);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.run-meta > button.run-meta-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Status: dot and word, in the canvas drawer (canvas-drawer.css). The word is always there; colour only agrees with it. */
+.frame-toolbar-float > .run-meta-status {
+  gap: var(--space-1h);
+  color: var(--text-primary);
+}
+/* A long word ("Stopped at its budget limit") ends in an ellipsis; the full word is the chip's title. */
+.frame-toolbar-float > .run-meta-item.run-meta-status {
+  max-width: calc(var(--space-16) * 3);
+}
+.run-meta-status-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The details line lives in the conversation dock's header (.side-run-details) and the conversation stage's strip
+   (.run-stage-details), each a block as wide as its column: the line's width never depends on its chips (the fold relies
+   on that). The run details popover lists the same chips (variant list, canvas-drawer.css). */
+.run-meta[data-variant='line'] {
+  min-width: 0;
+}
+/* Two rows of chips in a ~370 px dock before anything folds; useMetaFold reads overflow downwards (data-rows). Tabular
+   figures keep the ticking wall time's width, so the 1 s tick does not wake the fold. */
+.run-meta[data-rows='2'] {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+  max-height: calc(2 * var(--space-6) + var(--space-1));
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+/* The list (Run details popover): every chip is a row with its label; nothing folds. */
+.run-meta[data-variant='list'] > .run-meta-item,
+.run-meta[data-variant='list'] > .run-meta-wrap > .run-meta-item {
+  justify-content: flex-start;
+  min-height: var(--control-sm);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-weight: var(--weight-regular);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.run-meta[data-variant='list'] > button.run-meta-item {
+  color: var(--text-primary);
+}
+.run-meta[data-variant='list'] > .run-meta-item.run-meta-scheduled {
+  max-width: none;
+}
+.run-meta-key {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.run-meta-key::after {
+  content: ':';
+}
+.run-status-dot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--text-tertiary);
+}
+.run-meta-status[data-tone='working'] {
+  color: var(--working-text);
+  border-color: var(--working);
+  background: var(--working-soft);
+}
+.run-meta-status[data-tone='working'] .run-status-dot {
+  background: var(--working);
+}
+.run-meta-status[data-tone='waiting'] {
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+}
+.run-meta-status[data-tone='waiting'] .run-status-dot {
+  background: var(--warning);
+}
+.run-meta-status[data-tone='done'] {
+  color: var(--success-text);
+}
+.run-meta-status[data-tone='done'] .run-status-dot {
+  background: var(--success);
+}
+.run-meta-status[data-tone='failed'] {
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.run-meta-status[data-tone='failed'] .run-status-dot {
+  background: var(--danger);
+}
+.run-meta-status[data-tone='idle'] .run-status-dot {
+  background: var(--info);
+}
+/* The pulse ring needs the dot positioned; motion.css stops it for reduced motion and Pause motion. */
+
+/* The model: truncates, the exact id is in the title and read by screen readers. */
+.run-meta-model-name {
+  min-width: 0;
+  max-width: calc(var(--space-16) * 3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-meta-model {
+  min-width: 0;
+}
+.run-meta > .run-meta-cost .cost {
+  color: inherit;
+}
+.run-meta-permission[data-tone='warning'],
+.run-meta-permission[data-tone='danger'] {
+  border-color: currentColor;
+}
+
+/* Chips that used to drop in a narrow frame now fold (layout.css, outputs.css, run.css container rules). */
+@container frame (max-width: 760px) {
+  .run-meta > .run-meta-started,
+  .run-meta > .run-meta-auto {
+    display: inline-flex;
+  }
+}
+@container frame (max-width: 420px) {
+  .run-meta > .run-meta-cost,
+  .run-meta > .run-meta-wall,
+  .run-meta > .run-meta-sessions,
+  .run-meta > .run-meta-agents,
+  .run-meta > .run-meta-staffing,
+  .run-meta > .run-meta-recorded,
+  .run-meta > .run-meta-outputs {
+    display: inline-flex;
+  }
+  .run-meta > .run-meta-scheduled {
+    max-width: 34ch;
+  }
+}
+@container frame (max-width: 340px) {
+  .run-meta {
+    visibility: visible;
+  }
+}
+/* Under 1100 px of window the files chip kept only icon and count (outputs.css); the word costs little now. */
+@media (max-width: 1099px) {
+  .run-meta > .run-meta-outputs .run-meta-outputs-label {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+  }
+}
+/* RunMeta measures the line right after it changes data-folded, data-compact and data-squeeze, and reads widths in the same
+   task. Under reduced motion global.css gives every element a 0.01 ms transition duration, and with the default
+   transition-property (all) and interpolate-size that animates width, max-width and margin for a frame: the line was
+   measured mid-transition, so a chip that did not fit read as fitting (found with the permission chip at 1024 px).
+   Nothing in the line transitions a size, so none may. */
+.run-meta,
+.run-meta *,
+.run-meta *::before,
+.run-meta *::after {
+  transition-property: none;
+}
+/* The permission mode never folds. When even status, mode and cost do not fit, RunMeta sets data-compact: the chip keeps
+   its icon and tone, and the words stay in the accessible name and the title (visually hidden, not removed). */
+.run-meta > .run-meta-permission[data-compact='true'] .run-meta-permission-text {
+  max-width: 0;
+  margin-inline-start: calc(var(--space-1) * -1);
+  overflow: hidden;
+}
+/* Folded chips (set by RunMeta before paint). Same specificity as the rules above and last, so it wins. */
+.run-meta > [data-folded='true'],
+.run-meta > .run-meta-more[hidden] {
+  display: none;
+}
+
+.run-meta-more {
+  flex: none;
+  display: inline-flex;
+  margin-left: auto;
+}
+.run-meta-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--space-6);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+}
+/* The count never changes the button's width: a sub-pixel difference between "4" and "5" decided whether a chip fit
+   and made the fold flip between two answers (React error 185). */
+.run-meta-more-count {
+  display: inline-block;
+  min-width: 2ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.run-meta-more-btn:hover {
+  background: color-mix(in oklab, var(--text-primary) 7%, transparent);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.run-meta-more-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.run-meta-more-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: calc(var(--space-16) * 3);
+  max-width: calc(var(--space-16) * 6);
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  font-size: var(--text-small);
+}
+.run-meta-more-item,
+.run-meta-more-text {
+  display: block;
+  width: 100%;
+  padding: var(--space-1h) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.run-meta-more-item {
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.run-meta-more-item:hover {
+  background: color-mix(in oklab, var(--text-primary) 8%, transparent);
+}
+.run-meta-more-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* Forced colours drop backgrounds, so the status dot would vanish (and every tone with it): it keeps a solid mark in the
+   text colour; the word beside it always says the state. */
+@media (forced-colors: active) {
+  .run-meta-status[data-tone] .run-status-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+/* ---------- Engagement runs: serif titles and coral accents (the run view root carries data-kind) ---------- */
+.run-view[data-kind='engagement'] .run-meta-steps,
+.run-view[data-kind='engagement'] .run-meta-recorded {
+  border-color: var(--eng-line);
+}
+
+/* The selected card on an engagement run: the coral ring (run.css draws it in the accent; the rule in canvas-chrome.css
+   only reached the React Flow wrapper, which has no border). Same ring width as run.css, so the shape cue is unchanged. */
+.run-view[data-kind='engagement'] .agent-node[data-style='card'].selected {
+  border-color: var(--eng);
+  background: linear-gradient(var(--eng-soft), var(--eng-soft)), var(--glass-strong, var(--canvas-node-bg));
+  box-shadow: 0 0 0 3px var(--eng-line), var(--elev-2);
+}
+
+/* ---------- Finished list (side panel) and folded "done" groups: same glass family ---------- */
+.finished-row {
+  background: var(--glass);
+  border-color: var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.finished-row:hover {
+  background: color-mix(in oklab, var(--text-primary) 6%, var(--glass));
+  border-color: var(--border-strong);
+}
+.finished-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.finished-head {
+  font-weight: var(--weight-semibold);
+}
+.done-group .done-count i {
+  background: var(--success);
+}
+.done-group .done-failed {
+  color: var(--danger-text);
+}

@@ -17,11 +17,14 @@ import {
   permissionLocation,
   REFERENCE_EFFECT,
   permissionOffer,
+  autoDenialReason,
+  AUTO_DENIED_MAX,
   referenceEffect,
   referenceLocation,
   ruleChip,
   ruleInfo,
   ruleSubject,
+  projectScopeSentence,
   rulesApplyInMode,
   scopeCopy
 } from './permissionCopy'
@@ -79,6 +82,28 @@ describe('referenceLocation', () => {
     expect(permissionOffer({ referenceFolder: '/mnt/ref', suggestions })).toMatchObject({ referenceFolder: '/mnt/ref', canScope: false, showRuleChips: false, showSettingsLink: false })
     expect(permissionOffer({ suggestions })).toMatchObject({ referenceFolder: undefined, canScope: true, showRuleChips: true, showSettingsLink: true })
     expect(permissionOffer({ referenceFolder: '  ', suggestions }).canScope).toBe(true)
+  })
+  it('offers Allow once and Deny only for an auto mode denial, with or without maxScope or suggestions', () => {
+    const suggestions = [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Read' }] }]
+    const autoModeDenial = { reason: 'Auto mode blocked this: "no force push"' }
+    expect(permissionOffer({ autoModeDenial, suggestions })).toMatchObject({ autoDenied: autoModeDenial.reason, canScope: false, showRuleChips: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial, suggestions, maxScope: 'once' } as never)).toMatchObject({ canScope: false, showRuleChips: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial })).toMatchObject({ canScope: false, showSettingsLink: false })
+    expect(permissionOffer({ autoModeDenial: { reason: '  ' }, suggestions })).toMatchObject({ autoDenied: undefined, canScope: true, showSettingsLink: true })
+  })
+})
+
+describe('autoDenialReason', () => {
+  it('returns plain one-paragraph text, capped', () => {
+    expect(autoDenialReason(undefined)).toBeUndefined()
+    expect(autoDenialReason({ reason: 5 })).toBeUndefined()
+    expect(autoDenialReason({ reason: 'a\n\n  b\tc ' })).toBe('a b c')
+    const long = autoDenialReason({ reason: 'x'.repeat(900) }) as string
+    expect(long).toHaveLength(AUTO_DENIED_MAX)
+    expect(long.endsWith('…')).toBe(true)
+  })
+  it('keeps markup and links as inert text', () => {
+    expect(autoDenialReason({ reason: '<b>hi</b> [x](http://e.com)' })).toBe('<b>hi</b> [x](http://e.com)')
   })
 })
 
@@ -212,16 +237,24 @@ describe('scopeCopy', () => {
     )
     expect(c.session).toBe('Allow for session: auto-accepts file edits, allows edits and reads in /home/me/shared-lib and stops asking for the command "git status" and every WebSearch call until you end this session.')
     expect(c.project).toBe(
-      "Always allow for project: switches this project to Auto-accept edits, adds /home/me/shared-lib to this project's allowed folders and stops asking for the command \"git status\" and every WebSearch call in this project."
+      "Always allow for project: switches this project to Edit freely, ask for commands, adds /home/me/shared-lib to this project's allowed folders and stops asking for the command \"git status\" and every WebSearch call in this project."
     )
   })
   it('names a server-level MCP rule as every tool of the server', () => {
     expect(scopeCopy([rules('mcp__github')], 'auto').project).toBe('Always allow for project: stops asking for every github tool in this project.')
   })
-  it('switches the mode only from Ask for everything risky', () => {
+  it('switches the mode only from Ask before risky actions', () => {
     const mode: PermissionSuggestion = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
-    expect(scopeCopy([mode], 'auto').project).toBe('Always allow for project: the same as Allow for session; nothing is saved for later runs.')
-    expect(scopeCopy([mode], 'default').project).toBe('Always allow for project: switches this project to Auto-accept edits.')
+    // No project sentence at all (the card drops the button) rather than "saves nothing ... works like Allow for session".
+    const auto = scopeCopy([mode], 'auto')
+    expect(auto.project).toBeUndefined()
+    expect(auto.session).toBe('Allow for session: auto-accepts file edits until you end this session.')
+    expect(JSON.stringify(auto)).not.toContain('saves nothing')
+    expect(scopeCopy([mode], 'default').project).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
+    // An unknown mode (real project missing from the store) keeps the button with wording that promises no save; virtual projects pass no flag.
+    expect(scopeCopy([mode], undefined, true).project).toBe("Always allow for project: may switch this project's permission mode.")
+    expect(scopeCopy([mode], undefined).project).toBeUndefined()
+    expect(scopeCopy([mode], 'auto', true).project).toBeUndefined()
   })
   it('ignores deny rules and malformed entries', () => {
     const deny: PermissionSuggestion = { type: 'addRules', behavior: 'deny', destination: 'session', rules: [{ toolName: 'Bash' }] }
@@ -340,5 +373,23 @@ describe('allowed folders', () => {
     expect(droppedFolders(['/a', '/a'], ['/a'])).toEqual([])
     expect(droppedFolders(['rel'], undefined)).toEqual(['rel'])
     expect(droppedFolderNotice('rel')).toBe("rel was not saved: must be an absolute folder, not a drive root, not OrgAI's data folder, not the working folder or a folder inside or containing it, and not the same folder as one already listed.")
+  })
+})
+
+describe('projectScopeSentence', () => {
+  const mode: PermissionSuggestion = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
+  it('is the scopeCopy project sentence when the mode is known', () => {
+    expect(projectScopeSentence([rules('Bash(npm test:*)')], 'auto')).toBe(scopeCopy([rules('Bash(npm test:*)')], 'auto').project)
+    expect(projectScopeSentence([mode], 'default')).toBe('Always allow for project: switches this project to Edit freely, ask for commands.')
+    expect(projectScopeSentence([mode], 'acceptEdits')).toBeUndefined()
+  })
+  it('words the mode switch as a maybe when the mode is unknown', () => {
+    expect(projectScopeSentence([mode])).toBe('Always allow for project: may switch this project to Edit freely, ask for commands.')
+    expect(projectScopeSentence([mode, rules('Bash(npm test:*)')])).toContain('may switch this project to Edit freely')
+  })
+  it('keeps a rule sentence exact when the mode is unknown and is absent without anything to save', () => {
+    expect(projectScopeSentence([rules('Bash(npm test:*)')])).toBe('Always allow for project: stops asking for "npm test" commands in this project.')
+    expect(projectScopeSentence(undefined)).toBeUndefined()
+    expect(projectScopeSentence([{ type: 'setMode', mode: 'plan', destination: 'session' }])).toBeUndefined()
   })
 })

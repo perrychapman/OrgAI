@@ -244,7 +244,7 @@ export default function UsageTrends({ projectId }: { projectId: string }): React
             compact
             icon={ChartColumn}
             title="No runs in this range"
-            description="Usage appears here once a run has spent tokens. Try another range."
+            description="Try another range."
             testId="trends-empty"
           />
         ) : (
@@ -358,7 +358,7 @@ function TrendsBody({
         </div>
         {metric === 'cost' && points.some((p) => p.runs > 0 && p.costUnknownRuns > 0) && (
           <p className="trends-note" data-testid="trends-hatch-note">
-            Hatched: some runs have no known price, so the cost of that {unit} is a minimum (or unknown).
+            Hatched: some runs have no known price, so that {unit}’s cost is a minimum or unknown.
           </p>
         )}
         <details className="trends-details">

@@ -402,7 +402,7 @@ describe('bootOrgAIHost', () => {
     await h.runs.stopAll({ reason: 'quit' })
   })
 
-  it('a non-forced stop (a stop request) ends a run that only waits on the user, written as cut by the app before the release', async () => {
+  it('a non-forced stop (a stop request) ends a run that is idle (it only awaits a reply), written as cut by the app before the release', async () => {
     const own = fakeOwnership()
     const h = boot({ ownership: own, hostKind: 'inproc' })
     const atRelease: (RunSummary | null)[] = []
@@ -430,8 +430,8 @@ describe('bootOrgAIHost', () => {
     await expect(h.dispatcher.invokeRpc('host.stop', [{}], ctx)).resolves.toEqual({ stopping: true })
     await h.shutdown.released()
     expect(own.release).toHaveBeenCalledTimes(1)
-    // Ended before the data folder was given up, as a quit ends it: by the app, while waiting, continuable.
-    expect(atRelease[0]).toMatchObject({ endedBy: 'app', endedWithApp: true, endedWhile: 'waiting' })
+    // Ended before the data folder was given up, as a quit ends it: by the app, while idle, continuable.
+    expect(atRelease[0]).toMatchObject({ endedBy: 'app', endedWithApp: true, endedWhile: 'idle' })
     expect(['finished', 'error']).toContain(atRelease[0]?.status)
     expect(h.runs.liveRunCount()).toBe(0)
   }, 30_000)
@@ -496,5 +496,78 @@ describe('bootOrgAIHost', () => {
     boot()
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(spawned).toEqual([])
+  })
+})
+
+describe('startFinishedCopiesSweep', () => {
+  it('runs the sweep once on the desktop host and logs what it removed', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const sweep = vi.fn(async () => ['a', 'b'])
+    const log = vi.fn()
+    await startFinishedCopiesSweep('desktop', { sweepFinishedCopies: sweep }, log)
+    expect(sweep).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  it('never sweeps on a host that does not own the repository', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const sweep = vi.fn(async () => [] as string[])
+    const merged = vi.fn(async () => ({ copies: 1, folders: 0, foldersWithGit: 0 }))
+    await startFinishedCopiesSweep('inproc', { sweepFinishedCopies: sweep, sweepMergedCopies: merged }, vi.fn())
+    expect(sweep).not.toHaveBeenCalled()
+    expect(merged).not.toHaveBeenCalled()
+  })
+
+  it('runs the merged-copies sweep once on the desktop host after the retention sweep and logs a count', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const order: string[] = []
+    const sweep = vi.fn(async () => {
+      order.push('retention')
+      return [] as string[]
+    })
+    const merged = vi.fn(async () => {
+      order.push('merged')
+      return { copies: 3, folders: 2, foldersWithGit: 1 }
+    })
+    const log = vi.fn()
+    await startFinishedCopiesSweep('desktop', { sweepFinishedCopies: sweep, sweepMergedCopies: merged }, log)
+    expect(order).toEqual(['retention', 'merged'])
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0][0]).toContain('3 merged copy(ies)')
+    expect(log.mock.calls[0][0]).toContain('2 empty folder(s)')
+  })
+
+  it('logs nothing when the merged-copies sweep found nothing, and a failure of it is logged, not thrown', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const none = vi.fn(async () => ({ copies: 0, folders: 0, foldersWithGit: 0 }))
+    const quiet = vi.fn()
+    await startFinishedCopiesSweep('desktop', { sweepFinishedCopies: async () => [], sweepMergedCopies: none }, quiet)
+    expect(quiet).not.toHaveBeenCalled()
+    const log = vi.fn()
+    const failing = async (): Promise<{ copies: number; folders: number; foldersWithGit: number }> => {
+      throw new Error('merged boom')
+    }
+    await expect(startFinishedCopiesSweep('desktop', { sweepFinishedCopies: async () => [], sweepMergedCopies: failing }, log)).resolves.toBeUndefined()
+    expect(log.mock.calls[0][0]).toContain('merged boom')
+  })
+
+  it('a failing retention sweep does not stop the merged-copies sweep', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const merged = vi.fn(async () => ({ copies: 0, folders: 0, foldersWithGit: 0 }))
+    const failing = async (): Promise<string[]> => {
+      throw new Error('boom')
+    }
+    await startFinishedCopiesSweep('desktop', { sweepFinishedCopies: failing, sweepMergedCopies: merged }, vi.fn())
+    expect(merged).toHaveBeenCalledTimes(1)
+  })
+
+  it('catches and logs a failure instead of throwing', async () => {
+    const { startFinishedCopiesSweep } = await import('./bootstrap')
+    const log = vi.fn()
+    const failing = async (): Promise<string[]> => {
+      throw new Error('boom')
+    }
+    await expect(startFinishedCopiesSweep('desktop', { sweepFinishedCopies: failing }, log)).resolves.toBeUndefined()
+    expect(log.mock.calls[0][0]).toContain('boom')
   })
 })

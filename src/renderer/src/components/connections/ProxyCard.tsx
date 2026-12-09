@@ -41,9 +41,12 @@ export default function ProxyCard({
   focusToken,
   onFocused,
   onRemoved,
-  existingNames
+  existingNames,
+  embedded
 }: {
   info: ConnectionInfo
+  /** Shown in the AI providers detail panel: always open, no collapse button. */
+  embedded?: boolean
   open: boolean
   onToggle: () => void
   /** Set to this card's id by the panel to move focus to the card's name once (after Add). */
@@ -324,7 +327,7 @@ export default function ProxyCard({
             Connect
           </Button>
         )}
-        <IconButton icon={open ? ChevronDown : ChevronRight} label={open ? `Collapse ${name}` : `Expand ${name}`} size="sm" expanded={open} onClick={onToggle} testId="proxy-toggle" />
+        {!embedded && <IconButton icon={open ? ChevronDown : ChevronRight} label={open ? `Collapse ${name}` : `Expand ${name}`} size="sm" expanded={open} onClick={onToggle} testId="proxy-toggle" />}
       </header>
       {open && (
         <>
@@ -368,13 +371,13 @@ export default function ProxyCard({
           <div className="card-sec">
             <div className="conn-auth">
               <ProxyFields prefix={`pc-${id}`} values={values} errors={showErrors ? errors : {}} onChange={(p) => setValues((v) => ({ ...v, ...p }))} />
-              <Checkbox checked={values.litellmFeatures} onChange={(litellmFeatures) => setValues((v) => ({ ...v, litellmFeatures }))} label="Use LiteLLM reporting" description="The key must have access to LiteLLM reports and will be sent to the reporting endpoints. Prices or spend may be unavailable." testId="proxy-litellm-features" />
+              <Checkbox checked={values.litellmFeatures} onChange={(litellmFeatures) => setValues((v) => ({ ...v, litellmFeatures }))} label="Use LiteLLM reporting" description="The key is sent to the reporting endpoints and needs access to reports." testId="proxy-litellm-features" />
               <div className="field">
                 <label id={`pc-${id}-key-label`}>API key</label>
                 <SecretField
                   name={`API key for ${name}`}
                   state={conn.hasApiKey ? 'set' : 'notSet'}
-                  hint="Stored encrypted on this machine. It is never shown again."
+                  hint="Encrypted on this computer. Never shown again."
                   onSave={async (v) => {
                     setInfo(await window.orgai.connections.setSecret({ id, apiKey: v }))
                     setNotice('Key saved. Test and connect to apply.')
@@ -393,7 +396,7 @@ export default function ProxyCard({
               )}
               {blocked && (
                 <p className="field-msg warn" id={removeReasonId} data-testid="proxy-remove-reason">
-                  {name} is used by: {usedByText(usedBy)}. Move those projects to another connection first (Project settings &gt; General &gt; Connection); OrgAI will not remove it while they use it.
+                  {name} is used by: {usedByText(usedBy)}. Move those projects to another connection first (Project settings &gt; General &gt; Connection).
                 </p>
               )}
               <div className="conn-actions">

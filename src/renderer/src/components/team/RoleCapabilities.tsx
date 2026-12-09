@@ -1,40 +1,46 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Pencil, TriangleAlert } from 'lucide-react'
-import type { McpMutationResult, McpServerInfo, Project, Role, ToolName } from '@shared/types'
-import { TOOL_CATALOG, TOOL_HINTS } from '@shared/types'
+import type { McpMutationResult, McpServerInfo, Project, Role } from '@shared/types'
+import { TOOL_CATALOG } from '@shared/types'
 import RoleServices from '../connectors/RoleServices'
 import RoleSkills from '../skills/RoleSkills'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { Checkbox } from '../ui/Checkbox'
 import { Icon } from '../ui/Icon'
 import { useAppStore } from '../../store/useAppStore'
+import { expectInspectorSave, reportLiveRuns } from '../../store/liveChangeStore'
+import { LiveChangeNote } from '../LiveChangeNote'
 import { cleanIpcError } from '../../lib/ipcError'
-import { grantServerRoles, grantedServers, revokePlan, toolsSummaryParts } from '../../lib/roleCapabilities'
+import { inferAction, serverReach } from '../../lib/liveRunChange'
+import { cannotEditFiles, grantServerRoles, grantedServers, revokePlan, roleSkillSplit, roleUseChips } from '../../lib/roleCapabilities'
+import { resolveGroups, summaryParts, summarySentence } from '../../lib/toolGroups'
 import { perProjectState } from '../mcp/mcpHelpers'
 import { CapabilityGroup, type CapabilityKind } from './CapabilityBlock'
 import { CapabilityChooser, type ChooserActions } from './CapabilityChooser'
+import RoleToolGroups from './RoleToolGroups'
 
-/** Tools that change files or run commands keep a warning style in the editor. */
-const ELEVATED_TOOLS: readonly ToolName[] = ['Edit', 'Write', 'Bash', 'NotebookEdit']
-
-/** "Read, Glob, Grep + Bash, Edit": elevated tools are named and set in the warning colour. */
+/** "Can read files, change files and run commands.": elevated phrases carry the warning colour and an icon plus the words. */
 function ToolsSummary({ tools }: { tools: readonly string[] }): ReactElement {
-  if (tools.length === 0) return <>No tools</>
-  const { base, elevated, more } = toolsSummaryParts(tools, TOOL_CATALOG)
-  const tail = elevated.length + (more > 0 ? 1 : 0)
+  const groups = resolveGroups(TOOL_CATALOG, tools)
+  const parts = summaryParts(groups, tools)
+  if (parts.length === 0) return <>{summarySentence(groups, tools)}</>
   return (
     <>
-      {base.join(', ')}
-      {tail > 0 && (base.length > 0 ? ' + ' : '')}
-      {elevated.map((t, i) => (
-        <span key={t} className="role-tool-elevated-text">
-          {i > 0 ? ', ' : ''}
-          {t}
+      Can{' '}
+      {parts.map((p, i) => (
+        <span key={p.text}>
+          {i === 0 ? '' : i === parts.length - 1 ? ' and ' : ', '}
+          {p.elevated ? (
+            <span className="role-tool-elevated-text">
+              <Icon icon={TriangleAlert} size="xs" />{p.text}
+            </span>
+          ) : (
+            p.text
+          )}
         </span>
       ))}
-      {more > 0 && `${elevated.length > 0 ? ', ' : ''}${more} more`}
+      .
     </>
   )
 }
@@ -107,19 +113,21 @@ export default function RoleCapabilities({
     return () => window.clearTimeout(t)
   }, [focusId, servers, project])
 
+  const serversNow = useRef<McpServerInfo[] | null>(null)
+  serversNow.current = servers
+  const surface = `role:${role.id}` as const
   const applyResult = useCallback(
     (r: McpMutationResult): void => {
       seq.current++
+      const before = serversNow.current
       setServers(r.servers)
       setConnError(null)
       replaceProject(r.project)
+      reportLiveRuns(r.project.id, surface, r.liveRuns, inferAction(before ? before.map((s) => serverReach(s.spec)) : null, r.servers.map((s) => serverReach(s.spec))), 'connections')
     },
-    [replaceProject]
+    [replaceProject, surface]
   )
 
-  const toggleTool = (t: ToolName): void => {
-    onChange({ tools: role.tools.includes(t) ? role.tools.filter((x) => x !== t) : [...role.tools, t] })
-  }
 
   const revoke = (info: McpServerInfo): void => {
     setConnError(null)
@@ -129,6 +137,8 @@ export default function RoleCapabilities({
       .then((r) => {
         applyResult(r)
         if (plan.roleMcpServers !== undefined) {
+          // This role save has its own run.liveChange event; it reports here, under Connections, not in the org chart note.
+          expectInspectorSave(project.id, surface, 'connections')
           const next = plan.roleMcpServers
           updateRoles(project.id, (roles) => roles.map((x) => (x.id === role.id ? { ...x, mcpServers: next } : x)))
         }
@@ -147,68 +157,68 @@ export default function RoleCapabilities({
       applyResult(await window.orgai.mcp.linkLibrary({ projectId: project.id, libraryId, roles: [role.slug], enabled: true }))
     },
     applyResult,
-    grantSkill: (skillId) => {
-      updateRoles(project.id, (roles) =>
-        roles.map((x) => (x.id === role.id && !(x.skills ?? []).includes(skillId) ? { ...x, skills: [...(x.skills ?? []), skillId] } : x))
-      )
+    // Through the skills call (not the org chart save) so the result says what reached the live runs.
+    grantSkill: async (skillId) => {
+      const list = await window.orgai.skills.list(project.id)
+      const info = list.find((i) => i.spec.id === skillId)
+      if (!info || info.grantedTo.includes(role.id)) return
+      const result = await window.orgai.skills.update({ projectId: project.id, skillId, roleIds: [...info.grantedTo, role.id] })
+      replaceProject(result.project)
+      reportLiveRuns(result.project.id, surface, result.liveRuns, { kind: 'grant', name: info.spec.name }, 'skills')
     }
   }
 
   const waitingForValues = grantedServers(servers ?? [], role).filter((s) => s.spec.libraryId && perProjectState(s).missingCount > 0)
 
-  const ask = onAskAssistant
-  const askFor = (scope: CapabilityKind): (() => void) | undefined =>
-    ask
-      ? () => {
-          setChooser(null)
-          ask(scope)
-        }
-      : undefined
+  const chips = roleUseChips({
+    // The Tools sentence below already names the tool groups; the chips carry only services and skills.
+    toolGroupLabels: [],
+    services: grantedServers(servers ?? [], role).map((s) => s.spec.name),
+    skills: roleSkillSplit(project.skills ?? [], role).granted.map((s) => s.name)
+  })
+
+  // onAskAssistant stays in the props (RoleInspector passes it) but the phase 2 panel has no "Ask the Team assistant" links.
+  void onAskAssistant
 
   return (
     <section ref={root} className="stack-3 role-capabilities" aria-labelledby="role-capabilities-title" data-testid="role-capabilities">
-      <h3 className="side-section-title role-capabilities-title" id="role-capabilities-title">
-        What it can use
-      </h3>
+      <div className="ri-head">
+        <h3 className="side-section-title role-capabilities-title" id="role-capabilities-title">
+          What it can use
+        </h3>
+        {/* The Tools row below has the one Edit button; a second one in the header did the same thing. */}
+      </div>
+      {(chips.length > 0 || cannotEditFiles(role.tools)) && (
+        <ul className="ri-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">
+          {chips.map((c, i) => (
+            <li key={`${c.kind}:${c.label}:${i}`} className="ri-chip" data-kind={c.kind}>
+              {c.label}
+            </li>
+          ))}
+          {cannotEditFiles(role.tools) && (
+            <li className="ri-chip ri-chip-dashed" data-testid="role-cannot-edit">
+              Cannot edit files
+            </li>
+          )}
+        </ul>
+      )}
 
       <CapabilityGroup
         id="role-tools"
         testId="role-tools"
         title="Tools"
-        summary={<ToolsSummary tools={role.tools} />}
-        helper="What this role may do on your files and shell."
+        summary={editingTools ? undefined : <ToolsSummary tools={role.tools} />}
         actions={
           <Button size="sm" icon={editingTools ? Check : Pencil} ariaLabel={editingTools ? 'Done editing tools' : `Edit tools for ${role.name}`} testId="role-edit-tools" onClick={() => setEditingTools((v) => !v)}>
             {editingTools ? 'Done' : 'Edit'}
           </Button>
         }
       >
-        {editingTools && (
-          <div className="check-grid" data-testid="role-tools-grid">
-            {TOOL_CATALOG.map((t) => (
-              <Checkbox
-                key={t}
-                checked={role.tools.includes(t)}
-                onChange={() => toggleTool(t)}
-                label={
-                  ELEVATED_TOOLS.includes(t) ? (
-                    <span className="role-tool-elevated">
-                      {t}
-                      <Icon icon={TriangleAlert} size="xs" />
-                    </span>
-                  ) : (
-                    t
-                  )
-                }
-                title={TOOL_HINTS[t] ?? (ELEVATED_TOOLS.includes(t) ? 'Can change files or run commands.' : undefined)}
-                testId={`role-tool-${t}`}
-              />
-            ))}
-          </div>
-        )}
+        {editingTools && <RoleToolGroups tools={role.tools} onChange={(tools) => onChange({ tools: tools as Role['tools'] })} />}
       </CapabilityGroup>
 
-      <RoleServices role={role} servers={servers} error={connError} onRevoke={revoke} onAdd={() => setChooser('connections')} onAsk={askFor('connections')} />
+      <RoleServices role={role} servers={servers} error={connError} onRevoke={revoke} onAdd={() => setChooser('connections')} />
+      <LiveChangeNote projectId={project.id} surface={surface} part="connections" />
 
       {servers && waitingForValues.length > 0 && (
         <ul className="role-cap-list" aria-label={`Connections of ${role.name} that need values`} data-testid="role-needs-values-list">
@@ -239,12 +249,14 @@ export default function RoleCapabilities({
         project={project}
         role={role}
         onChange={(skills) => {
+          // The project save has its own run.liveChange event; it reports here, under Skills, not in the org chart note.
+          expectInspectorSave(project.id, surface, 'skills')
           onChange({ skills })
           setFocusId('group:role-add-skill')
         }}
         onAdd={() => setChooser('skills')}
-        onAsk={askFor('skills')}
       />
+      <LiveChangeNote projectId={project.id} surface={surface} part="skills" />
 
       {chooser && (
         <CapabilityChooser
@@ -258,7 +270,6 @@ export default function RoleCapabilities({
             setChooser(null)
             setFocusId(id ?? `group:${chooser === 'connections' ? 'role-add-connection' : 'role-add-skill'}`)
           }}
-          onAskAssistant={askFor(chooser)}
         />
       )}
     </section>

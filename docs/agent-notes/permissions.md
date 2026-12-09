@@ -43,6 +43,25 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     permissions:add / remove inputs are rebuilt (`permissionRuleArgs`, rule <= 1,000 chars).
   - Mock: `[mock:fatigue]` (compound cd + npm test, a sibling-folder edit with setMode + addDirectories, a repeat
     pre-approved after the session grant); in-project edits are pre-approved in acceptEdits only.
+  - Permission card, project button: `PermissionCard.tsx` renders "Always allow in this project" only when `scopeCopy(...).project`
+    exists (`showProjectButton`); it is absent when the answer would save nothing (a mode-only suggestion outside
+    "Ask before risky actions", or only deny / malformed suggestions), and then no "saves nothing" sentence exists anywhere
+    (the Inbox, Live run and agent focus all render this one card). Display
+    only: main still narrows. Checked by `permissionCopy.test.ts` and the "only when it saves something" section of `e2e/permissions.mjs`.
+  - Terminal UI card (`src/cli/tui/decisions.ts`): key `a` follows the same rule through `projectScopeSentence`
+    (`permissionCopy.ts`: `scopeCopy(...).project` with a known mode; with an unknown mode a mode switch reads "may
+    switch") and is also hidden when `maxScope` is 'session' or 'once'. The confirmation question is that sentence
+    ("Always allow for project: stops asking for "npm test" commands in this project?", "... switches this project to
+    Edit freely, ask for commands?"), no longer "(saved to permission rules)". `TrayCard.projectMode` is the open
+    project's `permissionMode` for a run of that project (`selectors.ts`), unknown for another project's run. The sent
+    payload and the other keys are unchanged. Checked by `decisions.test.ts` and `DecisionTray.test.tsx`; the
+    rules-request card ("Always grant these rules for the project (saved to permission rules)?") is unchanged.
+  - Permission card, glance and unknown mode (review fixes 4): with no project button the glance carries the session sentence
+    (`perm-scope-session`, also in compact where the helper is hidden) and the helper under the buttons then shows the once line, so
+    the session sentence appears once. "Allow for session" shows only when `copy.session` exists (a deny-only or malformed suggestion
+    gets Allow once and Deny; main's `applyAllowScope` would still return those suggestions to the session for a session answer, so
+    the button was never useful). A real project missing from the renderer store passes `modeUnknown` to `scopeCopy`: a mode-only
+    card keeps its project button with "may switch this project's permission mode" (main decides); virtual projects never do.
   - Verified by unit tests, the mock and e2e/permissions.mjs. Unverified live: additionalDirectories making cds and
     edits free, session setMode / addDirectories from canUseTool, the CLI's per-segment matching agreeing with ours,
     a restarted query picking up new additionalDirectories, Codex writable_roots and its file-approval wire shape.
@@ -99,6 +118,182 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     "Spawn of <slug> rewritten by the harness (<reasons>) ...", reasons from name, isolation, model, effort, prompt,
     background, drop; `stop()` logs "Spawns: N, rewritten by the harness: M (<reason> <count>, ...)". The stub cannot
     show the difference: without a server verdict (`server_no_result`) the CLI classifies every call locally.
+
+- Auto mode denials (2026-12-03, redesigned 2026-12-05; `runtime/deniedCalls.ts`, Claude adapter `permissionDenied` /
+  PreToolUse, mock `[mock:auto-denied]`): when Claude's auto mode classifier blocks a tool call, OrgAI asks the user
+  itself instead of relying on the agent to call `request_permission_rules`, in one of two ways: a rules card with the
+  narrowest safe standing rule, or, when no such rule exists (`git push`, `rm -rf x`, a pipe into a shell), the ordinary
+  permission card for that exact call with only Allow once and Deny. The earlier exact `git push` rule, its repository
+  facts read (`pushFacts.ts`, `PushFacts`, confirmed push targets, the PreToolUse re-read) and the mock's stub facts
+  were removed after a fourth review round (a stored push target overwritten by a second card; `git push origin HEAD`
+  defeating the branch pin).
+  - Signal: the stream message `SDKPermissionDeniedMessage` (`type 'system'`, `subtype 'permission_denied'`; SDK
+    0.3.331 `sdk.d.ts`), which carries `decision_reason_type`, `decision_reason`, `agent_id` and `tool_use_id` but no
+    input. The input, agent and cwd come from the call's PreToolUse sighting (`deniedSightings`, newest 200, keyed by
+    tool_use id), recorded only after every PreToolUse deny gate let the call through (spawns and harness tools are
+    never recorded). A sighting keeps `sightingOf`'s fields (command, url, file_path, notebook_path, path, pattern,
+    query; strings only, never Write / Edit contents), each at most 4096 chars (a longer one is cut and marks the
+    sighting `oversize`), plus `onceCanonical`: the tool name and the FULL shell command (at most 4096, never cut), or for
+    a non-OrgAI MCP tool its full input as sorted-key JSON (at most 4096); null for any other tool or a longer input.
+    PostToolUse and PostToolUseFailure delete the sighting of a call that ran. The `PermissionDenied` hook is not used:
+    it lacks the reason type, and blocking in it for a user answer would rely on hook timeouts nobody has verified. So
+    the card is raised asynchronously; the denial reaches the model as usual and the answer follows. Checked from the
+    typings only; that the CLI emits the message for classifier denials in OrgAI's setup (canUseTool present) is
+    UNVERIFIED live, and the SDK calls the message best-effort (`result.permission_denials` is authoritative but has no
+    reason type, so it is not used).
+  - Decision (`decideDeniedCall`, pure, synchronous in the adapter so two denials of one call raise one card): only
+    reason type `classifier`. Never `mode` (dontAsk), `rule` (a deny rule is the user's word), an unknown or missing
+    type, or `asyncAgent` (it replaces the ask's own reason, which may have been a per-call safety check). Never on an
+    exec run (`overrides.execMode`), a trust-restricted run, a run without `requestPermissionRules`, for `mcp__orgai__*`,
+    spawn, agent-network or session-control tools, or a call a deny gate would refuse (`gateDenies`; Claude: self-control,
+    build config, reference-folder edit, a shell command touching a reference folder, the MCP grant gate; the mock the
+    same with the step's `input.cwd`). Then:
+    - `card` (request_permission_rules): `chooseSuggestions` with no provider suggestions (per-segment shell prefixes,
+      `mcp__<server>` for user-configured servers, exact tool rules for agent-installed ones, the bare name for other
+      tools, never an edit rule). Every rule must be valid, not blanket, not too broad, not refused by
+      `allowRuleRefusal` / `isUnsafeAllowRule`, never OrgAI's server: no exception, so `git push` never gets a rule. The
+      set must cover the command under the matcher, else nothing (all or nothing). Example: `gh pr create --fill` gives
+      `Bash(gh pr create:*)`.
+    - `once` (ordinary permission card): a shell or non-OrgAI MCP call with no offerable rule, readable folder lists and
+      a fingerprint (`fingerprintOf`: sha256 of `onceCanonical` and the hook's cwd by real path, `realFolder`). A missing
+      or cut sighting gets the quiet row "OrgAI could not see the whole call, so it did not ask." Edit / Write / WebFetch
+      and other tools never get one (the no-rule row).
+  - The allow-once card: the adapter calls `RuntimeContext.requestPermission` (the same request canUseTool raises) with
+    `toolName`, `input` (`onceCardInput`: `{ command }` for a shell tool, the full MCP input), `summary` (`describe`) and
+    `autoModeDenial: { reason }`, no suggestions. `reason` (`onceReason`): "Auto mode blocked this call. <Agent> asked to
+    run it; allowing lets it run once, exactly as shown. Auto mode's note (provider text, not OrgAI's): "<note>"", plain
+    text, one line, at most 400 characters (the note is cut to fit, at most 200). RunManager (runtime-3's part) drops
+    suggestions and labels, sets maxScope 'once' (restricted runs too), skips the allow counter and narrows any allow to
+    once; the renderer and TUI (ui-1's part) show the reason and offer Allow once and Deny only. The adapter treats any
+    allow as once regardless.
+  - Allowance (`OnceAllowances`, per session, never carried to another): on Allow the adapter keeps { tool, fingerprint,
+    expiry now + 5 min (`ONCE_ALLOWANCE_MS`) } under the hook's agent id, at most one per agent (a new one replaces it),
+    and only when the run is not held, limited or ending at answer time (else the row "Allowed once, but the run was
+    paused, so the allowance was not kept." and a harness text saying the call stays blocked). Cleared on stop,
+    interrupt (hold, window-share cap), a usage limit and a model switch; a take on a paused or ending run clears it.
+    PreToolUse consumes it only AFTER every deny gate (self-control, read_document / edit_document role checks, stopped
+    report, build config, reference edit, MCP grants, lost tool, delegate, Skill, handback), after the quick edit grant,
+    the reference shell guard's ask and the folder-list read, at the place the rule allow happens (right after it): the
+    same hook agent, tool and fingerprint (identical command or MCP input, same real cwd), not expired, deleted before
+    the hook allow ("OrgAI: allowed once by the user after auto mode blocked this exact call"). Any other call leaves it
+    in place. A consumed, expired or cleared allowance never allows. The allowance is taken before the
+    `.claude/settings.json` shell ask, which guards only the CLI's own allow matching. A shell call that sets
+    `dangerouslyDisableSandbox: true` has no canonical form (`onceCanonical` null): no card, no allowance, the quiet row,
+    and it never matches one; `run_in_background: true` is part of the canonical form and shown on the card input, so a
+    background and a foreground call never match each other (`timeout` and `description` stay out). The card is raised
+    only when the hook's agent id is the agent the card names (an agent the session does not know yet would name the
+    root): else the quiet row. A successful `setPermissionMode` clears the allowances (mock too). Known, pre-existing:
+    standing rule allows (`matchingRule`) also ignore `dangerouslyDisableSandbox`. The deny memory (`DeniedCallLedger`),
+    the cap of 12 and the allowances live in the adapter session; every start or continuation builds a new
+    `ClaudeSession` (`ClaudeAdapter.start`), so a continuation resets them (a query restart inside one session keeps
+    them). The mock consumes the allowance in `autoDeniedCall` after only the rule check and the reference shell guard
+    (a retry also passes the self-control gate); it runs no MCP gate on a retry, unlike the Claude PreToolUse.
+  - Fatigue limits: one card per rule set (or per exact call) per run, one open card per agent (either kind), and
+    `DENIED_CALL_CARD_CAP` 12 cards per run counting both kinds. A denied rule set or a denied exact call (dedupe key: the
+    fingerprint, so tool + input + real cwd) is never asked again; an exact call allowed and consumed may be asked again
+    (a fresh decision). Quiet harness rows on the agent instead of a card: no rule ("No rule could be offered for it, so
+    OrgAI did not ask."), sighting missing or cut, already denied ("You denied <rules> earlier in this run" / "You denied
+    this exact call earlier in this run, so OrgAI did not ask again."), already asked, a card open for this agent, the
+    cap, held run. An agent's own `request_permission_rules` is refused at PreToolUse (`stateCovering`) only when its set
+    equals a set an auto mode rule card asked about (open: wait; denied: do not retry; granted: retry) or is a subset of
+    an open or granted set; never because it is a subset of a denied set. Rules are compared normalised
+    (`normalizeRule`: `Bash(npm test *)` is `Bash(npm test:*)`, trimmed).
+  - Held runs: while the session is held for the user (interrupt, window-share cap; the same test every harness notice
+    uses), on a usage limit (the adapter's `limited`, RunManager's `limitHold`) or ending, no card is raised and no turn
+    started; the quiet row says "The run is paused for you, so OrgAI did not ask; add a rule in the rules panel if the
+    call is needed." An answer to a card raised before the hold goes through `holdNotice` (kept for the user's next
+    message).
+  - Rule card text: "Auto mode blocked this call. <agent> asked to run <tool> "<command, one line, at most 120 chars>"
+    (the agent's command, quoted as written). Auto mode's note (provider text, not OrgAI's): "<reason>"". The agent's
+    command, its name and the provider reason are untrusted: ANSI / OSC sequences, C0 / C1 controls, zero-width and bidi
+    characters removed, one line, bounded (name 60, command 120, reason 200 chars), double quotes turned into single
+    ones so the quote cannot be closed early. One info log line per raised card ("Asked the user about a call auto mode
+    blocked for <agent>: <rules>" / "Asked the user to allow once a call auto mode blocked for <agent>: <summary>").
+  - Answers: a rule grant is a run (or project) rule that RunManager puts in `allowedRules()` before the promise
+    resolves, so the retried call is allowed by the PreToolUse rule allow, after every deny gate. The root gets a
+    harness message (`notifyOrchestrator`; held runs keep it for the user's next message): "The user allowed <rules>
+    (this run only | saved for this project). Retry the blocked call now.", for an allow-once card "Harness: auto mode
+    blocked your call <summary>. ALLOWED ONCE: retry the blocked call now, unchanged (same command, same folder); it is
+    allowed for one run within 5 minutes.", or the deny text "... Do not retry the call or work around the denial ...
+    The user's note: "<note>"" (cleaned to one line, at most 300 chars, quotes made single; left out when empty). A
+    report gets the same text as PreToolUse `additionalContext` on its next tool call (UNVERIFIED live that it reaches the
+    subagent) plus a row, and its orchestrator a harness message.
+  - Unicode whitespace (review M1, 2026-12-04): JavaScript's `trim()` / `\s` drop U+0085, U+00A0, U+1680,
+    U+2000-U+200A, U+2028/2029, U+202F, U+205F, U+3000 and U+FEFF, a shell does not split on them, so
+    `git push origin<U+00A0>` used to trim to `git push origin` while git got the remote word `origin<U+00A0>` (a local
+    path). Now `ruleMatch.ts` `shellRulesFor` refuses a command holding any of them (like a hidden character) and ignores
+    a rule holding one (`hasUnicodeSpace`), for every shell rule, exact or prefix, in every adapter; `ruleCoversButRefused`
+    still reports such a command as covered-but-refused, so the Claude hook asks instead of leaving it to the CLI's own
+    match. `deniedCallRules` offers nothing for such a command (an allow-once card can still be raised for it: the
+    fingerprint is of the exact bytes). `sanitize.ts` is unchanged (its hidden-character set serves names, URLs and
+    other fields where a no-break space is legitimate).
+  - PostToolUseFailure (review L1, 2026-12-04): a call that ran and failed reaches `PostToolUseFailure` instead of
+    `PostToolUse`; the adapter now registers that hook and it deletes the call's sighting too (nothing else). That the
+    CLI never fires it for a permission denial comes from the typings (`duration_ms` "excludes permission-prompt time")
+    and sdk-facts.md check 16 (a deny-rule denial fired no hook); for a classifier denial it is UNVERIFIED live (if it
+    did fire first, the card for that call would be lost, never widened).
+  - Checked by `deniedCalls.test.ts` (no rule a refusal check refuses is ever offered: `git push`, `git push origin dev`,
+    `rm -rf x`, pipes into a shell and 16 more get [] and the `once` outcome; every offered rule passes allowRuleRefusal,
+    isUnsafeAllowRule, too-broad and blanket; every exclusion of `once`: reason types, exec, trust-restricted, no
+    requestPermissionRules, own tools, a deny gate, Edit / Write / WebFetch, unreadable folder lists, held, missing or
+    cut sighting; dedupe open / denied / allowed-then-asked-again; the shared cap; the 400-char plain reason; canonical
+    form, card input and fingerprint; `OnceAllowances` take-once, other agent / tool / input / folder, replace, expiry,
+    clear; stateCovering; sanitising; answer texts), `claude.test.ts` "auto mode denials" (fake query: the push raises
+    the ordinary card with autoModeDenial and no suggestions or rule card; allow then the identical retry hook-allowed
+    exactly once, not `--force`, a trailing space, PowerShell or another folder; another agent, expired, after an
+    interrupt and the next send, after stop, after a model switch: not allowed; an allow answered after a hold keeps
+    nothing; deny remembered with the user's note passed on, an allowed and consumed call asked afresh, the same command
+    in another folder asked; one open card per agent and the cap shared by both kinds; two denials of one call raise one
+    card; a report's allowance usable by that report only, its answer on its next call; no allowance created for or
+    consumed by `orgai runs stop R1` or a control-file read (a planted allowance stays unconsumed behind the gate); a
+    command touching a reference folder asked, never allowed; the gh rule card and its standing grant; sightings keep
+    the full command; canUseTool's self-control backstop uses the hook's cwd), `mock.test.ts` "[mock:auto-denied]",
+    `ruleMatch.test.ts` "M1" (Unicode spaces never match a rule) and `claude.test.ts` "L1" (PostToolUseFailure drops the
+    sighting). `e2e/permissions.mjs` checks the card ([data-testid="perm-auto-denied"] with the reason, the exact command,
+    only Allow once and Deny, no escape codes), one retry through, deny remembered and the gh rules card; it needs
+    RunManager's autoModeDenial handling (runtime-3) and the card's block (ui-1), so it passes only on the merged tree.
+    The mock waits for the answer and retries itself, while the real adapter does not wait (the denial reaches the model
+    at once) and depends on the model acting on the later harness message. UNVERIFIED live: whether and when the CLI
+    sends `permission_denied` for a classifier denial, that a PreToolUse hook allow lets the identical retry past the
+    classifier in auto mode for this flow (verified only in general, scripts/smoke-permission-hook.mjs), the model
+    retrying unchanged after the harness message, hook additionalContext on a subagent's call; no smoke script was run
+    (it would spend tokens). Open: the shell fingerprint covers the command string only, so a retry with other Bash
+    fields (`timeout`, `run_in_background`, `description`, `dangerouslyDisableSandbox`) still matches.
+  - Mock: `[mock:auto-denied]` (work runs, default script): the root's `git push origin dev` is blocked
+    (`MOCK_AUTO_DENIED_MESSAGE`, provider reason with an ANSI colour code) and raises the allow-once card. Allow once:
+    the root tries `git push origin dev --force` (blocked, `MOCK_AUTO_DENIED_FORCE_RESULT` never printed), the identical
+    push (runs, `MOCK_AUTO_DENIED_RESULT`) and the identical push again (blocked: consumed); the next push step raises a
+    fresh allow-once card. Deny: the answer row with the note; later identical pushes get the "You denied this exact
+    call" row. Last, `gh pr create --fill` (`MOCK_AUTO_DENIED_GH_COMMAND`) gets the rules card `Bash(gh pr create:*)`
+    (grant: the retry prints `MOCK_AUTO_DENIED_GH_RESULT`). A tool step's `autoDeniedRetry` lists the calls tried after
+    an allow. Deviations: the mock waits for each answer and its retries never raise a card.
+
+- UI overhaul facts on the permission request (`docs/design/ui-overhaul/impl-runtime.md`; unit-tested, live providers
+  unverified):
+  - `PermissionRequest.requestedAt` (when it was raised; the card shows "Raised <date>" / how long it has waited) and
+    `priorAllows` (`runtime/allowCounter.ts`): the number of times the user answered "Allow once" for the same rule on the
+    desktop, keyed by the allow rules of the card's own suggestions (falling back to `permissionRules.ts` keying). Stored
+    in `<data>/projects/<id>/allow-counts.json` as version 2 (SHA-256 of each key, at most 500 keys, counts capped at 9999;
+    a version 1 file is hashed and rewritten on first read). Absent when unknown; the card then shows nothing, never
+    "0 times". Session grants and "Always allow" answers do not count. Tests: `allowCounter.test.ts`.
+  - There is no undo of an answered permission, question, proposal or merge (agents act on it at once). Only a saved
+    "Always allow" rule can be removed, through `permissions.remove`; session grants live inside the adapter session and
+    have no revoke path.
+  - The permission mode cards in Settings preview a mode on arrow keys and save only on Enter, Space, click or "Use <mode>";
+    Bypass asks first on every save path. Their effects table wording is checked against `claude.ts claudePermissionMode`
+    and `codexProtocol.ts policyFor` (one Reviewer High, "dontAsk overstated safety on Codex", was fixed).
+  - The test gate and its command are not permission rules: `requireTestsPass` / `testCommand` can only be changed from the
+    desktop window (`host/projectSaveGuard.ts`).
+  - Who may approve a limit change: a decision from `cli`, `tui` or the headless policy (`decidedBy` into
+    `SetupService.applyProposal` `nonDesktop`) on a settings card that raises or removes `maxBudgetUsd` or an explicit subagent
+    limit, turns Review merges off, or on an org chart card that drops or replaces a role carrying `maxConcurrent` or
+    `knowledgeWrite: false`, comes back as a revise with the window-only sentence and saves nothing. The window is unchanged.
+    Tests: `setup/settingsProposalBoundary.test.ts`, `host/projectSaveGuard.test.ts`.
+  - The permission mode names in the renderer (mode cards, run settings, settings proposal card, first launch) come from `lib/permissionWords.ts` (title first, the exact engine
+    name as secondary text).
+  - The merge gate runs after the user's review approval and merges the reviewed commit with hooks off and the user's global
+    git configuration ignored (core-runtime.md "Behaviour changes for existing users"); a hook the repository relies on for
+    merges (git-lfs, secret scanners, signing prompts) does not run for OrgAI's merge.
 
 ## Renderer
 

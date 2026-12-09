@@ -1,5 +1,5 @@
 import type { Effort, ModelTier, Project, ProviderId, ReviewPolicy, Role, RoleStaffing, StaffingGoal, StaffingMode } from '@shared/types'
-import { MODEL_TIERS } from '@shared/types'
+import { MODEL_TIERS, ROLE_MAX_CONCURRENT_LIMIT } from '@shared/types'
 import { cleanRoleStaffing, compareTier, effectiveRoleStaffing, effortOptionsFor, reviewPolicyOf, staffingGoalOf, staffingModeOf } from '@shared/defaults'
 import { roleTier } from './remap'
 import { TIER_LABEL } from './roleModels'
@@ -44,7 +44,7 @@ export function roleStaffingLine(role: StaffingRole, project: Pick<Project, 'sta
   const from = eff.minTier ? `from ${TIER_LABEL[eff.minTier]} ` : ''
   return {
     text: `Automatic, ${from}up to ${top} / ${effort}`,
-    ...(eff.maxEffort ? {} : { note: `No effort is set, so automatic picks may go up to ${AUTO_EFFORT_CEILING}.` })
+    ...(eff.maxEffort ? {} : { note: `No effort is set, so OrgAI may use up to ${AUTO_EFFORT_CEILING} effort.` })
   }
 }
 
@@ -74,7 +74,7 @@ export interface StaffingControls {
   maxEffortOptions: { value: Effort | ''; label: string }[]
 }
 
-const MODE_LABEL: Record<StaffingMode, string> = { auto: 'Automatic', fixed: 'Always as configured' }
+const MODE_LABEL: Record<StaffingMode, string> = { auto: 'Chosen per task', fixed: 'Always this model' }
 
 /** Tiers a role may name as its floor: only tiers at or below its own tier (all of them when it has none). */
 export function minTierChoices(role: Pick<Role, 'model' | 'tier'>): ModelTier[] {
@@ -87,6 +87,8 @@ export function maxEffortChoices(adapter: ProviderId | null | undefined): Effort
   return effortOptionsFor(adapter)
 }
 
+const lowerFirst = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1)
+
 /** What the role editor offers for `role`: which controls, their options and current values. */
 export function roleStaffingControls(role: Role, project: Project, adapter: ProviderId | null | undefined, adapterName?: string): StaffingControls {
   const isRoot = role.reportsTo === null
@@ -97,20 +99,20 @@ export function roleStaffingControls(role: Role, project: Project, adapter: Prov
   const kind: StaffingControlsKind = isRoot ? 'root' : isFixedByNature(role) ? 'exact' : 'editable'
 
   let explanation: string | undefined
-  if (kind === 'root') explanation = 'The top of the chart always runs as configured.'
+  if (kind === 'root') explanation = 'The top of the chart always runs on the configured model.'
   else if (kind === 'exact') explanation = 'You picked an exact model, so this role always runs on it. Choose a tier above to let it be picked automatically.'
-  else if (projectMode === 'fixed') explanation = 'This project is set to Always as configured, so this role does not change per assignment.'
+  else if (projectMode === 'fixed') explanation = 'This project always uses the configured model, so this role does not change per task.'
   else if (inherits) explanation = 'This role follows the agent that started it, so its tier is never above that agent.'
 
   const mode: StaffingModeChoice = own?.mode ?? 'default'
   const modeOptions: StaffingControls['modeOptions'] = [
-    { value: 'default', label: `Follow the project (${MODE_LABEL[projectMode]})` },
+    { value: 'default', label: `Same as the project (${lowerFirst(MODE_LABEL[projectMode])})` },
     { value: 'auto', label: MODE_LABEL.auto },
     { value: 'fixed', label: MODE_LABEL.fixed }
   ]
 
   const minTierOptions: StaffingControls['minTierOptions'] = [
-    { value: '', label: 'No lowest tier' },
+    { value: '', label: 'Any model' },
     ...minTierChoices(role).map((t) => ({ value: t, label: TIER_LABEL[t] }))
   ]
   // A stored floor that is no longer offered (the role's tier went down) stays selected, so nothing changes silently.
@@ -118,7 +120,7 @@ export function roleStaffingControls(role: Role, project: Project, adapter: Prov
 
   const supported = maxEffortChoices(adapter)
   const maxEffortOptions: StaffingControls['maxEffortOptions'] = [
-    { value: '', label: role.effort ? `The role's effort (${role.effort})` : `Up to ${AUTO_EFFORT_CEILING} (no effort set)` },
+    { value: '', label: role.effort ? `This role's effort (${role.effort})` : `Up to ${AUTO_EFFORT_CEILING} (default)` },
     ...supported.map((e) => ({ value: e, label: e as string }))
   ]
   if (own?.maxEffort && !supported.includes(own.maxEffort)) maxEffortOptions.push({ value: own.maxEffort, label: `${own.maxEffort} (not used on ${adapterName ?? 'this provider'})` })
@@ -184,22 +186,22 @@ export const PROJECT_REVIEW_OPTIONS: ProjectChoice<ReviewPolicy>[] = [
 /** One-line plain explanations of what each project setting changes. */
 export function projectStaffingText(mode: StaffingMode): string {
   return mode === 'auto'
-    ? "The orchestrator picks each report's tier and effort per task, never above the ceiling set on its role."
-    : "Every agent runs on its role's model and effort exactly as configured."
+    ? "Tier and effort picked per task, never above the role's ceiling."
+    : "Each agent runs exactly as its role is configured."
 }
 export function projectGoalText(goal: StaffingGoal): string {
   return goal === 'speed'
-    ? 'Treats every step as urgent: higher tiers sooner, at a higher cost.'
+    ? 'Higher tiers sooner, at a higher cost.'
     : goal === 'cost'
-      ? 'Treats no step as urgent: the cheapest tier that does the job.'
-      : 'Spends more on the steps that decide how long the run takes and saves on the rest.'
+      ? 'The cheapest tier that does the job.'
+      : 'Spends more only on the steps that set the run’s length.'
 }
 export function projectReviewText(policy: ReviewPolicy): string {
   return policy === 'always'
-    ? 'The orchestrator asks for a review after every change.'
+    ? 'A review after every change.'
     : policy === 'never'
-      ? 'The orchestrator asks for a review only when a required report demands one.'
-      : 'A review is asked for when a role or the brief demands it, the change is sensitive or large, or checks failed once.'
+      ? 'A review only when a required report demands one.'
+      : 'A review when a role or the brief asks, the change is sensitive or large, or checks failed.'
 }
 
 export interface ProjectStaffingView {
@@ -237,4 +239,60 @@ export function kitRoleSpend(role: object, project: Pick<Project, 'staffing'>): 
   const r = role as { model?: unknown; tier?: ModelTier; effort?: Effort; staffing?: RoleStaffing; reportsTo?: string | null }
   if (typeof r.model !== 'string' || !r.model) return null
   return importedRoleSpend({ model: r.model, tier: r.tier, effort: r.effort, staffing: r.staffing }, project, r.reportsTo === null)
+}
+
+// ---------- Role panel: count, knowledge write, required by the manager (UI overhaul, Team board) ----------
+
+/**
+ * "How many at once" (`Role.maxConcurrent`, 1..ROLE_MAX_CONCURRENT_LIMIT; missing = no per-role cap, the project's
+ * limit still applies) and "Records what it learns in Knowledge" (`Role.knowledgeWrite`, engagements; missing = today's
+ * behaviour, it may write; false = reads only). Contract from the runtime lead, 2026-11-22.
+ */
+export const ROLE_CONCURRENCY_SUPPORTED = true
+export const ROLE_KNOWLEDGE_WRITE_SUPPORTED = true
+export const CONCURRENCY_MIN = 1
+export const CONCURRENCY_MAX = ROLE_MAX_CONCURRENT_LIMIT
+
+const clampCount = (n: number): number => Math.min(CONCURRENCY_MAX, Math.max(CONCURRENCY_MIN, Math.round(n)))
+
+/** The role's own cap, or undefined when it has none. */
+export function roleConcurrency(role: Pick<Role, 'maxConcurrent'>): number | undefined {
+  const v = role.maxConcurrent
+  return typeof v === 'number' && Number.isFinite(v) ? clampCount(v) : undefined
+}
+
+/** The patch that sets the count, clamped to 1..limit; undefined clears the cap. */
+export function withConcurrency(n: number | undefined): Partial<Role> {
+  return { maxConcurrent: n === undefined ? undefined : clampCount(n) }
+}
+
+/** "No limit of its own", "One at a time", "Up to 4". */
+export function concurrencyText(n: number | undefined): string {
+  return n === undefined ? 'No limit of its own' : n <= 1 ? 'One at a time' : `Up to ${n}`
+}
+
+/** Does the role record what it learns in Knowledge? Missing means yes (today's behaviour). */
+export function roleKnowledgeWrite(role: Pick<Role, 'knowledgeWrite'>): boolean {
+  return role.knowledgeWrite !== false
+}
+
+/** Off writes false; on clears the field (the default). */
+export function withKnowledgeWrite(on: boolean): Partial<Role> {
+  return { knowledgeWrite: on ? undefined : false }
+}
+
+/**
+ * Can the role's manager hand it work (so "Every change must pass this role" can mean something)? True for a non-root
+ * role whose manager may delegate and lists it as spawnable.
+ */
+export function canRequireReview(roles: readonly Role[], role: Pick<Role, 'id' | 'reportsTo'>): boolean {
+  if (role.reportsTo === null) return false
+  const manager = roles.find((r) => r.id === role.reportsTo)
+  return !!manager && manager.canSpawn && manager.spawnable.includes(role.id)
+}
+
+/** Is the role in its manager's `requiredReports`? */
+export function isRequiredByManager(roles: readonly Role[], role: Pick<Role, 'id' | 'reportsTo'>): boolean {
+  const manager = roles.find((r) => r.id === role.reportsTo)
+  return !!manager && (manager.requiredReports ?? []).includes(role.id)
 }

@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { QuestionAnswer, UserQuestion } from '@shared/types'
 import DecisionCard, { useDecisionAnswer } from './DecisionCard'
 import { Button } from './ui/Button'
@@ -40,6 +40,15 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
   // The title carries the question; a very long one is clipped there, so the full text goes behind Details.
   const title = questionTitle(question.question)
   const clipped = title.endsWith('…')
+  // A question of several lines (a plan to approve: a goal, then a step per line) is shown whole, line by line, as plain
+  // text: the first line is its heading, the title above only holds it flattened.
+  const nl = question.question.indexOf('\n')
+  const multiline = nl >= 0 && question.question.slice(nl).trim().length > 0
+  const head = multiline ? question.question.slice(0, nl).trim() : ''
+  const rest = multiline ? question.question.slice(nl + 1).replace(/^\s*\n/, '') : ''
+  const fullId = useId()
+  // The group is named by one bounded line; a multi-line question hangs its whole text on it as the description.
+  const groupLabel = oneLine(multiline && head ? head : question.question, multiline ? 120 : 300)
 
   return (
     <DecisionCard
@@ -50,9 +59,9 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
       inline
       who={who}
       agentId={question.agentId}
+      waitingSince={question.createdAt}
       helper={
         <>
-          {clipped && <span className="question-full">{question.question} </span>}
           {who} is waiting for your answer. {question.allowMultiple ? 'Pick one or more.' : 'Pick one.'}
         </>
       }
@@ -63,7 +72,26 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
       }
     >
       <div className="stack-3">
-        <div className="question-options" role={question.allowMultiple ? 'group' : 'radiogroup'} aria-label={oneLine(question.question, 300)}>
+        {/* The title clips a long question; its whole text leads the body, above the options it is about. */}
+        {multiline ? (
+          // Scrolls past a set height; focusable so the keyboard can scroll it. Plain React text only.
+          <div className="question-full" id={fullId} data-testid="question-full" data-multiline="true" role="group" aria-label="Full question" tabIndex={0}>
+            <span className="question-full-head">{head}</span>
+            {rest && <span className="question-full-rest">{rest}</span>}
+          </div>
+        ) : (
+          clipped && (
+            <p className="question-full" id={fullId} data-testid="question-full">
+              {question.question}
+            </p>
+          )
+        )}
+        <div
+          className="question-options"
+          role={question.allowMultiple ? 'group' : 'radiogroup'}
+          aria-label={groupLabel}
+          aria-describedby={multiline ? fullId : undefined}
+        >
           {question.options.map((o) => {
             const checked = selected.includes(o.label)
             if (question.allowMultiple) {

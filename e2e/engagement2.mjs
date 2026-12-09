@@ -5,7 +5,7 @@
 // The full flow runs at 1600x1000 dark; layout checks repeat at the other size / theme combinations.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, deleteProject, findProject, finish, gotoProjects, launch, openAppSettings, openProject, openProjectForm, openTeam, projectTab, sleep, windowShift } from './lib.mjs'
+import { TMP, check, checkRadio, deleteProject, findProject, finish, gotoProjects, launch, openAppSettings, openProject, openProjectForm, openTeam, projectTab, sleep, windowShift, pickSetup, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const base = fs.mkdtempSync(path.join(TMP, 'orgai-e2e-eng2-'))
@@ -41,7 +41,7 @@ const setTheme = async (theme) => {
 }
 const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
 const until = async (fn, ms = 10_000) => {
-  const end = Date.now() + ms
+  const end = Date.now() + t(ms)
   while (Date.now() < end) {
     try {
       if (await fn()) return true
@@ -70,16 +70,18 @@ const inView = (sel) =>
 async function createEngagement({ name, dir, template = false }) {
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]').check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
   await form.getByLabel('Name', { exact: true }).fill(name)
   await form.getByLabel('Working folder', { exact: true }).fill(dir)
   if (template) {
     await form.locator('[data-testid=setup-choice-template]').check({ force: true })
-    await form.locator('[data-testid=new-project-template]').selectOption({ index: 0 })
+    // The saved template by name (the built-in charts are options too).
+    const sel = form.locator('[data-testid=new-project-template]')
+    const value = await sel.locator('option', { hasText: TEMPLATE }).first().getAttribute('value')
+    await sel.selectOption(value ?? { index: 0 })
     await form.getByRole('button', { name: 'Create from template', exact: true }).click()
   } else {
-    const arch = form.locator('[data-testid=architect-setup]')
-    if (await arch.isChecked()) await form.locator('label.checkbox', { hasText: 'Start with the setup interview' }).click()
+    await pickSetup(form, true)
     await form.getByRole('button', { name: 'Create project', exact: true }).click()
   }
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
@@ -91,8 +93,8 @@ const openSettingsPane = async (pane) => {
   await sleep(300)
 }
 const openTemplatesMenu = async () => {
-  await page.locator('[data-testid=team-templates]').click()
-  await page.locator('[data-testid=team-template-save]').waitFor({ state: 'visible' })
+  await page.locator('[data-testid=team-start-from]').click()
+  await page.locator('[data-testid=start-from-save]').waitFor({ state: 'visible' })
 }
 
 try {
@@ -108,17 +110,33 @@ try {
   await openProject(page, A)
   await openTeam(page)
   const before = (await roleNames(A)).length
-  await page.getByRole('button', { name: 'Add role', exact: true }).click()
+  // Phase 2: Add role opens the Add role popover; Enter in the name adds the role.
+  await page.locator('[data-testid=team-add-role]').click()
+  await page.locator('[data-testid=add-role-name]').press('Enter')
   check(await until(async () => (await roleNames(A)).length === before + 1), 'Add role saved one more role on A', `${before} -> ${(await roleNames(A)).length}`)
   const aRoles = await roleNames(A)
   const bRoles0 = await roleNames(B)
 
-  // With no templates the apply item is disabled with a reason.
+  // The app's built-in charts (OrgTemplateInfo.builtIn) are templates too: with them, Replace the team is enabled on a
+  // fresh profile and applying one goes through the same confirm dialog; without them the item is disabled with a reason.
+  const builtins = (await page.evaluate(() => window.orgai.templates.list())).filter((t) => t.builtIn)
   await openTemplatesMenu()
-  check((await page.locator('[data-testid=team-template-apply]').getAttribute('aria-disabled')) === 'true', 'Templates menu: Replace the team is disabled with no templates')
-  check(/No templates yet/.test(await page.locator('[data-testid=team-template-apply]').innerText()), 'Templates menu: the reason says "No templates yet"')
+  if (builtins.length > 0) {
+    check((await page.locator('[data-testid=start-from-template]').getAttribute('aria-disabled')) !== 'true', 'Templates menu: Replace the team is enabled with the built-in templates')
+    await page.locator('[data-testid=start-from-template]').click()
+    const firstApply = page.locator('[data-testid=template-apply-dialog]')
+    await firstApply.waitFor({ state: 'visible' })
+    check((await firstApply.locator('[data-testid=template-option]').count()) === builtins.length && (await firstApply.locator('[data-testid=template-apply-confirm]').count()) === 1, 'applying a built-in asks first in the apply dialog')
+    await page.keyboard.press('Escape')
+    await firstApply.waitFor({ state: 'detached' })
+    check(JSON.stringify(await roleNames(A)) === JSON.stringify(aRoles), 'closing the apply dialog changes nothing')
+    await openTemplatesMenu()
+  } else {
+    check((await page.locator('[data-testid=start-from-template]').getAttribute('aria-disabled')) === 'true', 'Templates menu: Replace the team is disabled with no templates')
+    check(/No templates yet/.test(await page.locator('[data-testid=start-from-template]').innerText()), 'Templates menu: the reason says "No templates yet"')
+  }
   await shot('templates-menu')
-  await page.locator('[data-testid=team-template-save]').click()
+  await page.locator('[data-testid=start-from-save]').click()
   const saveDialog = page.locator('[data-testid=template-save-dialog]')
   await saveDialog.waitFor({ state: 'visible' })
   await saveDialog.locator('[data-testid=template-name]').fill(TEMPLATE)
@@ -128,13 +146,22 @@ try {
   const savedNotice = page.locator('[data-testid=template-saved-notice]')
   await savedNotice.waitFor({ state: 'visible' })
   check(clean(await savedNotice.innerText()).includes(`Saved the template ${TEMPLATE}.`), 'saving shows the "Saved the template" notice', clean(await savedNotice.innerText()))
-  const listed = await page.evaluate(() => window.orgai.templates.list())
+  const listedAll = await page.evaluate(() => window.orgai.templates.list())
+  const listed = listedAll.filter((t) => !t.builtIn)
   check(listed.length === 1 && listed[0].name === TEMPLATE && listed[0].roleCount === aRoles.length, 'templates.list has the saved template with A\'s role count', JSON.stringify(listed.map((t) => [t.name, t.roleCount])))
+  check(listedAll.length === listed.length + builtins.length, 'templates.list is the saved template plus the built-ins', JSON.stringify(listedAll.map((t) => t.name)))
 
   // Manage templates -> App settings pane.
-  await savedNotice.getByRole('button', { name: 'Manage templates' }).click()
+  // Phase 2: the notice is a message of the notice row; its actions sit beside the message element.
+  await page.locator('[data-testid=team-notice-row]').getByRole('button', { name: 'Manage templates' }).click()
   await page.locator('[data-testid=templates-section]').waitFor({ state: 'visible' })
   check((await page.locator('[data-testid=template-row]').count()) === 1 && clean(await page.locator('[data-testid=template-row]').innerText()).includes(TEMPLATE), 'App settings > Templates and kit lists the row')
+  if (builtins.length > 0) {
+    check((await page.locator('[data-testid=template-builtin]').count()) === builtins.length, 'the built-ins are listed apart from your templates')
+    await page.locator('[data-testid=template-builtin]').first().locator('.settings-gallery-pick').click()
+    check((await page.locator('[data-testid=template-detail] [data-testid=template-remove]').count()) === 0, 'a built-in template cannot be removed')
+    await page.locator('[data-testid=template-row]').first().locator('.settings-gallery-pick').click()
+  }
   const s1 = await windowShift(page)
   check(s1.ok, 'Manage templates deep link did not shift the window', JSON.stringify(s1))
   await shot('templates-section')
@@ -143,7 +170,7 @@ try {
   await openProject(page, A)
   await openTeam(page)
   await openTemplatesMenu()
-  await page.locator('[data-testid=team-template-save]').click()
+  await page.locator('[data-testid=start-from-save]').click()
   await saveDialog.waitFor({ state: 'visible' })
   await saveDialog.locator('[data-testid=template-name]').fill(TEMPLATE)
   await saveDialog.locator('[data-testid=template-save-confirm]').click()
@@ -155,7 +182,7 @@ try {
   await saveDialog.locator('[data-testid=template-replace]').click()
   await saveDialog.waitFor({ state: 'detached' })
   await page.locator('[data-testid=template-saved-notice]').waitFor({ state: 'visible' })
-  const afterReplace = await page.evaluate(() => window.orgai.templates.list())
+  const afterReplace = (await page.evaluate(() => window.orgai.templates.list())).filter((t) => !t.builtIn)
   check(afterReplace.length === 1 && afterReplace[0].name === TEMPLATE, 'Replace it keeps one template with that name', JSON.stringify(afterReplace.map((t) => t.name)))
 
   // New project from the template.
@@ -167,11 +194,12 @@ try {
   await openProject(page, B)
   await openTeam(page)
   await openTemplatesMenu()
-  check((await page.locator('[data-testid=team-template-apply]').getAttribute('aria-disabled')) !== 'true', 'Templates menu: Replace the team is enabled once a template exists')
-  await page.locator('[data-testid=team-template-apply]').click()
+  check((await page.locator('[data-testid=start-from-template]').getAttribute('aria-disabled')) !== 'true', 'Templates menu: Replace the team is enabled once a template exists')
+  await page.locator('[data-testid=start-from-template]').click()
   const applyDialog = page.locator('[data-testid=template-apply-dialog]')
   await applyDialog.waitFor({ state: 'visible' })
-  check((await applyDialog.locator('[data-testid=template-option]').count()) === 1, 'the apply dialog lists the template')
+  check((await applyDialog.locator('[data-testid=template-option]').count()) === 1 + builtins.length, 'the apply dialog lists the template (and the built-ins)')
+  await applyDialog.locator('[data-testid=template-option]', { hasText: TEMPLATE }).locator('input[type=radio]').check({ force: true })
   await shot('template-apply-dialog')
   await applyDialog.locator('[data-testid=template-apply-confirm]').click()
   await applyDialog.waitFor({ state: 'detached' })
@@ -184,13 +212,13 @@ try {
 
   // Remove the template in App settings.
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Templates and kit', exact: true }).click()
+  await page.getByRole('tab', { name: 'Templates', exact: true }).click()
   await page.locator('[data-testid=template-row]').first().waitFor({ state: 'visible' })
   await page.locator('[data-testid=template-remove]').first().click()
   await page.getByRole('button', { name: 'Remove template', exact: true }).click()
   await page.locator('[data-testid=templates-empty]').waitFor({ state: 'visible' })
   check(true, 'removing the template shows templates-empty')
-  check((await page.evaluate(() => window.orgai.templates.list())).length === 0, 'templates.list is empty after removal')
+  check((await page.evaluate(() => window.orgai.templates.list())).filter((t) => !t.builtIn).length === 0, 'templates.list has no saved template after removal')
 
   // Practice kit (native dialogs are not driven).
   if (!(await page.evaluate(() => !!window.orgai.kit))) {
@@ -220,7 +248,7 @@ try {
 
   // ======== 3. Plan ========
   await openProject(page, A)
-  await openSettingsPane('General')
+  await openSettingsPane('Basics')
   const planSection = page.locator('[data-testid=engagement-plan-section]')
   await planSection.waitFor({ state: 'visible' })
   await page.locator('[data-testid=engagement-plan-write]').click()
@@ -255,6 +283,15 @@ try {
 
   const sPlan = await windowShift(page)
   check(sPlan.ok, 'General pane did not shift the window', JSON.stringify(sPlan))
+
+  // Home shows the plan as the engagement's description and its edit link lands on the plan (UI overhaul; e2e/home-checks.mjs).
+  await page.locator('[data-testid=tab-home]').click()
+  await page.locator('[data-testid=engagement-home]').waitFor({ state: 'visible' })
+  check(clean(await page.locator('[data-testid=eng-purpose]').innerText()).includes('Changed elsewhere.'), 'Home: the description is the stored engagement plan')
+  await page.locator('[data-testid=eng-edit-description]').click()
+  await page.locator('[data-testid=engagement-plan-section]').waitFor({ state: 'visible' })
+  check(/^Settings/.test(clean(await page.locator('[role=tablist][aria-label="Project sections"] [role=tab][aria-selected=true]').first().innerText())), 'Home: "Edit the description" opens the plan in Settings')
+  await shot('home-plan-link')
 
   // ======== 4. Notes (from the Knowledge tab; docs/design/knowledge.md section 4) ========
   const openKnowledge = async () => {
@@ -387,7 +424,7 @@ try {
       await setSize(w, h)
       await setTheme(theme)
       await openProject(page, A)
-      await openSettingsPane('General')
+      await openSettingsPane('Basics')
       await page.locator('[data-testid=engagement-plan-section]').scrollIntoViewIfNeeded()
       check((await inView('[data-testid=engagement-plan-view]')) === true, `${tag}: the plan view sits inside the window`)
       const sh = await windowShift(page)
@@ -399,7 +436,7 @@ try {
       await fitsWindow(`${tag} Knowledge`)
       await openTeam(page)
       await openTemplatesMenu()
-      check((await inView('[data-testid=team-template-save]')) === true && (await inView('[data-testid=team-template-apply]')) === true, `${tag}: the Templates menu items are inside the window`)
+      check((await inView('[data-testid=start-from-save]')) === true && (await inView('[data-testid=start-from-template]')) === true, `${tag}: the Templates menu items are inside the window`)
       await page.keyboard.press('Escape')
       await projectTab(page, 'History').click()
       await page.locator('[data-testid=usage-trends], .seg label').first().waitFor()

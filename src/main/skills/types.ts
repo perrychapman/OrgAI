@@ -47,7 +47,8 @@ export interface SkillSnapshotInput {
 export interface SkillServiceApi {
   list(projectId: string): SkillInfo[]
   read(input: { projectId: string; skillId: string }): SkillContent
-  create(input: SkillCreateInput, source?: SkillSpec['source']): SkillMutationResult
+  /** `opts.enabled: false` stores the skill switched off in the same save (main-process callers only; default on). */
+  create(input: SkillCreateInput, source?: SkillSpec['source'], opts?: { enabled?: boolean }): SkillMutationResult
   update(input: SkillUpdateInput): SkillMutationResult
   remove(input: { projectId: string; skillId: string }): SkillMutationResult
   linkLibrary(input: SkillLinkLibraryInput): SkillMutationResult
@@ -72,6 +73,13 @@ export interface SkillServiceApi {
   libraryAddFromBundle(input: SkillBundleInput): SkillLibraryInfo[]
   libraryUpdate(input: { libraryId: string; draft: SkillDraft }): SkillLibraryInfo[]
   libraryRemove(input: { libraryId: string }): SkillLibraryInfo[]
+  /** UI overhaul (skills:duplicate, desktop only): copy a project skill as "<name> copy" (no role grants). */
+  duplicate(input: { projectId: string; skillId: string }): SkillInfo[]
+  /**
+   * UI overhaul (skills:export, desktop only): write the skill's folder into `destDir` (a folder the user just picked) as
+   * `<destDir>/<skill name slug>`, never overwriting. Resolves to the written folder path.
+   */
+  exportTo(input: { projectId: string; skillId: string; destDir: string }): Promise<string>
   /** The project with linked skills refreshed from the library (like McpService.withLibrary). */
   withLibrary(project: Project): Project
   /** Delete every stored skill file of a project (projects:remove). */

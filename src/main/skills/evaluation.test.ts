@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, RunRecord, SkillInfo, TranscriptEntry } from '@shared/types'
 import { project, runSummary } from '../runtime/testHelpers'
+import { RunStore } from '../store/runs'
+import { runDigester } from '../store/runDigest'
 import { SkillEvaluationService, confinedPathExists, type SkillEvaluationDeps } from './evaluation'
 import type { SkillServiceApi } from './types'
 
@@ -247,5 +249,168 @@ describe('SkillEvaluationService.dispose', () => {
     expect(svc.last('p1')?.modelAssisted).toBe(true)
     expect(svc.last('p1')?.suggestions).toHaveLength(1)
     await expect(svc.evaluate('p1')).rejects.toThrow(/shutting down/)
+  })
+})
+
+// Self-healing efficiency step 1, second half: the evaluation reads the digests RunStore caches beside each record.
+describe('SkillEvaluationService reads cached run digests', () => {
+  const user = (text: string): TranscriptEntry => ({ id: `e${n++}`, agentId: 'a', at: n, block: { kind: 'user', text } })
+  const finished = (id: string, startedAt: number, skills?: { skillId: string; loads: number }[]): RunRecord => ({
+    summary: runSummary({ id, startedAt, endedAt: startedAt + 5, status: 'finished', ...(skills ? { usage: { skills: skills.map((s) => ({ ...s, name: s.skillId, roles: [] })) } as never } : {}) }),
+    agents: {},
+    transcript: [user('Add a login page'), ...['Read', 'Grep', 'Edit', 'Bash'].map(tool), user('No, always run the linter before you commit the change')],
+    logs: []
+  })
+  let store: RunStore
+  const fill = (count: number): RunRecord[] => {
+    const out = Array.from({ length: count }, (_, i) => finished(`d${i}`, 100 + i, i === 3 ? [{ skillId: 'sk1', loads: 2 }] : undefined))
+    for (const r of out) {
+      store.upsert(r.summary)
+      store.saveRecord(r)
+    }
+    return out
+  }
+  const hosted = (): void =>
+    build({
+      listRuns: (pid) => store.list(pid),
+      getRun: (id) => store.getRecord(id),
+      getDigest: (id) => store.getDigest(id)
+    })
+  beforeEach(() => {
+    store = new RunStore(temp())
+    store.digester = runDigester
+  })
+
+  it('over 20 already-digested runs parses no record', async () => {
+    const recs = fill(20)
+    for (const r of recs) expect(store.getDigest(r.summary.id)).not.toBeNull()
+    hosted()
+    const read = vi.spyOn(store, 'getRecord')
+    const report = await svc.evaluate('p1')
+    expect(read).not.toHaveBeenCalled()
+    expect(report.runsConsidered).toBe(20)
+    expect(report.findings.map((f) => f.kind)).toEqual(expect.arrayContaining(['repeatedToolSequence', 'repeatedCorrection']))
+    // The next evaluation after one new run parses that run only.
+    const fresh = finished('fresh', 500)
+    store.upsert(fresh.summary)
+    store.saveRecord(fresh)
+    read.mockClear()
+    const next = await svc.evaluate('p1')
+    expect(read.mock.calls.map((c) => c[0])).toEqual(['fresh'])
+    expect(next.runsConsidered).toBe(20)
+  })
+
+  it('gives the same findings as the records do', async () => {
+    fill(8)
+    hosted()
+    const viaDigests = await svc.evaluate('p1')
+    // The same runs through the records (no digest port, the bench's way).
+    build({ listRuns: (pid) => store.list(pid), getRun: (id) => store.getRecord(id) })
+    const viaRecords = await svc.evaluate('p1')
+    expect(viaDigests.findings.length).toBeGreaterThan(2)
+    expect(viaDigests.findings).toEqual(viaRecords.findings)
+    expect(viaDigests.runsConsidered).toBe(viaRecords.runsConsidered)
+  })
+
+  it('a run still in progress is digested from the in-memory record, never through getDigest', async () => {
+    const live = finished('live', 900)
+    live.summary = { ...live.summary, status: 'running', endedAt: undefined }
+    const getDigest = vi.fn(() => null)
+    const getRun = vi.fn((id: string) => (id === 'live' ? live : store.getRecord(id)))
+    build({ listRuns: () => [live.summary], getRun, getDigest })
+    const report = await svc.evaluate('p1')
+    expect(getDigest).not.toHaveBeenCalled()
+    expect(getRun).toHaveBeenCalledWith('live')
+    expect(report.runsConsidered).toBe(1)
+    // An ended run still goes through the digest port first.
+    build({ listRuns: () => [{ ...live.summary, status: 'finished', endedAt: 905 }], getRun, getDigest })
+    await svc.evaluate('p1')
+    expect(getDigest).toHaveBeenCalledWith('live')
+  })
+
+  it('a run with no readable record still counts, from its summary', async () => {
+    const [r] = fill(1)
+    store.upsert({ ...r.summary, id: 'ghost', startedAt: 50 })
+    hosted()
+    const report = await svc.evaluate('p1')
+    expect(report.runsConsidered).toBe(2)
+  })
+
+  // Self-healing efficiency D7: evolution reads fresh deterministic findings, not the user's last evaluation.
+  describe('fresh (deterministic findings for evolution)', () => {
+    const kinds = (f: { kind: string }[] | null): string[] => (f ?? []).map((x) => x.kind)
+    const addRun = (id: string, startedAt: number): void => {
+      const r = finished(id, startedAt)
+      store.upsert(r.summary)
+      store.saveRecord(r)
+    }
+
+    it('reflects a run finished after the last evaluation, and leaves the stored evaluation and its drafts untouched', async () => {
+      // The user's evaluation ran earlier, over three other runs (r1..r3), and drafted one suggestion.
+      const stored = await svc.evaluate('p1')
+      expect(stored.suggestions).toHaveLength(1)
+      const seqRuns = (fs: { kind: string; evidence?: { runIds?: string[] } }[] | null): string[] => (fs ?? []).find((x) => x.kind === 'repeatedToolSequence')?.evidence?.runIds ?? []
+      expect(seqRuns(stored.findings)).toEqual(expect.arrayContaining(['r1']))
+      const file = join(dataDir, 'skill-evaluations', 'p1.json')
+      const bytes = readFileSync(file, 'utf8')
+      const calls = complete.mock.calls.length
+
+      // Since then three runs finished (the host's run store now holds them).
+      fill(2)
+      addRun('d-late', 900)
+      hosted()
+      const f = svc.fresh('p1')
+      expect(seqRuns(f)).toEqual(expect.arrayContaining(['d-late', 'd0', 'd1']))
+      expect(seqRuns(f)).not.toContain('r1')
+      // The stored evaluation is as the user left it: same bytes, same findings and drafts, no model call.
+      expect(readFileSync(file, 'utf8')).toBe(bytes)
+      expect(svc.last('p1')).toEqual(stored)
+      expect(svc.last('p1')?.suggestions).toHaveLength(1)
+      expect(seqRuns(svc.last('p1')?.findings ?? [])).not.toContain('d-late')
+      expect(complete.mock.calls.length).toBe(calls)
+    })
+
+    it('writes nothing when no evaluation was ever run, and spends no tokens', () => {
+      fill(5)
+      hosted()
+      const f = svc.fresh('p1')
+      expect(kinds(f)).toContain('repeatedToolSequence')
+      expect(svc.last('p1')).toBeNull()
+      expect(complete).not.toHaveBeenCalled()
+    })
+
+    it('over 20 already-digested runs parses no record; one new run parses that run only', () => {
+      for (const r of fill(20)) expect(store.getDigest(r.summary.id)).not.toBeNull()
+      hosted()
+      const read = vi.spyOn(store, 'getRecord')
+      expect(svc.fresh('p1')?.length).toBeGreaterThan(0)
+      expect(read).not.toHaveBeenCalled()
+      addRun('fresh', 500)
+      read.mockClear()
+      svc.fresh('p1')
+      expect(read.mock.calls.map((c) => c[0])).toEqual(['fresh'])
+      // And the new digest is cached: asking again parses nothing.
+      read.mockClear()
+      svc.fresh('p1')
+      expect(read).not.toHaveBeenCalled()
+    })
+
+    it('counts finished and failed runs only: a run in progress is never digested for evolution', () => {
+      const live = finished('live', 900)
+      live.summary = { ...live.summary, status: 'running', endedAt: undefined }
+      const getRun = vi.fn(() => live)
+      const getDigest = vi.fn(() => null)
+      build({ listRuns: () => [live.summary], getRun, getDigest })
+      // Only skill quality findings (the skill itself), nothing derived from a run.
+      expect(kinds(svc.fresh('p1')).filter((k) => k === 'repeatedToolSequence' || k === 'repeatedCorrection' || k === 'neverLoaded')).toEqual([])
+      expect(getRun).not.toHaveBeenCalled()
+      expect(getDigest).not.toHaveBeenCalled()
+    })
+
+    it('is null for an unknown project or a throwing run listing (the host then falls back to the stored report)', () => {
+      expect(svc.fresh('nope')).toBeNull()
+      build({ listRuns: () => { throw new Error('index unreadable') } })
+      expect(svc.fresh('p1')).toBeNull()
+    })
   })
 })

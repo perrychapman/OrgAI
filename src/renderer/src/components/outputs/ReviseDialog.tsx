@@ -151,12 +151,14 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
   const textId = `${uid}-text`
   const hintId = `${uid}-hint`
   const required = scope !== 'notes'
+  const nearMax = text.length > OUTPUT_REVISE_TEXT_MAX - 500
   const sendBlocked = sending || !!dirty || !target || noTargets
   return (
     <Dialog
       open
       onClose={() => onClose(null)}
       title={`Ask the team to revise ${title}`}
+      description="Send starts work that uses tokens and may cost money."
       size="md"
       testId="output-revise-dialog"
       footer={
@@ -212,11 +214,13 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
             onChange={setText}
             data-testid="output-revise-text"
             data-autofocus
-            aria-describedby={hintId}
+            aria-describedby={nearMax ? hintId : undefined}
           />
-          <span className="revise-sub" id={hintId}>
-            {text.length > OUTPUT_REVISE_TEXT_MAX - 500 ? `${text.length} of ${OUTPUT_REVISE_TEXT_MAX.toLocaleString('en-US')} characters` : 'Your words go to the team as you wrote them.'}
-          </span>
+          {nearMax && (
+            <span className="revise-sub" id={hintId}>
+              {`${text.length} of ${OUTPUT_REVISE_TEXT_MAX.toLocaleString('en-US')} characters`}
+            </span>
+          )}
         </div>
 
         <div className="revise-field">
@@ -233,7 +237,7 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
             </div>
           )}
           <span className="revise-sub">{consequenceLine(current)}</span>
-          {viewed !== current && <span className="revise-sub">You are looking at version {viewed}. The team revises the current version, {current}.</span>}
+          {viewed !== current && <span className="revise-sub">The team revises the current version, {current}, not {viewed}.</span>}
         </div>
 
         {warn && (
@@ -243,7 +247,7 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
         )}
         {dirty && (
           <div className="revise-save-first">
-            <p>You have unsaved edits. Save them so the team starts from what you see.</p>
+            <p>Save your unsaved edits so the team starts from them.</p>
             <Button size="sm" testId="output-revise-save-first" onClick={() => void saveFirst()}>
               Save your edits first
             </Button>

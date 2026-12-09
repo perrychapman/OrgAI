@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { FolderOpen, Lock, TriangleAlert } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
@@ -8,12 +8,23 @@ import { Button } from './ui/Button'
 import { Badge } from './ui/Badge'
 import { Icon } from './ui/Icon'
 import { isHiddenCommand, permissionTitle, shellSegments } from '../lib/decisionTitle'
-import { noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
+import { AUTO_DENIED_LABEL, AUTO_DENIED_ONCE, noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
 import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScopeCopy, SESSION_CHIPS_LABEL } from '../lib/chatPermissions'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
 import { useAppStore } from '../store/useAppStore'
+import { addedRules, priorAllowsLine, setAlwaysAllowReceipt } from '../lib/decisionCard'
 import { FolderTrustCardLine } from './FolderTrustNotice'
+
+/** The saved rules, or null when they cannot be read (then no receipt is offered). Never throws. */
+async function listRulesQuietly(projectId: string): Promise<string[] | null> {
+  try {
+    const list = await window.orgai.permissions.list(projectId)
+    return Array.isArray(list) ? list : null
+  } catch {
+    return null
+  }
+}
 
 export type PermissionChoice = { behavior: 'allow'; scope: 'once' | 'session' | 'project' } | { behavior: 'deny'; message: string }
 
@@ -35,6 +46,20 @@ function showHidden(s: string): string {
     const cp = c.codePointAt(0) ?? 0
     return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
   })
+}
+
+/**
+ * A worktree is "its own copy of the project" for a first-time reader; the exact name stays as secondary text.
+ * Anything else passes through unchanged.
+ */
+export function plainLocation(label: string): { label: string; exact?: string } {
+  const m = /^(Starts in|In) worktree (.+?) \(inside the project\)$/.exec(label)
+  return m ? { label: `${m[1]} its own copy of the project`, exact: `worktree ${m[2]}` } : { label }
+}
+
+/** The glance sentence for Always allow, worded for the button that sits under it ("Always allow in this project"). */
+export function projectEffectText(text: string): string {
+  return text.replace(/^Always allow for project:/, 'Always allow in this project:').replace(/ in this project\.$/, '.')
 }
 
 const MAX_LINES = 8
@@ -124,22 +149,33 @@ function openPermissionSettings(projectId: string): void {
  */
 export default function PermissionCard({ runId, request, who, onDecide }: Props): ReactElement {
   const { busy, error, submit } = useDecisionAnswer()
+  const projectId = useAppStore((st) => st.runs[runId]?.summary.projectId)
   const send = (d: PermissionChoice): void => {
     if (busy) return
-    void submit(() => onDecide(d))
+    const saves = d.behavior === 'allow' && d.scope === 'project' && !!projectId && !isVirtualProjectId(projectId)
+    void submit(async () => {
+      // Always allow saves rules: remember which ones this answer added, for the one real undo (the receipt line).
+      const before = saves ? await listRulesQuietly(projectId as string) : null
+      await onDecide(d)
+      if (before) {
+        const after = await listRulesQuietly(projectId as string)
+        const added = after ? addedRules(before, after) : []
+        if (added.length > 0) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: added })
+      }
+    })
   }
-  const projectId = useAppStore((st) => st.runs[runId]?.summary.projectId)
   const project = useAppStore((st) => (projectId && !isVirtualProjectId(projectId) ? st.projects.find((p) => p.id === projectId) : undefined))
   const agentCwd = useAppStore((st) => st.runs[runId]?.agents[request.agentId]?.worktree?.path)
   // A command that touches a reference folder offers Allow once and Deny only; main sends no suggestions, and any that
   // arrive anyway are ignored so the card never synthesizes an Always allow.
   const offer = permissionOffer(request)
-  const { referenceFolder } = offer
+  const { referenceFolder, autoDenied } = offer
+  const autoId = useId()
   const limit = scopeLimit(request)
   const canScope = offer.canScope && limit !== 'once'
   const sessionOnly = canScope && limit === 'session'
   const showSettingsLink = offer.showSettingsLink && limit === 'project'
-  const place = referenceFolder ? null : chatPlace(request)
+  const place = referenceFolder || autoDenied ? null : chatPlace(request)
   const quickLine = place ? quickReadOnlyLine(request) : null
   const lines = previewLines(request.toolName, request.input)
   const command = bashCommand(request.toolName, request.input)
@@ -160,12 +196,22 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   )
   const copy = useMemo(() => {
     if (sessionOnly) return sessionScopeCopy(request.suggestions, !!place)
-    return scopeCopy(canScope ? request.suggestions : undefined, project?.permissionMode)
-  }, [canScope, sessionOnly, place, request.suggestions, project?.permissionMode])
+    // A real project that is not in the store: its mode is unknown, so a mode-only card keeps its project button.
+    const modeUnknown = !project && !!projectId && !isVirtualProjectId(projectId)
+    return scopeCopy(canScope ? request.suggestions : undefined, project?.permissionMode, modeUnknown)
+  }, [canScope, sessionOnly, place, request.suggestions, project, projectId])
   const chips = canScope ? [...new Set(request.ruleLabels ?? [])].map(ruleChip).filter((c) => c.text) : []
-  const effectText = sessionOnly ? copy.session : (copy as { project?: string }).project
+  const projectText = (copy as { project?: string }).project
+  // With no project button there is no project sentence, so the glance carries the session sentence (compact hides the helper).
+  const sessionGlance = sessionOnly || !projectText
+  const effectText = sessionGlance ? copy.session : projectEffectText(projectText as string)
+  const place2 = location ? plainLocation(location.label) : null
   const showEffect = canScope && !!effectText
-  const noRule = referenceFolder ? null : noRuleLine(request.toolName, canScope)
+  // "Always allow in this project" only when it saves something (scopeCopy leaves `project` out otherwise).
+  const showProjectButton = !!projectText
+  // A call the provider's auto mode blocked was never allowed before: no count, whatever main put in the field.
+  const prior = autoDenied ? null : priorAllowsLine(request.priorAllows)
+  const noRule = referenceFolder || autoDenied ? null : noRuleLine(request.toolName, canScope)
   return (
     <DecisionCard
       kind="permission"
@@ -173,6 +219,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       runId={runId}
       who={who}
       agentId={request.agentId}
+      waitingSince={request.requestedAt}
       title={permissionTitle(request.toolName, request.input)}
       focusDetails={isShell && command !== undefined}
       headerExtra={
@@ -186,9 +233,10 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       helper={
         <>
           <ul className="decision-scopes" data-testid="perm-scopes">
-            <li>{copy.once}</li>
-            {canScope && copy.session && <li>{copy.session}</li>}
-            {canScope && !sessionOnly && (copy as { project?: string }).project && <li>{(copy as { project?: string }).project}</li>}
+            {/* The session line carries the extra fact; with no scope buttons, "this call only" is the only line. */}
+            {/* When the glance already shows the session sentence, it is not repeated here. */}
+            {canScope && copy.session && !sessionGlance ? <li>{copy.session}</li> : <li>{autoDenied ? AUTO_DENIED_ONCE : copy.once}</li>}
+            {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (
             <button type="button" className="link-btn perm-settings-link" data-testid="perm-settings-link" onClick={() => openPermissionSettings(project.id)}>
@@ -198,19 +246,19 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </>
       }
       primary={
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
+        <Button variant="primary" size="sm" disabled={busy} ariaDescribedBy={autoDenied ? autoId : undefined} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
           Allow once
         </Button>
       }
       secondary={
-        canScope && (!sessionOnly || copy.session) ? (
+        canScope && !!copy.session ? (
           <>
             <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
               Allow for session
             </Button>
-            {!sessionOnly && (
+            {!sessionOnly && showProjectButton && (
               <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'project' })}>
-                Always allow for project
+                Always allow in this project
               </Button>
             )}
           </>
@@ -222,8 +270,13 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </Button>
       }
     >
-      {(location || place || showEffect || noRule || referenceFolder) && (
+      {(location || place || showEffect || noRule || referenceFolder || autoDenied || prior) && (
       <div className="perm-glance">
+        {prior && (
+          <p className="perm-prior" data-testid="perm-prior-allows">
+            {prior}
+          </p>
+        )}
         {place && !location && (
           <p className="perm-location" data-testid="perm-location" data-kind="chat" title={place.full}>
             <Icon icon={FolderOpen} size="xs" />
@@ -238,19 +291,19 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         {location && (
           <p className="perm-location" data-testid="perm-location" data-kind={location.kind} data-attention={location.attention ? 'true' : undefined} title={location.full}>
             <Icon icon={location.attention ? TriangleAlert : location.kind === 'reference' ? Lock : FolderOpen} size="xs" />
-            <span className="perm-location-label">{location.label}</span>
-            {location.detail && <span className="perm-location-detail">{location.detail}</span>}
+            <span className="perm-location-label">{place2?.label ?? location.label}</span>
+            {(place2?.exact || location.detail) && <span className="perm-location-detail">{[place2?.exact, location.detail].filter(Boolean).join(' · ')}</span>}
           </p>
         )}
         {/* Right under the location so it stays in the compact glance; renders nothing unless the folder's settings are ignored. */}
         {project && <FolderTrustCardLine project={project} />}
         {showEffect && (
           <div className="perm-effect">
-            <p className="perm-effect-text" data-testid={sessionOnly ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
+            <p className="perm-effect-text" data-testid={sessionGlance ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
               {effectText}
             </p>
             {chips.length > 0 && (
-              <ul className="perm-rule-chips" aria-label={sessionOnly ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
+              <ul className="perm-rule-chips" aria-label={sessionGlance ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
                 {chips.map((c) => (
                   <li
                     key={c.text}
@@ -267,6 +320,13 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
               </ul>
             )}
           </div>
+        )}
+        {autoDenied && (
+          // Untrusted text (it quotes the provider): React text only, hidden characters made visible. Allow once points
+          // here with aria-describedby, so the full reason is read even where the compact card clamps it.
+          <p id={autoId} className="perm-auto-denied" data-testid="perm-auto-denied">
+            <span className="perm-auto-denied-label">{AUTO_DENIED_LABEL}.</span> <span className="perm-auto-denied-reason">{showHidden(autoDenied)}</span>
+          </p>
         )}
         {referenceFolder && (
           <p className="perm-no-rule" data-testid="perm-reference-effect">

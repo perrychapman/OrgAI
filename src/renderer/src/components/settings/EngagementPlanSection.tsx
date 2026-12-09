@@ -14,11 +14,12 @@ import { Textarea } from '../ui/Textarea'
 import { SettingsCard } from './SettingsCard'
 import { SettingsSection } from './SettingsSection'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
+import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 
 const REVIEW_PROMPT = 'Review the engagement plan with me and propose changes.'
 
 function focusLater(selector: string): void {
-  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus()))
+  focusLaterUnlessMoved(() => document.querySelector<HTMLElement>(selector), 2)
 }
 
 /**
@@ -161,7 +162,7 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
       id={PROJECT_SETTINGS_SECTIONS.engagementPlan}
       title="Engagement plan"
       testId="engagement-plan-section"
-      description="What the team works from. Agents read it at the start of every run; a run already going keeps the version it started with."
+      description="Agents read it at the start of every run."
     >
       <span role="status" aria-live="polite" className="plan-status" data-testid="engagement-plan-status">
         {status}
@@ -183,7 +184,7 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
       {info !== null && mode === 'view' && !has && (
         <SettingsCard>
           <p className="settings-card-note" data-testid="engagement-plan-empty">
-            No plan yet. The setup interview writes one, or you can write it yourself.
+            No plan yet.
           </p>
           <div className="plan-actions">
             <Button
@@ -237,7 +238,7 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
       )}
       {mode === 'view' && setupLive && info !== null && (
         <p id={busyId} className="settings-quiet" data-testid="engagement-plan-busy">
-          The setup interview is proposing a plan right now.
+          The setup interview is proposing a plan.
         </p>
       )}
       {startError && (
@@ -261,7 +262,7 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
                 </>
               }
             >
-              Your text is still here. Copy it, or load the new plan to start from it.
+              Your text is still here.
             </Banner>
           )}
           <SettingsCard>

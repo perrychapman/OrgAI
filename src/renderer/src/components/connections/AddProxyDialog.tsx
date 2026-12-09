@@ -82,7 +82,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
       noValidate
     >
       <ProxyFields autofocusName prefix="add-proxy" values={values} errors={shown} onChange={(p) => setValues((s) => ({ ...s, ...p }))} />
-      <Checkbox checked={!!values.litellmFeatures} onChange={(litellmFeatures) => setValues((s) => ({ ...s, litellmFeatures }))} label="Use LiteLLM reporting" description="The key must have access to LiteLLM reports and will be sent to the reporting endpoints. Prices or spend may be unavailable." testId="proxy-litellm-features" />
+      <Checkbox checked={!!values.litellmFeatures} onChange={(litellmFeatures) => setValues((s) => ({ ...s, litellmFeatures }))} label="Use LiteLLM reporting" description="The key is sent to the reporting endpoints and needs access to reports." testId="proxy-litellm-features" />
       <div className="field">
         <label htmlFor="add-proxy-key">API key (optional)</label>
         <Input
@@ -98,7 +98,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
           aria-describedby="add-proxy-key-hint"
         />
         <span className="hint" id="add-proxy-key-hint">
-          Stored encrypted on this machine. It is never shown again.
+          Encrypted on this computer. Never shown again.
         </span>
       </div>
       {failure && (
@@ -130,7 +130,7 @@ export default function AddProxyDialog({
   onAdded: (a: ProxyAdded) => void
 }): ReactElement {
   return (
-    <Dialog open={open} onClose={onClose} title="Add proxy" description="Route Claude, GPT and other models through a gateway you run." size="md" testId="proxy-dialog">
+    <Dialog open={open} onClose={onClose} title="Add proxy" description="Route models through a gateway you run." size="md" testId="proxy-dialog">
       <AddProxyForm taken={takenNames(existingNames)} onClose={onClose} onAdded={onAdded} />
     </Dialog>
   )

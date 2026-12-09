@@ -144,20 +144,35 @@ export function Popover({
     const el = panelRef.current
     if (!open || !placed || !el) return
     let frame = 0
-    let tries = 0
+    let timer = 0
+    // A panel that is not open yet, or a control that would not take focus (still hidden, not laid out), is tried again on a
+    // short timer for half a second, not only on the next few frames: CI macOS 2026-11-25 (run 45573883463) left focus on
+    // the trigger of the permission picker for the whole 9 s the e2e check waited. The timer does not need a frame to fire.
+    const until = Date.now() + 500
+    const retry = (): void => {
+      if (Date.now() < until) timer = window.setTimeout(focusIn, 40)
+    }
     const focusIn = (): void => {
-      if (!el.matches(':popover-open')) return
+      if (!el.matches(':popover-open')) return retry()
       if (el.contains(document.activeElement) && document.activeElement !== el) return
+      // A disabled control (or one inside a disabled fieldset) cannot take focus: fall through to the next target.
+      const canFocus = (node: HTMLElement): boolean => !node.matches(':disabled')
+      const first = (selector: string): HTMLElement | undefined =>
+        Array.from(el.querySelectorAll<HTMLElement>(selector)).find(canFocus)
       const target =
-        el.querySelector<HTMLElement>('input[type=search]') ??
-        el.querySelector<HTMLElement>('input[type=radio]:checked') ??
-        el.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ??
+        first('input[type=search]') ??
+        first('input[type=radio]:checked') ??
+        first('[data-popover-focus="true"]') ??
+        first('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ??
         el
       target.focus()
-      if (!el.contains(document.activeElement) && tries++ < 6) frame = requestAnimationFrame(focusIn)
+      if (!el.contains(document.activeElement)) retry()
     }
     frame = requestAnimationFrame(focusIn)
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
   }, [open, placed, opening])
 
   useEffect(() => {

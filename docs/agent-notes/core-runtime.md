@@ -34,6 +34,7 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   `minHeight` stays 680 (an outer size: at the minimum window the content area on Windows is 615 px measured in the re-walk, ux-review-menu-2.md M4, with the
   26 px menu bar; accepted, see ux-review-menu.md M1).
   Unit-tested, and walked on Windows on mock data at both sizes and themes (ux-review-menu-2.md): the bar follows the theme, every renderer item works, real Ctrl+T / Ctrl+B fire once, run-window actions land in the main window. Open Mediums: M1 (Go to decision only looks at the current project), M2 (Team / Project settings on assistants, Org retrospective on live runs and Save chat as project on scratch chats announce instead of greying), M3 (Ctrl+. works only on Live), M5 (App settings counts as "no project": sections greyed, Ctrl+T announces "Open a project first."), plus Lows. macOS, Linux and packaged builds not driven.
+- Native text context menu (`src/main/textContextMenu.ts` pure `buildTextContextMenu`, wired in `createWindow` in `index.ts`, so main and run windows all get it): editable field gives Cut / Copy / Paste / Select all (enabled from `editFlags`, Electron roles, no clipboard code); a non-blank selection outside a field gives Copy; an http(s) `linkURL` gives "Copy link address" (`clipboard.writeText`); every other scheme and everything else returns null (no menu, nothing else: no Inspect, no Open link, since navigation stays under `shouldBlockNavigation`). Spellcheck is not enabled, so no suggestions. The popup is skipped when the window is destroyed and wrapped in try/catch. Checked by `textContextMenu.test.ts` (every branch) and typecheck/build. UNVERIFIED: that a renderer `preventDefault()` on the DOM `contextmenu` event suppresses `context-menu` (this is how Electron documents the event, not confirmed here), and the native popup itself (the e2e harness cannot drive a native menu; never seen on screen).
 - Run end: RunManager calls `cancelPending` (`pendingCards.ts`) when a run reaches an outcome or `paused`, and at
   teardown. Every open card then gets its `*.resolved` event with `cancelled: true`. `activity.ts` `runOutcome` /
   `settleAgent` relabel agents Finished, Stopped or Failed. Harness-written transcript entries carry
@@ -49,8 +50,10 @@ Application menu, run end and decision cards, settings, run titles, projects, us
     the `ShutdownCoordinator` in `host/shutdown.ts`, at most 3 s, then the synchronous `markQuit()` writes what is left) or crashed (RunStore boot
     normalization, `endedBy ??= 'app'`), always next to `endedWithApp: true` (only then), and absent when the run
     ended on its own; junk values are dropped on read, a legacy lone `endedWithApp` gets 'app'. With 'app',
-    `endedWhile` says what it was doing: 'waiting' (idle or a card open), 'working' (starting, running, stopping),
-    absent for a paused run. The terminal `run.status` event ('finished' / 'error', including the quit write-out's
+    `endedWhile` says what it was doing: 'waiting' (a decision card was open or the plan was blocked, whatever the status), 'idle' (status idle, no open decision: the turn ended and it only awaits a reply; never "waiting on you"), 'working' (starting, running, stopping),
+    absent for a paused run (`quitEndedWhile` in runManager.ts; boot normalization keeps a stored 'waiting' or 'idle'
+    and maps a crashed 'idle' row to 'idle'). Checked by fake-adapter unit tests in `runManager.test.ts`, `runs.test.ts`
+    and `bootstrap.test.ts`; no live app run. The terminal `run.status` event ('finished' / 'error', including the quit write-out's
     forced 'finished') carries the summary's `endedBy` / `endedWhile`, and 'stopping' carries `endedBy: 'user'` after
     End session (`withEndFacts` in runManager.ts; adapter-set values are dropped). Once quitting, start / continueRun / send / resumeNow refuse ("OrgAI is quitting") and a
     session still opening is stopped when it opens. The renderer's adoption of endedBy lands with the
@@ -229,6 +232,25 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   objects. `RunManager.pendingCards` (IPC `runs:pendingCards`) hands them to a fresh renderer, which otherwise only
   learns of cards from `*.request` events broadcast at request time. Verified by unit tests. No renderer code calls
   it yet.
+- `PermissionRequest.autoModeDenial` (`{ reason }`): an adapter sets it when the provider's auto mode blocked this exact
+  call and OrgAI asks the user instead. `RunManager.requestPermission` cleans `reason` with `clampText` (one line, no
+  control or bidi characters, at most 400; nothing printable left, a non-object or a non-string reason drops the field
+  and the card is ordinary; the field is also dropped on a restricted (Chat, build) or quick run, where the card is
+  the ordinary restricted one with 'session'), then treats it like `referenceFolder`: suggestions and rule labels are deleted,
+  `maxScope` is 'once' (set before the restricted-run 'session' branch, so it wins), the allow counter is neither read
+  nor bumped, and `decide` turns any allow (missing or unknown scope included) into exactly `{ allow, once }` (no rules, folders or mode switch saved). The headless policy is
+  unchanged and never allows a permission card: `deny` (the default) resolves a refusal, `fail` / `wait` leave it for
+  a human; the same cross-surface rules apply (a TUI, CLI or socket answer goes through `decide`). The terminal UI shows
+  `Auto mode: <reason>` as one sanitised line and offers only y / n / v (it also stopped offering `s` when `maxScope`
+  is 'once'). Checked by `runManagerAutoDenial.test.ts` and `cli/tui/decisions.test.ts` with fake adapters; the
+  desktop card (renderer) and live provider auto mode are not covered here.
+- Rules card, "Always allow for project" (`RunManager.decideRules`): only rules `allowRuleRefusal` passes (the check
+  `permissions:add` uses) and that are not blanket are written to `.claude/settings.local.json`. A destructive rule
+  such as `Bash(git push origin dev)` is dropped by `listRules` on every read, so it stays a run grant, is logged as
+  "Kept to this run", and the resolved scope is `run` when nothing was saved (a mixed set stays `project`). The agent
+  text in `harnessTools.ts ruleDecisionText` still says "saved for this project" for a mixed set (`grantScopeText` in
+  `deniedCalls.ts` is the truthful form). Checked by the "permission rule requests" tests in `runManager.test.ts`
+  (fake adapter); not checked against a live Claude Code session reading the file.
 - Settings: `AppSettings.appearance` (theme, accent, canvas, reduceMotion; `DEFAULT_APPEARANCE`) and
   `AppSettings.notifications` (the single source of truth; `notifications.setEnabled` in the preload is a deprecated
   mirror) are saved through `settings:set`, which broadcasts `settings:changed`. The renderer applies appearance only
@@ -238,6 +260,10 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   `runtime/builtinModel.ts` (deep-tier fallback, one run warning). They are edited in App settings > General > Advanced
   settings > "Assistant models"; the MCP assist dialog hint and the Org retrospective tooltip name them (`lib/assistantModels.ts`).
   The `orgai:settings-section` window event switches a mounted App settings page to the requested pane.
+- Notification test plumbing: `ORGAI_QUIET=1` in the process environment (read once in `index.ts`, `quietMode.ts`) makes
+  `Notifier` (`handle` and `notice`) and `navigateSender` skip the OS toast, the taskbar flash and the Dock bounce at the last
+  step; what would be shown, the categories and the Inbox are unchanged. It is not reachable from settings, project files,
+  IPC, the socket or agents. Unit-tested (`notifications.test.ts`, `appMenu.test.ts`, `quietMode.test.ts`); e2e launches set it.
 - Run titles: `RunSummary.title` (at most `RUN_TITLE_MAX_CHARS` = 32) and the `run.title` event come from
   `src/main/ai/runTitle.ts`. RunManager fires it for work runs with prompt text and never awaits it. It is a one-shot
   `complete({ kind: 'title', model: fast tier, connection })` with a 20 s timeout, cleaned by `cleanTitle`. A failure
@@ -276,6 +302,8 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   from the builtin table with no provider cost, and the default script's `mock-report-2` is unpriced and returns
   nothing. Verified by unit tests and the mock only; no live run has checked the builtin ids or which model id the CLI
   or a proxy reports.
+  - `RunUsage.decisions?` (2026-11-21): decision cards opened in the run (every `*.request` card event RunManager's broadcast wrapper sees, the same events that open `waitingMs`; permission, question, proposal, rules, merge, MCP install). Optional: absent on runs recorded before it, never invented as 0 (setup-time recompute passes no count). Counted per live run, so a continuation successor counts from 0. No CSV or CLI change. Checked by `runUsage.test.ts` and a `runs.test.ts` save/load round trip; not checked end to end through a live run.
+  - Trailing quiet stretch (2026-12-03, measurement only; no status, timer behaviour, `endedAt` or adapter changes): the idle interval still open now, or closed only because the run wound down (`stopping`, finished, error, paused, `closeTimers`), counts for nothing. `RunUsage.wallMs` ends where it starts (`effectiveRunEnd`), `idleMs` keeps only idle intervals that ended because work resumed, `waitingMs` / `limitHoldMs` lose their overlap with it, `RunEfficiency.tailMs` / `afterLastReportMs` end there too, and the excluded idle time is `RunUsage.trailingIdleMs` (present, even 0, on every usage computed by `computeRunUsage`; its presence marks a usage as adjusted). RunManager keeps `ActiveRun.idleMark` (start plus waiting / limit totals when idle opened) and `ActiveRun.trailing` (captured before a wind-down closes the timer, cleared by any status that is not idle or wind-down), so a paused run that resumes or a user send turns the stretch back into ordinary idle and wall time. Ended runs saved before this: `adjustStoredUsage` (pure) estimates the stretch as `endedAt` minus the last real activity (latest non-harness, non-system transcript entry or non-root agent `endedAt`), clamped to 0..idleMs, and subtracts it from idle / wall / tail; `legacy` usages, live runs and runs without `endedAt` are left alone. It runs inside `normalizeRunRecord` (run detail) and in `RunManager.usageSummaries`, the only path the usage stats / overview / CSV / CLI usage read (they take the index summary's usage as is otherwise), which writes the corrected usage back through `RunStore.setUsage(..., adjust: true)`; a run whose record is unreadable stays uncorrected. Estimates are approximate. Checked by `runUsageTrailing.test.ts` (maths, clipping, idempotence, junk) and `runManager.test.ts` (fake timers, mock adapter: idle then session ends much later, idle then work then idle, paused then resumed); live providers and the renderer pages were not exercised. The renderer's definitions (`usageEfficiency.ts` Idle) were reworded; `usageDefinitions.ts` still carries the older "Idle" / "Wall time" wording.
   - `RunUsage.efficiency` (2026-11-09, `RunEfficiency` in types.ts; orchestration-efficiency.md 4.2): derived by
     `computeRunEfficiency` (runUsage.ts) from the root's direct reports' `startedAt` / `endedAt`, nothing tracked at
     runtime: reports, firstSpawnMs, reportSumMs, reportBusyMs (union), maxParallel, tailMs (after the first wave), afterLastReportMs (run end minus the last report's end) and reportStartMs
@@ -314,7 +342,307 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   Verified by unit tests, fake query() / fake Codex server tests and the mock (runManagerConfig.test.ts end to end);
   nothing live. The renderer side is the proposal-cards pass (see Renderer below). A grant change also reaches the run's
   own role copies (`runManager.ts` `refreshRoleGrants`: `Role.mcpServers` / `skills` by id, in place, so every adapter
-  gate, role lookup and restart sees it; ids and other fields stay, an org change applies from the next run; review M1).
+  gate, role lookup and restart sees it; review M1).
+  - Org changes in the same run (owner request 2026-11-18; ARCHITECTURE.md "Org changes in the same run"): on a team
+    work run whose session sets `RuntimeSession.liveRoster` (`runRoster.ts` `liveRosterApplies`), an approved
+    propose_org_change also changes `ctx.roles` in place, on the desktop host and, since 2026-11-23, the orgai
+    command's own host (`RunManagerOptions.liveRosterCards`, set by bootstrap.ts with `desktop` or hostKind 'inproc',
+    checked inside `liveRosterApplies`; its TUI card shows every value that moves and `y` waits until it was read, see
+    docs/agent-notes/cli-host.md "Mid-run org changes in the terminal"; a socket or exec host keeps the pre-feature
+    behaviour, runManagerRoster.test.ts "fourth review"), under one invariant
+    (third review): RunManager sets
+    `OrgChartProposalPayload.runBaseline` (the run's roles plus waiting ones, `runBaselineOf`; an incoming value is
+    dropped, never saved), the card diffs against it, and a field moves only if the card differs from the baseline
+    for that role (model / tier where changed: the save's resolved value). A running role whose baseline differs from
+    it is deferred `stale`; a new role keeps the card's id and slug or is deferred `identity` (M1); a card role the save
+    holds under another identity is deferred `unmatched` (L3); a partial application that cuts a role off from the
+    root defers it `reporting` (L1); a waiting role joins with only the view's grants (L2). Parallel cards (fourth
+    review): a running role absent from a card's baseline is never removed by it (`stale`, M2); a waiting role whose
+    baseline entry differs from its current view entry is deferred `stale` and keeps the current entry (M3,
+    `currentView`); a card never changes a running role's slug (`identity`, L4). Pure tests in runRoster.test.ts. Checked by
+    runRoster.test.ts and runManagerRoster.test.ts "third review" (both regression tests fail without runBaseline).
+    Changed roles keep object, id and grants; removed roles go to
+    `ctx.retiredRoles()`; the root keeps model / tier / effort / connection / canSpawn). Roles on another placement,
+    with an unpriced model under a budget, under a required-delegation obligation, under a different root, or new
+    with the slug of a role removed earlier in the run or in the same change are deferred (`RunRosterChange.deferred`;
+    a root canSpawn change is deferred alone). Security review fixes (2026-11-18): H1 `ctx.project.roles` is rebuilt
+    from `ctx.roles` after every applied chart so a same-save team-file pull never rides on a later card, and a
+    deferred new role is shown there as its card made it (`applied.pending`); second route (a deferred role's file
+    rewritten and ingested before a later card clears the deferral) closed by `joiningRole`, checked by
+    runManagerRoster.test.ts for a price and a placement deferral (both fail with the old code); bridge.ts resolves a
+    caller through `retiredRoles()` and refuses an unresolvable named caller instead of using the root's rights; M1
+    `RuntimeSession.rosterApplied` is called synchronously right after the move (throw caught and logged); M2 slug
+    reuse deferred; L1 `RunStore.getRecord` cleans `roster` (`cleanRunRoster`, runsRoster.test.ts). RunManager
+    records `RunRecord.roster`, emits host-only `run.roster`, returns
+    `ProposalOutcome.roster`; the tool calls `configChanged({ roles })` and says now / after idle / next run. Without
+    `liveRoster` nothing changes: the chart applies from the next run (Claude, Codex and the mock all set it on team
+    work runs, see below). Unit-tested only (runRoster.test.ts, runManagerRoster.test.ts,
+    harnessToolsOrgChange.test.ts); the renderer side is in renderer.md "Mid-run roster".
+    - Claude (2026-11-18): `ClaudeSession.liveRoster` is true on team work runs (not setup-like, quick, single or a
+      bridged child; `configChanged({ roles })` throws there). Agent definitions are fixed per query, so a roles change
+      joins the existing config restart at idle (`pendingConfig.roles`, coalesced with pending MCP / skill changes, the
+      configGen guard keeps a change approved while the restart is built pending for the next one): definitions are
+      rebuilt from the live `ctx.roles` (none for removed roles, the root's prompt and tools and `Options.agent` from the
+      live root), then the config notice says "The approved org chart is in place..." naming the added / changed
+      reports, a changed root and the removed roles. Answer: 'after-idle' when a role was added or changed (the root
+      included), 'now' for a pure removal (the restart still follows to drop the definitions and refresh the root's
+      prompt). Spawn gate, before any allow path: a removed role is refused at once with its own reason; an added or
+      changed role whose definition the running query lacks (`rosterStale`, cleared when a query built at or after its
+      generation starts) is refused with "once the agents are idle and the session restarts"; unknown roles get the
+      chart refusal as before. A root call to a tool the change took off the root is refused until the restart. Role
+      lookups read `ctx.roles` live (no start-time slug map; renamed / removed roles of running agents resolve through a
+      slug history and `ctx.retiredRoles()`); obligations and the automatic subagent depth stay as the session started;
+      staffing still goes only through `resolveStaffing`; new roles have no grants and the MCP / Skill gates read
+      grants live. Checked by `claudeRoster.test.ts` (fake query, real `applyRosterChange`: add, change, rename, root,
+      pure and tidy removal, running report of a removed role, MCP coalescing, change during the build, depth, notice
+      text). Live Claude behaviour is unverified, notably whether a resumed session accepts a renamed root agent
+      (`Options.agent` with a new slug) and how the CLI treats a spawn of an agent type it has no definition for (the
+      gate refuses those before the CLI sees them). Review fixes (same day): `rosterApplied` (called by RunManager in
+      the tick `ctx.roles` moves) does the stale marking, so the gate refuses added / changed roles even when
+      `configChanged` never runs or throws; `callerRole` (and the spawn gate's parent) prefers the recorded agent's
+      retired role, so an agent of a removed role is never judged on a new role that reuses its slug (claudeRoster.test.ts).
+    - Mock (2026-11-18): `MockSession.liveRoster` is true and `configChanged({ roles })` answers 'now' (recorded in
+      `configChanges`, harness tools re-bound). Every role lookup reads `ctx.roles` at call time (the start-time
+      `rolesBySlug` map is gone); a spawn of a role not in `ctx.roles` is refused with a tool error (removed: names the
+      role from `ctx.retiredRoles()`; unknown: "There is no role ..."), and an agent already running on a removed role
+      finishes under its old name. Marker `[mock:org-change]` (`ORG_CHANGE_TOKEN`, team work runs, default script):
+      propose_org_change (the mock still sends the whole chart by slug; the tool itself now takes only changed or added
+      roles, keeps the rest and drops a role only through `remove`, 2026-11-18 fix, checked by
+      `harnessToolsOrgChange.test.ts`; live model behavior unverified) plus "Roster Tester" (slug roster-tester, under the root, Read and
+      Grep) and the root's spawnable extended, title "Add a Roster Tester"; approved, `MOCK_ROSTER_REPORT` runs on the new
+      role and finishes, then the root says "Org change approved. <tool result>"; declined or revise says "The org chart
+      stays as it is."; without the tool a warning and "Org change is not available in this run.". Unit-tested
+      (mockOrgChange.test.ts, including one run through the real RunManager with the mock adapter).
+    - Codex (2026-11-18): `CodexSession.liveRoster` is true. spawn_report already reads the live roster
+      (`CodexAgentNetwork` holds `ctx.roles` itself and the root's object), so the next spawn uses it and a removed or
+      unknown role is refused at once. The root thread's developer instructions (prompt, reports list, tool notes) are
+      compared with what Codex last received (`sentInstructions`): equal answers 'now'; different answers 'after-idle'
+      and sets `rosterRestartPending`, which shares the MCP restart at idle (`maybeRestartForMcp`, one restart and one
+      harness message for both; a change landing during a restart restarts again or is told at once if the resumed
+      root already has it). Threads that existed when their role was changed or removed are pinned: a restart resumes
+      them with their start-time role snapshot and the exact instructions they were given; the snapshot's grants
+      (`mcpServers` / `skills`) always come from the live role, absent included, so a pin never undoes an ungrant. A
+      change of the root's own tool list (canSpawn flipped) throws (Codex fixes a thread's dynamic tools at
+      thread/start); RunManager never moves the root's canSpawn mid-run, so this path is defensive only. Fake app-server tests (codexRoster.test.ts). Live Codex is
+      unverified: that thread/resume applies new developerInstructions (the MCP restart assumes the same), and that a
+      new role's own model gets the native-agents catalog override before the next app-server restart.
+  - Host changes in a live run (owner request 2026-11-19; ARCHITECTURE.md Conventions "Host changes in a live run";
+    the desktop app; since 2026-11-23 also a project, MCP or skill save typed in the terminal's own orgai process,
+    never a card there): the user's saves (projects:save roles and role grants, mcp:upsert / remove / linkLibrary /
+    setProjectOverrides, skills:create / update / remove / linkLibrary) and approved MCP / skill / org chart cards of
+    another session of the same project reach every other live team work run through
+    `RunManager.applyProjectChange` (`runtime/hostChange.ts`; handlers in `host/dispatcher.ts`, `liveRunsOf`, only for
+    `ctx.surface === 'desktop'`; `RunManagerOptions.liveHostChanges` set by bootstrap.ts with `desktop`; the terminal: `isUsersOwnSurface` and `liveUserSaves`; projects:save is read against `ProjectStore.baseOf`, mcp:* / skills:* read and save as one locked step (`oneStep`), mcp:upsert only as one of `enabled` / `roles` (`terminalUpsertField`), a user-saved role edit asks `liveRosterTakesSave`). Each run's
+    `ActiveRun.hostApply` reuses `setLive` (new settle 'grants') and `applyRosterChange` with the run's own baseline;
+    the handler reads the stored project before the save (a structuredClone copy, every handler), so a team-file ingest
+    of the same save does not ride along on roles and grants (`runManagerHostChange.test.ts` "INVARIANT", which fails if
+    the diff reads the saved roles). For a named server / skill without a `fields` limit (mcp:upsert, skills:update with
+    a draft, card fan-out) a same-save ingest change of that item can come along; the team-files gate applies only
+    narrowings (removal, turn-off, fewer roles) automatically, so that can only take away (re-review L-c, accepted).
+    Review fixes (2026-11-19):
+    - M1: MCP and skill changes no longer overlay the whole stored item and its stored grants (`overlayOwnItems` is the
+      card route only). `hostChange.ts` `itemEditOf` moves only fields of the named items that differ between `before`
+      and saved, limited to `HostItemChange.fields`; `itemGrantEditsOf` moves only grant pairs the input carried (skills
+      `roleIds`; mcp:* name none, so the run's grants stay; a removed item's grants leave). Tests "M1: mcp:upsert ...",
+      "M1: mcp:setProjectOverrides ...", "M1: skills:update ..." (each fails on the old overlay).
+    - M2 / L5 / L6: narrowing (removed, turned off, smaller MCP `roles`, ungrants) moves first whatever the session can
+      do; widening only with `hostConfigChanged`, and a rejection puts it back (narrowing kept; org chart roster moves
+      stay). Without the method: "This run's session cannot take changes while it is live."; session not open yet: "The
+      run is still starting."; both say what applies now. Tests "M2: a rejection puts back ...", "M2: a rejection of a
+      change that only takes away ...", "L5: ...", "L6: ...".
+    - L7: `LIVE_RUN_CHANGE_WAIT_MS` is 2 s (was 10 s): the mcp:* / skills:* / projects:save IPC reply waits at most that
+      long (runs are asked in parallel), then the run answers 'pending', nothing is put back, and the run log says "OrgAI
+      is still applying it to this run" and later when it is in place. `RunManagerOptions.liveHostChangeWaitMs` lets
+      tests shorten it, so the 'pending' test ("M2 / L7: ...") is real, not skipped.
+    - L1: skills:create names the skill by draft name and linkLibrary by library id, both new since `before`. L2: the
+      label is stripped of control / format characters before the log. L3: `ConfigChange.mcp.upserted` names only
+      servers redefined, turned off, added or granted; an ungrant-only change sends empty lists (Claude re-reads
+      `ctx.roles` with no restart; Codex restarts at idle). L4: `storedProjectFor` returns a copy.
+    - Re-review (reviewer recheck, pass with fixes, no Critical / High): L-a the undo is field by field (an added item
+      leaves by id; a redefined field goes back only while it still holds the value put in), test "re-review L-a"; L-b
+      only grants that can apply count as widening, skipped ones say "from the next run", test "re-review L-b"; L-d a
+      rejection answers 'next-run' only when something was put back; L-e the copy says "already out of this run's
+      configuration" (Codex has no live MCP gate; an attached server may run until its restart). L-f and the grant
+      undo Low were fixed in the follow-up below.
+    - Follow-up (2026-11-19, UX review H3 / M1 and the open Lows):
+      - `run.liveChange` (src/shared/types.ts RunEvent, `LiveChangeWhat`): RunManager broadcasts `{ runId, projectId,
+        source, what, change }` once per run per answer, with the log line (`publish` in hostApply; `publishLiveChange`
+        for the still-starting and could-not-apply answers); 'pending' is followed by a second event with the final
+        availability. Not recorded in the run record (the renderer needs it live only), never sent to adapters (an
+        adapter's is dropped in `emit`), CLI host emits nothing (applyProjectChange returns first). Lists capped at 50,
+        names cut by logText. `LiveRunChange.notes` (rename notes) and `LiveRunChange.grants` (role and item display names,
+        `granted` false = "no longer uses") are new optional fields. `what` per route (the renderer reads exactly
+        `what.includes('orgChart')` as the org chart surface): projects:save always ['orgChart'] plus 'grants' when it named
+        grants (a role-inspector ungrant is ['orgChart', 'grants']; the could-not-apply / still-starting answers use
+        ['orgChart', 'grants']); another session's org chart card ['orgChart']; mcp:* and MCP cards 'mcpServers' and / or
+        'grants', skills:* and skill cards 'skills' and / or 'grants', never 'orgChart'. Tests "follow-up item 1".
+      - Rename: `hostChange.ts` `keepRunSlugs` takes every slug change of a role in `ctx.roles` out of a host edit (the
+        save still stores the new slug; save path unchanged). Name and the other fields apply; the answer has a note
+        "Renamed to <new>. This run keeps calling it <old slug> until the next run." (slug-only: 'next-run' with "This run
+        keeps calling it <old slug> until the next run."). Later saves diff against `before` (the stored new slug on both
+        sides) and the run's baseline (old slug), so no phantom slug edit; a new role with the kept slug is deferred
+        `slugTaken`. The run's own propose_org_change still defers a running role's slug change (`slugChange`). Slug-keyed
+        MCP grants (`McpServerSpec.roles`) are read through `mcpRolesForRun` against the run's RUNNING roles (`ctx.roles`)
+        on the mcp:* / MCP card route and on the run's own MCP card and install (see the review fixes below), mapping by
+        role id, so a remap to the new slug changes nothing for the run. ROSTER_REASONS were rewritten for users (they are on screen).
+        Tests "follow-up item 2" (incl. the team-file pull INVARIANT and the MCP slug case with mcpServersForRole /
+        mcpCallDenial) and hostChange.test.ts.
+      - 3a: hostApply calls `hostConfigChanged` synchronously inside a try that puts the widening part back on any throw
+        before the answer starts, then rethrows (applyProjectChange: 'next-run', "OrgAI could not apply it to this run.",
+        and now a run log line). 3b (L-f): `itemEditOf` `linkOwn` skips library-sourced fields of an item linked to the
+        same entry before and after unless the input named them. 3c: setLive records which calls hold each grant pair
+        (`grantOwners`, a set per pair since review L2 below); a rejected host change's undo puts back only pairs no other
+        change holds. Tests "follow-up item 3".
+      - Review fixes (2026-11-19, reviewer on the rename / run.liveChange follow-up), tests in `runManagerHostChange.test.ts`
+        describe "rename follow-up review" unless named; each failed on the code before the fix (checked by running the new
+        test file against the parent commit 101edf22):
+        - H1: `mcpRolesForRun(items, stored, running)` takes the run's running roles only (hostApply passed the view's
+          waiting roles too, so a waiting role under a slug a running role kept mapped to that slug text and the running
+          role gained its grant). Rule: a slug naming a stored role that is running maps to that role's run slug (by id); a
+          slug naming a stored role that is not running is dropped when a running role holds that slug text, else kept; a
+          slug no stored role has was kept (third review N1 changed that: kept only while no running role holds the text). A waiting role's slug grant therefore reaches no running role; it is remembered under its slug only when
+          no running role holds that slug, and applies if the role joins under it (a role whose slug a running role holds
+          cannot join this run: slugTaken, retired slugs). Tests "H1: mcp:upsert ..." and "H1: ... (fan-out)", plus
+          hostChange.test.ts "H1: a waiting role's slug grant ...".
+        - M1: the run's own approved MCP card and request_mcp_install (setLive 'mcpServers' with own items) read
+          `saved.mcpServers` through `mcpRolesForRun(saved.mcpServers, saved.roles, ctx.roles)` before `overlayOwnItems`
+          (work runs of a stored project only; setup-like and assistant runs' roles are not the project's). Slug-keyed
+          roles are read from the saved project into a live run only there and on the host route; skills grants are
+          Role.skills by id, org chart cards never move grants. Tests "M1 / a: ..." (both directions, and the install).
+        - a: role slugs the run's agents wrote are mapped through the run's role id to the stored role (`hostChange.ts`
+          `slugsForStore`). Superseded for MCP and skill cards by the third review's N2 (below): they are mapped when the
+          card is CREATED, so the card the user sees already carries the stored slugs. An install's `spec.roles` saved to the
+          project is still mapped at approval (`settleInstall`; a run-scope install keeps the run's slugs; the install card
+          shows no roles). A slug both a running and a waiting role hold means the running role. Tests "M1 / a: ...", "a:
+          the run's own skill card ...".
+        - b: the run's own org chart card goes to SetupService through `cardRolesForStore`: a card role that is a running
+          role still under the slug the run has (matched by id when the card kept ids, else by slug) takes the stored slug,
+          and the stored name when the card left the name as its runBaseline (else the run's roles) had it. Without it
+          orgMerge (match by slug, then name) matched the card's role to the stored role now holding the old slug (r-new),
+          or, on a host without live changes, added it as a new role and removed the renamed one. A slug or name the card
+          itself changed is kept; only slug and name are merged this way (other fields the run deferred are still the
+          card's). The run applies the card as shown; the fan-out to other runs uses the card as shown (it is diffed
+          against its runBaseline). Tests "b: ..." (live host and CLI host) and hostChange.test.ts cardRolesForStore.
+        - L1: hostApply's `publish` broadcasts nothing once the run ended or is ending (`this.runs.get(id) !== active`,
+          outcome, finalizing, userStopped); the answer is still returned and logged. Test "L1: ...".
+        - L2: `grantOwners` holds a set of claims per pair; a change claims every granted pair it names, also one already
+          held (`claimHeld`; a pair held with no claim on record counts as held from the run's start), and its undo
+          releases its claim and puts back only pairs nobody else holds. Test "L2: ...", and "3c" still passes.
+        - L3: a rejection's `LiveRunChange.reason` (broadcast) is the fixed "The session could not take it." plus the fixed
+          rest; the adapter's error text is only in the run log line. Tests "M2: a rejection ..." and "a rejection reports
+          next run ...".
+        - L4: mcp:upsert `fields` (`hostChange.ts` `upsertFieldsOf`, dispatcher.ts): for a server linked to a library entry
+          before and after, library-sourced keys (not MCP_LINK_OWN) the input left out or set to the entry's value are not
+          in `fields`, so itemEditOf does not compare them. Tests dispatcherLiveChanges.test.ts "review L4: ..." and
+          hostChange.test.ts upsertFieldsOf.
+        - Role inspector rename (renderer `lib/roleOps.ts` `renamePatch`, Team tab phase 1): one patch sets name and slug
+          and grants by id (Role.mcpServers) every server the role held by its old slug; McpServerSpec.roles keeps the old
+          slug. On the host route that is a rename (slug kept, note) plus a widening id grant of a server the role already
+          uses. Changed by the third review (below): the run's copy drops the old slug text at the rename (the role keeps the
+          server by id), and a desktop projects:save no longer leaves the old slug in the stored list. Test "the role
+          inspector's rename shape ...".
+        Unverified: the renderer side, live providers.
+      - Third review (2026-11-19, two Highs from one root: a run keeps an old slug while the store uses a new one, and
+        `McpServerSpec.roles` grants by slug TEXT, `mcpServersForRole` in `src/shared/defaults.ts`). THE SLUG INVARIANT:
+        inside a live run a slug text in the run's server list means exactly one running role, the one it named BY ID when
+        the text entered the run; no slug text the run did not map by id grants anything to a running role; what an MCP or
+        skill card shows the user is what the save grants; a reported "no longer uses" is true at the gates. Enforced by:
+        - `mcpRolesForRun` (every saved list entering the run: the mcp:* / MCP card host route on both sides of the diff, the
+          run's own MCP card and project-scope install): a stored slug maps by id to the run slug of EVERY running role
+          holding it in the store (duplicates included: projects:save does not refuse duplicate slugs); any other text (a
+          stored role that is not running, or no stored role, e.g. an old slug a rename left) is carried only while no
+          running role holds that text. So a kept old slug, a stale write of it (a renderer copy from before the rename) or
+          another session's card saving it never reaches the renamed running role.
+        - `staleSlugTexts` via hostApply `reconcileSlugTexts`: when a projects:save or org chart card renames a running
+          role (`keepRunSlugs` kept), and whenever an ungrant of a (role, server) pair applies (projects:save role grants or
+          an item route), a run slug text the saved server no longer backs for that role (its `roles` neither undefined nor
+          listing the role's SAVED slug) leaves the run's copy: as an id grant when the saved role holds the server by id
+          (the role inspector's renamePatch shape, and every desktop save now: below), else the role loses it and the
+          answer reports it (`granted: false`). Never widens, so it applies whatever the session can take and is never
+          undone by a rejection. Decision: a rename whose saved project drops the role's access (a save through
+          `store.save` or data stored before `renamedSlugGrants` that leaves the old slug and grants no id; orgMerge never
+          changes a stored slug, so an org chart card cannot rename) takes it away in the run too, like the next run;
+          before, the run kept it by the old text. Two running roles sharing the dropped text (duplicates stored before the
+          run) are each converted or reported lost, never silently (review Low 1).
+        - Review M-2: a rename patch's copied id grants (renamePatch copies every server that listed the old stored slug)
+          for a server the run does not give that role are not applied in the run ("A rename carried over a connection
+          this run had not taken; it applies from the next run."): the run never took that slug grant (a pull, a change
+          answered next-run, an in-between slug typed through another role's slug).
+        - Review M-1: roles the USER set on an install card (`settleInstall`, `raw.spec.roles` through mergeInstallEdit)
+          are stored slugs: saved as given for project / library scope, and for run scope mapped by id into the run's list
+          (`mcpRolesForRun`); only roles the agent's request carried are run slugs mapped with `slugsForStore`.
+        - A role JOINING the run (setLive 'orgChart', both host and card routes) keeps a slug text of the run's list only
+          where the saved server lists its slug (`staleSlugTexts`, the drop only: a joining role's grants come only through
+          pendingGrants).
+        - hostApply's `LiveRunChange.grants` drops a `granted: false` entry while the run's gates still give the role that
+          server (`mcpServersForRole` on the run's list, e.g. through "every role" or a slug the save still lists).
+        - N2: `RunManager.cardRolesForStoreAtCreation` rewrites a work run's MCP (project scope) and skill card role slugs
+          IN PLACE before the card is broadcast: a slug a running role holds becomes that role's stored slug (by id), a slug
+          no stored role holds is dropped (the tools already refuse unknown slugs; `ctx.requestProposal` callers such as the
+          mock do not), each change is logged on the run ("The card's roles were matched to the project's current role
+          names ..."). The renderer resolves card slugs against the STORED roles (LiveRunView passes project.roles to
+          `whoCanUse` / `roleNames`, SkillsProposalBody to its names), so it names the role the save grants; the save is the
+          identity (`proposalForStore` maps only org chart cards now). The stored role ids each slug named are kept in the
+          request's closure; at approval `cardSlugsStillMean` checks them against the store and, on any difference, nothing
+          is saved: the tool gets `revise` ("Roles were renamed while this card was open, so nothing was saved. Read the
+          current roles and propose it again.") and the run log says "Roles were renamed while this card was open, so
+          nothing was saved. Ask the agent to propose it again." The run still takes the change through `mcpRolesForRun` /
+          the saved Role.skills by id. `roleNames` (src/shared/view/mcpProposal.ts) names every role sharing a slug.
+        - L-1: `diffOrgChart` (src/shared/view/orgDiff.ts) matches a role by id when both sides have it under the same
+          slug, else by slug but never with a current role whose id another proposed role carries, so a kept slug and a
+          waiting role sharing it pair with their own rows.
+        - Saved-shape change (owner-approved through the orchestrator, renderer run told): `ProjectStore.saveFromRenderer`
+          (projects:save only; `save()` / `saveInternal()`, i.e. team-file ingest and the services' own saves, never) runs
+          `renamedSlugGrants`: for each role id whose slug the save changes, when no OTHER stored role held the old slug,
+          every stored server listing the old slug drops it and the role gets the server by id (Role.mcpServers), also when
+          another incoming role takes the old slug (a swap or a new role: nobody inherits); when another stored role held
+          it (a duplicate, e.g. a slug typed key by key through another role's slug) nothing changes. Only the renamed
+          role's own old slug is removed; other slugs no role holds stay (a role removed with Undo still available, team
+          files awaiting approval), so a role removed in the same save keeps its slug in server lists (store-level, open:
+          review Low 4). Carry (memory only, `RENAME_CARRY_MS` 120 s from the role's latest rename save): ids main moved
+          are put back into later renderer saves of that role that omit them (typed and debounced, back to the starting
+          slug whose patch carries the starting grants) until the user acts on that server (mcp:upsert / mcp:remove call
+          `forgetRenamedServer`; revokePlan always upserts first, so a real revoke still removes the id grant). The old
+          slugs moved are kept as `renamedAwaySlugs` until a role holds them again; mcp:upsert (dispatcher.ts) drops
+          exactly those from an incoming `roles` list (a stale renderer copy writing the old slug back), nothing else.
+          projects:save returns that saved project (the dispatcher passes saveFromRenderer's result through). Checked by
+          `src/main/store/projects.test.ts` "renames move slug-keyed server grants to id grants" (rename, per-keystroke
+          saves through another role's slug, the renderer's start-snapshot patch typed through a duplicate and back to the
+          start slug, a real revoke and the carry window, renamedAwaySlugs, swap, a new role on the old slug, save() /
+          saveInternal() untouched) and `host/dispatcherLiveChanges.test.ts` "third review: projects:save returns the saved
+          project ..." and "... a stale whole-spec mcp:upsert drops exactly the renamed role's old slug ...". Open: the
+          desktop lets a role take another role's slug (the CLI refuses, teamRoleEdit.ts); no refusal was added to
+          saveFromRenderer this round because typed in-between saves from older renderers may carry duplicates.
+        Answers: projects:save does NOT refuse duplicate slugs (no check in `saveFromRenderer` or `save`; not added because
+        per-keystroke saves pass through other roles' slugs); readers handle duplicates instead (mcpRolesForRun, roleNames,
+        cardSlugsStillMean, renamedSlugGrants). MCP and skill proposals refuse unknown role slugs in the TOOLS
+        (`harnessTools.ts` propose_mcp_servers "there is no role ... in this project" against the run's view; skills through
+        `skills/assist.ts` with `roleSlugs` from the run's view), not in RunManager; card creation now drops them for direct
+        `ctx.requestProposal` callers. Store-level: an mcp:upsert whose `roles` carries a renamed role's old slug that main
+        moved (renamedAwaySlugs) drops exactly that slug; any other slug no stored role holds is stored as given and grants
+        nobody now (a role created later under it gains it in the store, and a run then gives it to that joining role only
+        because the saved list names its slug). Dropping unheld slugs in general was not done: a grant to a role whose
+        debounced projects:save has not landed yet, a role removed with Undo available, or team files awaiting approval
+        would lose it. The renderer's debounced projects:save discards the
+        returned project (useAppStore `debouncedSave`), so its copy of the servers stays stale until the next refresh: the
+        Team tab run's to fix. Tests: `runManagerHostChange.test.ts` "third review: slug texts, renames and cards" (N1
+        revoke in both stored shapes, the Team tab shape in both orders, a stale whole-spec write, another session's card
+        with the old slug, a property test over 27 orders in both shapes checking the run and the store, a joining role, the
+        Reviewer's N2 example, the swap, a rename while the card is open, the skill card), `hostChange.test.ts`
+        staleSlugTexts / mcpRolesForRun N1, `orgDiff.test.ts` L-1, `mcpProposal.test.ts` duplicate slugs. All but the Team
+        tab shape test (a coverage test that also passed before) failed on the parent commit. Unverified: the renderer's
+        display of the mapped cards (read, not run), live providers.
+    - End to end: "a desktop save of a grant and of an org chart role reaches an idle mock run" drives the real
+      RunManager and MockAdapter: `MockSession.configChanges` gets one `host: true` entry, `hostNotices` one
+      'next-message' notice, RunManager sends nothing, one "You changed ..." log line.
+    Held, usage-limited and card-waiting runs take the state now and are never woken (the session keeps its notice for
+    the user's next message). One log line per run; the result is `McpMutationResult.liveRuns` /
+    `SkillMutationResult.liveRuns` (`LiveRunChange`), projects:save keeps returning the Project. Fan-out of a card skips
+    the card's own run; MCP / skill card fan-out needs `RunManagerOptions.resolveProject` (bootstrap sets it) to read
+    `before`. Not covered: request_mcp_install approvals, projects:save fields other than roles and grants, org chart
+    role removals on a session without `hostConfigChanged` (they wait with the rest). Unit-tested only
+    (`hostChange.test.ts`, `runManagerHostChange.test.ts`, `host/dispatcherLiveChanges.test.ts`); live providers,
+    whether Codex refuses an ungranted MCP tool before its idle restart, and any renderer display are unverified.
   - Proposal gates (2026-11-02, renderer review): main refuses control, zero-width, bidi and other invisible
     characters (`capabilities/sanitize.ts` `hiddenCharIn` / `hiddenCharProblem`; descriptions are `prose`: tab, line
     breaks, emoji ZWJ, ZWNJ and soft hyphens pass, bidi and zero-width space do not) in every MCP spec string field (`validate.ts` `hiddenCharProblems`, inside
@@ -419,6 +747,45 @@ Application menu, run end and decision cards, settings, run titles, projects, us
     mention are kept (removal only through propose_org_chart `remove`), and an edited role keeps its model and tier
     unless the draft names a different resolving tier or listed id; a new role's unmapped tier never silently becomes
     'inherit' while a listed model or the root's model exists. Unit-tested only; no live Architect run.
+    Cross-run block (2026-11-25): `SetupService.retroEvolveContext` (dispatcher `setupRetro` appends it) formats
+    `evolveService.analyze({strategy:'deterministic'})` plus `history` through the `retroEvolve` hook wired in
+    `bootstrap.ts`. Read-only by code: analyze reads the ledger with `readOnly: true`, a deterministic plan is never
+    remembered, and nothing applies or settles a trial. Values go through `promptDatum` inside one `<<< >>>` fence;
+    caps 3,000 chars, 5 findings, 4 generations, 5 rejections, whole lines dropped. Covered by `retroEvolve.test.ts`
+    (present, bounded, absent under 3 runs / port missing or throwing, injection strings stay one line); the
+    retrospective effect on a live Architect is unverified.
+    Revision guidance (2026-11-19): the design principles apply only to added roles and changed fields; a role changes
+    only when the run record or user shows a problem with it, and a clean run proposes nothing. Wording only; unverified by a benchmark rerun.
+  - Patches and references (2026-11-19, benchmark tuning): `completeDrafts` (harnessTools.ts) runs before any
+    conversion. In a revision (propose_org_chart on a completed setup, and propose_org_change) a draft whose slug (else
+    name) matches a current role is a PATCH: omitted fields keep the current value (spawnable / reportsTo as current
+    slugs; a removed manager becomes the current root). A new role, and every role in first-time setup, needs name,
+    description, responsibilities, prompt, tools and reportsTo, else REVISE naming the missing fields; an omitted
+    canSpawn / spawnable on a new role defaults to false / [] (managers still gain their reports); a new role is a
+    REVISE when it sets canSpawn true with no spawnable and no draft reporting to it (it could spawn nothing; the card
+    reads "spawns: none listed" for an empty list), or gives requiredReports with no spawnable unless every one reports
+    to it (never defaulted from requiredReports), and in a revision when a draft with no slug names a role whose
+    slugified name is the slug of a live role of another name (mergeOrgChart would rename it; give the slug). reportsTo / spawnable / requiredReports resolve by name or slug (case-insensitive, then the slug form; also
+    in `toRoles`, so the quick drafter `draftOrgChart` gains slug lookup; the agent importer does not use toRoles); one that matches nothing (in a revision: no draft and no
+    current role that is not removed) is a REVISE naming each, instead of the old silent re-parent to the root or drop.
+    An unknown slug is a new role in first-time setup, and in a revision only when it is the slug of the draft's own
+    name (the fast-tier baseline's rejected first proposals were new roles given an invented slug). A listed current
+    root stays the root ahead of a new draft that also says reportsTo null. A new role under a manager needs no restated
+    manager: managers always gain their direct reports in spawnable. Grants never come from a draft; the card shows
+    the merged roles. The hidden context (`currentChartBlock`, service.ts): a first-time setup on the starter chart (every
+    slug a `defaultRoles` / `engagementRoles` slug) gets one "carries no weight" line and no role list; a chart brought
+    before setup (imported) is listed without revision wording; a completed setup (and retrospectives) lists each role's
+    tools, canSpawn, spawnable (slugs), description and prompt through promptDatum inside <<< >>> (prompt 1,500 chars,
+    block 24,000 chars; past it later roles keep only the summary line). Checked by `harnessToolsRevise.test.ts`,
+    `harnessToolsRequiredReports.test.ts`, `draft.test.ts`, `serviceContext.test.ts` and the bench self-check
+    (patch-style revision case); live Architect behaviour is unverified until the next benchmark pass. Reviewer
+    (2026-11-19) approved with fixes, all fixed with regressions: M1 a name-matched patch pins the role's slug so the
+    merge hits the same role; M2 listed roles stay findable by their current name and slug, and an unresolved manager in
+    the revision pass is a REVISE; M3 a patch whose removed manager was the removed root is a REVISE (never promoted);
+    L2 a starter role with an edited prompt or tools, or a grant, is the user's. Open Lows: L3 propose_org_change fills
+    patches from the run's view of the roles while the save re-merges against the stored project (the existing "Still
+    open" run-view item, made likelier); L4 promptDatum does not strip U+2028/2029, bidi or zero-width characters, and
+    a role's description precedes its prompt on one line.
   - A `PreToolUse` hook answering `permissionDecision: 'allow'` bypasses the permission system in every mode
     (verified in `scripts/smoke-permission-hook.mjs` on haiku under `dontAsk`: the first Bash call was denied, the
     in-process MCP tool got through on the hook alone, and the retried Bash call ran with zero `canUseTool` calls).
@@ -440,6 +807,42 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   `[mock:delegation-ok|fix|skip|claim]`. Known limits in the spec's section 10 (bridged sessions, continued runs, held-branch
   persistence across sessions). Unit-tested; live: Claude SDK facts (sdk-facts.md) and the Codex native-agent probe
   (connections-mcp.md).
+
+## Parallel-first runs and Plan first (2026-11-30)
+
+Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".
+- Continue nudges name the ready set (`continueNudgeText` with slots and own roles; at most 8 ids); the `ready` nudge also
+  fires for the root's own or unstaffed ready steps while reports run (once per signature, counted against
+  `maxAutoContinues`, same blockers). A plan without `after` / `paths` / `staff` keeps the one-step wording, since every
+  pending step reads as ready there. `set_plan` notes a pure chain (`isChain`, `shared/planGraph.ts`) or a plan without
+  graph fields once. Unit tests: `planGraph.test.ts`, `continuation.test.ts`, `harnessTools.test.ts`, `prompts.test.ts`.
+- `RunSummary.planning` ('thorough' / 'approve'; 'quick' is absent): desktop-only start choice, refused on non-work, Chat,
+  build, single-assistant and exec runs; carried by continuations, 'approve' becomes 'thorough' on an exec continuation.
+  The planning paragraph (`planningText`) rides on the first message's hidden context, so no adapter flag is needed.
+  'approve' puts `set_plan` on a question card; approval stamps `RunPlan.approvedAt`. `ctx.planSpawnRefusal` refuses
+  report spawns until then: enforced on the bridge's delegate path and at the adapters' native spawn points (below);
+  root edits before approval are instructed only. Unit tests: `runManager.startChoice.test.ts`,
+  `startOverhaul.test.ts`, `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`, `harnessTools.test.ts`. Live providers
+  unverified.
+- Approval is main-owned (review fixes): only `ctx.approvePlan` (set_plan approval, and the update_plan approval) stamps
+  `approvedAt`; RunManager's `updatePlan` keeps it only while the goal and step ids, titles and staff are unchanged
+  (`sameApprovedPlan`; the driver's `autoContinues` bump keeps it) and never introduces one. In 'approve' mode
+  `update_plan` refuses without an approved plan ("No approved plan: call set_plan"), and a call that adds steps or
+  changes a step's `staff` asks on a change-only card (`planChangeQuestion`) first; Approve applies it and keeps the plan
+  approved, anything else applies nothing. A user's "Ask for changes" note comes back as "REVISE. The user asked for
+  changes:" plus fenced text. An active plan without `approvedAt` is no plan to `nextNudge` / the driver
+  (`drivablePlan`): one set-plan nudge at most, no `continue` / `ready`; the plan tool results print no ready lines for
+  it. Checked by `harnessTools.test.ts`, `continuation.test.ts` and `runManager.startChoice.test.ts` (fake runtime and
+  fake contexts); live providers unverified. The "no ready lines for an unapproved plan" rule in the tool results is a
+  guard no tool path reaches today (update_plan refuses first), so it has no test of its own.
+- Adapter hooks (hook mechanics only; each calls `ctx.planSpawnRefusal?.()` live, directly before the spawn caps, and
+  delivers the text like a cap denial; the driver host passes `get planning() { return ctx.run.planning }`):
+  Claude denies in the PreToolUse Agent hook (covers background and nested spawns; a SendMessage resume needs an existing
+  report, which a refused run never has); Codex returns it from `CodexAgentNetwork.begin` (`planRefusal` option, so
+  `spawn_report` fails with the text; bridged spawns are gated in `bridge.ts`); the mock refuses in `spawnStep` with an
+  error tool result and skips the step's later steps. Checked by fake-SDK / fake app-server / mock tests in
+  `claudeSpawnCaps.test.ts`, `codexSpawnCaps.test.ts`, `mockSpawnCaps.test.ts` (denied, then allowed, caps still apply
+  after; the driver host reads `planning` live). Live providers unverified.
 
 ## Desktop per-run goal
 
@@ -594,3 +997,383 @@ summaries) and `scripts/smoke-compaction.mjs` here.
   The adapters call `acceptEditsGranted` and drop their session grant on an applied mode below acceptEdits; their live
   mode change is checked with fake SDK / app-server events (`claude.test.ts`, `codex.test.ts`) and is typings-only for
   the real Claude SDK (`sdk-facts.md`, "Live permission mode change"): live behaviour is unverified.
+
+## Factory Floor mock (`[mock:factory-floor]`)
+
+Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
+script (set `ORGAI_MOCK_SCRIPT` to `{"delayMs": 50}` only; a custom `work` array turns the marker off). Checked by
+`runtime/mockFactoryFloor.test.ts` (fake context); the live app path is unverified.
+
+- Markers: `[mock:factory-floor]` plays `factoryFloorSteps`; `[mock:factory-floor-pause]` is the same and ends with a usage
+  limit (turn 1 hour; set autoResume off so the run stays `paused`). Run status `finished` comes from End session. A
+  paused run offers Resume now and Cancel auto-resume but no End session button, so the e2e checks the ended hall on the
+  `[mock:factory-floor]` run instead. `[mock:exec-blocked]` sets the plan status to blocked without blocking a step.
+- 39 spawns: root -> `ff-l1..3` -> `ff-s11..33` -> `ff-w111..333` (depth 3). Ids equal handles. The mock never enforces
+  subagent limits, spawnable lists or a plan guard (`maxConcurrentSubagents` / depth only reach the Claude SDK settings);
+  scripted spawns are not checked against the parent's spawnable list, and the default project has no required reports. Roles
+  used are the first spawnable role of the root and of that role (`implementer` on the default chart). `ff-w333` is then
+  removed (`agent.remove`), so 39 agents stand (38 plus the root).
+- Standing at `MOCK_FACTORY_FLOOR_READY` (a root text): `ff-w121` starting, `ff-w122` idle, `ff-w123` error, `ff-w131/2/3` and
+  `ff-s13` done, `ff-w211` waiting (a background Bash card the e2e answers; it then goes thinking), most leads and
+  sub-leads delegating (not all: `ff-l1` reads `thinking` by READY, seen in the slice 3 e2e; a parent is set to
+  `delegating` per spawn and moves on), the root thinking. READY also follows the plan update, so key a READY snapshot on
+  the plan (`board.blocked` 1) and the pending card, not on `ff-w123` failing (which comes earlier). `ff-w111` is in state `tool` for at least `FACTORY_FLOOR_TOOL_HOLD_MS` (5 s) after READY and, in
+  plain `[mock:factory-floor]`, until the card of `ff-w211` is answered (step flag `holdUntilAnswered`; `-pause` keeps
+  the timed hold, it never has the card answered), then `MOCK_FACTORY_FLOOR_DONE`; the run goes idle. The timed hold alone was not
+  readable on a slow machine: a renderer a minute behind applies the tool event and the one 5 s later without a render
+  in between (reproduced under two cores and 6x throttle: the state went from `thinking` to plan blocked plus card pending
+  and never showed the machine), so a standing hold is what a test can wait for. `usage.toolCalls` of `ff-w111` goes 1, 2, 3, 4 (counted when a tool step
+  starts, in the same upsert that sets `tool`).
+- Worktree records are synthetic (no git, `agent.upsert` only): `ff-w111` active, `ff-w112` merging, `ff-w113` merged
+  (main), `ff-w131` merged (parent `ff-s13`), `ff-w132` review, `ff-w133` held, `ff-w211` empty, `ff-w212` conflict, `ff-w213`
+  removed, `ff-s13` waiting-children. A real fixture repo is not needed.
+- Messages: `ff-l1` -> `ff-s11`, `ff-w111` -> `user` (to null), `ff-w112` -> `nobody-here` (to null). Plan: p1 owner
+  `ff-l1` in_progress, p2 owner `ff-w111` blocked, p3 pending (plan status stays active; `[mock:exec-blocked]` gives a blocked plan).
+- New generic steps, usable in any custom script: tool `holdMs` (stay in `tool`) with `holdUntilAnswered` (then until every
+  background card is answered; stop releases it), `agentState`, `worktree`, `remove`.
+- Slice 4 e2e (`e2e/factory-floor.mjs`, section "Slice 4"): custom `work` scripts with a gate. The first step is a root
+  `tool` with `ask: true` (a Bash card), so the run stands still, the scene mounts and the test state is read at the gate,
+  and the e2e answers the card (`.decision-card .decision-footer .btn.primary`) to release the events: no sleeps decide
+  what is "after mount". Events: `spawn` with `parent`, `message` (`to: 'user'` gives `to` null), `tool` with `holdMs`
+  (keeps a station at its machine so the ambient loop is observable), `worktree` merging -> merged (`mergeTarget: 'main'`)
+  and conflict, `agentState` done / error / tool / thinking (`agentState` does not block, so many stations can run at
+  once). A burst script uses `delayMs: 25`. Written against the slice 4 contract; not run before the UI Lead integrated it.
+
+## UI overhaul runtime (2026-11-22)
+
+Contract and rules: `.orgai/ARCHITECTURE.md` "Shared contracts" and "Runtime core"; full notes with the reviewer rounds in
+`docs/design/ui-overhaul/impl-runtime.md` (checked against the code 2026-11-23). Everything below is checked by unit tests
+with fake adapters and real temporary git repositories; none spends tokens. **No live Claude or Codex run confirmed any of
+it** (the budget stop, `stopTask` on a foreground report, `turn/interrupt`, `api_retry`, Codex `willRetry`), and the
+packaged login item, the power blocker, the POSIX shell and process-group kill of the test gate and macOS are unverified.
+
+- **Rule of the section:** every figure comes from recorded data; no basis is `null` / basis 'none', never 0. A run's cost
+  is known only when `usage.costSource` is `provider` or `computed` (`estimate.ts knownRunCostUsd`). Tests: `estimate.test.ts`,
+  `projectSpend.test.ts`, `schedules/scheduleCost.test.ts`.
+- **Desktop-only channels** (`overhaulIpc.ts`): 22 `OVERHAUL_IPC` channels, app-window check on every handler, classified in
+  `DESKTOP_CHANNEL_MUTATES` (`ipc.ts`). A channel missing from the map, or registered through the wrong helper, fails
+  `overhaulIpc.test.ts`. None is on the dispatcher, so socket / CLI / agents cannot reach them.
+- **Holds** (`runHold.ts`, `runHold.test.ts`): six kinds; `actions` recomputed on each read; the `provider` hold's reason
+  is fixed OrgAI text. Codex reads no budget, but main enforces the project cap (see "Project budget cap in main"), so a Codex
+  run under only a project cap gets a `budget` hold. RunManager owns `run.hold`, `run.spendWarning` and `provider.retry` (an adapter's copy is dropped or rebuilt). Provider
+  retries: Claude maps `api_retry` (`claudeProviderRetry.test.ts`), Codex `error` with `willRetry` (no delay known;
+  `codex.test.ts`), the mock `[mock:provider-retry]` (`mockProviderRetry.test.ts`).
+- **Provider recovery after the SDK gives up (2026-12-08).** A root turn the provider ended (Claude: a `success` result
+  with `is_error` that is no auth failure, `errorSubtype` `'api_error'`, or `error_during_execution` when not interrupted
+  and the turn shows a provider side; Codex: a failed turn that is no auth failure and no usage limit) is a failed turn,
+  never an answer: no `root.result`,
+  root `error` with "Provider connection failed" / "The provider returned an error" / "Retrying after a provider error…",
+  `RootTurnEnd.apiError` and `retrying`, and no `provider.retry` `ok`. `continuation.ts` `providerRecoveryDecision` (pure)
+  and `ContinuationDriver.turnFailed` / `wouldRecover` retry a transient one at most `PROVIDER_RECOVERY_MAX_ATTEMPTS` 4
+  times per streak, waiting 5 s, 15 s, 45 s, 120 s, through the nudge path with fixed OrgAI text (never the provider's),
+  for every run kind, independent of `autoContinue`, the plan and `maxAutoContinues`; never while held, stopping,
+  usage-limited, with cards open or thrash-stopped; re-checked when due (and dropped if the root is busy). An ok turn end
+  and the user's message reset the streak; hold / dispose cancel a pending try; the generation stays unsettled while it
+  waits. Give-up: one warn log and one user line per streak ("The provider connection kept failing (4 tries)…"). Claude
+  classifier `apiErrorFrom`: `api_error_status` 408/409/425/5xx transient, 429 only when not limited, other 4xx lasting;
+  without a status the last root assistant error decides (`server_error` / `overloaded` / `unknown` transient); with
+  neither, the `success` + `is_error` + null-status shape (the CLI giving up on "Connection dropped (ECONNRESET)" behind a
+  proxy) is transient, while `error_during_execution` is an API error (transient) only after an `api_retry` this turn
+  (`providerRetried`, read before the per-turn reset) and otherwise a CLI-internal failure, no API error (plain failed
+  turn, skipTurn). Only transient Codex failures are retried: `codexFailureTransient` (codex.ts, pure) is true for no
+  error info or `httpConnectionFailed`, `responseStreamConnectionFailed`, `responseStreamDisconnected`,
+  `internalServerError`, `serverOverloaded`, `responseTooManyFailedAttempts`; every other info (the spend limits,
+  `bioPolicy`, `contextWindowExceeded`, `badRequest`, `unauthorized`, `sandboxError`, unknown names) is lasting: `apiError`
+  set, no `retrying`, settled at once. The adapters' `orchestratorBusy` no longer counts a root in `error` as busy; Claude's
+  does count a turn in flight (`rootBusy`: from the init of a turn the CLI started by itself, such as a report hand-back),
+  so a due try is dropped rather than queued into it. A Claude ok turn end held back for an MCP restart is cleared by a
+  later failed or skipped turn, and `releaseTurnEnd` ignores a generation older than the driver's, so it never resets a
+  failure streak or moves the generation back. RunManager: an exec run's failed turn with
+  `retrying` is not finalized; a dropped retry (settled, last turn failed) finalizes `failed` and skips the turn-1 set-plan
+  rule (`execSettle.ts lastTurnFailed`). Mock markers `[mock:api-error]` (first turn fails once) and
+  `[mock:api-error-always]` (every turn fails), any run kind, first session only, waits `MOCK_PROVIDER_RECOVERY_DELAYS_MS`
+  400 ms (`RuntimeContext.providerRecoveryDelaysMs` overrides). Tests: `continuationRecovery.test.ts`,
+  `claudeApiError.test.ts`, `claudeExec.test.ts`, `codexExec.test.ts`, `mockApiError.test.ts`, `runManagerExec.test.ts`,
+  `execSettle.test.ts`. The SDK shapes come from `sdk.d.ts` 0.3.331 only: **no live provider or LiteLLM proxy confirmed
+  them**. Open: no hold card for a live run waiting after give-up (the `provider` hold still needs run status `error`), and
+  a report (subagent) that itself dies on an API error is not retried by this path.
+- **Add budget / retry / skip review / message / stop / retryAgent:** `addBudget` only on an ended run held on `budget`;
+  refused above `project.maxBudgetUsd` or what is left of a day or month cap; the predecessor's hold is cleared and the log
+  says "You added $X to this run's budget." `skipReview` sends a fixed sentence plus the user's note through `send()`;
+  ledger, review policy and merge review unchanged. `messageAgent` and `retryAgent` go through the orchestrator
+  (`retryAgent` fences the brief as agent-written data). `stopAgent` never stops the root and returns `stopped: false` where
+  unsupported. `runs.retryRun` is real (continue with the harness's resume message and every check of `continueRun`).
+- **Spend guard** (`spendGuard.ts`, `spendGuard.test.ts`): day and month caps checked before every start of a stored
+  project and live on `agent.upsert` / `run.cost`; runs overlapping the period count. At a cap `pause` (default,
+  `autoResume: false`, `pausedUntil` = reset) or `stop` (ends like a budget stop); exec always stops. A model with no known
+  price refuses a start under a cap and refuses `runs:switchModel` (live and staged); a live run warns once when its cost
+  turns unknown. `spendWarnPercent` raises one warning per run and scope.
+- **Per-run cap and left-out roles:** `StartRunInput.maxBudgetUsd` narrows only, `excludeRoleIds` drops a role with its
+  subtree (not the root, not on single or setup runs); desktop only, continuations carry them.
+- **Spawn caps** (`spawnCaps.ts` and the claude / codex / mock / bridge `*SpawnCaps.test.ts`): `Role.maxConcurrent`,
+  `Project.maxAgentsPerRun`, read live, approved but unstarted spawns count. `RuntimeContext.spawnCapAgents()` (RunManager from
+  `BridgedSessions`, live) lists the run's agents the session's adapter does not hold (bridged children for the run session;
+  native agents, other children and its own root for a child, ids prefixed `run:`) and adapters pass it as `extraAgents`; a
+  bridged child holds the whole cap, not a start-time snapshot, and a child's `Role.maxConcurrent` is a live getter on its
+  role copies (never spread a child's role or project once and keep the copy: the getter would freeze; a test scans the
+  adapters for it). A native spawn an adapter has approved but not started is visible to a bridged delegation:
+  `RuntimeContext.spawnCapPending(read)` (Claude registers `spawnModes` at construction; RunManager gives it to the bridge, the
+  bridge to each child) feeds the bridge's own check and shows as `pending:` entries in `spawnCapAgents`. Known gap: the count
+  is per session, so a continuation starts a fresh one.
+- **Project budget cap in main:** `checkSpend`'s own cap is `runBudgetUsd`, else `Project.maxBudgetUsd` as the run sees it, on
+  every adapter (a project cap alone used to stop only Claude, through the SDK). Unknown or partly unknown price under a cap
+  stops the run (known part on the hold; that hold carries `budget.unpriced` and says "no known price", not "used all of" the
+  limit; the scripted mock is never SDK-first exempt, so its default unpriced report stops any capped run; an unpriced hold
+  offers only `switchModel` (`HoldFacts.unpriced`; `addBudget` refuses it in main); a desktop conversation-budget run on an
+  unpriced model holds the same way (`checkExecBudget`); `send()` to an ended run is refused with the hold's reason and a tail
+  chosen by hold kind, "Run is not active" only for an unknown id, and `send()` refuses between the stop (`spendStopped`,
+  `finalizing`, `userStopped`, status `stopping`) and the session's end instead of forwarding to a session being stopped;
+  unit tests in `runManager.projectCap.test.ts`, live providers unverified). Both stops make one hold (`spendStopped`). What is compared (`spendOf`): the run's
+  best known cost; with bridged agents also the parent session's best cost plus the bridged agents' known cost (a parent's
+  provider total never covers them, on any adapter), and a bridged agent with no known price counts as unknown. A first-party
+  Anthropic Claude run under the project's cap compares the SDK's own total (plus bridged agents), so main does not stop it
+  before the SDK would, except: the SDK has reported no total yet or 0 while tokens were used (main's estimate decides), or
+  main's estimate reaches `SDK_BACKSTOP_RATIO` (1.5) times the cap (then the SDK's total or the price table is wrong, and the
+  run holds). A proxy connection, and a per-run cap the user chose, always compare the best known cost. A bridged child's own
+  session cap is what is left of the run's cap, read live (`BridgedSessionsDeps.budget`: its own spend plus what the rest
+  of the run has not spent; `BRIDGE_NO_BUDGET_LEFT_USD` when nothing is left, since 0 would read as no cap), and no child
+  starts once the run's cap is used. With bridged agents on the run's own connection (a proxy serving two families) the
+  adapter's total is not used for `RunUsage` (`bridgedAgentIds`), so the day / month caps see the children. Conversation
+  budgets and exec runs stay on `checkExecBudget`. `runManager.projectCap.test.ts`, `runManager.capBridged.test.ts`,
+  `bridgeSpawnCaps.test.ts`; live providers unverified.
+- **Test gate** (`testGate.ts`, `testGate.test.ts`, `integration.test.ts`): the user's command runs in the finished copy
+  before the merge; allowlisted environment with secret-looking and cloud variables scrubbed; stdin closed; 10 minutes then
+  the tree is killed; the last 4,000 characters kept and scrubbed, shown only in the run log and the maintenance result. The
+  gate records `branchTip`, merges that commit and refuses if the branch moved; with merge review on the user is asked again
+  once about a new tip. A failure is `conflict` with `refused: 'tests'`. `requireTestsPass` with an empty command refuses the
+  merge. An agent that runs `git merge` itself is not blocked (open Low). The command can also reach the checkout the merge
+  lands in through the shared git folder, so `rootPin.ts` reads that checkout before and after it (HEAD and branch, the index,
+  tracked working-tree changes, `config`, `config.worktree`, `info/attributes`, the hooks folder) and again under the repository
+  lock right before the merge (`GateDecision.verify`); a change refuses the merge and keeps the copy. The merge, its abort, the
+  conflict list, the worktree removal, the `branch -d` and the `mainBranch` switch run through `gitGuarded` (hostile-config
+  overrides, hooks off). `integration.rootPin.test.ts` (real git, real gate); exact list of what is and is not pinned in
+  `docs/design/ui-overhaul/impl-runtime.md`.
+- **mainBranch / retention:** merges land on `mainBranch` when it exists (the checkout is switched only when tracked files are
+  clean; the branch is never created). `keepFailedBranchesDays` is a desktop-host boot sweep over old conflict / removed /
+  errored copies of stored runs, never while a run of the project is live and never one with uncommitted work.
+- **Copies left behind after a merge or discard** (`runtime/worktrees.ts` `removeWorktree`, `leftoverDeletionRefusal`,
+  `sweepMergedAgentCopies`; `MaintenanceService.sweepMergedCopies`; bootstrap `startFinishedCopiesSweep`):
+  - `deleteTree` deletes through Electron's `original-fs` (`unpatchedRm`) and gives up after `DELETE_TREE_TIMEOUT_MS`
+    (5 min). Observed 2026-12-08 (packaged 0.1.9-dev1, Windows): the boot sweep's recursive `fs.promises.rm` reached
+    `node_modules/electron/dist/resources/default_app.asar` in an orphan `agent-*` folder and never settled, holding the
+    repository lock, so every work run of the project stayed at "Reading your request…". Reproduced on Electron 45.5.0
+    with ELECTRON_RUN_AS_NODE (patched rm never settles; `original-fs` rm takes 3 ms). Unit tests cover the choice of
+    module, the timeout and a tree with a `.asar` under plain Node; the fixed build's sweep was not observed live.
+  - Observed in this repository (Windows, git 2.47, SDK 0.3.331): 45 registered `worktree-agent-*` worktrees, 42 of them
+    fully merged and clean, each with a `.git/worktrees/<id>/locked` file reading `claude agent agent-<id> (pid <n>)`. Reproduced
+    with plain git in a temp repo: `git worktree remove --force` on a locked worktree exits 128 ("cannot remove a locked working
+    tree"), then `git branch -d` fails ("used by worktree"). The old code ignored both results, so a merge said "Merged" with the
+    copy and branch left behind.
+  - Now (after the security review of c4ff6896, which was reverted and re-landed with these fixes): `removeWorktree(root, path,
+    { carried?, releaseLiveAgentLock?, pidAlive? })` decides every refusal it can know before changing anything, in order:
+    1. Location (`agentCopyLocationRefusal`, no exception): the path must be an `agent-*` folder whose parent is a `.claude/worktrees`
+       that is not a link (real parent = real holder + `.claude/worktrees`), and the holder must be the caller's checkout, the main
+       checkout, or a listed worktree that passes the same rule (a nested report copy inside its parent's copy, see
+       `evacuateNested`; up to 8 levels). Every listed copy the chain passes through must itself be a real folder (`lstat`, not a
+       link or junction) whose real path is its real parent joined with its name, so the chain is link-free from an anchor down
+       (review N1: before that fix a junction `<root>/.claude/worktrees/agent-A` to a folder elsewhere that a forged record named
+       let a forged nested record `.../agent-A/.claude/worktrees/agent-B` pass, and `removeWorktree` removed that outside copy;
+       the regression test shows it on the old function). A record's `.git/worktrees/<n>/gitdir` is plain text repository code can
+       rewrite, so a listed path elsewhere (a drive root, another repository's copy, directly or through a link in a listed copy's
+       place) is refused: no unlock, no unlink, no `git worktree remove`.
+       Before this change OrgAI already ran `git worktree remove --force` on whatever path a record named (that is not new to
+       c4ff6896; c4ff6896 added the `fs.rm` fallback that made it worse).
+    2. The folder: `lstat` first; a link, a junction, a file, or a folder whose real path is not its real parent joined with its
+       name is refused; a folder git does not list is refused.
+    3. The lock: the SDK's lock (`claude agent agent-<id> (pid <n>)`) is released only when the pid is readable and gone
+       (`isPidAlive`: only ESRCH counts as gone), or when the caller passes `releaseLiveAgentLock`. Who passes it: the in-run
+       integration (`integrateWorktree` without `respectLiveAgentLock`: its merge, its "no changes" removal and the review card's
+       discard; the agent has just handed back and the SDK process is the harness's own child), and the orchestrator's integrate
+       tool (`WorktreeIntegrator.integratePendingNow`) only for a copy of an agent this run tracks whose worktree state is settled
+       and whose agent state is `done` or `error` (handed back, not active or resumed). Who does not: the integrate tool for any
+       other copy (untracked: a user's own Claude Code session, an `orgai` CLI on another data folder; tracked but resumed or with
+       no agent snapshot; review N2), maintenance Discard, Delete branch, uninstall, the retention sweep, the merged-copies sweep
+       and maintenance Integrate (`respectLiveAgentLock`). The merge still lands; only the unlock and removal are refused, with the
+       fixed sentence.
+       Any other lock is respected and named; `remove -f -f` is never used. Codex copies are never locked, so this check does not
+       protect them: the sweeps' ownership and age rules do.
+    4. Windows: a read-only pass (`collectLinks`) counts entries (more than 500 000 refuses) and finds the links.
+    Then the lock is released, nested copies are moved out, the links are unlinked (`unlinkCollectedLinks`; one that fails stops
+    the removal with the links before it already unlinked), the copy is scanned once more on Windows right before git (review N3:
+    any link found then refuses the removal with a fixed sentence and nothing more is unlinked; a hostile process racing the
+    window between that scan and git's own walk is not excluded), and git removes the copy with a 5-minute limit
+    (`WORKTREE_REMOVE_TIMEOUT_MS`, repository lock held). If git fails or leaves the folder and no longer lists it, the rest is
+    deleted with `fs.rm` under `leftoverDeletionRefusal` (the location rule again, a real folder, not the main checkout, no other
+    listed worktree inside); a record still listed means nothing more is touched. Ignored files in a copy (build output,
+    dependencies) are deleted with it. Errors carry a fixed kind (`RemoveFailure`); git's stderr is never passed on, and the
+    orchestrator's merge, "no changes" and discard-card messages use only `REMOVE_FAILURE_SENTENCES` (a user lock's reason is
+    shown only in the maintenance answers). Callers: merge keeps `merged` and appends "could not be removed (...); OrgAI removes it
+    once it is idle and its run has ended"; discard throws `WorktreeRemovalError` (maintenance answers `ok: false`) and does not run
+    `branch -D -- <branch>`; `deleteReportBranch` answers not ok before deleting the branch; an empty report settles as `empty`.
+  - Work detection: the sweep and `inspectPending` (which the retention sweep, Discard and uninstall read) run
+    `git status --porcelain --untracked-files=all --ignore-submodules=none`, so `status.showUntrackedFiles=no` or
+    `diff.ignoreSubmodules` cannot hide work. A status that fails makes `inspectPending` report `uncommittedFiles: 1` (at least one,
+    count unknown: `PendingWorktree` has no "unknown" field yet) and the sweep keep the copy.
+  - Observed by the coordinator removing 41 merged copies of this repository by hand: 38 went cleanly, 3 failed with
+    `error: failed to delete '<path>': Invalid argument`; git had already dropped the record and left the folder from `node_modules`
+    onwards (real directory, not a junction), `.git` gone. That is the "git failed, record gone, folder remains" branch of
+    `removeWorktree`, finished with the guarded `fs.rm`. The cause of git's "Invalid argument" inside `node_modules` is not identified.
+    The fallback is tested with the state git leaves when its removal fails (`validation failed ... .git does not exist`, then prune
+    drops the record), not with that exact "Invalid argument" failure.
+  - Found while testing (Windows, git 2.47): `git worktree remove --force` on a copy whose `node_modules` is a junction follows the
+    junction and deletes what it points to (the test's outside file was gone afterwards). On win32 `removeWorktree` therefore
+    unlinks every symlink and junction inside the copy first (step 4 above). The repository's three copies with junctioned
+    `node_modules` are the real exposure; this was observed in a temp repo only.
+  - Observed in this repository on 2026-11-30 (Windows, git 2.47, the running app on the old code): a report's worktree whose
+    `node_modules` was a junction to the main checkout's was removed after its merge, and `git worktree remove --force` deleted
+    `node_modules/.bin` and 23 packages of the main checkout before the 60 s timeout killed it. `collectLinks` /
+    `unlinkCollectedLinks` (and the second scan) are the guard for this; unit tested with a junction in a temp repo, not yet
+    observed in a live run.
+  - Boot sweep (`sweepMergedCopies`, desktop host only, after the retention sweep, no setting needed). The desktop host does not
+    own the repository (the CLI host is a separate product that may use it; Codex copies are never locked; an SDK lock written
+    from WSL, a container or another machine names a pid that looks dead here), so a registered agent copy goes with
+    `git branch -d -- <branch>` only when all hold: no live run of the project (asked up front and again before each copy and
+    folder through `mayContinue`); it passes the location rule; it is unlocked or locked by an SDK lock whose pid is readable and
+    gone; an ended stored run of this project names its agent (record key, agent id or recorded worktree branch: the same data
+    as the retention sweep); no unfinished git state; 0 commits ahead of HEAD; the status above is empty; and the newest of its
+    branch's last commit, its folder's mtime and its run's end (`endedAt`, else `startedAt`) is older than
+    `MERGED_COPY_MIN_IDLE_MS` (24 h). The repository lock is taken per copy and per folder with the worktree list read again
+    inside it, so a starting run waits for at most one removal. An `agent-*` folder under a real `<root>/.claude/worktrees` (real
+    path = real root + `.claude/worktrees`) that git does not list goes only with no `.git` entry and when the newest mtime of the
+    folder and its top-level entries is older than 24 h; ones with `.git` are left and counted in the log line.
+  - Open items: an unlisted folder whose `.git` file was deleted (and whose record git then pruned) looks like a half-removed copy;
+    work in it that touched no top-level entry for 24 h is deleted by the orphan rule. `PendingWorktree` needs an
+    "uncommitted count unknown" field (types.ts) instead of the `1` stand-in. Codex may create a copy under a subfolder `cwd` of
+    the project; such a copy fails the location rule and is kept, never removed (not observed).
+  - Checked by: real-git unit tests in `worktrees.test.ts` (locked merge releasing a live lock, user lock, discard keeps branch,
+    half-deleted copy with a junction whose target survives, guard refusals, sweep rules, and the "removal guards" block: a
+    rewritten `gitdir` for discard, delete branch and the sweep with nothing deleted, unlinked or unlocked;
+    `status.showUntrackedFiles=no`; a failing status; a copy replaced by a junction; unowned, recently ended and recently
+    committed copies kept; a live-pid lock refused for discard and delete but released on the merge path and kept by maintenance
+    Integrate; another lock holder getting in between two removals; `isPidAlive` errors; a nested copy merged into its parent;
+    N1 a junction in a listed copy's place with forged records, nothing outside unlinked or deleted through `removeWorktree`,
+    `leftoverDeletionRefusal` and the sweep; N2 the real `WorktreeIntegrator` integrate tool keeping a `process.pid` lock on an
+    untracked copy and removing a handed-back tracked agent's copy; N3 a link made after the first scan refusing the removal,
+    win32 only), the option test in `integration.test.ts` ("review N2"), `maintenance.branches.test.ts`,
+    `maintenance.deleteBranch.test.ts`, `bootstrap.test.ts`. The 13 earlier regression tests were run against c4ff6896's
+    `worktrees.ts` and all fail there; the N1, N2 and N3 tests were run with the fixes disabled in place (the 4a31f62e logic)
+    and fail there (N1: the outside copy was removed). Unverified: removing a copy while a live SDK run still holds its lock
+    (the merge path releases it on the reasoning that the agent has handed back); the cause of git's "Invalid argument"; macOS and
+    Linux; junction behaviour (seen only with git 2.47 on Windows).
+- **deleteBranch / finishedCopiesSize / gitInfo** (`maintenance.ts`, `projects/gitInfo.ts`; `gitInfo.test.ts`): see the
+  rules in ARCHITECTURE.md. `deleteBranch` asks its refusal questions again under the repository lock and compares names
+  case-insensitively on Windows and macOS. `branchNamePattern` is validated and `runtime/branchNames.ts branchNameFor` builds a name, but nothing outside
+  its tests calls it, so no live run applies the pattern (checked by grep; Claude's SDK names its worktree branches).
+- **Who may set the fields** (`host/projectSaveGuard.ts`, `projectSaveGuard.test.ts`; `teamFiles/overhaulBoundary.test.ts`,
+  `setup/settingsProposalBoundary.test.ts`): a non-desktop save can only narrow; `settings:set` from those surfaces cannot
+  change `openAtLogin`, `closeBehavior`, `keepAwakeDuringRuns` or `spendWarnPercent`, and cannot raise or remove
+  `Project.maxBudgetUsd`, nor raise an explicit `maxSubagentDepth` / `maxConcurrentSubagents` (nor clear one when automatic
+  would allow more). Also guarded (third pass fix round): approving a settings card from those surfaces, `projects:remove` of a
+  project that carries a limit, and `templates:apply` / `projects:applyImport` that replace roles (`guardedFieldsOf`,
+  `widenGuard`, `SetupService.applyProposal` `nonDesktop`; the org chart case runs the rule on the merged project, so a role's
+  `maxConcurrent` or `knowledgeWrite: false` cannot be shed by an omitted or same-named role, and the settings case also
+  refuses turning `reviewMerges` off; `orgai projects set --review-merges off` still works from a terminal by design; team files
+  can carry `maxBudgetUsd` and the subagent limits but `teamFiles/gate.ts` holds any raise for desktop review). The merge gate's pin now explains OrgAI's own parallel merges
+  (`orgaiMoves.ts`), pins untracked `.gitattributes`, and the merge ignores global config and attribute-selected drivers;
+  `integration.rootPinMoves.test.ts`.
+- **askBeforeStrongerModel** (`staffing.ts`, used by the Claude, Codex and mock spawn paths): asks "Use a stronger model for
+  <role>?"; only "Use it" keeps the stronger tier; the wait ends after 580 s on all three adapters with the role's own tier
+  and the card is cancelled. Today it fires only on a retry escalation because `resolveStaffing` clamps to the role's tier.
+- **Knowledge write:** a role with `knowledgeWrite: false` is refused `upsert_node`, `link` and `retire` at call time (the
+  tool stays listed); an unresolved caller fails closed.
+- **App behaviour** (`appBehaviour.ts`, `appBehaviour.test.ts`), **About** (`about.ts`, `about.test.ts`): see ARCHITECTURE.md
+  "Main shell". Support details carry no project names, paths, accounts, model names or secrets.
+- **Open Lows (report only):** a live org change may re-add left-out roles; the test gate and the retention sweep take no
+  activity lease; a `mainBranch` switch is not named in the merge message; a loose `branchNamePattern` can make a user's
+  branch count as a report branch for delete. **Needs owner decision, not built:** update auto-download (the updater never
+  downloads on its own, `docs/agent-notes/updates.md`), undo merge, locale, `schedulesNearPlanLimit` behaviour.
+
+### Behaviour changes for existing users
+
+Stated plainly; the same list is in `docs/design/ui-overhaul/impl-runtime.md`.
+
+- A run under any cap stops when part of its cost has no known price or is unknown (a per-run cap the user chose, the
+  project's budget). A first-party Claude run under the project's budget is the exception for its own session: its SDK stops it
+  and a model or subagent missing from OrgAI's price table does not end it in its first turn (a proxy and Codex keep the stop; a
+  bridged report with no known price still stops the run). Before, that spend counted as $0 and the cap never fired.
+- A project budget (`maxBudgetUsd`) now holds Codex runs and any adapter whose SDK does not enforce one; a Codex run that only
+  produced a warning before now stops, and can be continued from the hold card with more budget.
+- A first-party Claude run under the project budget is also stopped when main's own estimate is the only figure there is (the
+  SDK has reported no total yet, or 0) or when it reaches 1.5 times the cap while the SDK's total is lower. A bridged report
+  on another connection or adapter counts against the cap on every adapter, and its own session cap is what is left of the run's.
+- `runs:switchModel` refuses a model with no known price under any cap (daily, monthly, the project's budget or a per-run cap),
+  for a live switch and a saved selection alike.
+- A stronger-model question nobody answers within 580 s keeps the role's own tier (a run line says so) and the card goes away.
+- The test command's environment is an allowlist (`testGate.ts`): scripts that need other variables (cloud credentials, tokens,
+  anything not on the list) fail. The run log shows it: the line "<agent>: test output (end):" after "Not merged: the tests
+  failed" carries the tail of the output, where a missing variable usually appears as an unset or authorization error.
+- **Merges run with the repository's git hooks off** (`pre-merge-commit`, `commit-msg`, `post-merge`, `post-checkout`), for OrgAI's
+  merge, its `mainBranch` switch and its cleanup. This affects git-lfs hooks, secret scanners that sit in those hooks and signing
+  prompts started from them. The report's own commit in its copy still runs the repository's hooks.
+- **Merges ignore the user's global and system git config and attributes** (a merge driver, `core.attributesFile`,
+  `commit.gpgsign` set only there); only `user.name` / `user.email`, `core.autocrlf`, `core.eol`, `core.safecrlf`,
+  `core.filemode` and `core.symlinks` from the system / global scope are used, validated and read BEFORE the test command runs
+  (`mergeCarriedConfigArgs`, handed on as `GateDecision.carried`; the merge reads no config), and `core.protectNTFS` /
+  `core.protectHFS` are forced to true on every guarded call (`WRITE_SAFETY_OVERRIDES`; a test command can edit the global
+  config, and carrying them from there let a tree entry aliasing `.git` write into the real `.git`). A merge whose files an
+  attribute sends to a custom merge driver, to `merge=union` or to a `filter` (git-lfs: the merge would write pointer files) is
+  refused before it runs and the copy is kept, with renamed files looked up under both names; git's text merge, `merge=binary`,
+  `merge=text` and `-merge` are unaffected (`worktrees.ts mergeAttributeRefusal`, `GIT_NULL_FILE`). The orgai move ledger records a
+  move only when the new HEAD is the merge commit of the HEAD read right before `git merge` and the merged sha (`mergeMadeMove`).
+  Details and tests: `docs/design/ui-overhaul/impl-runtime.md` "Security fix round".
+- **Automatic merges need git 2.32 or newer** (`worktrees.ts MIN_NEUTRAL_GIT`, because the neutral merge relies on
+  `GIT_CONFIG_GLOBAL`; unverified on an older git). `git --version` is read once per process; an older git refuses before the
+  merge ("the installed git is X and the automatic merge needs 2.32 or newer") and the branch is kept. A second review round
+  reuses the first round's carried snapshot; if the user's git name, email or line-ending settings differ when it starts, the
+  merge is refused ("your git settings changed while the tests ran"). The `mainBranch` switch, worktree removal and
+  `branch -d` after a merge run neutral too.
+- **git-lfs and other filters:** a merge that touches a file with a `filter` attribute is refused before it runs and the branch
+  kept ("Merge it by hand with git in the project folder, where your filters run"), because the neutral merge runs no filter
+  program and would write pointer files. Attributes are read for both names of a renamed file. Repositories whose filter
+  attributes sit only on files the report did not touch are unaffected; the test gate still pins HEAD, the index and staged
+  changes there (not the working tree), so parallel OrgAI merges chain. Known limits, not fixed: configuration pulled in by
+  `include.path` is not pinned; `commit.gpgsign` / `gpg.program` in the repository config are not forced off;
+  `discardWorktree` and `commitLeftovers` use the unguarded git runner (outside the merge path). The re-ask note does not list
+  untracked files and names the old and new short sha when HEAD went backwards.
+- **Inherited `GIT_*` variables are dropped** for OrgAI's guarded git calls, now on a linked worktree as well as on a plain
+  checkout, and replace objects are ignored: `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GIT_DIR`, `GIT_INDEX_FILE` from the environment
+  OrgAI was started in do not reach a merge or a branch deletion (`worktrees.ts guardedGitEnv`).
+- **Pending native spawns count toward `maxAgentsPerRun`:** a native report an adapter approved but has not started counts in a
+  bridged delegation's cap check (it may count twice for a moment, never fewer).
+- **The project folder changes while the tests run** (`rootPin.ts`, `orgaiMoves.ts`): a merge of another report into the same
+  checkout by OrgAI itself is not a change (the merge goes on on top of it); a commit, an edit of a tracked file or a staged
+  change by anyone else (you, or the test command: git cannot tell them apart) is: with a review card in the merge you are asked
+  once more ("The project folder changed while the tests ran", with the new commits) and approving goes on; without a card the
+  merge is refused and the copy kept, as before. A change to `.git/config`, `config.worktree`, `info/attributes`, the hooks folder
+  or an untracked `.gitattributes` is always refused. Another OrgAI process (the `orgai` CLI) merging into the same checkout is not
+  in the in-memory ledger and reads as a change by someone else.
+- The git summary shows no working-tree status (`dirtyFiles` 0) on a repository that defines its own filter drivers.
+- **Which project actions the CLI (and any non-desktop surface, the headless policy included) can no longer do.** A save still
+  cannot raise or remove `maxBudgetUsd`, nor raise an explicit `maxSubagentDepth` / `maxConcurrentSubagents` (nor clear one when
+  automatic would allow more), and can set one where there was none and lower one: `orgai projects set --max-budget none` or a
+  higher figure fails with "These project settings can be changed in the OrgAI window only: maxBudgetUsd." New: approving a
+  settings card (`setup:decide` / `runs:decide`) that raises or removes those limits is refused and comes back as a revise;
+  `orgai projects remove` fails for a project that carries any guarded limit (budget, daily / monthly cap, agent cap, role cap or
+  knowledge restriction, the test gate, the main branch ...) with "This project carries limits (...), so it can be removed in the
+  OrgAI window only" (a project with none removes as before); `templates:apply` and `projects:applyImport` fail when the
+  resulting chart drops a role's cap or knowledge restriction (adding to a chart is unaffected). The desktop window is unchanged.
+  Checked by `host/projectSaveGuard.test.ts`, `setup/settingsProposalBoundary.test.ts`, `setup/templates.test.ts`,
+  `setup/import/importer.test.ts`, `runtime/runManagerSelfKnowledge.test.ts`.
+
+## Main-process performance (2026-12-03, `docs/design/perf-benchmark-main.md`)
+
+- `npm run bench:main -- [appDir]` (`scripts/bench-main.mjs`, probe `scripts/bench-main/probe.cjs`) measures startup,
+  IPC, idle, a mock event flood and CLI start of any built checkout, token-free on throwaway data folders. Run it with no
+  other benchmark or build on the machine; compare against the dev-vs-dev spread it reports.
+- Self-control gate real-path memos: `checkSelfControlDenial` makes one `ReferenceCheckOptions.realCache` per call and
+  passes it to every scan of that call; never keep one across calls (a later call must see links made since).
+  `runtime/realPathTurn.ts` `canonicalDeepThisTurn` remembers `canonicalDeep` only until the current microtask checkpoint
+  (used by `controlProtectedPaths`, `teamFilesProtectedPaths` and `realOf`), so the adapter's protected-path read and the
+  check right after it share one disk read per path. Use it only for checks, never between a write and a read of the same
+  path in one synchronous stretch; a test that makes a fixture and checks it in one synchronous body must `await` between
+  them. Checked by `realPathTurn.test.ts` and `referenceDirectories.memo.test.ts` (disk reads counted; gate answers through
+  a junction, a `$HOME` spelling, a Grep above the data folder, a Read through a link, unchanged on the pre-fix code);
+  Reviewer approved. Measured: 3.4 to 1.8 ms of main CPU per run event with 40 projects; the cost still grows with the
+  number of projects (open item).
+- Document libraries (`exceljs`, `docx`, `jszip`, `mammoth`) load on first use: `outputs/writers.ts` imports them (and
+  `markdownDoc`, `formats`) with `import()` because `outputsIpc.ts` and `thumb.ts` import `svgProblem` from it statically.
+  `outputs/lazyDocLibs.test.ts` fails on a static import there. Measured: app ready 600 to 265 ms after spawn, startup sync
+  fs calls 2,810 to 764, RSS 18 MB less.
+- `projects/gitInfo.ts`: independent git reads start together (origin/HEAD and the filter-driver question beside the
+  branch listing, both `git config` reads at once); `status` still waits for the filter-driver answer. Measured
+  gitInfo.summary 115 to 76 ms; Reviewer approved.

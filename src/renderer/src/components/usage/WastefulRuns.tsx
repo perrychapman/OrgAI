@@ -1,16 +1,15 @@
 import type { ReactElement } from 'react'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { formatDateTime } from '../../lib/dates'
-import { effectiveWastefulSort, WASTEFUL_MORE, WASTEFUL_SHOWN, WASTEFUL_SORT_LABELS, wastefulRuns } from '../../lib/usageEfficiency'
+import { effectiveWastefulSort, runReasons, WASTEFUL_MORE, WASTEFUL_SHOWN, WASTEFUL_SORT_LABELS, wastefulRuns } from '../../lib/usageEfficiency'
+import { reasonParts } from '../../lib/usageDefinitions'
 import { rowCostInput, rowKindWord, rowName, rowStatusWord } from '../../lib/usageRuns'
 import { useAppStore } from '../../store/useAppStore'
+import DefinedTerm from './DefinedTerm'
 import { CostText } from './RankedBars'
 import type { UsagePanelProps, WastefulSort } from './panelProps'
-import { RunDetailRow, RunToggle, TableWrap } from './usageTableParts'
+import { RunDetailRow, RunStatusMark, RunToggle, TableWrap } from './usageTableParts'
 import '../../styles/usage-runs.css'
-
-/** Status dot colour per word; the dot is decorative (aria-hidden) and the word beside it is visible text. */
-const TONE: Record<string, string> = { Finished: 'ok', Failed: 'bad', Running: 'live', 'Needs you': 'live' }
 
 export interface WastefulRunsProps extends UsagePanelProps {
   sort: WastefulSort
@@ -74,7 +73,7 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
           Runs worth a look
         </h2>
         <p className="usage-panel-summary usage-wasteful-note" data-testid="usage-wasteful-note">
-          These are where spend and results diverge most. A long run that did its job can also appear.
+          Where spend and results diverge most.
         </p>
         <div className="usage-panel-controls">
           <label htmlFor={selectId} className="usage-ctl-label">
@@ -103,11 +102,10 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
                   <th scope="col" className="sticky">
                     Run
                   </th>
-                  <th scope="col">When</th>
                   <th scope="col" className="num">
                     Cost
                   </th>
-                  <th scope="col">Why listed</th>
+                  <th scope="col">Why it is worth a look</th>
                 </tr>
               </thead>
               <tbody>
@@ -133,15 +131,13 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
                           </button>
                         )}
                         {/* The word is visible beside the dot, so status never rests on colour alone (Reviewer M5). */}
-                        <span className="usage-status-dot" data-tone={TONE[status.word] ?? 'idle'} aria-hidden="true" />
-                        <span className="usage-status-word" title={status.note ? `${status.word}. ${status.note}` : status.word}>
-                          {status.word}
-                        </span>
+                        <RunStatusMark status={status} />
                         <span className="usage-tag usage-run-kind">{rowKindWord(r)}</span>
                         {e.noResult && <span className="usage-tag" data-testid="usage-no-result-tag">No result</span>}
-                        <span className="usage-cell-sub">{r.projectRemoved ? `${r.projectName}. Project removed` : r.projectName}</span>
+                        <span className="usage-cell-sub">
+                          {formatDateTime(r.startedAt)} · {r.projectRemoved ? `${r.projectName}. Project removed` : r.projectName}
+                        </span>
                       </th>
-                      <td className="nowrap">{formatDateTime(r.startedAt)}</td>
                       <td className="num">
                         <CostText value={rowCostInput(r)} />
                         {effective === 'no-result' && nr !== undefined && (
@@ -150,18 +146,38 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: WastefulR
                           </span>
                         )}
                       </td>
-                      <td className="usage-why" title={e.why}>
-                        <span className="usage-why-clip">{e.why}</span>
+                      <td className="usage-why" data-testid="usage-why">
+                        <ul className="usage-why-list" aria-label="Reasons">
+                          {runReasons(e, effective).map((reason) => {
+                            // The defined word of a reason (Retried, Cache hit, Idle...) carries its definition.
+                            const parts = reasonParts(reason.key, reason.text)
+                            return (
+                              <li key={reason.key} data-testid="usage-why-reason" data-reason={reason.key}>
+                                {parts ? (
+                                  <>
+                                    {parts.before}
+                                    <DefinedTerm text={parts.definition} align="end" floating testId="usage-why-term">
+                                      {parts.term}
+                                    </DefinedTerm>
+                                    {parts.after}
+                                  </>
+                                ) : (
+                                  reason.text
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
                       </td>
                     </tr>
-                    {touched.has(r.runId) && <RunDetailRow id={detailId} colSpan={4} open={isOpen} row={r} why={e.why} />}
+                    {touched.has(r.runId) && <RunDetailRow id={detailId} colSpan={3} open={isOpen} row={r} />}
                     </Fragment>
                   )
                 })}
               </tbody>
             </table>
           </TableWrap>
-          {anyUnknown && <p className="usage-note">Runs with an unknown cost come after the others, ordered by tokens.</p>}
+          {anyUnknown && <p className="usage-note">Unpriced runs come last, by tokens.</p>}
           {more > 0 && (
             <button type="button" className="btn ghost sm usage-more-btn" data-testid="usage-wasteful-more" onClick={() => {
                 focusAfterMore.current = entries[WASTEFUL_SHOWN]?.row.runId ?? null

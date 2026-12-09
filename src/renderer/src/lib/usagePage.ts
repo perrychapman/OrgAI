@@ -113,7 +113,7 @@ export interface SummaryItemModel {
   text?: string
   /** "At least " shown before a cost that is a lower bound over folded or truncated data. */
   atLeast?: boolean
-  /** Text for a cost with no price at all ("No price"). */
+  /** Text for a cost with no price at all ("Not priced"). */
   noPriceText?: string
   title?: string
   delta: string | null
@@ -187,7 +187,7 @@ export function summaryModel(data: UsageData, prev: PreviousSpan | null, o: { tr
       label: model ? 'Model cost' : 'Estimated cost',
       cost,
       atLeast: lowerBound && t.cost.costUsd !== null,
-      ...(view.kind === 'unknown' ? { noPriceText: 'No price' } : {}),
+      ...(view.kind === 'unknown' ? { noPriceText: 'Not priced' } : {}),
       ...(model ? { title: MODEL_COST_TITLE } : {}),
       delta: p && costExact(cost) && costExact(p.totals.cost) && !lowerBound ? percentDelta(cost.costUsd, p.totals.cost.costUsd, o.words) : null,
       // A lower bound on either side is not compared; say so instead of "no prior data" (post-rebuild walk H2).
@@ -212,7 +212,7 @@ export function summaryModel(data: UsageData, prev: PreviousSpan | null, o: { tr
     {
       signal: 'cost-per-run',
       label: model ? 'Model cost per run' : 'Cost per run',
-      ...(med !== null ? { cost: { costUsd: med, costSource: 'computed' as const, sourceMixed: true } } : { noPriceText: t.runs > 0 ? 'No price' : '—' }),
+      ...(med !== null ? { cost: { costUsd: med, costSource: 'computed' as const, sourceMixed: true } } : { noPriceText: t.runs > 0 ? 'Not priced' : '—' }),
       ...(perRunTitle ? { title: perRunTitle.trim() } : {}),
       delta: rowsAreAll && med !== null && prevMed !== null ? percentDelta(med, prevMed, o.words) : null
     },
@@ -256,12 +256,12 @@ export function dataNotes(a: { data: UsageData; truncated: boolean; oldestInclud
   const t = data.totals
   let truncated: DataNotes['truncated'] = null
   if (a.truncated) {
-    const cut = a.oldestIncludedAt !== undefined ? ` Runs before ${dateWithYearIfOld(a.oldestIncludedAt, a.now)} are not listed.` : ''
+    const cut = a.oldestIncludedAt !== undefined ? ` Nothing before ${dateWithYearIfOld(a.oldestIncludedAt, a.now)} is listed.` : ''
     const figures = data.folded
-      ? ' Because of the filters you chose, the figures below count only the listed runs, so they are at least these amounts.'
-      : ' Totals, spend and the project, model and role lists still count every run; Efficiency and the run tables use the listed ones.'
+      ? ' With these filters, figures count only the listed runs, so they are lower bounds.'
+      : ' Totals, spend and the project, model and role lists count every run. Efficiency and run tables use the listed ones.'
     truncated = {
-      text: `The lists show the newest ${TRUNCATED_LIMIT_LABEL} of ${a.matchedRuns.toLocaleString('en-GB')} runs.${cut}${figures} Narrow the period to see them all.`,
+      text: `Showing the newest ${TRUNCATED_LIMIT_LABEL} of ${a.matchedRuns.toLocaleString('en-GB')} runs.${cut}${figures} Narrow the period to see all.`,
       offerThirtyDays: a.spanDays > 30
     }
   }
@@ -269,11 +269,11 @@ export function dataNotes(a: { data: UsageData; truncated: boolean; oldestInclud
   let unpriced: string | null = null
   if (allUnknown) {
     const n = data.models.filter((m) => m.costUsd === null).length
-    unpriced = n > 0 ? `No price is known for ${n} ${n === 1 ? 'model' : 'models'}, so cost cannot be shown. Tokens are counted.` : 'No prices are known for these runs, so cost cannot be shown. Tokens are counted.'
+    unpriced = n > 0 ? `No price known for ${n} ${n === 1 ? 'model' : 'models'}, so cost is unknown. Tokens are counted.` : 'No prices known for these runs, so cost is unknown. Tokens are counted.'
   }
-  const partial = !allUnknown && t.costUnknownRuns > 0 ? `${t.costUnknownRuns} ${t.costUnknownRuns === 1 ? 'run has' : 'runs have'} no known price, so costs are at least these figures.` : null
+  const partial = !allUnknown && t.costUnknownRuns > 0 ? `${t.costUnknownRuns} ${t.costUnknownRuns === 1 ? 'run has' : 'runs have'} no known price. Costs are at least these figures.` : null
   const legacy =
-    t.legacyRuns > 0 ? `${t.legacyRuns} ${t.legacyRuns === 1 ? 'run is' : 'runs are'} from before OrgAI measured usage. Their tokens and cost are rough, and they have no efficiency figures.` : null
+    t.legacyRuns > 0 ? `${t.legacyRuns} ${t.legacyRuns === 1 ? 'run predates' : 'runs predate'} usage measuring. Their figures are rough, with no efficiency data.` : null
   return { truncated, partial, unpriced, legacy }
 }
 
@@ -311,10 +311,10 @@ export function emptyModel(f: UsageFilters, chips: readonly UsageChip[], lastRun
 
 // ---------- announcements ----------
 
-/** "estimated $42.10" / "cost unknown"; empty when nothing was spent. */
+/** "estimated $42.10" / "not priced"; empty when nothing was spent. */
 export function costPhrase(cost: CostInput): string {
   const v = costView(cost, { precision: 'page' })
-  if (v.kind === 'unknown') return 'cost unknown'
+  if (v.kind === 'unknown') return 'not priced'
   if (v.kind === 'none') return ''
   return `estimated ${v.text}`
 }

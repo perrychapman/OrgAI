@@ -32,7 +32,41 @@
 /* The Connectors pane uses the width it has: the settings column stops at 720 px elsewhere, which would leave a 1600 px
    window two columns wide. The grid itself steps 1 / 2 / 3 columns on the column's own width. */
 .settings-col:has(.connectors-body) {
-  max-width: 1120px;
+  max-width: 1240px;
+}
+/* Tools board: the gallery shares the row with the detail panel, so the grid fills by tile width, not the column's. */
+.connectors-gallery .connector-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+}
+.connectors-gallery .settings-gallery-main {
+  gap: var(--space-4);
+}
+.connector-tile {
+  cursor: default;
+}
+.connectors-gallery .connector-tile.is-selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.connector-detail-signin {
+  color: var(--text-secondary);
+}
+.settings-detail-hint {
+  margin: 0;
+  font-size: var(--text-small);
+}
+.settings-detail-help {
+  align-self: flex-start;
+  /* A long label wraps inside the panel; it must not run under a horizontal scrollbar. */
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+@media (forced-colors: active) {
+  .connectors-gallery .connector-tile.is-selected {
+    outline: 2px solid Highlight;
+  }
 }
 @container settings-col (min-width: 560px) {
   .connector-grid {
@@ -73,12 +107,12 @@
 }
 .connector-chips {
   display: flex;
-  flex-wrap: nowrap;
+  /* Wraps instead of scrolling sideways: a strip with its scrollbar hidden cut the chips off at the edge ("Proje"), and
+     a mouse could not reach the rest. */
+  flex-wrap: wrap;
   flex: 1 1 320px;
   gap: var(--space-1);
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .connector-chip {
   flex: none;
@@ -129,9 +163,12 @@
   gap: var(--space-3);
   min-width: 0;
   padding: var(--space-3);
-  background: var(--surface-1);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  background: var(--glass, var(--surface-1));
+  -webkit-backdrop-filter: var(--glass-blur, none);
+  backdrop-filter: var(--glass-blur, none);
+  border: 1px solid var(--glass-line, var(--border-default));
+  border-radius: var(--radius-xl);
+  transition: border-color var(--dur-fast) var(--ease-out);
   content-visibility: auto;
   contain-intrinsic-size: auto 80px;
 }

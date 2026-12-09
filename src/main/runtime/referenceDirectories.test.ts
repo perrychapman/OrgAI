@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -361,6 +361,44 @@ describe('prefix protection (definite mode, selfControlGate.ts Wave 7)', () => {
     // Reference mode ignores it.
     expect(commandReferenceTouch('cat /d/vault.json', '/w', ['/r'], { platform: 'linux', prefixed })).toBeNull()
   })
+
+  it('owner report 2026-12: a trailing `**` reads one level, and a subshell holds no glob group', () => {
+    // A protected path on another platform than the host's: lexical only (a `**` with components after it fails closed).
+    const opts = { platform: 'win32' as const, home: 'C:\\h' }
+    const run = 'C:\\h\\data\\run'
+    const secrets = 'C:\\h\\data\\secrets.json'
+    expect(commandControlScan('ls /**', 'C:\\w', [run, secrets], opts)).toBeNull()
+    expect(commandControlScan('cat C:/h/data/**', 'C:\\w', [run, secrets], opts)).toBe('touch')
+    expect(commandControlScan('cat C:/h/data/run/**', 'C:\\w', [run, secrets], opts)).toBe('touch')
+    expect(commandControlScan('cat /**/data/secrets.json', 'C:\\w', [run, secrets], opts)).toBe('touch')
+    // `$(...)` is never a group: a jq filter inside it is no unreadable class.
+    expect(expandShellGlobAlternatives(`J=$(gh x --jq '.jobs[] | select(.name=="c (m)")')`)).not.toBeNull()
+    expect(commandControlScan(`J=$(gh x --jq '.jobs[] | select(.name=="c (m)")'); echo $J`, 'C:\\w', [run], opts)).toBeNull()
+    // Quoted text inside a real group is literal.
+    expect(expandShellGlobAlternatives("orga(i|'x[')")?.sort()).toEqual(["orgai", "orga'x['"].sort())
+  })
+
+  it('owner report 2026-12: groupsAsWritten reads an unreadable group as written (the gate\'s extra spellings)', () => {
+    const opts = { platform: 'linux' as const, home: '/h' }
+    expect(commandControlScan("jq .jobs[]|[.id .name]|@tsv x", '/w', ['/d/run'], opts)).toBe('limit')
+    expect(commandControlScan("jq .jobs[]|[.id .name]|@tsv x", '/w', ['/d/run'], { ...opts, groupsAsWritten: true })).toBeNull()
+    expect(commandControlScan('cat /d/run/x .jobs[]|[', '/w', ['/d/run'], { ...opts, groupsAsWritten: true })).toBe('touch')
+  })
+
+  it('owner report 2026-12: a `**` with components after it counts when an entry under the protected folder ends with them', () => {
+    const base = root
+    const run = join(base, 'data', 'run')
+    mkdirSync(join(run, 'sub'), { recursive: true })
+    writeFileSync(join(run, 'sub', 'daemon.secret'), '')
+    const sep = process.platform === 'win32' ? '\\' : '/'
+    const scan = (glob: string): string | null => commandControlScan(`cat ${base}${sep}${glob}`, base, [run])
+    expect(scan(`**${sep}n`)).toBeNull()
+    expect(scan(`**${sep}daemon.secret`)).toBe('touch')
+    expect(scan(`**${sep}sub${sep}daemon.secret`)).toBe('touch')
+    expect(scan(`**${sep}*.secret`)).toBe('touch')
+    expect(scan(`**${sep}data${sep}run`)).toBe('touch')
+    expect(scan(`**${sep}data`)).toBeNull()
+  })
 })
 
 describe('localDrivePathOf (review round 2)', () => {
@@ -377,6 +415,31 @@ describe('localDrivePathOf (review round 2)', () => {
   it('gives null for remote hosts, other shares and non-UNC paths', () => {
     for (const p of ['\\\\server\\c$\\x', '\\\\localhost\\share\\x', '\\\\?\\Volume{0}\\x', '\\\\.\\pipe\\x', '\\\\?\\UNC\\server\\c$\\x', 'C:\\x', '/tmp/x', '\\\\localhost']) {
       expect(localDrivePathOf(p), p).toBeNull()
+    }
+  })
+})
+
+// Disk-read counts and gate-level answers through links: referenceDirectories.memo.test.ts.
+describe('realCache (one real-path memo per self-control gate call, docs/design/perf-benchmark-main.md)', () => {
+  it('answers from the memo it is given (so a memo must never outlive its call)', () => {
+    // A memo that says the work folder really is the protected one: the check believes it, as it would a link.
+    const realCache = new Map<string, string>([[join(work, 'notes.md'), join(ref, 'notes.md')]])
+    expect(pathAtOrUnder(join(work, 'notes.md'), [ref], undefined, { realCache })).toBe(ref)
+    // Without the memo the disk is read and the path is outside.
+    expect(pathAtOrUnder(join(work, 'notes.md'), [ref], undefined)).toBeNull()
+  })
+
+  it('gives the same answers with and without a shared memo', () => {
+    const cases: [string, string | undefined][] = [
+      [join(ref, 'sub', 'a.txt'), undefined],
+      [join(work, 'b.txt'), undefined],
+      ['sub/a.txt', ref],
+      ['../client-material/x', work]
+    ]
+    const shared = new Map<string, string>()
+    for (const [target, cwd] of cases) {
+      expect(pathAtOrUnder(target, [ref], cwd, { realCache: shared }), target).toBe(pathAtOrUnder(target, [ref], cwd))
+      expect(commandControlScan(`cat ${target}`, cwd ?? work, [ref], { realCache: shared }), target).toBe(commandControlScan(`cat ${target}`, cwd ?? work, [ref]))
     }
   })
 })

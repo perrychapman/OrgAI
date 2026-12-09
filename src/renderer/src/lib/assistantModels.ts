@@ -5,13 +5,19 @@ import { connectionKindLabel, connectionLabel } from './connectionLabel'
 import { mixedFamilies, withFamily } from './modelFamily'
 import { modelForTier, settingTier } from '@shared/defaults'
 import type { TierContext } from '@shared/defaults'
+import { friendlyModelName } from '@shared/modelNames'
 import { useAppStore } from '../store/useAppStore'
 
 /** Display name of a model setting: "Deep tier" for a tier (or a legacy alias), the catalog label for a model id, else the id. */
 export function modelDisplayName(value: string, catalog?: readonly ProviderModel[]): string {
   const tier = settingTier(value)
   if (tier) return `${MODEL_TIER_OPTIONS.find((o) => o.value === tier)?.label ?? tier} tier`
-  return catalog?.find((m) => m.id === value)?.label ?? value
+  return modelLabel(value, catalog)
+}
+
+/** A model id as people read it: the catalog label when the model is loaded, else its friendly name (bare aliases such as "sonnet" stay as written). */
+export function modelLabel(id: string, catalog?: readonly ProviderModel[]): string {
+  return catalog?.find((m) => m.id === id)?.label || friendlyModelName(id)
 }
 
 export interface ModelSettingOption {
@@ -62,7 +68,7 @@ export function modelSettingGroups(value: string, sources: readonly ModelSource[
   const tierLabel = (tier: (typeof MODEL_TIER_OPTIONS)[number]): string => {
     const base = `${tier.label} tier`
     const hit = resolveOn ? modelForTier(tier.value, { connection: resolveOn.id, tierModels: resolveOn.tierModels, catalog: resolveOn.catalog }) : undefined
-    return hit?.model ? `${base} (${hit.model})` : base
+    return hit?.model ? `${base} (${modelLabel(hit.model, resolveOn?.catalog)})` : base
   }
   const groups: ModelSettingGroup[] = [{ label: 'Tiers', options: MODEL_TIER_OPTIONS.map((o) => ({ value: o.value, label: tierLabel(o) })) }]
   if (allowInherit) groups.unshift({ label: 'Inherit', options: [{ value: 'inherit', label: 'Inherit from parent' }] })
@@ -97,7 +103,7 @@ export function modelSettingDescription(value: string, sources: readonly ModelSo
     if (!sources.length) return `${name} tier, resolved per project.`
     const parts = sources.map((s) => {
       const hit = modelForTier(tier, { connection: s.id, tierModels: s.tierModels, catalog: s.catalog })
-      return `${s.name}: ${hit?.model ?? 'not mapped'}`
+      return `${s.name}: ${hit?.model ? modelLabel(hit.model, s.catalog) : 'not mapped'}`
     })
     return `${name} → ${parts.join(' · ')}`
   }
@@ -154,7 +160,7 @@ export function assistantModelLabel(value: string, on?: Pick<ModelSource, 'id' |
   const base = modelDisplayName(value, on?.catalog)
   if (!tier || !on) return base
   const hit = modelForTier(tier, { connection: on.id, tierModels: on.tierModels, catalog: on.catalog })
-  return hit?.model ? `${base} (${hit.model})` : base
+  return hit?.model ? `${base} (${modelLabel(hit.model, on.catalog)})` : base
 }
 
 /** "Runs on Everyday tier (sonnet) via Anthropic" (no full stop): one wording for every assistant model line (N5). */

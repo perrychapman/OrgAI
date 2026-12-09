@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import type { CSSProperties } from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { BellRing, Folder } from 'lucide-react'
+import { BellRing, Briefcase, Code, Folder, Settings } from 'lucide-react'
 import { isVirtualProjectId } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { activeRun, openNewChat, selectedProject, useAppStore, useProjectSummaries, useRunIndexes } from './store/useAppStore'
@@ -11,6 +11,9 @@ import TeamView from './views/TeamView'
 import KnowledgeView from './views/KnowledgeView'
 import OutputsView from './views/OutputsView'
 import { initTeamAssistant, seedTeamReview, useTeamReviewSummary } from './store/teamAssistant'
+import { initTodos, useOpenTodoCount } from './store/todosStore'
+import { todoScopeFor, todosCountLabel } from '@shared/view/todos'
+import TodosView from './views/TodosView'
 import { SaveIndicator } from './components/layout/SaveIndicator'
 import './styles/run-tabs.css'
 import './styles/assistants.css'
@@ -18,13 +21,18 @@ import LiveRunView from './views/LiveRunView'
 import AppSettingsView from './views/AppSettingsView'
 import UsageView from './views/UsageView'
 import SchedulesView from './views/SchedulesView'
+import InboxView from './views/InboxView'
+import ProjectHomeView from './views/ProjectHomeView'
 import ErrorBoundary from './components/ui/ErrorBoundary'
 import Sidebar from './components/Sidebar'
 import RunHistory from './components/RunHistory'
 import { useRunTabShortcuts } from './components/RunTabs'
 import AppMenuLayer from './components/AppMenuLayer'
 import AppNavigateBanner from './components/AppNavigateBanner'
+import AppBanners from './components/layout/AppBanners'
+import CommandPalette from './components/layout/CommandPalette'
 import { Badge } from './components/ui/Badge'
+import { Button } from './components/ui/Button'
 import { Icon } from './components/ui/Icon'
 import { Tabs, type TabItem } from './components/ui/Tabs'
 import { chainOf, needsYou } from './lib/runChains'
@@ -39,11 +47,14 @@ import { FolderTrustPointer } from './components/FolderTrustNotice'
 import { MAIN_MIN_PX, SIDEBAR_W, clampWidth, maxWidthFor, usePersistedWidth } from './lib/panelWidth'
 import { toggleSidebar, useSidebarCollapsed } from './lib/useSidebarCollapsed'
 import { useBellCue } from './lib/useBellCue'
+import { useAttentionSound } from './lib/useAttentionSound'
 
-type SectionView = 'run' | 'history' | 'outputs' | 'knowledge' | 'team' | 'settings'
-const SECTION_VIEWS: readonly string[] = ['run', 'history', 'outputs', 'knowledge', 'team', 'settings']
+type SectionView = 'home' | 'run' | 'history' | 'outputs' | 'knowledge' | 'todos' | 'team' | 'settings'
+const SECTION_VIEWS: readonly string[] = ['home', 'run', 'history', 'outputs', 'knowledge', 'todos', 'team', 'settings']
 
 export default function App(): ReactElement {
+  // Settings > General "Play a sound": a chime when a new decision starts waiting (off by default).
+  useAttentionSound()
   const init = useAppStore((s) => s.init)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const view = useAppStore((s) => s.view)
@@ -84,6 +95,7 @@ export default function App(): ReactElement {
   useEffect(() => {
     void init()
     initTeamAssistant()
+    initTodos()
     void useAppStore.getState().loadAppInfo()
   }, [init])
 
@@ -103,6 +115,26 @@ export default function App(): ReactElement {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  // Ctrl/Cmd+K opens the command palette (Search or jump to). It works from any field except a rich-text editor, and
+  // never stacks on another open dialog; the sidebar's search button is the pointer way in.
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat || e.isComposing || e.key.toLowerCase() !== 'k') return
+      const t = e.target as HTMLElement | null
+      if (t?.isContentEditable) return
+      e.preventDefault()
+      if (paletteOpen) {
+        setPaletteOpen(false)
+        return
+      }
+      if (document.querySelector('dialog[open]')) return
+      setPaletteOpen(true)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [paletteOpen])
 
   // Ctrl/Cmd+Shift+N opens a new Chat on its start page (an accelerator only; the buttons stay the way in).
   useEffect(() => {
@@ -127,6 +159,7 @@ export default function App(): ReactElement {
     if (view === 'appSettings') document.title = 'App settings · OrgAI'
     else if (view === 'usage') document.title = 'Usage · OrgAI'
     else if (view === 'schedules') document.title = 'Schedules · OrgAI'
+    else if (view === 'inbox') document.title = 'Inbox · OrgAI'
     else if (!where || view === 'projects') document.title = 'OrgAI'
     else if (run && view === 'run') document.title = `${where} · ${runTag(runIndex)}: ${displayRunName(first)} · OrgAI`
     else document.title = `${where} · OrgAI`
@@ -135,12 +168,19 @@ export default function App(): ReactElement {
   const teamPending = teamSummary?.pendingCount ?? 0
   // Knowledge (docs/design/knowledge.md, rec 1): engagements only, between History and Team; never on the assistants.
   const hasKnowledge = !!project && !isVirtual && projectKindOf(project) === 'engagement'
+  // To-dos: every stored project and Chat, never the MCP / Skill assistants. The tab carries the open count.
+  const todoScope = project ? todoScopeFor(project.id) : null
+  const hasTodos = todoScope !== null
+  const openTodos = useOpenTodoCount(todoScope)
   const sections: TabItem[] = [
+    // Home (ui-overhaul ProjectHome / EngagementHome): stored projects only, never the assistants.
+    ...(isVirtual ? [] : [{ id: 'home', label: 'Home', testId: 'tab-home' }]),
     { id: 'run', label: 'Live', testId: 'tab-live' },
     { id: 'history', label: 'History', testId: 'tab-history' },
     // Outputs (docs/design/outputs.md section 1): every stored project, never the assistants.
-    ...(isVirtual ? [] : [{ id: 'outputs', label: 'Outputs', testId: 'tab-outputs' }]),
+    ...(isVirtual ? [] : [{ id: 'outputs', label: 'Files', testId: 'tab-outputs' }]),
     ...(hasKnowledge ? [{ id: 'knowledge', label: 'Knowledge', testId: 'tab-knowledge' }] : []),
+    ...(hasTodos ? [{ id: 'todos', label: 'To-dos', testId: 'tab-todos', count: openTodos ?? 0, countLabel: todosCountLabel(openTodos ?? 0), countTestId: 'todos-tab-count' }] : []),
     ...(isVirtual
       ? []
       : [
@@ -157,6 +197,20 @@ export default function App(): ReactElement {
   }
   const folder = project && !isVirtual ? folderName(project.path) : ''
   const showFolder = !!project && !!folder && folder !== project.name
+  const onProject = !!project && view !== 'projects' && !['appSettings', 'usage', 'schedules', 'inbox'].includes(view)
+  const engagement = onProject && !!project && !isVirtual && projectKindOf(project) === 'engagement'
+  const activeSection = SECTION_VIEWS.includes(view) && (view !== 'home' || !isVirtual) && (view !== 'knowledge' || hasKnowledge) && (view !== 'outputs' || !isVirtual) && (view !== 'todos' || hasTodos) ? view : 'run'
+  // The palette offers the open project's other tabs under "This project".
+  const tabsKey = onProject ? sections.map((t) => `${t.id}:${t.label}`).join('|') : ''
+  const paletteTabs = useMemo(
+    () => (tabsKey ? tabsKey.split('|').map((part) => ({ view: part.slice(0, part.indexOf(':')), label: part.slice(part.indexOf(':') + 1) })) : null),
+    [tabsKey]
+  )
+  // The content area rises in when the user moves between app-level places or into or out of a project (not on first
+  // paint); a tab change inside one project keeps the shorter view crossfade below.
+  const routeKey = onProject ? 'project' : view === 'projects' || !project ? 'projects' : view
+  const [seenRoute, setSeenRoute] = useState<{ key: string; rise: boolean }>({ key: routeKey, rise: false })
+  if (seenRoute.key !== routeKey) setSeenRoute({ key: routeKey, rise: true })
 
   return (
     <div className="app" data-sidebar={collapsed ? 'rail' : 'full'} data-sidebar-motion={sidebarMotion ?? undefined} style={{ '--sidebar-w': `${sidebarW}px` } as CSSProperties}>
@@ -180,23 +234,36 @@ export default function App(): ReactElement {
       >
         Skip to sidebar
       </a>
-      <Sidebar resize={{ value: sidebarW, min: SIDEBAR_W.min, max: sidebarMax, onChange: setSavedSidebarW, onReset: () => setSavedSidebarW(null) }} />
+      <Sidebar resize={{ value: sidebarW, min: SIDEBAR_W.min, max: sidebarMax, onChange: setSavedSidebarW, onReset: () => setSavedSidebarW(null) }} onOpenPalette={() => setPaletteOpen(true)} />
 
-      <main className="main" id="main-content" tabIndex={-1}>
+      <main className="main" id="main-content" tabIndex={-1} data-kind={engagement ? 'engagement' : undefined}>
         <ErrorBoundary resetKey={`${view}:${selectedId}:${run?.summary.id ?? ''}`} onReset={() => setView('projects')}>
+          <div className={`main-route${seenRoute.rise ? ' motion-view' : ''}`} key={routeKey}>
+          {!onProject && <AppBanners />}
           {view === 'appSettings' ? (
             <AppSettingsView />
           ) : view === 'usage' ? (
             <UsageView />
           ) : view === 'schedules' ? (
             <SchedulesView />
+          ) : view === 'inbox' ? (
+            <InboxView />
           ) : view === 'projects' || !project ? (
             <DashboardView />
           ) : (
             <>
               <div className="topbar project-topbar">
-                <h1 title={isVirtual ? undefined : project.name}>{selectedId && isVirtualProjectId(selectedId) ? assistantLabel(selectedId) : project.name}</h1>
-                <ProjectClient project={project} />
+                {/* --name-min: the 64 px floor only for a name long enough to need it; "A" must not sit in a 64 px box. */}
+                <h1 title={isVirtual ? undefined : project.name} style={{ ['--name-min' as string]: `${Math.min(64, project.name.length * 11)}px` }}>
+                  {selectedId && isVirtualProjectId(selectedId) ? assistantLabel(selectedId) : project.name}
+                </h1>
+                {!isVirtual && (
+                  <span className="kind-chip" data-testid="project-kind-chip" data-kind={engagement ? 'engagement' : 'code'} title={engagement ? `Engagement${project.client?.trim() ? ` · ${project.client.trim()}` : ''}` : 'Code project'}>
+                    <Icon icon={engagement ? Briefcase : Code} size="xs" />
+                    <span className="kind-chip-word">{engagement ? 'Engagement' : 'Code project'}</span>
+                    <ProjectClient project={project} />
+                  </span>
+                )}
                 {showFolder && (
                   <span className="project-folder" data-testid="project-folder" title={project.path}>
                     <Icon icon={Folder} size="xs" />
@@ -205,7 +272,7 @@ export default function App(): ReactElement {
                 )}
                 <Tabs
                   tabs={sections}
-                  value={SECTION_VIEWS.includes(view) && (view !== 'knowledge' || hasKnowledge) && (view !== 'outputs' || !isVirtual) ? view : 'run'}
+                  value={activeSection}
                   onChange={(id) => setView(id as SectionView)}
                   label="Project sections"
                   idPrefix="project"
@@ -232,15 +299,27 @@ export default function App(): ReactElement {
                   </button>
                 )}
                 <SaveIndicator />
+                {!isVirtual && (
+                  <span className="topbar-settings">
+                    <Button size="sm" icon={Settings} testId="project-settings-button" title={engagement ? 'Engagement settings' : 'Project settings'} onClick={() => setView('settings')}>
+                      <span className="topbar-settings-text">{engagement ? 'Engagement settings' : 'Project settings'}</span>
+                    </Button>
+                  </span>
+                )}
               </div>
+              <AppBanners />
               <AppNavigateBanner />
               <div className={`view-root${seenView.fade ? ' motion-view' : ''}`} key={view}>
-              {view === 'settings' ? (
+              {view === 'home' && !isVirtual ? (
+                <ProjectHomeView key={project.id} project={project} />
+              ) : view === 'settings' ? (
                 <SettingsView project={project} />
               ) : view === 'outputs' && !isVirtual ? (
                 <OutputsView key={project.id} project={project} />
               ) : view === 'knowledge' && hasKnowledge ? (
                 <KnowledgeView key={project.id} project={project} />
+              ) : view === 'todos' && hasTodos ? (
+                <TodosView key={project.id} project={project} />
               ) : view === 'team' ? (
                 <TeamView project={project} />
               ) : view === 'history' ? (
@@ -251,8 +330,10 @@ export default function App(): ReactElement {
               </div>
             </>
           )}
+          </div>
         </ErrorBoundary>
       </main>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} tabs={paletteTabs} activeView={activeSection} />
       <AppMenuLayer />
     </div>
   )

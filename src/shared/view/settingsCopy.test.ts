@@ -31,7 +31,7 @@ describe('SETTINGS_COPY', () => {
 
 describe('planGuardLine (ux-review-config-2 N2)', () => {
   it('promises no five-hour stop unless the share is set', () => {
-    expect(planGuardLine('auto')).toBe('Plan guard: automatic. Uses the everyday tier when your weekly window passes 80%. A run that reaches a plan limit pauses until it resets.')
+    expect(planGuardLine('auto')).toBe('Plan guard: automatic. Uses the everyday tier past 80% of your weekly window. A run that reaches a plan limit pauses until it resets.')
     expect(planGuardLine('auto')).not.toMatch(/five-hour/)
     expect(planGuardLine('off', 0)).toBe('Plan guard: off. A run that reaches a plan limit pauses until it resets.')
   })

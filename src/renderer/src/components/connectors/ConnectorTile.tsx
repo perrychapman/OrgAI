@@ -32,7 +32,7 @@ export function CustomBadge({ info }: { info: ConnectorInfo }): ReactElement {
 }
 
 /** One service in the gallery: logo, name, one line, and one badge plus one button. */
-export function ConnectorTile({ info, onOpen }: { info: ConnectorInfo; onOpen: () => void }): ReactElement {
+export function ConnectorTile({ info, onOpen, selected, easeInTitle }: { info: ConnectorInfo; onOpen: () => void; selected?: boolean; easeInTitle?: boolean }): ReactElement {
   const def = info.connector
   const isCustom = isCustomConnector(info)
   const ease = infoEase(info)
@@ -43,7 +43,7 @@ export function ConnectorTile({ info, onOpen }: { info: ConnectorInfo; onOpen: (
   const account = rawAccount ? clampText(rawAccount, 200) : undefined
   return (
     <li
-      className="connector-tile"
+      className={`connector-tile${selected ? ' is-selected' : ''}`}
       data-testid="connector-tile"
       data-connector={def.id}
       data-state={info.state}
@@ -58,7 +58,8 @@ export function ConnectorTile({ info, onOpen }: { info: ConnectorInfo; onOpen: (
           </span>
           {isCustom && <CustomBadge info={info} />}
         </span>
-        <span className="connector-meta">
+        {/* A "Sign in" status badge would repeat the "Sign in" button below it; under "Needs a token" or "Needs your own app" the section title already says the method. */}
+        {!(available && (ease === 'signIn' || easeInTitle)) && <span className="connector-meta">
           {available ? (
             <span data-ease={ease} data-testid="connector-ease-wrap">
               <EaseBadge ease={ease} />
@@ -75,7 +76,7 @@ export function ConnectorTile({ info, onOpen }: { info: ConnectorInfo; onOpen: (
               )}
             </span>
           )}
-        </span>
+        </span>}
         <span className="connector-desc" title={def.description}>
           {def.description}
         </span>

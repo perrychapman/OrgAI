@@ -52,7 +52,7 @@ const DEFAULT_LOOK = DEFAULT_APPEARANCE.canvas
 export const DEFAULT_STYLE: CanvasStyleOption = {
   id: DEFAULT_STYLE_ID,
   label: 'Default',
-  description: 'Dots, curved lines, cards, top down. The way OrgAI starts.',
+  description: 'Dots, curved lines, cards, top down.',
   canvas: { pattern: DEFAULT_LOOK.pattern, edges: DEFAULT_LOOK.edges, layout: DEFAULT_LOOK.layout, nodeStyle: DEFAULT_LOOK.nodeStyle, tint: DEFAULT_LOOK.tint }
 }
 
@@ -94,6 +94,16 @@ export interface CanvasOptions {
   nodeStyle: CanvasNodeStyle
   tint: boolean
   minimap: boolean
+}
+
+/** True for every presentation that is a scene (anything but the graph), so a view never special-cases one scene. */
+export function isScenePresentation(presentation: CanvasPresentation | undefined): boolean {
+  return presentation !== undefined && presentation !== 'graph'
+}
+
+/** True only for a scene that is painted with the scene palette setting (Pocket Office). Factory Floor follows the app theme. */
+export function usesScenePalette(presentation: CanvasPresentation | undefined): boolean {
+  return presentation === 'pocket-office'
 }
 
 /** The <html> attributes lib/theme.ts writes, in the order canvases read them. */

@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, RunRecord, SkillSpec } from '../../shared/types'
 import { project, role, run } from './fixtures'
 import { cooldownOf, createEvolveService, type EvolveServiceDeps } from './service'
-import { readLedger } from './ratchet'
+import { HYBRID_MEMO_MAX_AGE_MS, readLedger } from './ratchet'
+import { qualityFindings } from '../skills/evaluate'
+import { digestRun } from '../store/runDigest'
 
 const NOW = 5_000_000
 let dir: string
@@ -212,7 +214,12 @@ describe('apply and the single-trial rule', () => {
     expect((await h.svc.apply({ projectId: 'p1', minWaste: 0 })).applied).toBe(false)
   })
   it('clamps the evaluation window to 1..10', async () => {
-    const h = harness()
+    // A window of 10 needs a baseline of 10 clean runs (review fix M1a): 8 are refused, 12 are enough.
+    const thin = harness()
+    const refused = await thin.svc.apply({ projectId: 'p1', evalWindowRuns: 99 })
+    expect(refused.applied).toBe(false)
+    expect(refused.reason).toContain('8 of the 10 clean runs')
+    const h = harness({ runs: cleanRuns(12, 1_000_000) })
     expect((await h.svc.apply({ projectId: 'p1', evalWindowRuns: 99 })).generation?.evalWindowRuns).toBe(10)
   })
   it('restores the snapshot and drops the generation when the project update fails', async () => {
@@ -265,6 +272,162 @@ describe('afterRun ratchet', () => {
     const r = await h.svc.afterRun({ projectId: 'p1', evolve: true, strategy: 'hybrid' })
     expect(complete).toHaveBeenCalledTimes(1)
     expect(r.applied?.strategy).toBe('hybrid')
+  })
+  describe('hybrid memo', () => {
+    // Team files waiting for approval refuse the apply after the plan is made, so nothing changes between passes.
+    const stuck = (complete: EvolveServiceDeps['complete']) => harness({ complete, teamFilesState: () => 'pending' })
+    const pass = (h: ReturnType<typeof harness>) => h.svc.afterRun({ projectId: 'p1', evolve: true, strategy: 'hybrid' })
+    it.each([['empty', '{}'], ['unparseable', 'sorry, no']])('one model call for two passes on an unchanged digest after an %s answer', async (_n, text) => {
+      const complete = vi.fn(async () => ({ text }))
+      const h = stuck(complete)
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(1)
+      expect(h.svcLedger().hybridMemo).toMatchObject({ outcome: text === '{}' ? 'empty' : 'unusable', at: NOW })
+      expect(h.svcLedger().hybridMemo?.digestHash).toMatch(/^[0-9a-f]{64}$/)
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(1)
+    })
+    it('calls again when the digest changed, and the memo moves to the new digest', async () => {
+      const complete = vi.fn(async () => ({ text: '{}' }))
+      const h = stuck(complete)
+      await pass(h)
+      const first = h.svcLedger().hybridMemo?.digestHash
+      h.setRuns([...cleanRuns(2, 2_000_000, { agents: [{ slug: 'dev', turns: 9, out: 4000 }] }), ...cleanRuns(8, 1_000_000)])
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(2)
+      expect(h.svcLedger().hybridMemo?.digestHash).not.toBe(first)
+    })
+    it('a usable first answer stores no memo and the next pass calls again', async () => {
+      const complete = vi.fn(async () => ({ text: '{"rolePatches":[{"slug":"dev","effort":"medium","reason":"cheaper"}]}' }))
+      const h = stuck(complete)
+      await pass(h)
+      expect(h.svcLedger().hybridMemo).toBeUndefined()
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(2)
+    })
+    it('an all-trimmed answer applies nothing on the first pass and on the memo pass (same plan, same result)', async () => {
+      // Same findings as the other memo tests, but the dev role holds fixed staffing: the gate trims every tier/effort
+      // change for it, so nothing the model proposed survives.
+      const complete = vi.fn(async () => ({ text: '{"rolePatches":[{"slug":"dev","effort":"low","reason":"cheaper"}]}' }))
+      const base = project()
+      const h = harness({ complete, proj: { ...base, roles: base.roles.map((r) => (r.slug === 'dev' ? { ...r, staffing: { mode: 'fixed' as const } } : r)) } })
+      const first = await h.svc.afterRun({ projectId: 'p1', evolve: true, strategy: 'hybrid' })
+      expect(h.svcLedger().hybridMemo?.outcome).toBe('trimmed')
+      expect(first.applied).toBeUndefined()
+      const updatesAfterFirst = h.state.updates
+      const second = await h.svc.afterRun({ projectId: 'p1', evolve: true, strategy: 'hybrid' })
+      expect(complete).toHaveBeenCalledTimes(1)
+      expect(second.applied).toBeUndefined()
+      expect(h.state.updates).toBe(updatesAfterFirst)
+      const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+      expect(complete).toHaveBeenCalledTimes(1)
+      expect(a.plan.empty).toBe(true)
+    })
+    describe('waiting for a baseline (review fix N2)', () => {
+      const usable = '{"rolePatches":[{"slug":"dev","effort":"medium","reason":"cheaper"}]}'
+      /** Every listed run sits inside a rolled-back window (nothing cooled): the baseline is empty, so the plan waits. */
+      const rolledBack = async () => {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        mkdirSync(join(dir, 'evolution'), { recursive: true })
+        const rolled = { id: 'gen_1', status: 'rolled_back', strategy: 'deterministic', fingerprint: 'x', summary: 's', appliedAt: 0, appliedAtRunCount: 0, decidedAt: NOW, evalWindowRuns: 3, baselineMetrics: {}, plan: { rolePatches: [], newSkills: [], pruneSkillIds: [] }, snapshot: { roles: [], maxConcurrentSubagents: null, postMaxConcurrentSubagents: null, edits: [], addedSkillIds: [], prunedSkills: [] } }
+        writeFileSync(join(dir, 'evolution', 'p1.json'), JSON.stringify({ version: 1, generations: [rolled], rejectedHypotheses: [] }))
+      }
+      const apply = (h: ReturnType<typeof harness>) => h.svc.apply({ projectId: 'p1', strategy: 'hybrid' })
+      it('two passes waiting on an unchanged digest make one call and give the same refusal; the plan is never the deterministic one', async () => {
+        const complete = vi.fn(async () => ({ text: usable }))
+        const h = harness({ complete })
+        await rolledBack()
+        const first = await apply(h)
+        expect(first.applied).toBe(false)
+        expect(first.reason).toContain('waiting for a baseline (0 of the 3 clean runs')
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(h.svcLedger().hybridMemo).toMatchObject({ outcome: 'waiting', at: NOW })
+        expect(h.svcLedger().hybridMemo?.detail).toContain('0 of the 3 clean runs')
+        const second = await apply(h)
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(second.applied).toBe(false)
+        expect(second.reason).toContain('waiting for a baseline (0 of the 3 clean runs')
+        expect(second.plan.rolePatches).toEqual([])
+        expect(second.plan.strategy).toBe('hybrid')
+        expect(h.state.updates).toBe(0)
+        expect(h.svcLedger().generations).toHaveLength(1)
+        expect(h.svcLedger().rejectedHypotheses).toEqual([])
+        // The unattended path says the same, still without a call.
+        const post = await h.svc.afterRun({ projectId: 'p1', evolve: true, strategy: 'hybrid' })
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(post.applied).toBeUndefined()
+        expect(post.ratchetReason).toContain('waiting for a baseline')
+        // analyze honours it too (no call, an empty plan) and never writes.
+        const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(a.plan.empty).toBe(true)
+      })
+      it('after the baseline fills (the digest changes) the model is called again and the apply proceeds', async () => {
+        const complete = vi.fn(async () => ({ text: usable }))
+        const h = harness({ complete })
+        await rolledBack()
+        await apply(h)
+        await apply(h)
+        expect(complete).toHaveBeenCalledTimes(1)
+        const waiting = h.svcLedger().hybridMemo?.digestHash
+        // Four clean runs after the rolled-back window: a baseline of the minimum size, and a different digest.
+        h.setRuns([...cleanRuns(4, NOW + 10, { agents: [{ slug: 'dev', turns: 9, out: 4000 }, { slug: 'dev', turns: 9, out: 4000 }] }), ...cleanRuns(8, 1_000_000)])
+        const filled = await apply(h)
+        expect(complete).toHaveBeenCalledTimes(2)
+        expect(filled.applied).toBe(true)
+        expect(filled.generation).toMatchObject({ strategy: 'hybrid' })
+        expect(h.proj.roles.find((r) => r.slug === 'dev')?.effort).toBe('medium')
+        expect(waiting).toMatch(/^[0-9a-f]{64}$/)
+      })
+      it('a waiting memo older than 14 days is ignored: the model is asked again', async () => {
+        const complete = vi.fn(async () => ({ text: usable }))
+        const h = harness({ complete })
+        await rolledBack()
+        await apply(h)
+        const { writeLedger } = await import('./ratchet')
+        const l = h.svcLedger()
+        l.hybridMemo = { ...l.hybridMemo!, at: NOW - HYBRID_MEMO_MAX_AGE_MS - 1 }
+        writeLedger(dir, l)
+        const again = await apply(h)
+        expect(complete).toHaveBeenCalledTimes(2)
+        expect(again.reason).toContain('waiting for a baseline')
+        expect(h.svcLedger().hybridMemo).toMatchObject({ outcome: 'waiting', at: NOW })
+      })
+      it('a deterministic pass never stores or reads a waiting memo', async () => {
+        const complete = vi.fn(async () => ({ text: usable }))
+        const h = harness({ complete })
+        await rolledBack()
+        const res = await h.svc.apply({ projectId: 'p1' })
+        expect(res.reason).toContain('waiting for a baseline')
+        expect(h.svcLedger().hybridMemo).toBeUndefined()
+        expect(complete).not.toHaveBeenCalled()
+      })
+    })
+    it('a memo older than 14 days is ignored and the model is asked again', async () => {
+      const complete = vi.fn(async () => ({ text: '{}' }))
+      const h = stuck(complete)
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(1)
+      const { writeLedger } = await import('./ratchet')
+      const l = h.svcLedger()
+      l.hybridMemo = { ...l.hybridMemo!, at: NOW - HYBRID_MEMO_MAX_AGE_MS - 1 }
+      writeLedger(dir, l)
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(2)
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(2)
+    })
+    it('analyze honours a stored memo but never writes one', async () => {
+      const complete = vi.fn(async () => ({ text: '{}' }))
+      const h = stuck(complete)
+      await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+      expect(complete).toHaveBeenCalledTimes(1)
+      expect(h.svcLedger().hybridMemo).toBeUndefined()
+      await pass(h)
+      expect(complete).toHaveBeenCalledTimes(2)
+      await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+      expect(complete).toHaveBeenCalledTimes(2)
+    })
   })
   it('promotes a trial that held up, and does not apply in the same pass', async () => {
     const h = harness()
@@ -417,6 +580,19 @@ describe('skills', () => {
     expect(h.proj.skills?.map((s) => s.name)).toEqual(['old'])
     expect(h.proj.roles.find((r) => r.slug === 'dev')?.effort).toBe('high')
   })
+  it('review fix M3: a skill switched on after the runs it would be judged on yields no never-loaded finding and no grant removal', async () => {
+    const runs = cleanRuns(20, 1_000_000)
+    const findingsFor = (updatedAt: string) => () => {
+      const info = { spec: { id: 's_old', name: 'old', description: 'Use when filling in or reading PDF forms and merging documents.', enabled: true, source: 'user', digest: 'x', files: [], addedAt: '1970-01-01T00:00:00.000Z', updatedAt } as SkillSpec, grantedTo: ['r_dev'] }
+      return qualityFindings({ roles: withOld().roles, skills: [{ info, skillMd: '' }], runs: runs.map((r) => digestRun(r)), pathExists: () => true })
+    }
+    // Switched on after all twenty runs (they started at 1_000_000 to 1_019_000 ms).
+    const fresh = harness({ proj: withOld(), runs, skills: true, skillFindings: findingsFor('1970-01-01T00:30:00.000Z') })
+    expect((await fresh.svc.analyze({ projectId: 'p1' })).plan.rolePatches.flatMap((p) => p.removeSkills ?? [])).toEqual([])
+    // The same skill switched on before them: the grant is taken off (the path is live).
+    const stale = harness({ proj: withOld(), runs, skills: true, skillFindings: findingsFor('1970-01-01T00:00:00.000Z') })
+    expect((await stale.svc.analyze({ projectId: 'p1' })).plan.rolePatches.flatMap((p) => p.removeSkills ?? [])).toEqual(['s_old'])
+  })
   it('a rollback undoes skill changes only as far as the plan made them (entries added to the snapshot later are ignored)', async () => {
     const h = harness({ proj: withOld(), skills: true })
     expect((await h.svc.apply({ projectId: 'p1' })).applied).toBe(true)
@@ -437,6 +613,47 @@ describe('skills', () => {
     const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid' })
     expect(res.plan.newSkills).toEqual([])
     expect(res.plan.gate.violations.some((v) => v.rule === 'skill_needs_review')).toBe(true)
+    expect(h.created).toEqual([])
+  })
+  it('with .orgai/ team files in use no skill is created (a disabled one would still be exported for agents to read) and the plan reports it', async () => {
+    const h = harness({ proj: withOld(), skills: true, skillFindings: never, teamFilesState: () => 'in-sync', complete: async () => ({ text: modelAnswer }) })
+    const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid' })
+    expect(res.plan.newSkills).toEqual([])
+    expect(h.created).toEqual([])
+    expect(h.skills.create).not.toHaveBeenCalled()
+    expect(res.plan.gate.violations.find((v) => v.rule === 'skill_needs_review')?.message).toContain('run-tests')
+    // The removal note made before it is kept beside it.
+    expect(res.plan.gate.violations.some((v) => v.rule === 'skill_prune_needs_review')).toBe(true)
+    // An analysis shows the same report, so the person still sees the suggestion.
+    const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+    expect(a.plan.newSkills).toEqual([])
+    expect(a.plan.gate.violations.some((v) => v.rule === 'skill_needs_review' && v.message.includes('run-tests'))).toBe(true)
+  })
+  it('team files in any state but off, or a state that cannot be read, also keep skills from being created; off creates them disabled as before', async () => {
+    for (const state of ['rejected', 'problem', 'pending', 'throws']) {
+      const h = harness({ proj: withOld(), skills: true, skillFindings: never, teamFilesState: () => { if (state === 'throws') throw new Error('x'); return state }, complete: async () => ({ text: modelAnswer }) })
+      const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+      expect([state, a.plan.newSkills.length]).toEqual([state, 0])
+      expect(a.plan.gate.violations.some((v) => v.rule === 'skill_needs_review')).toBe(true)
+    }
+    for (const state of ['off', undefined]) {
+      // Each pass starts from no ledger (the first one leaves a trial open).
+      rmSync(join(dir, 'evolution'), { recursive: true, force: true })
+      const h = harness({ proj: withOld(), skills: true, skillFindings: never, teamFilesState: () => state, complete: async () => ({ text: modelAnswer }) })
+      const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid' })
+      expect(res.applied).toBe(true)
+      expect(h.created).toEqual(['run-tests'])
+      expect(h.disabled).toEqual(['sk_run-tests'])
+    }
+  })
+  it('a reviewed plan that holds a skill is not applied once team files are in use (its fingerprint changes)', async () => {
+    let state = 'off'
+    const h = harness({ proj: withOld(), skills: true, skillFindings: never, teamFilesState: () => state, complete: async () => ({ text: modelAnswer }) })
+    const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+    expect(a.plan.newSkills.map((s) => s.name)).toEqual(['run-tests'])
+    state = 'in-sync'
+    const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid', expectedFingerprint: a.plan.fingerprint })
+    expect(res.applied).toBe(false)
     expect(h.created).toEqual([])
   })
   it('drops skill changes when the host has no skills port', async () => {
@@ -617,7 +834,7 @@ describe('run loading (review M: synchronous records)', () => {
     await h.svc.afterRun({ projectId: 'p1', evolve: true })
     expect(h.state.listCalls).toBeLessThanOrEqual(1)
   })
-  it('with summaries and single-record ports, a pending trial loads no full record and a full window loads only its runs', async () => {
+  it('with summaries and single-record ports, a trial loads only runs since the change, oldest first, until enough used the changed role', async () => {
     const h = harness()
     await h.svc.apply({ projectId: 'p1' })
     let runs = cleanRuns(8, 1_000_000)
@@ -627,11 +844,39 @@ describe('run loading (review M: synchronous records)', () => {
     runs = [...cleanRuns(1, NOW + 10), ...runs]
     expect((await svc.afterRun({ projectId: 'p1', evolve: false })).ratchetReason).toContain('1 of 3')
     expect(listRunRecords).not.toHaveBeenCalled()
-    expect(getRunRecord).not.toHaveBeenCalled()
+    // Changed (trial rule 2): whether a run counts depends on which roles ran in it, so a pending pass reads the run
+    // since the change (a digest through the host's port; a record here, where the test gives no digest port).
+    expect(getRunRecord).toHaveBeenCalledTimes(1)
     runs = [...cleanRuns(3, NOW + 10_000), ...runs]
     expect((await svc.afterRun({ projectId: 'p1', evolve: false })).ratchet).toBe('promoted')
     expect(listRunRecords).not.toHaveBeenCalled()
-    expect(getRunRecord).toHaveBeenCalledTimes(3)
+    // 3 more: the 4 runs since the change are read oldest first and reading stops at the third that used dev.
+    expect(getRunRecord).toHaveBeenCalledTimes(4)
+  })
+  it('rolls back an active trial on an interrupted/timed-out exec run', async () => {
+    const h = harness()
+    const original = structuredClone(h.proj)
+    await h.svc.apply({ projectId: 'p1', evalWindowRuns: 1 })
+    const timedOut = cleanRuns(1, NOW + 10)[0]
+    timedOut.summary.endedBy = 'policy'
+    timedOut.summary.execOutcome = 'interrupted'
+    h.setRuns([timedOut, ...cleanRuns(8, 1_000_000)])
+    const rb = await h.svc.apply({ projectId: 'p1' })
+    expect(rb.applied).toBe(false)
+    expect(rb.reason).toContain('was rolled back')
+    expect(rb.reason).toContain('interrupted/timed out')
+    expect(h.proj.roles).toEqual(original.roles)
+    expect(h.svc.history('p1').rejectedHypotheses.length).toBeGreaterThan(0)
+  })
+  it('promotes cleanly and includes promotion reason on an empty follow-up apply', async () => {
+    const h = harness()
+    expect((await h.svc.apply({ projectId: 'p1', evalWindowRuns: 1 })).applied).toBe(true)
+    h.setRuns([...cleanRuns(1, NOW + 10), ...cleanRuns(8, 1_000_000)])
+    const settled = await h.svc.apply({ projectId: 'p1', minWaste: 99 })
+    expect(settled.applied).toBe(false)
+    expect(settled.reason).toContain('gen_1 finished its trial and was promoted')
+    expect(h.svc.history('p1')).toMatchObject({ championId: 'gen_1' })
+    expect(h.svc.history('p1').trialId).toBeUndefined()
   })
   it('analyze and history never move a corrupt ledger file aside', async () => {
     const h = harness()
@@ -641,5 +886,177 @@ describe('run loading (review M: synchronous records)', () => {
     await h.svc.analyze({ projectId: 'p1' })
     h.svc.history('p1')
     expect(readdirSync(join(dir, 'evolution'))).toEqual(['p1.json'])
+  })
+})
+
+describe('trial rule 2 (the trial judges the change)', () => {
+  const file = () => join(dir, 'evolution', 'p1.json')
+  const editLedger = async (fn: (led: Record<string, any>) => void) => {
+    const { readFileSync, writeFileSync } = await import('node:fs')
+    const led = JSON.parse(readFileSync(file(), 'utf8'))
+    fn(led)
+    writeFileSync(file(), JSON.stringify(led))
+  }
+  /** Runs in which dev never ran (only the reviewer did). */
+  const reviewOnly = (n: number, t0: number) => cleanRuns(n, t0, { agents: [{ slug: 'review', turns: 3 }], assignments: [] })
+
+  it('an applied generation records its scope and a clean baseline; runs without dev keep it pending, and 15 of them roll it back as inconclusive', async () => {
+    const h = harness()
+    const original = structuredClone(h.proj)
+    await h.svc.apply({ projectId: 'p1' })
+    const g = h.svcLedger().generations[0]
+    expect(g.scope?.roles).toEqual([{ id: 'r_dev', slug: 'dev' }])
+    expect(g.scope?.baseline.patched).toMatchObject({ runs: 8, agents: 16, firstPass: 16 })
+    expect(g.baselineMetrics.runs).toBe(8)
+    h.setRuns([...reviewOnly(14, NOW + 10), ...cleanRuns(8, 1_000_000)])
+    const pending = await h.svc.afterRun({ projectId: 'p1', evolve: true })
+    expect(pending.ratchetReason).toContain('0 of 3 runs that used the change (14 of at most 15')
+    h.setRuns([...reviewOnly(15, NOW + 10), ...cleanRuns(8, 1_000_000)])
+    const r = await h.svc.afterRun({ projectId: 'p1', evolve: true })
+    expect(r.ratchet).toBe('rolled_back')
+    expect(r.ratchetReason).toContain('inconclusive')
+    expect(h.proj.roles).toEqual(original.roles)
+    expect(h.svcLedger().rejectedHypotheses.map((x) => [x.strikes, x.roles])).toEqual([[1, [{ id: 'r_dev', slug: 'dev' }]], [1, [{ id: 'r_dev', slug: 'dev' }]]])
+  })
+
+  it('nothing is applied when no clean run outside a rolled-back trial used the role', async () => {
+    const h = harness()
+    const original = structuredClone(h.proj)
+    await h.svc.apply({ projectId: 'p1' })
+    // Turn the trial into a rolled-back generation whose window covers every listed run (and that cools no role).
+    await editLedger((led) => {
+      Object.assign(led.generations[0], { status: 'rolled_back', appliedAt: 0, decidedAt: NOW })
+      led.generations[0].plan.rolePatches = []
+      delete led.generations[0].scope
+    })
+    h.proj = original
+    const res = await h.svc.apply({ projectId: 'p1' })
+    expect(res.applied).toBe(false)
+    // Review fix M1a: waiting for a baseline is a refusal, not a rejection.
+    expect(res.reason).toContain('waiting for a baseline (0 of the 3 clean runs')
+    expect(h.svcLedger().rejectedHypotheses).toEqual([])
+    expect(h.proj.roles).toEqual(original.roles)
+  })
+
+  it('review fix M1a: a single clean baseline run is not enough to open a trial', async () => {
+    const h = harness()
+    const original = structuredClone(h.proj)
+    await h.svc.apply({ projectId: 'p1' })
+    // A rolled-back generation (cooling no role) whose window covers every listed run but the oldest.
+    await editLedger((led) => {
+      Object.assign(led.generations[0], { status: 'rolled_back', appliedAt: 1_000_500, decidedAt: NOW })
+      led.generations[0].plan.rolePatches = []
+      delete led.generations[0].scope
+    })
+    h.proj = original
+    const res = await h.svc.apply({ projectId: 'p1' })
+    expect(res.applied).toBe(false)
+    expect(res.reason).toContain('1 of the 3 clean runs')
+    expect(h.svcLedger().generations).toHaveLength(1)
+  })
+
+  it('review fix M1c: a plan with no role patch (skills only) needs a baseline too', async () => {
+    const skillOnly = JSON.stringify({ newSkills: [{ name: 'run-tests', description: 'When tests must run', body: 'Run npm test and read failures.', grantTo: ['dev'], reason: 'r' }] })
+    // Fixed staffing: the deterministic cut on dev is trimmed, so the plan holds the new skill only.
+    const h = harness({ proj: project({ staffing: 'fixed' } as Partial<Project>), skills: true, complete: async () => ({ text: skillOnly }) })
+    const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+    expect(a.plan.rolePatches).toEqual([])
+    expect(a.plan.newSkills.map((s) => s.name)).toEqual(['run-tests'])
+    // Every listed run sits inside a rolled-back window: the baseline is empty.
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    mkdirSync(join(dir, 'evolution'), { recursive: true })
+    const rolled = { id: 'gen_1', status: 'rolled_back', strategy: 'deterministic', fingerprint: 'x', summary: 's', appliedAt: 0, appliedAtRunCount: 0, decidedAt: NOW, evalWindowRuns: 3, baselineMetrics: {}, plan: { rolePatches: [], newSkills: [], pruneSkillIds: [] }, snapshot: { roles: [], maxConcurrentSubagents: null, postMaxConcurrentSubagents: null, edits: [], addedSkillIds: [], prunedSkills: [] } }
+    writeFileSync(file(), JSON.stringify({ version: 1, generations: [rolled], rejectedHypotheses: [] }))
+    const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid', expectedFingerprint: a.plan.fingerprint })
+    expect(res.applied).toBe(false)
+    expect(res.reason).toContain('0 of the 3 clean runs')
+    expect(h.created).toEqual([])
+  })
+
+  it('an old ledger\'s open trial (no scope) keeps the baseline it was opened with, is judged per role on a rebuilt scope and must also pass the old rule', async () => {
+    for (const outcome of ['promoted', 'rolled_back'] as const) {
+      rmSync(join(dir, 'evolution'), { recursive: true, force: true })
+      const h = harness()
+      await h.svc.apply({ projectId: 'p1' })
+      await editLedger((led) => {
+        delete led.generations[0].scope
+        led.generations[0].baselineMetrics = { runs: 10, firstPassRate: 0.5, conflictRate: 0, errorRunRate: 0.5, medianCostUsd: 1, medianWallMs: 60_000, medianInputTokens: 1, dagConcurrencyRatio: 1 }
+      })
+      expect(h.svcLedger().generations[0].scope).toBeUndefined()
+      // Under the old rule the bad window (dev failing its receipts, no error run) would have passed this baseline.
+      const window = outcome === 'promoted' ? cleanRuns(3, NOW + 10) : cleanRuns(3, NOW + 10, { agents: [{ slug: 'dev', verdict: 'failed' }, { slug: 'dev' }] })
+      h.setRuns([...reviewOnly(2, NOW + 1), ...window, ...cleanRuns(8, 1_000_000)])
+      const r = await h.svc.afterRun({ projectId: 'p1', evolve: false })
+      expect(r.ratchet).toBe(outcome)
+      const g = h.svcLedger().generations[0]
+      // Review fix M1b: nothing derived is stored, and the stored baseline is never replaced.
+      expect(g.scope).toBeUndefined()
+      expect(g.baselineMetrics.errorRunRate).toBe(0.5)
+      if (outcome === 'rolled_back') expect(r.ratchetReason).toContain('the changed role: first pass fell')
+    }
+  })
+
+  it('review fix M1b: an old trial whose per-role baseline cannot be rebuilt is judged on the old whole-team rule alone', async () => {
+    const h = harness()
+    await h.svc.apply({ projectId: 'p1' })
+    await editLedger((led) => {
+      delete led.generations[0].scope
+      led.generations[0].baselineMetrics = { runs: 10, firstPassRate: 1, conflictRate: 0, errorRunRate: 0, medianCostUsd: 1, medianWallMs: 60_000, medianInputTokens: 1, dagConcurrencyRatio: 1 }
+    })
+    // Only two runs before the apply: too thin to rebuild. The first three runs after it never used dev and one erred:
+    // the old rule (every run, the stored baseline) rolls it back, where the per-role rule would have waited for dev.
+    h.setRuns([...reviewOnly(2, NOW + 1), run({ startedAt: NOW + 5, status: 'error', agents: [{ slug: 'review', state: 'error' }] }), ...cleanRuns(2, 1_000_000)])
+    const r = await h.svc.afterRun({ projectId: 'p1', evolve: false })
+    // (Per role, none of these runs used dev, so the trial would still be pending.)
+    expect(r.ratchet).toBe('rolled_back')
+    expect(r.ratchetReason).toContain('team: first-pass rate fell')
+    expect(r.ratchetReason).not.toContain('inconclusive')
+  })
+
+  it('rejection expiry is counted on the apply pass, never written by analyze, and an expired rejection is tried again as a new trial', async () => {
+    const h = harness()
+    await h.svc.apply({ projectId: 'p1' })
+    h.setRuns([...cleanRuns(3, NOW + 10, { status: 'error', agents: [{ slug: 'dev', state: 'error' }] }), ...cleanRuns(8, 1_000_000)])
+    expect((await h.svc.afterRun({ projectId: 'p1', evolve: true })).ratchet).toBe('rolled_back')
+    // 19 runs that used dev since the rejection: still blocking; analyze counts them in memory only.
+    h.setRuns([...cleanRuns(19, NOW + 100_000), ...cleanRuns(8, 1_000_000)])
+    const a = await h.svc.analyze({ projectId: 'p1' })
+    expect(a.plan.rolePatches.find((p) => p.slug === 'dev')).toBeUndefined()
+    expect(h.svcLedger().rejectedHypotheses.map((x) => x.seen)).toEqual([0, 0])
+    const blocked = await h.svc.afterRun({ projectId: 'p1', evolve: true })
+    expect(blocked.applied).toBeUndefined()
+    expect(h.svcLedger().rejectedHypotheses.map((x) => x.seen)).toEqual([19, 19])
+    // The 20th: expired, and the same change is applied again as gen_2 (its trial bounds the retry).
+    h.setRuns([...cleanRuns(20, NOW + 100_000), ...cleanRuns(8, 1_000_000)])
+    expect((await h.svc.analyze({ projectId: 'p1' })).plan.rolePatches.find((p) => p.slug === 'dev')).toMatchObject({ effort: 'medium' })
+    const again = await h.svc.afterRun({ projectId: 'p1', evolve: true })
+    expect(again.applied?.id).toBe('gen_2')
+    // Rolled back again: a second strike, 40 runs before it may be tried a third time. (The test clock stands still, so
+    // gen_2 was applied at NOW too: the failing runs are given start times before the 20 that expired the rejection.)
+    h.setRuns([...cleanRuns(20, NOW + 100_000), ...cleanRuns(3, NOW + 50, { status: 'error', agents: [{ slug: 'dev', state: 'error' }] }), ...cleanRuns(8, 1_000_000)])
+    expect((await h.svc.afterRun({ projectId: 'p1', evolve: true })).ratchet).toBe('rolled_back')
+    expect(h.svcLedger().rejectedHypotheses.map((x) => [x.strikes, x.seen])).toEqual([[2, 0], [2, 0]])
+  })
+
+  it('a person\'s rollback never expires; a promotion clears the strikes of what it promoted', async () => {
+    const h = harness()
+    await h.svc.apply({ projectId: 'p1' })
+    await h.svc.rollback({ projectId: 'p1', reason: 'no' })
+    expect(h.svcLedger().rejectedHypotheses.every((x) => x.permanent === true)).toBe(true)
+    h.setRuns([...cleanRuns(50, NOW + 100_000)])
+    await h.svc.afterRun({ projectId: 'p1', evolve: true })
+    expect(h.svc.history('p1').rejectedHypotheses).toHaveLength(2)
+  })
+
+  it('a plan with two role patches applies only the first; the other waits for a later generation', async () => {
+    const complete = vi.fn(async () => ({ text: JSON.stringify({ rolePatches: [{ slug: 'dev', effort: 'medium', reason: 'cheaper' }, { slug: 'review', addTools: ['Glob'], reason: 'search' }] }) }))
+    const h = harness({ complete })
+    const a = await h.svc.analyze({ projectId: 'p1', strategy: 'hybrid' })
+    expect(a.plan.rolePatches.map((p) => p.slug)).toEqual(['dev'])
+    expect(a.plan.gate.violations.some((v) => v.rule === 'one_patch_per_generation' && v.roleSlug === 'review')).toBe(true)
+    const res = await h.svc.apply({ projectId: 'p1', strategy: 'hybrid', expectedFingerprint: a.plan.fingerprint })
+    expect(res.applied).toBe(true)
+    expect(res.generation?.plan.rolePatches.map((p) => p.slug)).toEqual(['dev'])
+    expect(h.proj.roles.find((r) => r.slug === 'review')?.tools).toEqual(['Read', 'Grep'])
   })
 })

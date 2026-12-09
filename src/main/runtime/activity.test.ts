@@ -1,7 +1,45 @@
 import { describe, expect, it } from 'vitest'
 import { PROPOSAL_TOOLS } from '@shared/setup'
 import type { AgentInstance } from '@shared/types'
-import { TERMINAL_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity, isAuthFailure, runOutcome, scrubAuthDetail, settleAgent, skillActivity, withSkillActivity } from './activity'
+import { TERMINAL_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity, isAuthFailure, isProviderConnectionError, providerConnectionErrorMessage, runOutcome, scrubAuthDetail, settleAgent, skillActivity, withSkillActivity } from './activity'
+
+describe('isProviderConnectionError', () => {
+  const cli = [
+    'API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.',
+    'Connection dropped (EPIPE).',
+    'API Error: Connection lost before a response was produced',
+    'API Error: Connection lost mid-response.',
+    'API Error: socket hang up. Check the gateway set in ANTHROPIC_BASE_URL, then try again.'
+  ]
+  it("matches the CLI's connection-error wording only when the adapter reports an error", () => {
+    for (const text of cli) {
+      expect(isProviderConnectionError({ text, isError: true }), text).toBe(true)
+      expect(isProviderConnectionError({ text }), text).toBe(false)
+      expect(isProviderConnectionError({ text, isError: false }), text).toBe(false)
+    }
+  })
+  it('is anchored: a reply that quotes or discusses the wording is never matched, even when errored', () => {
+    for (const text of [
+      'The log said "API Error: Connection dropped (ECONNRESET)", so I checked the proxy.',
+      'Check the gateway set in ANTHROPIC_BASE_URL, then try again. That is what the CLI prints; here is why.',
+      `API Error: Connection dropped (ECONNRESET).\n\nHere is a long explanation of the cause.`,
+      'API Error: Connection dropped (ECONNRESET). ' + 'x'.repeat(400),
+      'API Error: 500 {"type":"error","error":{"type":"api_error"}}',
+      '',
+      undefined
+    ]) expect(isProviderConnectionError({ text, isError: true }), String(text)).toBe(false)
+  })
+  it('names the proxy connection in OrgAI wording, without the CLI hint', () => {
+    expect(providerConnectionErrorMessage('Work LiteLLM')).toBe('The proxy connection Work LiteLLM dropped the response. OrgAI retries this by itself; if it keeps happening, check the proxy or the network in front of it.')
+    expect(providerConnectionErrorMessage()).toBe('The proxy connection dropped the response. OrgAI retries this by itself; if it keeps happening, check the proxy or the network in front of it.')
+    expect(providerConnectionErrorMessage('  a\nb  ')).toContain('connection a b dropped')
+    expect(providerConnectionErrorMessage('Work')).not.toMatch(/ANTHROPIC_BASE_URL/)
+  })
+  it('leaves auth detection as it was for the same texts', () => {
+    for (const text of cli) expect(isAuthFailure({ text, isError: true })).toBe(false)
+    expect(isAuthFailure({ text: 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Provider request failed (HTTP 401)."}}', isError: true })).toBe(true)
+  })
+})
 
 describe('isAuthFailure', () => {
   it('trusts the SDK error code', () => {
@@ -131,6 +169,16 @@ describe('describeTool', () => {
     expect(describeTool('request_mcp_install', { reason: 'r', manual: { name: 'pg' } }, { harness: true })).toBe('Asking you to add the pg MCP server…')
     expect(describeTool('request_mcp_install', { reason: 'r', manual: { name: 'x'.repeat(80) } }, { harness: true }).length).toBeLessThan(80)
     expect(describeTool('request_mcp_install', null, { harness: true })).toBe('Asking you to add an MCP server…')
+  })
+
+  it('names a to-do change without ever showing its id', () => {
+    const h = { harness: true }
+    expect(describeTool('todo_list', { action: 'add', title: ' Call\nSam ' }, h)).toBe('Adding "Call Sam" to your to-dos…')
+    expect(describeTool('todo_list', { action: 'complete', id: 'todo_ab03a53e77b3786b' }, h)).toBe('Completing a to-do…')
+    expect(describeTool('todo_list', { action: 'reopen', id: 'todo_ab03a53e77b3786b' }, h)).toBe('Reopening a to-do…')
+    expect(describeTool('todo_list', { action: 'update', id: 'todo_x', title: 'New' }, h)).toBe('Updating "New"…')
+    expect(describeTool('todo_list', { action: 'list' }, h)).toBe('Reading your to-dos…')
+    expect(describeTool('todo_list', null, h)).toBe('Using your to-dos…')
   })
 
   it('does not treat a bare non-harness call as a harness tool', () => {

@@ -16,6 +16,94 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   dispatch with original arguments and replay of the same alias, exact AWS request ids and the real metadata
   fallback warning. No paid traffic was used; the deployed LiteLLM/Bedrock route remains unverified.
 
+- Gateway connection resets (2026-12-08, a user's repeated "API Error: Connection dropped (ECONNRESET)" on a
+  LiteLLM connection; on a proxy connection the CLI's `ANTHROPIC_BASE_URL` is this loopback gateway, not LiteLLM).
+  Reproduced in `claudeToolGateway.test.ts` against the previous code with a loopback fake upstream, then fixed:
+  - Server keep-alive: Node closes an idle client socket after `keepAliveTimeout` 5 s (+1 s buffer on Node 22.22),
+    racing a client that reuses its pooled socket. Now `keepAliveTimeout = 0` (no idle close, no Keep-Alive hint;
+    `close()` ends all connections). The race itself is timing-dependent; the test proves the socket now survives
+    6.5 s idle and serves the next request. Whether the CLI's Bun client honours the hint is unverified.
+  - Every failure after the first SSE event used to `destroy()` the socket. Now: an unknown tool name without the
+    reserved `orgai_fn_` prefix passes through unchanged (direct-connection parity; the SDK answers an unknown tool);
+    an unknown reserved alias is still refused. A final event lacking only its closing blank line is relayed. Any
+    other mid-stream failure (truncated or non-JSON event, frame over 1 MB, upstream drop, idle timeout) ends the
+    stream with Anthropic's in-stream error event, fixed text only:
+    `event: error` / `{"type":"error","error":{"type":"api_error","message":"OrgAI provider gateway: the provider stream failed (<reason>)."}}`.
+    How the CLI retries that event versus a reset is unverified. Codex keeps the reset (no `streamError`).
+  - The fixed 10-minute cap per request cuts a stream that is still sending: a scratch run of the old code with the
+    timer shrunk to 1.5 s gave the client ECONNRESET after 6 of 8 pings. (A real-time 630 s scratch run on Node 22.22
+    was not cut, unexplained.) Now an idle timeout: 10 minutes with no upstream bytes, refreshed by every chunk.
+  - The upstream call used `fetch`. Its documented undici defaults are 300 s headers and body timeouts, but scratch
+    runs of the old code on Node 22.22 with a 305 s first byte and a 305 s silent gap mid-stream were NOT cut. What
+    was reproduced: fetch does not retry when the proxy resets a pooled socket it reused (old code answered 502).
+    Now node:http(s) with a per-gateway keep-alive agent (idle pooled sockets closed after 4 s, below uvicorn's 5 s;
+    the agent timeout does not cut an active request, tested), gzip/deflate/br decoded (decoded bytes count against
+    the 16 MB response and 1 MB frame limits, gzip and brotli bombs tested; another coding answers 502), redirects
+    still refused (502), no client-library timeouts.
+  - Stale-socket retry (Reviewer follow-up M1): a reset (ECONNRESET/EPIPE) of a reused pooled socket before any reply
+    is retried once, only when it arrives within `STALE_SOCKET_RETRY_WINDOW_MS` (1 s) of the write, and the retry is a
+    one-shot connection (`agent: false`, same TLS defaults) so it cannot land on another stale pooled socket. The proxy
+    may already have received the first attempt (a proxy can forward a request and then reset), so a retry can still
+    mean a second billed request; the window keeps that to resets that look like a stale socket. Not retried
+    (tested): a fresh socket, a reset after the window, after response headers or mid-stream, after the agent's
+    request was aborted; a reset retry gives exactly two attempts then 502.
+  - Bounds and memory (follow-ups M2, L1-L3): the request is read, parsed, mapped and serialized in one helper; only
+    the serialized bytes (dropped once written) and the names map outlive it, so a 32 MB request is not held for the
+    whole stream (by construction, no heap test). A 403 or 404 answers `Connection: close` (tested), so a caller
+    without the secret path cannot hold a connection open; `server.maxConnections` is `GATEWAY_MAX_CONNECTIONS` 256.
+    An upstream failure after `message_stop` was relayed ends the stream cleanly without the error frame and is still
+    reported (tested). `UPSTREAM_TOTAL_MS` (60 min) is a total backstop per request on top of the idle limit (tested
+    with shrunk limits).
+  - Environment proxies: the gateway's node:http(s) agents (and the one-shot retry) do not read `HTTPS_PROXY` /
+    `NODE_USE_ENV_PROXY`; a gateway that must reach the proxy through an outbound HTTP proxy is not supported. Whether
+    fetch would have honoured `NODE_USE_ENV_PROXY` under Electron's Node is unverified.
+  - Request body limit raised from 16 MB to the Messages API's 32 MB. `headersTimeout` 15 s and `requestTimeout`
+    60 s apply only while a request is being received (tested with shrunk limits: neither cuts a long response nor
+    an idle kept-alive socket). SSE comment and ping frames were and are forwarded (tested).
+  - Diagnosis: `startProviderToolGateway(..., { onFailure })` reports `{ phase, reason, status? }` (fixed enums in
+    `GatewayFailurePhase` / `GatewayFailureReason`); a client hanging up is not reported. Claude and Codex wire
+    `gatewayFailureLogger` to one run-log warn line per failure, at most 3 a minute, e.g.
+    `Proxy gateway failure in relaying the proxy's response (upstream-dropped). The agent sees this request fail with a provider error.`
+    and, at the next failure after a full minute, `Proxy gateway: N more failures in the minute before were not logged.`
+    Upstream non-2xx replies are logged with their status (`upstream-http-error, HTTP 529`).
+  - Issue #74 follow-ups (2026-12-08, `claudeToolGateway.test.ts`, `activity.test.ts`, `claudeConnectionError.test.ts`,
+    loopback fakes and fake SDK events only):
+    - Error types: an upstream in-stream `type: "error"` event and a non-2xx JSON body keep `error.type` when it is in
+      `RELAYED_ERROR_TYPES` (overloaded_error, rate_limit_error, authentication_error, permission_error,
+      invalid_request_error, not_found_error, request_too_large, timeout_error, api_error); anything else, a non-JSON
+      body (a CDN's HTML 524 page) or a body over 64 KB gives `api_error`. The message stays fixed
+      (`Provider request failed.` in-stream, `Provider request failed (HTTP <status>).` for non-2xx); upstream text is
+      never relayed. Status and `retry-after` pass through unchanged (529, 503, 524, 429 tested). Auth: a relayed
+      `authentication_error` is what a direct connection would show; it is not newly spoofable by a model (only the
+      proxy writes error events) and `isAuthFailure` / `authFailureFrom` are unchanged (tested).
+    - Failures before any response header: upstream timeout 504 `timeout_error` "OrgAI provider gateway: the proxy did
+      not answer in time."; unreachable or reset 502 `api_error` "... the proxy could not be reached or closed the
+      connection."; request over 32 MB 413 `request_too_large` "... the request is larger than the 32 MB limit.";
+      invalid request JSON or tools 400 `invalid_request_error` "... the request is not valid JSON or has invalid
+      tools."; anything else 502 `api_error` "... the proxy's response could not be relayed (<reason>)." (`preHeaderAnswer`).
+      How the CLI retries each status and error type is unverified live (OrgAI's own `apiErrorFrom` treats 504 / 502
+      as transient and 400 / 413 as lasting).
+    - `onFailure` also carries `elapsedMs` (from the request reaching the gateway), `route` (`messages`,
+      `count_tokens`, `responses`, `compact`) and `code` (Node error code from a fixed allowlist: ECONNRESET,
+      ETIMEDOUT, ECONNREFUSED, ENOTFOUND, EPIPE, EAI_AGAIN, EHOSTUNREACH, ENETUNREACH, ECONNABORTED; TLS and
+      certificate codes as `tls`; any other `other`; absent for the gateway's own timeout). Line, e.g.
+      `Proxy gateway failure in relaying the proxy's response (upstream-dropped, ECONNRESET) on messages after 61235 ms. The agent sees this request fail with a provider error.`
+      Main log: no extra hook was needed. The adapters' `this.log('warn', ...)` is a run `log` event, and
+      `logRunEvent` (`src/main/log.ts`) already writes every warn/error run log to main.log as `run <id>: <line>`.
+    - Transcript wording (Claude, proxy sessions only): an assistant message the SDK flagged with `error` whose text is
+      the CLI's connection-error wording (`isProviderConnectionError` in activity.ts: anchored at "Connection dropped
+      (...)", "Connection lost before a response was produced", "Connection lost mid-response" after an optional
+      "API Error:", or "API Error: ... Check the gateway set in ANTHROPIC_BASE_URL, then try again."; one line, at most
+      400 characters) is shown as a harness system line for the root or the report:
+      `The proxy connection <name> dropped the response. OrgAI retries this by itself; if it keeps happening, check the proxy or the network in front of it.`
+      A failed report's summary with that text reads the same. The CLI's text goes to the run log (and main.log) only,
+      redacted (`Provider connection error[ for <agent id>]: ...`). The SDK message is not changed, so
+      `apiErrorFrom` and the retry see the same error code and result (tested). The CLI's exact strings come from the
+      issue's report; they were not found in the installed SDK package (the CLI is a native binary), so a wording
+      change in a CLI update would show the CLI's text again (no harm beyond that).
+  Unverified live: the user's LiteLLM deployment, the CLI's handling of the error event, and resets produced by
+  LiteLLM itself or the network between the gateway and the proxy (those now log `upstream-dropped`).
+
 - Responses namespace compatibility evidence: installed Codex 0.166.0 sends MCP tools as a namespace plus nested
   function names. An offline app-server capture observed namespace length 52 and nested names 60/61/5; the combined
   name is not one Codex function name. LiteLLM commit `7bcc46246bb977aa206f23860b6aefc0d0101e23`
@@ -50,6 +138,7 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   everyday tier (`Project.preferEverydayNearLimit`, unset = automatic, see Self-configuration; the legacy
   `preferSonnetNearLimit` is mirrored on renderer saves).
   Verified by unit tests.
+- Proxy model labels: `makeDiscoveredModel` uses an explicit non-empty provider label (Codex `model/list`, Claude SDK list), else `friendlyModelName(id)` from `src/shared/modelNames.ts` (pure, strips routes, Bedrock regions/vendors, `-v1:0`, Vertex `@date`, trailing dates; spells Claude, GPT, o-series, Gemini, Llama, Mistral, DeepSeek, Qwen with a version, Grok; an unknown id such as `team-fast` stays as written). The id stays exact everywhere (run, settings, pricing, permissions, tier inference). `uniqueModelLabels` (catalog.ts, applied in `buildLiteLLMModels`, `fetchProxyModels`, `mockProxyModels`) disambiguates colliding labels with route/date in parentheses, then the raw id. Checked by `modelNames.test.ts` and `catalog.test.ts`; live proxy lists unverified.
 - Model discovery: Anthropic via `ClaudeAdapter.listModels` (SDK `supportedModels()`, typings 0.3.312 sdk.d.ts:3096,
   no prompt, `strictMcpConfig`, 10 s timeout). The live list (whether it has 'default', which ids, descriptions that
   feed `catalog.ts` `tierFromDescription`) is UNVERIFIED: `scripts/smoke-models.mjs` (token-free, spawns the CLI)
@@ -161,7 +250,67 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   `error` with that one-line message, writes a harness system row whose detail is the scrubbed raw text, and
   `complete()` throws it. `[mock:auth-fail]` drives the mock the same way. The live failure shape is unverified
   (from the 0.3.312 typings and the user's report).
-- Codex (`@openai/codex` 0.167.0 pinned since 2026-11-12; facts below were checked on 0.166.0 unless they name 0.167.0):
+- Codex (`@openai/codex` 0.172.0 pinned since 2026-11-27; facts below were checked on 0.166.0 unless they name 0.167.0,
+  0.169.0 or 0.172.0):
+  - Move to 0.172.0 (Dependabot PR #71, 2026-11-27; crosses 0.170.0 and 0.171.0). `CODEX_PINNED_VERSION` /
+    `CODEX_SUPPORTED_RANGE` are now 0.172.0 / 0.172.x (`codexBinary.ts`); 0.169.x is refused like any other untested
+    version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no model call):
+    - `codex app-server generate-ts --experimental` of 0.169.0 (installed into a temp folder) and 0.172.0 diffed:
+      `InitializeParams` / capabilities, thread/turn start and resume params (bar one optional field), approval request
+      params, `SandboxPolicy`, the rate-limit shapes and `GetAccountResponse` are unchanged. Additive: notification
+      `thread/search/partial`; client methods `thread/search/stream`, `thread/search/cancel`,
+      `thread/search/stream/cancel`, `thread/realtime/list`, `modelProvider/default/set`; optional
+      `ThreadStartParams.daybreakProgramPropagationEnrolled`, `Thread.daybreakProgramPropagationEnrolled`;
+      `environmentId` on mcpToolCall items, MCP status updates, elicitations and the MCP client calls;
+      `AccountUpdatedNotification.reason`; an optional Bedrock `providerId` on login and setup; `approvals_reviewer` per app
+      tool in `AppToolsConfig`; new `CodexErrorInfo` values `apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`,
+      `organizationSpendLimitExceeded` and `bioPolicy`. Changed: agentMessage `moderation.display`
+      (`AgentMessageDisplay`) went from a flat `{ action, blockType, ... }` object to a `mode` union (show / hide /
+      block). Removed: server request `currentTime/read` and `Project.position`. OrgAI reads none of the changed or
+      removed shapes (it never answered `currentTime/read`, never reads `moderation` and never calls `project/*`), so the
+      adapter needed no mapping change. The new spend-limit and `bioPolicy` values are parsed as plain failures, never a
+      usage-limit hold, since a spend limit does not reset on a schedule (unit test in `codexEvents.test.ts`).
+    - Real 0.172.0 binary: `ORGAI_CODEX_INTEGRATION=1 ORGAI_TEST_INSTALLED_CODEX=1` runs of `codexAppServer.test.ts`
+      and `codexInstalled.test.ts` (loopback fake Responses and MCP endpoints) pass, 33 of 33, none skipped (Windows);
+      `scripts/probe-codex-trust.mjs`: with the untrusted override every scenario (B in all four sandbox and approval
+      combinations, C, E, G, G2, H dotted path, I old trust on disk) keeps a folder's config, hooks and MCP servers
+      disabled; only the no-override danger-full-access case (A) and the trusted control (T) load them, as on 0.169.0.
+      In those loaded cases `mcpServerStatus/list` still names the repo's server, so the probe's MCP signal survives
+      the lazy MCP startup below.
+    - Release-note items, judged from the types, the probe and adapter code: (1) optional stdio MCP servers with cached
+      tool lists now start on their first tool call by default: OrgAI only logs `mcpServer/startupStatus/updated`
+      failures and never waits on a ready status, so a failing server's warning may now arrive later in a run (when
+      first called) instead of at thread start; whether the model still sees the cached tools before the start is
+      model-facing and unverified. (2) Bedrock Runtime selection and per-tool app approval reviewers: OrgAI uses
+      neither. (3) Provider errors arrive as soon as they are streamed and name the spend limit: see the error values
+      above. (4) Interrupting a parent turn keeps queued child-agent replies: concerns Codex's native multi-agent
+      threads, which OrgAI turns off; OrgAI's reports are its own threads. (5) Sandbox preparation, Linux sandbox mode
+      and permission-profile changes: the `-c` overrides and thread/start policy OrgAI builds are still accepted by the
+      real binary (integration tests above); whether the sandbox enforces the same limits in a real command is
+      unverified (needs a turn). (6) The default catalog model is now `gpt-6.2-sol` (the probe's thread/start with no login
+      reports it). When `codexModelFor` sends no model (a role on `inherit`, a tier name or a Claude alias), Codex's
+      default applies, so such runs may now land on that model; which default a logged-in account gets is unverified.
+    - Live behaviour with a model (turn event order, approvals in a real turn, lazy MCP start, moderated messages,
+      spend-limit error text) is unverified.
+  - Move to 0.169.0 (Dependabot PR #60, 2026-11-20). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE` are now
+    0.169.0 / 0.169.x (`codexBinary.ts`); 0.167.x is refused like any other untested version, except through
+    `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no model call):
+    - `codex app-server generate-ts --experimental` of 0.167.0 (installed into a temp folder) and 0.169.0 diffed:
+      `ServerRequest`, `ServerNotification`, `InitializeParams` / capabilities, thread/turn start and resume params,
+      approval request params, `SandboxPolicy` and the rate-limit shapes are unchanged. Additive only: agentMessage
+      items gain `moderation: { moderated, display } | null`, `item/completed` an optional `contentTokenCount`, `Thread`
+      `attachedToThreadId`, `GetAccountResponse.userId`, `ModelListParams.modelProvider`, thread/turn settings
+      `environments`, `ThreadItemsListParams.deferOutput`, `Config.client_search_provider`; a new
+      `inferenceHookDenied` `CodexErrorInfo` value (parsed as a plain failure, like any unknown value); new client
+      methods `modelProvider/list`, `modelProvider/config/write`, `thread/prepareApprovedPlan` and optional params
+      on the gateway OAuth calls. OrgAI uses none of the additions. What a `moderated: true` agent message means for
+      its text (the adapter shows the text it gets) is unverified.
+    - Real 0.169.0 binary: `ORGAI_CODEX_INTEGRATION=1 ORGAI_TEST_INSTALLED_CODEX=1` runs of `codexAppServer.test.ts`
+      and `codexInstalled.test.ts` (loopback fake Responses and MCP endpoints) pass, none skipped (Windows);
+      `scripts/probe-codex-trust.mjs`: with the untrusted override every scenario keeps a folder's config, hooks and
+      MCP servers disabled (also the dotted-path form, scenario H); only the no-override danger-full-access case loads them
+      (the case the override exists for).
+    - Live behaviour with a model is unverified, as for 0.167.0.
   - Move to 0.167.0 (Dependabot PR #53, owner decision, 2026-11-12). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE`
     are now 0.167.0 / 0.167.x (`codexBinary.ts`); 0.166.x is refused like any other untested version, except through
     `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no model call):
@@ -410,9 +559,174 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     a server rule); `mcp__*`, other wildcards, `mcp__orgai` and `mcp__orgai__*` are refused by `isValidRule` and
     `isUnsafeAllowRule`. `permissionRules.ts` `ruleLabel` reads both forms as "All tools of <server>" (the rules card
     still shows raw strings). Unit-tested.
-  - Skills have no mid-run path: `active.skills` is read once at run start and the Claude skill plugin is built once
-    in `prepare()`, before the first query (a restart reuses it), so a skill added or granted during a live run reaches only the next run.
-    `Query.reloadSkills()` / `reloadPlugins` exist in the 0.3.312 typings and are untested.
+  - Host changes (2026-11-19): desktop saves (mcp:*, skills:*, role grants and roles in projects:save) and other
+    sessions' approved cards reach live team work runs of the project through `RunManager.applyProjectChange` and
+    `RuntimeSession.hostConfigChanged` (core-runtime.md "Host changes in a live run"); the CLI / TUI / exec host still
+    applies them from the next run, except a save typed in the terminal's own orgai process (TUI /mcp, /skills,
+    /team; 2026-11-23), which reaches the live team runs that process hosts.
+  - Skills mid-run (corrects an older note that said there was no path): an approved propose_skills (and, through
+    `hostConfigChanged`, a skill change the user saves in OrgAI) reaches a live work run. RunManager recomputes
+    `active.skills` (`ctx.skills()`); Claude's Skill gate reads the live grants at every call (ungrant / removal at
+    once), and a skill the run plugin lacks or whose files changed (`pluginStale`) makes a config restart due: the
+    restart builds a fresh plugin from `ctx.skills()`, the root's "Skills available to you" and each role's Skill tool
+    come from it (`buildAgents` reads the live ctx and the new plugin), and the old plugin is removed after the new
+    query's init. Codex answers 'now': list_skills / load_skill exist on every non-native work run and read
+    `ctx.skills()` at call time, so a thread started before the change can list and load the new skill
+    (codexConfigHost.test.ts lists it from the pre-change root thread). Checked with fake `query()` / fake app-server
+    tests only (claudeConfigChange.test.ts, codexConfigHost.test.ts); unverified live. `Query.reloadSkills()` /
+    `reloadPlugins` exist in the 0.3.312 typings and are unused and untested.
+  - Config restart at the first safe boundary (2026-11-19, Adapter Engineer; fake `query()` regressions in
+    `claudeConfigRestart.test.ts`, each failing before its fix; none run live):
+    - A turn the CLI starts on its own (a report hand-back) showed the root as 'idle' until its first assistant message,
+      so a restart check landing between that turn's init and its first message closed the old query's input mid-turn
+      (and force-closed it after 15 s). `McpRestartState.rootIdle` now also requires no root turn in flight
+      (`turnInFlight`, set at init).
+    - New blocker `handingBack`: a background report ended while the root was idle and the CLI has not started the
+      hand-back turn (`backgroundHandBackPending`, bounded by `BACKGROUND_HANDBACK_WAIT_MS` 30 s); closing the input
+      then could lose the hand-back. The scheduled check re-arms while only that wait holds it.
+    - A report reaching done / error while the root is idle schedules a restart check (`reportSettled`): before, only a
+      root turn end or a background task end did, so a hand-back that never came left the change waiting forever.
+    - A root turn end with a restart due but blocked is counted; at `RESTART_WAIT_WARN_TURNS` (3), then every 5 more, a
+      run warning names the blocker ("has waited N turns for the session to restart (reports are still running)").
+      Codex logs the same after 3 root turn ends while other turns keep its restart from starting
+      (`CODEX_RESTART_WAIT_WARN_TURNS`, codexConfigHost.test.ts).
+    - The config notice now ends with "Reports you spawn from now on get the new configuration." (a restart only
+      happens with no report running, so every report after it gets the new definitions). A finished report resumed
+      with SendMessage after the restart: which definition it runs on is unverified.
+    - Ruled out by reading and existing tests: `buildOptions` reads the live ctx for every restart (agent definitions,
+      root prompt and `Options.agent` through the live root, `mcpServers` / strictMcpConfig from the live resolved list,
+      allowedTools rebuilt, plugin from the restart); pending changes landing during a build stay pending (configGen);
+      `pendingMode` re-schedules when the mode change ends; a held run delivers the notice with the user's next message.
+  - Codex restart notice while held (2026-11-19, codexConfigHost.test.ts, fails before the fix): an MCP or roster restart
+    that completed after the user's interrupt (the interrupted turn's completion triggers it) sent its harness message
+    and so started a root turn against the interrupt. It now waits in `heldBridged` for the user's next message.
+  - `hostConfigChanged(change)` (RuntimeSession member the Runtime Lead adds; public on ClaudeSession, CodexSession and
+    MockSession): the host's entry point for a change the user saved in OrgAI (or approved in another session), called
+    after RunManager moved ctx exactly as for configChanged. Same application as configChanged, plus one harness notice
+    that starts with `HOST_CHANGE_LEAD` (hostConfigNotice.ts) and never starts a turn of its own. Claude never pushes
+    it to the input on its own, mid-turn or idle: it waits in `hostNotices` and rides on the next message to the
+    orchestrator (the user's, or a harness message the run itself causes such as a report hand-back or plan nudge), so
+    the orchestrator learns of the change only then, although the gates follow it at once. Codex steers it into a
+    running root turn (`turn/steer`, never turn/start), else it waits the same way. A held run keeps it for the user's
+    next message. When a restart is needed the restart notice carries it (one notice): a restart for the user's change
+    alone still happens at once at idle, but its notice waits the same way (Claude also hands the deferred turn end to
+    the continuation driver); a restart that also carries this run's own approved change is delivered as before and
+    says "This notice also covers changes approved in this run." Rejects (the change applies from the next run) for a
+    setup-like or ending session (Claude also before its first query exists, and for `roles` without liveRoster, as
+    configChanged); never for a run that is merely idle. Mock: 'now', recorded in
+    `configChanges` with `host: true` and in `hostNotices` with its delivery ('inline' | 'held' | 'next-message').
+    Checked by claudeConfigRestart.test.ts, codexConfigHost.test.ts, mockConfigChange.test.ts; unverified live, and
+    the RunManager caller is `applyProjectChange` (runManagerHostChange.test.ts, fake session).
+  - Host change review fixes (2026-11-19, Adapter Engineer; each a fake `query()` / fake app-server regression that
+    fails before its fix; none run live). The rule: a change the user saves never starts a turn or spends by itself.
+    - Claude, restart that cannot start: when the restart carried only the user's change (`restartHostOnly`: config
+      host and not tool), no turn end was deferred and no harness or user message is unread, `endPausedAfterRestart`
+      ends paused with `autoResume: false`, no `pausedUntil`, and the reason "...after the change you made in OrgAI.
+      Your change could not be applied to this session; the run waits for your next message." (before: a 5-minute
+      auto-resume into RESUME_TEXT). A restart that also carries the run's own change keeps the auto-resume. The
+      fallback query (second failure) now keeps the change's origin even without roles, so its "could not be applied"
+      notice for a host-only change waits instead of starting a turn, and says "the user made in OrgAI".
+    - Claude, in-line notices (third round, replaces the take-back of the second): the installed SDK settles it.
+      `Query.streamInput` (sdk.mjs, 0.3.312) loops `for await` over the prompt and writes each message to the CLI's
+      stdin as soon as it is pushed (after the initialize handshake), so a pushed message never waits in OrgAI's queue
+      and cannot be taken back; a notice pushed mid-turn that the turn's last tool round missed became the CLI's next
+      turn. So a host-only notice is never pushed on its own: it always waits in `hostNotices` (held: `heldNotices`).
+      `reclaimHostNotices`, the `host` tag and `PushStream.take` are gone. Test: the fake CLI reads eagerly as the SDK
+      does; a host change mid-turn puts nothing on the input, the turn ends, and the notice arrives with the user's next
+      message exactly once (also after an interrupt). Remaining limit: the orchestrator does not hear of a change in the
+      turn it is in. `interrupt()`'s `dropHeldHarnessMessages` only reaches messages the SDK has not read yet (before a
+      query's initialize handshake); others are with the CLI.
+    - Claude, restart bookkeeping (third round): `startRestartedQuery` sets the root idle unless a message waits for the
+      new query (a hand-back turn the CLI ran on the closing query left it working while its result was skipped, so
+      `restartState().rootIdle` stayed false and no later restart came; test restarts again afterwards). Notices a
+      restart leaves waiting before the new query's init (`restartNotes`: host-only restart and fallback notices, held
+      restart notices, restart notices an interrupt moved out) are dropped when that query dies before init
+      (`dropFailedRestartNotes`), also from a message that carried them (`noteCarriers` rebuilds it without them before
+      the replay), so a retry says "in effect" once and a fallback's "could not be attached" is never preceded by an
+      "in effect" for the same change. `dropHeldHarnessMessages` removes the messages it moves out from `preInit`, so a
+      dead query's replay does not move them to `heldNotices` a second time. The transcript keeps one "Configuration
+      change in effect" row per attempt.
+    - Claude, trailing init / empty result (sdk-facts check 12): while `nextQuery` is set (the old query's input is
+      closed for a restart) init and result do no turn bookkeeping (no turnInFlight, no turn end, no continuation),
+      and `startRestartedQuery` clears turnInFlight and interruptPending. A real hand-back turn that the CLI starts on
+      the closing query is therefore not reported either (handingBack makes that rare).
+    - Claude: a background report's SubagentStop while the root is idle starts the hand-back wait
+      (`backgroundHandBackSince`) at once, not only at its task_notification.
+    - Codex, in-line notices: steered only (`steerRootWithHostNotice`, in the root thread's FIFO); no running root turn
+      or a refused steer leaves the notice in hostNotes (or held) for the next message, never turn/start. Checked
+      against the Claude finding by reading codex.ts (third round): OrgAI never sends turn/start for a host notice; the
+      steer names `expectedTurnId`, so a turn that already ended refuses it and the notice waits. A steer the app-server
+      accepts just before the turn completes is input to that turn: whether Codex then samples once more inside it
+      (spending a little) or could drop it is decided inside the native app-server and is unverified (no source in
+      the installed package). Redaction (fourth round): every Codex run log line is redacted in `CodexSession.log`
+      (`redact`: connection key, gateway path, MCP secret slot values, key-like tokens), so the root thread resume at
+      run start, the restart's thread resumes, harness and report delivery failures, app-server errors and turn
+      failures are all covered; `fail()` redacts its text before it becomes the root's activity and the run's error, a
+      failed turn's error text is redacted in the root's and a report's activity and in the failure report to its
+      parent, and a bridged report's error text too. Not redacted: a harness tool's own error returned to the model
+      (`<tool> failed: ...`). Tests: codexConfigHost.test.ts "item 2" (resume at run start, turn failure), failing before.
+    - Codex, restart that throws: when only the user's change asked for it the run ends `paused` with
+      `autoResume: false` and one run warning (before: `fail`, an errored run). The run's own change still fails it.
+      Restart error texts and the "could not list" warning are redacted (connection key, gateway path, MCP secret
+      slot values, key-like tokens).
+    - Codex MCP removals (and ungrants) wait for the restart at idle: Codex reads MCP servers at app-server start, so a
+      removed server's tools stay callable until then. Codex's 'now' notice (skills, roster) therefore never says
+      removed MCP tools are refused at once ("skills and roles taken away are refused at once"); the MCP part is told by
+      the restart notice.
+    - Codex, why a removed server cannot be refused before the restart (fourth round, checked against
+      `codex app-server generate-ts --experimental` of the installed 0.167.0): OrgAI sees no native MCP tool call before
+      it runs. The server-to-client requests are command / file / permissions approvals, `item/tool/call` (OrgAI's own
+      dynamic tools only), `item/tool/requestUserInput`, `mcpServer/elicitation/request` (started by the MCP server
+      itself, not a gate before a call), auth refresh, attestation and current time; `item/started` for an
+      `mcpToolCall` is a notification with no answer; `thread/start` takes `config` overrides only at thread start, and
+      `thread/settings/update` / `turn/start` have no MCP or tool fields. So no gate is faked. Instead, when an MCP
+      change removes or turns off a server the running app-server has (`launchedMcp`: enabled and not skipped at
+      launch), Codex logs a warning "MCP server X was removed or turned off, but stays reachable to every agent of this
+      run until Codex restarts when the agents are idle: Codex runs MCP tools itself and gives OrgAI no point to refuse
+      a call before it runs", and for the user's change sends the orchestrator `hostChangeNotice({ reachableUntilRestart })`
+      ("Do not call their tools. They stay reachable until Codex restarts when the agents are idle: OrgAI cannot refuse
+      a call to them before then."), steered into a running root turn or waiting for the next message, never
+      turn/start. Every such notice is kept with the servers it names (`reachableNotes`). After a restart, unsent ones are
+      taken back; a server the new app-server was still launched with (the removal landed after the restart read the
+      server list) is still reachable, so the unsent notices naming it are merged into one fresh notice, one more restart
+      is due, and the restart's own notice does not claim removed tools are gone. A notice already steered into a turn
+      cannot be taken back. A failed bridged report's text is redacted before any log, row or delivery.
+      The answer stays 'after-idle' (the status line's "once the agents are idle" is true; the log carries the detail;
+      no ConfigChangeResult field, main's decision). Codex enforces no per-role MCP grants (M6), so an ungrant changes
+      nothing on Codex before or after the restart. Tests: codexConfigHost.test.ts "item 4" (mid-turn steer, idle
+      take-back, the run's own removal logs only). Unverified live.
+    - Open (not started, main's decision): the 0.167.0 typings also list Codex hooks (`HookEventName` includes
+      `preToolUse` and `permissionRequest`; `ConfiguredHookHandler` has a `mcp_tool` handler type that calls a tool of
+      an MCP server; `hooks/list`; `HookSource` includes `sessionFlags`; `HookTrustStatus` untrusted / trusted /
+      managed / modified). A preToolUse hook calling an OrgAI MCP tool might gate native MCP calls (and per-role
+      grants), but the typings hold no hook output / deny contract, nor whether preToolUse fires for MCP calls, nor
+      whether a hook from `-c` overrides runs without trust. All unverified; it would be a new mechanism.
+    - Notice text: a host 'now' notice names a server whose definition did not change as "was already attached; which
+      roles may use it changed" (an ungrant said "is attached now"); role lists per server and per skill and the
+      removed-server list are capped at MCP_NOTICE_TOOL_CAP with "and N more".
+    - Claude, late attach notice of a dead restarted query (fourth round): `announceAttached` waits on the new query's
+      mcpServerStatus (up to 5 s); when that query died before init, `this.q` still pointed at it while
+      `recoverRestart` awaited the next build, so its notice landed after `dropFailedRestartNotes` and the retry added a
+      second one. The run loop now marks the dead query (`deadQueries`) before dropping its notes; `sendAttachNotice`
+      and the announce failure path ignore a dead query (no notice, no turn-end release: the retry, fallback or pause
+      handles it). Test: claudeConfigRestart.test.ts, a status that answers after the query threw and while the retry's
+      build waits; fails before.
+    - Claude, pause after a host-only restart with a deferred turn end (fourth round): `endPausedAfterRestart` no longer
+      auto-resumes just because a turn end was held back. For a restart that carried only the user's change, it asks
+      `deferredTurnWouldNudge()` (pure `nextNudge` with the driver's inputs: plan, autoContinue, limit, held, compaction
+      stop, set-plan already sent; nothing consumed) before `ending` is set; only a turn end the driver would have
+      nudged for keeps the 5-minute auto-resume, otherwise the run waits for the user ("after the change you made in
+      OrgAI"). Reached when the restarted query dies before its attach notice and the retry / fallback builds fail (no
+      later query releases the turn end). Tests: auto-continue off and limit reached pause (fail before), an active plan
+      under its limit still auto-resumes.
+    - Mock answer markers for hostConfigChanged (fourth round; mock.ts `HOST_*_TOKEN`, read from the run's first
+      prompt, combine with `[mock:model-switch]` so the run idles): `[mock:host-after-idle]` answers 'after-idle' (the
+      notice is never in line, it waits for the next message, as after a real restart at idle); `[mock:host-slow]`
+      answers after `MOCK_HOST_SLOW_MS` (LIVE_RUN_CHANGE_WAIT_MS + 1.5 s; Claude really waits up to 5 s on
+      mcpServerStatus), so the host shows 'pending' then the final answer ('after-idle' with the first marker, else
+      'now'), and the change is applied when it answers; `[mock:host-reject]` rejects with `MOCK_HOST_REJECT_REASON`
+      ("This session does not take this change; it applies from the next run.") and applies nothing. Unit-tested in
+      mockConfigChange.test.ts; no e2e uses them yet.
   - `request_mcp_install` needs exact pinned versions and the user's approval. A denial tells the agent to find
     another route. The calling agent's id reaches `McpInstallRequest.agentId`: Codex derives it from the thread, and
     Claude reads it from the PreToolUse `agent_id`. Claude matches the MCP call by a tool_use id in `extra._meta` if

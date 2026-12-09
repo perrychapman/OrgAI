@@ -35,7 +35,8 @@
 }
 /* The frame itself stays on the page surface; the stage paints the backdrop colour and the accent wash. */
 .canvas.canvas-frame {
-  background: var(--surface-0);
+  /* Transparent: the ambient ground (.app, shell.css) shows around the stage. */
+  background: transparent;
 }
 .frame-stage {
   grid-area: stage;
@@ -70,7 +71,14 @@
   /* The tray is a container too: the decision chips follow its width, not the frame's (it can sit beside the stage). */
   container-type: inline-size;
   container-name: tray;
-  background: var(--surface-1);
+  /* Scroll cue with no script: a soft shadow on the edge that still has content beyond it. The two "local" layers move with
+     the content and cover the "scroll" shadow once that edge is reached, so a tray that fits shows no shadow at all. */
+  background:
+    linear-gradient(var(--surface-1) 30%, transparent) center top / 100% var(--space-6) local no-repeat,
+    linear-gradient(transparent, var(--surface-1) 70%) center bottom / 100% var(--space-6) local no-repeat,
+    linear-gradient(color-mix(in srgb, var(--text-primary) 16%, transparent), transparent) center top / 100% var(--space-2) scroll no-repeat,
+    linear-gradient(transparent, color-mix(in srgb, var(--text-primary) 16%, transparent)) center bottom / 100% var(--space-2) scroll no-repeat,
+    var(--surface-1);
   border-top: 1px solid var(--border-default);
 }
 .frame-footer {
@@ -96,6 +104,10 @@
 .frame-grid:has(> .frame-tray .decision-card[data-inline='true']) {
   --stage-min: 36cqh;
 }
+/* The hold card's primary action is its last row: while one is shown the stage may drop to 36% so that row is on screen at rest. */
+.frame-grid:has(> .frame-tray .run-hold) {
+  --stage-min: 36cqh;
+}
 /* In a short frame, keep all question choices above the card's action footer. */
 .frame-grid:has(> .frame-tray[data-compact='true'] .decision-card[data-inline='true']) {
   --stage-min: 25cqh;
@@ -114,11 +126,11 @@
   /* Collapsed, not gone: keep it out of the tab order and the accessibility tree while it has no height. */
   visibility: hidden;
 }
-/* The canvas-only controls (zoom, fit, legend, Hide finished) do nothing on a collapsed stage: take them out of reach. */
+/* The canvas-only controls (zoom, fit, the View menu with Hide finished, canvas style and the legend) do nothing on a collapsed stage: take them out of reach. */
 .canvas-tools {
   display: contents;
 }
-.frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) :is(.canvas-tools, .run-fold) {
+.frame-grid:has(> .frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) :is(.canvas-tools, .frame-toolbar-end > .popover-wrap:has(> .canvas-view-trigger)) {
   display: none;
 }
 .frame-grid > .frame-tray[data-compact='true']:has(.decision-card.kind-proposal[data-expanded='true']) {
@@ -404,11 +416,6 @@ button.run-meta-item:focus-visible {
     display: none;
   }
 }
-@container frame (max-width: 560px) {
-  .fold-long {
-    display: none;
-  }
-}
 @container frame (max-width: 420px) {
   .run-meta-cost,
   .run-meta-wall,
@@ -427,31 +434,6 @@ button.run-meta-item:focus-visible {
   .run-meta {
     visibility: hidden;
   }
-  .fold-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-}
-.fold-short {
-  display: none;
-}
-@container frame (max-width: 560px) {
-  .fold-short {
-    display: inline;
-  }
-}
-.run-fold {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-right: var(--space-2);
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  white-space: nowrap;
 }
 .zoom-group {
   display: inline-flex;
@@ -584,8 +566,10 @@ button.run-meta-item:focus-visible {
   z-index: var(--z-sticky);
   min-width: 0;
   margin: calc(-1 * var(--space-1)) 0 0;
-  padding: var(--space-1) 0;
-  background: var(--surface-1);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-lg);
+  /* Amber "N waiting on you" row, kept opaque because it is sticky over scrolling cards. */
+  background: linear-gradient(var(--warning-soft), var(--warning-soft)), var(--surface-1);
 }
 .frame-tray .decision-stepper-title {
   flex: none;
@@ -596,7 +580,7 @@ button.run-meta-item:focus-visible {
   min-height: var(--control-sm);
 }
 .decision-count {
-  margin-left: var(--space-1);
+  margin-left: 0;
   padding: 0 var(--space-1h);
   border-radius: var(--radius-full);
   background: var(--warning-soft);
@@ -749,6 +733,17 @@ button.run-meta-item:focus-visible {
   background: var(--surface-1);
   border-bottom: 1px solid var(--border-default);
 }
+/* The run details line (RunMeta) above the tabs, on the same 90ch column; the transcript's toolbar in this layout. */
+.run-stage-details {
+  display: block;
+  max-width: 90ch;
+  min-width: 0;
+  margin-inline: auto;
+  padding-top: var(--space-2);
+}
+.run-stage-details > .run-meta {
+  width: 100%;
+}
 /* The strip lines up with the 90ch reading column under it; "Show thinking" sits at its right end. */
 .run-stage-tabs-row {
   display: flex;
@@ -797,6 +792,10 @@ button.run-meta-item:focus-visible {
   grid-row: 2;
   grid-column: 1;
   border-left: 0;
+  /* The card is as wide as the reading column it belongs to (90ch plus its own padding), not the whole window: in a 1600 px
+     window it was a 1340 px bar under a 600 px column. */
+  width: min(calc(100% - 2 * var(--space-3)), calc(90ch + var(--space-6)));
+  margin-inline: auto;
 }
 .run-body.run-body[data-layout='conversation'] > .live-composer-region > .composer > .composer-field {
   max-width: 90ch;

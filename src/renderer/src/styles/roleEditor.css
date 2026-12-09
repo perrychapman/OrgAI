@@ -1,0 +1,514 @@
+/* Team tab phase 2: role editor sections, delegation, model sentence (docs/design/team-tab-overhaul.md 1.6). Tokens only. */
+
+/* Role panel (UI overhaul, Team and EngagementTeam boards). The panel's accent is the app accent on a code project and the
+   engagement coral (--eng) on an engagement; every token has a fallback so the panel reads the same before the theme
+   layer adds them. Selected choices are filled on a code project and soft on an engagement. */
+.role-inspector {
+  --ri-accent: var(--accent);
+  --ri-accent-text: var(--accent-text);
+  --ri-sel-bg: var(--accent);
+  --ri-sel-fg: var(--text-on-accent);
+  --ri-sel-line: transparent;
+  --ri-heading: var(--font-display, inherit);
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.role-inspector[data-kind='engagement'] {
+  --ri-accent: var(--eng, var(--accent));
+  --ri-accent-text: var(--eng, var(--accent-text));
+  --ri-sel-bg: var(--eng-soft, var(--accent-soft));
+  --ri-sel-fg: var(--text-primary);
+  --ri-sel-line: var(--eng, var(--accent-text));
+  --ri-heading: var(--font-serif, var(--font-display, inherit));
+}
+
+/* Header: a 40 px rounded square in the role colour, the name, then "{group} · reports to {manager}". */
+.role-inspector .ri-header {
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  border-bottom: 0;
+  /* The header is sticky: its glass sits on an opaque surface so scrolled content never shows through. */
+  background: linear-gradient(var(--glass-strong, transparent), var(--glass-strong, transparent)), var(--surface-1);
+  align-items: flex-start;
+}
+.ri-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--space-10);
+  height: var(--space-10);
+  border-radius: var(--radius-lg);
+  /* Same recipe as the chart's avatar (editor.css): white initials stay above 4.5:1 on any role colour. */
+  background: color-mix(in oklab, var(--role) 50%, var(--role-shade, #000));
+  color: var(--text-on-accent);
+  font-size: var(--text-title-sm);
+  font-weight: var(--weight-semibold);
+}
+.ri-heading {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.role-inspector .ri-heading h2 {
+  font-family: var(--ri-heading);
+  font-size: var(--text-title-lg);
+  line-height: var(--text-title-lg-lh);
+  letter-spacing: 0;
+  /* A long name wraps (two lines at most, the full name in its title) instead of cutting off at one line. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* A short window (1024x640): the sticky header is about a fifth of the panel with a two-line name, so the name takes one
+   line there (still in its title) and the header gives back about 40 px to the sections. */
+@media (max-height: 760px) {
+  .role-inspector .ri-header {
+    padding-block: var(--space-3) var(--space-2);
+  }
+  .role-inspector .ri-heading h2 {
+    font-size: var(--text-title);
+    line-height: var(--text-title-lh);
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+}
+.ri-subline {
+  overflow-wrap: anywhere;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+
+/* Sections: the board spaces them without dividers; nested capability groups keep their own. */
+.role-inspector .role-editor {
+  gap: var(--space-5);
+}
+.role-inspector .role-editor > section + section {
+  padding-top: 0;
+  border-top: 0;
+}
+.role-inspector .ri-title,
+.role-inspector .ri-label,
+.role-inspector .role-capabilities-title {
+  margin: 0;
+  font-family: var(--ri-heading);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.role-inspector .ri-label {
+  font-family: inherit;
+}
+.role-inspector .ri-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.role-inspector .ri-edit {
+  flex: none;
+  color: var(--ri-accent-text);
+  font-size: var(--text-body);
+  text-decoration: none;
+}
+.role-inspector .ri-edit:hover {
+  text-decoration: underline;
+}
+.role-inspector .input,
+.role-inspector .textarea,
+.role-inspector .select {
+  background: var(--field-bg);
+}
+.role-inspector .textarea[data-size='preview'] {
+  color: var(--text-secondary);
+}
+
+/* "What it can use" at a glance: pills on the field background; the dashed one says what it cannot do. */
+.ri-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1h);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ri-chip {
+  max-width: 100%;
+  padding: var(--space-0h) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--field-bg);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  overflow-wrap: anywhere;
+}
+.ri-chip-dashed {
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-tertiary);
+}
+
+/* Model: the tiers as one segmented choice (a native radio group), then the sentence and the reveal. */
+.re-tiers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(4.25rem, 1fr));
+  gap: var(--space-0h);
+  padding: var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--field-bg);
+}
+.re-tier {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: var(--space-8);
+  padding: var(--space-1) var(--space-1h);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-medium);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.re-tier:hover {
+  color: var(--text-primary);
+}
+.re-tier.on {
+  background: var(--ri-sel-bg);
+  border-color: var(--ri-sel-line);
+  color: var(--ri-sel-fg);
+  font-weight: var(--weight-semibold);
+}
+.re-tier input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.re-tier:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.re-exact > .re-model-body {
+  padding-top: 0;
+}
+
+/* How many at once: a label, the readout and a small stepper. */
+.ri-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ri-count .ri-label {
+  flex: 1 1 auto;
+}
+.ri-count-value {
+  font-size: var(--text-body);
+  color: var(--text-secondary);
+}
+.ri-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0h);
+  padding: var(--space-0h);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--field-bg);
+}
+.ri-step {
+  display: grid;
+  place-items: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.ri-step:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.ri-step:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.ri-step:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.ri-step-n {
+  min-width: var(--space-6);
+  text-align: center;
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-body);
+}
+
+/* Where it can work (engagements): one row per folder with Can write or Read only. */
+.ri-places {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ri-place {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: var(--radius-md);
+  background: var(--glass-strong, var(--surface-1));
+  font-size: var(--text-body);
+}
+.ri-place-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-semibold);
+}
+.ri-place-mode {
+  flex: none;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--space-5);
+  font-weight: var(--weight-semibold);
+}
+.ri-place[data-mode='write'] .ri-place-mode {
+  background: var(--ri-sel-bg);
+  color: var(--ri-sel-fg);
+}
+
+.ri-rules {
+  padding-top: var(--space-1);
+}
+
+/* Helper text under a field and the static "Reports to" sentence of the root. */
+.re-hint {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.re-static {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+/* The seeded description is a placeholder, so it reads as a hint. */
+.role-editor .textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* Small closed folds inside a section (Details, Staffing details). */
+.re-fold > summary,
+.rd-other > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  padding: var(--space-1) 0;
+  border-radius: var(--radius-sm);
+}
+.re-fold > summary:hover,
+.rd-other > summary:hover {
+  color: var(--text-primary);
+}
+.re-fold > summary:focus-visible,
+.rd-other > summary:focus-visible,
+.re-model > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.re-fold[open] > summary,
+.rd-other[open] > summary {
+  margin-bottom: var(--space-2);
+}
+.re-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Preview final prompt: disabled for now. The reason is read aloud always and drawn on hover and focus. */
+.re-preview {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.re-preview-note {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+.re-preview:not(:hover):not(:focus-within) > .re-preview-note {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Model and effort: the summary holds the title and the sentence, so a closed section still says what the role runs on. */
+.re-model > summary {
+  display: block;
+  position: relative;
+  list-style: none;
+  cursor: pointer;
+  padding-left: var(--space-4);
+  border-radius: var(--radius-sm);
+}
+.re-model > summary::-webkit-details-marker {
+  display: none;
+}
+.re-model > summary::before {
+  content: '';
+  position: absolute;
+  left: var(--space-1);
+  top: var(--space-1h);
+  width: 6px;
+  height: 6px;
+  border-right: 2px solid var(--text-tertiary);
+  border-bottom: 2px solid var(--text-tertiary);
+  transform: rotate(-45deg);
+}
+.re-model[open] > summary::before {
+  transform: rotate(45deg);
+}
+.re-model > summary:hover::before {
+  border-color: var(--text-primary);
+}
+.re-model > summary > .side-section-title {
+  margin: 0 0 var(--space-1);
+}
+.re-model-body {
+  padding-top: var(--space-3);
+}
+.role-model-sentence {
+  display: block;
+  font-size: var(--text-small);
+  line-height: var(--text-body-lh);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Who it can delegate to. One list per group; a row is the role, then its choices, so a 320 px panel never scrolls sideways. */
+.rd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.rd-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.rd-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+}
+.rd-name .avatar {
+  flex: none;
+}
+.rd-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  padding-left: var(--space-5);
+  min-width: 0;
+}
+.rd-checks .checkbox {
+  font-size: var(--text-small);
+}
+.rd-empty,
+.rd-note {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-body-lh);
+  color: var(--text-secondary);
+}
+.rd-up {
+  gap: var(--space-1);
+}
+.rd-up-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.rd-up-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rd-up-text strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+/* The summary stays a list item so its disclosure marker shows; the flex row is inside it. */
+.rd-other-head {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.rd-other-body {
+  min-width: 0;
+}
+
+/* Polish pass (UX walk, target size): the text links and colour swatches in the Team panels were 19 to 22 px high. They
+   keep their look and reach 24 px, so a pointer or a finger lands on them. */
+.team-editor .link-btn,
+.team-editor .mcp-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--space-6);
+}
+.team-editor .swatch {
+  width: var(--space-6);
+  height: var(--space-6);
+}

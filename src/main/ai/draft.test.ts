@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { toRoles, type DraftPayload, type DraftRole } from './draft'
+import { DRAFT_SYSTEM, toRoles, type DraftPayload, type DraftRole } from './draft'
 
 function draft(name: string, over: Partial<DraftRole> = {}): DraftRole {
   return {
@@ -36,6 +36,24 @@ describe('toRoles', () => {
     expect(impl.tools).toEqual(['Read', 'Edit', 'Bash'])
     expect(new Set(roles.map((r) => r.id)).size).toBe(2)
     expect(lead.color).not.toBe(impl.color)
+  })
+
+  it('resolves references by slug (given or from the name) as well as by name; a name match wins', () => {
+    const roles = toRoles(
+      payload([
+        draft('Tech Lead', { canSpawn: true, spawnable: ['web-implementer'] }),
+        draft('Web Implementer', { reportsTo: 'tech-lead' }),
+        draft('Web Tester', { reportsTo: 'WEB IMPLEMENTER' }),
+        draft('Ops', { slug: 'platform', reportsTo: 'Tech Lead' }),
+        draft('Ops Helper', { reportsTo: 'platform' })
+      ])
+    )
+    const [lead, web, tester, ops, helper] = roles
+    expect(lead.spawnable).toContain(web.id)
+    expect(web.reportsTo).toBe(lead.id)
+    expect(tester.reportsTo).toBe(web.id)
+    expect(ops.reportsTo).toBe(lead.id)
+    expect(helper.reportsTo).toBe(ops.id)
   })
 
   it('guarantees exactly one root', () => {
@@ -118,5 +136,12 @@ describe('toRoles', () => {
     expect(a.position).toEqual({ x: -150, y: 210 })
     expect(b.position).toEqual({ x: 150, y: 210 })
     expect(c.position).toEqual({ x: 0, y: 420 })
+  })
+
+  it('instructs 1-2 roles with root Edit/Write/Bash for small/single-file tasks and concise prompts under 900 chars', () => {
+    expect(DRAFT_SYSTEM).toContain('Small / single-file / 1-2 module task: use 1 to 2 roles total')
+    expect(DRAFT_SYSTEM).toContain('Give the root role Edit, Write and Bash')
+    expect(DRAFT_SYSTEM).toContain('3 to 6 focused specialist roles')
+    expect(DRAFT_SYSTEM).toContain('under 900 characters')
   })
 })

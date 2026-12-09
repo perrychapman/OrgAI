@@ -1,38 +1,52 @@
-import type { CSSProperties, ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Plus } from 'lucide-react'
 import { devBuildLabel, isDevBuild } from '../lib/buildChannel'
-import type { AppearanceSettings, AppSettings, AppSettingsInfo, ModelPriceOverride, PermissionMode, ThemeMode } from '@shared/types'
-import { PERMISSION_MODE_OPTIONS } from '@shared/types'
-import { DEFAULT_APPEARANCE } from '@shared/defaults'
+import type { AppearanceSettings, AppSettings, AppSettingsInfo, ModelPriceOverride, PermissionMode, Project } from '@shared/types'
+import { PERMISSION_MODE_OPTIONS, isVirtualProjectId } from '@shared/types'
+import { DEFAULT_APPEARANCE, projectKindOf } from '@shared/defaults'
+import { cleanDisplayName, DISPLAY_NAME_MAX_CHARS } from '@shared/displayName'
+import { NAME_NOT_SAVED, NAME_REFUSED, saveDisplayName } from '../lib/dashboardName'
 import { useAppStore } from '../store/useAppStore'
-import { setAppearance, normalizeHex } from '../lib/theme'
+import { setAppearance } from '../lib/theme'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { CopyButton } from '../components/ui/CopyButton'
 import { Input } from '../components/ui/Input'
-import { SegmentedControl } from '../components/ui/SegmentedControl'
-import { Icon } from '../components/ui/Icon'
 import { SettingRow, settingDescId } from '../components/ui/SettingRow'
 import { Switch } from '../components/ui/Switch'
+import { SegmentedControl } from '../components/ui/SegmentedControl'
 import { SaveIndicator } from '../components/layout/SaveIndicator'
-import type { SettingsNavItem } from '../components/settings/SettingsNav'
+import type { SettingsNavGroup } from '../components/settings/SettingsNav'
+import { ProjectSettingsPanes } from '../components/settings/ProjectSettingsPanes'
+import { AppearanceSection } from '../components/settings/AppearanceSection'
+import { SettingsSearch } from '../components/settings/SettingsSearch'
+import { APP_MENU_PANES, APPEARANCE_PANE, appSettingsPaneFor, projectMenuPanes } from '../lib/settingsMenu'
+import { openKeyboardShortcuts } from '../lib/menuActions'
 import { SettingsAdvanced, openSettingsAdvanced } from '../components/settings/SettingsAdvanced'
 import { SettingsPage } from '../components/settings/SettingsPage'
 import { SettingsCard } from '../components/settings/SettingsCard'
 import { SettingsGroup, SettingsSection } from '../components/settings/SettingsSection'
-import { PERMISSION_MODE_SHORT, SETTINGS_COPY } from '../lib/settingsCopy'
+import { SETTINGS_COPY } from '../lib/settingsCopy'
+import { permissionTitle } from '../lib/permissionWords'
 import { connectionLabel } from '../lib/connectionLabel'
 import { PERMISSION_MODE_TRADEOFF } from '../lib/permissionCopy'
 import { modelSettingGroups, modelSources } from '../lib/assistantModels'
 import { ModelSelect } from '../components/ui/ModelSelect'
-import { ADVANCED_SECTIONS, APP_SETTINGS_PANES, APP_SETTINGS_SECTIONS, appPaneForSection, focusPaneHeading, takeAppSettingsSection, clearTeamOrigin } from '../lib/settingsTarget'
+import {
+  ADVANCED_SECTIONS,
+  APP_SETTINGS_PANES,
+  APP_SETTINGS_SECTIONS,
+  PROJECT_SECTION_EVENT,
+  focusPaneHeading,
+  normalizeProjectPane,
+  takeAppSettingsSection,
+  clearTeamOrigin,
+  type ProjectSettingsPane
+} from '../lib/settingsTarget'
 import { scrollWithin } from '../lib/scrollWithin'
 import ConnectionsPanel from '../components/connections/ConnectionsPanel'
 import { ModelPricesSection } from '../components/settings/ModelPricesSection'
-import { ConnectorGallery } from '../components/connectors/ConnectorGallery'
-import PresetsSection from '../components/connectors/PresetsSection'
-import McpLibrarySection from '../components/mcp/McpLibrarySection'
+import ToolsPane from '../components/connectors/ToolsPane'
 import SkillLibrarySection from '../components/skills/SkillLibrarySection'
 import TemplatesSection from '../components/templates/TemplatesSection'
 import KitSection from '../components/kit/KitSection'
@@ -50,46 +64,179 @@ const SAVE_DELAY_MS = 350
 const MAKER_NAME = 'Cybrid Software LLC'
 const MAKER_URL = 'https://cybridsoftware.com'
 
-const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
-  { value: 'system', label: 'System' }
-]
-const MOTION_OPTIONS: { value: AppearanceSettings['reduceMotion']; label: string }[] = [
-  { value: 'system', label: 'Follow system' },
-  { value: 'on', label: 'Always reduce' }
-]
-/** Accent choices; the first is the default. Any other color can be typed as hex. */
-const ACCENT_SWATCHES: { name: string; hex: string }[] = [
-  { name: 'Violet', hex: DEFAULT_APPEARANCE.accent },
-  { name: 'Blue', hex: '#3b82f6' },
-  { name: 'Teal', hex: '#14b8a6' },
-  { name: 'Green', hex: '#22a559' },
-  { name: 'Amber', hex: '#d98e04' },
-  { name: 'Rose', hex: '#e5486a' }
-]
+/** Panes with a gallery and a detail panel use the wide column. */
+const WIDE_PANES = new Set<string>([APP_SETTINGS_PANES.connections, APP_SETTINGS_PANES.mcpLibrary, APP_SETTINGS_PANES.skillLibrary, APP_SETTINGS_PANES.kit])
 
-/** Panes in nav order; each holds the sections whose ids are mapped in lib/settingsTarget. */
-const PANES: SettingsNavItem[] = [
-  { id: APP_SETTINGS_PANES.general, label: 'General' },
-  { id: APP_SETTINGS_PANES.connections, label: 'Connections' },
-  { id: APP_SETTINGS_PANES.mcpLibrary, label: 'Connectors' },
-  { id: APP_SETTINGS_PANES.skillLibrary, label: 'Skill library' },
-  { id: APP_SETTINGS_PANES.kit, label: 'Templates and kit' },
-  { id: APP_SETTINGS_PANES.about, label: 'About' }
-]
+/**
+ * The project whose panes the one Settings view shows in its Project group: the embedding project tab's project, else
+ * the project the user last selected (none for Chat and the other virtual projects, or before any project exists).
+ */
+function useMenuProject(embedded: Project | undefined): Project | undefined {
+  const selected = useAppStore((s) => (s.selectedProjectId && !isVirtualProjectId(s.selectedProjectId) ? s.projects.find((p) => p.id === s.selectedProjectId) : undefined))
+  return embedded ?? selected
+}
+
+/**
+ * About board "Report a problem", "Details for support" and "Licences". Report opens the project's new-issue page in
+ * the browser (version and platform only; nothing is sent until you submit there); support details are copied (no
+ * project content); the licences file opens in the system viewer.
+ */
+function SupportRows({ onError }: { onError: (e: string | null) => void }): ReactElement {
+  const [copied, setCopied] = useState(false)
+  const copyDetails = async (): Promise<void> => {
+    try {
+      const d = await window.orgai.about.supportDetails()
+      await navigator.clipboard.writeText(d.text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch (e) {
+      onError((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <SettingRow
+        id="report-problem-row"
+        title="Report a problem"
+        description="Opens a prefilled issue (version, system) in your browser. Nothing is sent until you submit."
+        control={
+          <Button size="sm" testId="about-report" onClick={() => void window.orgai.about.reportProblem().catch((e: Error) => onError(e.message))}>
+            Report
+          </Button>
+        }
+      />
+      <SettingRow
+        id="support-details-row"
+        title="Details for support"
+        description="Version, system and provider status. No project content."
+        control={
+          <Button size="sm" testId="about-support-copy" onClick={() => void copyDetails()}>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        }
+      />
+      <p className="sr-only" role="status" aria-live="polite">
+        {copied ? 'Support details copied' : ''}
+      </p>
+      <SettingRow
+        id="licences-row"
+        title="Licences"
+        description="Electron and Chromium."
+        control={
+          <Button
+            size="sm"
+            testId="about-licences"
+            onClick={() =>
+              void window.orgai.about
+                .openLicences()
+                .then((err) => onError(err || null))
+                .catch((e: Error) => onError(e.message))
+            }
+          >
+            View
+          </Button>
+        }
+      />
+    </>
+  )
+}
 
 function stripInfo(info: AppSettingsInfo): AppSettings {
   const { dataDir: _dataDir, appVersion: _appVersion, ...settings } = info
   return settings
 }
 
-export default function AppSettingsView(): ReactElement {
+/**
+ * "Your name" (docs/design/dashboard-overhaul.md 4.1): the Dashboard greeting's name. It saves on blur and Enter through
+ * `saveDisplayName`, not the page's debounced patch, and shows an inline error under the field when that fails. While not
+ * editing it follows the stored value (another window, the greeting's own field). The name is never put in a log or error.
+ */
+function DisplayNameRow({ stored, onSaved }: { stored: string | undefined; onSaved: (name: string | undefined) => void }): ReactElement {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const commit = async (): Promise<void> => {
+    if (draft === null) return
+    const clean = cleanDisplayName(draft)
+    if (draft.trim() !== '' && clean === undefined) {
+      setError(NAME_REFUSED)
+      return
+    }
+    if (clean === stored) {
+      setDraft(null)
+      setError(null)
+      return
+    }
+    try {
+      await saveDisplayName(clean ?? null)
+      onSaved(clean)
+      setDraft(null)
+      setError(null)
+    } catch {
+      setError(`${NAME_NOT_SAVED} Try again.`)
+    }
+  }
+  return (
+    <SettingRow
+      title="Your name"
+      id="display-name-title"
+      width="select"
+      control={
+        <Input
+          data-testid="display-name-input"
+          aria-labelledby="display-name-title"
+          aria-describedby={error ? 'display-name-hint display-name-error' : 'display-name-hint'}
+          value={draft ?? stored ?? ''}
+          maxLength={DISPLAY_NAME_MAX_CHARS}
+          autoComplete="off"
+          spellCheck={false}
+          invalid={error !== null}
+          onChange={(v) => {
+            setDraft(v)
+            setError(null)
+          }}
+          onBlur={() => void commit()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void commit()
+          }}
+        />
+      }
+      description={<span id="display-name-hint">Greets you on Home. Stays on this computer.</span>}
+      hint={
+        error ? (
+          <span className="field-error" id="display-name-error" role="alert" data-testid="display-name-error">
+            {error}
+          </span>
+        ) : undefined
+      }
+    />
+  )
+}
+
+/**
+ * The one Settings view (ui-overhaul settings boards): App panes and the current project's panes in one menu, shown in
+ * place. Rendered as the App settings view, and embedded (`project`) as a project's Settings tab, where it opens on the
+ * project's remembered pane and leaves out its own topbar (the project's topbar is above it).
+ */
+export default function AppSettingsView({ project: embedded }: { project?: Project } = {}): ReactElement {
   const [info, setInfo] = useState<AppSettingsInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [hexDraft, setHexDraft] = useState<string | null>(null)
-  const [customRequested, setCustomRequested] = useState(false)
-  const focusHex = useRef(false)
+  const menuProject = useMenuProject(embedded)
+  const [scope, setScope] = useState<'app' | 'project'>(embedded ? 'project' : 'app')
+  const storedProjectPane = useAppStore((s) => (menuProject ? s.projectSettingsPane[menuProject.id] : undefined))
+  const projectPane: ProjectSettingsPane = normalizeProjectPane(storedProjectPane)
+  // A project pane chosen from elsewhere (a deep link sets the store's pane) shows that pane.
+  const seenProjectPane = useRef(storedProjectPane)
+  useEffect(() => {
+    if (seenProjectPane.current === storedProjectPane) return
+    seenProjectPane.current = storedProjectPane
+    setScope('project')
+  }, [storedProjectPane])
+  useEffect(() => {
+    const toProject = (): void => setScope('project')
+    window.addEventListener(PROJECT_SECTION_EVENT, toProject)
+    return () => window.removeEventListener(PROJECT_SECTION_EVENT, toProject)
+  }, [])
+  const showProject = scope === 'project' && !!menuProject
   // Set by a deep link; the first render that has the page loaded moves focus to the pane heading or the target.
   const pendingFocus = useRef<{ section?: string } | null>(null)
   const [focusTick, setFocusTick] = useState(0)
@@ -104,19 +251,24 @@ export default function AppSettingsView(): ReactElement {
   // Deferred and checked against the view so StrictMode's simulated remount (dev) keeps it.
   useEffect(
     () => () => {
+      if (embedded) return
       setTimeout(() => {
         if (useAppStore.getState().view !== 'appSettings') clearTeamOrigin()
       }, 0)
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
   // A jump from elsewhere ("App settings > Connections") opens the pane that holds its section.
   useEffect(() => {
+    // Embedded in a project tab, App deep links are left for the App settings view they navigate to.
+    if (embedded) return undefined
     const take = (): void => {
       const target = takeAppSettingsSection()
       if (target) {
+        setScope('app')
         // A removed id (the old Defaults pane or its rows) opens General.
-        setPane(appPaneForSection(target) ?? APP_SETTINGS_PANES.general)
+        setPane(appSettingsPaneFor(target) ?? APP_SETTINGS_PANES.general)
         pendingFocus.current = { section: ADVANCED_SECTIONS[target] || target === APP_SETTINGS_SECTIONS.canvas ? target : undefined }
         setFocusTick((t) => t + 1)
       }
@@ -125,10 +277,14 @@ export default function AppSettingsView(): ReactElement {
     // A jump requested while this page is already open (the MCP assistant dialog's model link).
     window.addEventListener('orgai:settings-section', take)
     return () => window.removeEventListener('orgai:settings-section', take)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // "Open in library" lands on the MCP library pane; the section there then scrolls to the entry.
   useEffect(() => {
-    if (mcpFocus?.kind === 'library') setPane(APP_SETTINGS_PANES.mcpLibrary)
+    if (mcpFocus?.kind === 'library' && !embedded) {
+      setScope('app')
+      setPane(APP_SETTINGS_PANES.mcpLibrary)
+    }
   }, [mcpFocus])
   const ready = info !== null
   useEffect(() => {
@@ -158,12 +314,6 @@ export default function AppSettingsView(): ReactElement {
     title?.setAttribute('tabindex', '-1')
     ;(title as HTMLElement | null)?.focus({ preventScroll: true })
   }, [ready, pane, focusTick])
-  // The Custom swatch revealed the hex field: move focus into it.
-  useEffect(() => {
-    if (!focusHex.current) return
-    focusHex.current = false
-    document.getElementById('accent-hex')?.focus()
-  })
   const loadAppInfo = useAppStore((s) => s.loadAppInfo)
   const connections = useAppStore((s) => s.connections)
   const loadConnections = useAppStore((s) => s.loadConnections)
@@ -241,9 +391,11 @@ export default function AppSettingsView(): ReactElement {
   if (!info) {
     return (
       <>
-        <div className="topbar">
-          <h1>App settings</h1>
-        </div>
+        {!embedded && (
+          <div className="topbar">
+            <h1>Settings</h1>
+          </div>
+        )}
         <div className={`settings-loading${error ? ' is-error' : ''}`}>{error ?? 'Loading…'}</div>
       </>
     )
@@ -280,28 +432,10 @@ export default function AppSettingsView(): ReactElement {
     patch({ appearance: next }, true)
   }
 
-  // The hex field stays hidden unless asked for or the current accent is not a preset.
-  const isPreset = ACCENT_SWATCHES.some((sw) => sw.hex === appearance.accent)
-  const customOpen = customRequested || !isPreset
-  const openCustom = (): void => {
-    const el = document.getElementById('accent-hex')
-    if (el) el.focus()
-    else focusHex.current = true
-    setCustomRequested(true)
-  }
-  const hexValue = hexDraft ?? appearance.accent
-  const hexOk = normalizeHex(hexValue) !== null
-  /** Apply the typed color on Enter or blur, not on every keystroke. */
-  const commitHex = (): void => {
-    const hex = normalizeHex(hexValue)
-    if (hex && hex !== appearance.accent) patchAppearance({ accent: hex })
-    if (hex) setHexDraft(null)
-  }
-  const setAccent = (hex: string): void => {
-    setHexDraft(null)
-    setCustomRequested(false)
-    patchAppearance({ accent: hex })
-  }
+  const defaultConnLabel = connectionLabel(defaultConn)
+  // Main writes the login item only for a packaged Windows or macOS install (appBehaviour.ts); elsewhere the switch is off with a reason.
+  const loginCapable = !!appInfo?.packaged && (appInfo.platform === 'win32' || appInfo.platform === 'darwin')
+  const openPane = (id: string): void => setPane(id)
 
   /** Tiers (with what each resolves to on the effective default connection), then the exact models. */
   const modelSelect = (label: string, rowId: string, value: string, allowInherit: boolean, onChange: (v: string) => void): ReactElement => (
@@ -315,106 +449,159 @@ export default function AppSettingsView(): ReactElement {
     />
   )
 
+  const engagement = menuProject ? projectKindOf(menuProject) === 'engagement' : false
+  const projectHeading = menuProject ? `${engagement ? 'Engagement' : 'Project'}: ${menuProject.name}` : ''
+  const groups: SettingsNavGroup[] = [
+    { key: 'app', heading: 'App', label: 'App settings sections', items: [...APP_MENU_PANES] },
+    ...(menuProject ? [{ key: 'project', heading: projectHeading, label: `${projectHeading} settings sections`, items: projectMenuPanes(engagement) }] : [])
+  ]
+  // Only app panes render below when the project group is not showing.
+  const appPane = showProject ? null : pane
+
   return (
     <>
-      <div className="topbar">
-        <h1>App settings</h1>
-        <div className="spacer" />
-        <SaveIndicator />
-      </div>
-      <AppNavigateBanner />
-      <SettingsPage idBase="app-settings" label="App settings sections" panes={PANES} active={pane} onSelect={setPane}>
+      {!embedded && (
+        <div className="topbar settings-topbar">
+          <h1>Settings</h1>
+          <SettingsSearch />
+          <div className="spacer" />
+          <SaveIndicator />
+        </div>
+      )}
+      {!embedded && <AppNavigateBanner />}
+      <SettingsPage
+        idBase={embedded ? 'project-settings' : 'app-settings'}
+        groups={groups}
+        active={showProject ? { group: 'project', pane: projectPane } : { group: 'app', pane }}
+        onSelect={(group, id) => {
+          if (group === 'project' && menuProject) {
+            setScope('project')
+            seenProjectPane.current = id
+            useAppStore.getState().setProjectSettingsPane(menuProject.id, id)
+          } else {
+            setScope('app')
+            setPane(id)
+          }
+        }}
+        scope={showProject ? projectHeading : 'App'}
+        wide={!showProject && WIDE_PANES.has(pane)}
+      >
         {error && (
           <p className="field-error" role="alert">
             {error}
           </p>
         )}
-        {pane === 'general' && (
+        {showProject && menuProject && <ProjectSettingsPanes project={menuProject} pane={projectPane} />}
+        {appPane === 'general' && (
           <>
-            <SettingsSection id={APP_SETTINGS_SECTIONS.appearance} title="Appearance" testId="appearance-section">
+            <SettingsSection id="app-settings-about-you" title="About you" testId="appsettings-section-about-you">
               <SettingsCard>
-                  <SettingRow
-                    title="Theme"
-                    description="System follows your operating system."
-                    width="select"
-                    control={<SegmentedControl label="Theme" value={appearance.theme} options={THEME_OPTIONS} onChange={(theme) => patchAppearance({ theme })} />}
-                  />
-                  <SettingRow
-                    title="Accent colour"
-                    id="accent-title"
-                    width="select"
-                    control={
-                      <div className="accent-swatches" role="group" aria-label="Accent colour presets">
-                        {ACCENT_SWATCHES.map((s) => (
-                          <button
-                            key={s.hex}
-                            type="button"
-                            className="accent-swatch"
-                            style={{ '--swatch': s.hex } as CSSProperties}
-                            aria-label={s.name}
-                            title={s.name}
-                            aria-pressed={appearance.accent === s.hex}
-                            onClick={() => setAccent(s.hex)}
-                          />
-                        ))}
-                        <button
-                          type="button"
-                          className="accent-swatch custom"
-                          aria-label="Custom colour"
-                          title="Custom colour"
-                          aria-pressed={!isPreset}
-                          aria-expanded={customOpen}
-                          aria-controls="accent-hex"
-                          onClick={openCustom}
-                        >
-                          <Icon icon={Plus} size="sm" />
-                        </button>
-                      </div>
-                    }
-                    hint={
-                      customOpen ? (
-                        <span className="accent-custom">
-                          <label htmlFor="accent-hex" className="accent-custom-label">
-                            Hex
-                          </label>
-                          <Input
-                            id="accent-hex"
-                            aria-label="Custom accent hex"
-                            mono
-                            value={hexValue}
-                            invalid={!hexOk}
-                            aria-describedby={hexOk ? undefined : 'accent-hex-error'}
-                            maxLength={7}
-                            spellCheck={false}
-                            onChange={setHexDraft}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') commitHex()
-                            }}
-                            onBlur={commitHex}
-                          />
-                          {!hexOk && (
-                            <span className="field-error" id="accent-hex-error" aria-live="polite">
-                              Use a hex colour like #7c5cff.
-                            </span>
-                          )}
-                        </span>
-                      ) : undefined
-                    }
-                  />
+                <DisplayNameRow stored={info.displayName} onSaved={(displayName) => setInfo((i) => (i ? { ...i, displayName } : i))} />
               </SettingsCard>
             </SettingsSection>
-            <CanvasSection canvas={appearance.canvas} onChange={(canvas) => patchAppearance({}, canvas)} />
             <SettingsSection id={APP_SETTINGS_SECTIONS.notifications} title="Notifications">
               <SettingsCard>
                 <SettingRow
-                  title="Notify me when a run needs attention or finishes"
-                  description="Shown by your operating system while OrgAI is in the background."
+                  id="notifications-row"
+                  title="Show notifications"
+                  description={info.notifications === false ? 'Off. Your choices below are kept for when you turn it on.' : 'Shown while OrgAI is in the background. Turns every kind below on or off.'}
                   control={
                     <Switch
                       checked={info.notifications !== false}
-                      label="Notify me when a run needs attention or finishes"
+                      label="Show notifications"
                       testId="notifications-switch"
+                      describedBy={settingDescId('notifications-row')}
                       onChange={(notifications) => patch({ notifications }, true)}
+                    />
+                  }
+                />
+                {(
+                  [
+                    ['notifyApprovals', 'When an agent needs approval', 'A permission, rule or tool install is waiting.'],
+                    ['notifyQuestions', 'When a team asks me something', 'A question, a proposal or a review is waiting, or a plan is blocked.'],
+                    ['notifyTurnEnded', 'When the team replies and waits for me', 'The run is not done.'],
+                    ['notifyUsageLimit', 'When a usage limit pauses a run', 'It continues at the reset.'],
+                    ['notifyRunFinished', 'When a run finishes', undefined],
+                    ['notifyRunFailed', 'When a run fails', undefined],
+                    ['notifyScheduleFindings', 'When a schedule finds something', 'Quiet when there is nothing to report.']
+                  ] as const
+                ).map(([key, title, description]) => (
+                  <SettingRow
+                    key={key}
+                    id={`notify-${key}-row`}
+                    title={title}
+                    description={description}
+                    control={
+                      <Switch
+                        // Off at the master keeps the saved choice on show (dimmed, disabled), so "kept" is visible.
+                        checked={info[key] !== false}
+                        disabled={info.notifications === false}
+                        label={title}
+                        testId={`${key}-switch`}
+                        describedBy={[description ? settingDescId(`notify-${key}-row`) : '', info.notifications === false ? settingDescId('notifications-row') : ''].filter(Boolean).join(' ') || undefined}
+                        onChange={(v) => patch({ [key]: v }, true)}
+                      />
+                    }
+                  />
+                ))}
+                <SettingRow
+                  id="play-sound-row"
+                  title="Play a sound"
+                  description="A chime when a decision is waiting on you."
+                  control={
+                    <Switch
+                      checked={info.playSound === true}
+                      label="Play a sound"
+                      testId="play-sound-switch"
+                      describedBy={settingDescId('play-sound-row')}
+                      onChange={(playSound) => patch({ playSound }, true)}
+                    />
+                  }
+                />
+              </SettingsCard>
+            </SettingsSection>
+            <SettingsSection id="appsettings-section-running" title="While OrgAI runs" testId="appsettings-section-running">
+              <SettingsCard>
+                <SettingRow
+                  id="open-at-login-row"
+                  title="Open OrgAI when I sign in"
+                  description={loginCapable ? 'So schedules can run unattended.' : 'Installed Windows or macOS app only.'}
+                  control={
+                    <Switch
+                      disabled={!loginCapable}
+                      checked={loginCapable && info.openAtLogin === true}
+                      label="Open OrgAI when I sign in"
+                      testId="open-at-login-switch"
+                      describedBy={settingDescId('open-at-login-row')}
+                      onChange={(openAtLogin) => patch({ openAtLogin }, true)}
+                    />
+                  }
+                />
+                <SettingRow
+                  title="When I close the window"
+                  description="Keep running hides the window while runs or schedules are live. Quit still asks first during a run."
+                  width="select"
+                  control={
+                    <SegmentedControl
+                      label="When I close the window"
+                      value={info.closeBehavior ?? 'quit'}
+                      options={[
+                        { value: 'keepRunning', label: 'Keep running' },
+                        { value: 'quit', label: 'Quit' }
+                      ]}
+                      onChange={(closeBehavior) => patch({ closeBehavior }, true)}
+                    />
+                  }
+                />
+                <SettingRow
+                  id="keep-awake-row"
+                  title="Keep the computer awake during runs"
+                  control={
+                    <Switch
+                      checked={info.keepAwakeDuringRuns === true}
+                      label="Keep the computer awake during runs"
+                      testId="keep-awake-switch"
+                      onChange={(keepAwakeDuringRuns) => patch({ keepAwakeDuringRuns }, true)}
                     />
                   }
                 />
@@ -422,8 +609,8 @@ export default function AppSettingsView(): ReactElement {
             </SettingsSection>
             <SettingsSection
               id={APP_SETTINGS_SECTIONS.newProjects}
-              title="New projects"
-              description="Starting values for new projects. Existing projects keep their own."
+              title="New projects start with"
+              description="Projects can override these."
               testId="new-projects-section"
             >
               <SettingsCard>
@@ -443,25 +630,52 @@ export default function AppSettingsView(): ReactElement {
                     >
                       {PERMISSION_MODE_OPTIONS.map((o) => (
                         <option key={o.value} value={o.value}>
-                          {PERMISSION_MODE_SHORT[o.value]}
+                          {permissionTitle(o.value)}
                         </option>
                       ))}
                     </select>
                   }
                 />
+                <SettingRow
+                  id="default-provider-row"
+                  title="AI provider"
+                  description="Default for Chat, helpers and new projects."
+                  control={
+                    <span className="settings-inline-value">
+                      <span data-testid="default-provider-name">{defaultConnLabel}</span>
+                      <Button size="sm" testId="default-provider-change" onClick={() => openPane(APP_SETTINGS_PANES.connections)}>
+                        Change
+                      </Button>
+                    </span>
+                  }
+                />
+              </SettingsCard>
+            </SettingsSection>
+            <SettingsSection id="appsettings-section-this-computer" title="On this computer">
+              <SettingsCard>
+                <CliCommandRow />
+                {appInfo && (
+                  <SettingRow
+                    id="data-folder-row"
+                    title="Where OrgAI keeps its data"
+                    description="Run history, settings and knowledge."
+                    width="full"
+                    control={
+                      <span className="about-path">
+                        <span className="mono settings-path" title={appInfo.dataDir}>
+                          {appInfo.dataDir}
+                        </span>
+                        <CopyButton text={appInfo.dataDir} label="Copy data folder path" />
+                        <Button size="sm" onClick={() => void window.orgai.app.openPath(appInfo.dataDir).then((err) => err && setError(err))}>
+                          Open folder
+                        </Button>
+                      </span>
+                    }
+                  />
+                )}
               </SettingsCard>
             </SettingsSection>
             <SettingsAdvanced paneKey="app-general">
-              <SettingsGroup title="Motion">
-                <SettingsCard>
-                  <SettingRow
-                    title="Motion"
-                    description="Reduce animation across the app."
-                    width="select"
-                    control={<SegmentedControl label="Motion" value={appearance.reduceMotion} options={MOTION_OPTIONS} onChange={(reduceMotion) => patchAppearance({ reduceMotion })} />}
-                  />
-                </SettingsCard>
-              </SettingsGroup>
               <SettingsGroup title="Assistant models (used now by every project)" id={APP_SETTINGS_SECTIONS.assistantModels}>
                 <SettingsCard>
                   <SettingRow
@@ -473,28 +687,27 @@ export default function AppSettingsView(): ReactElement {
                   />
                   <SettingRow
                     id="mcp-assist-model-row"
-                    title="MCP assistant model"
-                    description="Writes and tests connectors with you."
+                    title="Tools helper model"
+                    description="Sets up and tests tools and services with you."
                     width="select"
-                    control={modelSelect('MCP assistant model', 'mcp-assist-model-row', info.mcpAssistModel, false, (mcpAssistModel) => patch({ mcpAssistModel }))}
+                    control={modelSelect('Tools helper model', 'mcp-assist-model-row', info.mcpAssistModel, false, (mcpAssistModel) => patch({ mcpAssistModel }))}
                   />
                   <SettingRow
                     id="skill-assist-model-row"
-                    title="Skill assistant model"
+                    title="Skills helper model"
                     description="Writes and revises skills."
                     width="select"
-                    control={modelSelect('Skill assistant model', 'skill-assist-model-row', info.skillAssistModel ?? 'deep', false, (skillAssistModel) => patch({ skillAssistModel }))}
+                    control={modelSelect('Skills helper model', 'skill-assist-model-row', info.skillAssistModel ?? 'deep', false, (skillAssistModel) => patch({ skillAssistModel }))}
                   />
                   <SettingRow
                     id="quick-run-model-row"
                     title="Chat model"
-                    description="Answers in Chat."
                     width="select"
                     control={modelSelect('Chat model', 'quick-run-model-row', info.quickRunModel ?? 'everyday', false, (quickRunModel) => patch({ quickRunModel }))}
                   />
                 </SettingsCard>
                 <p className="muted" data-testid="assistant-models-note">
-                  Chat and the MCP and Skill assistants run on {connectionLabel(defaultConn)}, the default connection. Setup uses each project's connection.
+                  Chat and helpers run on {defaultConnLabel}, the default provider. Setup uses each project's provider.
                 </p>
               </SettingsGroup>
               <SettingsGroup title="New projects (advanced)">
@@ -509,30 +722,31 @@ export default function AppSettingsView(): ReactElement {
                   <SettingRow
                     id="default-report-model-row"
                     title="Report starting tier"
-                    description="Used by the roles that report to the orchestrator."
+                    description="For roles that report to the orchestrator."
                     width="select"
                     control={modelSelect('Report starting tier', 'default-report-model-row', info.defaultReportModel, true, (defaultReportModel) => patch({ defaultReportModel }))}
                   />
                 </SettingsCard>
               </SettingsGroup>
-              <SettingsGroup title="Terminal">
-                <SettingsCard>
-                  <CliCommandRow />
-                </SettingsCard>
-              </SettingsGroup>
             </SettingsAdvanced>
           </>
         )}
-        {pane === 'connections' && (
+        {appPane === APPEARANCE_PANE && (
+          <>
+            <AppearanceSection appearance={appearance} onChange={(p) => patchAppearance(p)} />
+            <CanvasSection canvas={appearance.canvas} onChange={(canvas) => patchAppearance({}, canvas)} />
+          </>
+        )}
+        {appPane === 'connections' && (
           <>
             <ConnectionsPanel />
             <SettingsAdvanced paneKey="app-connections">
-              <SettingsSection id={APP_SETTINGS_SECTIONS.costs} title="Costs" description="Where cost estimates come from.">
+              <SettingsSection id={APP_SETTINGS_SECTIONS.costs} title="Costs">
                 <SettingsCard>
                   <SettingRow
                     id="community-prices-row"
                     title="Community price list"
-                    description="Fetches a public price list for models without a built-in price. Your prices below win."
+                    description="Fetches public prices for models with none built in. Your prices win."
                     control={
                       <Switch
                         checked={info.communityPrices !== false}
@@ -549,18 +763,15 @@ export default function AppSettingsView(): ReactElement {
             </SettingsAdvanced>
           </>
         )}
-        {pane === 'mcp-library' && (
-          <>
-            <ConnectorGallery />
-            <PresetsSection />
-            <McpLibrarySection />
-          </>
+        {appPane === 'mcp-library' && <ToolsPane />}
+        {appPane === 'skill-library' && <SkillLibrarySection />}
+        {appPane === 'kit' && <TemplatesSection />}
+        {appPane === 'kit' && <KitSection />}
+        {appPane === 'about' && appInfo && (
+          <UpdatesSection autoCheck={info.autoUpdateCheck !== false} onAutoCheckChange={(autoUpdateCheck) => patch({ autoUpdateCheck }, true)} />
         )}
-        {pane === 'skill-library' && <SkillLibrarySection />}
-        {pane === 'kit' && <TemplatesSection />}
-        {pane === 'kit' && <KitSection />}
-        {pane === 'about' && appInfo && (
-          <SettingsSection id={APP_SETTINGS_SECTIONS.about} title="About" testId="about-block">
+        {appPane === 'about' && appInfo && (
+          <SettingsSection id={APP_SETTINGS_SECTIONS.about} title="About OrgAI" testId="about-block">
             <SettingsCard>
               <dl className="about-list">
                 <dt>Version</dt>
@@ -609,17 +820,33 @@ export default function AppSettingsView(): ReactElement {
                   </Fragment>
                 ))}
               </dl>
-              <p className="about-ask">
-                <span className="muted">Not sure where something is?</span>{' '}
-                <Button size="sm" testId="ask-orgai-button" onClick={() => void askOrgAI()}>
-                  Ask OrgAI about itself
-                </Button>
-              </p>
             </SettingsCard>
           </SettingsSection>
         )}
-        {pane === 'about' && appInfo && (
-          <UpdatesSection autoCheck={info.autoUpdateCheck !== false} onAutoCheckChange={(autoUpdateCheck) => patch({ autoUpdateCheck }, true)} />
+        {appPane === 'about' && appInfo && (
+          <SettingsSection id="appsettings-section-help" title="Help" testId="about-help">
+            <SettingsCard>
+              <SettingRow
+                id="ask-orgai-row"
+                title="Ask how OrgAI works"
+                control={
+                  <Button size="sm" testId="ask-orgai-button" onClick={() => void askOrgAI()}>
+                    Ask OrgAI about itself
+                  </Button>
+                }
+              />
+              <SettingRow
+                id="shortcuts-row"
+                title="Keyboard shortcuts"
+                control={
+                  <Button size="sm" testId="about-shortcuts" onClick={openKeyboardShortcuts}>
+                    Show shortcuts
+                  </Button>
+                }
+              />
+              <SupportRows onError={setError} />
+            </SettingsCard>
+          </SettingsSection>
         )}
       </SettingsPage>
     </>

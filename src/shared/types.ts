@@ -603,6 +603,17 @@ export interface Role {
    * without a valid `mode` is dropped whole, an unknown `minTier` or `maxEffort` is dropped alone.
    */
   staffing?: RoleStaffing
+  /**
+   * UI overhaul ("How many at once"): most live agents of this role at a time, 1..ROLE_MAX_CONCURRENT_LIMIT. Missing =
+   * no per-role cap (the project's maxConcurrentSubagents still applies). Adapters refuse a spawn of the role beyond it.
+   * ProjectStore drops any other value on read and save.
+   */
+  maxConcurrent?: number
+  /**
+   * UI overhaul, engagements only: false = this role's agents get no engagement knowledge write tools (reads stay).
+   * Missing or true = today's behaviour. Ignored on code projects.
+   */
+  knowledgeWrite?: boolean
 }
 
 /**
@@ -628,6 +639,21 @@ export const PERMISSION_MODES: PermissionMode[] = PERMISSION_MODE_OPTIONS.map((o
 
 export function isPermissionMode(v: unknown): v is PermissionMode {
   return typeof v === 'string' && (PERMISSION_MODES as string[]).includes(v)
+}
+
+/**
+ * How much planning a team work run does before it executes (runs:start `planning`, RunSummary.planning). 'quick': the
+ * lead writes its plan with its first working calls (the default, and what an absent value means). 'thorough': the lead
+ * first investigates read-only, then writes a detailed plan (every step with after, paths and staff) and carries on.
+ * 'approve': as 'thorough', and the plan waits for the user's approval before any step starts. Not the permission mode
+ * 'plan' (which forbids changes for the whole run).
+ */
+export type PlanningMode = 'quick' | 'thorough' | 'approve'
+
+export const PLANNING_MODES: PlanningMode[] = ['quick', 'thorough', 'approve']
+
+export function isPlanningMode(v: unknown): v is PlanningMode {
+  return typeof v === 'string' && (PLANNING_MODES as string[]).includes(v)
 }
 
 /** Most extra folders a project may list in `Project.allowedDirectories`. */
@@ -787,6 +813,43 @@ export interface Project {
    * `reviewPolicyOf`. ProjectStore drops any other value on read and save.
    */
   reviewPolicy?: ReviewPolicy
+  /**
+   * UI overhaul, Limits: most estimated USD this project's runs (schedules included) may spend per local calendar day /
+   * calendar month. Missing = no cap. Finite > 0. Enforced by RunManager before start and while a run is live
+   * (`onSpendLimit`). Desktop projects:save only; team files never carry them.
+   */
+  maxDailyUsd?: number
+  maxMonthlyUsd?: number
+  /** What a live run does when a daily / monthly cap is reached. Missing = 'pause' (paused until the period resets; never auto-resumes). */
+  onSpendLimit?: 'pause' | 'stop'
+  /** Most agents one run may start in total (root excluded), 1..PROJECT_MAX_AGENTS_PER_RUN_LIMIT. Missing = no total cap. Adapters refuse spawns beyond it. */
+  maxAgentsPerRun?: number
+  /** Scheduled runs of this project may start while the plan window is at or above maxWindowShare. Missing = false (today: they are skipped as usage-limited). */
+  schedulesNearPlanLimit?: boolean
+  /** Code projects: the branch merges land on. Missing = the detected default branch (today's behaviour). Must name an existing local branch. */
+  mainBranch?: string
+  /**
+   * Code projects: run `testCommand` in the finished copy before an integration merges it; a failing command (non-zero
+   * exit or timeout) refuses the merge. Missing = false. Desktop projects:save only; team files never carry these.
+   */
+  requireTestsPass?: boolean
+  /** The shell command for requireTestsPass, at most PROJECT_TEST_COMMAND_MAX_CHARS, one line. */
+  testCommand?: string
+  /** Code projects: Maintenance removes finished copies (worktrees) that failed or were discarded after this many days (1..365). Missing = keep. */
+  keepFailedBranchesDays?: number
+  /**
+   * UI overhaul: automatic staffing must ask the user before it puts an assignment on a stronger tier than the
+   * role's own (an escalation). Missing = false (today: escalation within the role's bounds without asking).
+   * Desktop projects:save only (it can only lower spend, but it adds cards, so team files do not carry it).
+   */
+  askBeforeStrongerModel?: boolean
+  /**
+   * UI overhaul: name pattern for report branches OrgAI itself creates, e.g. 'orgai/{task}'. Placeholders: {task}
+   * (slug of the brief), {role} (role slug), {id} (short unique id, always appended when absent). Safe characters only
+   * (BRANCH_NAME_PATTERN_RE), at most BRANCH_NAME_PATTERN_MAX_CHARS, no '..', no leading '/' or '-', no '.lock'.
+   * Branches a provider SDK names itself (Claude worktree isolation) keep the SDK's names. Missing = today's names.
+   */
+  branchNamePattern?: string
   roles: Role[]
   /**
    * MCP servers this project's agents may use (mcp__<name>__* tools). Missing = none. Secret values are
@@ -1251,7 +1314,51 @@ export interface McpUpsertInput {
 export interface McpMutationResult {
   project: Project
   servers: McpServerInfo[]
+  /**
+   * Desktop app only (mcp:upsert, mcp:remove, mcp:linkLibrary, mcp:setProjectOverrides): what each live work run of the
+   * project did with the change (RunManager.applyProjectChange). Absent on other hosts and when no work run was live.
+   */
+  liveRuns?: LiveRunChange[]
 }
+
+/**
+ * What one live work run did with a change the user saved in the desktop app (projects:save, mcp:*, skills:*) or
+ * approved on another session's card for the same project (RunManager.applyProjectChange). Structured-clone safe.
+ * 'now': in effect for the run's next tool call. 'after-idle': in effect once the run's agents are idle and the session
+ * restarted (the run tells its orchestrator). 'next-run': what the change adds waits for the next run; `reason` says
+ * why and whether what it took away (a removal, a turn-off, an ungrant) already applies. 'pending': the run's session
+ * had not answered within LIVE_RUN_CHANGE_WAIT_MS; the change is still being applied and the run log says when it is in
+ * place (or, if the session then refuses it, that what it adds waits for the next run).
+ */
+export interface LiveRunChange {
+  runId: string
+  /** The run's title (or its prompt's first line), for the note. */
+  title: string
+  availability: 'now' | 'after-idle' | 'next-run' | 'pending'
+  /** With 'next-run': OrgAI's reason, one or two sentences. With 'now' / 'after-idle': what parts wait, when some do. */
+  reason?: string
+  /** Org chart roles this run could not take (they apply from the next run), with OrgAI's plain-language reason. */
+  deferred?: { name: string; reason: string }[]
+  /**
+   * Org chart roles this run took with a caveat, by their new name. A rename: "Renamed to <new>. This run keeps calling
+   * it <old slug> until the next run." (the run keeps the role's slug; agents and spawn names are keyed by it).
+   */
+  notes?: { name: string; note: string }[]
+  /**
+   * The role grants this change named for this run (role and item display names): `granted` false = the role no longer
+   * uses the item (in effect whenever the run took anything), true = it gains it (in effect per `availability`).
+   */
+  grants?: { role: string; item: string; kind: 'mcpServer' | 'skill'; granted: boolean }[]
+}
+
+/** What a host change touched (the `run.liveChange` event). */
+export type LiveChangeWhat = 'orgChart' | 'grants' | 'mcpServers' | 'skills'
+
+/**
+ * How long a desktop save waits for each live run's answer before it reports 'pending' (LiveRunChange). The handler's
+ * IPC reply waits this long at most (the runs are asked in parallel), so it stays short.
+ */
+export const LIVE_RUN_CHANGE_WAIT_MS = 2_000
 
 /** mcp:setSecret input. `value: null` deletes the stored value. Write-only: values are never read back. */
 export interface McpSecretInput {
@@ -1269,7 +1376,7 @@ export interface McpTestResult {
   /** Tool names the server reported (without the mcp__<name>__ prefix). */
   tools?: string[]
   /** The same tools with their descriptions (first 300 characters), in the server's order. */
-  toolDetails?: { name: string; description?: string }[]
+  toolDetails?: { name: string; description?: string; readOnly?: boolean; destructive?: boolean }[]
   error?: string
   /** Last lines the stdio server wrote to stderr (secret values redacted), on failure. */
   stderr?: string
@@ -1445,6 +1552,8 @@ export interface SkillMutationResult {
    * asks before removing from SkillInfo.grantedTo.
    */
   rolesUpdated?: { roleId: string; roleName: string }[]
+  /** Desktop app only (skills:create / update / remove / linkLibrary): see McpMutationResult.liveRuns. */
+  liveRuns?: LiveRunChange[]
 }
 
 /** The repository folders the skill import reads, in this order. Each holds `<name>/SKILL.md` folders. */
@@ -1855,8 +1964,8 @@ export type CanvasEdgeStyle = 'curved' | 'orthogonal' | 'straight'
 export const CANVAS_EDGE_STYLES: readonly CanvasEdgeStyle[] = ['curved', 'orthogonal', 'straight']
 
 /** Presentation is independent of the saved graph layout, pattern and node preferences. */
-export type CanvasPresentation = 'graph' | 'pocket-office'
-export const CANVAS_PRESENTATIONS: readonly CanvasPresentation[] = ['graph', 'pocket-office']
+export type CanvasPresentation = 'graph' | 'pocket-office' | 'factory-floor'
+export const CANVAS_PRESENTATIONS: readonly CanvasPresentation[] = ['graph', 'pocket-office', 'factory-floor']
 export type CanvasScenePalette = 'color' | 'neutral' | 'green'
 export const CANVAS_SCENE_PALETTES: readonly CanvasScenePalette[] = ['color', 'neutral', 'green']
 
@@ -1883,6 +1992,18 @@ export interface AppearanceSettings {
   }
   /** 'system' honours prefers-reduced-motion; 'on' always reduces motion. */
   reduceMotion: 'system' | 'on'
+  /** UI overhaul: true = no motion at all (stronger than reduceMotion 'on'). Missing = false. Renderer-applied; main only normalizes. */
+  noMotion?: boolean
+  /** See-through glass panels. Missing = true (the overhaul's look). */
+  glass?: boolean
+  /** Missing = 'default'. */
+  textSize?: 'small' | 'default' | 'large'
+  /** Missing = 'comfortable'. */
+  density?: 'comfortable' | 'compact'
+  /** Activity dots beside projects in the sidebar. Missing = true. */
+  sidebarActivityDots?: boolean
+  /** Open an output in a side viewer beside the conversation (a display preference only). Missing = true. */
+  openOutputsBesideChat?: boolean
 }
 
 /** DEFAULT_APPEARANCE and normalizeAppearance guarantee the new fields; legacy input literals stay valid. */
@@ -1897,6 +2018,8 @@ export interface NormalizedAppearanceSettings extends AppearanceSettings {
 export interface AppSettings {
   /** Global pause of Schedules (kill switch): while true nothing fires and due slots are recorded as skipped. */
   schedulesPaused?: boolean
+  /** The person's own name, for the Dashboard greeting only. Absent = none. Normalised by cleanDisplayName. Never sent to a model. */
+  displayName?: string
   defaultPermissionMode: PermissionMode
   /** undefined = no cap. */
   defaultMaxBudgetUsd?: number
@@ -2004,7 +2127,46 @@ export interface AppSettings {
    * runs re-price on their next usage update); persisted runs keep the cost they were saved with.
    */
   modelPrices?: ModelPriceOverride[]
+  // ---- UI overhaul (General / Limits). All optional; store/settings.ts writes explicit values with these defaults. ----
+  /** Play a sound in the renderer when something needs the user. Default false. Main stores it only. */
+  playSound?: boolean
+  /**
+   * Warn at this percent (50..99) of a spending limit: RunManager emits one `run.spendWarning` per run and limit.
+   * null / missing = off (default: no new behaviour). The UI offers 80.
+   */
+  spendWarnPercent?: number | null
+  /** Start OrgAI at login (app.setLoginItemSettings). Default false. Applied on save; unsupported platforms ignore it. */
+  openAtLogin?: boolean
+  /** Closing the last window: 'quit' (default, today) or 'keepRunning' (hide it while runs or schedules are live; reopening the app shows it). */
+  closeBehavior?: 'quit' | 'keepRunning'
+  /** Keep the computer awake (powerSaveBlocker 'prevent-app-suspension') while any run is live. Default false. */
+  keepAwakeDuringRuns?: boolean
+  /** Per-event OS notifications under the master `notifications` switch. Missing = true. */
+  /**
+   * @deprecated A migration source only, no longer a switch: it seeds notifyApprovals / notifyQuestions / notifyTurnEnded /
+   * notifyUsageLimit when those are missing, and is written as their OR so an older build sharing the data folder behaves.
+   */
+  notifyNeedsMe?: boolean
+  /** An agent needs approval (permission, rules or MCP install request). */
+  notifyApprovals?: boolean
+  /** A question, proposal or review is waiting, or a plan blocked. */
+  notifyQuestions?: boolean
+  /** A turn finished and waits for the user's reply (the Architect waiting). */
+  notifyTurnEnded?: boolean
+  /** A run paused at a usage limit. */
+  notifyUsageLimit?: boolean
+  /** A run finished or a plan completed. */
+  notifyRunFinished?: boolean
+  /** A run failed. Missing falls back to notifyRunFinished. */
+  notifyRunFailed?: boolean
+  notifyScheduleFindings?: boolean
+  /** Renderer date format. Missing = 'd MMM yyyy'. Main stores it only. */
+  dateFormat?: DateFormatSetting
 }
+
+/** AppSettings.dateFormat choices. */
+export type DateFormatSetting = 'd MMM yyyy' | 'MMM d, yyyy' | 'yyyy-MM-dd'
+export const DATE_FORMAT_SETTINGS: readonly DateFormatSetting[] = ['d MMM yyyy', 'MMM d, yyyy', 'yyyy-MM-dd']
 
 /**
  * What settings:get, settings:set and the settings:changed push return: the settings plus read-only facts
@@ -2106,6 +2268,16 @@ export interface ProjectSetup {
 export interface OrgChartProposalPayload {
   roles: Role[]
   rationale: string
+  /**
+   * Set by RunManager only, on work runs whose session takes roster changes live: the run's own view of its roles
+   * (ctx.project.roles: running roles plus deferred new roles as they would join) when the card was created. The card
+   * diffs against it instead of the stored project, so everything approval applies to this run is shown as a change.
+   * Absent = diff against the stored project as before. RunManager overwrites or deletes any value in an incoming
+   * payload (an agent can never supply it); it is never saved into the project. Applying the card to the run follows the
+   * invariant in runtime/runRoster.ts: a field moves in the run's roles only if the card's value differs from this
+   * baseline's value for that role.
+   */
+  runBaseline?: Role[]
 }
 
 export interface SettingsProposalPayload {
@@ -2221,7 +2393,10 @@ interface ProposalBase {
    * When an approved proposal takes effect, set by the harness (runManager.ts proposalEffect) so the card can say so:
    * 'now' (the live run sees it from the next tool call), 'after-turn' (once the current turn ends and the session is
    * re-attached), 'next-run' (this run keeps its configuration). Work-run 'mcpServers' / 'skills' proposals:
-   * 'after-turn' on Claude and Codex, 'now' on the mock; everything else 'next-run'. Missing on older events.
+   * 'after-turn' on Claude and Codex, 'now' on the mock; work-run 'orgChart' proposals the same when the session takes
+   * roster changes live (RuntimeSession.liveRoster), else 'next-run'; everything else 'next-run'. Missing on older
+   * events. An 'orgChart' card's effect is an upper bound: roles the run cannot take are deferred to the next run
+   * (ProposalOutcome.roster.deferred).
    */
   effect?: ProposalEffect
   /** Card revision, set by RunManager when the card is created (1 for now). Decision calls may send expectedRevision. */
@@ -2265,7 +2440,16 @@ export type ProposalDecision =
  * not start until the user sets it in Settings.
  */
 export type ProposalOutcome =
-  | { behavior: 'approve'; waitingForSecrets?: string[] }
+  | {
+      behavior: 'approve'
+      waitingForSecrets?: string[]
+      /**
+       * Approved 'orgChart' proposals of a work run whose session takes roster changes live (RuntimeSession.liveRoster):
+       * what RunManager applied to the running run's roles (RunRosterChange). Absent everywhere else, and when nothing
+       * could be applied: the change then reaches the next run only. Set by RunManager only.
+       */
+      roster?: RunRosterChange
+    }
   | { behavior: 'revise'; feedback: string }
   | { behavior: 'decline'; note?: string }
 
@@ -2463,7 +2647,11 @@ export interface RunUsage {
   models: ModelUsageEntry[]
   /** Per role. */
   roles: RoleUsage[]
-  /** endedAt (or now while live) minus startedAt, ms. */
+  /**
+   * From startedAt to the run's effective end, ms. The effective end is endedAt (or now while live) minus the trailing quiet
+   * stretch (see trailingIdleMs). A usage without trailingIdleMs (saved before 2026-12-03 and not yet corrected) still runs to
+   * endedAt / now.
+   */
   wallMs: number
   turns: number
   toolCalls: number
@@ -2485,10 +2673,25 @@ export interface RunUsage {
   nudges: number
   /** Time with at least one decision card open (permission, question, proposal, rules, merge, MCP install), ms. */
   waitingMs: number
+  /**
+   * Decision cards opened in the run (permission, question, proposal, rules, merge, MCP install requests: the cards
+   * that open a waitingMs interval). Absent on runs recorded before this field existed; never 0 for an unknown count.
+   */
+  decisions?: number
   /** Time held on a usage limit (from the provider's limit report until the user's next send or the run's end), ms. */
   limitHoldMs: number
-  /** Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user), ms. */
+  /**
+   * Time the run spent in status 'idle' (the orchestrator's turn ended, waiting for the user) between turns, ms: only idle
+   * stretches that ended because work picked up again. The trailing stretch is not in it (trailingIdleMs).
+   */
   idleMs: number
+  /**
+   * The trailing quiet stretch left out of wallMs, idleMs, waitingMs and limitHoldMs, ms (finite, >= 0): the idle interval
+   * still open now, or closed only because the run ended or paused (End session, quit, finish). When work resumes it becomes
+   * ordinary idle time again. Present, even as 0, on every usage computed under this rule, so its presence marks a usage as
+   * already adjusted; absent on older stored usages (corrected from the record once: runUsage.adjustStoredUsage).
+   */
+  trailingIdleMs?: number
   /** See AgentUsage.legacy: computed from a record saved before usage tracking. */
   legacy?: true
   /** Skills loaded in the run (skill.used events), most loaded first. Missing = none (or a run before skills existed). */
@@ -2511,7 +2714,8 @@ export interface RunUsage {
  * Timing shape of a run that used reports (docs/design/orchestration-efficiency.md 4.2 and 7). Computed by runUsage.ts
  * from the agents' startedAt / endedAt. "Reports" here are the root's DIRECT reports only (agents whose parentId is the
  * root agent's id), so a lead's own subtree is never double counted. Absent on a run where no direct report started
- * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs.
+ * and on runs saved before it existed. The lead's active time needs no field: it is wallMs - idleMs (both exclude the trailing quiet stretch,
+ * and tailMs / afterLastReportMs end where the run's effective end does, not at endedAt).
  */
 export interface RunEfficiency {
   /** Direct reports that started. */
@@ -2953,6 +3157,11 @@ export interface AgentInstance {
    * child session get the bridged role's connection. Missing on older records (= the run's connection).
    */
   connection?: ConnectionId
+  /**
+   * UI overhaul (Agent view): the brief the parent gave this agent at spawn (the spawn tool's prompt), at most
+   * AGENT_BRIEF_MAX_CHARS. Set by the adapter; absent for the root and on older records. Untrusted model text.
+   */
+  brief?: string
 }
 
 /** One agent-to-agent message (SendMessage), as drawn on the live canvas. */
@@ -3027,6 +3236,13 @@ export interface MergeReview {
   createdAt: number
   /** Card revision, set by RunManager when the card is created (1 for now). Decision calls may send expectedRevision. */
   revision?: number
+  /**
+   * UI overhaul: what main already knows about this branch, never inferred from agent text. tests: the
+   * Project.requireTestsPass gate's result for this copy ('unknown' when the gate is off or did not run). review:
+   * 'reported' when a report of a role this agent must report to (Role.requiredReports) delivered a receipt for it in
+   * the delegation ledger, 'none' when the ledger has none, 'unknown' when no ledger exists. Absent on older cards.
+   */
+  checks?: { tests: 'passed' | 'failed' | 'unknown'; testDetail?: string; review: 'reported' | 'none' | 'unknown' }
 }
 
 export type MergeDecision = { behavior: 'merge' } | { behavior: 'discard' } | { behavior: 'hold' }
@@ -3310,6 +3526,12 @@ export interface SwitchRunModelResult {
 }
 
 export interface RunSummary {
+  /**
+   * Set by an orgai host that shares its data folder with other orgai sessions (never stored): this run is live in
+   * another session, the process named here. It can be read from this session, about as fresh as its last save, and
+   * not changed; it is steered in the terminal that hosts it.
+   */
+  liveElsewhere?: { pid: number; cwd: string; command: string }
   /** Main-owned: the schedule that started this run, and its name then (section "Schedules"). Continuations do not carry them. */
   scheduleId?: string; scheduleName?: string
   /** Required-delegation outcome (delegation-enforcement spec 4.3). Set by RunManager once a ledger exists. */
@@ -3333,6 +3555,8 @@ export interface RunSummary {
   permissionMode?: PermissionMode
   /** True when permissionMode is the user's per-run choice (runs:start / runs:setPermissionMode), which continuations carry. */
   permissionModeChosen?: true
+  /** The user's planning choice for this run and its continuations (runs:start `planning`). Absent = 'quick'. Main-owned. */
+  planning?: PlanningMode
   /**
    * Live runs only: 'acceptEdits' while a session or project allow of an "accept edits" suggestion has the provider
    * session accepting edits past a narrower permissionMode. Show this as the mode in force while it is set. Never
@@ -3378,8 +3602,8 @@ export interface RunSummary {
    * (finished, error, paused). Structured-clone safe.
    */
   endedBy?: RunEndedBy
-  /** Only with endedBy 'app': what the run was doing when OrgAI cut it. 'waiting': status idle or a decision card open (the user's turn). 'working': starting, running or stopping. Absent for a paused run. */
-  endedWhile?: 'working' | 'waiting'
+  /** Only with endedBy 'app': what the run was doing when OrgAI cut it. 'waiting': at least one decision card was open, or the plan was blocked. 'idle': status idle with no open decision (the turn ended, no reply required). 'working': starting, running or stopping. Absent for a paused run. Older records may hold 'waiting' for what is now 'idle'. */
+  endedWhile?: 'working' | 'waiting' | 'idle'
   /** Headless exec overrides (cli-spec 6.2). Host-set only, never from the renderer; RunStore rebuilds them on read and drops unknown keys or bad types. */
   overrides?: RunOverrides
   /** How a headless exec run ended. Host-set (RunManager.finalizeExecRun); RunStore keeps only EXEC_OUTCOMES values on read. */
@@ -3413,6 +3637,21 @@ export interface RunSummary {
   buildWorkspace?: string
   /** Work runs of a real project started with StartRunInput.team 'single' (RunTeam). Kept by continuations and auto-resume. */
   team?: RunTeam
+  /**
+   * UI overhaul (RunHold): why the run stopped and is waiting on the user, when main knows (budget, spend limit,
+   * provider error, failed agent, blocked plan). A usage-limit pause also reads status 'paused' + pausedUntil. Main-owned,
+   * set when the run stops, cleared when it continues; `run.hold` events carry changes. Absent = no hold.
+   */
+  hold?: RunHold
+  /** UI overhaul: roles left out of this run by StartRunInput.excludeRoleIds (continuations keep it). Main-owned. */
+  excludedRoleIds?: string[]
+  /** UI overhaul: the run's own per-run cap from StartRunInput.maxBudgetUsd / runActions.addBudget (USD, already min'd with the project cap). Main-owned. */
+  runBudgetUsd?: number
+  /**
+   * UI overhaul (RunHold "Trying again"): the provider retry in progress, from the adapter's `provider.retry` events.
+   * Cleared on the next successful answer and at run end. Main-owned; live runs only.
+   */
+  providerRetry?: { attempt: number; nextTryAt?: number; since: number; connection?: ConnectionId }
 }
 
 /**
@@ -3478,6 +3717,14 @@ export interface RunPlan {
   /** How many times the harness re-engaged the orchestrator automatically in this run. */
   autoContinues: number
   updatedAt: number
+  /**
+   * Plan first ('approve', RunSummary.planning): epoch ms at which the user approved this plan on its plan card. Main
+   * stamps it when the user approves through RuntimeContext.approvePlan (set_plan, or an update_plan call that adds steps
+   * or changes a step's staff). It is kept while the goal and each step's id, title and staff are unchanged
+   * (sameApprovedPlan in continuation.ts); any other write drops it and no write can introduce one. Only 'approve' runs
+   * read it. Main-owned; absent in every other mode.
+   */
+  approvedAt?: number
 }
 
 /** Automatic continues per run when a project sets none. */
@@ -3631,6 +3878,47 @@ export interface RunRecord {
    * continuation (its agents are new). RunManager cleans a stored value on read (`cleanRunStaffing`).
    */
   staffing?: RunStaffing
+  /**
+   * Work runs whose roles changed mid-run through an approved org chart (propose_org_change): the run's roster as
+   * RunManager last applied it, display fields only, removed roles kept with `removed: true` so agents that started on
+   * them still show their name and colour. Set and replaced by the `run.roster` event. Absent = the run's roles are the
+   * ones it started with (every run before this field existed, and every run without a mid-run org change): readers
+   * fall back to the project's roles as before. Persisted with the record and restored on relaunch.
+   */
+  roster?: RunRosterRole[]
+}
+
+/**
+ * One role of a work run's live roster (RunRecord.roster, the `run.roster` event). Display fields only (no prompt,
+ * tools or grants); structured-clone safe.
+ */
+export interface RunRosterRole {
+  id: string
+  slug: string
+  name: string
+  color: string
+  /** Parent role id; null for the root. */
+  reportsTo: string | null
+  /** The role joined this run through an approved org change. */
+  added?: true
+  /**
+   * An approved org change removed the role from this run: no new agent of it starts, agents already running on it
+   * finish on their start-time definition. Kept so their nodes and history keep a name and colour.
+   */
+  removed?: true
+}
+
+/**
+ * What an approved org chart changed in a running work run (ProposalOutcome.roster, the `run.roster` event). Role
+ * ids. `changed` = any field other than the grants (mcpServers, skills) and the canvas position differs. `deferred`
+ * = roles of the approved chart RunManager did not apply to this run, with OrgAI's own reason (never agent text);
+ * they apply from the next run like any saved change.
+ */
+export interface RunRosterChange {
+  added: string[]
+  changed: string[]
+  removed: string[]
+  deferred: { id: string; name: string; reason: string }[]
 }
 
 export interface PermissionRequest {
@@ -3654,6 +3942,13 @@ export interface PermissionRequest {
    */
   referenceFolder?: string
   /**
+   * Set by an adapter when the provider's auto mode blocked this exact call and OrgAI asks the user instead
+   * (runtime/deniedCalls.ts). `reason` is OrgAI's own one-line wording with the provider's note quoted inside it:
+   * plain text, at most 400 characters. RunManager then offers only Allow once and Deny (maxScope 'once', no
+   * suggestions) and never counts the answer as a prior allow.
+   */
+  autoModeDenial?: { reason: string }
+  /**
    * Set by RunManager (never by an adapter; an adapter's value is dropped) on a Chat (quick) run started read-only
    * (`QuickRunInfo.allowEdits` false) when the call is an edit or a command (QUICK_WRITE_TOOLS: Edit, Write,
    * MultiEdit, NotebookEdit, Bash, PowerShell), so the card can say the chat started read-only. Nothing else about the
@@ -3663,7 +3958,7 @@ export interface PermissionRequest {
   /**
    * The widest scope an allow can have, set by RunManager (an adapter's value is dropped): 'session' on
    * trust-restricted runs (Chat runs and MCP build sessions: a 'project' answer is narrowed to 'session', nothing is
-   * saved), 'once' when `referenceFolder` is set. Absent = 'project' is possible. The card must not offer a scope
+   * saved), 'once' when `referenceFolder` or `autoModeDenial` is set. Absent = 'project' is possible. The card must not offer a scope
    * wider than this or claim a saved rule.
    */
   maxScope?: 'once' | 'session'
@@ -3676,6 +3971,13 @@ export interface PermissionRequest {
   workingFolderScratch?: true
   /** Card revision, set by RunManager when the card is created (1 for now). Decision calls may send expectedRevision. */
   revision?: number
+  /** UI overhaul: when the card was raised (epoch ms), set by RunManager. Absent on cards from before it existed. */
+  requestedAt?: number
+  /**
+   * UI overhaul ("You have allowed this N times"): how many earlier allows of the same tool and command shape this
+   * project recorded (the prompt-fatigue counters, docs/agent-notes/permissions.md). Absent = unknown; never 0 by guess.
+   */
+  priorAllows?: number
 }
 
 /**
@@ -3864,6 +4166,15 @@ export interface UsageStatus {
 // ---------- Run events (main -> renderer) ----------
 
 export type RunEvent =
+  /** UI overhaul, RunManager only (an adapter's is dropped): RunSummary.hold changed; null = cleared. */
+  | { type: 'run.hold'; runId: string; hold: RunHold | null }
+  /** UI overhaul, RunManager only: spending reached AppSettings.spendWarnPercent of a limit. Once per run and limit scope. */
+  | { type: 'run.spendWarning'; runId: string; warning: SpendWarning }
+  /**
+   * UI overhaul, adapters: the provider call failed and the SDK / app-server is retrying (attempt 1-based; nextTryAt when
+   * known). `ok: true` = an answer arrived after retries (clears RunSummary.providerRetry). Never carries provider text.
+   */
+  | { type: 'provider.retry'; runId: string; attempt: number; nextTryAt?: number; ok?: true }
   | { type: 'run.model'; runId: string; selection: { model: string; connection: ConnectionId } }
   /**
    * RunManager only (an adapter's is dropped): the run's permission mode fields after any change on a live run
@@ -3890,8 +4201,8 @@ export type RunEvent =
        * own. Adapters never set it. Structured-clone safe.
        */
       endedBy?: RunEndedBy
-      /** Only with endedBy 'app' (RunSummary.endedWhile): 'waiting' (idle or a card open) or 'working' when OrgAI cut it. */
-      endedWhile?: 'working' | 'waiting'
+      /** Only with endedBy 'app' (RunSummary.endedWhile): 'waiting' (a decision card open or the plan blocked), 'idle' (idle, no open decision) or 'working' when OrgAI cut it. */
+      endedWhile?: 'working' | 'waiting' | 'idle'
     }
   /**
    * A headless exec run reached its outcome (RunSummary.execOutcome). Emitted exactly once per run by
@@ -3905,6 +4216,21 @@ export type RunEvent =
   | { type: 'run.title'; runId: string; title: string }
   /** The required-delegation ledger changed (summary and per-agent display state). */
   | { type: 'run.delegation'; runId: string; summary: NonNullable<RunSummary['delegation']>; agents: Record<string, NonNullable<AgentInstance['delegation']>> }
+  /**
+   * RunManager only (an adapter's is dropped): an approved org chart changed this live work run's roles. `roster` is
+   * the whole roster after the change (replace RunRecord.roster with it); `change` says what moved. Emitted once per
+   * applied change, never for a change that applied nothing (everything deferred) and never on setup-like, assistant,
+   * quick or single-agent runs.
+   */
+  | { type: 'run.roster'; runId: string; roster: RunRosterRole[]; change: RunRosterChange }
+  /**
+   * RunManager only (an adapter's is dropped; desktop host only, RunManagerOptions.liveHostChanges): a change the user
+   * saved in the desktop app (projects:save, mcp:*, skills:*) or approved on another session's card reached this live
+   * work run (applyProjectChange). Emitted once per run per change, with the run log line; a 'pending' answer is followed
+   * by a second event with the final availability. Broadcast to the renderer only: not recorded in the run record and
+   * never sent to adapters. Names bounded. Structured-clone safe.
+   */
+  | { type: 'run.liveChange'; runId: string; projectId: string; source: 'user' | 'card'; what: LiveChangeWhat[]; change: LiveRunChange }
   /**
    * A run moved to another project (a quick run promoted with runs:promoteQuick). One event per moved run; from now
    * on runs:list(projectId) returns it and RunSummary.projectId is `projectId`.
@@ -4260,6 +4586,13 @@ export interface AgentImportInput {
   choices?: AgentImportChoice[]
   /** Ignored by previewImport. applyImport takes AgentImportApplyInput, where it is required. */
   digest?: string
+  /**
+   * UI overhaul: read agent definitions from this folder instead of the project folder. Must be the path the same
+   * window last picked with importSources.pickAgentFolder (main refuses any other path).
+   */
+  sourcePath?: string
+  /** UI overhaul: import the roles of another stored OrgAI project (source 'orgai'). Exclusive with sourcePath. */
+  fromProjectId?: string
 }
 
 /** Most choices one preview or apply accepts; more are refused. */
@@ -4401,6 +4734,23 @@ export interface StartRunInput {
    * permissionModeChosen true.
    */
   permissionMode?: PermissionMode
+  /**
+   * UI overhaul, desktop only ("Who will work on it"): role ids left out of this run, each with every role below it.
+   * The root can never be excluded (refused). Unknown ids are refused. A required report left out shows as a delegation
+   * preflight warning, never silently waived. Recorded as RunSummary.excludedRoleIds.
+   */
+  excludeRoleIds?: string[]
+  /**
+   * UI overhaul, desktop only ("Spending limit for this run"): a per-run cap in USD (finite > 0). Only narrows: the run
+   * gets min(this, project.maxBudgetUsd). Recorded as RunSummary.runBudgetUsd.
+   */
+  maxBudgetUsd?: number
+  /**
+   * Desktop only (socket / inproc clients are refused). How much planning this run does before executing; see
+   * PlanningMode. Team work runs only: refused on setup-like runs, Chat (quick) runs and the single assistant.
+   * 'quick' is stored as absent. Recorded as RunSummary.planning.
+   */
+  planning?: PlanningMode
 }
 
 /**
@@ -4926,6 +5276,16 @@ export const TEAM_REVIEW_OPEN_THROTTLE_MS = 10 * 60_000
 /** Dismissals kept per project (oldest dropped). */
 export const TEAM_REVIEW_MAX_DISMISSED = 500
 
+/** Commits per local day for one stored code project, for the Dashboard chart. Read-only; structured-clone safe. */
+export interface ProjectCommitActivity {
+  projectId: string
+  /** false: no git repository, folder missing or not trusted, or git failed. `days` is then seven zeroes. */
+  available: boolean
+  /** Exactly 7 entries, oldest first, today last. `date` is the local day, YYYY-MM-DD. */
+  days: { date: string; commits: number }[]
+  total: number
+}
+
 export interface OrgAIApi {
   projects: {
     list(): Promise<Project[]>
@@ -4957,6 +5317,8 @@ export interface OrgAIApi {
     applyImport(input: AgentImportApplyInput): Promise<AgentImportApplyResult>
     /** Write the project's org chart to `<project>/.orgai/org.json` (no ids, positions, secrets or MCP specs). */
     exportOrg(projectId: string): Promise<OrgExportResult>
+    /** Commits per local day over the last 7 days, one entry per stored code project. Read-only, never rejects for git trouble (`available: false`). */
+    commitActivity(): Promise<ProjectCommitActivity[]>
   }
   connections: {
     /** Every connection record (CONNECTION_IDS order) with its live status. */
@@ -5371,6 +5733,10 @@ export interface OrgTemplateInfo {
   /** Epoch ms. */
   createdAt: number
   updatedAt: number
+  /** UI overhaul: one of the app's own starting charts (the default code chart and the neutral engagement chart). Read-only: duplicate it to change it; remove refuses. Ids start 'builtin:'. */
+  builtIn?: true
+  /** UI overhaul: times this template was applied, counted from when counting started. Missing = unknown (never shown as 0). */
+  appliedCount?: number
 }
 
 /** Most role names kept on an OrgTemplateInfo. */
@@ -6213,6 +6579,8 @@ export const IPC = {
   projectsPreviewImport: 'projects:previewImport',
   projectsApplyImport: 'projects:applyImport',
   projectsExportOrg: 'projects:exportOrg',
+  /** No arguments -> ProjectCommitActivity[] (desktop only, read-only). */
+  projectsCommitActivity: 'projects:commitActivity',
   draftOrgChart: 'draft:orgChart',
   runsStart: 'runs:start',
   runsSend: 'runs:send',
@@ -6824,6 +7192,12 @@ export interface DaemonInfo {
   appVersion?: string
   /** The owning process's cwd at boot (written by the orgai CLI; absent for older records and the desktop). */
   ownerCwd?: string
+  /**
+   * An orgai that shares its data folder with other orgai sessions (src/main/host/sessions.ts): a starting orgai that
+   * finds this record live joins the folder instead of being refused. An orgai from before sessions never writes it
+   * and never reads it, so it still sees one running host and refuses, which keeps it off a folder it would damage.
+   */
+  sessions?: true
   /** Set when the record said hostKind 'node' (a background host of an older version, read as 'inproc'). Never written. */
   legacyKind?: 'node'
 }
@@ -6914,6 +7288,8 @@ export type HostRpcErrorCode =
   | 'too_many_connections'
   /** More than RPC_MAX_INFLIGHT_PER_SOCKET requests in flight on one socket. */
   | 'too_many_requests'
+  /** The project or run the request names is open in another orgai session on this data folder (src/main/host/sessions.ts). */
+  | 'session_busy'
 
 /** The `data` of a JSON-RPC error answered by the host. */
 export interface HostRpcError {
@@ -8517,7 +8893,10 @@ export const OUTPUT_VERSIONS_MAX = 100
 export const OUTPUT_VERSIONS_BYTES_MAX = 500 * 1024 * 1024
 /** OutputVersion.label length (a user name for a version; a named version is never pruned). */
 export const OUTPUT_VERSION_LABEL_MAX_CHARS = 60
-/** OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). */
+/**
+ * OutputNote.text length (1..this), no hidden characters (prose: line breaks allowed). A note whose anchor is not
+ * 'whole' may have empty text (a mark with no comment); a 'whole' note needs 1..this.
+ */
 export const OUTPUT_NOTE_TEXT_MAX = 2000
 /** Notes per output (all versions together). */
 export const OUTPUT_NOTES_MAX = 500
@@ -8525,6 +8904,13 @@ export const OUTPUT_NOTES_MAX = 500
 export const OUTPUT_NOTE_QUOTE_MAX_CHARS = 400
 export const OUTPUT_NOTE_LABELS_MAX = 20
 export const OUTPUT_NOTE_LABEL_MAX_CHARS = 80
+/** Ink anchors (pen / highlighter drawn on a drawing kind): strokes per note (each at least 1 point) and points per note, all strokes together. Refused past them. */
+export const OUTPUT_NOTE_INK_STROKES_MAX = 32
+export const OUTPUT_NOTE_INK_POINTS_MAX = 4096
+/** Ink point coordinates are clamped to 0..1 and rounded to this many decimals. */
+export const OUTPUT_NOTE_INK_DECIMALS = 4
+/** Kinds an ink anchor may sit on: drawings (slides, images, svg, diagrams). Never docx, sheets or text kinds. */
+export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'image', 'svg', 'mermaid']
 /** OutputReviseInput.instruction length, no hidden characters (prose). */
 export const OUTPUT_REVISE_TEXT_MAX = 4000
 /** Revision requests kept per output (oldest dropped). */
@@ -8602,6 +8988,12 @@ export type OutputNoteAnchor =
   /** A whole slide (1-based). */
   | { type: 'slide'; slide: number }
   | { type: 'whole' }
+  /**
+   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx). Each stroke is a
+   * list of [x, y] points, fractions 0..1 of the drawing (clamped, 4 decimals); at most OUTPUT_NOTE_INK_STROKES_MAX
+   * strokes and OUTPUT_NOTE_INK_POINTS_MAX points in all, each stroke at least 1 point. labels as for 'region'.
+   */
+  | { type: 'ink'; slide?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
 
 export type OutputNoteStatus = 'open' | 'resolved' | 'sent'
 
@@ -8611,6 +9003,7 @@ export interface OutputNote {
   outputId: string
   version: number
   anchor: OutputNoteAnchor
+  /** The user's comment; '' = a mark with no comment (only when the anchor is not 'whole'). */
   text: string
   status: OutputNoteStatus
   createdAt: number
@@ -9114,6 +9507,81 @@ export function outputKindForPath(path: string): OutputKind {
 /** Harness tool names. read_output (outputs 2) lets agents read an output's text and its open notes. */
 export const OUTPUT_TOOLS = { produce: 'produce_output', register: 'register_output', read: 'read_output' } as const
 
+/**
+ * read_document (harness tool; main process only, never IPC): one file inside the folders the calling agent may read, as
+ * fenced text. For files the provider's own Read refuses: xlsx / xlsm (tab-separated rows of one sheet, a row and column
+ * window), docx (Markdown-like text), pptx (per slide), and UTF-8 / UTF-16 text. Listed for every role on work, single
+ * and Chat runs, and absent on setup-like runs and build sessions; a role whose Role.tools lacks 'Read' is refused at
+ * call time. Everything else is refused with a sentence that names the detected type. Module: src/main/runtime/documentAccess.ts (path safety) and src/main/outputs/readDocument.ts
+ * (formats, through the outputs preview pipeline).
+ */
+export const READ_DOCUMENT_TOOL = 'read_document'
+/** UTF-8 bytes of file text in one read_document result at most; more is cut and marked truncated. */
+export const READ_DOCUMENT_MAX_BYTES = 96 * 1024
+/** Sheet rows one read_document call returns when `rows` is not given. */
+export const READ_DOCUMENT_ROWS_DEFAULT = 200
+/** Sheet rows one read_document call returns at most (`rows`). */
+export const READ_DOCUMENT_ROWS_MAX = 1000
+/** Sheet columns one read_document call returns at most (`columns`, also the default). */
+export const READ_DOCUMENT_COLUMNS_MAX = 128
+/** Longest `path` argument read_document accepts, in characters. */
+export const READ_DOCUMENT_PATH_MAX_CHARS = 1024
+
+/**
+ * edit_document (harness tool; main process only, never IPC): change an existing .xlsx, .docx or .pptx file in place.
+ * `operations` apply in order, all or nothing; the file is replaced atomically. Same runs as produce_output (work and
+ * single runs; never setup-like, build-session, bare or trust-restricted runs); the caller's role needs Edit or Write.
+ * An indexed output gets a new version (source 'agent', `output.versioned`). Modules: src/main/runtime/documentEdit.ts
+ * (access and orchestration), src/main/outputs/editXlsx.ts, editDocx.ts, editPptx.ts (formats), editFormula.ts.
+ */
+export const EDIT_DOCUMENT_TOOL = 'edit_document'
+/** Operations in one call at most. */
+export const EDIT_DOCUMENT_OPERATIONS_MAX = 50
+/** Cells written by one call at most (set_cells and append_rows together). */
+export const EDIT_DOCUMENT_CELLS_MAX = 100_000
+/** One find / replace / heading / notes string at most, in characters. */
+export const EDIT_DOCUMENT_TEXT_MAX_CHARS = 32 * 1024
+/** Markdown of one append_markdown / insert_markdown_after_heading at most, in UTF-8 bytes. */
+export const EDIT_DOCUMENT_MARKDOWN_MAX_BYTES = 256 * 1024
+/** A formula at most, in characters (Excel's own limit). */
+export const EDIT_DOCUMENT_FORMULA_MAX_CHARS = 8192
+/** Replacements one replace_text may make at most (more refuses the call). */
+export const EDIT_DOCUMENT_REPLACEMENTS_MAX = 10_000
+
+/** A cell edit_document writes: a string is always text (never a formula); a formula only through `{ formula }` (no leading '='). */
+export type DocumentEditCell = string | number | boolean | null | { formula: string }
+
+/**
+ * One edit_document operation. Each format takes its own ops; `replace_text` works on docx and pptx (pptx: `slide`
+ * limits it to one 1-based slide). Cell references are A1 style ("B2"); `range` is "B2" or "B2:D9"; `column` is a
+ * letter ("C") or a 1-based number. Sheets are named exactly.
+ */
+export type DocumentEditOperation =
+  // xlsx
+  | { op: 'set_cells'; sheet: string; start: string; values: DocumentEditCell[][] }
+  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][] }
+  | { op: 'add_sheet'; name: string; index?: number }
+  | { op: 'rename_sheet'; sheet: string; name: string }
+  | { op: 'delete_sheet'; sheet: string }
+  | { op: 'set_number_format'; sheet: string; range: string; format: string }
+  | { op: 'set_column_width'; sheet: string; column: string | number; width: number }
+  // docx and pptx
+  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number }
+  // docx
+  | { op: 'append_markdown'; markdown: string }
+  | { op: 'insert_markdown_after_heading'; heading: string; markdown: string; occurrence?: number }
+  // pptx
+  | { op: 'append_slides'; slides: SlideInput[] }
+  | { op: 'delete_slide'; slide: number }
+  | { op: 'set_notes'; slide: number; notes: string }
+
+export type DocumentEditOpName = DocumentEditOperation['op']
+export const DOCUMENT_EDIT_OPS: Record<'xlsx' | 'docx' | 'pptx', readonly DocumentEditOpName[]> = {
+  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width'],
+  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading'],
+  pptx: ['replace_text', 'append_slides', 'delete_slide', 'set_notes']
+}
+
 /** read_output input (RuntimeContext.outputs.read). */
 export interface OutputReadInput {
   action: 'list' | 'read' | 'notes'
@@ -9427,6 +9895,9 @@ export type EvolutionFindingKind =
   | 'skill_crystallization'
   | 'prompt_deflation'
   | 'ceremonial_layer'
+  | 'orchestrator_polling'
+  | 'spawner_step_work'
+  | 'unused_role'
 
 /** Fitness of a window of finished work runs. Rates are 0..1; medians are 0 when no run carried the figure. */
 export interface EvolutionMetrics {
@@ -9822,4 +10293,450 @@ export interface OrgAIApi {
     openReleasePage(): Promise<void>
   }
   onUpdatesChanged(cb: (state: UpdateState) => void): () => void
+}
+
+// ---- To-dos (docs/design/todos.md; pure helpers in ./todos.ts) ----
+
+/** Which list an item is on: one per stored project (engagement or code), one for Chat. */
+export type TodoScope = { kind: 'project'; projectId: string } | { kind: 'chat' }
+export type TodoStatus = 'open' | 'done'
+
+export interface TodoItem {
+  /** 'todo_<hex>', main-owned. */
+  id: string
+  scope: TodoScope
+  /** 1..TODO_TITLE_MAX_CHARS, one line, no hidden characters. */
+  title: string
+  /** Optional context, up to TODO_DETAIL_MAX_CHARS, no hidden characters. */
+  detail?: string
+  status: TodoStatus
+  // ---- main-owned from here on; ignored on save ----
+  createdAt: number
+  updatedAt: number
+  doneAt?: number
+  createdBy: 'user' | 'agent'
+  /** Who last changed title / detail. An agent never rewrites an item the user wrote or edited. */
+  editedBy: 'user' | 'agent'
+  /** Who set the current status. */
+  statusBy: 'user' | 'agent'
+  /** Filled by main for agent-created items: the conversation it came from. */
+  source?: { runId: string; agentId?: string; roleName?: string }
+  /** Runs the user started from this item, newest first, at most TODO_STARTED_RUNS_MAX. */
+  startedRunIds?: string[]
+}
+
+/** todos:save input. No id = create (scope required). With id: only the given fields change. */
+export interface TodoSaveInput {
+  id?: string
+  scope: TodoScope
+  title?: string
+  /** null clears it. */
+  detail?: string | null
+  status?: TodoStatus
+  /** Refuse when the stored item changed since it was loaded. */
+  expectedUpdatedAt?: number
+}
+
+/** Push on TODOS_IPC.todosChanged (every window). */
+export interface TodosChangedEvent {
+  scope: TodoScope
+  ids: string[]
+  removed?: string[]
+}
+
+export const TODOS_MAX_PER_SCOPE = 200
+export const TODO_TITLE_MAX_CHARS = 200
+export const TODO_DETAIL_MAX_CHARS = 2000
+export const TODO_STARTED_RUNS_MAX = 10
+/** Agent writes (add, complete, reopen, update) one run may make. */
+export const TODO_RUN_WRITES_MAX = 30
+/** Items one tool call returns. */
+export const TODO_TOOL_LIST_MAX = 50
+
+/**
+ * Harness tool name (harnessTools.ts). One tool with `action: 'list' | 'add' | 'complete' | 'reopen' | 'update'`;
+ * agents never remove items.
+ */
+export const TODO_TOOL = 'todo_list'
+
+/** Channels of this section. Not spread into IPC; registered in the host dispatcher. */
+export const TODOS_IPC = {
+  /** (TodoScope) -> TodoItem[], open first then done, newest first. Scope read. */
+  todosList: 'todos:list',
+  /** (TodoSaveInput) -> TodoItem. Scope configure. */
+  todosSave: 'todos:save',
+  /** ({ scope, id }) -> void. Scope configure. */
+  todosRemove: 'todos:remove',
+  /** (TodoScope) -> number of done items removed. Scope configure. */
+  todosClearDone: 'todos:clearDone',
+  /** ({ scope, id, runId }) -> TodoItem; records a run the user started from the item. Scope operate. */
+  todosLinkRun: 'todos:linkRun',
+  /** main -> renderer push carrying TodosChangedEvent (every window). */
+  todosChanged: 'todos:changed'
+} as const
+
+/** window.orgai additions of this section (declaration-merged into OrgAIApi). */
+export interface OrgAIApi {
+  todos: {
+    list(scope: TodoScope): Promise<TodoItem[]>
+    save(input: TodoSaveInput): Promise<TodoItem>
+    remove(input: { scope: TodoScope; id: string }): Promise<void>
+    clearDone(scope: TodoScope): Promise<number>
+    linkRun(input: { scope: TodoScope; id: string; runId: string }): Promise<TodoItem>
+  }
+  onTodosChanged(cb: (event: TodosChangedEvent) => void): () => void
+}
+
+// ---------- UI overhaul runtime support (docs/design/ui-overhaul/impl-runtime.md) ----------
+//
+// Data and actions the overhaul boards draw that the app did not have. Every figure comes from recorded data (run
+// history, schedule history, the price book, git); "no basis" is an explicit null / 'none', never an invented number.
+// Every channel here is desktop-only (registered by main/overhaulIpc.ts with the app-window check, never on the host
+// dispatcher, the socket or the CLI). Run actions are explicit user actions and go through the existing enforcement in
+// RunManager (budget caps, permission modes, required delegation, merge review); nothing here widens a cap or waives a
+// gate silently. Everything is structured-clone safe.
+
+/** Largest Role.maxConcurrent. */
+export const ROLE_MAX_CONCURRENT_LIMIT = 8
+/** Largest Project.maxAgentsPerRun. */
+export const PROJECT_MAX_AGENTS_PER_RUN_LIMIT = 500
+/** Longest Project.testCommand. */
+export const PROJECT_TEST_COMMAND_MAX_CHARS = 500
+/** Longest AgentInstance.brief kept. */
+export const AGENT_BRIEF_MAX_CHARS = 8000
+/** Largest single runActions.addBudget amount (USD). */
+export const RUN_ADD_BUDGET_MAX_USD = 1000
+/** Longest runActions.messageAgent text. */
+export const AGENT_MESSAGE_MAX_CHARS = 8000
+
+// ---- Run holds (RunHold board) ----
+
+/**
+ * Why a run is waiting on the user. 'budget': the run's own cap (project.maxBudgetUsd, a per-run cap or the
+ * conversation budget) is spent. 'spend-limit': the project's daily or monthly cap. 'usage-limit': the provider plan
+ * window (status 'paused'). 'provider': the provider could not be reached or answered with an error. 'agent-failed':
+ * an agent failed and the plan is blocked on it. 'plan-blocked': the orchestrator marked the plan blocked on a decision.
+ */
+export type RunHoldKind = 'budget' | 'spend-limit' | 'usage-limit' | 'provider' | 'agent-failed' | 'plan-blocked'
+
+/**
+ * Actions main accepts for a hold right now. 'addBudget': runActions.addBudget. 'resume': runs.resumeNow (a paused
+ * run). 'retry': runActions.retry (continue the run with the harness's resume message). 'switchModel': runs.switchModel
+ * (on an ended run it is saved for the next continuation; then retry). 'skipReview': runActions.skipReview. 'end':
+ * runs.stop on a live run (an ended run is already ended; the UI only leaves).
+ */
+export type RunHoldAction = 'addBudget' | 'resume' | 'retry' | 'switchModel' | 'skipReview' | 'end'
+
+export interface RunHold {
+  kind: RunHoldKind
+  /** When the hold began, epoch ms. */
+  since: number
+  /** One plain OrgAI-written sentence (never a raw provider message). */
+  reason: string
+  /**
+   * 'budget' and 'spend-limit': which limit, what it is and what was spent (estimated USD). `unpriced: true` ('budget' only):
+   * the run did not use up the limit; part of its cost has no known price, so the limit could not be enforced and the run
+   * stopped (`spentUsd` is the known part only). Absent on every other hold.
+   */
+  budget?: { scope: 'run' | 'conversation' | 'day' | 'month'; limitUsd: number; spentUsd: number; resetsAt?: number; unpriced?: true }
+  /** 'provider': the connection and the last error in OrgAI's words. */
+  provider?: { connection?: ConnectionId; error?: string; lastOkAt?: number; tries?: number }
+  /** 'agent-failed': the agent that failed. */
+  failed?: { agentId: string; roleId?: string | null; name?: string; costUsd?: number }
+  /** 'plan-blocked': what the orchestrator said must be decided, and the blocked steps. */
+  plan?: { blockedReason?: string; blockedStepIds?: string[] }
+  actions: RunHoldAction[]
+}
+
+/** run.spendWarning payload. */
+export interface SpendWarning {
+  scope: 'run' | 'conversation' | 'day' | 'month'
+  limitUsd: number
+  spentUsd: number
+  /** AppSettings.spendWarnPercent in force. */
+  percent: number
+  at: number
+}
+
+/**
+ * runActions.addBudget: continue an ended run held on 'budget' with `addUsd` more as the new run's own cap
+ * (0 < addUsd <= RUN_ADD_BUDGET_MAX_USD). It never exceeds the project's per-run cap (project.maxBudgetUsd) or the
+ * remaining daily / monthly cap: main refuses with a plain reason saying which limit to change in Settings instead.
+ * A conversation budget (model handoff) is raised by addUsd for this chain only. Returns the continuation.
+ */
+export interface AddRunBudgetInput {
+  runId: string
+  addUsd: number
+  /** The message the continuation starts with. Missing = the harness's resume message. */
+  text?: string
+}
+
+/** runActions.retry: continue an ended run (error / stopped / held) with `text` or the harness's resume message. */
+export interface RetryRunInput {
+  runId: string
+  text?: string
+}
+
+/**
+ * runActions.skipReview: the user tells a live run's orchestrator, in a fixed harness-written sentence plus the
+ * user's optional note, to go ahead without the review step for the current change. Delivered like the user's own
+ * message (runs.send), logged in the run log as the user's decision. It does not change the required-delegation
+ * ledger, the review policy or merge review: a strict run still records the missing review, and a merge still asks.
+ */
+export interface SkipReviewInput {
+  runId: string
+  note?: string
+}
+
+/**
+ * runActions.messageAgent: a message for one agent of a live run. Delivered to the run's orchestrator, addressed to
+ * the agent ("The Orchestrator is told too"); the orchestrator relays it. Same gates as runs.send.
+ */
+export interface MessageAgentInput {
+  runId: string
+  agentId: string
+  text: string
+}
+
+/**
+ * runActions.retryAgent: the user asks a live run's orchestrator to give a failed or stopped agent's task to a new agent
+ * of the same role, optionally on `tier`. Delivered through send() as the user's instruction; staffing still clamps the
+ * tier to the role's bounds (runtime/staffing.ts), so this never exceeds what the role allows.
+ */
+export interface RetryAgentInput {
+  runId: string
+  agentId: string
+  tier?: ModelTier
+}
+
+/** maintenanceExtra.finishedCopiesSize: removable finished copies (pending worktrees) and their size on disk. */
+export interface FinishedCopiesSize {
+  count: number
+  /** Bytes of regular files (symlinks not followed, each copy's .git link skipped). */
+  bytes: number
+  /** The walk hit FINISHED_COPIES_WALK_MAX_ENTRIES; bytes is a lower bound. */
+  truncated: boolean
+}
+export const FINISHED_COPIES_WALK_MAX_ENTRIES = 200_000
+
+/**
+ * maintenanceExtra.deleteBranch: delete a report branch (and its finished copy) through the existing worktree
+ * maintenance checks. Desktop only; refused for the current branch, the default / main branch, a branch a live run
+ * uses, and any branch that is not an OrgAI report branch. The renderer confirms naming the branch first.
+ */
+export interface DeleteBranchInput {
+  projectId: string
+  branch: string
+}
+
+export const BRANCH_NAME_PATTERN_MAX_CHARS = 80
+/** Allowed characters of Project.branchNamePattern (placeholders included). */
+export const BRANCH_NAME_PATTERN_RE = /^[A-Za-z0-9._\-/{}]+$/
+
+/** runActions.stopAgent result. stopped false: the adapter cannot stop one agent (reason says so) or it already ended. */
+export interface StopAgentResult {
+  stopped: boolean
+  reason?: string
+}
+
+// ---- Estimates and spend (NewRun, Schedules, Limits, ProjectHome) ----
+
+/** runInsights.estimate input. */
+export interface RunEstimateQuery {
+  projectId: string
+  /** 'single' = one assistant; missing = the team. Only runs started the same way are comparable. */
+  team?: RunTeam
+  /** Roles the user turned off (StartRunInput.excludeRoleIds). Recorded runs with the same exclusions are preferred. */
+  excludeRoleIds?: string[]
+}
+
+/** Low / middle / high of comparable recorded runs (25th, 50th, 75th percentile; min / max below 5 runs). */
+export interface EstimateRange {
+  low: number
+  median: number
+  high: number
+}
+
+/**
+ * runInsights.estimate result. basis 'history': at least RUN_ESTIMATE_MIN_SAMPLES comparable finished runs of this
+ * project (same kind and team mode, cost known, newest RUN_ESTIMATE_MAX_SAMPLES within RUN_ESTIMATE_WINDOW_DAYS).
+ * 'none': too few, and every figure is null. Never a guess.
+ */
+export interface RunEstimate {
+  basis: 'history' | 'none'
+  sampleRuns: number
+  costUsd: EstimateRange | null
+  minutes: EstimateRange | null
+  /** One plain sentence: what the figures come from, or why there are none. */
+  note: string
+}
+export const RUN_ESTIMATE_MIN_SAMPLES = 3
+export const RUN_ESTIMATE_MAX_SAMPLES = 20
+export const RUN_ESTIMATE_WINDOW_DAYS = 90
+
+/** One schedule's cost figures (runInsights.scheduleCosts). */
+export interface ScheduleCost {
+  scheduleId: string
+  /** Median known cost of its recent runs (newest up to SCHEDULE_COST_SAMPLES history entries with a cost); null = no basis. */
+  perRunUsd: number | null
+  sampleRuns: number
+  /** Slots in the next 7 days from its timing (0 when disabled or done); null when the timing cannot be counted. */
+  runsPerWeek: number | null
+  /** perRunUsd * runsPerWeek; null when either is unknown. */
+  weeklyUsd: number | null
+}
+export interface ScheduleCostReport {
+  schedules: ScheduleCost[]
+  /** Sum of the known weeklyUsd of enabled schedules; null when none is known. */
+  weeklyTotalUsd: number | null
+  /** Enabled schedules whose weekly figure is unknown (the total leaves them out; say so). */
+  unknownCount: number
+  generatedAt: number
+}
+export const SCHEDULE_COST_SAMPLES = 7
+
+/** A spend total over a period (projectSpend). unknownRuns: runs whose cost is unknown (not counted in spentUsd). */
+export interface ProjectSpendPeriod {
+  spentUsd: number
+  runs: number
+  unknownRuns: number
+  /** Period start and end (local calendar), epoch ms. */
+  from: number
+  until: number
+}
+
+/** runInsights.projectSpend result: this project's spend today and this month, its caps and a month projection. */
+export interface ProjectSpend {
+  projectId: string
+  day: ProjectSpendPeriod
+  month: ProjectSpendPeriod
+  maxDailyUsd?: number
+  maxMonthlyUsd?: number
+  /** month.spentUsd / elapsed days * days in month, once at least 3 days have passed and some spend is known; else null. */
+  monthProjectionUsd: number | null
+  generatedAt: number
+}
+
+// ---- Git (ProjectHome, Branches) ----
+
+export interface GitCommitInfo {
+  /** Short sha. */
+  sha: string
+  /** First line, at most 200 characters. Untrusted repository text. */
+  subject: string
+  /** Author time, epoch ms. */
+  at: number
+  additions?: number
+  deletions?: number
+}
+
+/** gitInfo.summary result for a stored code project (null when not a git repository or git is missing). Read-only git. */
+export interface GitSummary {
+  /** Checked-out branch; null when detached. */
+  branch: string | null
+  /** Project.mainBranch, else the detected default branch; null when none could be found. */
+  defaultBranch: string | null
+  /** Changed (modified, added, deleted, untracked) files in the working tree. */
+  dirtyFiles: number
+  /** Newest commits of the default branch, newest first, at most GIT_RECENT_COMMITS_MAX, with --shortstat counts. */
+  recentCommits: GitCommitInfo[]
+  /** Local branches not merged into the default branch, and the age of the oldest one's tip. */
+  unmergedBranches: { count: number; oldestAgeMs?: number }
+  /** Ahead / behind the upstream of the default branch, when it has one. */
+  upstream?: { ahead: number; behind: number }
+  generatedAt: number
+}
+export const GIT_RECENT_COMMITS_MAX = 10
+
+// ---- About ----
+
+/** about.supportDetails: version, platform and provider connection states, no project names, paths or content. */
+export interface SupportDetails {
+  text: string
+}
+
+// ---- Channels and API ----
+
+/** Channels of this section. Desktop-only: registered by main/overhaulIpc.ts, never on the host dispatcher. */
+export const OVERHAUL_IPC = {
+  runsEstimate: 'runs:estimate',
+  schedulesCosts: 'schedules:costs',
+  schedulesPeekHistory: 'schedules:peekHistory',
+  projectsSpend: 'projects:spend',
+  runsHold: 'runs:hold',
+  runsAddBudget: 'runs:addBudget',
+  runsRetry: 'runs:retry',
+  runsSkipReview: 'runs:skipReview',
+  runsMessageAgent: 'runs:messageAgent',
+  runsStopAgent: 'runs:stopAgent',
+  gitSummary: 'projects:gitSummary',
+  gitBranches: 'projects:gitBranches',
+  pickAgentFolder: 'projects:pickAgentFolder',
+  templatesDuplicate: 'templates:duplicate',
+  aboutSupportDetails: 'app:supportDetails',
+  aboutReportProblem: 'app:reportProblem',
+  aboutOpenLicences: 'app:openLicences',
+  runsRetryAgent: 'runs:retryAgent',
+  skillsDuplicate: 'skills:duplicate',
+  skillsExport: 'skills:export',
+  maintFinishedCopiesSize: 'maintenance:finishedCopiesSize',
+  maintDeleteBranch: 'maintenance:deleteBranch'
+} as const
+
+/** window.orgai additions of this section (declaration-merged into OrgAIApi). */
+export interface OrgAIApi {
+  runInsights: {
+    /** Cost and time of a prospective run from this project's comparable recorded runs; basis 'none' = unknown. */
+    estimate(query: RunEstimateQuery): Promise<RunEstimate>
+    /** Per-schedule and weekly cost from schedule run history. */
+    scheduleCosts(): Promise<ScheduleCostReport>
+    /** A schedule's history, newest first (as schedules.history) WITHOUT clearing its unread count. */
+    scheduleHistory(scheduleId: string): Promise<ScheduleHistoryEntry[]>
+    /** Today's and this month's spend of a project, with its caps. */
+    projectSpend(projectId: string): Promise<ProjectSpend>
+  }
+  runActions: {
+    /** The run's hold (same as RunSummary.hold), or null. */
+    hold(runId: string): Promise<RunHold | null>
+    /** Continue a run held on its budget with more allowance (AddRunBudgetInput). Resolves to the continuation. */
+    addBudget(input: AddRunBudgetInput): Promise<RunSummary>
+    /** Continue an ended run (RetryRunInput). Resolves to the continuation. */
+    retry(input: RetryRunInput): Promise<RunSummary>
+    skipReview(input: SkipReviewInput): Promise<void>
+    messageAgent(input: MessageAgentInput): Promise<void>
+    stopAgent(input: { runId: string; agentId: string }): Promise<StopAgentResult>
+    /** Ask the orchestrator to redo a failed agent's task with a new agent (RetryAgentInput). */
+    retryAgent(input: RetryAgentInput): Promise<void>
+  }
+  skillsExtra: {
+    /** Copy a project skill as "<name> copy" in the same project (grants not copied). Resolves to the project's skills. */
+    duplicate(input: { projectId: string; skillId: string }): Promise<SkillInfo[]>
+    /** Save the skill folder to a folder the user picks in a dialog. Resolves to the written path, or null when cancelled. */
+    export(input: { projectId: string; skillId: string }): Promise<string | null>
+  }
+  maintenanceExtra: {
+    finishedCopiesSize(projectId: string): Promise<FinishedCopiesSize>
+    /** Resolves to the same result shape as maintenance.discardWorktree. */
+    deleteBranch(input: DeleteBranchInput): Promise<MaintenanceResult>
+  }
+  gitInfo: {
+    summary(projectId: string): Promise<GitSummary | null>
+    /** Local branch names (for Project.mainBranch), default first; [] when not a git repository. */
+    branches(projectId: string): Promise<string[]>
+  }
+  importSources: {
+    /** Folder picker for AgentImportInput.sourcePath; null when cancelled. */
+    pickAgentFolder(): Promise<string | null>
+  }
+  templatesExtra: {
+    /** Copy a template (built-in included) as a new saved one named "<name> copy". */
+    duplicate(templateId: string): Promise<OrgTemplateInfo>
+  }
+  about: {
+    supportDetails(): Promise<SupportDetails>
+    /** Opens a prefilled GitHub issue page in the browser (version and platform only). Nothing is sent by OrgAI. */
+    reportProblem(): Promise<void>
+    /** Opens the bundled third-party licences file. Resolves to '' or an error sentence. */
+    openLicences(): Promise<string>
+  }
 }

@@ -7,10 +7,11 @@ import { useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { externalAppName } from '../../lib/outputs'
 import { externalNotice } from '../../lib/outputVersions'
+import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 import { Button } from '../ui/Button'
 import '../../styles/outputs-versions.css'
 
-export const EXTERNAL_HINT_TEXT = 'Changes made outside OrgAI by a run are kept as versions too.'
+export const EXTERNAL_HINT_TEXT = 'Changes made outside OrgAI are kept as versions.'
 /** Outputs whose first "Edit in..." this session already showed the hint. */
 const hinted = new Set<string>()
 
@@ -111,7 +112,7 @@ export default function ExternalEditStatus({ edit, output, onCompare }: { edit: 
       {edit.watching && (
         <p className="output-external-status" data-testid="output-external-status">
           Watching {output.fileName} for changes. Save in your app and the new version appears here.{' '}
-          <button type="button" className="link-btn" data-testid="output-external-stop" onClick={(e) => { const scope = e.currentTarget.closest('[data-testid=output-detail], [data-testid=output-dialog]'); edit.stop(); requestAnimationFrame(() => scope?.querySelector<HTMLElement>('[data-testid=output-edit-external]')?.focus()) }}>
+          <button type="button" className="link-btn" data-testid="output-external-stop" onClick={(e) => { const scope = e.currentTarget.closest('[data-testid=output-detail], [data-testid=output-dialog]'); edit.stop(); focusLaterUnlessMoved(() => scope?.querySelector<HTMLElement>('[data-testid=output-edit-external]')) }}>
             Stop watching
           </button>
         </p>

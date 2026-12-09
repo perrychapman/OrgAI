@@ -114,7 +114,7 @@ export function AuthorizeControl({
         <>
       {needsClient && (
         <div className="mcp-client-inputs" role="group" aria-label={`OAuth app for ${serverName}`}>
-          <p className="muted">This server needs a pre-registered OAuth app. Create one with the provider, then enter its client ID here.</p>
+          <p className="muted">This server needs an OAuth app registered with the provider. Enter its client ID.</p>
           <div className="field mcp-field">
             <label htmlFor={`${id}-cid`}>Client ID</label>
             <Input id={`${id}-cid`} mono value={clientId} autoComplete="off" spellCheck={false} onChange={setClientId} />
@@ -122,7 +122,7 @@ export function AuthorizeControl({
           <div className="field mcp-field">
             <label htmlFor={`${id}-sec`}>Client secret (optional)</label>
             <Input id={`${id}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} onChange={setClientSecret} />
-            <span className="hint">Stored encrypted on this machine and never shown again.</span>
+            <span className="hint">Encrypted on this computer. Never shown again.</span>
           </div>
         </div>
       )}

@@ -2,19 +2,22 @@ import { normalizeView } from '../lib/teamView'
 import { applyRunDelegation } from '@shared/delegationView'
 import { droppedExtrasMessage } from '../lib/folderLists'
 import { rulesChangedProject } from '../lib/rulesChange'
+import { adoptRecordIdentity, adoptRecordRunState } from '../lib/runPlaceholder'
+import { reportLiveEvent } from './liveChangeStore'
 import { applyPermissionModePatch, permissionModeEventPatch } from '../lib/runSettings'
 import { clearKnowledgePrefs } from '../lib/knowledgePrefs'
 import { create } from 'zustand'
 import { useMemo } from 'react'
 import { defaultRunToOpen } from '../lib/needsYou'
 import { assistantRunToOpen } from '../lib/assistantNav'
-import { secretsNextFor, type ProposalNext } from '../lib/proposalNext'
+import { rosterNextFor, secretsNextFor, type ProposalNext } from '../lib/proposalNext'
 import type { KnowledgeFocusRequest } from '../lib/knowledge'
 import { forgetPreviewCache, mergeOutput } from '../lib/outputs'
 import type { OutputsChangedEvent, RunOutput, StaffingGoal, StartRunInput } from '@shared/types'
 import { addRecalled, cleanRecalledEvent, type RecalledEvent } from '../lib/runKnowledge'
 import { adoptEndFacts, statusEventEndFacts, CHAIN_EAGER_MEMBERS, CHAIN_FETCH_CONCURRENCY, CHAIN_WALK_MAX_HOPS, chainGroups, chainIdsToLoad, chainKeyOf, chainOf, needsYou, runBatched, type ChainGroup } from '../lib/runChains'
 import { cutWhile, settleEndedAgents } from '../lib/runStatus'
+import { isWorkingAgent } from '../lib/agentActivity'
 import { readOpenTabs, sameRunSummaries, tabsSignature, writeOpenTabs } from '../lib/openTabs'
 import { mergePendingCards, type PendingCards } from '../lib/pendingCards'
 import { runIndexMap } from '../lib/runLabels'
@@ -52,6 +55,7 @@ import type {
   RunEvent,
   RunPlan,
   RunStaffing,
+  RunRosterRole,
   RunSummary,
   SetupKind,
   TranscriptEntry,
@@ -81,6 +85,8 @@ function initialUsageFilters(): UsageFilters {
 /** Where the Usage page should land after `openUsage` (a section heading), bumped per request. */
 export interface UsageFocusRequest {
   section?: 'usage-efficiency' | 'usage-runs'
+  /** The KPI metric to press on arrival (OpenUsageOptions.metric). */
+  metric?: 'cost' | 'tokens' | 'runs'
   seq: number
 }
 
@@ -97,6 +103,8 @@ export interface OpenUsageOptions {
   /** A local day (any time in it): opens on 30 days with the Day chip (Dashboard strip). */
   day?: number
   section?: 'usage-efficiency' | 'usage-runs'
+  /** The KPI the Usage page opens with pressed (a Your week stat card hand-off); absent leaves the page's own choice. */
+  metric?: 'cost' | 'tokens' | 'runs'
 }
 
 /** Project tabs: run (Live), history, knowledge (engagements only), team (Team; was 'org', see lib/teamView normalizeView), settings. projects and appSettings are app-level. */
@@ -113,9 +121,10 @@ export interface ImportNotice {
   error?: string
 }
 
-export type View = 'projects' | 'team' | 'settings' | 'run' | 'history' | 'outputs' | 'knowledge' | 'appSettings' | 'usage' | 'schedules'
+/** 'home' is a project tab (ProjectHome / EngagementHome, stored projects only); 'inbox' is app-level like usage. */
+export type View = 'projects' | 'inbox' | 'home' | 'team' | 'settings' | 'run' | 'history' | 'outputs' | 'knowledge' | 'todos' | 'appSettings' | 'usage' | 'schedules'
 /** Tabs of the live view's side panel. The side tab is remembered per run. */
-export type SideTab = 'transcript' | 'plan' | 'usage' | 'outputs' | 'knowledge' | 'logs'
+export type SideTab = 'transcript' | 'agents' | 'plan' | 'usage' | 'outputs' | 'knowledge' | 'logs'
 
 /** A request to open the project's Outputs tab, on one output when it names one (docs/design/outputs.md section 2). */
 export interface OutputsFocusRequest {
@@ -145,6 +154,28 @@ export interface OutputDraft {
 export interface RunOutputsUi {
   openId: string | null
 }
+
+/**
+ * The output pane beside the chat, per chain (docs/design/outputs-viewer.md 2.2, 2.3; memory only, an app restart or a
+ * new chain resets it). `seq` bumps on every open so the pane can tell a fresh open (and its focus rule) from a re-render.
+ */
+export interface OutputPaneUi {
+  open: boolean
+  shownId: string | null
+  /** Set by Close, Esc in the pane or the toggle; cleared only by an explicit open. Suppresses every automatic open. */
+  closedByUser: boolean
+  /** Opened (or last switched) automatically, not by the user. */
+  auto: boolean
+  /** Arrivals not shown yet: the toggle count while closed, the "N more files arrived" strip while open. */
+  newIds: string[]
+  /** When the last automatic open or switch happened (ms), for the "Opened beside the conversation." suffix. */
+  lastAutoAt: number
+  seq: number
+  /** The last open came from the keyboard (focus moves to the pane heading then, never for a pointer or automatic open). */
+  keyboard: boolean
+}
+
+export const EMPTY_OUTPUT_PANE: OutputPaneUi = { open: false, shownId: null, closedByUser: false, auto: false, newIds: [], lastAutoAt: 0, seq: 0, keyboard: false }
 
 /** What a request to open one item in a run's Knowledge side tab names (ids first, else kind and name, else a note title). */
 export interface RunKnowledgeRequest {
@@ -210,6 +241,8 @@ export interface RunState {
   plan?: RunPlan
   /** Work runs: the latest staffing record (staffing.updated, or the run record), once one exists. Not shown yet. */
   staffing?: RunStaffing
+  /** Work runs: the run's roster after an approved org change (run.roster, or the run record); absent = the project's roles (lib/runRoster.ts). */
+  roster?: RunRosterRole[]
   /** Open request_mcp_install approvals. */
   mcpInstalls: McpInstallRequest[]
   /** Answered installs (secret-free outcomes), keyed by request id, kept so the card shows its resolution. */
@@ -218,7 +251,7 @@ export interface RunState {
    * Ended runs loaded from a record: what the run was doing when it ended (lib/runStatus cutWhile, read before the
    * agents were settled). Only meaningful for a run cut by OrgAI closing.
    */
-  cutWhile?: 'working' | 'waiting'
+  cutWhile?: 'working' | 'waiting' | 'idle'
   /** Chat runs: the user allowed a change or command for the session in this run (RunMeta's access chip). Live only. */
   sessionChanges?: true
 }
@@ -290,6 +323,17 @@ interface AppState {
   runOutputsByChain: Record<string, RunOutputsUi>
   /** Show the run's Outputs side tab, on one output when `outputId` is given (null closes the detail). */
   openRunOutput(runId: string, outputId?: string | null): void
+  /** The output pane per chain (key: chainKeyOf). */
+  outputPaneByChain: Record<string, OutputPaneUi>
+  /**
+   * Open the chain's pane on `outputId` (null: the shown one, else the newest new arrival, else keep). `by: 'user'` is an
+   * explicit open (clears closedByUser and the new count); 'auto' is the setting's open or switch.
+   */
+  openOutputPane(runId: string, outputId: string | null, opts: { by: 'user' | 'auto'; keyboard?: boolean }): void
+  /** Close the chain's pane; `by: 'user'` sets closedByUser (Close, Esc, toggle), 'system' does not (removed output). */
+  closeOutputPane(runId: string, opts: { by: 'user' | 'system' }): void
+  /** Arrivals not shown (toggle count / new-files strip); `clear` empties the list. */
+  noteOutputPaneArrival(runId: string, ids: string[] | 'clear'): void
   /**
    * Bumped per output id on every outputs:changed push naming it (any `what`) and on output.versioned / output.created,
    * so hooks that fetch versions, notes, revisions or a preview of one output refetch (components/outputs/useOutputData.ts).
@@ -405,6 +449,8 @@ interface AppState {
   ensureWorkspace(): Promise<void>
   /** Select a project and open the run that needs the user, else the last viewed one, else the newest. */
   openProject(projectId: string): Promise<void>
+  /** Select a project and show its Home tab; its runs are restored behind it, never opened over it. */
+  openProjectHome(projectId: string): void
   /** Select the project, open the run and ask its decision card to take focus. */
   jumpToDecision(projectId: string, runId: string, requestId?: string): Promise<void>
   /** Latest plan usage reported by any live session. */
@@ -530,7 +576,15 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'modelSelection' | 'effort' | 'permissionMode'>): Promise<void>
+  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
+  /**
+   * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
+   * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
+   */
+  newRunMode: { projectId: string; mode: 'team' | 'ask' } | null
+  setNewRunMode(projectId: string, mode: 'team' | 'ask' | null): void
+  /** Reads and clears the one-shot mode for `projectId` (null when none is set for it). */
+  takeNewRunMode(projectId: string): 'team' | 'ask' | null
   /** Start an Architect session for the selected project. */
   startSetup(instruction?: string): Promise<void>
   /** Start the MCP assistant run (kind 'mcp-assist') for the selected project and show it. */
@@ -544,12 +598,18 @@ interface AppState {
   loadHistory(): Promise<void>
   loadAllHistory(): Promise<void>
   /** Show a past run on the canvas. */
-  openRun(runId: string): Promise<void>
+  openRun(runId: string, opts?: { keepView?: boolean }): Promise<void>
   sendMessage(text: string, images?: ImageAttachment[]): Promise<void>
   /** Start a new run that resumes a finished run's session, and show it. */
   continueRun(fromRunId: string, text: string, images?: ImageAttachment[]): Promise<void>
   /** A paused run: continue it now instead of at the usage window's reset. */
   resumeNow(runId: string): Promise<void>
+  /** A run held on its budget: continue it with `addUsd` more as the new run's limit; shows the continuation. */
+  addBudget(runId: string, addUsd: number): Promise<void>
+  /** An ended held run: continue it with the harness's resume message; shows the continuation. */
+  retryRun(runId: string): Promise<void>
+  /** A live run: tell the orchestrator to go ahead without the review step for this change. */
+  skipReview(runId: string, note?: string): Promise<void>
   /** A paused run: drop its auto-resume; it stays paused until the user continues it. */
   cancelAutoResume(runId: string): Promise<void>
   /** Bumped to ask the live view's composer to take focus (e.g. "Continue" in the Runs tab). */
@@ -570,8 +630,12 @@ interface AppState {
   handleEvent(e: RunEvent): void
   /** Replace a placeholder summary (created by an event of an unknown run) with the real one. */
   fillSummary(runId: string): Promise<void>
-  /** Hide a finished run's tab. Stops viewing it if it was the viewed run. */
+  /** Hide a run's tab, whatever its status; the session is never touched. Stops viewing it if it was the viewed run. */
   dismissRun(runId: string): void
+  /** Sidebar Close: hide the run's tab and end its session (the caller asked first when live work ends). Resolves once the stop call settled. */
+  closeRun(runId: string): Promise<void>
+  /** Shared hide path of dismissRun and closeRun. */
+  hideTab(runId: string, closeAll: boolean): Promise<void>
   /** Select a project and view one of its runs (e.g. from a clicked notification). */
   focusRun(projectId: string, runId: string): Promise<void>
 
@@ -587,8 +651,11 @@ const outputsLoadSeq = new Map<string, number>()
 let tabNoticeSeq = 0
 /** Runs whose real summary is being fetched after an event created a placeholder. */
 const summaryLookups = new Set<string>()
+/** Placeholders made by a non-status event and no run.status since: fillSummary takes their status from the record (lib/runPlaceholder.ts). */
+const placeholderStatusUnseen = new Set<string>()
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 function debouncedSave(project: Project): void {
+  const sentServers = JSON.stringify(project.mcpServers ?? null)
   useAppStore.getState().setSaveStatus({ state: 'saving' })
   const t = saveTimers.get(project.id)
   if (t) clearTimeout(t)
@@ -596,7 +663,23 @@ function debouncedSave(project: Project): void {
     project.id,
     setTimeout(() => {
       saveTimers.delete(project.id)
-      void useAppStore.getState().trackSave(() => window.orgai.projects.save(project)).catch(() => undefined)
+      void useAppStore
+        .getState()
+        .trackSave(() => window.orgai.projects.save(project))
+        .then((saved) => {
+          // Main may have moved a renamed role's old slug to an id grant on save: take only the server list from its
+          // answer. The roles stay the store's, which may hold a newer unsaved edit.
+          if (!saved || saved.id !== project.id) return
+          const cur = useAppStore.getState().projects.find((p) => p.id === saved.id)
+          if (!cur) return
+          const curServers = JSON.stringify(cur.mcpServers ?? null)
+          // A quicker mcp:upsert / mcp:remove may have changed the list while main was answering: keep the newer one.
+          if (curServers !== sentServers || curServers === JSON.stringify(saved.mcpServers ?? null)) return
+          useAppStore.setState((s) => ({
+            projects: s.projects.map((p) => (p.id === saved.id ? { ...p, mcpServers: saved.mcpServers } : p))
+          }))
+        })
+        .catch(() => undefined)
     }, 350)
   )
 }
@@ -622,6 +705,43 @@ export const activeRun = (s: AppState): RunState | undefined => {
 }
 
 const HIDDEN_NOTICE = 'Hidden. Find it in History.'
+/** After hiding a tab whose session is still open: it keeps working; the sidebar's open runs and History reopen it. */
+export const HIDDEN_LIVE_NOTICE = 'Hidden. It keeps working: find it in the sidebar or History.'
+/** Same, for a live run with nothing running (idle or stopping): only the session stays open. */
+export const HIDDEN_IDLE_NOTICE = 'Hidden. Its session stays open: find it in the sidebar or History.'
+export const hiddenLiveNotice = (status: string): string => (status === 'starting' || status === 'running' ? HIDDEN_LIVE_NOTICE : HIDDEN_IDLE_NOTICE)
+/** After hiding the tab of an idle run with nothing pending: its session was ended too. */
+export const HIDDEN_ENDED_NOTICE = 'Hidden. Its session ended: find it in History.'
+/** The stop call behind a hide or Close was refused: the tab is hidden, the session is still open. */
+export const HIDDEN_END_FAILED_NOTICE = 'Hidden. Its session could not be ended: find it in the sidebar.'
+
+/**
+ * Whether hiding this run's tab also ends its session: the root is idle, no card is open and no report is still working.
+ * A usage-limit hold on an idle run is not visible to the renderer (only a paused status carries it), so it is not part of the rule.
+ */
+export function hideEndsSession(run: Pick<RunState, 'summary' | 'agents' | 'permissions' | 'proposals' | 'questions' | 'ruleRequests' | 'mergeReviews' | 'mcpInstalls'>): boolean {
+  if (run.summary.status !== 'idle') return false
+  if (pendingDecisionCount(run) > 0) return false
+  return !Object.values(run.agents).some((a) => a.id !== 'root' && isWorkingAgent(a.state))
+}
+
+/** Close from the sidebar menu asks first when live work would end: null when it needs no question. */
+export function closeConfirmFor(run: Pick<RunState, 'summary' | 'agents' | 'permissions' | 'proposals' | 'questions' | 'ruleRequests' | 'mergeReviews' | 'mcpInstalls'>): { title: string; body: string } | null {
+  const st = run.summary.status
+  if (st !== 'idle' && st !== 'running' && st !== 'starting' && st !== 'paused') return null
+  if (hideEndsSession(run)) return null
+  const title = 'Close this run?'
+  if (pendingDecisionCount(run) > 0) return { title, body: 'It is waiting on a decision. Closing ends its session and cancels the open cards.' }
+  return { title, body: 'It is still working. Closing ends its session and stops all of its agents.' }
+}
+
+/** The New run page heading for the project's other live runs; `waiting` is how many of them need the user (decision-based). */
+export function otherRunsHeading(total: number, waiting: number): string {
+  if (total <= 0) return ''
+  if (waiting >= total) return total === 1 ? '1 other run needs you' : `${total} other runs need you`
+  const base = `${total} other run${total === 1 ? '' : 's'} keep${total === 1 ? 's' : ''} going`
+  return waiting > 0 ? `${base}, ${waiting} needs you` : base
+}
 const LIVE_RUN_STATUSES = new Set(['starting', 'running', 'idle', 'stopping'])
 export const isRunLive = (run: RunState): boolean => LIVE_RUN_STATUSES.has(run.summary.status)
 
@@ -650,7 +770,7 @@ export function useProjectSummaries(): RunSummary[] {
 }
 
 /** State patch that shows a run in its project's workspace: leaves the New run page, un-hides the tab. */
-function showRunPatch(s: AppState, projectId: string, requestedId: string): Partial<AppState> {
+function showRunPatch(s: AppState, projectId: string, requestedId: string, keepView = false): Partial<AppState> {
   // One conversation per chain: the tab always shows the chain's newest loaded member, and un-hides the whole chain.
   const members = chainOf(summariesOf(s, projectId), requestedId)
   const runId = [...members].reverse().find((m) => s.runs[m.id])?.id ?? requestedId
@@ -661,7 +781,7 @@ function showRunPatch(s: AppState, projectId: string, requestedId: string): Part
     delete dismissedRuns[id]
     delete unreadByRun[id]
   }
-  return { activeRunByProject: { ...s.activeRunByProject, [projectId]: runId }, selectedAgentId: 'root', view: 'run', draftPage, dismissedRuns, unreadByRun }
+  return { activeRunByProject: { ...s.activeRunByProject, [projectId]: runId }, selectedAgentId: 'root', ...(keepView ? {} : { view: 'run' as const }), draftPage, dismissedRuns, unreadByRun }
 }
 
 /** Summaries of one project: its persisted history merged with the runs the renderer holds (fresher). */
@@ -786,14 +906,13 @@ function fetchRun(id: string): Promise<void> {
 const restoredTabs = new Map<string, Promise<string | undefined>>()
 
 /**
- * The first settle of a real project after launch: loads the newest member of each remembered chain so its tab is
- * back. Resolves to the remembered viewed chain's newest member (the run to open when nothing needs you).
+ * The first settle of a project or an assistant after launch: loads the newest member of each remembered chain so its
+ * tab is back, ended or not. Resolves to the remembered viewed chain's newest member (the run to open when nothing needs you).
  */
 function restoreOpenTabs(projectId: string): Promise<string | undefined> {
   const known = restoredTabs.get(projectId)
   if (known) return known
   const p = (async () => {
-    if (isVirtualProjectId(projectId)) return undefined
     const remembered = readOpenTabs(projectId)
     const sums = summariesOf(useAppStore.getState(), projectId)
     const newestOfKey = (key: string): string | undefined => chainOf(sums, key).at(-1)?.id
@@ -815,7 +934,7 @@ function watchOpenTabs(): void {
     const othersSame = s.history === prev.history && s.dismissedRuns === prev.dismissedRuns && s.activeRunByProject === prev.activeRunByProject && s.draftPage === prev.draftPage && s.historyByProject === prev.historyByProject
     if (othersSame && (s.runs === prev.runs || sameRunSummaries(s.runs, prev.runs))) return
     for (const [projectId, state] of restoreDone) {
-      if (!state || isVirtualProjectId(projectId)) continue
+      if (!state) continue
       // Streamed events change `runs` constantly; rebuild the chains only when something that decides the tabs changed.
       const sums = summariesOf(s, projectId)
       const viewedId = s.draftPage[projectId] ? undefined : s.activeRunByProject[projectId]
@@ -836,10 +955,30 @@ function watchOpenTabs(): void {
 /** Projects whose remembered tabs are back: only then do we overwrite what was remembered. */
 const restoreDone = new Map<string, boolean>()
 function markTabsRestored(projectId: string): void {
-  if (isVirtualProjectId(projectId)) return
   restoreDone.set(projectId, true)
   watchOpenTabs()
 }
+
+/**
+ * After opening a run known only from history: if its record failed to load, openRun returns quietly and the
+ * workspace would be blank, so show the New run page instead (never while a loaded run or the page is shown).
+ */
+export function showStartIfNothing(projectId: string): void {
+  useAppStore.setState((cur) => {
+    if (cur.selectedProjectId !== projectId || cur.draftPage[projectId]) return {}
+    const viewed = cur.activeRunByProject[projectId]
+    if (viewed && cur.runs[viewed]) return {}
+    return { draftPage: { ...cur.draftPage, [projectId]: true as const } }
+  })
+}
+
+/**
+ * Projects with a focusRun in flight (how many). A window opened for one run, a notification and a jump all name the run
+ * to show: the settle that selecting the project starts must not open a remembered or default run over it. The remembered
+ * tab set is shared by every window of the profile, so a second window's settle used to win the race against a chain
+ * whose earlier members were still loading and showed another window's last viewed tab.
+ */
+const focusingRuns = new Map<string, number>()
 
 /** Opens the project's newest run (or the New run page) when its workspace shows nothing yet. */
 async function settleWorkspace(projectId: string): Promise<void> {
@@ -850,17 +989,22 @@ async function settleWorkspace(projectId: string): Promise<void> {
   try {
     const s = getState()
     if (s.selectedProjectId !== projectId || s.draftPage[projectId]) return
+    // focusRun shows the named run; it settles again itself when that run could not be shown.
+    if (focusingRuns.has(projectId)) return
     const viewed = s.activeRunByProject[projectId]
     if (viewed && s.runs[viewed]) {
       if (!s.selectedAgentId) setState({ selectedAgentId: 'root' })
       return
     }
-    // An assistant opens a live run or its start page, never an ended run.
+    // An assistant opens the run that needs you, else the last viewed tab (ended or not), else an open run, else its start page.
     const target = isVirtualProjectId(projectId)
-      ? assistantRunToOpen(runsOfProject(s, projectId), viewed)
-      : defaultRunToOpen(runsOfProject(s, projectId), s.historyByProject[projectId] ?? [], viewed ?? remembered)
-    if (target) await getState().openRun(target)
-    else setState((cur) => (cur.draftPage[projectId] ? {} : { draftPage: { ...cur.draftPage, [projectId]: true as const } }))
+      ? assistantRunToOpen(runsOfProject(s, projectId), viewed ?? remembered, { history: s.historyByProject[projectId] ?? [] })
+      : defaultRunToOpen(runsOfProject(s, projectId), s.historyByProject[projectId] ?? [], viewed ?? remembered, { hidden: s.dismissedRuns })
+    if (target) {
+      // Someone on the project's Home tab (the sidebar's name row) stays there: the run is restored behind it.
+      await getState().openRun(target, { keepView: s.view === 'home' })
+      showStartIfNothing(projectId)
+    } else setState((cur) => (cur.draftPage[projectId] ? {} : { draftPage: { ...cur.draftPage, [projectId]: true as const } }))
   } finally {
     markTabsRestored(projectId)
   }
@@ -933,6 +1077,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   outputsByProject: {},
   outputsFocus: null,
   runOutputsByChain: {},
+  outputPaneByChain: {},
   outputTick: {},
   outputChange: {},
   outputSeenVersion: {},
@@ -1249,6 +1394,50 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
+  openOutputPane(runId, outputId, { by, keyboard }) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE
+      const user = by === 'user'
+      const shownId = outputId ?? cur.shownId ?? cur.newIds[cur.newIds.length - 1] ?? null
+      const next: OutputPaneUi = {
+        ...cur,
+        open: true,
+        shownId,
+        closedByUser: user ? false : cur.closedByUser,
+        auto: !user,
+        // An explicit open has shown the user what arrived; an automatic one keeps the rest for the strip.
+        newIds: user ? [] : cur.newIds.filter((id) => id !== shownId),
+        lastAutoAt: user ? cur.lastAutoAt : Date.now(),
+        seq: cur.seq + 1,
+        keyboard: user && keyboard === true
+      }
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: next } }
+    })
+  },
+
+  closeOutputPane(runId, { by }) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key]
+      if (!cur || (!cur.open && (by !== 'user' || cur.closedByUser))) return {}
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, newIds: [], closedByUser: by === 'user' ? true : cur.closedByUser } } }
+    })
+  },
+
+  noteOutputPaneArrival(runId, ids) {
+    set((s) => {
+      const projectId = s.runs[runId]?.summary.projectId ?? ''
+      const key = chainKeyOf(summariesOf(s, projectId), runId)
+      const cur = s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE
+      const newIds = ids === 'clear' ? [] : [...cur.newIds.filter((id) => !ids.includes(id)), ...ids]
+      if (ids === 'clear' && cur.newIds.length === 0) return {}
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, newIds } } }
+    })
+  },
+
   async loadOutputs(projectId) {
     if (!projectId || isVirtualProjectId(projectId) || !window.orgai.outputs) return
     // Every push refetches, so answers can arrive out of order: only the newest request per project may land.
@@ -1403,29 +1592,49 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A seeded instruction or a fresh entry belongs on the start page, not behind a run. Set it before selecting, so
     // the workspace settling that selectProject starts cannot open a run over it.
     const fresh = Boolean(instruction || opts?.fresh)
+    // Leave and return: the start page comes back only when the user left the assistant on it.
+    const leftOnStart = !!get().draftPage[id]
     if (fresh) set((s) => ({ draftPage: { ...s.draftPage, [id]: true as const } }))
     if (get().selectedProjectId !== id) get().selectProject(id)
     set({ view: 'run' })
     await get().loadHistory()
-    if (fresh) {
-      if (!get().draftPage[id]) set((s) => ({ draftPage: { ...s.draftPage, [id]: true as const } }))
-      return
+    // The first visit after launch brings the remembered tabs back (ended ones too) and the viewed one as "last viewed".
+    const remembered = await restoreOpenTabs(id)
+    try {
+      if (fresh) {
+        if (!get().draftPage[id]) set((s) => ({ draftPage: { ...s.draftPage, [id]: true as const } }))
+        return
+      }
+      const s = get()
+      const target = assistantRunToOpen(runsOfProject(s, id), s.activeRunByProject[id] ?? remembered, { history: s.historyByProject[id] ?? [], startPage: leftOnStart })
+      if (target) {
+        await get().openRun(target)
+        showStartIfNothing(id)
+      } else get().openDraft()
+    } finally {
+      markTabsRestored(id)
     }
-    const s = get()
-    const target = assistantRunToOpen(runsOfProject(s, id), s.activeRunByProject[id])
-    if (target) await get().openRun(target)
-    else get().openDraft()
   },
 
   async openProject(projectId) {
+    // Leave and return: the New run page comes back when the user left the project on it (a run that needs them still wins).
+    const leftOnStart = !!get().draftPage[projectId]
     if (get().selectedProjectId !== projectId) get().selectProject(projectId)
     await get().loadHistory()
     const remembered = await restoreOpenTabs(projectId)
     const s = get()
-    const target = defaultRunToOpen(runsOfProject(s, projectId), s.historyByProject[projectId] ?? [], s.activeRunByProject[projectId] ?? remembered)
-    if (target) await get().openRun(target)
-    else get().openDraft()
+    const target = defaultRunToOpen(runsOfProject(s, projectId), s.historyByProject[projectId] ?? [], s.activeRunByProject[projectId] ?? remembered, { hidden: s.dismissedRuns, startPage: leftOnStart })
+    if (target) {
+      await get().openRun(target)
+      showStartIfNothing(projectId)
+    } else get().openDraft()
     markTabsRestored(projectId)
+  },
+
+  openProjectHome(projectId) {
+    // The view is set after the selection and before the settle it starts reaches its run (that waits on history), so the settle keeps Home.
+    if (get().selectedProjectId !== projectId) get().selectProject(projectId)
+    set({ view: 'home' })
   },
 
   async jumpToDecision(projectId, runId, requestId) {
@@ -1537,7 +1746,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().setUsageFilters(next)
     }
     const seq = (get().usageFocus?.seq ?? 0) + 1
-    set({ view: 'usage', usageReturn: null, usageFocus: opts.section ? { section: opts.section, seq } : { seq } })
+    set({
+      view: 'usage',
+      usageReturn: null,
+      usageFocus: { ...(opts.section ? { section: opts.section } : {}), ...(opts.metric ? { metric: opts.metric } : {}), seq }
+    })
   },
 
   openSchedules(opts = {}) {
@@ -1687,6 +1900,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [id]: _draft, ...draftPage } = s.draftPage
       const { [id]: _outputs, ...outputsByProject } = s.outputsByProject
       const runOutputsByChain = Object.fromEntries(Object.entries(s.runOutputsByChain).filter(([chain]) => !gone.has(chain)))
+      const outputPaneByChain = Object.fromEntries(Object.entries(s.outputPaneByChain).filter(([chain]) => !gone.has(chain)))
       const runs = Object.fromEntries(Object.entries(s.runs).filter(([runId]) => !gone.has(runId)))
       const dismissedRuns = Object.fromEntries(Object.entries(s.dismissedRuns).filter(([runId]) => !gone.has(runId))) as Record<string, true>
       const knowledgeRecalledByRun = Object.fromEntries(Object.entries(s.knowledgeRecalledByRun).filter(([runId]) => !gone.has(runId)))
@@ -1708,6 +1922,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         runKnowledgeByChain,
         outputsByProject,
         runOutputsByChain,
+        outputPaneByChain,
         ...(wasSelected ? { history: [] } : {})
       }
     })
@@ -1737,7 +1952,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ historyByProject: { ...s.historyByProject, ...Object.fromEntries(entries) }, ...adoptRowsPatch(s, entries.flatMap(([, rows]) => rows)) }))
   },
 
-  async openRun(runId) {
+  async openRun(runId, opts) {
     const project = selectedProject(get())
     if (!project) return
     // A slower, older request must not override a newer click in the same project.
@@ -1749,7 +1964,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!get().runs[runId]) return
     const members = chainOf(summariesOf(get(), project.id), runId)
     const newestId = [...members].reverse().find((m) => get().runs[m.id])?.id ?? runId
-    set((s) => ({ ...showRunPatch(s, project.id, newestId), chainFocusRun: newestId === runId ? null : runId }))
+    set((s) => ({ ...showRunPatch(s, project.id, newestId, opts?.keepView), chainFocusRun: newestId === runId ? null : runId }))
   },
 
   async loadLiveRuns() {
@@ -1799,7 +2014,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Start-time choices (run settings row): main refuses a bad one before a run exists, the page keeps the draft.
       ...(opts?.modelSelection ? { modelSelection: opts.modelSelection } : {}),
       ...(opts?.effort ? { effort: opts.effort } : {}),
-      ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {})
+      ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+      ...(opts?.excludeRoleIds && opts.excludeRoleIds.length > 0 ? { excludeRoleIds: opts.excludeRoleIds } : {}),
+      ...(opts?.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
+      ...(opts?.planning ? { planning: opts.planning } : {})
     })
     get().handleEvent({ type: 'run.status', runId: summary.id, status: summary.status })
     set((s) => ({
@@ -1928,8 +2146,31 @@ export const useAppStore = create<AppState>((set, get) => ({
     showContinuation(summary)
   },
 
+  async addBudget(runId, addUsd) {
+    showContinuation(await window.orgai.runActions.addBudget({ runId, addUsd }))
+  },
+
+  async retryRun(runId) {
+    showContinuation(await window.orgai.runActions.retry({ runId }))
+  },
+
+  async skipReview(runId, note) {
+    await window.orgai.runActions.skipReview({ runId, note })
+  },
+
   async cancelAutoResume(runId) {
     await window.orgai.runs.cancelAutoResume(runId)
+  },
+
+  newRunMode: null,
+  setNewRunMode(projectId, mode) {
+    set({ newRunMode: mode ? { projectId, mode } : null })
+  },
+  takeNewRunMode(projectId) {
+    const one = get().newRunMode
+    if (!one) return null
+    set({ newRunMode: null })
+    return one.projectId === projectId ? one.mode : null
   },
 
   composerFocusToken: 0,
@@ -2047,6 +2288,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({ projects: s.projects.map((p) => (p.id === e.project.id ? e.project : p)) }))
       return
     }
+    // What a saved change did in one live run: the status line (store/liveChangeStore.ts). Not part of any run's state.
+    if (e.type === 'run.liveChange') {
+      reportLiveEvent(e)
+      return
+    }
     // A new or updated output (docs/design/outputs.md section 2): merged into a loaded list, else the list is fetched.
     if (e.type === 'output.created' || e.type === 'output.versioned') {
       const pid = e.output?.projectId
@@ -2092,7 +2338,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const proposal = s.runs[e.runId]?.proposals.find((p) => p.id === e.proposalId)
         const out: Partial<AppState> = { proposalOutcomes: { ...s.proposalOutcomes, [e.proposalId]: e.decision } }
         const home = s.runs[e.runId]?.summary.projectId
-        const next = !e.cancelled && proposal && home ? secretsNextFor(proposal, e.decision, home) : null
+        const next = !e.cancelled && proposal && home ? (secretsNextFor(proposal, e.decision, home) ?? rosterNextFor(proposal, e.decision, home)) : null
         if (next) out.proposalNextByRun = { ...s.proposalNextByRun, [e.runId]: next }
         return out
       })
@@ -2156,6 +2402,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         : emptyRun({ id: e.runId, projectId: '', kind: 'work', prompt: '', status: 'starting', startedAt: Date.now(), totalCostUsd: 0 })
       // A run nobody opened yet (another run of this project, or another project's): fetch its real summary.
       if (!existing) queueMicrotask(() => void get().fillSummary(e.runId))
+      if (e.type === 'run.status') placeholderStatusUnseen.delete(e.runId)
+      else if (!existing) placeholderStatusUnseen.add(e.runId)
       switch (e.type) {
         case 'run.model':
           run.summary = { ...run.summary, modelSelection: e.selection }
@@ -2254,8 +2502,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'plan.updated':
           run.plan = e.plan
           break
+        case 'run.hold': {
+          const { hold: _old, ...rest } = run.summary
+          run.summary = e.hold ? { ...rest, hold: e.hold } : rest
+          break
+        }
         case 'staffing.updated':
           run.staffing = e.staffing
+          break
+        case 'run.roster':
+          run.roster = e.roster
           break
         case 'run.delegation': {
           const applied = applyRunDelegation(run.summary, run.agents, e)
@@ -2310,9 +2566,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   dismissRun(runId) {
+    void get().hideTab(runId, false)
+  },
+
+  closeRun(runId) {
+    return get().hideTab(runId, true)
+  },
+
+  /** Hide a run's tab (its whole chain). `closeAll` (sidebar Close) ends a live run too; otherwise only an idle run with nothing pending ends. */
+  hideTab(runId, closeAll) {
+    let notice: string | null = null
+    let stop = false
     set((s) => {
       const run = s.runs[runId]
-      if (!run || isRunLive(run)) return {}
+      if (!run) return {}
       const projectId = run.summary.projectId
       // Hiding a tab hides its whole chain.
       const dismissedRuns = { ...s.dismissedRuns, [runId]: true as const }
@@ -2322,8 +2589,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         delete unreadByRun[m.id]
       }
       delete unreadByRun[runId]
-      const tabNotice = HIDDEN_NOTICE
-      if (s.activeRunByProject[projectId] !== runId) return { dismissedRuns, unreadByRun, tabNotice }
+      // Hiding ends the session only for an idle run with nothing pending (or on an explicit Close); anything else stays open.
+      const st = run.summary.status
+      stop = closeAll ? st === 'idle' || st === 'running' || st === 'starting' || st === 'paused' : hideEndsSession(run)
+      notice = stop ? HIDDEN_ENDED_NOTICE : isRunLive(run) ? hiddenLiveNotice(st) : HIDDEN_NOTICE
+      if (s.activeRunByProject[projectId] !== runId) return { dismissedRuns, unreadByRun }
       // Hiding the viewed tab moves to its right neighbour, else the left one; with no tab left, the New run page.
       const tabs = tabRunsOf(s, projectId)
       const at = tabs.findIndex((r) => r.summary.id === runId)
@@ -2332,12 +2602,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       const activeRunByProject = { ...s.activeRunByProject }
       if (next) {
         activeRunByProject[projectId] = next.summary.id
-        return { dismissedRuns, unreadByRun, activeRunByProject, selectedAgentId: 'root', tabNotice }
+        return { dismissedRuns, unreadByRun, activeRunByProject, selectedAgentId: 'root' }
       }
       delete activeRunByProject[projectId]
-      return { dismissedRuns, unreadByRun, activeRunByProject, draftPage: { ...s.draftPage, [projectId]: true as const }, tabNotice }
+      return { dismissedRuns, unreadByRun, activeRunByProject, draftPage: { ...s.draftPage, [projectId]: true as const } }
     })
-    setTimeout(() => set((s) => (s.tabNotice === HIDDEN_NOTICE ? { tabNotice: null } : {})), 5000)
+    // setTabNotice owns the timer and re-announces repeated text; only a tab that was really hidden speaks.
+    if (notice) get().setTabNotice(notice)
+    if (!stop) return Promise.resolve()
+    // The hide above never waits on IPC; a refused stop leaves the session open and says so.
+    return new Promise<void>((resolve) => resolve(window.orgai.runs.stop(runId)))
+      .then(
+        () => undefined,
+        () => {
+          get().setTabNotice(HIDDEN_END_FAILED_NOTICE)
+        }
+      )
   },
 
   async focusRun(projectId, runId) {
@@ -2345,14 +2625,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       // A virtual project is not in projects:list, so load it on demand.
       await get().loadVirtualProject(projectId)
     } else if (!get().projects.some((p) => p.id === projectId)) return
-    if (get().selectedProjectId !== projectId) get().selectProject(projectId)
-    // L7: the chain key comes from the project's summaries; with History in first the view mounts once under its final key.
-    if (get().historyByProject[projectId] === undefined) await get().loadHistory().catch(() => undefined)
-    if (!get().runs[runId]) {
-      const record = await window.orgai.runs.get(runId).catch(() => null)
-      if (record) set((st) => (st.runs[runId] ? {} : { runs: { ...st.runs, [runId]: stateFromRecord(record) } }))
+    focusingRuns.set(projectId, (focusingRuns.get(projectId) ?? 0) + 1)
+    try {
+      if (get().selectedProjectId !== projectId) get().selectProject(projectId)
+      // L7: the chain key comes from the project's summaries; with History in first the view mounts once under its final key.
+      if (get().historyByProject[projectId] === undefined) await get().loadHistory().catch(() => undefined)
+      if (!get().runs[runId]) {
+        const record = await window.orgai.runs.get(runId).catch(() => null)
+        if (record) set((st) => (st.runs[runId] ? {} : { runs: { ...st.runs, [runId]: stateFromRecord(record) } }))
+      }
+      await get().openRun(runId)
+    } finally {
+      const left = (focusingRuns.get(projectId) ?? 1) - 1
+      if (left > 0) focusingRuns.set(projectId, left)
+      else focusingRuns.delete(projectId)
     }
-    await get().openRun(runId)
+    // The run could not be shown (it failed to load): fall back to what the workspace would have opened.
+    const viewed = get().activeRunByProject[projectId]
+    if (get().selectedProjectId === projectId && !focusingRuns.has(projectId) && !(viewed && get().runs[viewed])) void settleWorkspace(projectId)
     await seedPendingCards(runId)
   },
 
@@ -2376,12 +2666,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...(record.summary.scheduleId ? { scheduleId: record.summary.scheduleId, scheduleName: record.summary.scheduleName } : {}),
           ...(resumedFrom ? { resumedFrom } : {}), ...(surface ? { surface } : {}), ...(title ? { title } : {}) }
         const agents = Object.keys(run.agents).length ? run.agents : record.agents
+        // No run.status reached this window since the placeholder: the record's status is the newest (not the default 'starting').
+        const statusSeen = !placeholderStatusUnseen.has(runId)
+        placeholderStatusUnseen.delete(runId)
+        const withStatus = adoptRecordRunState(adoptRecordIdentity(summary, record.summary), record.summary, statusSeen)
+        // A placeholder that saw no transcript event shows the conversation so far from the record.
+        const transcript = !statusSeen && run.transcript.length === 0 ? record.transcript : run.transcript
         // A paused run the user is looking at was resumed automatically: follow it to its continuation.
         const viewed = s.activeRunByProject[projectId]
         // A newer member of the viewed chain (auto-resume, a continue from another window) takes the tab: the tab shows the chain's newest member.
         const follow = !!resumedFrom && viewed === resumedFrom
         return {
-          runs: { ...s.runs, [runId]: { ...run, summary, agents } },
+          runs: { ...s.runs, [runId]: { ...run, summary: withStatus, agents, transcript } },
           ...(follow ? { activeRunByProject: { ...s.activeRunByProject, [projectId]: runId }, selectedAgentId: 'root' } : {})
         }
       })

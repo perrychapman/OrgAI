@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   MarkerType,
@@ -8,17 +8,31 @@ import {
   type Edge,
   type FitViewOptions,
   type NodeChange,
-  type NodeMouseHandler
+  type NodeMouseHandler,
+  type OnNodesChange
 } from '@xyflow/react'
 import { CanvasBackdrop } from '../components/canvas/CanvasBackdrop'
 import { CanvasMinimap } from '../components/canvas/CanvasMinimap'
 import { OfficeScene, type OfficeSceneHandle } from '../components/canvas/office/OfficeScene'
+import { FactoryScene, type FactorySceneHandle } from '../components/canvas/factory/FactoryScene'
+import type { FactoryAgentInput } from '../lib/factory/types'
+import { factoryAgent } from '../lib/factory/agentView'
 import { officeAgentView } from '../lib/office/agentView'
+import { runRoleColor } from '../lib/runRoster'
 import { withOfficeDepartments } from '../lib/office/departments'
-import { CanvasStyleButton } from '../components/canvas/CanvasStyleButton'
+import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
+import { planToolbar, type ToolbarInput } from '../lib/canvasToolbar'
+import { CanvasThemeMenu } from '../components/canvas/CanvasThemeMenu'
+import { AgentFilter } from '../components/canvas/AgentFilter'
+import { PlanStrip } from '../components/canvas/PlanStrip'
+import { RunHoldCard } from '../components/canvas/RunHoldCard'
+import AgentFocus from '../components/canvas/AgentFocus'
+import { agentCounts, matchesAgentFilter, waitingAgentIds, type AgentFilterValue } from '../lib/canvasAgents'
+import { onAgentFinder, openAgentFinder } from '../components/RunDetailTabs'
+import { saveCanvas } from '../lib/canvasSettings'
 import { CANVAS_EDGE_TYPES } from '../components/canvas/RadialEdge'
 import { STATION_CORNER_RADIUS, STATION_LINE_WIDTH } from '../lib/canvasShapes'
-import { EDGE_TYPE, HEX_GAP, HEX_TILE, agentNodeSize, beginCanvasGlide, breatheIndex, edgeStroke, fitMs, groupNodeSize, handlesFor, reportingLineRole, ringStepFor, useCanvasOptions, useNodeArrival, useNodeDims, useReducedMotion } from '../lib/canvas'
+import { EDGE_TYPE, HEX_GAP, HEX_TILE, agentNodeSize, beginCanvasGlide, breatheIndex, edgeStroke, fitMs, groupNodeSize, handlesFor, isScenePresentation, reportingLineRole, ringStepFor, useCanvasOptions, useNodeArrival, useNodeDims, usesScenePalette, useReducedMotion } from '../lib/canvas'
 import { isLayoutMoving, onLayoutSettled } from '../lib/layoutMotion'
 import { isWorkingAgent } from '../lib/agentActivity'
 import type { AgentInstance, CanvasNodeStyle, McpInstallOutcome, McpInstallRequest, Project, Proposal, ProposalDecision, ProposalKind, RunSummary } from '@shared/types'
@@ -34,26 +48,29 @@ import ChatStartPage from '../components/assistants/ChatStartPage'
 import McpAssistantStartPage from '../components/assistants/McpAssistantStartPage'
 import SkillAssistantStartPage from '../components/assistants/SkillAssistantStartPage'
 import McpInstallCard from '../components/McpInstallCard'
-import { Bell, CircleCheck, CircleHelp, Maximize, MessageSquare, Network, TriangleAlert, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Info, Maximize, MessageSquare, Network, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { Icon } from '../components/ui/Icon'
+import { Popover } from '../components/ui/Popover'
+import { detailsOmit, readDrawerCollapsed, writeDrawerCollapsed } from '../lib/runDetails'
+import '../styles/canvas-drawer.css'
 import { Banner } from '../components/ui/Banner'
 import { IconButton } from '../components/ui/IconButton'
 import PermissionCard from '../components/PermissionCard'
+import { focusIsFree, keysAreHeld, typingElsewhere, whenKeysReleased } from '../components/DecisionCard'
 import DecisionTray, { type DecisionItem } from '../components/DecisionTray'
 import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitle'
 import { projectKindOf } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
-import { Icon } from '../components/ui/Icon'
-import { Popover } from '../components/ui/Popover'
-import { Switch } from '../components/ui/Switch'
 import RunActions from '../components/RunActions'
-import RunMeta from '../components/RunMeta'
+import RunMeta, { RunMetaAnnouncer, RunStatusChip } from '../components/RunMeta'
+import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
 import { activeRun, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
 import { Button } from '../components/ui/Button'
 import { CHAIN_EAGER_MEMBERS, canContinueIn, chainKeyOf, chainOf, continuedByIn, earlierMembersToLoad, endedComposerCopy, sessionOpenRunId } from '../lib/runChains'
 import { AgentNode, type AgentFlowNode } from '../components/AgentNode'
 import { messageSides, msgHandleId, type PlacedBox } from '../lib/canvasShapes'
-import { fitOptions } from '../lib/canvasFit'
+import { fitOptions, legacyFitPadding } from '../lib/canvasFit'
 import { DoneGroupNode, groupId, type DoneGroupFlowNode } from '../components/DoneGroupNode'
 import type { FinishedGroup } from '../components/FinishedList'
 import TranscriptPanel from '../components/TranscriptPanel'
@@ -63,7 +80,7 @@ import QuestionCard from '../components/QuestionCard'
 import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
 import { SidePanel } from '../components/layout/SidePanel'
-import { CanvasFrame, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
+import { CanvasFrame, FrameFooter, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
 import RunTabs from '../components/RunTabs'
 import NewRunPage from '../components/NewRunPage'
 import Composer from '../components/Composer'
@@ -75,11 +92,14 @@ import { LivePermissionMode } from '../components/runSettings/LivePermissionMode
 import { liveEffort, liveGoal } from '../lib/runSettings'
 import { formatUntil, layoutCanvas } from '../lib/layout'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
+import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
 
 const nodeTypes = { agent: AgentNode, 'done-group': DoneGroupNode }
 const LIVE_STATES = new Set(['starting', 'thinking', 'tool', 'delegating', 'waiting'])
 /** A finished report keeps its own node this long before folding into its parent's "done" group. */
 const COLLAPSE_KEY = 'orgai.collapseFinished'
+/** Below this run view width (px) the dock starts as the rail, composer under the canvas, never hidden; the user's own choice wins from then on. */
+const DOCK_AUTO_HIDE_BELOW = 900
 /** An agent-to-agent message stays drawn this long. */
 const MESSAGE_EDGE_MS = 12_000
 /** Neutral role colour used when a role has none; resolved from a token at render time (React Flow cannot take var()). */
@@ -91,11 +111,16 @@ const NEUTRAL_ROLE_TOKEN = '--text-tertiary'
  */
 function fitOpts(o: { duration: number }): FitViewOptions {
   const style = document.querySelector('.frame-stage .agent-node[data-style]')?.getAttribute('data-style') as CanvasNodeStyle | null | undefined
+  const stage = document.querySelector('.frame-stage')
+  // The canvas drawer floats over the chart's top-left ('over'): the fit keeps the chart below it (read on demand, at fit time).
+  const drawer = document.querySelector('.frame-toolbar-float[data-float="over"]')
+  const topInset = stage && drawer ? drawer.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + 8 : 0
   return fitOptions({
-    stageHeight: document.querySelector('.frame-stage')?.clientHeight ?? 1000,
+    stageHeight: stage?.clientHeight ?? 1000,
     radial: !!document.querySelector('.frame-stage .react-flow[data-layout="radial"]'),
     nodeStyle: style ?? undefined,
-    duration: o.duration
+    duration: o.duration,
+    topInset
   })
 }
 
@@ -228,10 +253,15 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const officeRef = useRef<OfficeSceneHandle>(null)
   const officeModeRef = useRef(false)
   officeModeRef.current = options.presentation === 'pocket-office'
+  const factoryRef = useRef<FactorySceneHandle>(null)
+  const factoryModeRef = useRef(false)
+  factoryModeRef.current = options.presentation === 'factory-floor'
+  const sceneModeRef = useRef(false)
+  sceneModeRef.current = isScenePresentation(options.presentation)
   const reducedMotion = useReducedMotion()
   const nodeDims = useNodeDims()
   // The stage collapses to height 0 while an expanded proposal takes a compact frame: nothing to fit then.
-  const stageHidden = (): boolean => officeModeRef.current || (canvasRef.current?.querySelector('.frame-stage')?.clientHeight ?? 1) < 8
+  const stageHidden = (): boolean => sceneModeRef.current || (canvasRef.current?.querySelector('.frame-stage')?.clientHeight ?? 1) < 8
   const radial = options.layout === 'radial'
   const edgeType = radial ? 'radial' : EDGE_TYPE[options.edges]
   const agentSize = useMemo(() => agentNodeSize(options.nodeStyle, options.layout), [options.nodeStyle, options.layout])
@@ -272,6 +302,15 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const [dismissedInstalls, setDismissedInstalls] = useState<Record<string, boolean>>({})
   const [approvedKinds, setApprovedKinds] = useState<ProposalKind[]>([])
   const bodyRef = useRef<HTMLDivElement>(null)
+  // The "Show" filter dims the chart's other nodes; one agent can take the stage (AgentFocus) and hands focus back to its opener.
+  const [agentFilter, setAgentFilter] = useState<AgentFilterValue>('all')
+  const [focusAgentId, setFocusAgentId] = useState<string | null>(null)
+  const focusOpener = useRef<{ el: HTMLElement; testId: string | null } | null>(null)
+  // The one-agent view belongs to the run it was opened in (the root id exists in every run).
+  useEffect(() => {
+    setFocusAgentId(null)
+    focusOpener.current = null
+  }, [runId])
 
   // Turning "Hide finished agents" back on folds every expanded group again (the way back after expanding).
   const toggleCollapse = (): void => {
@@ -344,6 +383,69 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     bodyRef.current?.querySelector<HTMLElement>(strip)?.focus({ preventScroll: true })
   }, [sidePanel])
 
+  // Conversation dock: the run panel and the composer. SidePanel reports whether it is hidden; the stage button below shows
+  // it again. Everything inside stays mounted while hidden, so the draft, the model switch and its pending state survive.
+  const [dockReport, setDockReport] = useState<{ collapsed: boolean; noRoom: boolean; auto: boolean }>(() => {
+    let closed = false
+    try {
+      closed = localStorage.getItem('orgai.sidePanel.run') === 'closed'
+    } catch {
+      /* storage unavailable */
+    }
+    return { collapsed: closed, noRoom: false, auto: false }
+  })
+  // Only the user's own Hide (saved choice) is 'hidden', with the composer hidden too. A window too narrow for the dock
+  // (no saved choice) or with no room at all is 'rail': the old layout, the composer and its settings row stay under the
+  // canvas and the feed is behind the rail's Show button and the toolbar's Conversation button.
+  const dockState: 'open' | 'hidden' | 'rail' | undefined = !sidePanel ? undefined : dockReport.noRoom || dockReport.auto ? 'rail' : dockReport.collapsed ? 'hidden' : 'open'
+  const dockHidden = dockState === 'hidden'
+  // The feed is off screen (hidden, or the narrow-window rail that the toolbar button can still open).
+  const dockClosed = dockHidden || (dockState === 'rail' && dockReport.auto && !dockReport.noRoom)
+  const [dockShowRequest, setDockShowRequest] = useState(0)
+  // The canvas drawer (top-left of the stage): the user's collapse choice is kept for every run (lib/runDetails.ts).
+  const [drawerCollapsed, setDrawerCollapsed] = useState(() => readDrawerCollapsed(typeof window === 'undefined' ? undefined : window.localStorage))
+  const drawerBodyId = `canvas-drawer-${useId().replace(/:/g, '')}`
+  // Focus follows a show only when the user asked by keyboard (the button was activated with Enter or Space).
+  const focusAfterShow = useRef(false)
+  const showDock = (byKeyboard: boolean): void => {
+    if (!dockClosed) return
+    focusAfterShow.current = byKeyboard
+    setDockShowRequest((n) => n + 1)
+  }
+  const onDockState = useCallback(
+    (s: { collapsed: boolean; noRoom: boolean; auto: boolean }) => setDockReport((was) => (was.collapsed === s.collapsed && was.noRoom === s.noRoom && was.auto === s.auto ? was : s)),
+    []
+  )
+  const focusDockComposer = useCallback((): void => {
+    const region = bodyRef.current?.querySelector<HTMLElement>('.live-composer-region')
+    const field = region?.querySelector<HTMLElement>('.composer textarea') ?? region?.querySelector<HTMLElement>('button, input, textarea, select') ?? bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')
+    field?.focus({ preventScroll: true })
+  }, [])
+  const focusDockButton = useCallback((): void => {
+    const target = bodyRef.current?.querySelector<HTMLElement>('[data-testid="dock-show"]') ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="canvas-drawer-toggle"]')
+    target?.focus({ preventScroll: true })
+  }, [])
+  useEffect(() => {
+    if (dockState !== 'open' || !focusAfterShow.current) return
+    focusAfterShow.current = false
+    requestAnimationFrame(focusDockComposer)
+  }, [dockState, focusDockComposer])
+  // Anything that needs the composer or a tab (a decision answer, History's Continue, the plan strip, Find an agent) shows the dock first.
+  const seenFocusToken = useRef(composerFocusToken)
+  useEffect(() => {
+    if (composerFocusToken === seenFocusToken.current) return
+    seenFocusToken.current = composerFocusToken
+    if (!dockHidden) return
+    focusAfterShow.current = true
+    setDockShowRequest((n) => n + 1)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composerFocusToken])
+  useEffect(() => onAgentFinder(() => showDock(false)))
+  const showTab = (tab: Parameters<typeof setSideTab>[0]): void => {
+    showDock(false)
+    setSideTab(tab)
+  }
+
   // The chain up to the viewed run, oldest first (the viewed run is the newest in practice).
   const upto = useMemo(() => {
     const at = members.findIndex((m) => m.summary.id === runId)
@@ -362,8 +464,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }, [agents, chain.earlier])
   const roleColor = useCallback(
     (roleId: string | null, slug: string): string =>
-      project.roles.find((r) => r.id === roleId)?.color ?? project.roles.find((r) => r.slug === slug)?.color ?? neutralRoleColor,
-    [project.roles, neutralRoleColor]
+      runRoleColor(run.roster, project.roles, roleId, slug, neutralRoleColor),
+    [run.roster, project.roles, neutralRoleColor]
   )
 
   // Finished reports fold after a short grace period (lib/foldFinished.ts). One timeout waits for the next agent to
@@ -463,7 +565,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const layoutKey = `${topologyKey}#${options.layout}#${options.nodeStyle}`
   const placed = useMemo(
     () =>
-      options.presentation === 'pocket-office' ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined } : layoutCanvas(
+      isScenePresentation(options.presentation) ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined } : layoutCanvas(
         options.layout,
         [
           ...visibleAgents.map((a) => ({ id: a.id, parentId: a.parentId, width: agentSize.width, height: agentSize.height })),
@@ -477,24 +579,25 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const positions = placed.positions
 
   // Switching back to the canvas mounts a fresh React Flow: fit it once it has a size.
-  const prevLayout = useRef(layout)
+  const stageKey = `${layout}:${focusAgentId ? 'focus' : 'stage'}`
+  const prevLayout = useRef(stageKey)
   useEffect(() => {
-    if (prevLayout.current === layout) return undefined
-    prevLayout.current = layout
-    if (layout !== 'canvas') return undefined
+    if (prevLayout.current === stageKey) return undefined
+    prevLayout.current = stageKey
+    if (layout !== 'canvas' || focusAgentId) return undefined
     const t = setTimeout(() => {
       if (stageHidden()) return
       void fitView(fitOpts({ duration: 0 }))
     }, 80)
     return () => clearTimeout(t)
-  }, [layout, fitView])
+  }, [stageKey, fitView])
 
   // Glide (motion.md 3.12): a change of layout, node style or topology moves the nodes with a transform transition
   // while the canvas carries data-canvas-gliding. The first layout of a canvas never glides; above 60 nodes it snaps.
   const glideSeen = useRef<string | null>(null)
   const glideUntil = useRef(0)
   useLayoutEffect(() => {
-    if (officeModeRef.current) { glideSeen.current = null; return }
+    if (sceneModeRef.current) { glideSeen.current = null; return }
     if (glideSeen.current === null) {
       glideSeen.current = layoutKey
       return
@@ -520,6 +623,16 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     return undefined
   }, [layoutKey, fitView])
 
+  const waitingIds = useMemo(() => waitingAgentIds(run), [run.permissions, run.questions, run.ruleRequests, run.mergeReviews, run.mcpInstalls])
+  const counts = useMemo(() => agentCounts([...agentLookup.values()], waitingIds), [agentLookup, waitingIds])
+  const filterOn = agentFilter !== 'all'
+  // The filter only dims nodes, so a screen reader hears how many are left in view: "12 of 40 agents shown".
+  const changeAgentFilter = (value: AgentFilterValue): void => {
+    setAgentFilter(value)
+    const shown = value === 'all' ? counts.all : value === 'working' ? counts.working : value === 'waiting' ? counts.waiting : null
+    if (shown !== null) setArrival((a) => ({ text: `${shown} of ${counts.all} agents shown`, n: (a?.n ?? 0) + 1 }))
+  }
+
   const nodes: CanvasNode[] = useMemo(() => {
     const agentNodes: CanvasNode[] = visibleAgents.map((agent) => ({
       id: agent.id,
@@ -527,6 +640,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       position: positions[agent.id] ?? { x: 0, y: 0 },
       selected: agent.id === selectedAgentId,
       draggable: false,
+      ...(filterOn && !matchesAgentFilter(agent, agentFilter, waitingIds) ? { className: 'node-dim' } : {}),
       initialWidth: agentSize.width,
       initialHeight: agentSize.height,
       ...(nodeDims.dims[agent.id] ? { measured: nodeDims.dims[agent.id] } : {}),
@@ -550,12 +664,14 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       }
     })
     return [...agentNodes, ...groupNodes]
-  }, [visibleAgents, groups, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, neutralRoleColor, agentSize, groupSize, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing])
+  }, [visibleAgents, groups, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, neutralRoleColor, agentSize, groupSize, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
 
   // Controlled nodes: keep React Flow's measured sizes so the minimap draws every node (H1).
   // Enter or Space on a focused node arrives as a 'select' change (React Flow's own key handler); it selects like a click.
-  const onNodesChange = useCallback(
-    (changes: NodeChange<CanvasNode>[]) => {
+  const onNodesChange = useCallback<OnNodesChange<CanvasNode>>(
+    (changeset) => {
+      // React Flow 13 hands over a NodeChangeset (iterable, `toArray()`), not a plain array.
+      const changes = changeset.toArray()
       nodeDims.apply(changes as NodeChange[])
       const picked = changes.find((c) => c.type === 'select' && c.selected)
       if (picked && picked.type === 'select' && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
@@ -586,6 +702,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         }
         return {
           id: `e-${a.parentId}-${a.id}`,
+          className: finished ? 'edge-done' : live ? 'edge-live' : undefined,
           source: a.parentId as string,
           target: a.id,
           type: edgeType,
@@ -664,6 +781,29 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }, [visibleAgents, groups, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, roundedCorners, options.nodeStyle, reducedMotion, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, liveDash, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
   const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => selectAgent(node.id), [selectAgent])
+  /** Takes one agent onto the stage; focus goes back to what opened it when the view closes. */
+  const openAgentView = useCallback((id: string): void => {
+    const from = document.activeElement
+    focusOpener.current = from instanceof HTMLElement && from !== document.body ? { el: from, testId: from.getAttribute('data-testid') } : null
+    selectAgent(id)
+    setFocusAgentId(id)
+  }, [selectAgent])
+  const closeAgentView = useCallback((): void => {
+    const id = focusAgentId
+    setFocusAgentId(null)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const opener = focusOpener.current
+        focusOpener.current = null
+        // The opener may have re-mounted while the view was open (the panel's button): find it again by its test id.
+        const again = opener?.el.isConnected ? opener.el : opener?.testId ? bodyRef.current?.querySelector<HTMLElement>(`[data-testid="${opener.testId}"]`) : null
+        if (again) return again.focus({ preventScroll: true })
+        const node = id ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`) : null
+        ;(node ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="agent-focus-open"], .frame-stage button'))?.focus({ preventScroll: true })
+      })
+    )
+  }, [focusAgentId])
+  const onNodeDoubleClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => { if (!node.id.startsWith('group:')) openAgentView(node.id) }, [openAgentView])
 
   // A selected "done" group lists its reports in the side panel.
   const finishedGroup: FinishedGroup | undefined = useMemo(() => {
@@ -758,19 +898,41 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }, [cardsKey, fitView])
 
   // Focus the first decision button (the primary one when there is one); the tray itself is the fallback (tabIndex -1).
+  // The jump is usually started with Enter (sidebar Needs you, Home, Inbox) or a shortcut, so a key is often still down when
+  // it runs. The rule (DecisionCard.tsx): no decision is ever answered by a key press that began before the card's action
+  // had focus. While a key is down focus rests on the tray region (not a button, named, so the user sees where they
+  // landed); the target button takes focus after the last key-up, only when focus is still on the opener or the tray.
+  const cancelLateFocus = useRef<(() => void) | null>(null)
+  useEffect(() => () => cancelLateFocus.current?.(), [])
   const focusDecision = useCallback((): void => {
     const region = bodyRef.current?.querySelector<HTMLElement>('.frame-tray')
     if (!region) return
-    // A folded proposal in a compact frame lands on Details: the user must see what Approve covers first.
-    const details = region.querySelector<HTMLElement>('.decision-card[data-focus-details="true"] .decision-details')
-    const foldedDetails = details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true' ? details : null
-    const target =
-      foldedDetails ??
-      region.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
-      region.querySelector<HTMLElement>('button:not([disabled]), textarea, input, select') ??
-      region
-    target.focus()
-    target.scrollIntoView?.({ block: 'nearest' })
+    cancelLateFocus.current?.()
+    cancelLateFocus.current = null
+    const take = (): void => {
+      // A folded proposal in a compact frame lands on Details: the user must see what Approve covers first.
+      const details = region.querySelector<HTMLElement>('.decision-card[data-focus-details="true"] .decision-details')
+      const foldedDetails = details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true' ? details : null
+      const target =
+        foldedDetails ??
+        region.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
+        region.querySelector<HTMLElement>('button:not([disabled]), textarea, input, select') ??
+        region
+      target.focus()
+      target.scrollIntoView?.({ block: 'nearest' })
+    }
+    if (!keysAreHeld()) {
+      take()
+      return
+    }
+    const opener = document.activeElement
+    region.focus({ preventScroll: true })
+    region.scrollIntoView?.({ block: 'nearest' })
+    cancelLateFocus.current = whenKeysReleased(() => {
+      cancelLateFocus.current = null
+      if (!region.isConnected || typingElsewhere(region) || !focusIsFree(document.activeElement, document.body, [opener, region])) return
+      take()
+    })
   }, [])
 
   // A jump from the sidebar's "Needs you" list asks the first decision of this run to take focus.
@@ -813,10 +975,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       run()
     }
     const offs = [
-      registerMenuHandler('canvas-zoom-in', () => onCanvas(() => officeModeRef.current ? officeRef.current?.zoomIn() : zoomInCanvas({ zoomIn }, reducedRef.current))),
-      registerMenuHandler('canvas-zoom-out', () => onCanvas(() => officeModeRef.current ? officeRef.current?.zoomOut() : zoomOutCanvas({ zoomOut }, reducedRef.current))),
-      registerMenuHandler('canvas-fit', () => onCanvas(() => officeModeRef.current ? officeRef.current?.fit() : fitCanvas({ fitView }, reducedRef.current))),
-      registerMenuHandler('toggle-hide-finished', () => officeModeRef.current ? 'All agents are shown in Pocket Office.' : onCanvas(() => menuRef.current.toggleCollapse())),
+      registerMenuHandler('canvas-zoom-in', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.zoomIn() : officeModeRef.current ? officeRef.current?.zoomIn() : zoomInCanvas({ zoomIn }, reducedRef.current))),
+      registerMenuHandler('canvas-zoom-out', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.zoomOut() : officeModeRef.current ? officeRef.current?.zoomOut() : zoomOutCanvas({ zoomOut }, reducedRef.current))),
+      registerMenuHandler('canvas-fit', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.fit() : officeModeRef.current ? officeRef.current?.fit() : fitCanvas({ fitView }, reducedRef.current))),
+      registerMenuHandler('toggle-hide-finished', () => factoryModeRef.current ? 'All agents are shown on the Factory Floor.' : officeModeRef.current ? 'All agents are shown in Pocket Office.' : onCanvas(() => menuRef.current.toggleCollapse())),
       registerMenuHandler('toggle-conversation', () => menuRef.current.toggleLayout()),
       registerMenuHandler('go-to-decision', () => {
         if (!menuRef.current.hasDecision || !bodyRef.current?.querySelector('.frame-tray')) return 'No decision is waiting on this run.'
@@ -832,6 +994,22 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const reducedRef = useRef(reducedMotion)
   const refitPending = useRef(false)
   reducedRef.current = reducedMotion
+  // The frame's width in 8 px steps decides which form each toolbar control takes (lib/canvasToolbar.ts). Read before the
+  // first paint, so the toolbar never draws one form and then another.
+  const [frameWidth, setFrameWidth] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const el = canvasRef.current
+    if (!el) return undefined
+    const read = (w: number): void => setFrameWidth(Math.round(w / 8) * 8)
+    read(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[entries.length - 1]?.borderBoxSize?.[0]
+      read(box ? box.inlineSize : el.getBoundingClientRect().width)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   useEffect(() => {
     const el = canvasRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -919,6 +1097,26 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       ;(entry ?? body?.querySelector<HTMLElement>('[data-testid="office-stage"]'))?.focus()
     })
   }
+  /** Back to floor (and Escape in the panel): focus the worker's button on the floor; nothing in the run changes. */
+  const returnToFloor = (id: string): void => {
+    requestAnimationFrame(() => {
+      if (factoryRef.current?.focusWorker(id)) return
+      // An earlier-session agent is not on the floor: land on Find a worker instead.
+      focusFactoryEntry()
+    })
+  }
+  /** Find a worker through the scene handle (section 6.8); else the floor's first worker button. Focus never falls to the page body. */
+  const focusFactoryEntry = (): void => {
+    if (factoryRef.current?.focusFind()) return
+    const body = bodyRef.current
+    const target = body?.querySelector<HTMLElement>('[data-testid="factory-find"]') ?? body?.querySelector<HTMLElement>('[data-testid="factory-worker"]')
+    target?.focus()
+  }
+  const factoryOn = options.presentation === 'factory-floor'
+  const factoryAgents = useMemo<FactoryAgentInput[]>(
+    () => (factoryOn ? [...agentLookup.values()].map((agent) => factoryAgent(agent, { session: chain.origin.has(agent.id) ? 'earlier' : 'current' })) : []),
+    [factoryOn, agentLookup, chain.origin]
+  )
   // The root's transcript is the whole conversation: every session's root entries with a divider where each
   // continuation starts (model 2). Another agent's transcript is that one session's entries.
   const feed = useMemo(
@@ -1022,6 +1220,19 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Answered install records sit first so a real decision is never hidden behind one.
   const isRecord = (key: string): boolean => resolvedInstalls.some((r) => r.request.id === key)
   decisionItems.sort((a, b) => Number(isRecord(b.key)) - Number(isRecord(a.key)))
+  // Factory Floor: the agents the open decisions wait on, from the same lists the tray is built from (a DecisionItem
+  // carries no agent id). Proposals count against the root; an answered install record is not a decision.
+  const needsYouKey = factoryOn
+    ? [
+        ...(run.ruleRequests ?? []).map((r) => r.agentId),
+        ...(run.questions ?? []).map((q) => q.agentId),
+        ...(run.proposals.length > 0 ? [rootAgent?.id ?? 'root'] : []),
+        ...(run.mergeReviews ?? []).map((m) => m.agentId),
+        ...run.permissions.map((p) => p.agentId),
+        ...cardItems.filter((it) => !it.outcome).map((it) => it.request.agentId)
+      ].join('\n')
+    : ''
+  const needsYouIds = useMemo(() => (needsYouKey ? [...new Set(needsYouKey.split('\n'))] : []), [needsYouKey])
   const pickedAt = decisionItems.findIndex((d) => d.key === pickedDecision)
   // Until the user picks one, the tray shows the first open decision (blocking kinds first), not the newest arrival.
   const firstPending = defaultDecisionIndex(
@@ -1062,6 +1273,32 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decisionKeys, runId])
 
+  // Unread while the dock is hidden, from real events only: a new reply from the root agent or a new open decision since
+  // the dock was last on screen. Nothing is invented for a run that was already quiet.
+  const rootAgentId = rootAgent?.id ?? 'root'
+  const replyCount = useMemo(() => run.transcript.reduce((n, e) => (e.agentId === rootAgentId && e.block.kind === 'text' && e.source !== 'harness' ? n + 1 : n), 0), [run.transcript, rootAgentId])
+  const openDecisionKeys = decisionItems.filter((d) => !isRecord(d.key)).map((d) => d.key)
+  const openDecisionList = openDecisionKeys.join('|')
+  const dockSeen = useRef({ replies: replyCount, keys: new Set(openDecisionKeys) })
+  useEffect(() => {
+    if (dockClosed) return
+    dockSeen.current = { replies: replyCount, keys: new Set(openDecisionKeys) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dockClosed, replyCount, openDecisionList])
+  const dockUnread = dockClosed && (replyCount > dockSeen.current.replies || openDecisionKeys.some((k) => !dockSeen.current.keys.has(k)))
+  // A new reply while hidden is said once per hide period (a new decision is already announced above).
+  const saidReply = useRef(false)
+  useEffect(() => {
+    if (!dockClosed) {
+      saidReply.current = false
+      return
+    }
+    if (replyCount > dockSeen.current.replies && !saidReply.current) {
+      saidReply.current = true
+      setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))
+    }
+  }, [dockClosed, replyCount])
+
   // What the user approved in this view; the setup banner only claims what was actually applied.
   const trackProposal = async (p: Proposal, d: ProposalDecision): Promise<void> => {
     await decideProposal(p.id, d)
@@ -1073,13 +1310,72 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const orgChangeRun = isOrgChangeRun(run.summary)
   const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} logs={[]} showThinking={stageThinking} />
 
+  // Which toolbar controls show, and in what form (lib/canvasToolbar.ts); everything not drawn in the row is in the View menu.
+  const toolbarInput: ToolbarInput = {
+    scene: isScenePresentation(options.presentation),
+    conversation,
+    agentView: !!focusAgentId,
+    agentCount: counts.all,
+    dockClosed,
+    detailsOffScreen: sidePanel && dockState !== 'open',
+    earlierToLoad,
+    canFold: agents.length > 1 || chain.earlier.length > 0,
+    frameWidth
+  }
+  const toolbar = planToolbar(toolbarInput)
+  // The run details (RunMeta) live with the conversation: the dock's header while it is open, the stage strip in the
+  // conversation layout, and the drawer's Run details popover while the dock is off screen. Model and permission mode are
+  // left out wherever the composer's settings row shows them (lib/runDetails.ts).
+  const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
+  const settingsRow = !successor
+  const permissionControl = sendMode !== 'new'
+  // In the dock (about 370 px) the composer's settings row clips its Permission control off screen (ux-review-canvas-drawer
+  // H1), so the dock line keeps the permission mode, a safety cue; the wide conversation layout's row shows it whole.
+  const lineOmit = ((o) => (sidePanel ? { ...o, permission: false } : o))(detailsOmit({ composerShown: true, settingsRow, permissionControl }))
+  const popoverOmit = detailsOmit({ composerShown: !dockHidden, settingsRow, permissionControl })
+  // A chip in the Run details popover that opens a dock tab (plan, outputs) shows the dock; the popover then unmounts with
+  // focus in it, so focus lands on the tab the chip selected (unless the chip's own path already moved it).
+  const revealFromDetails = (): void => {
+    if (!dockClosed) return
+    showDock(false)
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active.isConnected) return
+        bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')?.focus({ preventScroll: true })
+      })
+    )
+  }
+  const runDetails = (where: 'line' | 'list'): ReactElement => (
+    <RunMeta run={run} project={project} agentCount={totalAgents} variant={where} omit={where === 'line' ? lineOmit : popoverOmit} onReveal={revealFromDetails} />
+  )
+  // The drawer floats over the org chart; over a scene, the conversation or the one-agent view (each has its own controls
+  // along its top edge) the stage starts under it, so it never covers them (impl-run-header.md "Canvas drawer").
+  const drawerPlace: 'over' | 'above' = !conversation && !focusAgentId && !isScenePresentation(options.presentation) ? 'over' : 'above'
+  const toggleDrawer = (): void => {
+    const next = !drawerCollapsed
+    writeDrawerCollapsed(window.localStorage, next)
+    setDrawerCollapsed(next)
+  }
+  const loadEarlier = (): void => {
+    if (loadingEarlier) return
+    setLoadingEarlier(true)
+    void loadEarlierSessions(runId).finally(() => {
+      setLoadingEarlier(false)
+      requestAnimationFrame(() => {
+        if (factoryModeRef.current) { focusFactoryEntry(); return }
+        const person = bodyRef.current?.querySelector<HTMLElement>('[data-office-worker-id]')
+        if (person) { person.focus(); return }
+        const directoryTarget = bodyRef.current?.querySelector<HTMLElement>('[data-office-agent-id]')
+        const directory = directoryTarget?.closest('details')
+        if (directory) directory.open = true
+        directoryTarget?.focus()
+      })
+    })
+  }
+
   return (
-    <div className="run-view">
-      {!sessionOpen && run.summary.error && (
-        <Banner tone="danger" testId="run-error" title="This run failed">
-          {run.summary.error}
-        </Banner>
-      )}
+    <div className="run-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
       {setupDone && (
         <Banner
           tone="success"
@@ -1098,58 +1394,111 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </>
           }
         >
-          {orgChangeRun ? 'Review or adjust the changes on the Team tab.' : 'The Architect is done. Review or adjust what it set up on the Team tab.'}
+          {orgChangeRun ? 'Review the changes on the Team tab.' : 'The Architect is done. Review the team on the Team tab.'}
         </Banner>
       )}
-      <div className="run-body" ref={bodyRef} data-layout={layout} data-side-panel={sidePanel ? undefined : 'none'}>
+      <ProposalNextNote runId={run.summary.id} />
+      <div className="run-body" ref={bodyRef} data-layout={layout} data-side-panel={sidePanel ? undefined : 'none'} data-dock={dockState}>
 
         <CanvasFrame frameRef={canvasRef} announcement={arrival}>
-          <FrameToolbar dense label="Canvas toolbar">
-            <RunMeta run={run} project={project} agentCount={agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)} />
+          <FrameToolbar dense float={drawerPlace} collapsed={drawerCollapsed} label="Canvas toolbar">
+            <RunMetaAnnouncer run={run} />
+            <button
+              type="button"
+              className="icon-btn size-sm canvas-drawer-toggle"
+              data-testid="canvas-drawer-toggle"
+              aria-label="Canvas tools"
+              aria-expanded={!drawerCollapsed}
+              aria-controls={drawerBodyId}
+              title={drawerCollapsed ? 'Show canvas tools' : 'Hide canvas tools'}
+              onClick={toggleDrawer}
+            >
+              <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
+            </button>
+            <RunStatusChip run={run} project={project} />
+            <div className="canvas-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
+            <span className="toolbar-sep" aria-hidden="true" />
+            {toolbar.details && (
+              <Popover
+                trigger={<Icon icon={Info} size="sm" />}
+                triggerLabel="Run details"
+                triggerTitle="Run details: time, cost, agents, plan and more"
+                triggerClassName="icon-btn size-sm run-details-trigger"
+                label="Run details"
+                role="group"
+                placement="bottom-start"
+                className="run-details-panel"
+                testId="run-details-panel"
+                triggerTestId="run-details"
+              >
+                {runDetails('list')}
+              </Popover>
+            )}
+            {toolbar.scene !== 'none' && (
+              <div className="canvas-chrome-start">
+                <CanvasThemeMenu compact={toolbar.scene === 'compact'} />
+                {toolbar.find === 'inline' && <IconButton icon={Search} label="Find an agent" size="sm" testId="find-agent" onClick={() => openAgentFinder()} />}
+                {toolbar.filter === 'inline' && <AgentFilter value={agentFilter} onChange={changeAgentFilter} counts={counts} />}
+              </div>
+            )}
             <div className="frame-toolbar-end">
-              {!conversation && options.presentation !== 'pocket-office' && (agents.length > 1 || chain.earlier.length > 0) && (
-                <span className="run-fold" title="Folds finished agents into one node under the agent still shown above them. Turn off to show every agent; turn on again to fold everything back.">
-                  <Switch
-                    checked={collapseFinished}
-                    onChange={toggleCollapse}
-                    label="Hide finished agents"
-                    title={collapseFinished && finishedCount ? `Hide finished agents (${finishedCount} hidden)` : 'Hide finished agents'}
+              <OutputPaneToggle runId={runId} projectId={project.id} />
+              {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} />}
+              {toolbar.loadEarlier && (
+                <Button size="sm" loading={loadingEarlier} onClick={loadEarlier}>Load earlier sessions ({earlierToLoad})</Button>
+              )}
+              {toolbar.view !== 'none' && (
+                <CanvasViewMenu
+                  plan={toolbar}
+                  nodeStyle={options.nodeStyle}
+                  counts={counts}
+                  agentFilter={agentFilter}
+                  onAgentFilter={changeAgentFilter}
+                  onFind={() => openAgentFinder()}
+                  fold={{ checked: collapseFinished, hidden: finishedCount, onChange: toggleCollapse }}
+                  zoom={{ onOut: () => zoomOutCanvas({ zoomOut }, reducedMotion), onIn: () => zoomInCanvas({ zoomIn }, reducedMotion) }}
+                  layout={{ conversation, onToggle: toggleRunLayout }}
+                />
+              )}
+              {toolbar.layoutToggle === 'inline' && (
+                <>
+                  {toolbar.dockShow === 'none' && (toolbar.view !== 'none' || toolbar.zoom !== 'none') && <span className="toolbar-sep" aria-hidden="true" />}
+                  <IconButton
+                    icon={conversation ? Network : MessageSquare}
+                    label={conversation ? 'Show agents' : 'Show conversation'}
+                    size="sm"
+                    testId="run-layout-toggle"
+                    onClick={toggleRunLayout}
                   />
-                  <span className="fold-label" aria-hidden="true">
-                    <span className="fold-long">Hide finished agents</span>
-                    <span className="fold-short">Hide finished</span>
-                    {collapseFinished && finishedCount ? ` (${finishedCount})` : ''}
-                  </span>
-                </span>
+                </>
               )}
-              {!conversation && (options.presentation === 'pocket-office' ? <CanvasStyleButton testId="canvas-style-button" /> : <CanvasTools />)}
-              {!conversation && options.presentation === 'pocket-office' && earlierToLoad > 0 && (
-                <Button size="sm" loading={loadingEarlier} onClick={() => {
-                  if (loadingEarlier) return
-                  setLoadingEarlier(true)
-                  void loadEarlierSessions(runId).finally(() => {
-                    setLoadingEarlier(false)
-                    requestAnimationFrame(() => {
-                      const person = bodyRef.current?.querySelector<HTMLElement>('[data-office-worker-id]')
-                      if (person) { person.focus(); return }
-                      const directoryTarget = bodyRef.current?.querySelector<HTMLElement>('[data-office-agent-id]')
-                      const directory = directoryTarget?.closest('details')
-                      if (directory) directory.open = true
-                      directoryTarget?.focus()
-                    })
-                  })
-                }}>Load earlier sessions ({earlierToLoad})</Button>
-              )}
-              <IconButton
-                icon={conversation ? Network : MessageSquare}
-                label={conversation ? 'Show agents' : 'Show conversation'}
-                size="sm"
-                testId="run-layout-toggle"
-                onClick={toggleRunLayout}
-              />
             </div>
+            </div>
+            {/* Outside the collapsible body: while the dock is closed the way back to the conversation (and its unread cue)
+                shows even on the collapsed handle, and the dock's Hide can always hand focus to it. */}
+            {toolbar.dockShow !== 'none' && (
+              <>
+                <span className="toolbar-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="btn sm dock-show"
+                  data-testid="dock-show"
+                  data-unread={dockUnread ? 'true' : undefined}
+                  data-form={toolbar.dockShow}
+                  aria-expanded={false}
+                  aria-label={toolbar.dockShow === 'icon' ? (dockUnread ? 'Conversation (new)' : 'Conversation') : undefined}
+                  title={toolbar.dockShow === 'icon' ? 'Show the conversation' : undefined}
+                  onClick={(e) => showDock(e.detail === 0)}
+                >
+                  {dockUnread && <span className="dock-unread motion-breathe" aria-hidden="true" />}
+                  <MessageSquare size={14} aria-hidden="true" />
+                  {toolbar.dockShow === 'label' && 'Conversation'}
+                  {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
+                </button>
+              </>
+            )}
           </FrameToolbar>
-          <FrameStage>
+          <FrameStage overlay={<OutputPane runId={runId} projectId={project.id} />}>
             {conversation ? (
               <div className={`conversation-stage${toggledTo === 'conversation' ? ' motion-view' : ''}`} data-testid="run-conversation">
                 <RunStageTabs
@@ -1158,9 +1507,27 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   logs={run.logs ?? []}
                   conversation={conversationFeed}
                   thinking={{ checked: stageThinking, onChange: setStageThinking }}
+                  details={runDetails('line')}
                   onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
                 />
               </div>
+            ) : focusAgentId ? (
+              <AgentFocus runId={runId} agentId={focusAgentId} onClose={closeAgentView} onSelect={(id) => { selectAgent(id); setFocusAgentId(id) }} />
+            ) : factoryOn ? (
+              <FactoryScene
+                mode="live"
+                runId={runId}
+                controlRef={factoryRef}
+                agents={factoryAgents}
+                messages={messages ?? []}
+                plan={run.plan}
+                runStatus={status}
+                needsYouIds={needsYouIds}
+                selectedId={selectedAgentId ?? undefined}
+                onSelect={selectAgent}
+                onOpenPlan={() => showTab('plan')}
+                onUseGraph={() => void saveCanvas((c) => ({ ...c, presentation: 'graph' })).catch(() => setArrival((a) => ({ text: 'Could not switch to Graph.', n: (a?.n ?? 0) + 1 })))}
+              />
             ) : options.presentation === 'pocket-office' ? (
               <OfficeScene mode="live" runId={runId} palette={options.scenePalette} controlRef={officeRef} agents={withOfficeDepartments([...agentLookup.values()].map((agent) => ({ ...officeAgentView(agent), parentId: agent.parentId, departmentContext: chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : undefined, context: [chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : 'Current session', agent.parentId ? `Reports to ${agentLookup.get(agent.parentId) ? agentLabel(agentLookup.get(agent.parentId)!) : 'lead'}` : 'Lead'].join(' · ') })))} messages={messages ?? []} selectedId={selectedAgentId ?? undefined} onSelect={selectAgent} />
             ) : (
@@ -1173,11 +1540,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               className={toggledTo === 'canvas' ? 'motion-view' : undefined}
               onNodesChange={onNodesChange}
               onNodeClick={onNodeClick}
+              onNodeDoubleClick={onNodeDoubleClick}
               onPaneClick={() => selectAgent(null)}
               nodesConnectable={false}
               elementsSelectable
               fitView
-              fitViewOptions={{ padding: radial ? 0.12 : 0.25, maxZoom: 1 }}
+              fitViewOptions={{ padding: legacyFitPadding(radial ? 0.12 : 0.25), maxZoom: 1 }}
+              elevateEdgesOnSelect={false}
               proOptions={{ hideAttribution: true }}
               deleteKeyCode={null}
               edgesFocusable={false}
@@ -1189,30 +1558,24 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </ReactFlow>
             )}
           </FrameStage>
-          <FrameTray label="Decisions" shortcutHint="Ctrl+. or Alt+D jumps to the first decision button" shortcutKeys="Control+Period Alt+D">
-          {status === 'paused' && <PauseBanner runId={runId} />}
-
-          {status !== 'paused' && run.plan?.status === 'blocked' && (
-            <div className="pause-banner plan-blocked-banner">
-              <div className="pause-title">
-                <span className="dot" /> The orchestrator needs your decision
-              </div>
-              <div className="pause-reason">{run.plan.blockedReason ?? 'It marked the plan blocked.'}</div>
-              <div className="pause-when">
-                Automatic continues are stopped. {sessionOpen || canContinue ? 'Answer below; the orchestrator resumes the plan with your reply.' : ''}
-              </div>
-              <div className="row gap-2">
-                {(sessionOpen || canContinue) && (
-                  <Button variant="primary" size="sm" onClick={() => focusComposer()}>
-                    Answer
-                  </Button>
-                )}
-                <Button variant="secondary" size="sm" onClick={() => setSideTab('plan')}>
-                  Show the plan
-                </Button>
-              </div>
-            </div>
+          {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (
+            <FrameFooter>
+              <PlanStrip plan={run.plan} onOpenPlan={() => showTab('plan')} />
+            </FrameFooter>
           )}
+          <FrameTray label="Decisions" shortcutHint="Ctrl+. or Alt+D jumps to the first decision button" shortcutKeys="Control+Period Alt+D">
+          <RunHoldCard
+            runId={runId}
+            canContinue={canContinue}
+            sessionOpen={sessionOpen}
+            onAnswer={() => focusComposer()}
+            onShowPlan={() => showTab('plan')}
+            onSwitchModel={() => {
+              // A hidden dock holds the model switch: show it, then focus once it is drawn.
+              showDock(false)
+              requestAnimationFrame(() => requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>('[data-testid="live-settings-bar"] button')?.focus()))
+            }}
+          />
 
           <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
         </FrameTray>
@@ -1290,9 +1653,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
 
         </div>
         {sidePanel && (
-        <SidePanel label="run panel" autoCollapseBelow={1100} persistKey="run" revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival}>
-          <div className={`live-panel${options.presentation === 'pocket-office' && selectedAgent ? ' office-inspector' : ''}`} data-office-palette={options.scenePalette} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && options.presentation === 'pocket-office' && selectedAgent) { event.preventDefault(); returnToOffice(selectedAgent.id) } }}>
-            {options.presentation === 'pocket-office' && selectedAgent && <div className="office-inspector-action"><Button size="sm" testId="office-agent-back" onClick={() => returnToOffice(selectedAgent.id)}>Back to office</Button></div>}
+        <SidePanel label="run panel" testId="run-dock" autoCollapseBelow={DOCK_AUTO_HIDE_BELOW} persistKey="run" railless autoAsRail showRequest={dockShowRequest} hideFocus={focusDockButton} onStateChange={onDockState} revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival}>
+          <div className={`live-panel${usesScenePalette(options.presentation) && selectedAgent ? ' office-inspector' : ''}`} data-office-palette={options.scenePalette} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && selectedAgent) { if (usesScenePalette(options.presentation)) { event.preventDefault(); returnToOffice(selectedAgent.id) } else if (factoryOn) { event.preventDefault(); returnToFloor(selectedAgent.id) } } }}>
+            {usesScenePalette(options.presentation) && selectedAgent && <div className="office-inspector-action"><Button size="sm" testId="office-agent-back" onClick={() => returnToOffice(selectedAgent.id)}>Back to office</Button></div>}
+            {selectedAgent && !finishedGroup && !focusAgentId && <div className="agent-focus-open-row"><Button size="sm" testId="agent-focus-open" onClick={() => openAgentView(selectedAgent.id)}>Open agent view</Button></div>}
+            {factoryOn && selectedAgent && <div className="factory-inspector-action"><Button size="sm" testId="factory-agent-back" onClick={() => returnToFloor(selectedAgent.id)}>Back to floor</Button></div>}
             <TranscriptPanel
               runId={runId}
               tagRunId={chainIds[chainIds.length - 1]}
@@ -1302,8 +1667,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               lead={loadEarlierRow}
               logs={run.logs ?? []}
               finished={finishedGroup}
+              fallback={{ agent: rootAgent, feed }}
+              details={dockState === 'open' ? runDetails('line') : undefined}
             />
-            {options.presentation === 'pocket-office' && selectedAgent && (messages ?? []).some(message => message.from === selectedAgent.id || message.to === selectedAgent.id) && <section className="office-inspector-messages" tabIndex={0} aria-label="Office messages"><h3>Office messages</h3>{(messages ?? []).filter(message => message.from === selectedAgent.id || message.to === selectedAgent.id).map((message, i) => <p key={i}><strong>{agentLookup.get(message.from)?.name ?? message.from} to {message.to ? agentLookup.get(message.to)?.name ?? message.to : 'team'}</strong><br />{message.text}</p>)}</section>}
+            {usesScenePalette(options.presentation) && selectedAgent && (messages ?? []).some(message => message.from === selectedAgent.id || message.to === selectedAgent.id) && <section className="office-inspector-messages" tabIndex={0} aria-label="Office messages"><h3>Office messages</h3>{(messages ?? []).filter(message => message.from === selectedAgent.id || message.to === selectedAgent.id).map((message, i) => <p key={i}><strong>{agentLookup.get(message.from)?.name ?? message.from} to {message.to ? agentLookup.get(message.to)?.name ?? message.to : 'team'}</strong><br />{message.text}</p>)}</section>}
           </div>
         </SidePanel>
         )}
@@ -1312,135 +1679,18 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   )
 }
 
-/** Zoom out, zoom in, fit and the legend: the canvas controls, in the toolbar so nothing sits on the canvas. */
-function CanvasTools(): ReactElement {
+/** Zoom out, zoom in and Fit (zoom out and in only when `steps`; otherwise the View menu has them): in the toolbar so nothing sits on the canvas. */
+function CanvasZoom({ steps }: { steps: boolean }): ReactElement {
   const { zoomIn, zoomOut, fitView } = useReactFlow()
   const reduced = useReducedMotion()
-  const options = useCanvasOptions()
-  const station = options.nodeStyle === 'station'
   const stageShown = (): boolean => (document.querySelector('.frame-stage')?.clientHeight ?? 1) >= 8
   return (
     <span className="canvas-tools">
       <span className="zoom-group" role="group" aria-label="Canvas zoom">
-        <IconButton icon={ZoomOut} label="Zoom out" size="sm" onClick={() => zoomOutCanvas({ zoomOut }, reduced)} />
-        <IconButton icon={ZoomIn} label="Zoom in" size="sm" onClick={() => zoomInCanvas({ zoomIn }, reduced)} />
+        {steps && <IconButton icon={ZoomOut} label="Zoom out" size="sm" onClick={() => zoomOutCanvas({ zoomOut }, reduced)} />}
+        {steps && <IconButton icon={ZoomIn} label="Zoom in" size="sm" onClick={() => zoomInCanvas({ zoomIn }, reduced)} />}
         <IconButton icon={Maximize} label="Fit to view" size="sm" onClick={() => stageShown() && fitCanvas({ fitView }, reduced)} />
       </span>
-      <CanvasStyleButton testId="canvas-style-button" />
-      <Popover
-        label="Canvas legend"
-        placement="bottom-end"
-        triggerClassName="icon-btn size-sm"
-        triggerLabel="Canvas legend"
-        trigger={<Icon icon={CircleHelp} size="sm" />}
-        testId="canvas-legend"
-        triggerTestId="canvas-legend-trigger"
-      >
-        <ul className="legend-list">
-          <li>
-            <span className="legend-shape">
-              <span className="legend-ring" />
-            </span>
-            Working
-          </li>
-          <li>
-            <span className="legend-shape legend-warn">
-              <Icon icon={Bell} size="sm" />
-            </span>
-            Needs you
-          </li>
-          <li>
-            <span className="legend-shape legend-ok">
-              {station ? <span className="legend-dot" aria-hidden="true" /> : <Icon icon={CircleCheck} size="sm" />}
-            </span>
-            Finished
-          </li>
-          <li>
-            <span className="legend-shape legend-bad">
-              <Icon icon={TriangleAlert} size="sm" />
-            </span>
-            Failed
-          </li>
-          <li>
-            <span className="legend-shape">
-              <span className="legend-selected" />
-            </span>
-            Selected
-          </li>
-          <li>
-            <span className="legend-shape legend-wide">
-              <span className="legend-folded" data-style={options.nodeStyle} aria-hidden="true">3 done</span>
-            </span>
-            Folded finished agents
-          </li>
-          <li>
-            <span className="legend-shape legend-wide">
-              <span className={station ? 'legend-report legend-report-station' : 'legend-report'} />
-            </span>
-            {station ? "Reporting line (the lead's colour)" : 'Reporting line'}
-          </li>
-          <li>
-            <span className="legend-shape legend-wide">
-              <span className="legend-line" />
-            </span>
-            Message between agents
-          </li>
-        </ul>
-      </Popover>
     </span>
-  )
-}
-
-/** A run paused at a usage limit: why, when it continues, and the controls for that. */
-function PauseBanner({ runId }: { runId: string }): ReactElement | null {
-  const summary = useAppStore((s) => s.runs[runId]?.summary)
-  const resumeNow = useAppStore((s) => s.resumeNow)
-  const cancelAutoResume = useAppStore((s) => s.cancelAutoResume)
-  const [now, setNow] = useState(() => Date.now())
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(t)
-  }, [])
-
-  if (!summary) return null
-  const until = summary.pausedUntil
-  const act = async (fn: () => Promise<void>): Promise<void> => {
-    setBusy(true)
-    setError(null)
-    try {
-      await fn()
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="pause-banner">
-      <div className="pause-title">
-        <span className="dot" /> Paused at a usage limit
-      </div>
-      <div className="pause-reason">{summary.pauseReason ?? 'The plan usage limit was reached.'} Only this run is paused; your other runs keep running unaffected.</div>
-      <div className="pause-when">
-        {summary.autoResume && until
-          ? `Auto-resume at ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (in ${formatUntil(until, now)})`
-          : `Auto-resume is off.${until ? ` The window resets at ${new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''} Continue it from the composer when you are ready.`}
-      </div>
-      {error && <div className="pause-error">{error}</div>}
-      <div className="row gap-2">
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => resumeNow(runId))}>
-          Resume now
-        </Button>
-        {summary.autoResume && (
-          <Button size="sm" disabled={busy} onClick={() => void act(() => cancelAutoResume(runId))}>
-            Cancel auto-resume
-          </Button>
-        )}
-      </div>
-    </div>
   )
 }

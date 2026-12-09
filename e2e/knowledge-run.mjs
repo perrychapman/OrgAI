@@ -6,7 +6,7 @@
 // and empties the graph; the forget confirm counts recorded items. Both sizes and themes, with screenshots.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { SHOTS_DIR, TMP, check, deleteProject, endSession, findProject, finish, launch, openProject, openProjectForm, gotoProjects, projectTab, relaunch, screenshot, sleep, windowShift } from './lib.mjs'
+import { SHOTS_DIR, TMP, check, checkRadio, deleteProject, endSession, findProject, finish, launch, openProject, openProjectForm, gotoProjects, projectTab, relaunch, screenshot, sleep, windowShift, pickSetup, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const base = fs.mkdtempSync(path.join(TMP, 'orgai-e2e-knrun-'))
@@ -40,7 +40,7 @@ const setTheme = async (theme) => {
 }
 const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
 const until = async (fn, ms = 10_000) => {
-  const end = Date.now() + ms
+  const end = Date.now() + t(ms)
   while (Date.now() < end) {
     try {
       if (await fn()) return true
@@ -61,11 +61,10 @@ const fitsWindow = async (what) => {
 async function createEngagement({ name, dir }) {
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]').check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
   await form.getByLabel('Name', { exact: true }).fill(name)
   await form.getByLabel('Working folder', { exact: true }).fill(dir)
-  const arch = form.locator('[data-testid=architect-setup]')
-  if (await arch.isChecked()) await form.locator('label.checkbox', { hasText: 'Start with the setup interview' }).click()
+  await pickSetup(form, true)
   await form.getByRole('button', { name: 'Create project', exact: true }).click()
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
   return findProject(page, name)
@@ -238,9 +237,24 @@ try {
 
   // ======== 3. RunMeta (section 8) ========
   await projectTab(page, 'Live').click()
-  const meta = page.locator('[data-testid=run-meta-recorded]')
+  // The run header folds chips that do not fit into its "more" menu; a folded chip is reached there under the same test id.
+  const metaChipIn = async (w, id) => {
+    const chip = w.locator(`[data-testid=${id}]:visible`)
+    if ((await chip.count()) === 0) {
+      const more = w.locator('[data-testid=run-meta-more]')
+      if (await more.isVisible().catch(() => false)) {
+        await more.click()
+        await chip.first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
+      }
+    }
+    return chip.first()
+  }
+  await page.locator('[data-testid=run-meta]').waitFor({ state: 'visible', timeout: 8000 })
+  await sleep(400)
+  const meta = await metaChipIn(page, 'run-meta-recorded')
   // The button carries an sr-only " (opens Knowledge)" suffix in its accessible name; the visible text is checked.
-  const metaText = async () => clean((await meta.innerText().catch(() => '')).replace(/\([^)]*opens Knowledge\)/, ''))
+  // `meta` was resolved while the menu may have been open; later reads must reach the chip again (the menu closes on navigation).
+  const metaText = async () => clean((await (await metaChipIn(page, 'run-meta-recorded')).innerText().catch(() => '')).replace(/\([^)]*opens Knowledge\)/, ''))
   await meta.waitFor({ state: 'visible', timeout: 8000 })
   check((await metaText()) === 'Recorded 8 changes', 'RunMeta reads "Recorded 8 changes"', await metaText())
   const WANT_TITLE = 'What the team recorded this run: 4 items, 2 relations, 1 note, 1 retired. Opens Knowledge.'
@@ -258,14 +272,14 @@ try {
   )
 
   // ======== 4. Settings > General (section 9) ========
-  await openSettingsPane('General')
+  await openSettingsPane('Basics')
   const summary = page.locator('[data-testid=knowledge-summary]')
   await summary.waitFor({ state: 'visible' })
   const wantSummary = summaryLine(graph, notes)
   check(await until(async () => clean(await summary.innerText()) === wantSummary), `Context notes summary reads "${wantSummary}"`, clean(await summary.innerText()))
   check((await page.locator('[data-testid=context-note-row]').count()) === 0 && (await page.locator('[data-testid=context-note-add]').count()) === 0, 'the inline notes list and "Add a note" are gone from Settings')
   const lead = clean(await page.locator('[data-testid=context-notes-section] .settings-section-lead').innerText())
-  check(/Agents read and write these notes/.test(lead), 'the description says agents read and write these notes', lead)
+  check(/agents look up and write/i.test(lead), 'the description says agents read and write these notes', lead)
   // A note saved elsewhere refreshes the line through the push event.
   await page.evaluate((id) => window.orgai.engagement.saveNote({ projectId: id, title: 'Glossary', text: 'SAP = the ERP.' }), a.id)
   const notes2 = await page.evaluate((id) => window.orgai.engagement.listNotes(id), a.id)
@@ -337,7 +351,7 @@ try {
   check(await until(async () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'maintenance-notice')), 'focus moves to the "Cleared everything" notice (the button is disabled once the graph is empty)')
   await shot('cleared-1600-dark')
   // The summary line follows the clear.
-  await openSettingsPane('General')
+  await openSettingsPane('Basics')
   check(await until(async () => clean(await summary.innerText()) === summaryLine(after, notesAfter)), 'the summary line refetches after the clear', clean(await summary.innerText()))
   // The RunMeta count still counts what the run did, not what is left.
   await projectTab(page, 'Live').click()
@@ -353,8 +367,9 @@ try {
     const r = await rowTexts()
     check(JSON.stringify(r.filter((t) => EXPECTED_ROWS.includes(t))) === JSON.stringify(EXPECTED_ROWS), `${tag}: the eleven knowledge sentences show`, JSON.stringify(r).slice(0, 400))
     check((await page.locator('[data-testid=knowledge-row-open]').count()) === RECORDING_ROWS.length, `${tag}: every recording row has an Open link`)
-    const metaVisible = await meta.isVisible().catch(() => false)
-    check(metaVisible && (await metaText()) === 'Recorded 8 changes', `${tag}: RunMeta reads "Recorded 8 changes"`)
+    await sleep(600) // the header's fold settles after a resize or theme change
+    const metaVisible = await (await metaChipIn(page, 'run-meta-recorded')).isVisible().catch(() => false)
+    check(metaVisible && (await metaText()) === 'Recorded 8 changes', `${tag}: RunMeta reads "Recorded 8 changes"`, `${metaVisible} ${await metaText()} ${await page.evaluate(() => [...document.querySelectorAll('[data-testid^=run-meta]')].map((e) => e.getAttribute('data-testid') + ':' + (e.offsetParent ? 'v' : 'h')).join(','))}`)
     const geo = []
     const writeRows = page.locator('[data-testid=knowledge-write-row]')
     for (let i = 0; i < (await writeRows.count()); i++) geo.push(await writeRowGeometry(writeRows.nth(i)))
@@ -362,7 +377,7 @@ try {
     check(geo.every((g) => g.h <= g.headH + 40), `${tag}: write rows are as tall as their text, not the list row height`, JSON.stringify(geo.map((g) => [Math.round(g.h), Math.round(g.headH)])))
     await fitsWindow(`${tag} Live`)
     await shot(`transcript-${w}-${theme}`)
-    await openSettingsPane('General')
+    await openSettingsPane('Basics')
     await summary.waitFor({ state: 'visible' })
     check(/Open Knowledge/.test(clean(await page.locator('[data-testid=context-notes-section]').innerText())), `${tag}: Context notes shows "Open Knowledge"`)
     const shiftG = await windowShift(page)
@@ -566,17 +581,27 @@ try {
   // The report that was handed the brief gets the quiet "Added" row.
   const nodes = page.locator('.react-flow__node')
   let addedText = ''
-  // The report may spawn and be handed the brief a little after the root's rows show (slow runners): sweep the nodes again, up to 20 s.
+  const sweepLog = []  // The report may spawn and be handed the brief a little after the root's rows show (slow runners): sweep the nodes again, up to 20 s.
   for (let round = 0; round < 10 && !addedText; round++) {
+    // Canvas fold: a finished report leaves the canvas for a "done" group after a 6 s grace (lib/foldFinished.ts), and the report
+    // that was handed the brief finishes first. Whether its node is still there depends on timing alone (this was the intermittent
+    // failure, with or without any style change), so open every folded group before sweeping the nodes.
+    const folded = page.locator('[data-testid=done-group]').getByRole('button', { name: /^Show reports under / })
+    for (let g = 0; g < (await folded.count()) && g < 4; g++) {
+      await folded.nth(0).click().catch(() => {})
+      await sleep(300)
+    }
     for (let i = 0; i < (await nodes.count()) && !addedText; i++) {
       await nodes.nth(i).click().catch(() => {})
       await sleep(300)
-      const t = (await page.locator('[data-testid=knowledge-read-row] .entry-plain').allInnerTexts()).find((x) => /^Added \d+ known items?: /.test(x.trim()))
+      const rowsHere = await page.locator('[data-testid=knowledge-read-row] .entry-plain').allInnerTexts()
+      sweepLog.push(`r${round} n${i}/${await nodes.count()} ${rowsHere.length} rows`)
+      const t = rowsHere.find((x) => /^Added \d+ known items?: /.test(x.trim()))
       if (t) addedText = t.trim()
     }
     if (!addedText) await sleep(1500)
   }
-  check(/^Added 1 known item: .*Jane Doe/.test(addedText), 'a report has the quiet "Added 1 known item: Jane Doe" row', addedText)
+  check(/^Added 1 known item: .*Jane Doe/.test(addedText), 'a report has the quiet "Added 1 known item: Jane Doe" row', `${addedText} | ${sweepLog.slice(-12).join('; ')}`)
   if (addedText) check((await page.locator('[data-testid=knowledge-read-row]:has-text("Added") details').count()) === 0, 'the Added row has no output')
 
   // Usage (3.5) and RunMeta (reads are not recorded changes).
@@ -594,7 +619,7 @@ try {
 
   // Settings (3.6): the switch round-trips through projects:save.
   const savedField = () => page.evaluate(async (id) => { const p = (await window.orgai.projects.list()).find((x) => x.id === id); return p && 'knowledgeAutoContext' in p ? p.knowledgeAutoContext : 'absent' }, c.id)
-  await openSettingsPane('General')
+  await openSettingsPane('Basics')
   const sw = page.locator('[data-testid=knowledge-auto-context]')
   await sw.waitFor({ state: 'visible' })
   check((await sw.getAttribute('aria-checked')) === 'true' && (await savedField()) === 'absent', 'auto context is on by default and stores nothing')
@@ -623,7 +648,7 @@ try {
   if (win2) {
     await win2.waitForSelector('[data-testid=run-meta]', { timeout: 20_000 })
     await sleep(800)
-    const w2meta = win2.locator('[data-testid=run-meta-recorded]')
+    const w2meta = await metaChipIn(win2, 'run-meta-recorded')
     await w2meta.waitFor({ state: 'visible', timeout: 10_000 })
     await w2meta.click()
     await win2.locator('[data-testid=run-knowledge]').waitFor({ state: 'visible', timeout: 8000 })
@@ -692,7 +717,7 @@ try {
   await page.reload()
   await page.waitForSelector('.sidebar')
   await openProject(page, C)
-  await openSettingsPane('General')
+  await openSettingsPane('Basics')
   check((await page.locator('[data-testid=knowledge-auto-context]').getAttribute('aria-checked')) === 'false', 'off survives a reload')
   await page.locator('[data-testid=knowledge-auto-context]').focus()
   await page.keyboard.press('Space')

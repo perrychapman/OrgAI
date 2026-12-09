@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { storeSyncFor, type StoreSync } from './shared/storeSync'
 import type {
   AppearanceSettings,
   NormalizedAppearanceSettings,
@@ -13,7 +15,8 @@ import type {
   ProviderConnections,
   ProxyConnection
 } from '@shared/types'
-import { CANVAS_EDGE_STYLES, CANVAS_LAYOUTS, CANVAS_NODE_STYLES, CANVAS_PATTERNS, CANVAS_PRESENTATIONS, CANVAS_SCENE_PALETTES, PROXIES_MAX, PROXY_KINDS, THEME_MODES, isModelTier, isPermissionMode, isProxyConnectionId } from '@shared/types'
+import { DATE_FORMAT_SETTINGS, CANVAS_EDGE_STYLES, CANVAS_LAYOUTS, CANVAS_NODE_STYLES, CANVAS_PATTERNS, CANVAS_PRESENTATIONS, CANVAS_SCENE_PALETTES, PROXIES_MAX, PROXY_KINDS, THEME_MODES, isModelTier, isPermissionMode, isProxyConnectionId } from '@shared/types'
+import { cleanDisplayName } from '@shared/displayName'
 import { DEFAULT_APPEARANCE, DEFAULT_APP_SETTINGS, MAX_AUTO_CONTINUES_LIMIT, MODEL_PRICE_ID_MAX_CHARS, MODEL_PRICE_OVERRIDES_MAX, defaultConnections, isConnectionId, isKnownConnection } from '@shared/defaults'
 import { normalizeProxyUrl, readableProxyName } from '../connections/proxy'
 import { normalizeModelId, sanitizeModelPrice } from '../runtime/pricing'
@@ -50,8 +53,46 @@ export function normalizeAppearance(raw: unknown): NormalizedAppearanceSettings 
       nodeStyle: oneOf(CANVAS_NODE_STYLES, c.nodeStyle, d.canvas.nodeStyle),
       minimap: typeof c.minimap === 'boolean' ? c.minimap : d.canvas.minimap
     },
-    reduceMotion: oneOf(['system', 'on'] as const, r.reduceMotion, d.reduceMotion)
+    reduceMotion: oneOf(['system', 'on'] as const, r.reduceMotion, d.reduceMotion),
+    // UI overhaul fields: explicit values, so a reader never has to know the default.
+    noMotion: typeof r.noMotion === 'boolean' ? r.noMotion : (d.noMotion ?? false),
+    glass: typeof r.glass === 'boolean' ? r.glass : (d.glass ?? true),
+    textSize: oneOf(['small', 'default', 'large'] as const, r.textSize, d.textSize ?? 'default'),
+    density: oneOf(['comfortable', 'compact'] as const, r.density, d.density ?? 'comfortable'),
+    sidebarActivityDots: typeof r.sidebarActivityDots === 'boolean' ? r.sidebarActivityDots : (d.sidebarActivityDots ?? true),
+    openOutputsBesideChat: typeof r.openOutputsBesideChat === 'boolean' ? r.openOutputsBesideChat : (d.openOutputsBesideChat ?? true)
   }
+}
+
+/**
+ * The per-event notification switches, always explicit. An explicit boolean wins; a missing approvals / questions /
+ * turn-ended / usage-limit switch falls back to the legacy notifyNeedsMe, a missing run-failed one to notifyRunFinished.
+ * notifyNeedsMe is written as the OR of its four successors (an older build sharing the folder), so this is idempotent.
+ */
+export function normalizeNotifySwitches(r: Record<string, unknown>): Required<
+  Pick<AppSettings, 'notifyNeedsMe' | 'notifyApprovals' | 'notifyQuestions' | 'notifyTurnEnded' | 'notifyUsageLimit' | 'notifyRunFinished' | 'notifyRunFailed'>
+> {
+  const legacy = r.notifyNeedsMe !== false
+  const pick = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+  const notifyApprovals = pick(r.notifyApprovals, legacy)
+  const notifyQuestions = pick(r.notifyQuestions, legacy)
+  const notifyTurnEnded = pick(r.notifyTurnEnded, legacy)
+  const notifyUsageLimit = pick(r.notifyUsageLimit, legacy)
+  const notifyRunFinished = r.notifyRunFinished !== false
+  return {
+    notifyApprovals,
+    notifyQuestions,
+    notifyTurnEnded,
+    notifyUsageLimit,
+    notifyNeedsMe: notifyApprovals || notifyQuestions || notifyTurnEnded || notifyUsageLimit,
+    notifyRunFinished,
+    notifyRunFailed: pick(r.notifyRunFailed, notifyRunFinished)
+  }
+}
+
+/** AppSettings.spendWarnPercent: an integer 50..99 stays; anything else (including a fraction or a string) is off (null). */
+export function normalizeSpendWarnPercent(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 50 && v <= 99 ? v : null
 }
 
 /**
@@ -301,6 +342,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     !defaultConnectionChosen && isKnownConnection(view, r.defaultConnectionReplaced) && r.defaultConnectionReplaced !== defaultConnection
       ? r.defaultConnectionReplaced
       : undefined
+  const displayName = cleanDisplayName(r.displayName)
   return {
     defaultPermissionMode: isPermissionMode(r.defaultPermissionMode) ? r.defaultPermissionMode : d.defaultPermissionMode,
     defaultMaxBudgetUsd: typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : d.defaultMaxBudgetUsd,
@@ -324,6 +366,8 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     autoUpdateCheck: typeof r.autoUpdateCheck === 'boolean' ? r.autoUpdateCheck : d.autoUpdateCheck !== false,
     // Schedules' global pause: exactly true, or absent (off).
     ...(r.schedulesPaused === true ? { schedulesPaused: true } : {}),
+    // Dashboard greeting name: kept only when cleanDisplayName accepts it; absent or invalid clears it.
+    ...(displayName !== undefined ? { displayName } : {}),
     appearance: normalizeAppearance(r.appearance),
     modelPrices: normalizeModelPrices(r.modelPrices),
     opusGuardThreshold:
@@ -335,33 +379,98 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     defaultMaxAutoContinues:
       r.defaultMaxAutoContinues != null && Number.isFinite(maxContinues) && maxContinues >= 0
         ? Math.min(MAX_AUTO_CONTINUES_LIMIT, Math.floor(maxContinues))
-        : d.defaultMaxAutoContinues
+        : d.defaultMaxAutoContinues,
+    // UI overhaul (General / Limits): explicit values with the contract's defaults; invalid values fall back to them.
+    playSound: r.playSound === true,
+    spendWarnPercent: normalizeSpendWarnPercent(r.spendWarnPercent),
+    openAtLogin: r.openAtLogin === true,
+    closeBehavior: r.closeBehavior === 'keepRunning' ? 'keepRunning' : 'quit',
+    keepAwakeDuringRuns: r.keepAwakeDuringRuns === true,
+    ...normalizeNotifySwitches(r),
+    notifyScheduleFindings: r.notifyScheduleFindings !== false,
+    dateFormat: oneOf(DATE_FORMAT_SETTINGS, r.dateFormat, 'd MMM yyyy')
   }
 }
+
+/** The optional AppSettings fields of the UI overhaul (General / Limits). */
+const OVERHAUL_KEYS = [
+  'playSound',
+  'spendWarnPercent',
+  'openAtLogin',
+  'closeBehavior',
+  'keepAwakeDuringRuns',
+  'notifyNeedsMe',
+  'notifyApprovals',
+  'notifyQuestions',
+  'notifyTurnEnded',
+  'notifyUsageLimit',
+  'notifyRunFinished',
+  'notifyRunFailed',
+  'notifyScheduleFindings',
+  'dateFormat'
+] as const satisfies readonly (keyof AppSettings)[]
 
 /** Global app settings, stored as settings.json next to projects.json. */
 export class SettingsStore {
   private file: string
   private settings: AppSettings = normalizeSettings(null)
   private listeners = new Set<(settings: AppSettings) => void>()
+  /** How this store stays correct when several orgai sessions share the data folder (store/shared/storeSync.ts). */
+  private sync: StoreSync
+  /** True while listeners hear about a change another session saved (they read the store again; no second round). */
+  private announcing = false
 
-  constructor(readonly dataDir: string) {
+  /** `opts.sync` overrides the data folder's own sync (tests that put two sessions in one process). */
+  constructor(readonly dataDir: string, opts: { sync?: StoreSync } = {}) {
     this.file = join(dataDir, 'settings.json')
     // Exists up front so "Open folder" works before anything has been saved.
     mkdirSync(dataDir, { recursive: true })
-    this.load()
+    this.sync = opts.sync ?? storeSyncFor(dataDir)
+    this.sync.load(this.file, () => this.load(true))
   }
 
-  private load(): void {
+  /**
+   * Read settings.json. A first read that fails uses the defaults, as before. A later re-read that fails (several orgai
+   * sessions on one data folder) keeps what is in memory, so a save never writes defaults over a file damaged from outside.
+   */
+  private load(first: boolean): void {
     try {
       if (existsSync(this.file)) {
         const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as { settings?: Partial<AppSettings> }
         this.settings = normalizeSettings(parsed.settings)
       }
     } catch (e) {
-      console.error('Failed to read settings.json, using defaults:', e)
+      // Never log the error message: a JSON parse error can quote file text (which may hold displayName).
+      const kind = e instanceof Error ? e.name : 'Error'
+      if (!first) {
+        console.error(`Failed to read settings.json again (${kind}), keeping the settings in memory. File: ${this.file}`)
+        return
+      }
+      console.error(`Failed to read settings.json (${kind}), using defaults. File: ${this.file}`)
       this.settings = normalizeSettings(null)
     }
+  }
+
+  /**
+   * Before a read: pick up what another session saved, and tell the listeners (settings:changed, the theme) when it
+   * differs. Nothing to do with one process per data folder.
+   */
+  private fresh(): void {
+    if (!this.sync.shared || this.announcing) return
+    const before = this.settings
+    if (!this.sync.refresh(this.file, () => this.load(false))) return
+    if (isDeepStrictEqual(before, this.settings)) return
+    this.announcing = true
+    try {
+      this.notify()
+    } finally {
+      this.announcing = false
+    }
+  }
+
+  /** A change: under the write lock, on the newest content (shared), or directly (one process). */
+  private change<T>(fn: () => T): T {
+    return this.sync.write(this.file, () => this.load(false), fn)
   }
 
   private persist(): void {
@@ -372,6 +481,7 @@ export class SettingsStore {
   }
 
   get(): AppSettings {
+    this.fresh()
     return structuredClone(this.settings)
   }
 
@@ -380,40 +490,56 @@ export class SettingsStore {
    * kept as stored: change it only with setProxies / setProxyKeyStored. An old renderer's `connections.litellm` is
    * ignored. appearance merges over the stored value, so a caller that leaves it out (or sends part of it) keeps the rest.
    */
-  set(next: Partial<AppSettings>): AppSettings {
-    // A partial appearance (or none, from an older renderer) is merged over the stored one, not the defaults.
-    const stored = this.settings.appearance
-    const given = (next.appearance ?? {}) as Partial<AppearanceSettings>
-    const appearance = { ...stored, ...given, canvas: { ...stored.canvas, ...(given.canvas ?? {}) } }
-    // modelPrices left out (an older renderer) keeps the stored overrides; an array (even empty) replaces them.
-    const modelPrices = next.modelPrices !== undefined ? next.modelPrices : this.settings.modelPrices
-    const proxies = this.settings.proxies
-    const normalized = normalizeSettings(reconcileNearLimit(this.settings, reconcileAnthropicAuth(this.settings, { ...next, appearance, modelPrices, proxies })))
-    this.settings = normalized
-    this.persist()
+  set(given: Partial<AppSettings>): AppSettings {
+    const base = this.settings
+    this.change(() => {
+      // Another session saved meanwhile (the settings were re-read just now): the caller built `given` from the older
+      // copy, so only the fields it really changed are taken, on top of what is stored now. Without this, saving one
+      // setting here would put every other setting back to what this process last saw.
+      const next = this.settings === base ? given : { ...this.settings, ...changedFields(base, given) }
+      // A partial appearance (or none, from an older renderer) is merged over the stored one, not the defaults.
+      const stored = this.settings.appearance
+      const part = (next.appearance ?? {}) as Partial<AppearanceSettings>
+      const appearance = { ...stored, ...part, canvas: { ...stored.canvas, ...(part.canvas ?? {}) } }
+      // modelPrices left out (an older renderer) keeps the stored overrides; an array (even empty) replaces them.
+      const modelPrices = next.modelPrices !== undefined ? next.modelPrices : this.settings.modelPrices
+      const proxies = this.settings.proxies
+      // The UI overhaul fields left out (an older renderer, a partial save) keep their stored value, like modelPrices.
+      const overhaul: Partial<AppSettings> = {}
+      for (const key of OVERHAUL_KEYS) if (next[key] === undefined) Object.assign(overhaul, { [key]: this.settings[key] })
+      const normalized = normalizeSettings(reconcileNearLimit(this.settings, reconcileAnthropicAuth(this.settings, { ...next, ...overhaul, appearance, modelPrices, proxies })))
+      this.settings = normalized
+      this.persist()
+    })
     return this.notify()
   }
 
   private notify(): AppSettings {
-    const saved = this.get()
+    const saved = structuredClone(this.settings)
     for (const listener of this.listeners) {
       try {
         listener(saved)
       } catch (e) {
-        console.error('Settings listener failed:', e)
+        console.error(`Settings listener failed (${e instanceof Error ? e.name : 'Error'})`)
       }
     }
     return saved
   }
 
   /**
-   * Replace the proxy list (main only: ConnectionService create / update / remove). The list is normalized (a name
+   * Replace the proxy list, or change it with an updater (main only: ConnectionService create / update / remove). The list is normalized (a name
    * clash is suffixed, junk dropped, PROXIES_MAX), a default naming a removed proxy returns to anthropic / automatic,
    * and the saved settings are sent to listeners like set().
    */
-  setProxies(proxies: ProxyConnection[]): AppSettings {
-    this.settings = normalizeSettings({ ...this.settings, proxies })
-    this.persist()
+  setProxies(proxies: ProxyConnection[] | ((current: ProxyConnection[]) => ProxyConnection[])): AppSettings {
+    this.change(() => {
+      // An updater builds the new list from the one stored now. On a data folder several orgai sessions share that is
+      // the list as another session may just have saved it, so adding or changing one proxy here never drops one it
+      // added. A plain list replaces the stored one (a caller that holds the whole list on purpose).
+      const next = typeof proxies === 'function' ? proxies(structuredClone(this.settings.proxies)) : proxies
+      this.settings = normalizeSettings({ ...this.settings, proxies: next })
+      this.persist()
+    })
     return this.notify()
   }
 
@@ -428,11 +554,22 @@ export class SettingsStore {
    * Does not notify listeners (the service announces the change). An unknown proxy id changes nothing.
    */
   setProxyKeyStored(id: string, stored: boolean): AppSettings {
-    const p = this.settings.proxies.find((x) => x.id === id)
-    if (p && p.hasApiKey !== stored) {
-      p.hasApiKey = stored
-      this.persist()
-    }
+    this.change(() => {
+      const p = this.settings.proxies.find((x) => x.id === id)
+      if (p && p.hasApiKey !== stored) {
+        p.hasApiKey = stored
+        this.persist()
+      }
+    })
     return this.get()
   }
+}
+
+/** The fields of `given` whose value differs from `base` (deep comparison): what a caller holding `base` changed. */
+export function changedFields(base: AppSettings, given: Partial<AppSettings>): Partial<AppSettings> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(given)) {
+    if (!isDeepStrictEqual(value, (base as unknown as Record<string, unknown>)[key])) out[key] = value
+  }
+  return out as Partial<AppSettings>
 }

@@ -1,12 +1,14 @@
 /**
- * The Dashboard's Right now band as a pure model (docs/design/dashboard-2.md section 6): which runs, which agent rows,
- * the caps and their priority, tree order, depth, reporting-line facts and the accessible names. No React, no store.
+ * The Dashboard's Working now section as a pure model (docs/design/dashboard-overhaul.md 7.6, dashboard-2.md section 6): which
+ * runs, which agent rows, the caps and their priority, tree order, depth, reporting-line facts and the accessible names.
+ * No React, no store, no height budget: the section never sizes itself to a neighbouring column.
  */
-import type { AgentInstance, AgentState, Project, RunPlan, RunSummary } from '@shared/types'
+import type { AgentInstance, AgentState, Project, RunPlan, RunRosterRole, RunSummary } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { agentLabel, hasLiveDescendant, normalizeParents } from '@shared/view/agentTree'
 import { isSettledAt } from './foldFinished'
+import { rolesForRun, rosterSignature, type RunRoleView } from './runRoster'
 import { nodeActivity, isWorkingAgent, worktreeLabel } from './agentActivity'
 import { locationLabel } from './assistants'
 import { oneLine } from '@shared/view/decisionTitle'
@@ -35,6 +37,8 @@ export interface BandCaps {
 export interface BandRunIn {
   summary: RunSummary
   plan?: RunPlan
+  /** The run's roster after a mid-run org change; role colours resolve from it first (lib/runRoster.ts). */
+  roster?: RunRosterRole[]
   agents: Record<string, AgentInstance>
   /** `waitingItems(run).length`. */
   decisions: number
@@ -105,6 +109,34 @@ export interface BandDoneRow {
 }
 export type BandRow = BandAgentRow | BandMoreRow | BandDoneRow
 
+/** One agent as a mark in a run card's glance row (the visual pass: shapes first, text second). */
+export interface BandMark {
+  id: string
+  state: BandAgentState
+  color: string
+  /** Breathing stagger index across the whole band, set only on working marks; the component breathes the first BAND_BREATHING_MAX. */
+  breath?: number
+}
+
+/** Marks a run card draws before "+N". */
+export const BAND_MARKS_MAX = 8
+/** At most this many marks breathe on the whole band (motion-design: 12 at once). */
+export const BAND_BREATHING_MAX = 12
+
+/** One segment of the plan bar: done, the current step (partly filled while it runs), or still to do. */
+export type PlanSegment = 'done' | 'now' | 'todo'
+
+/** A run's plan progress: steps done of steps counted (skipped steps are not counted). */
+export interface PlanProgress {
+  done: number
+  total: number
+  blocked: boolean
+  /** One per counted step, in plan order: the bar draws one segment each. */
+  segments: PlanSegment[]
+  /** The current step (the first not done, 1-based) and its title; absent when every step is done. */
+  current?: { index: number; title: string; running: boolean }
+}
+
 export interface BandRun {
   id: string
   projectId: string
@@ -117,7 +149,13 @@ export interface BandRun {
   name: string
   chip?: string
   planStep: string | null
-  /** Line 2 without the Needs you suffix. */
+  /** Steps done of total for the plan bar; null without a plan or counted steps. */
+  plan: PlanProgress | null
+  /** The agents as marks (at most BAND_MARKS_MAX, waiting first), the agents past that, and one sentence about all of them. */
+  marks: BandMark[]
+  marksMore: number
+  marksSummary: string
+  /** Line 2 without the "Waiting on you" suffix. */
   line2: string
   decisions: number
   suffix: string
@@ -141,8 +179,6 @@ export interface BandModel {
   hiddenRuns: number
 }
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
-
 export function bandAgentState(state: AgentState): BandAgentState {
   if (isWorkingAgent(state)) return 'working'
   if (state === 'waiting') return 'waiting'
@@ -154,17 +190,20 @@ export function bandAgentState(state: AgentState): BandAgentState {
 /** The canvas legend's words. */
 export const BAND_STATE_WORD: Record<BandAgentState, string> = {
   working: 'Working',
-  waiting: 'Needs you',
+  waiting: 'Waiting on you',
   idle: 'Idle',
   done: 'Finished',
   failed: 'Failed'
 }
 
 const PRIORITY: Record<BandAgentState, number> = { waiting: 0, working: 1, idle: 2, done: 3, failed: 3 }
-const GROUP_RANK: Record<BandGroup, number> = { working: 0, waiting: 1, idle: 2 }
+/** Mark order in a card's glance row: what needs the person, what failed, what is working, then idle and done. */
+const MARK_RANK: Record<BandAgentState, number> = { waiting: 0, failed: 1, working: 2, idle: 3, done: 4 }
+/** A run waiting on the person sorts first, then the working ones, then idle ones (docs/design/dashboard-overhaul.md 7.6). */
+const GROUP_RANK: Record<BandGroup, number> = { waiting: 0, working: 1, idle: 2 }
 
 /** The role colour as the canvas resolves it: the project's role colour by id, else by slug, else neutral. */
-export function roleColorFor(project: Pick<Project, 'roles'> | undefined, roleId: string | null, slug: string): string {
+export function roleColorFor(project: { roles: readonly RunRoleView[] } | undefined, roleId: string | null, slug: string): string {
   const roles = project?.roles ?? []
   return roles.find((r) => r.id === roleId)?.color ?? roles.find((r) => r.slug === slug)?.color ?? NEUTRAL_ROLE_COLOR
 }
@@ -232,7 +271,7 @@ export interface BandAgentsResult {
  * report under it is live; the rest are counted. Over `share` rows, kept by priority waiting > working > idle > done and
  * shown in tree order.
  */
-export function bandAgents(allAgents: readonly AgentInstance[], now: number, share: number, project?: Pick<Project, 'roles'>): BandAgentsResult {
+export function bandAgents(allAgents: readonly AgentInstance[], now: number, share: number, project?: { roles: readonly RunRoleView[] }): BandAgentsResult {
   const agents = normalizeParents([...allAgents])
   const settled = (a: AgentInstance): boolean => isSettledAt(a, now)
   const cands: Candidate[] = []
@@ -303,6 +342,61 @@ export function groupOf(status: RunStatusView, decisions: number): BandGroup {
   return status.word === 'Running' ? 'working' : 'idle'
 }
 
+/**
+ * Steps done of steps counted, for the card's progress bar. A finished plan reads full; skipped steps are left out of both
+ * numbers (as `planStepLabel` leaves them out); null without a plan or without a counted step.
+ */
+export function planProgress(plan: Pick<RunPlan, 'status' | 'steps'> | null | undefined): PlanProgress | null {
+  if (!plan) return null
+  const steps = plan.steps.filter((s) => s.status !== 'skipped')
+  if (steps.length === 0) return null
+  const finished = plan.status === 'done'
+  const done = finished ? steps.length : steps.filter((s) => s.status === 'done').length
+  const open = finished ? -1 : steps.findIndex((s) => s.status !== 'done')
+  const segments = steps.map((_, i): PlanSegment => (finished || i < (open < 0 ? steps.length : open) ? 'done' : i === open ? 'now' : 'todo'))
+  const step = open >= 0 ? steps[open] : undefined
+  return {
+    done,
+    total: steps.length,
+    blocked: plan.status === 'blocked',
+    segments,
+    ...(step ? { current: { index: open + 1, title: oneLine(step.title, 120), running: step.status === 'in_progress' } } : {})
+  }
+}
+
+/** "Step 3 of 5 · Run the unit suite", or the plan's progress sentence once no step is open. */
+export function planCurrentText(p: PlanProgress): string {
+  if (!p.current) return planProgressText(p)
+  return `Step ${p.current.index} of ${p.total}${p.blocked ? ', blocked' : ''} · ${p.current.title}`
+}
+
+/** "3 of 7 steps" ("1 of 1 step"), with ", blocked" when the plan is blocked. */
+export function planProgressText(p: PlanProgress): string {
+  return `${p.done} of ${p.total} ${p.total === 1 ? 'step' : 'steps'}${p.blocked ? ', blocked' : ''}`
+}
+
+/**
+ * The agents of a run as marks (never the root): the ones that need the person first, then working, idle, done and failed,
+ * tree order inside a group, at most `max`. `more` counts the rest; `summary` says all of them in one sentence
+ * ("4 agents: 2 working, 1 waiting on you, 1 done"), the text alternative of the drawn row.
+ */
+export function runMarks(
+  allAgents: readonly AgentInstance[],
+  project?: { roles: readonly RunRoleView[] },
+  max = BAND_MARKS_MAX
+): { marks: BandMark[]; more: number; summary: string } {
+  const ordered = treeOrder(normalizeParents([...allAgents])).map((t, i) => ({ id: t.agent.id, state: bandAgentState(t.agent.state), color: roleColorFor(project, t.agent.roleId, t.agent.roleSlug), i }))
+  if (ordered.length === 0) return { marks: [], more: 0, summary: '' }
+  const ranked = [...ordered].sort((a, b) => MARK_RANK[a.state] - MARK_RANK[b.state] || a.i - b.i)
+  const marks = ranked.slice(0, Math.max(0, max)).map(({ id, state, color }) => ({ id, state, color }))
+  const count = (s: BandAgentState): number => ordered.filter((m) => m.state === s).length
+  const parts = (['waiting', 'working', 'idle', 'done', 'failed'] as const)
+    .filter((s) => count(s) > 0)
+    .map((s) => `${count(s)} ${s === 'waiting' ? 'waiting on you' : s === 'done' ? 'done' : s}`)
+  const n = ordered.length
+  return { marks, more: n - marks.length, summary: `${n} ${n === 1 ? 'agent' : 'agents'}: ${parts.join(', ')}` }
+}
+
 /** The plan's current step: the first in progress, else the first pending. */
 export function currentStep(plan: RunPlan | undefined): string | undefined {
   const steps = plan?.steps ?? []
@@ -310,8 +404,9 @@ export function currentStep(plan: RunPlan | undefined): string | undefined {
   return s ? oneLine(s.title, 120) : undefined
 }
 
+/** A run with an open decision says so in plain words, no count and no tint: the decision itself lives in Waiting on you. */
 export function decisionsSuffix(n: number): string {
-  return n > 0 ? ` · ${plural(n, 'decision', 'decisions')} in Needs you` : ''
+  return n > 0 ? ' · Waiting on you' : ''
 }
 
 export interface BandOptions {
@@ -324,6 +419,8 @@ export interface BandWorkFacts {
   counts: Record<BandGroup, number>
   /** Working agents (starting, thinking, tool, delegating) in runs of the working group only: a run waiting on a decision counts none. */
   workingAgents: number
+  /** Idle runs whose root waits for the person's reply (the row says "Waiting for your reply"); not decisions. */
+  awaitingReply: number
   /** Every open run the band holds. */
   total: number
 }
@@ -344,12 +441,17 @@ export function bandWorkFacts(runs: readonly BandRunIn[], projects: readonly Pro
   const projectOf = lookupOf(projects, virtualProjects)
   const counts: Record<BandGroup, number> = { working: 0, waiting: 0, idle: 0 }
   let workingAgents = 0
+  let awaitingReply = 0
   for (const r of runs) {
     const { group } = classify(r, projectOf(r.summary.projectId))
     counts[group]++
     if (group === 'working') workingAgents += Object.values(r.agents).filter((a) => isWorkingAgent(a.state)).length
+    if (group === 'idle') {
+      const root = rootOf(Object.values(r.agents))
+      if (root && root.state === 'idle' && root.activity === 'Waiting for you') awaitingReply++
+    }
   }
-  return { counts, workingAgents, total: runs.length }
+  return { counts, workingAgents, awaitingReply, total: runs.length }
 }
 
 /** Projects > runs > rows plus counts (spec 6.8). */
@@ -378,7 +480,8 @@ export function bandModel(
   const out: BandRun[] = shown.map(({ r, project, status, group }) => {
     const list = Object.values(r.agents)
     const root = rootOf(list)
-    const res = bandAgents(list, now, Math.min(caps.bandAgentsPerRun, remaining), project)
+    const roleSource = r.roster ? { roles: rolesForRun(r.roster, project?.roles) } : project
+    const res = bandAgents(list, now, Math.min(caps.bandAgentsPerRun, remaining), roleSource)
     remaining = Math.max(0, remaining - res.kept)
     let working = 0
     const agentRows = res.rows.map((a) => (a.state === 'working' ? { ...a, breath: working++ } : a))
@@ -386,6 +489,7 @@ export function bandModel(
     if (res.more > 0) rows.push({ kind: 'more', count: res.more, depth: 1, through: [], last: true })
     if (res.done > 0) rows.push({ kind: 'done', count: res.done, failed: res.failed, depth: 1, through: [], last: true })
     const step = group === 'working' ? currentStep(r.plan) : undefined
+    const glance = runMarks(list, roleSource)
     return {
       id: r.summary.id,
       projectId: r.summary.projectId,
@@ -398,11 +502,16 @@ export function bandModel(
       name: displayRunName(r.summary),
       ...(isVirtualProjectId(r.summary.projectId) || r.summary.quick || r.summary.kind !== 'work' || r.summary.team === 'single' ? { chip: runKindWord(r.summary) } : {}),
       planStep: planStepLabel(r.plan),
-      line2: decisionLine(r.decisions > 0 ? r.firstDecision : undefined) ?? step ?? (root ? nodeActivity(root, { isRoot: true }) : ''),
+      plan: planProgress(r.plan),
+      marks: glance.marks,
+      marksMore: glance.more,
+      marksSummary: glance.summary,
+      // A run with an open decision prints the decision's label, never the root's activity (it can carry the raw command).
+      line2: r.decisions > 0 ? (decisionLine(r.firstDecision) ?? '') : (step ?? (root ? nodeActivity(root, { isRoot: true }) : '')),
       decisions: r.decisions,
       suffix: decisionsSuffix(r.decisions),
       rootId: root?.id ?? null,
-      rootColor: roleColorFor(project, root?.roleId ?? null, root?.roleSlug ?? ''),
+      rootColor: roleColorFor(roleSource, root?.roleId ?? null, root?.roleSlug ?? ''),
       rows: markLines(rows)
     }
   })
@@ -418,70 +527,50 @@ export function bandModel(
     }
     p.runs.push(run)
   }
+  // Working marks breathe in a stagger that runs across the whole band in DOM order, so the 12-at-once cap holds for the page.
+  let breath = 0
+  for (const p of byProject.values()) for (const run of p.runs) for (const m of run.marks) if (m.state === 'working') m.breath = breath++
   return { counts, total: runs.length, projects: [...byProject.values()], shownRuns: out.length, hiddenRuns: runs.length - out.length }
 }
 
-/** Measured row heights of the band (dashboard-band.css), for `bandHeightEstimate`. */
-export const BAND_PX = { chrome: 60, project: 28, run: 57, row: 32, button: 36 } as const
-
-/** About how tall the band draws a model: heading and padding, each project's h3, each run's header and rows. */
-export function bandHeightEstimate(model: BandModel, showMoreButton = false): number {
-  let h = BAND_PX.chrome
-  for (const p of model.projects) {
-    h += BAND_PX.project
-    for (const r of p.runs) h += BAND_PX.run + r.rows.length * BAND_PX.row
-  }
-  return showMoreButton ? h + BAND_PX.button : h
+/**
+ * How many marks of the band breathe: the working marks whose stagger index is under BAND_BREATHING_MAX. Right now takes the
+ * page's breathing budget first (its marks are actionable); Team pulse breathes with what is left (`pulseBreathBudget`).
+ */
+export function bandBreathingCount(model: Pick<BandModel, 'projects'>): number {
+  let n = 0
+  for (const p of model.projects) for (const run of p.runs) for (const m of run.marks) if (m.state === 'working' && m.breath !== undefined && m.breath < BAND_BREATHING_MAX) n++
+  return n
 }
 
-/** Never squeeze the band below this many agent rows, whatever the budget says. */
-export const BAND_MIN_AGENT_ROWS = 2
-/** The budget never falls under this: the band is the page's main instrument. */
-export const BAND_BUDGET_FLOOR_PX = 440
-/** How much taller than the other column the band may grow (spec 2.3: no column ends 200 px early). */
-export const BAND_SLACK_PX = 180
-
-/** The band's height budget from the other column's height (px), or undefined when there is no other column. */
-export function bandBudget(otherColumnPx: number): number | undefined {
-  if (!Number.isFinite(otherColumnPx) || otherColumnPx <= 0) return undefined
-  return Math.max(BAND_BUDGET_FLOOR_PX, Math.round(otherColumnPx) + BAND_SLACK_PX)
+/** The run ids of a model in the order they are drawn. */
+export function bandRunIds(model: Pick<BandModel, 'projects'>): string[] {
+  return model.projects.flatMap((p) => p.runs.map((r) => r.id))
 }
-
-/** The run cap never falls under this while fitting (the narrow cap). */
-export const BAND_MIN_RUNS = 3
 
 /**
- * The model for these caps, lowered until the band fits `budget` (px): first the agent-row cap one row at a time down
- * to `BAND_MIN_AGENT_ROWS`, then the run cap down to `BAND_MIN_RUNS` ("Show N more runs" keeps the rest one click
- * away; runs sort working, waiting, idle, so the idle ones go first).
+ * Rows do not reorder while the person is reading (motion.md "Live updates"): while the same runs are shown, projects and
+ * runs keep the order they were last drawn in, even when a run changes group (working to waiting). The order is taken
+ * afresh from the model only when a run joins or leaves the shown set. `held` is the previous return value's `order`.
  */
-export function fitBandModel(caps: BandCaps, budget: number | undefined, build: (c: BandCaps) => BandModel): BandModel {
-  let c = caps
-  let model = build(c)
-  if (budget === undefined) return model
-  while (bandHeightEstimate(model) > budget && c.bandAgents > BAND_MIN_AGENT_ROWS) {
-    c = { ...c, bandAgents: c.bandAgents - 1 }
-    model = build(c)
-  }
-  while (bandHeightEstimate(model, model.hiddenRuns > 0) > budget && c.bandRuns > BAND_MIN_RUNS) {
-    c = { ...c, bandRuns: c.bandRuns - 1 }
-    model = build(c)
-  }
-  return model
+export function holdBandOrder(model: BandModel, held: readonly string[] | null): { model: BandModel; order: string[] } {
+  const ids = bandRunIds(model)
+  const same = held !== null && held.length === ids.length && ids.every((id) => held.includes(id))
+  if (!same) return { model, order: ids }
+  const at = (id: string): number => held.indexOf(id)
+  const projects = model.projects
+    .map((p) => ({ ...p, runs: [...p.runs].sort((a, b) => at(a.id) - at(b.id)) }))
+    .sort((a, b) => at(a.runs[0]!.id) - at(b.runs[0]!.id))
+  return { model: { ...model, projects }, order: [...held] }
 }
 
-/** "2 working · 1 waiting for you · 1 idle", empty parts left out. */
+/** "2 working · 1 waiting on you · 1 idle", empty parts left out. */
 export function countParts(counts: Record<BandGroup, number>): { group: BandGroup; text: string }[] {
   const parts: { group: BandGroup; text: string }[] = []
   if (counts.working > 0) parts.push({ group: 'working', text: `${counts.working} working` })
-  if (counts.waiting > 0) parts.push({ group: 'waiting', text: `${counts.waiting} waiting for you` })
+  if (counts.waiting > 0) parts.push({ group: 'waiting', text: `${counts.waiting} waiting on you` })
   if (counts.idle > 0) parts.push({ group: 'idle', text: `${counts.idle} idle` })
   return parts
-}
-
-/** The empty line (spec 6.7). */
-export function emptyLine(paused: number): string {
-  return paused > 0 ? `Nothing is running. ${paused} paused, see Paused.` : 'Nothing is running.'
 }
 
 export function moreRunsLabel(hidden: number): string {
@@ -528,7 +617,7 @@ export function bandSignature(runs: readonly BandRunIn[], projects: readonly Pro
     parts.push(
       [
         s.id, s.projectId, s.status, s.kind, s.title ?? '', s.prompt ?? '', s.startedAt, s.quick ? 'q' : '', s.team ?? '', s.endedBy ?? '', s.endedWithApp ? 'a' : '',
-        JSON.stringify(runCostInput(s)), r.decisions, r.firstDecision ?? '', r.plan ? `${r.plan.status}/${r.plan.steps.map((x) => `${x.status}:${x.title}`).join('|')}` : '',
+        JSON.stringify(runCostInput(s)), r.decisions, r.firstDecision ?? '', rosterSignature(r.roster), r.plan ? `${r.plan.status}/${r.plan.steps.map((x) => `${x.status}:${x.title}`).join('|')}` : '',
         Object.values(r.agents)
           .map((a) => [a.id, a.parentId ?? '', a.state, a.activity, a.handle ?? '', a.name, a.roleId ?? '', a.roleSlug, a.worktree?.status ?? '', a.worktree?.mergeTarget ?? '', a.startedAt, a.endedAt ?? '', a.usage?.producedNothing ? 'n' : '', a.result ? 'r' : ''].join('~'))
           .join('^')

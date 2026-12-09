@@ -149,6 +149,21 @@ const ctrlKey = (ch: string): Ev => key(ch, { ctrl: true })
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
+/**
+ * Poll until `done()` holds (bounded). A state change in the app reaches the frame through React's scheduler, which
+ * hands the event loop back after a 5 ms slice: on a slow or cold runner a fixed `tick()` can expire first (CI run
+ * 47314154222: a 12 ms stall in one passive-effect flush reproduces it). Wait on the state the test needs instead; on
+ * timeout return, so the caller's own expect names what never appeared.
+ */
+async function until(done: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms
+  while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 5))
+}
+
+/** The onboarding screen with its folder check finished: while it runs the screen is busy and ignores choice keys. */
+const onboardingReady = (m: { frame(): string; conn: { checkPath: { mock: { calls: unknown[] } } } }): Promise<void> =>
+  until(() => m.frame().includes('[1] Quick run in this folder') && !m.frame().includes('Checking folder') && m.conn.checkPath.mock.calls.length > 0)
+
 interface TestState {
   folder: string
   runs: Record<string, TestRun>
@@ -172,7 +187,6 @@ interface TestRun {
   summary: Partial<RunSummary>
   agents?: Record<string, never>
   transcript?: unknown[]
-  partials?: Record<string, string>
   cards?: {
     permissions: unknown[]
     questions: unknown[]
@@ -190,7 +204,6 @@ const completeRun = (id: string, run: TestRun): TestRun => ({
   summary: { id, status: 'idle', ...run.summary },
   agents: run.agents ?? {},
   transcript: run.transcript ?? [],
-  partials: run.partials ?? {},
   cards: run.cards ?? { permissions: [], questions: [], proposals: [], ruleRequests: [], mergeReviews: [], mcpInstalls: [] },
   recordLoaded: run.recordLoaded ?? true
 })
@@ -524,11 +537,16 @@ describe('App quitting', () => {
   it('an inproc host with live runs asks first; n keeps going, y quits', async () => {
     const m = mount({ inproc: true, session: fakeSession({ testLive: 2 }, 'inproc') })
     await m.send(ctrlKey('d'))
+    await until(() => m.frame().includes('Quit and stop 2 active runs?'))
     expect(m.frame()).toContain('Quit and stop 2 active runs?')
     await m.send(key('n'))
+    await until(() => !m.frame().includes('Quit and stop'))
     expect(m.exits).toEqual([])
     expect(m.frame()).not.toContain('Quit and stop')
-    await m.send(ctrlKey('d'), key('y'))
+    await m.send(ctrlKey('d'))
+    await until(() => m.frame().includes('Quit and stop 2 active runs?'))
+    await m.send(key('y'))
+    await until(() => m.exits.length > 0)
     expect(m.exits.map((e) => e[0])).toEqual([0])
     m.r.unmount()
   })
@@ -537,6 +555,7 @@ describe('App quitting', () => {
     const inproc = { status: () => ({ handoff: { workingRuns: 2, waitingRuns: 1, heldRuns: 0, pausedRuns: 0, openCards: 0, terminalSessions: 2 } }) }
     const m = mount({ inproc, session: fakeSession({ testLive: 1 }, 'inproc') })
     await m.send(ctrlKey('d'))
+    await until(() => m.frame().includes('Quit and stop 3 active runs, 2 of them from other projects?'))
     expect(m.frame()).toContain('Quit and stop 3 active runs, 2 of them from other projects?')
     await m.send(key('n'))
     m.r.unmount()
@@ -546,12 +565,15 @@ describe('App quitting', () => {
     const inproc = { status: () => ({ handoff: { workingRuns: 1, waitingRuns: 0, heldRuns: 0, pausedRuns: 0, openCards: 0, terminalSessions: 2 } }) }
     for (const [label, quit] of [['ctrl+c', ctrlKey('c')], ['ctrl+d', ctrlKey('d')], ['esc', named('escape')]] as const) {
       const m = mount({ inproc, onboarding: true, session: fakeSession({}, 'inproc') })
-      await tick()
+      await onboardingReady(m)
+      const flat = () => m.frame().replace(/[│|]/g, ' ').replace(/\s+/g, ' ')
+      const prompt = 'Quit and stop 1 active run, 1 of them from other projects?'
       await m.send(quit)
-      const flat = m.frame().replace(/[│|]/g, ' ').replace(/\s+/g, ' ')
-      expect(flat, label).toContain('Quit and stop 1 active run, 1 of them from other projects?')
+      await until(() => flat().includes(prompt))
+      expect(flat(), label).toContain(prompt)
       expect(m.exits).toEqual([])
       await m.send(key('y'))
+      await until(() => m.exits.length > 0)
       expect(m.exits.map((e) => e[0])).toEqual([0])
       m.r.unmount()
     }
@@ -561,11 +583,11 @@ describe('App quitting', () => {
 describe('App onboarding', () => {
   it('shows onboarding, checks the folder, and [3] creates the project and opens a session on it', async () => {
     const m = mount({ onboarding: true })
-    await tick()
+    await onboardingReady(m)
     expect(m.frame()).toContain('[1] Quick run in this folder')
     expect(m.conn.checkPath).toHaveBeenCalledWith('/work/repo')
     await m.send(key('3'))
-    await tick()
+    await until(() => m.frame().includes('COMPOSER*'))
     expect(m.conn.createProject).toHaveBeenCalledWith({ name: 'repo', path: '/work/repo', brief: '', kind: 'code' })
     expect(m.openSession).toHaveBeenCalledWith({ project: expect.objectContaining({ id: 'p_new' }), folder: '/work/repo' })
     expect(m.frame()).toContain('COMPOSER*')
@@ -575,9 +597,9 @@ describe('App onboarding', () => {
 
   it('[2] starts the Architect on the new project and focuses that setup run', async () => {
     const m = mount({ onboarding: true })
-    await tick()
+    await onboardingReady(m)
     await m.send(key('2'))
-    await tick()
+    await until(() => m.openSession.mock.calls.length > 0)
     expect(m.conn.startSetup).toHaveBeenCalledWith('p_new')
     expect(m.openSession).toHaveBeenCalledWith({ project: expect.objectContaining({ id: 'p_new' }), runId: 'run_setup', folder: '/work/repo' })
     m.r.unmount()
@@ -585,13 +607,17 @@ describe('App onboarding', () => {
 
   it('[1] then a message starts a quick run; Esc cancels with exit 0', async () => {
     const m = mount({ onboarding: true })
-    await tick()
-    await m.send(key('e'), key('1'), key('o'), key('k'), named('enter'))
+    await onboardingReady(m)
+    await m.send(key('e'), key('1'))
+    await until(() => m.frame().includes('COMPOSER*'))
+    await m.send(key('o'), key('k'), named('enter'))
+    await until(() => m.s.api.startQuick.mock.calls.length > 0)
     expect(m.s.api.startQuick).toHaveBeenCalledWith({ prompt: 'ok', allowEdits: true })
     m.r.unmount()
     const c = mount({ onboarding: true })
-    await tick()
+    await onboardingReady(c)
     await c.send(named('escape'))
+    await until(() => c.exits.length > 0)
     expect(c.exits.map((e) => e[0])).toEqual([0])
     c.r.unmount()
   })

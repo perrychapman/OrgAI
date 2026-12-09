@@ -16,7 +16,7 @@ import type { AppSettings, ConnectionId, HostKind, HostStatusResult, Project, Ru
 import { DEFAULT_KEEP_RUNS, HARNESS_PROJECT_ID, HOST_KIND_CAPABILITIES, HOST_PROTOCOL_VERSION, IPC, OUTPUTS_IPC, QUICK_PROJECT_ID, SKILLS_PROJECT_ID, isBuiltinConnectionId, isVirtualProjectId } from '../../shared/types'
 import { connectionConfigured, connectionIds, staffingGoalOf, staffingModeOf } from '../../shared/defaults'
 import { createEvolveService, type EvolveCompleteRequest, type EvolveService } from '../evolve/service'
-import { isMeasuredRun } from '../evolve/telemetry'
+import { isMeasuredRun, isTrialRun } from '../evolve/telemetry'
 import { buildSettingsInfo } from '../appInfo'
 import { CapabilityService } from '../capabilities/service'
 import { seedMockHome } from '../capabilities/mockHome'
@@ -34,6 +34,9 @@ import { QuickRunService, projectPeeks } from '../quick/quickRuns'
 import { sweepScratchDirs, validateQuickFolder } from '../quick/scratch'
 import { ScheduleService } from '../schedules/service'
 import { ScheduleStore } from '../schedules/store'
+import { TodoService, type TodoCaller } from '../todos/service'
+import { TodoStore } from '../todos/store'
+import type { TodoScope } from '../../shared/types'
 import { ClaudeAdapter } from '../runtime/claude'
 import { sweepStaleSkillDirs } from '../runtime/claudeSkills'
 import { CodexAdapter } from '../runtime/codex'
@@ -49,6 +52,7 @@ import { SetupService } from '../setup/service'
 import { TemplateService } from '../setup/templates'
 import { skillsProject } from '../skills/assist'
 import { SkillEvaluationService } from '../skills/evaluation'
+import { evolveSkillsPort } from '../skills/evolvePort'
 import { SkillService } from '../skills/service'
 import { knowledgeStore } from '../store/knowledge'
 import { createOutputsService } from '../outputs/service'
@@ -57,6 +61,7 @@ import { McpLibraryStore } from '../store/mcpLibrary'
 import { listNotes, orphanRunProjects, readNote, readRetainedRunProjects, saveNote } from '../store/projectData'
 import { ProjectStore } from '../store/projects'
 import { RunStore } from '../store/runs'
+import { runDigester, type RunDigest } from '../store/runDigest'
 import { SecretStore, type SecretCipher, type SecretStoreOptions } from '../store/secrets'
 import { SettingsStore } from '../store/settings'
 import { UsageMonitor } from '../usageMonitor'
@@ -68,6 +73,8 @@ import type { AppSettingsProposalPayload, CliCommandStatus, SchedulesProposalPay
 import { scheduledRunCap } from '../schedules/validate'
 import { harnessProjectFor, settingsSetArgs, withEffectiveDefault } from './args'
 import { HostDispatcher } from './dispatcher'
+import { createSessionGuard } from './sessionGuard'
+import { oneChangePerCall, storeSyncFor } from '../store/shared/storeSync'
 import { HostEventBus } from './events'
 import type { HostOwnership } from './ownership'
 import type { HostRuntimeEnv } from './runtimeEnv'
@@ -76,6 +83,36 @@ import type { DesktopHooks, HostControl, HostServices } from './types'
 
 /** How long after a proxy run ends its key's spend is re-read (the proxy batches spend writes, ~10 s by default). */
 export const LITELLM_SPEND_DELAY_MS = 15_000
+
+/**
+ * The finished-copies sweeps at boot: the retention sweep (Project.keepFailedBranchesDays) and, after it, the sweep of
+ * merged, clean copies and the empty remains of removed ones (MaintenanceService.sweepMergedCopies). Only the desktop
+ * host runs them. It does not own the repository: the CLI host is a separate product that may work on the same
+ * repository, and other programs may too. So both sweeps remove only copies that an ended run in this host's own run
+ * store owns, take the repository lock per copy (the CLI host takes the same lock for its git work), and the merged-copies
+ * sweep also waits until a copy has been idle for MERGED_COPY_MIN_IDLE_MS. Each failure is logged and never blocks
+ * startup or the other sweep. Returns the promise (always resolved) so a test can await it.
+ */
+export function startFinishedCopiesSweep(
+  hostKind: HostKind,
+  maintenance: Pick<MaintenanceService, 'sweepFinishedCopies'> & Partial<Pick<MaintenanceService, 'sweepMergedCopies'>>,
+  log: (m: string) => void
+): Promise<void> {
+  if (hostKind !== 'desktop') return Promise.resolve()
+  return Promise.resolve()
+    .then(() => maintenance.sweepFinishedCopies())
+    .then((removed) => {
+      if (removed.length) log(`Finished-copies sweep removed ${removed.length} copy(ies).`)
+    })
+    .catch((e: unknown) => log(`Finished-copies sweep failed: ${e instanceof Error ? e.message : String(e)}`))
+    .then(() => maintenance.sweepMergedCopies?.())
+    .then((swept) => {
+      if (swept && (swept.copies || swept.folders || swept.foldersWithGit)) {
+        log(`Leftover sweep removed ${swept.copies} merged copy(ies) and ${swept.folders} empty folder(s); left ${swept.foldersWithGit} folder(s) that still have a .git entry.`)
+      }
+    })
+    .catch((e: unknown) => log(`Leftover sweep failed: ${e instanceof Error ? e.message : String(e)}`))
+}
 
 /** What a housekeeping step sees. */
 export interface HousekeepingContext {
@@ -158,6 +195,13 @@ export interface BootOrgAIHostOptions {
   background?: HostBackgroundOptions
   housekeeping?: Partial<HousekeepingSteps>
   /**
+   * Several orgai sessions on one data folder (docs/design/cli-sessions.md): the boot runs no housekeeping. It deletes
+   * what no run in the index points to and prunes old runs, which is only right while no other session is working, so
+   * the caller runs `OrgAIHost.housekeep()` itself when it finds itself alone, and sweeps the temp folder off the start
+   * path. Default false: housekeeping runs here, as before.
+   */
+  deferHousekeeping?: boolean
+  /**
    * Called once a shutdown released ownership (Wave 7, cli-standalone.md 4.3: after the writers settled and the socket
    * closed, or at the hard limit): the process may exit now. Desktop: quit the app; inproc: resolve `closed`.
    */
@@ -207,6 +251,11 @@ export interface OrgAIHost {
   shutdown: ShutdownCoordinator
   /** Stop background timers and probes (before-quit). Idempotent. */
   dispose(): void
+  /**
+   * The boot housekeeping (runs of removed projects, runs past retention, record files and scratch dirs nothing points
+   * to), without the temp folder sweep. Returns how many runs or files went. Boot calls it unless `deferHousekeeping`.
+   */
+  housekeep(): number
 }
 
 /**
@@ -259,6 +308,8 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   settings.onChange(broadcastSettings)
 
   const runStore = new RunStore(dataDir)
+  // Per-run digests for the self-healing loops (store/runDigest.ts), cached beside each finished record.
+  runStore.digester = runDigester
   const secrets = opts.secretStore ?? new SecretStore(dataDir, opts.safeStorage, opts.secrets)
   // Socket access is fixed by the host kind (no setting): only the orgai process's in-process host answers a socket, and
   // only its own process through the owner proof (every scope); the desktop opens no socket at all.
@@ -298,7 +349,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     : projectId === QUICK_PROJECT_ID ? quickRuns?.displayProject()
     : projectId === SKILLS_PROJECT_ID ? skillsProject(connections.effectiveSettings(), dataDir, { mock: mockAdapter })
     : projects.get(projectId)
-  const mcp = new McpService({
+  const mcp = oneChangePerCall(dataDir, new McpService({
     projects,
     secrets,
     library: new McpLibraryStore(dataDir),
@@ -314,13 +365,18 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     // Wave 7 (round 6 item 9): only an authorization's final commit holds a mutation lease. `activityRef` is set below,
     // before any call can arrive.
     commitLease: (label) => (activityRef ? activityRef.acquire('inFlightRpcMutations', label) : () => {})
-  })
-  const skills = new SkillService({
+  }), { except: ['activeAuthorizationCount', 'refreshingCount', 'dispose'] })
+  // oneChangePerCall (here and below): with several orgai sessions on this data folder, each call into a service that
+  // rewrites a project's own files runs as one change under the write lock. One process per data folder: unchanged.
+  const skills = oneChangePerCall(
     dataDir,
-    projects,
-    onLibraryChanged: (entries) => events.emit(IPC.skillLibraryChanged, entries),
-    onProjectChanged: emitProject
-  })
+    new SkillService({
+      dataDir,
+      projects,
+      onLibraryChanged: (entries) => events.emit(IPC.skillLibraryChanged, entries),
+      onProjectChanged: emitProject
+    })
+  )
   // Team files: a code project's team as plain files under .orgai/ (the project cache stays what runs read). Every
   // ProjectStore.save passes through its hook; the folders are checked at boot (index.ts), on window focus and at project open / run start.
   const teamFiles = new TeamFilesService({
@@ -353,7 +409,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     withAdapter: (project) => connections.withAdapter(project),
     onProjectChanged: emitProject
   })
-  const setup = new SetupService(projects, {
+  const setup = oneChangePerCall(dataDir, new SetupService(projects, {
     dataDir,
     removeMcpSecrets: (projectId, serverId) => mcp.removeServerSecrets(projectId, serverId),
     mcp: {
@@ -362,8 +418,13 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
       applyLibraryProposal: (payload, o) => mcp.applyLibraryProposal(payload, o)
     },
     skills: { applyProposal: (projectId, payload, o) => skills.applyProposal(projectId, payload, o) },
-    templates: () => templates.list()
-  })
+    templates: () => templates.list(),
+    // Retrospective cross-run picture: read-only (analyze 'deterministic' never applies, settles or writes the ledger).
+    retroEvolve: async (projectId) => {
+      if (!evolveService) throw new Error('Team evolution is not available.')
+      return { analysis: await evolveService.analyze({ projectId, strategy: 'deterministic' }), history: evolveService.history(projectId) }
+    }
+  }))
   const keepRunsFor = (projectId: string): number => projects.get(projectId)?.keepRuns ?? DEFAULT_KEEP_RUNS
   // complete() (org chart drafts) has no project: use the enabled Codex-capable connection, OpenAI first.
   const codexCompletion = (): RunConnection | undefined => {
@@ -442,10 +503,13 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   // Run outputs (types.ts "Run outputs"): one service for the harness tools (RunManager) and the outputs:* channels.
   // The OS trash only on the desktop (Electron shell.trashItem); every other host deletes for good. The service raises
   // outputs:changed itself for the versions the watcher captures and the revision ends it settles.
-  const outputs = createOutputsService(dataDir, {
-    ...(opts.desktop?.trashItem ? { trash: opts.desktop.trashItem } : {}),
-    onChange: (projectId, ids, what) => events.emit(OUTPUTS_IPC.outputsChanged, { projectId, ids, what })
-  })
+  const outputs = oneChangePerCall(
+    dataDir,
+    createOutputsService(dataDir, {
+      ...(opts.desktop?.trashItem ? { trash: opts.desktop.trashItem } : {}),
+      onChange: (projectId, ids, what) => events.emit(OUTPUTS_IPC.outputsChanged, { projectId, ids, what })
+    })
+  )
   const outputWatcher = createOutputWatcher({
     service: outputs,
     scopeOf: (projectId) => {
@@ -456,7 +520,43 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   })
   // Team evolution (src/main/evolve/): the service is built right after RunManager (it completes through it); the post-run hook reads it lazily.
   let evolveService: EvolveService | undefined
+  // To-dos (docs/design/todos.md): one list per stored project plus Chat's. The service checks every write; the agent
+  // side (todo_list) is wired on the desktop host only, like the schedule tools. runScope reads RunManager lazily.
+  let todoRuns: RunManager | undefined
+  const todos = new TodoService({
+    store: new TodoStore(dataDir, { log: (m) => log.info(m) }),
+    now: () => Date.now(),
+    projectExists: (id) => !isVirtualProjectId(id) && !!projects.get(id),
+    runScope: (runId) => {
+      const s = todoRuns?.summary(runId)
+      if (!s || s.kind !== 'work') return null
+      if (s.projectId === QUICK_PROJECT_ID) return { kind: 'chat' }
+      return isVirtualProjectId(s.projectId) ? null : { kind: 'project', projectId: s.projectId }
+    },
+    // A desktop-only push (like schedules:changed): never on the socket bus.
+    changed: (event) => opts.desktop?.todosChanged?.(event),
+    log: (m) => log.info(m)
+  })
   const rm = new RunManager(adapters, runBroadcast, runStore, setup, keepRunsFor, {
+    // Mid-run org changes: a host opts in only when every path that can approve an org chart card shows its diff
+    // against runBaseline. The desktop app: the renderer's ProposalCard. The orgai command's own host: the TUI tray
+    // (decisions.ts orgChartCardLines, the shared orgDiff the desktop uses, and a second key press before it changes a
+    // live run); exec has no approving path (its policy declines, fails or waits) and no other process reaches a card.
+    ...(opts.desktop || hostKind === 'inproc' ? { liveRosterCards: true as const } : {}),
+    // The desktop window's saves (projects:save, mcp:*, skills:*) reach the project's live work runs (applyProjectChange).
+    ...(opts.desktop ? { liveHostChanges: true as const } : {}),
+    // The terminal's own orgai process serves only itself: a project save the user typed there (TUI /team) does too.
+    ...(!opts.desktop && hostKind === 'inproc' ? { liveUserSaves: true as const } : {}),
+    ...(opts.desktop
+      ? {
+          todos: {
+            list: (scope: TodoScope) => todos.agentList(scope),
+            add: (scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: TodoCaller) => todos.agentAdd(scope, text, caller),
+            setStatus: (scope: TodoScope, id: unknown, status: 'open' | 'done', caller: TodoCaller) => todos.agentSetStatus(scope, id, status, caller),
+            update: (scope: TodoScope, id: unknown, text: { title?: unknown; detail?: unknown }, caller: TodoCaller) => todos.agentUpdate(scope, id, text, caller)
+          }
+        }
+      : {}),
     dataDir,
     // Schedules: list_schedules / propose_schedule read through access(); an approved card applies through the service.
     // Desktop only (review L8): the CLI's in-process host never fires a schedule, so it offers no schedule tools.
@@ -649,19 +749,23 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     log: (m) => log.info(m)
   })
   scheduleService = schedules
+  todoRuns = rm
   events.on((channel, payload) => {
     if (channel === IPC.runEvent) schedules.onRunEvent(payload as RunEvent)
   })
   // A pruned or deleted quick run takes its scratch dir with it when no other run uses it.
   runStore.onRunsRemoved = (removed: RunSummary[]) => quick.runsRemoved(removed)
-  const skillEvaluation = new SkillEvaluationService({
+  const skillEvaluation = oneChangePerCall(dataDir, new SkillEvaluationService({
     dataDir,
     project: (projectId) => projects.get(projectId),
     listRuns: (projectId) => rm.list(projectId),
     getRun: (runId) => rm.get(runId),
+    // The evaluation reads cached digests of ended runs: only a run never digested is parsed. A run still in progress
+    // never reaches this port: the service digests it from getRun (rm.get, the in-memory record) instead.
+    getDigest: (runId) => runStore.getDigest(runId),
     skills,
     complete: (project, input) => rm.completeForProject(project, input)
-  })
+  }), { except: ['inFlightCount', 'dispose', 'fresh'] })
   skillEvaluationService = skillEvaluation
   // The engine's single hybrid completion names no project; the call chain carries it (AsyncLocalStorage), so the
   // completion runs on the connection of the project being analysed.
@@ -696,29 +800,33 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
       const out: RunSummary[] = []
       for (const s of runStore.list(projectId)) {
         if (out.length >= limit) break
-        if (isMeasuredRun({ summary: s })) out.push(s)
+        if (isTrialRun({ summary: s })) out.push(s)
       }
       return out
     },
     getRunRecord: (runId) => runStore.getRecord(runId) ?? undefined,
+    // The same runs as listRunRecords, as digests: RunStore caches a finished run's digest beside its record, so a pass
+    // parses only records it has not digested before (in practice the run that just ended).
+    listRunDigests: (projectId, limit) => {
+      const out: RunDigest[] = []
+      for (const s of runStore.list(projectId)) {
+        if (out.length >= limit) break
+        if (!isMeasuredRun({ summary: s })) continue
+        const d = runStore.getDigest(s.id)
+        if (d) out.push(d)
+      }
+      return out
+    },
+    getRunDigest: (runId) => runStore.getDigest(runId) ?? undefined,
     staffingProfile: (projectId) => {
       const p = projects.get(projectId)
       return { mode: staffingModeOf(p), goal: staffingGoalOf(p) }
     },
-    skillFindings: (projectId) => skillEvaluation.last(projectId)?.findings ?? [],
-    skills: {
-      create: (input) => skills.create(input, 'suggestion'),
-      remove: (input) => skills.remove(input),
-      readDraft: (projectId, skillId) => {
-        try {
-          const info = skills.list(projectId).find((s) => s.spec.id === skillId)
-          if (!info) return null
-          return { name: info.spec.name, description: info.spec.description, body: skills.read({ projectId, skillId }).body }
-        } catch {
-          return null
-        }
-      }
-    },
+    // Fresh deterministic findings from the cached run digests (no model step, the stored evaluation is untouched). Only
+    // when that cannot be computed does evolution fall back to the last stored evaluation the user ran.
+    skillFindings: (projectId) => skillEvaluation.fresh(projectId) ?? skillEvaluation.last(projectId)?.findings ?? [],
+    // New skills are created DISABLED and evolution can never enable one (evolvePort.ts): a person turns it on.
+    skills: evolveSkillsPort(skills),
     // The project save already wrote `.orgai/` through the team files hook, but only for a project whose team files were
     // opened ('not-written' = a code project nobody opened yet: nothing was written, and evolving does not open it).
     syncTeamFiles: async (project) => {
@@ -764,7 +872,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     afterRun: (i) => evolveProject.run(i.projectId, () => evolveEngine.afterRun(i))
   }
   if (mockAdapter) seedMockHome(join(dataDir, 'mock-home'))
-  const caps = new CapabilityService({
+  const caps = oneChangePerCall(dataDir, new CapabilityService({
     projects,
     skills,
     mcp,
@@ -772,7 +880,9 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     complete: (project, input) => rm.completeForProject(project, input),
     listRuns: (projectId) => rm.list(projectId),
     getRun: (runId) => rm.get(runId),
-    progress: (event) => events.emit(IPC.capabilitiesProgress, event),
+    // The review's run evidence reads cached digests: only a run never digested is parsed (the one that just ended).
+    getDigest: (runId) => runStore.getDigest(runId),
+    progress:(event) => events.emit(IPC.capabilitiesProgress, event),
     reviewUpdated: (summary) => events.emit(IPC.capabilitiesReviewUpdated, summary),
     onProjectChanged: emitProject,
     // ORGAI_MOCK=1 only: local discovery reads seeded fixtures under the data dir, never the real home.
@@ -780,9 +890,13 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     env: mockAdapter ? {} : processEnv,
     platform,
     mock: mockAdapter
-  })
+  }), { except: ['inFlightCount', 'dispose'] })
   capabilities = caps
-  const maintenance = new MaintenanceService(projects, teamFiles)
+  const maintenance = new MaintenanceService(projects, teamFiles, {
+    runs: runStore,
+    hasLiveRun: (projectId) => rm.liveRuns().some((s) => s.projectId === projectId),
+    log: (m) => log.info(m)
+  })
   const importer = new AgentImportService({
     projects,
     modelContext: (id) => connections.importModelContext(id),
@@ -818,19 +932,28 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   // Housekeeping: runs of projects that no longer exist, runs past retention, record files nobody indexes.
   // The virtual projects (harness, quick, skills) own runs without being stored: their runs survive restarts.
   const steps: HousekeepingSteps = { ...defaultHousekeeping, ...opts.housekeeping }
-  const ctx: HousekeepingContext = {
+  const housekeepingContext = (): HousekeepingContext => ({
     dataDir,
     runStore,
     keepRunsFor,
     knownProjects: new Set([...projects.list().map((p) => p.id), HARNESS_PROJECT_ID, QUICK_PROJECT_ID, SKILLS_PROJECT_ID])
+  })
+  const housekeep = (): number => {
+    const ctx = housekeepingContext()
+    let dropped = 0
+    for (const projectId of steps.orphanRunProjects(ctx)) dropped += steps.removeProject(ctx, projectId)
+    dropped += steps.prune(ctx)
+    dropped += steps.sweepOrphans(ctx)
+    dropped += steps.sweepScratchDirs(ctx)
+    if (dropped) console.log(`Housekeeping removed ${dropped} stale run(s) or record file(s).`)
+    return dropped
   }
-  let dropped = 0
-  for (const projectId of steps.orphanRunProjects(ctx)) dropped += steps.removeProject(ctx, projectId)
-  dropped += steps.prune(ctx)
-  dropped += steps.sweepOrphans(ctx)
-  dropped += steps.sweepScratchDirs(ctx)
-  steps.sweepStaleSkillDirs(ctx)
-  if (dropped) console.log(`Housekeeping removed ${dropped} stale run(s) or record file(s).`)
+  if (!opts.deferHousekeeping) {
+    housekeep()
+    steps.sweepStaleSkillDirs(housekeepingContext())
+  }
+  // UI overhaul: the boot sweep of finished copies kept past keepFailedBranchesDays (desktop only, never throws).
+  if (!opts.deferHousekeeping) void startFinishedCopiesSweep(hostKind, maintenance, (m) => log.info(m))
 
   // Wave 7 (cli-standalone.md 4.3): the one shutdown sequence. The activity tracker drains and settles the writers; the
   // coordinator closes the socket, releases ownership (never before the writers are done), ends the process through
@@ -930,6 +1053,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     capabilities: caps,
     quick,
     schedules,
+    todos,
     templates,
     kit,
     teamFiles,
@@ -948,7 +1072,19 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     },
     ...(opts.desktop ? { desktop: opts.desktop } : {}),
     host: hostControl,
-    secrets
+    secrets,
+    // Several orgai sessions on this data folder: a mutating request may only touch this session's projects and runs.
+    ...(storeSyncFor(dataDir).shared
+      ? {
+          sessionGuard: createSessionGuard({
+            sync: storeSyncFor(dataDir),
+            project: (id) => projects.get(id),
+            run: (id) => rm.summary(id) ?? runStore.get(id),
+            hostedElsewhere: (id) => runStore.hostedElsewhere(id),
+            workingElsewhereIn: (projectId) => runStore.workingElsewhereIn(projectId)
+          })
+        }
+      : {})
   }
   const dispatcher = new HostDispatcher(services)
   dispatcherRef = dispatcher
@@ -974,5 +1110,5 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     secrets.dispose()
   }
 
-  return { services, events, dispatcher, activity, runs: rm, settings, projectOrHarness, hostControl, shutdown, dispose }
+  return { services, events, dispatcher, activity, runs: rm, settings, projectOrHarness, hostControl, shutdown, dispose, housekeep }
 }

@@ -8,10 +8,10 @@ import { hasHidden } from './hiddenChars'
 export type ReviseScope = 'whole' | 'selection' | 'notes'
 
 export const CANNOT_READ_TEXT = 'OrgAI cannot read this kind of file as text.'
-export const MISSING_REVISE_TEXT = 'The file is missing, so there is nothing for the team to revise.'
+export const MISSING_REVISE_TEXT = 'The file is missing, so there is nothing to revise.'
 export const SELECT_FIRST_TEXT = 'Select something first'
 export const SENT_ANNOUNCEMENT = 'Sent to the team. They will add a new version.'
-export const FORMAT_WARNING = 'You changed this file in another app. The team rewrites it from its text, so some formatting may change.'
+export const FORMAT_WARNING = 'You changed this file in another app. The team rewrites it from its text, so formatting may change.'
 export const HIDDEN_INSTRUCTION_TEXT = 'The instruction has hidden or control characters. Remove them and try again.'
 
 const UNREADABLE: readonly OutputKind[] = ['image', 'pdf', 'other']
@@ -43,9 +43,11 @@ export function targetOptions(opts: OutputReviseOptions | null): TargetOption[] 
   const out: TargetOption[] = []
   for (const r of opts?.runs ?? []) {
     let label: string
-    if (r.state === 'held') label = `${r.label}, waiting for you to answer a question first`
-    else if (r.state === 'continuable') label = `${r.label}, continue the conversation`
-    else label = r.madeCurrent ? `${r.label} (still running)` : `${r.label} (running)`
+    // Main already tags its labels "(still running)" / "(waiting for you)"; the state words below are the renderer's, so drop the tag once.
+    const name = r.label.replace(/\s*\((?:still running|waiting for you)\)\s*$/, '')
+    if (r.state === 'held') label = `${name}, waiting for you to answer a question first`
+    else if (r.state === 'continuable') label = `${name}, continue the conversation`
+    else label = r.madeCurrent ? `${name} (still running)` : `${name} (running)`
     out.push({ value: `run:${r.runId}`, label, held: r.state === 'held' })
   }
   if (opts?.newRunAllowed) out.push({ value: 'new', label: 'A new run', held: false })

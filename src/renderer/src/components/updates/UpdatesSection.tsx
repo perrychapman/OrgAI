@@ -124,7 +124,7 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
             danger: true,
             confirmTestId: 'updates-install-confirm'
           })
-          if (!ok) return say('Not installed now. The update installs the next time OrgAI quits, or restart and install later.')
+          if (!ok) return say('Not installed now. It installs the next time OrgAI quits.')
           confirmed = n
           res = await installUpdate()
         }
@@ -155,6 +155,8 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
   const notes = state?.availableVersion && state.releaseNotes && !state.installing && state.status !== 'up-to-date' ? state.releaseNotes : ''
   // The release page as a second action when the primary one is something else and a version is known.
   const showReleaseLink = !!state && state.capability === 'auto' && !!state.availableVersion && !state.installing && state.status !== 'up-to-date'
+  // A newer version is waiting (ui-overhaul About board's hero): the card takes the accent border and glow.
+  const ready = !!state?.availableVersion && state.status !== 'up-to-date' && !state.installing
   // It went away while focused (install started, a newer check): continue from the primary action, never <body>.
   useEffect(() => {
     if (showReleaseLink || !releaseFocused.current) return
@@ -166,7 +168,7 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
 
   return (
     <SettingsSection id={UPDATES_SECTION_ID} title="Updates" titleId={TITLE_ID} testId="updates-block" sectionRef={sectionRef}>
-      <SettingsCard>
+      <SettingsCard className={`updates-card${ready ? ' is-ready' : ''}`}>
         <div className="updates-body">
           <dl className="about-list">
             <dt>Installed version</dt>
@@ -245,7 +247,7 @@ export function UpdatesSection({ autoCheck, onAutoCheckChange }: { autoCheck: bo
           description={
             state?.capability === 'none'
               ? 'Has no effect in this build.'
-              : 'Checks about 30 seconds after launch, then every six hours. Nothing downloads until you choose to. A downloaded update installs when you restart from here or when OrgAI next quits.'
+              : 'Checks at launch, then every six hours. Nothing downloads until you choose.'
           }
           control={
             <Switch

@@ -92,6 +92,19 @@
   line-height: var(--text-small-lh);
   color: var(--text-secondary);
 }
+/* The provider's auto mode blocked this call: label, then its (untrusted, up to 400 characters) reason, wrapped. */
+.perm-auto-denied {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.perm-auto-denied-label {
+  font-weight: var(--weight-semibold);
+  color: var(--warning-text);
+}
 .perm-rule-chip[data-broad='true'] {
   border-color: var(--warning);
   background: var(--warning-soft);
@@ -104,6 +117,16 @@
 .perm-settings-link {
   margin-top: var(--space-2);
   font-size: var(--text-small);
+  /* A text link on its own line: a 24 px tall target (it measured 17). */
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-sm);
+}
+/* The disclosures inside a decision ("Command", "Show details") are targets too. */
+.decision-body summary {
+  /* Stays a list-item so the disclosure marker survives; padding makes the 24 px target (it measured 17). */
+  padding-block: var(--space-1);
+  cursor: pointer;
 }
 /* The folder's own settings are ignored: one quiet line with a Review link, visible in compact mode too. */
 .perm-trust-line {
@@ -131,6 +154,12 @@
 .frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-glance {
   margin-bottom: 0;
 }
+.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-auto-denied-reason {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .frame-tray[data-compact='true'] .decision-card.kind-permission .perm-effect-text {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -150,6 +179,12 @@
   }
   .decision-card.kind-permission[data-expanded='false'] .perm-glance {
     margin-bottom: 0;
+  }
+  .decision-card.kind-permission[data-expanded='false'] .perm-auto-denied-reason {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .decision-card.kind-permission .perm-effect-text {
     display: -webkit-box;

@@ -2,14 +2,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { validModelId } from '../connections/codexAccount'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
 import { dirname, join } from 'node:path'
-import type { AgentInstance, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock } from '@shared/types'
+import type { AgentInstance, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
 import { CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, HARNESS_PROJECT_ID, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL, MCP_HARNESS_TOOLS, OUTPUT_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_HARNESS_TOOLS, SPAWN_TOOL } from '@shared/types'
 import { cleanRequiredReports, effortOptionsFor, mcpServersForRole, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgeSpawnResult, type CompletionInput, type ExecActivityReason, type PeerMessage, type RootTurnEnd, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type SessionSettlement } from './types'
 import { datum, harnessToolsFor, isBlockingHarnessTool, type BackgroundReport, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolAudience, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
-import { agentInstalledServers, mcpCallDenial, withoutServerRules } from './mcpGrants'
-import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
+import { agentInstalledServers, mcpCallDenial, rolesGrantedServer, withoutServerRules } from './mcpGrants'
+import { hostChangeNotice } from './hostConfigNotice'
+import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
 import {
   REFERENCE_EDIT_TOOLS,
   commandReferenceTouch,
@@ -20,8 +21,8 @@ import {
   referenceRefusalEntry,
   referenceTouchOf
 } from './referenceDirectories'
-import { ContinuationDriver, PLAN_TOOLS, agentSlots, rootRoleNames, stepActivity } from './continuation'
-import { authFailureMessage, describeTool, harnessToolActivity } from './activity'
+import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
+import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
 import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
 import { quickEditCard, quickEditFree } from './quickEditCard'
@@ -35,13 +36,24 @@ import { countUsage, setModelTokens, usageOf } from './runUsage'
 import { cliProjectSettings, projectSettingsLoad } from './claude'
 import { APP_REFERENCE_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL } from '@shared/types'
 import { bridgedRolesOf, bridgedSpawnDenial } from './claude'
-import { BRIDGE_HARNESS_TOOLS } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, EDIT_DOCUMENT_TOOL, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL, type DocumentEditOperation } from '@shared/types'
 import { buildRolePrompt } from './prompts'
 import { obligationsFor } from './delegation'
 import { StaffingBook } from './staffingBook'
-import { recordStaffing } from './staffing'
+import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
+import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
+import {
+  DeniedCallLedger,
+  OnceAllowances,
+  decideDeniedCall,
+  deniedCallAnswerText,
+  onceAnswerText,
+  onceCardInput,
+  onceFingerprint,
+  realFolder
+} from './deniedCalls'
 
 /**
  * A scripted, token-free provider. It plays a script of steps and emits the same normalized RunEvents a
@@ -51,11 +63,25 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
  *
  * Prompt markers (default script only): [mock:auth-fail], [mock:skill], [mock:mcp-midrun], [mock:config-change],
  * [mock:no-price], [mock:computed-cost], [mock:title-fail] (complete()), [mock:deep-tree] (deepTreeSteps: root ->
- * mock-lead -> mock-lead-report-1 / -2, every report finishes) and [mock:fatigue] (fatigueSteps): the root
+ * mock-lead -> mock-lead-report-1 / -2, every report finishes), [mock:factory-floor] / [mock:factory-floor-pause]
+ * (factoryFloorSteps: 39 spawns at depth 3, every agent state, worktree statuses, messages, a plan, agent.remove; -pause
+ * ends at a usage limit; see docs/agent-notes/core-runtime.md "Factory Floor mock") and [mock:fatigue] (fatigueSteps): the root
  * runs `cd <project>/.claude/worktrees/agent-x && npm test` with a provider-style compound rule suggestion (the card
  * offers `Bash(npm test:*)`), a report edits `<parent of project>/sibling-notes/README.md` with setMode acceptEdits +
  * addDirectories suggestions, then the root runs `cd <project>/sub && npm test` (no card once `Bash(npm test:*)` is
- * granted; the free cd needs no rule). [mock:reference-edit] (referenceEditSteps): a report tries an Edit under the
+ * granted; the free cd needs no rule). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
+ * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
+ * MOCK_AUTO_DENIED_REASON with an ANSI colour code). No rule can be offered for a push, so OrgAI raises the ordinary
+ * permission card through deniedCalls.ts, as the Claude adapter does: PermissionRequest.autoModeDenial { reason:
+ * "Auto mode blocked this call. <agent> asked to run it; allowing lets it run once, exactly as shown. Auto mode's note
+ * (provider text, not OrgAI's): "..."" }, input { command }, no suggestions (RunManager offers Allow once and Deny).
+ * Allowed: the answer row, then `git push origin dev --force` (blocked: not the allowed call), the identical push (runs,
+ * consumes the allowance) and the identical push again (blocked); the next push step raises a fresh allow-once card.
+ * Denied: the answer row (with the user's deny note, if any); later identical pushes get the quiet "You denied this
+ * exact call earlier in this run, so OrgAI did not ask again." row. Last, `gh pr create --fill` is blocked and gets the
+ * request_permission_rules card `Bash(gh pr create:*)` (a grant: the retry runs, MOCK_AUTO_DENIED_GH_RESULT). Ends
+ * with MOCK_AUTO_DENIED_DONE. Deviations: the mock waits for each answer, and its retries never raise a card.
+ * [mock:reference-edit] (referenceEditSteps): a report tries an Edit under the
  * run's first reference folder and gets the reference gate's refusal plus one harness row "Refused: brief.md is in a
  * reference folder (read only)"; the run goes on to its usual end. [mock:reference-shell] (referenceShellSteps): the
  * root runs Bash `del "<first reference folder>/brief.md"` with no `ask` on the step; the reference shell guard forces
@@ -69,6 +95,11 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
  * saves the context note "Kickoff call summary", searches "Acme", reads Acme Corp back and retires its fact "Fiscal
  * year ends in March" (skipped when the fact cannot be read back), then says MOCK_KNOWLEDGE_DONE; without a knowledge
  * graph (a code project) it says MOCK_KNOWLEDGE_NONE instead and the default script follows either way.
+ * [mock:todo] (todoMarkerSteps, Chat and work runs, default script): the root calls todo_list `add` (MOCK_TODO_TITLE /
+ * MOCK_TODO_DETAIL) through the real harness tool and says MOCK_TODO_ADDED; a second marker on the same list gets
+ * "Already on the list (open)" from the tool and still says MOCK_TODO_ADDED (only a refusal is not a success); a REFUSED
+ * answer or "To-dos are not available" is said back as the tool's first line; without the tool (no ctx.todos) the root
+ * says MOCK_TODO_NONE.
  * [mock:knowledge-recall] (knowledgeRecallSteps, engagement work runs): the same seeding steps, then knowledge_recall
  * "Acme billing" twice (the second shows the dedupe path), says MOCK_KNOWLEDGE_RECALLED, and plays the default script
  * with the first report's brief naming Jane Doe so knowledgeContext fires with purpose 'spawn'; MOCK_KNOWLEDGE_NONE
@@ -86,6 +117,10 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
  * Revise requests (OUTPUTS_REVISE_TOKEN, no prompt marker needed): a user message, or a started / continued run's
  * prompt, carrying OrgAI's "The user wrote (request rev_...):" line makes the root read_output the named output and
  * produce_output it again at the same file name with a visible change (reviseOutputStep). Peer messages never do.
+ * REVISE_HOLD_TOKEN ([mock:revise-hold]) in the instruction makes the mock ask one permission card first and answer only
+ * once it is answered, so a test can read the "waiting for the team's version" state at any speed (e2e/outputs-notes.mjs).
+ * MODEL_SWITCH_HOLD_TOKEN ([mock:model-switch-hold]) in a later message of a [mock:model-switch] run keeps its turn running
+ * until the interrupt or stop (e2e/model-switch.mjs: "Interrupt and switch" needs a run that is running when it is pressed).
  *
  *
  * Chat (quick) markers (quick runs, default script): [mock:chat-edit] (chatEditSteps): list_projects, then an Edit of
@@ -99,6 +134,16 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
  * [mock:self-config] (selfConfigSteps) and [mock:self-config-project] (selfConfigProjectSteps): the self-configuration
  * tools through the real harness tools (app_reference, open_in_app, propose_app_settings; list_projects then
  * propose_project_settings for the first project), answered by the result's first word (harnessAnswer / firstProject).
+ *
+ * [mock:read <path>] (readMarkerSteps, Chat and work runs, default script): the root calls read_document { path } through
+ * the real bound tool (caller: the root role, cwd the project folder) and says the tool's whole text, a refusal
+ * included, as its reply; without the tool it says MOCK_READ_NONE ("read_document is not available in this run.").
+ * [mock:edit <path>] (editMarkerSteps, Chat and work runs, default script): the root calls edit_document { path,
+ * operations } through the real bound tool (same caller as [mock:read) with a fixed harmless list by extension
+ * (mockEditOperations): .docx append_markdown "Edited by the mock."; .pptx append_slides one content slide "Mock slide";
+ * .xlsx add_sheet "Mock edit" then set_cells A1 [["Edited by the mock", 1]]; any other extension the .docx list (the tool
+ * refuses it). It says the tool's whole text as its reply; without the tool MOCK_EDIT_NONE ("edit_document is not
+ * available in this run.").
  *
  * Every user message and spawn brief goes through ctx.knowledgeContext like the other adapters (knowledgeDelivery.ts);
  * the mock has no model, so what a model would receive is kept in `deliveredMessages` and scripted replies echo only
@@ -130,10 +175,37 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
  * Model switching markers (all run kinds): [mock:model-switch] yields one root text then idle, without cards;
  * replies echo the active root model. [mock:model-switch-limit] ends the first session at a usage limit with
  * a reset 24 hours away (set autoResume off in the test); [mock:model-switch-error] ends it with a provider error.
+ * RunHold markers (UI overhaul, work runs, default script, first session only): [mock:budget-stop] ends the root turn on the
+ * spending limit (errorSubtype 'error_max_budget_usd'); [mock:provider-error] ends the run with a provider error (run.status
+ * 'error' with MOCK_PROVIDER_ERROR_MESSAGE, session open); see BUDGET_STOP_TOKEN. Spawn caps (Role.maxConcurrent,
+ * Project.maxAgentsPerRun), AgentInstance.brief and stopAgent behave as on the real adapters.
+ * Stronger-model marker (work runs, default script, first session only): [mock:stronger-model] (strongerModelSteps) fails a
+ * fast-tier report so the next spawn escalates; with Project.askBeforeStrongerModel the "Use a stronger model for <role>?"
+ * card appears (see STRONGER_MODEL_TOKEN).
+ * Provider retry marker (work runs, default script, first session only): [mock:provider-retry] (providerRetrySteps) emits two
+ * `provider.retry` events (attempt 1 then 2, nextTryAt 1.5 s ahead, the run waits 1.5 s after each) and then one with
+ * `ok: true`, then a closing text; no provider text is in the events.
+ * Provider recovery markers (any run kind, first session only): [mock:api-error] fails the first root turn once as a
+ * transient API error (the harness retries it), [mock:api-error-always] fails every root turn (the harness gives up after
+ * its tries); see API_ERROR_TOKEN.
+ * Host change answer markers (hostConfigChanged, read from the first prompt; add [mock:model-switch] so the run idles):
+ * [mock:host-after-idle] answers 'after-idle' (notice never in line, it waits for the next message); [mock:host-slow]
+ * answers after MOCK_HOST_SLOW_MS (LIVE_RUN_CHANGE_WAIT_MS + 1.5 s), so the host reports 'pending' first; combined with
+ * [mock:host-after-idle] the late answer is 'after-idle'; [mock:host-reject] rejects with MOCK_HOST_REJECT_REASON and
+ * applies nothing. Without them the answer is 'now'.
  * Live permission mode markers (setPermissionMode): an applied mode logs "Mock session permission mode: <mode>." (info);
  * [mock:mode-refuse] makes it refuse, [mock:mode-reports-unchanged] makes it answer reportsUnchanged >= 1.
  * Both recovery markers yield the simple idle script when resumed, so recovery never repeats the failure.
  * [mock:media]: text/image/text tool result, unsupported audio, then a standalone assistant PNG; no files or network.
+ * [mock:org-change] (ORG_CHANGE_TOKEN, team work runs, default script; orgChangeArgs / the 'orgChange' step): the root
+ * says one line, then propose_org_change with the run's whole current chart by slug plus "Roster Tester" (slug
+ * roster-tester, reports to the root, tools Read and Grep, canSpawn false) and the root's spawnable extended with it,
+ * title "Add a Roster Tester". APPROVED: when ctx.roles has the new role (MockSession.liveRoster, so RunManager applies
+ * the chart to this run) the root spawns MOCK_ROSTER_REPORT on it, the report reads README.md and finishes with
+ * MOCK_ROSTER_RESULT, then the root says "Org change approved. <tool result>". DECLINED / REVISE: the root says
+ * MOCK_ORG_CHANGE_DECLINED. Without the tool: a warning log and MOCK_ORG_CHANGE_NONE. The turn then ends (idle).
+ * A spawn of a role that is not in the live ctx.roles (removed by an org change, or never there) is refused with a tool
+ * error (rosterSpawnDenial) and its later steps are skipped.
  *
  * Reference folders (same as the Claude adapter): a shell step touching one always asks, never through a rule, a
  * suggestion shortcut or acceptEdits; a Read / Glob / Grep card under one carries referenceFolder and no suggestions.
@@ -177,13 +249,40 @@ export type MockStep =
       onAllow?: string
       /** After a deny: the root says this and the turn ends (the rest of the steps are skipped). */
       onDeny?: string
+      /** Stay in state 'tool' for this many ms (cut short by interrupt and stop), so a test can observe it. */
+      holdMs?: number
+      /**
+       * After `holdMs`, stay in state 'tool' until every background permission card of this run has been answered (stop
+       * releases it): a test that must read the state on a slow machine releases it by answering the card.
+       */
+      holdUntilAnswered?: boolean
+      /**
+       * Auto mode's classifier denies the call (like a Claude permission_denied message with decision_reason_type
+       * 'classifier') unless a rule in force or an allow-once answer covers it: the tool result is the denial, then
+       * deniedCalls.ts decides exactly as the Claude adapter does: a request_permission_rules card, or the ordinary
+       * permission card with autoModeDenial (Allow once / Deny) when no rule can be offered. An allow makes the agent
+       * retry (autoDeniedRetry, default the same call once); a deny, or no card, ends the step. `ask` is ignored here.
+       */
+      autoDenied?: boolean
+      /**
+       * The calls the agent tries after an allow on an `autoDenied` step, in order (default: the same input once). Each
+       * goes through every gate and allow path again but never raises a card (deviation: the real model would get a
+       * fresh decision). `command` replaces the input's command; `result` is what it prints if it runs.
+       */
+      autoDeniedRetry?: Array<{ command: string; result?: string }>
     }
+  /** Set an agent's state (and activity) as written, for states a script cannot otherwise rest in (starting, idle, error). */
+  | { type: 'agentState'; agent: string; state: AgentInstance['state']; activity?: string }
+  /** Give an agent a worktree record as written (no git is touched), for views that show worktree statuses. */
+  | { type: 'worktree'; agent: string; status: WorktreeStatus; mergeTarget?: 'main' | 'parent'; parentAgent?: string; changedFiles?: string[] }
+  /** Remove an agent from the run (agent.remove), as an adapter does for a report whose start failed. */
+  | { type: 'remove'; agent: string }
   /** Spawn a report. `role` is a slug; default: the first role the parent may spawn. */
   | { type: 'spawn'; id: string; role?: string; description: string; parent?: string; /** Run staffing: the tier and effort stated on the spawn call itself. */ tier?: ModelTier; effort?: Effort; /** Handle; default <role>-<n>. */ name?: string; /** The brief it receives; default `description`. */ brief?: string; /** Context pack (contextPack.ts): paths the lead read, inlined into the report's first message. */ files?: string[] }
   /** An agent messages another by handle or role slug (SendMessage). `from` defaults to the root. */
   | { type: 'message'; from?: string; to: string; text: string }
   /** A report finishes and reports back to its parent. */
-  | { type: 'finish'; id: string; result: string; /** Steps run when the delegation gate corrects the agent (the agent complies), before it tries to finish again. */ comply?: MockStep[] }
+  | { type: 'finish'; id: string; result: string; /** The report counts as failed for run staffing (the book escalates its plan step's next spawn). */ failed?: boolean; /** Steps run when the delegation gate corrects the agent (the agent complies), before it tries to finish again. */ comply?: MockStep[] }
   /** Call one of the harness's own tools by bare name (propose_architecture, ask_user, complete_setup, ...). */
   | {
       type: 'harness'
@@ -228,6 +327,8 @@ export type MockStep =
   | { type: 'planComplete'; summary: string }
   /** An API retry (rate limit or overload) against an agent's request; counted in usage.retries. */
   | { type: 'retry'; agent?: string }
+  /** The provider is retrying a failed API call (`provider.retry`: 1-based attempt, nextTryAt `delayMs` ahead), or with `ok` has answered. */
+  | { type: 'providerRetry'; attempt: number; delayMs?: number; ok?: true }
   /** The provider compacted an agent's conversation (agent.compacted; the continuation's thrash guard hears of it). */
   | { type: 'compact'; agent?: string; before?: number; after?: number }
   /** Wait `ms` more before the next step (cut short by interrupt and stop). */
@@ -236,9 +337,20 @@ export type MockStep =
    * The root turn ends failed here (like a Claude result with subtype `subtype`, default 'error_during_execution'):
    * the rest of the turn is skipped, the root goes to 'error' and run.status 'idle' follows; the session stays open.
    */
-  | { type: 'fail'; subtype?: string }
+  /**
+   * With `apiError` the turn ends like a provider or API error after the SDK's own retries (RootTurnEnd.apiError, a
+   * transient failure): the continuation driver may schedule a bounded recovery try (turnFailed).
+   */
+  | { type: 'fail'; subtype?: string; apiError?: boolean }
   | MockHarnessAnswerStep
   | MockFirstProjectStep
+  /**
+   * The [mock:org-change] flow from the root: propose_org_change with orgChangeArgs(ctx.roles) (never retried on REVISE);
+   * on APPROVED, delegate one task to the Roster Tester through the normal spawn / finish path when ctx.roles has it, then
+   * say MOCK_ORG_CHANGE_APPROVED with the tool result; otherwise say MOCK_ORG_CHANGE_DECLINED (or MOCK_ORG_CHANGE_NONE
+   * when the tool is not bound, after harnessStep's warning).
+   */
+  | { type: 'orgChange' }
 
 /**
  * A harness tool call from the root, never retried on REVISE; then the root says the `text` of the first answer whose
@@ -253,6 +365,8 @@ export interface MockHarnessAnswerStep {
   otherwise: string
   /** When no answer matches, say the result's first line instead of `otherwise` (a refusal sentence). */
   otherwiseResult?: boolean
+  /** When no answer matches, say the tool's whole result text (read_document's reply); wins over otherwiseResult. */
+  echoAll?: boolean
 }
 
 /**
@@ -552,6 +666,59 @@ export function fatigueSteps(projectPath: string): MockStep[] {
   ]
 }
 
+/** Trigger token (work runs, default script): auto mode blocks `git push origin dev` (autoDeniedSteps). */
+export const AUTO_DENIED_TOKEN = '[mock:auto-denied]'
+/** The command the [mock:auto-denied] script runs. */
+export const MOCK_AUTO_DENIED_COMMAND = 'git push origin dev'
+/** What the push prints when it runs. */
+export const MOCK_AUTO_DENIED_RESULT = 'Pushed to origin/dev.'
+/** The same push with --force, which an allow-once answer for the plain push never covers. */
+export const MOCK_AUTO_DENIED_FORCE_COMMAND = 'git push origin dev --force'
+/** What the force push would print if anything let it through (the e2e checks it never appears). */
+export const MOCK_AUTO_DENIED_FORCE_RESULT = 'Force-pushed to origin/dev.'
+/** The GitHub CLI call the script runs last: it gets the rule card Bash(gh pr create:*). */
+export const MOCK_AUTO_DENIED_GH_COMMAND = 'gh pr create --fill'
+/** What the gh call prints when it runs. */
+export const MOCK_AUTO_DENIED_GH_RESULT = 'Opened pull request #1.'
+/** The classifier reason the mock reports (with an ANSI colour code, which the card must not show). */
+export const MOCK_AUTO_DENIED_REASON = '\u001b[31mPushing to a remote branch is outside the task\u001b[0m'
+/** The tool result a classifier denial gives the agent (shape of the CLI's rejection message). */
+export const MOCK_AUTO_DENIED_MESSAGE = 'Permission to use Bash has been denied by auto mode. Pushing to a remote branch is outside the task.'
+/** What the [mock:auto-denied] root says at the end. */
+export const MOCK_AUTO_DENIED_DONE = 'Mock: the auto-denied script is done.'
+
+/**
+ * The [mock:auto-denied] turn. The root runs `git push origin dev`, which auto mode's classifier blocks; no rule can
+ * be offered for a push, so OrgAI raises the ordinary permission card with autoModeDenial (Allow once / Deny).
+ * - Allow once: the root tries `git push origin dev --force` (not the allowed call: blocked, the allowance stays), then
+ *   the identical push (runs, the allowance is consumed), then the identical push again (blocked: consumed). The next
+ *   push step is a fresh decision: a second allow-once card.
+ * - Deny (on either card): the answer row; every later identical push gets the quiet "You denied this exact call" row.
+ * Then `gh pr create --fill` is blocked and gets the rule card `Bash(gh pr create:*)` (grant: the retry runs).
+ * Nothing touches the disk or the network.
+ */
+export function autoDeniedSteps(): MockStep[] {
+  const push = (retry?: Array<{ command: string; result?: string }>): MockStep => ({
+    type: 'tool',
+    name: 'Bash',
+    input: { command: MOCK_AUTO_DENIED_COMMAND },
+    autoDenied: true,
+    result: MOCK_AUTO_DENIED_RESULT,
+    ...(retry ? { autoDeniedRetry: retry } : {})
+  })
+  return [
+    { type: 'text', text: 'Pushing the branch.' },
+    push([{ command: MOCK_AUTO_DENIED_FORCE_COMMAND, result: MOCK_AUTO_DENIED_FORCE_RESULT }, { command: MOCK_AUTO_DENIED_COMMAND }, { command: MOCK_AUTO_DENIED_COMMAND }]),
+    { type: 'text', text: 'Pushing once more to be sure.' },
+    push(),
+    { type: 'text', text: 'One last try.' },
+    push(),
+    { type: 'text', text: 'Opening a pull request instead.' },
+    { type: 'tool', name: 'Bash', input: { command: MOCK_AUTO_DENIED_GH_COMMAND }, autoDenied: true, result: MOCK_AUTO_DENIED_GH_RESULT },
+    { type: 'text', text: MOCK_AUTO_DENIED_DONE }
+  ]
+}
+
 /** Trigger token (work runs, default script): a report tries to edit a file in the first reference folder (referenceEditSteps). */
 export const REFERENCE_EDIT_TOKEN = '[mock:reference-edit]'
 /** The report the [mock:reference-edit] script spawns. */
@@ -734,8 +901,42 @@ export const MODE_REFUSE_TOKEN = '[mock:mode-refuse]'
 export const MODE_REPORTS_UNCHANGED_TOKEN = '[mock:mode-reports-unchanged]'
 /** The run log line the mock writes when it applies a live permission mode (e2e reads it). */
 export const mockPermissionModeLog = (mode: PermissionMode): string => `Mock session permission mode: ${mode}.`
+/**
+ * hostConfigChanged answer markers (read from the run's first prompt; combine with [mock:model-switch] so the run idles).
+ * Each is an answer a real adapter gives: [mock:host-after-idle] 'after-idle' (Claude's restart at idle, Codex's MCP
+ * restart: the notice is never in line, it waits for the next message); [mock:host-slow] answers after
+ * MOCK_HOST_SLOW_MS, longer than LIVE_RUN_CHANGE_WAIT_MS (Claude waits on mcpServerStatus up to 5 s), so the host
+ * reports 'pending' and then the final answer; [mock:host-reject] rejects with MOCK_HOST_REJECT_REASON before applying
+ * anything (as Claude does for an org change a session without liveRoster cannot take).
+ */
+export const HOST_AFTER_IDLE_TOKEN = '[mock:host-after-idle]'
+export const HOST_SLOW_TOKEN = '[mock:host-slow]'
+export const HOST_REJECT_TOKEN = '[mock:host-reject]'
+export const MOCK_HOST_SLOW_MS = LIVE_RUN_CHANGE_WAIT_MS + 1_500
+export const MOCK_HOST_REJECT_REASON = 'This session does not take this change; it applies from the next run.'
 export const MODEL_SWITCH_LIMIT_TOKEN = '[mock:model-switch-limit]'
 export const MODEL_SWITCH_ERROR_TOKEN = '[mock:model-switch-error]'
+/**
+ * [mock:model-switch-hold] in a LATER message of a [mock:model-switch] run: after its reply the turn stays running (status
+ * 'running', the root thinking) until the user interrupts or stops it, instead of ending after a mock delay. A test that must
+ * press "Interrupt and switch" while the run is running cannot race the mock's own turn end on a slow machine: the interrupt it
+ * is testing is the release (e2e/model-switch.mjs). Not used by a run that never carries a model-switch marker.
+ */
+export const MODEL_SWITCH_HOLD_TOKEN = '[mock:model-switch-hold]'
+/** How long the hold waits at most (the interrupt or stop cuts it short): longer than any e2e run. */
+export const MOCK_MODEL_SWITCH_HOLD_MS = 30 * 60 * 1000
+/**
+ * RunHold e2e markers (work runs, default script; UI overhaul). [mock:budget-stop] (budgetStopSteps): one text, then the
+ * root turn ends as a Claude turn that hit its spending limit does: ctx.onRootTurnEnded({ ok: false, errorSubtype:
+ * 'error_max_budget_usd' }), root state 'error', then run.status 'idle'. RunManager holds the run on 'budget' when the run
+ * has a cap to report (per-run cap or project budget). [mock:provider-error] (providerErrorSteps): one text, then the
+ * session throws MOCK_PROVIDER_ERROR_MESSAGE as a failing provider call does: the root goes to 'error' and run.status is
+ * 'error' with that message, with the session open (no turn end, no auth flag), so RunManager holds the run on the provider.
+ * Only the first session of a run reacts (a continuation, which carries a resume id, goes on normally).
+ */
+export const BUDGET_STOP_TOKEN = '[mock:budget-stop]'
+export const PROVIDER_ERROR_TOKEN = '[mock:provider-error]'
+export const MOCK_PROVIDER_ERROR_MESSAGE = 'Mock provider error: the provider returned HTTP 529 (overloaded) and the request was not retried.'
 export const EXEC_SLOW_TOKEN = '[mock:exec-slow]'
 /** The [mock:exec-question] options, in order; the first is the recommended one. */
 export const EXEC_QUESTION_OPTIONS = ['(Recommended) Keep the default', 'Change it'] as const
@@ -797,6 +998,80 @@ export function turnFailSteps(): MockStep[] {
   ]
 }
 
+/**
+ * Provider recovery markers (any run kind, any script, first session only; continuation.ts providerRecoveryDecision):
+ * [mock:api-error] makes the first root turn end like a Claude turn the provider ended with a dropped connection (a text
+ * with MOCK_API_ERROR_TEXT, then RootTurnEnd { ok: false, errorSubtype: 'api_error', apiError, retrying }); the driver's
+ * recovery try then runs a normal turn. [mock:api-error-always] fails every root turn that way, so the driver tries
+ * PROVIDER_RECOVERY_MAX_ATTEMPTS times and then tells the user it gave up. Waits are MOCK_PROVIDER_RECOVERY_DELAYS_MS
+ * unless RuntimeContext.providerRecoveryDelaysMs is set.
+ */
+export const API_ERROR_TOKEN = '[mock:api-error]'
+export const API_ERROR_ALWAYS_TOKEN = '[mock:api-error-always]'
+/** The provider's own words as the transcript shows them; never in a harness sentence. */
+export const MOCK_API_ERROR_TEXT = 'API Error: Connection dropped (ECONNRESET). (mock)'
+/** Short recovery waits so e2e and walkthroughs do not sit for minutes. */
+export const MOCK_PROVIDER_RECOVERY_DELAYS_MS: readonly number[] = [400, 400, 400, 400]
+export function apiErrorSteps(lead = 'Starting on the request.'): MockStep[] {
+  return [
+    { type: 'text', text: lead },
+    { type: 'text', text: MOCK_API_ERROR_TEXT },
+    { type: 'fail', subtype: 'api_error', apiError: true }
+  ]
+}
+
+/** [mock:budget-stop]: one text, then the root turn ends on the spending limit (RootTurnEnd errorSubtype 'error_max_budget_usd'). */
+export function budgetStopSteps(): MockStep[] {
+  return [
+    { type: 'text', text: 'Starting on the request.' },
+    { type: 'fail', subtype: 'error_max_budget_usd' }
+  ]
+}
+
+/** [mock:provider-error]: one text; the session then throws MOCK_PROVIDER_ERROR_MESSAGE (see the session loop). */
+export function providerErrorSteps(): MockStep[] {
+  return [{ type: 'text', text: 'Starting on the request.' }]
+}
+
+/**
+ * [mock:provider-retry] (work runs, default script, first session only): one text, two `provider.retry` events (attempts 1
+ * and 2, each with nextTryAt MOCK_PROVIDER_RETRY_DELAY_MS ahead and a wait of that long after it, so a UI sees "Trying
+ * again"), then one `ok: true` and a closing text. No provider text is ever in the events.
+ */
+export const PROVIDER_RETRY_TOKEN = '[mock:provider-retry]'
+export const MOCK_PROVIDER_RETRY_DELAY_MS = 1500
+export function providerRetrySteps(): MockStep[] {
+  return [
+    { type: 'text', text: 'Starting on the request.' },
+    { type: 'providerRetry', attempt: 1, delayMs: MOCK_PROVIDER_RETRY_DELAY_MS },
+    { type: 'wait', ms: MOCK_PROVIDER_RETRY_DELAY_MS },
+    { type: 'providerRetry', attempt: 2, delayMs: MOCK_PROVIDER_RETRY_DELAY_MS },
+    { type: 'wait', ms: MOCK_PROVIDER_RETRY_DELAY_MS },
+    { type: 'providerRetry', attempt: 2, ok: true },
+    { type: 'text', text: 'The provider answered after two retries.' }
+  ]
+}
+
+/**
+ * [mock:stronger-model] (work runs, default script, first session only): raises the "Use a stronger model for <role>?"
+ * card for e2e. A plan step is staffed on the fast tier; its first report fails, so the book escalates the next spawn on
+ * that step and, with Project.askBeforeStrongerModel on, the spawn waits for the answer (card options "Use it" /
+ * "Keep the role's model"; no answer in STRONGER_MODEL_ASK_TIMEOUT_MS keeps the role's model and cancels the card). With
+ * the setting off nothing is asked and both reports run. The spawn is the reference for the card on every adapter.
+ */
+export const STRONGER_MODEL_TOKEN = '[mock:stronger-model]'
+export function strongerModelSteps(slug: string): MockStep[] {
+  return [
+    { type: 'text', text: 'Starting on the request: the first report runs on a light model.' },
+    { type: 'plan', goal: 'Do the work', steps: [{ title: 'Do the work', staff: { role: slug, tier: 'fast', effort: 'high' } }] as never },
+    { type: 'spawn', id: 'mock-stronger-1', role: slug, description: 'First attempt' },
+    { type: 'finish', id: 'mock-stronger-1', result: 'The first attempt did not work.', failed: true },
+    { type: 'spawn', id: 'mock-stronger-2', role: slug, description: 'Second attempt' },
+    { type: 'finish', id: 'mock-stronger-2', result: 'The second attempt worked.' },
+    { type: 'text', text: 'Both attempts are done.' }
+  ]
+}
+
 /** [mock:rate-limit]: one text, then the plan's usage limit (reset in 1.5 s) and the session ends. */
 export function rateLimitSteps(): MockStep[] {
   return [
@@ -840,6 +1115,90 @@ export function deepTreeSteps(leadSlug: string, reportSlug: string): MockStep[] 
     { type: 'finish', id: MOCK_DEEP_LEAD, result: 'Both halves done by mock-lead-report-1 and mock-lead-report-2.' },
     { type: 'text', text: 'The lead finished: both halves are done. Anything else?' }
   ]
+}
+
+/** Trigger tokens (work runs, default script): the Factory Floor tour (factoryFloorSteps); -pause ends it at a usage limit. */
+export const FACTORY_FLOOR_TOKEN = '[mock:factory-floor]'
+export const FACTORY_FLOOR_PAUSE_TOKEN = '[mock:factory-floor-pause]'
+/** The root's sentences before and after the final held tool step. */
+export const MOCK_FACTORY_FLOOR_READY = 'MOCK_FACTORY_FLOOR_READY'
+export const MOCK_FACTORY_FLOOR_DONE = 'MOCK_FACTORY_FLOOR_DONE'
+/** How long the last tool step keeps its agent in state 'tool' (ms). */
+export const FACTORY_FLOOR_TOOL_HOLD_MS = 5000
+/** Agent ids (= handles) of the tour: ff-l1..3 leads, ff-s11..33 sub-leads, ff-w111..333 workers (3 + 9 + 27 = 39). */
+export const FACTORY_FLOOR_IDS = {
+  leads: [1, 2, 3].map((a) => `ff-l${a}`),
+  subs: [1, 2, 3].flatMap((a) => [1, 2, 3].map((b) => `ff-s${a}${b}`)),
+  workers: [1, 2, 3].flatMap((a) => [1, 2, 3].flatMap((b) => [1, 2, 3].map((c) => `ff-w${a}${b}${c}`)))
+}
+
+/**
+ * The [mock:factory-floor] turn: 39 spawns (root -> 3 leads -> 9 sub-leads -> 27 workers, depth 3), a plan owned by two
+ * agents, three finished sub-trees' workers, then every state left standing at the same time: ff-w121 starting, ff-w122
+ * idle, ff-w123 error, ff-w131/2/3 and ff-s13 done, ff-w211 waiting (a background permission card the user answers),
+ * leads and sub-leads delegating, and ff-w111 in state 'tool' for FACTORY_FLOOR_TOOL_HOLD_MS after MOCK_FACTORY_FLOOR_READY
+ * and, without `pause`, until ff-w211's card is answered (its toolCalls rises by one per Read). Worktree records (no git): ff-w111 active, ff-w112 merging, ff-w113 merged into
+ * main, ff-w131 merged into its parent ff-s13, ff-w132 review, ff-w133 held, ff-w211 empty, ff-w212 conflict, ff-w213
+ * removed, ff-s13 waiting-children. Messages: lead to sub-lead, worker to the user, worker to an unknown handle. ff-w333 is
+ * removed (agent.remove). With `pause` the turn ends at a usage limit (RunManager pauses the run).
+ */
+export function factoryFloorSteps(leadSlug: string, reportSlug: string, pause = false): MockStep[] {
+  const { leads, subs, workers } = FACTORY_FLOOR_IDS
+  const steps: MockStep[] = [
+    { type: 'text', text: 'Setting up the floor: three leads, nine sub-leads, twenty-seven workers.' },
+    { type: 'plan', goal: 'Run the factory floor tour', steps: [{ title: 'Frame the floor', owner: 'ff-l1' }, { title: 'Run the line', owner: 'ff-w111' }, 'Ship it'] }
+  ]
+  leads.forEach((lead, a) => {
+    steps.push({ type: 'spawn', id: lead, name: lead, role: leadSlug, description: `Lead ${a + 1}` })
+    for (let b = 0; b < 3; b++) {
+      const sub = subs[a * 3 + b]!
+      steps.push({ type: 'spawn', id: sub, name: sub, parent: lead, role: leadSlug, description: `Sub-lead ${a + 1}.${b + 1}` })
+      for (let c = 0; c < 3; c++) {
+        const w = workers[(a * 3 + b) * 3 + c]!
+        steps.push({ type: 'spawn', id: w, name: w, parent: sub, role: reportSlug, description: `Worker ${a + 1}.${b + 1}.${c + 1}` })
+      }
+    }
+  })
+  const wt = (agent: string, status: WorktreeStatus, extra: { mergeTarget?: 'main' | 'parent'; parentAgent?: string } = {}): MockStep => ({
+    type: 'worktree', agent, status, changedFiles: [`src/${agent}.ts`], ...extra
+  })
+  steps.push(
+    { type: 'message', from: 'ff-l1', to: 'ff-s11', text: 'Start with the intake side.' },
+    { type: 'message', from: 'ff-w111', to: 'user', text: 'Status for you: the line is running.' },
+    { type: 'message', from: 'ff-w112', to: 'nobody-here', text: 'Anyone there?' },
+    wt('ff-w111', 'active'),
+    wt('ff-w112', 'merging'),
+    wt('ff-w113', 'merged', { mergeTarget: 'main' }),
+    wt('ff-w131', 'merged', { mergeTarget: 'parent', parentAgent: 'ff-s13' }),
+    wt('ff-w132', 'review'),
+    wt('ff-w133', 'held'),
+    wt('ff-w211', 'empty'),
+    wt('ff-w212', 'conflict'),
+    wt('ff-w213', 'removed'),
+    { type: 'finish', id: 'ff-w131', result: 'Done.' },
+    { type: 'finish', id: 'ff-w132', result: 'Done.' },
+    { type: 'finish', id: 'ff-w133', result: 'Done.' },
+    wt('ff-s13', 'waiting-children'),
+    { type: 'finish', id: 'ff-s13', result: 'All three workers are done.' },
+    { type: 'agentState', agent: 'ff-w121', state: 'starting', activity: 'Starting…' },
+    { type: 'agentState', agent: 'ff-w122', state: 'idle', activity: 'Waiting for you' },
+    { type: 'agentState', agent: 'ff-w123', state: 'error', activity: 'Ended without a result' },
+    { type: 'remove', agent: 'ff-w333' },
+    { type: 'planUpdate', steps: [{ id: 'p1', status: 'in_progress' }, { id: 'p2', status: 'blocked', note: 'Waiting on a decision' }] }
+  )
+  for (const n of [1, 2, 3]) steps.push({ type: 'tool', agent: 'ff-w111', name: 'Read', input: { file_path: `src/part-${n}.ts` }, result: `// part ${n}\n` })
+  steps.push(
+    { type: 'tool', agent: 'ff-w211', name: 'Bash', input: { command: 'npm test' }, ask: true, background: true, result: 'ok' },
+    { type: 'text', text: MOCK_FACTORY_FLOOR_READY },
+    // The hold ends when the user answers ff-w211's card (plain [mock:factory-floor]; the -pause tour never has it answered and
+    // ends at its usage limit): a renderer that is a minute behind still shows ff-w111 at its machine whenever it gets there,
+    // where a timed hold shows nothing once the later event has already arrived (the page applies a backlog without a render
+    // in between). FACTORY_FLOOR_TOOL_HOLD_MS is the least it holds, as before.
+    { type: 'tool', agent: 'ff-w111', name: 'Read', input: { file_path: 'src/last.ts' }, result: '// last\n', holdMs: FACTORY_FLOOR_TOOL_HOLD_MS, ...(pause ? {} : { holdUntilAnswered: true }) },
+    { type: 'text', text: MOCK_FACTORY_FLOOR_DONE }
+  )
+  if (pause) steps.push({ type: 'rateLimit', untilInMs: 60 * 60 * 1000 })
+  return steps
 }
 
 /** Trigger token (engagement work runs, default script): the root records what it learned in the knowledge graph (knowledgeSteps). */
@@ -1022,6 +1381,14 @@ export const OUTPUTS_V2_TOKEN = '[mock:outputs-v2]'
  * prompt) on a default-script work run carrying OrgAI's revise marker line is answered (reviseOutputStep).
  */
 export const OUTPUTS_REVISE_TOKEN = '[mock:outputs-revise]'
+/**
+ * [mock:revise-hold] inside the user's revise instruction: the mock does not answer on its own clock. Before it reads the
+ * output it asks for one permission card (a Bash `npm test`), and it revises only once the card is answered (stop releases
+ * it). The Outputs views show "Waiting for the team's new version" for as long as the card stays open, so a test reads that
+ * state when it gets there, however slow the page is, and releases the answer by answering the card (e2e/outputs-notes.mjs).
+ * Without the token nothing changes: the answer arrives after the mock's own delays.
+ */
+export const REVISE_HOLD_TOKEN = '[mock:revise-hold]'
 /** The root's sentence after the [mock:outputs-all] steps (4 + 7 produced, 1 registered). */
 export const MOCK_OUTPUTS_ALL_DONE = 'I produced 12 outputs.'
 export const MOCK_OUTPUTS_V2_START = 'I will update the deliverables.'
@@ -1326,6 +1693,53 @@ export function configChangeSteps(rootSlug: string): MockStep[] {
   ]
 }
 
+/** Trigger token (work runs, default script): propose_org_change adding Roster Tester, then delegate to it (orgChangeArgs). */
+export const ORG_CHANGE_TOKEN = '[mock:org-change]'
+/** The role the [mock:org-change] script adds (toRoles derives the slug from the name). */
+export const MOCK_ROSTER_TESTER = { name: 'Roster Tester', slug: 'roster-tester' } as const
+/** The report id (agent id) of the Roster Tester the script spawns once the chart is approved. */
+export const MOCK_ROSTER_REPORT = 'mock-roster-tester-1'
+/** What the Roster Tester reports back. */
+export const MOCK_ROSTER_RESULT = 'Roster Tester checked in: the new role works in this run.'
+/** The root's closing text: approved (followed by the tool result), not approved, or the tool missing. */
+export const MOCK_ORG_CHANGE_APPROVED = 'Org change approved.'
+export const MOCK_ORG_CHANGE_DECLINED = 'The org chart stays as it is.'
+export const MOCK_ORG_CHANGE_NONE = 'Org change is not available in this run.'
+const PROPOSE_ORG_TOOL = 'propose_org_change'
+
+/**
+ * propose_org_change arguments for [mock:org-change]: the run's whole current chart, every role by its slug with its
+ * current fields (model, connection and requiredReports omitted, which keeps them), plus Roster Tester reporting to the
+ * root, and the root's spawnable extended with it (and canSpawn true). Draft references are role names. Pure.
+ */
+export function orgChangeArgs(roles: readonly Role[]): Record<string, unknown> {
+  const root = roles.find((r) => r.reportsTo === null) ?? roles[0]
+  const nameOf = (id: string): string | undefined => roles.find((r) => r.id === id)?.name
+  const names = (ids: readonly string[]): string[] => ids.map(nameOf).filter((n): n is string => !!n)
+  const drafts: Record<string, unknown>[] = roles.map((r) => ({
+    slug: r.slug,
+    name: r.name,
+    description: r.description,
+    responsibilities: [...(r.responsibilities ?? [])],
+    prompt: r.prompt,
+    tools: [...r.tools],
+    canSpawn: r === root ? true : r.canSpawn,
+    spawnable: r === root ? [...names(r.spawnable), MOCK_ROSTER_TESTER.name] : names(r.spawnable),
+    reportsTo: r.reportsTo === null ? null : (nameOf(r.reportsTo) ?? null)
+  }))
+  drafts.push({
+    name: MOCK_ROSTER_TESTER.name,
+    description: 'Checks that a role added mid-run can take work in the same run.',
+    responsibilities: ['Read the brief', 'Report back in one line'],
+    prompt: 'You are the Roster Tester. Read what the brief names, change nothing, and report back in one line.',
+    tools: ['Read', 'Grep'],
+    canSpawn: false,
+    spawnable: [],
+    reportsTo: root?.name ?? null
+  })
+  return { title: 'Add a Roster Tester', rationale: 'Mock: check that a role approved mid-run can be used in the same run.', roles: drafts }
+}
+
 export class MockSession implements RuntimeSession {
   readonly finished: Promise<void>
   /** Harness messages delivered to the orchestrator (automatic continues), in order. For tests. */
@@ -1348,15 +1762,21 @@ export class MockSession implements RuntimeSession {
   readonly connection?: { adapter: ProviderId; connection: ConnectionId }
   /** Servers attached mid-run through the harness's addMcpServer hook, in order. For tests. */
   readonly addedMcpServers: McpServerSpec[] = []
-  /** Changes reported through the harness's configChanged hook (approved propose_mcp_servers / propose_skills), in order. For tests. */
-  readonly configChanges: ConfigChange[] = []
+  /** Changes reported through the harness's configChanged hook (approved propose_mcp_servers / propose_skills / propose_org_change), in order. For tests. */
+  readonly configChanges: (ConfigChange & { host?: true })[] = []
+  /**
+   * Notices hostConfigChanged sent or kept for the orchestrator, in order (tests and e2e): 'inline' = delivered during a
+   * root turn; 'held' = the run was held, it comes with the user's next message; 'next-message' = the root was idle, same.
+   */
+  readonly hostNotices: { text: string; delivery: 'inline' | 'held' | 'next-message' }[] = []
+  /** configChanged handles ConfigChange.roles (RuntimeSession.liveRoster): an approved org chart is used in this run at once. */
+  readonly liveRoster = true
   /** What a real adapter would hand the model for user messages and spawn briefs, knowledge blocks included. For tests. */
   readonly deliveredMessages: { agentId: string; text: string }[] = []
   /** The standing knowledge index each agent's system prompt would carry (PromptFlags.knowledgeBrief), in spawn order. For tests. */
   readonly promptKnowledgeBriefs: { agentId: string; brief: string | undefined }[] = []
   private hooks: HarnessToolHooks
   private agents = new Map<string, AgentInstance>()
-  private rolesBySlug: Map<string, Role>
   private root: Role
   private rootModelOverride?: string
   private isSetup: boolean
@@ -1365,6 +1785,8 @@ export class MockSession implements RuntimeSession {
   private continueTurns: MockStep[][]
   private continuation: ContinuationDriver
   private wake: (() => void) | null = null
+  /** The background permission asks (tool steps with `ask` and `background`), each settled once the user has answered. */
+  private backgroundAnswers: Promise<void>[] = []
   private stopped = false
   private ended = false
   private interrupted = false
@@ -1372,6 +1794,8 @@ export class MockSession implements RuntimeSession {
   private held = false
   /** Harness notices that arrived while held: they come with the user's next message (Claude's heldNotices). */
   private heldNotices: string[] = []
+  /** hostConfigChanged notices waiting for the user's next message (Claude's hostNotices). */
+  private hostHeld: string[] = []
   /** Bridged reports delegate_agent started in the background and still working: agent id -> report. */
   private bridgedLive = new Map<string, BackgroundReport>()
   /** Epoch ms the newest background bridged report ended; bookkeeping for the continuation wait. */
@@ -1382,6 +1806,12 @@ export class MockSession implements RuntimeSession {
   private inTurn = false
   /** Set by a 'fail' step: the SDK-style subtype the current root turn failed with. */
   private turnFailure: string | null = null
+  /** Set by a 'fail' step with `apiError`: the current root turn failed on a (transient) provider error. */
+  private turnApiError = false
+  /** [mock:api-error]: the next root turn fails as a transient API error (then false). */
+  private apiErrorOnce = false
+  /** [mock:api-error-always]: every root turn fails as a transient API error. */
+  private apiErrorAlways = false
   /** Set by a tool step's `onDeny`: the rest of this turn's steps are skipped (the turn ends normally). */
   private turnHalt = false
   /** Set by a 'rateLimit' step: the turn ended on a usage limit. */
@@ -1392,6 +1822,15 @@ export class MockSession implements RuntimeSession {
   private spawnToolUse = new Map<string, string>()
   /** Allow rules granted for the rest of this session. */
   private sessionRules = new Set<string>()
+  /** Auto mode cards of this run (deniedCalls.ts), as the Claude adapter keeps them. */
+  private deniedLedger = new DeniedCallLedger()
+  /** Allow-once answers to auto mode cards (deniedCalls.ts OnceAllowances), as the Claude adapter keeps them. */
+  private onceAllowances = new OnceAllowances()
+  /**
+   * The run's orgai read allowance (selfControlGate.ts cliReadsAllowedForRun), read once at session start (it reads the
+   * folder's config files); the gate and rolePromptFor use this one value. A continuation is a new session.
+   */
+  private cliReads = false
   /** A setMode acceptEdits granted for the rest of this session (the CLI's session permission mode). */
   private sessionAcceptEdits = false
   /** Folders granted for the rest of this session (addDirectories). */
@@ -1409,7 +1848,8 @@ export class MockSession implements RuntimeSession {
     if (!root) throw new Error('Project has no roles')
     this.root = root
     this.isSetup = isSetupLikeRun(ctx.run.kind)
-    this.rolesBySlug = new Map(ctx.roles.map((r) => [r.slug, r]))
+    // Never on a setup-like run (setup, org change, assistants), as the Claude and Codex adapters.
+    this.cliReads = !this.isSetup && cliReadsAllowedForRun(ctx.run, ctx.project)
     this.staffing = new StaffingBook({
       project: ctx.project,
       rootTier: root.tier ?? settingTier(root.model),
@@ -1448,6 +1888,11 @@ export class MockSession implements RuntimeSession {
     this.plugins.push(...(ctx.plugins?.() ?? []).filter((p) => p.enabled))
     if (ctx.connection) this.connection = { adapter: ctx.connection.adapter, connection: ctx.connection.connection }
     this.continueTurns = [...(script.continue ?? [])]
+    // Provider recovery markers: any run kind, first session only (a continuation goes on normally).
+    if (!ctx.resumeSessionId) {
+      this.apiErrorAlways = ctx.prompt.includes(API_ERROR_ALWAYS_TOKEN)
+      this.apiErrorOnce = !this.apiErrorAlways && ctx.prompt.includes(API_ERROR_TOKEN)
+    }
     // Background bridged reports are not agents of this session but still count as working reports.
     const live = (): number => [...this.agents.values()].filter((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
     // The plan tools count free agent slots from ctx.liveReports; only this adapter knows its live threads.
@@ -1462,6 +1907,9 @@ export class MockSession implements RuntimeSession {
       },
       get maxAutoContinues() {
         return ctx.maxAutoContinues
+      },
+      get planning() {
+        return ctx.run.planning
       },
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
@@ -1479,12 +1927,26 @@ export class MockSession implements RuntimeSession {
       stopping: () => this.stopped,
       orchestratorBusy: () => {
         const root = this.agents.get(ROOT_AGENT_ID)
-        return !!root && root.state !== 'idle' && root.state !== 'done'
+        // A root whose turn failed ('error') is not in a turn (provider recovery waits for exactly that state).
+        return !!root && root.state !== 'idle' && root.state !== 'done' && root.state !== 'error'
       },
-      nudge: (text, activity, summary) => this.deliverHarness(text, activity, { summary }),
+      nudge: (text, activity, summary) => {
+        // A provider recovery try starts a turn from a failed root ('error'): it shows as thinking like any nudge.
+        const root = this.agents.get(ROOT_AGENT_ID)
+        if (root?.state === 'error') root.state = 'idle'
+        this.deliverHarness(text, activity, { summary })
+      },
       log: (level, message) => this.log(level, message),
       tellUser: (text) => this.transcript(ROOT_AGENT_ID, { kind: 'system', text }, { source: 'harness' }),
-      onSettled: () => this.noteActivity('continuation')
+      onSettled: () => this.noteActivity('continuation'),
+      recoveryDelaysMs: ctx.providerRecoveryDelaysMs ?? MOCK_PROVIDER_RECOVERY_DELAYS_MS,
+      recoveryDropped: () => {
+        const root = this.agents.get(ROOT_AGENT_ID)
+        if (root && root.state === 'error' && root.activity === PROVIDER_RECOVERY_ACTIVITY) {
+          root.activity = PROVIDER_FAILED_ACTIVITY
+          this.upsert(root)
+        }
+      }
     })
     this.stopSignal = new Promise((resolve) => (this.signalStop = () => resolve(STOPPED)))
     if (loadError) this.log('warn', loadError)
@@ -1498,7 +1960,7 @@ export class MockSession implements RuntimeSession {
     this.held = false
     this.transcript(ROOT_AGENT_ID, images?.length ? { kind: 'user', text, images } : { kind: 'user', text })
     // Notices held while the run waited for the user come first, like the Claude adapter's.
-    const notes = this.heldNotices.splice(0)
+    const notes = [...this.heldNotices.splice(0), ...this.hostHeld.splice(0)]
     const body = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     this.deliveredMessages.push({ agentId: ROOT_AGENT_ID, text: notes.length ? `${notes.join('\n\n')}\n\n---\n${body}` : body })
     this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
@@ -1513,7 +1975,54 @@ export class MockSession implements RuntimeSession {
     this.continuation.hold()
     this.held = true
     this.interrupted = true
+    this.onceAllowances.clear()
     this.poke()
+  }
+
+  /**
+   * runs:stopAgent (UI overhaul): the mock supports it, as the reference adapter. Stops one running report and the live
+   * reports under it, never the root; false for an unknown or ended agent. Each stopped agent ends 'done' with the activity
+   * "Stopped by you" (as an interrupted Codex report does), its ledger entry and staffing row closed, and the rest of its
+   * scripted steps skipped. Its parent's spawn call is answered with an error result so the transcript stays whole, and a
+   * parent waiting only on it finishes.
+   */
+  async stopAgent(agentId: string): Promise<boolean> {
+    if (typeof agentId !== 'string' || agentId === ROOT_AGENT_ID || this.stopped) return false
+    const target = this.agents.get(agentId)
+    if (!target || target.state === 'done' || target.state === 'error') return false
+    const tree: string[] = []
+    const visit = (id: string, depth: number): void => {
+      if (depth > 50 || tree.includes(id)) return
+      for (const a of this.agents.values()) if (a.parentId === id && a.id !== ROOT_AGENT_ID) visit(a.id, depth + 1)
+      tree.push(id)
+    }
+    visit(agentId, 0)
+    for (const id of tree) {
+      const a = this.agents.get(id)
+      if (!a || a.state === 'done' || a.state === 'error') continue
+      this.ctx.delegation?.ended(id)
+      this.staffing.ended(id, { failed: false })
+      this.pendingFinish.delete(id)
+      // The agent's remaining scripted steps (and its reports') are skipped, as for a refused spawn.
+      this.deniedSpawns.add(id)
+      a.state = 'done'
+      a.activity = 'Stopped by you'
+      a.endedAt = Date.now()
+      this.upsert(a)
+      const toolUseId = this.spawnToolUse.get(id)
+      if (toolUseId && a.parentId) this.transcript(a.parentId, { kind: 'tool_result', toolUseId, content: 'The user stopped this agent before it reported.', isError: true })
+    }
+    this.noteActivity('report')
+    this.log('info', `${target.handle ?? target.name} was stopped.`)
+    if (target.parentId) {
+      this.setState(target.parentId, 'thinking', 'Thinking…')
+      const pending = this.pendingFinish.get(target.parentId)
+      if (pending && !this.stopped && !this.interrupted) {
+        const running = [...this.agents.values()].some((x) => x.parentId === target.parentId && x.state !== 'done' && x.state !== 'error')
+        if (!running) await this.finishStep(pending)
+      }
+    }
+    return true
   }
 
   /** A message from another run: delivered like a harness message, but RunManager writes the transcript block. */
@@ -1536,6 +2045,8 @@ export class MockSession implements RuntimeSession {
       throw new Error('Switch models when the root is idle and all decision cards are answered.')
     }
     this.rootModelOverride = input.model
+    // An allow-once answer does not carry over a model switch (same as the Claude adapter).
+    this.onceAllowances.clear()
     const root = this.agents.get(ROOT_AGENT_ID)
     if (root) {
       root.model = input.model
@@ -1561,6 +2072,7 @@ export class MockSession implements RuntimeSession {
     }
     if (this.ctx.prompt.includes(MODE_REFUSE_TOKEN)) throw new PermissionModeRefusal('This provider applies a new permission mode from the next session.')
     if (mode === 'default' || mode === 'plan' || mode === 'dontAsk') this.sessionAcceptEdits = false
+    this.onceAllowances.clear()
     this.permissionModes.push(mode)
     this.log('info', mockPermissionModeLog(mode))
     if (this.ctx.prompt.includes(MODE_REPORTS_UNCHANGED_TOKEN)) {
@@ -1619,6 +2131,7 @@ export class MockSession implements RuntimeSession {
 
   async stop(): Promise<void> {
     this.continuation.dispose()
+    this.onceAllowances.clear()
     this.stopped = true
     this.signalStop()
     this.poke()
@@ -1638,14 +2151,82 @@ export class MockSession implements RuntimeSession {
    * the live server list; a skills change re-binds the harness tools so list_skills / load_skill see the live
    * ctx.skills() (the Claude adapter's Skill gate reads the live grants the same way, and answers 'after-idle' when a
    * re-created query is needed).
+   * Roles (an approved org chart, ConfigChange.roles): RunManager already rewrote ctx.roles in place, and every role
+   * lookup here (spawn, the spawn gate, firstSpawnableSlug, agent names) reads ctx.roles at call time, so the next spawn
+   * uses the new roster and a removed role is refused (rosterSpawnDenial); the mock has no system prompt to rebuild for
+   * the root. The harness tools are re-bound as for skills (membership may have changed ctx.skills()). 'now'.
    */
   async configChanged(change: ConfigChange): Promise<ConfigChangeResult> {
     this.configChanges.push(structuredClone(change))
-    if (change.skills) {
+    this.rebindForConfig(change)
+    return { availability: 'now' }
+  }
+
+  /** A skills or roster change re-binds the harness tools (list_skills / load_skill, the spawn tools read the live ctx). */
+  private rebindForConfig(change: ConfigChange): void {
+    if (change.skills || change.roles) {
       this.tools = harnessToolsFor(this.ctx, this.hooks)
       this.harnessAudiences = new Map(this.tools.map((t) => [t.name, t.audience]))
     }
-    return { availability: 'now' }
+  }
+
+  /**
+   * Reference RuntimeSession.hostConfigChanged: the user changed the run's project in OrgAI and RunManager already moved
+   * ctx. Applied at once like configChanged ('now'), recorded in `configChanges` with `host: true`, and the orchestrator
+   * is told once without a turn of its own (hostConfigNotice.ts hostChangeNotice): in line while the root is in a turn,
+   * held for the user's next message while the run is held or the root is idle (the mock has no harness message that
+   * would carry it sooner). Every notice is recorded in `hostNotices` with how it was delivered. Rejects for a
+   * setup-like or stopped session (the change applies from the next run); never for a run that is merely idle.
+   */
+  async hostConfigChanged(change: ConfigChange): Promise<ConfigChangeResult> {
+    if (this.isSetup) throw new Error('Setup-like runs do not take project config changes.')
+    if (this.stopped || this.ended) throw new Error('The session is ending; the change applies from the next run.')
+    // Answer markers (HOST_*_TOKEN): reject before anything is applied; a slow answer applies when it answers.
+    // A bridged child's prompt is the parent orchestrator's brief (model-written text): the markers are the user's, not its.
+    const markers = this.ctx.bridgedChild ? '' : this.ctx.prompt
+    if (markers.includes(HOST_REJECT_TOKEN)) throw new Error(MOCK_HOST_REJECT_REASON)
+    if (markers.includes(HOST_SLOW_TOKEN)) {
+      await new Promise((r) => setTimeout(r, MOCK_HOST_SLOW_MS))
+      if (this.stopped || this.ended) throw new Error('The session is ending; the change applies from the next run.')
+    }
+    const afterIdle = markers.includes(HOST_AFTER_IDLE_TOKEN)
+    this.configChanges.push({ ...structuredClone(change), host: true })
+    this.rebindForConfig(change)
+    const live = this.liveMcpServers()
+    const on = new Set(live.filter((s) => s.enabled).map((s) => s.name))
+    const upserted = change.mcp?.upserted ?? []
+    const text = hostChangeNotice({
+      prefix: 'Harness:',
+      ...(change.mcp
+        ? {
+            servers: upserted.filter((n) => on.has(n)).map((name) => ({ name, roles: rolesGrantedServer(this.ctx.roles, live, name) })),
+            removed: [...upserted.filter((n) => !on.has(n)), ...change.mcp.removed]
+          }
+        : {}),
+      ...(change.skills
+        ? { skills: (this.ctx.skills?.() ?? []).filter((s) => s.roleIds.length).map((s) => ({ name: s.name, roles: this.ctx.roles.filter((r) => s.roleIds.includes(r.id)) })), skillTool: SKILL_HARNESS_TOOLS.load }
+        : {}),
+      ...(change.roles
+        ? {
+            roster: {
+              roles: [...change.roles.added, ...change.roles.changed].map((id) => this.ctx.roles.find((r) => r.id === id)).filter((r): r is Role => !!r && r.reportsTo !== null),
+              removed: change.roles.removed.map((id) => this.ctx.retiredRoles?.().find((r) => r.id === id)?.name ?? id)
+            }
+          }
+        : {})
+    })
+    const summary = 'The user changed the configuration; in effect now'
+    // 'after-idle' (a real adapter's restart at idle) is never told in line: the notice waits for the next message.
+    if (!this.held && this.inTurn && !afterIdle) {
+      this.hostNotices.push({ text, delivery: 'inline' })
+      this.deliverHarness(text, 'Reading a configuration change…', { summary })
+    } else {
+      this.hostNotices.push({ text, delivery: this.held ? 'held' : 'next-message' })
+      // Not in heldNotices: a notice waiting for the user does not keep the session from settling (settlement()).
+      this.hostHeld.push(text)
+      this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
+    }
+    return { availability: afterIdle ? 'after-idle' : 'now' }
   }
 
   /** The run's MCP servers as they are now (project servers plus run-scoped installs). */
@@ -1657,7 +2238,18 @@ export class MockSession implements RuntimeSession {
   private roleOf(agentId: string): Role | undefined {
     if (agentId === ROOT_AGENT_ID) return this.root
     const a = this.agents.get(agentId)
-    return (a?.roleId ? this.ctx.roles.find((r) => r.id === a.roleId) : undefined) ?? (a ? this.rolesBySlug.get(a.roleSlug) : undefined)
+    if (!a) return undefined
+    const retired = this.ctx.retiredRoles?.() ?? []
+    // Live roles first; an agent of a role an org change removed keeps its start-time definition (ctx.retiredRoles()).
+    return (a.roleId ? (this.ctx.roles.find((r) => r.id === a.roleId) ?? retired.find((r) => r.id === a.roleId)) : undefined) ?? this.roleBySlug(a.roleSlug) ?? retired.find((r) => r.slug === a.roleSlug)
+  }
+
+  /**
+   * A spawnable role by slug, read from the live ctx.roles at call time (an approved org change rewrites, appends and
+   * removes roles in place; RuntimeContext.roles). Never a cache, so a removed role is gone and an added one is there.
+   */
+  private roleBySlug(slug: string | undefined): Role | undefined {
+    return slug === undefined ? undefined : this.ctx.roles.find((r) => r.slug === slug)
   }
 
   // ---------- events ----------
@@ -1703,7 +2295,8 @@ export class MockSession implements RuntimeSession {
   private ensureAgent(id: string, init?: Partial<AgentInstance>): AgentInstance {
     let a = this.agents.get(id)
     if (!a) {
-      const role = this.rolesBySlug.get(init?.roleSlug ?? this.root.slug)
+      const slug = init?.roleSlug ?? this.root.slug
+      const role = this.roleBySlug(slug) ?? this.ctx.retiredRoles?.().find((r) => r.slug === slug)
       a = {
         id,
         roleId: role?.id ?? null,
@@ -1854,6 +2447,8 @@ export class MockSession implements RuntimeSession {
       if (this.ctx.prompt.includes(MODEL_SWITCH_ERROR_TOKEN) && !this.ctx.resumeSessionId) throw new Error('Mock provider error for model switching recovery.')
       await this.skillStep(ROOT_AGENT_ID, this.root)
       await this.turn(this.firstTurnSteps())
+      // [mock:provider-error]: the provider call fails after the first turn; the catch below ends the run like a real adapter does.
+      if (this.ctx.prompt.includes(PROVIDER_ERROR_TOKEN) && !this.ctx.resumeSessionId && !this.stopped) throw new Error(MOCK_PROVIDER_ERROR_MESSAGE)
       while (!this.stopped) {
         const next = await this.nextMessage()
         if (next === null) break
@@ -1862,7 +2457,13 @@ export class MockSession implements RuntimeSession {
         this.emit({ type: 'run.status', runId, status: 'running' })
         if (next.harness) await this.turn(this.continueTurns.shift() ?? [{ type: 'text', text: 'Mock: continuing with the plan.' }])
         else if (this.answersRevisions() && isReviseMessage(next.text)) await this.turn([{ type: 'text', text: MOCK_REVISE_START }, { type: 'reviseOutput', message: next.text }])
-        else await this.turn([{ type: 'text', text: this.modelSwitchMarker() ? `Mock reply (${this.usageModel(ROOT_AGENT_ID)}): ${next.text}` : this.script.reply.replace('{text}', next.text) }])
+        else {
+          const hold = this.modelSwitchMarker() && next.text.includes(MODEL_SWITCH_HOLD_TOKEN)
+          await this.turn([
+            { type: 'text', text: this.modelSwitchMarker() ? `Mock reply (${this.usageModel(ROOT_AGENT_ID)}): ${next.text}` : this.script.reply.replace('{text}', next.text) },
+            ...(hold ? [{ type: 'wait' as const, ms: MOCK_MODEL_SWITCH_HOLD_MS }] : [])
+          ])
+        }
       }
       this.emit({ type: 'run.status', runId, status: 'finished' })
     } catch (e) {
@@ -1923,6 +2524,12 @@ export class MockSession implements RuntimeSession {
     if (this.ctx.run.kind === 'work' && this.script.work === DEFAULT_WORK) {
       const schedule = scheduleMarkerSteps(this.ctx.prompt, this.ctx.run.quick ? null : this.ctx.project.id, this.ctx.schedules?.now() ?? Date.now())
       if (schedule) return schedule
+      const todo = todoMarkerSteps(this.ctx.prompt)
+      if (todo) return todo
+      const read = readMarkerSteps(this.ctx.prompt)
+      if (read) return read
+      const edit = editMarkerSteps(this.ctx.prompt)
+      if (edit) return edit
     }
     if (this.ctx.run.kind === 'work' && this.ctx.run.quick && this.script.work === DEFAULT_WORK) {
       if (this.ctx.prompt.includes(CHAT_EDIT_TOKEN)) return chatEditSteps(this.ctx.run.quick.folder)
@@ -1952,7 +2559,11 @@ export class MockSession implements RuntimeSession {
     }
     if (!this.isSetup && this.ctx.run.kind === 'work' && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(MCP_MIDRUN_TOKEN)) return MCP_MIDRUN_STEPS
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(CONFIG_CHANGE_TOKEN)) return configChangeSteps(this.root.slug)
+    if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(ORG_CHANGE_TOKEN)) {
+      return [{ type: 'text', text: 'This needs a role the chart does not have; proposing it.' }, { type: 'orgChange' }]
+    }
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FATIGUE_TOKEN)) return fatigueSteps(this.ctx.project.path)
+    if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(AUTO_DENIED_TOKEN)) return autoDeniedSteps()
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FOLDER_CONFIG_TOKEN)) {
       // One read of the gate for the turn, like the Claude adapter's per-query snapshot.
       const loaded = projectSettingsLoad(this.ctx)
@@ -1983,7 +2594,11 @@ export class MockSession implements RuntimeSession {
     if (execMarker) return execMarker
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(DEEP_TREE_TOKEN)) {
       const lead = this.firstSpawnableSlug(this.root)
-      return deepTreeSteps(lead, this.firstSpawnableSlug(this.rolesBySlug.get(lead), lead))
+      return deepTreeSteps(lead, this.firstSpawnableSlug(this.roleBySlug(lead), lead))
+    }
+    if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && (this.ctx.prompt.includes(FACTORY_FLOOR_TOKEN) || this.ctx.prompt.includes(FACTORY_FLOOR_PAUSE_TOKEN))) {
+      const lead = this.firstSpawnableSlug(this.root)
+      return factoryFloorSteps(lead, this.firstSpawnableSlug(this.roleBySlug(lead), lead), this.ctx.prompt.includes(FACTORY_FLOOR_PAUSE_TOKEN))
     }
     if (this.answersRevisions() && isReviseMessage(this.ctx.prompt)) {
       // A revise request that started or continued this run: answer it and go idle (no default script).
@@ -2044,12 +2659,15 @@ export class MockSession implements RuntimeSession {
     return buildRolePrompt(role, this.ctx.roles, this.ctx.project, {
       isSetup: this.isSetup,
       isolation: false,
+      // The orgai read allowance, the same value this session's self-control gate checks with.
+      ...(this.cliReads ? { cliReads: true } : {}),
       ...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}),
       ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}),
       ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}),
       ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}),
       ...(bridgedRoles.length ? { bridgedRoles, bridgeVia: 'delegate_agent' as const } : {}),
       ...(this.ctx.bridgedChild ? { bridged: true } : {}),
+      ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}),
       // The mock's spawn step takes `files` like Codex spawn_report; only where a pack can be inlined.
       ...(contextPackRefusal(this.ctx.run, this.isSetup) ? {} : { spawnFiles: true })
     })
@@ -2090,7 +2708,7 @@ export class MockSession implements RuntimeSession {
     const variant = prompt.includes(DELEGATION_CLAIM_TOKEN) ? 'claim' : prompt.includes(DELEGATION_SKIP_TOKEN) ? 'skip' : prompt.includes(DELEGATION_FIX_TOKEN) ? 'fix' : prompt.includes(DELEGATION_OK_TOKEN) ? 'ok' : prompt.includes(DELEGATION_EARLY_TOKEN) ? 'early' : null
     if (!variant) return null
     const managerSlug = this.firstSpawnableSlug(this.root)
-    const manager = this.rolesBySlug.get(managerSlug)
+    const manager = this.roleBySlug(managerSlug)
     const required = manager ? (cleanRequiredReports(manager) ?? manager.spawnable) : []
     const slugs = required.map((id) => this.ctx.roles.find((r) => r.id === id)?.slug).filter((x): x is string => !!x)
     return [...delegationSteps(variant, managerSlug, slugs), ...(prompt.includes(EXEC_PLAN_TOKEN) ? execPlanSteps() : [])]
@@ -2103,6 +2721,12 @@ export class MockSession implements RuntimeSession {
     if (prompt.includes(EXEC_BLOCKED_TOKEN)) return execBlockedSteps()
     if (prompt.includes(EXEC_QUESTION_TOKEN)) return execQuestionSteps()
     if (prompt.includes(TURN_FAIL_TOKEN)) return turnFailSteps()
+    if (!this.ctx.resumeSessionId) {
+      if (prompt.includes(BUDGET_STOP_TOKEN)) return budgetStopSteps()
+      if (prompt.includes(PROVIDER_ERROR_TOKEN)) return providerErrorSteps()
+      if (prompt.includes(PROVIDER_RETRY_TOKEN)) return providerRetrySteps()
+      if (prompt.includes(STRONGER_MODEL_TOKEN)) return strongerModelSteps(this.firstSpawnableSlug(this.root))
+    }
     if (prompt.includes(COMPACT_TOKEN)) return compactSteps()
     if (prompt.includes(RATE_LIMIT_TOKEN)) return rateLimitSteps()
     if (prompt.includes(EXEC_SLOW_TOKEN)) return execSlowSteps(this.script.delayMs)
@@ -2130,8 +2754,14 @@ export class MockSession implements RuntimeSession {
   }
 
   private async turn(steps: MockStep[]): Promise<void> {
+    if (this.apiErrorAlways || this.apiErrorOnce) {
+      // [mock:api-error] / [mock:api-error-always]: this turn ends on a transient provider error instead.
+      steps = apiErrorSteps(this.apiErrorOnce || this.rootTurnGen === 0 ? 'Starting on the request.' : 'Picking up where I stopped.')
+      this.apiErrorOnce = false
+    }
     this.interrupted = false
     this.turnFailure = null
+    this.turnApiError = false
     this.turnHalt = false
     this.inTurn = true
     try {
@@ -2151,7 +2781,14 @@ export class MockSession implements RuntimeSession {
       this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: this.totalCost() })
       const root = this.ensureAgent(ROOT_AGENT_ID)
       const failure = this.turnFailure as string | null // set by a fail step (step() mutates it)
-      if (failure) {
+      const apiError = !!failure && (this.turnApiError as boolean)
+      // Provider recovery (continuation.ts), the Claude adapter's shape: say on the turn end whether a retry is scheduled.
+      const retrying = apiError && this.continuation.wouldRecover({ transient: true })
+      if (apiError) {
+        root.state = 'error'
+        root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : PROVIDER_FAILED_ACTIVITY
+        this.log('warn', `Turn ended on a provider error (${failure}, transient)${retrying ? '; retrying' : ''}.`)
+      } else if (failure) {
         root.state = 'error'
         root.activity = failure.replace(/^error_/, '').replace(/_/g, ' ')
         this.log('error', `Run ended: ${failure}`)
@@ -2164,9 +2801,14 @@ export class MockSession implements RuntimeSession {
       this.inTurn = false
       // Exec settlement (cli-spec 6.2(2)): every root turn end is reported before 'idle'.
       const interrupted = this.interrupted
-      const turnGen = this.reportRootTurnEnd(failure ? { ok: false, errorSubtype: failure } : { ok: true, ...(interrupted ? { interrupted: true } : {}) })
+      const turnGen = this.reportRootTurnEnd(
+        failure
+          ? { ok: false, errorSubtype: failure, ...(apiError ? { apiError: true as const } : {}), ...(retrying ? { retrying: true as const } : {}) }
+          : { ok: true, ...(interrupted ? { interrupted: true } : {}) }
+      )
       this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'idle' })
-      if (failure || interrupted) this.continuation.skipTurn(turnGen)
+      if (apiError) this.continuation.turnFailed(turnGen, { transient: true })
+      else if (failure || interrupted) this.continuation.skipTurn(turnGen)
       else this.continuation.turnEnded(turnGen)
     } finally {
       this.inTurn = false
@@ -2247,11 +2889,36 @@ export class MockSession implements RuntimeSession {
         return this.harnessAnswerStep(step)
       case 'firstProject':
         return this.firstProjectStep(step)
+      case 'orgChange':
+        return this.orgChangeStep()
       case 'wait':
         await this.pause(step.ms)
         return
+      case 'agentState': {
+        this.setState(step.agent, step.state, step.activity)
+        return
+      }
+      case 'worktree': {
+        const a = this.ensureAgent(step.agent)
+        const parent = step.parentAgent ? this.agents.get(step.parentAgent) : undefined
+        a.worktree = {
+          path: join(this.ctx.project.path, '.claude', 'worktrees', step.agent),
+          branch: `orgai/${step.agent}`,
+          status: step.status,
+          ...(step.changedFiles ? { changedFiles: step.changedFiles } : {}),
+          ...(step.mergeTarget ? { mergeTarget: step.mergeTarget } : {}),
+          ...(parent ? { parentAgentId: parent.id, parentBranch: `orgai/${parent.id}` } : {})
+        }
+        this.upsert(a)
+        return
+      }
+      case 'remove': {
+        if (this.agents.delete(step.agent)) this.emit({ type: 'agent.remove', runId: this.ctx.run.id, agentId: step.agent })
+        return
+      }
       case 'fail':
         this.turnFailure = step.subtype ?? 'error_during_execution'
+        this.turnApiError = step.apiError === true
         return
       case 'compact': {
         const a = this.ensureAgent(step.agent ?? ROOT_AGENT_ID)
@@ -2267,6 +2934,14 @@ export class MockSession implements RuntimeSession {
         this.upsert(a)
         return
       }
+      case 'providerRetry':
+        this.emit({
+          type: 'provider.retry',
+          runId: this.ctx.run.id,
+          attempt: step.attempt,
+          ...(step.ok ? { ok: true as const } : step.delayMs !== undefined ? { nextTryAt: Date.now() + step.delayMs } : {})
+        })
+        return
       case 'plan':
         await this.harnessStep({
           type: 'harness',
@@ -2326,6 +3001,8 @@ export class MockSession implements RuntimeSession {
     this.charge(agentId, JSON.stringify(input))
     countUsage(this.ensureAgent(agentId), 'toolCalls')
     this.setState(agentId, 'tool', describeTool(step.name, input))
+    if (step.holdMs) await this.pause(step.holdMs)
+    if (step.holdUntilAnswered && (await this.untilStopped(Promise.all(this.backgroundAnswers))) === STOPPED) return
     // Same self-control gate as the Claude adapter's PreToolUse (cli-spec 3.4(1)), before every other check, rule and
     // mode: the orgai command and OrgAI's control files are refused outright.
     const selfDenial = this.selfControlDenial(agentId, step.name, input)
@@ -2366,6 +3043,8 @@ export class MockSession implements RuntimeSession {
       this.setState(agentId, 'thinking', 'Thinking…')
       return
     }
+    // Auto mode's classifier (Claude adapter permissionDenied): only after every deny gate above.
+    if (step.autoDenied) return this.autoDeniedCall(agentId, id, step, input)
     // Reference folders (same as the Claude adapter): a shell command touching one always asks (even a step without
     // `ask`), never through a rule, suggestion shortcut or mode; a Read / Glob / Grep card under one names the folder.
     // Such cards carry referenceFolder and no suggestions, and an allow grants this call only.
@@ -2375,13 +3054,15 @@ export class MockSession implements RuntimeSession {
     if (step.ask && step.background) {
       // Leave the request pending and carry on; the result lands whenever the user answers.
       this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
-      void this.ctx.requestPermission({ agentId, toolName: step.name, input, summary: describeTool(step.name, input), ...refField }).then((decision) => {
+      const answered = this.ctx.requestPermission({ agentId, toolName: step.name, input, summary: describeTool(step.name, input), ...refField }).then((decision) => {
         if (this.stopped) return
         const denied = decision.behavior === 'deny'
         this.transcript(agentId, { kind: 'tool_result', toolUseId: id, content: denied ? decision.message : step.result ?? 'ok', isError: denied })
         const a = this.agents.get(agentId)
         if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
       })
+      this.backgroundAnswers.push(answered.then(() => undefined, () => undefined))
+      void answered
       return
     }
     if (step.ask || ref?.forced) {
@@ -2490,6 +3171,137 @@ export class MockSession implements RuntimeSession {
     this.ctx.acceptEditsGranted?.()
   }
 
+  /** The mock's cwd for a call: the step's input.cwd, else the project folder (as selfControlDenial reads it). */
+  private callCwd(input: Record<string, unknown>): string {
+    return typeof input.cwd === 'string' && input.cwd ? input.cwd : this.ctx.project.path
+  }
+
+  /**
+   * An `autoDenied` step (reference for claude.ts permissionDenied): a rule in force (run grants, saved rules, session
+   * rules) or the agent's allow-once answer for this exact call (same tool, input and real cwd, within five minutes;
+   * consumed) lets the call run. Deviation: before the allowance the mock runs only the rule check and the reference
+   * shell guard (a retry also passes the self-control gate), not every deny gate the Claude PreToolUse runs (no MCP
+   * gate on a retry). Otherwise the classifier
+   * denies it and deniedCalls.ts decides, with the same inputs as the Claude adapter: a request_permission_rules card,
+   * the ordinary permission card with autoModeDenial (Allow once / Deny), or a quiet row. Deviation: the mock waits for
+   * the answer (a model would go on and get it as a harness message); the answer is written as the same harness row.
+   * An allow tries step.autoDeniedRetry (default: the same call once), each as a retry that never raises a card.
+   */
+  private async autoDeniedCall(agentId: string, id: string, step: Extract<MockStep, { type: 'tool' }>, input: Record<string, unknown>, retry = false): Promise<void> {
+    const opts = this.safeMatchOptions(step.name)
+    const saved = isTrustRestrictedRun(this.ctx.run) ? [] : this.ctx.savedRules ? this.ctx.savedRules() : listRules(this.ctx.project.path)
+    const rules = [...new Set([...(this.ctx.allowedRules?.() ?? saved), ...this.sessionRules])]
+    if (opts && matchingRule(step.name, input, rules, opts) !== undefined) return this.toolRan(agentId, id, step, input)
+    const cwd = this.callCwd(input)
+    if (this.onceAllowances.has(agentId)) {
+      if (this.held || this.stopped) this.onceAllowances.clear()
+      // As the Claude PreToolUse: a shell command touching a reference folder is asked before any allow path.
+      else if (!this.referenceTouch(step.name, input)?.forced && this.onceAllowances.take(agentId, step.name, onceFingerprint(step.name, input, realFolder(cwd)))) {
+        this.log('info', `Allowed once by the user after auto mode blocked it: ${describeTool(step.name, input)}`)
+        return this.toolRan(agentId, id, step, input)
+      }
+    }
+    this.transcript(agentId, { kind: 'tool_result', toolUseId: id, content: MOCK_AUTO_DENIED_MESSAGE, isError: true })
+    this.setState(agentId, 'thinking', 'Thinking…')
+    if (retry) return
+    const agentName = this.agents.get(agentId)?.name ?? 'An agent'
+    const installed = agentInstalledServers(this.liveMcpServers(), this.ctx.project.mcpServers, this.addedMcpServers.map((x) => x.name))
+    const userMcpServers = [...new Set(this.liveMcpServers().filter((s) => s.enabled && s.name !== 'orgai' && !installed.has(s.name)).map((s) => s.name))]
+    const suggest = opts ? { ...opts, userMcpServers } : null
+    const decision = decideDeniedCall(
+      {
+        toolName: step.name,
+        toolInput: input,
+        reasonType: 'classifier',
+        reason: MOCK_AUTO_DENIED_REASON,
+        agentId,
+        agentName,
+        fingerprint: onceFingerprint(step.name, input, realFolder(cwd))
+      },
+      {
+        headless: !!this.ctx.run.overrides?.execMode,
+        trustRestricted: isTrustRestrictedRun(this.ctx.run),
+        canAsk: typeof this.ctx.requestPermissionRules === 'function',
+        suggest,
+        // The gates every allow path comes after: self-control (the step's cwd), reference folders (an edit under one,
+        // a shell command touching one always asks) and the MCP grants.
+        gateDenies: (tool, i) => {
+          const record = (i ?? {}) as Record<string, unknown>
+          const { paths, unavailable } = readControlProtectedPaths(this.ctx.controlProtectedPaths?.bind(this.ctx))
+          if (checkSelfControlDenial(tool, i, this.selfControlContext(paths, unavailable, this.callCwd(record), tool)) !== null) return true
+          if (this.referenceEditRefusal(tool, record) || this.referenceTouch(tool, record)?.forced) return true
+          return !!mcpCallDenial(tool, { role: this.roleOf(agentId), isRoot: agentId === ROOT_AGENT_ID }, this.liveMcpServers(), this.harnessAudiences, record)
+        },
+        held: this.held
+      },
+      this.deniedLedger
+    )
+    if (decision.kind === 'skip') return
+    if (decision.kind === 'note') {
+      this.transcript(agentId, { kind: 'system', text: decision.text }, { source: 'harness' })
+      return
+    }
+    let allowed: boolean
+    if (decision.kind === 'once') {
+      const cardInput = onceCardInput(step.name, input)
+      if (!cardInput) return
+      this.deniedLedger.openedOnce(agentId, decision.key)
+      this.log('info', `Asked the user to allow once a call auto mode blocked for ${agentName}: ${decision.summary}`)
+      this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
+      const answer = await this.untilStopped(
+        this.ctx
+          .requestPermission({ agentId, toolName: step.name, input: cardInput, summary: describeTool(step.name, cardInput), autoModeDenial: { reason: decision.reason } })
+          .catch(() => ({ behavior: 'deny' as const, message: '' }))
+      )
+      if (answer === STOPPED) return
+      allowed = answer.behavior === 'allow'
+      this.deniedLedger.answeredOnce(agentId, decision.key, allowed)
+      // Any allow is once, kept only while the run is live (a hold or stop clears it).
+      const kept = allowed && !this.held && !this.stopped
+      if (kept) this.onceAllowances.grant(agentId, step.name, decision.key)
+      const text = onceAnswerText(decision.summary, allowed ? { allowed: true } : { allowed: false, ...(answer.behavior === 'deny' && answer.message ? { message: answer.message } : {}) }, kept || !allowed)
+      const short = allowed
+        ? kept
+          ? 'Allowed once: the call auto mode blocked may run once, unchanged, within 5 minutes.'
+          : 'Allowed once, but the run was paused, so the allowance was not kept.'
+        : 'Denied: the call auto mode blocked stays blocked.'
+      const a = this.agents.get(agentId)
+      if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
+      this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+      if (!kept) return
+    } else {
+      this.deniedLedger.opened(agentId, decision.key)
+      this.log('info', `Asked the user about a call auto mode blocked for ${agentName}: ${decision.rules.join(', ')}`)
+      this.setState(agentId, 'waiting', `Needs approval: ${describeTool(step.name, input)}`)
+      const answer = await this.untilStopped(this.ctx.requestPermissionRules!({ agentId, rules: decision.rules, reason: decision.reason }).catch(() => ({ behavior: 'deny' as const })))
+      if (answer === STOPPED) return
+      allowed = answer.behavior === 'grant'
+      this.deniedLedger.answered(agentId, decision.key, allowed)
+      const a = this.agents.get(agentId)
+      if (a && a.state === 'waiting') this.setState(agentId, 'thinking', 'Thinking…')
+      const text = deniedCallAnswerText(decision.rules, decision.summary, allowed ? answer : { behavior: 'deny', ...('message' in answer && typeof answer.message === 'string' ? { message: answer.message } : {}) })
+      const short = allowed ? `Allowed ${decision.rules.join(', ')}: the call auto mode blocked can be retried.` : `Denied ${decision.rules.join(', ')}: the call auto mode blocked stays blocked.`
+      this.transcript(agentId, { kind: 'system', text: short, detail: text }, { source: 'harness' })
+      if (!allowed) return
+    }
+    // The agent retries as told, each call through the self-control gate, the reference guard and the rule check (not
+    // the MCP gate); the allowance applies after them.
+    for (const r of step.autoDeniedRetry ?? [{ command: typeof input.command === 'string' ? input.command : '' }]) {
+      if (this.stopped) return
+      const retryInput = typeof input.command === 'string' && r.command ? { ...input, command: r.command } : input
+      const retryStep = { ...step, ...(r.result !== undefined ? { result: r.result } : {}) }
+      const retryId = newId('tu')
+      this.transcript(agentId, { kind: 'tool_use', id: retryId, name: step.name, input: retryInput })
+      this.setState(agentId, 'tool', describeTool(step.name, retryInput))
+      if (this.selfControlDenial(agentId, step.name, retryInput)) {
+        this.transcript(agentId, { kind: 'tool_result', toolUseId: retryId, content: SELF_CONTROL_REFUSAL_TEXT, isError: true })
+        this.setState(agentId, 'thinking', 'Thinking…')
+        continue
+      }
+      await this.autoDeniedCall(agentId, retryId, retryStep, retryInput, true)
+    }
+  }
+
   /** A tool call that ran: its result, then the step's `writeContent` (written for real) and `onAllow` text. */
   private async toolRan(agentId: string, id: string, step: Extract<MockStep, { type: 'tool' }>, input: Record<string, unknown>): Promise<void> {
     let content = step.result ?? 'ok'
@@ -2537,6 +3349,22 @@ export class MockSession implements RuntimeSession {
   private selfControlSkipLogged = false
 
   /**
+   * The gate's context for every check of this session (the tool path and the auto mode card's "would the gate refuse"
+   * test), as the Claude adapter builds it: the orgai read allowance (cliReads) bounded by the project folder. The
+   * mock's cwd is input.cwd, else the project folder.
+   */
+  private selfControlContext(paths: string[], unavailable: boolean, cwd: string, toolName: string): Parameters<typeof checkSelfControlDenial>[2] {
+    return {
+      protectedPaths: paths,
+      pathsUnavailable: unavailable,
+      cwd,
+      shell: toolName === 'PowerShell' ? 'powershell' : 'bash',
+      allowCliReads: this.cliReads,
+      cliReadsFolder: this.ctx.project.path
+    }
+  }
+
+  /**
    * Same as the Claude adapter's selfControlDenial: SELF_CONTROL_DENIAL_MESSAGE for a call that runs the orgai command
    * or opens OrgAI's control files (logged as a warning), else null. The cwd is input.cwd, else the project folder. An
    * empty or unreadable protected list denies shell commands (SELF_CONTROL_UNCHECKED_MESSAGE, review M2) and leaves
@@ -2549,12 +3377,7 @@ export class MockSession implements RuntimeSession {
       this.log('warn', SELF_CONTROL_PATHS_UNAVAILABLE_LOG)
     }
     const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : this.ctx.project.path
-    const denial = checkSelfControlDenial(toolName, input, {
-      protectedPaths: paths,
-      pathsUnavailable: unavailable,
-      cwd,
-      shell: toolName === 'PowerShell' ? 'powershell' : 'bash'
-    })
+    const denial = checkSelfControlDenial(toolName, input, this.selfControlContext(paths, unavailable, cwd, toolName))
     if (!denial) return null
     this.log('warn', selfControlLogLine(toolName, this.agents.get(agentId)?.name ?? agentId))
     return denial
@@ -2618,6 +3441,14 @@ export class MockSession implements RuntimeSession {
     return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.sessionDirs] })
   }
 
+  /** Why a spawn of `slug` is refused because the live roster (ctx.roles) does not have it, or undefined when it does. */
+  private rosterSpawnDenial(slug: string): string | undefined {
+    if (this.roleBySlug(slug)) return undefined
+    const retired = this.ctx.retiredRoles?.().find((r) => r.slug === slug)
+    if (retired) return `Role "${datum(retired.name, 60)}" was removed from this run's org chart; no new agents of it can start. Agents already running on it finish as they started.`
+    return `There is no role "${datum(slug, 60)}" in this run's org chart.`
+  }
+
   /** The first role `parent` may spawn, else the first non-root role, else `fallback` (default: the root's slug). */
   private firstSpawnableSlug(parent: Role | undefined, fallback?: string): string {
     const allowed = parent ? this.ctx.roles.filter((r) => parent.spawnable.includes(r.id)) : []
@@ -2638,7 +3469,7 @@ export class MockSession implements RuntimeSession {
   private async finishStep(step: Extract<MockStep, { type: 'finish' }>): Promise<void> {
     const gate = this.ctx.delegation
     let text = step.result
-    let failed = false
+    let failed = step.failed === true
     if (gate) {
       const ask = (): ReturnType<typeof gate.completion> => gate.completion(step.id, { canCorrect: true, canWait: true, reportText: step.result })
       let d = ask()
@@ -2658,7 +3489,7 @@ export class MockSession implements RuntimeSession {
       }
       if (d.action === 'none' || d.action === 'correct') return
       this.pendingFinish.delete(step.id)
-      failed = d.action === 'fail'
+      failed = step.failed === true || d.action === 'fail'
       const receipt = gate.receiptText(step.id)
       if (receipt) text = `${receipt}\n\n${step.result}`
     }
@@ -2686,13 +3517,22 @@ export class MockSession implements RuntimeSession {
   private async spawnStep(step: Extract<MockStep, { type: 'spawn' }>): Promise<void> {
     const parentId = step.parent ?? ROOT_AGENT_ID
     const parent = this.ensureAgent(parentId)
-    const slug = step.role ?? this.firstSpawnableSlug(this.rolesBySlug.get(parent.roleSlug))
+    const slug = step.role ?? this.firstSpawnableSlug(this.roleOf(parentId))
     const { handle } = spawnHandle(this.handles, slug, step.name)
     const brief = step.brief ?? step.description
     const input = { subagent_type: slug, description: step.description, prompt: brief, name: handle }
     const toolUseId = newId('tu')
     this.transcript(parentId, { kind: 'tool_use', id: toolUseId, name: SPAWN_TOOL, input })
     countUsage(parent, 'toolCalls')
+    // Like Claude's spawn gate: the role must be in the live roster (ctx.roles, read now). A role an approved org change
+    // removed, or one the run never had, is refused at once; agents already running on a removed role are untouched.
+    const rosterDenial = this.rosterSpawnDenial(slug)
+    if (rosterDenial) {
+      this.log('warn', `Blocked spawn: ${parent.roleSlug} -> ${slug} (not in this run's roles)`)
+      this.transcript(parentId, { kind: 'tool_result', toolUseId, content: rosterDenial, isError: true })
+      this.deniedSpawns.add(step.id)
+      return
+    }
     // Like Claude's PreToolUse: a bridged role is never spawned natively. The step's later steps are skipped.
     const bridgedDenial = bridgedSpawnDenial(this.ctx, slug)
     if (bridgedDenial) {
@@ -2701,19 +3541,56 @@ export class MockSession implements RuntimeSession {
       this.deniedSpawns.add(step.id)
       return
     }
+    // UI overhaul spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun), read from ctx now like the real adapters; a
+    // spawn of an agent id that already exists is its resume, not a new agent. Refused like the denials above.
+    // Plan first ('approve'): RunManager's refusal while the plan has no approval, checked before the caps.
+    const planDenial = this.ctx.planSpawnRefusal?.()
+    if (planDenial) {
+      this.log('warn', `Blocked spawn: ${parent.roleSlug} -> ${slug} (plan not approved)`)
+      this.transcript(parentId, { kind: 'tool_result', toolUseId, content: planDenial, isError: true })
+      this.deniedSpawns.add(step.id)
+      return
+    }
+    const capRole = this.roleBySlug(slug)
+    const capDenial = !this.agents.has(step.id) && capRole ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [] }) : undefined
+    if (capDenial) {
+      this.log('warn', `Blocked spawn: ${parent.roleSlug} -> ${slug} (spawn cap)`)
+      this.transcript(parentId, { kind: 'tool_result', toolUseId, content: capDenial, isError: true })
+      this.deniedSpawns.add(step.id)
+      return
+    }
     this.setState(parentId, 'delegating', describeTool(SPAWN_TOOL, input))
     this.spawnToolUse.set(step.id, toolUseId)
     if (!this.agents.has(step.id)) this.noteActivity('subagent')
-    const role = this.rolesBySlug.get(slug)
+    const role = this.roleBySlug(slug)
     // Run staffing: bind to the plan step and resolve before the report exists; apply only an override.
     const onCall = step.tier || step.effort ? { ...(step.tier ? { tier: step.tier } : {}), ...(step.effort ? { effort: step.effort } : {}) } : undefined
-    const decision = role ? this.staffing.decide({ key: step.id, role, ...(parentId !== ROOT_AGENT_ID ? { parentAgentId: parentId } : {}), ...(onCall ? { onCall } : {}) }) : undefined
+    // Project.askBeforeStrongerModel, like the real adapters: a stronger-than-the-role result waits for the answer; "keep" re-decides on the role's tier.
+    const parentTier = parentId !== ROOT_AGENT_ID ? this.staffing.tierOf(parentId) : (this.root.tier ?? settingTier(this.root.model))
+    const decision = role
+      ? await decideWithStrongerGate({
+          role,
+          project: this.ctx.project,
+          ...(parentTier ? { parentTier } : {}),
+          decide: (keepTier) => {
+            const call = keepTier ? { ...onCall, tier: keepTier } : onCall
+            return this.staffing.decide({ key: step.id, role, ...(parentId !== ROOT_AGENT_ID ? { parentAgentId: parentId } : {}), ...(call ? { onCall: call } : {}) })
+          },
+          cancel: () => this.staffing.cancel(step.id),
+          ask: (card, signal) => this.ctx.requestQuestion({ agentId: ROOT_AGENT_ID, ...card }, { signal }),
+          log: (level, text) => this.log(level, text)
+        })
+      : undefined
     const staffedModel = decision?.resolved.tierChanged && decision.resolved.model && decision.resolved.model !== 'inherit' ? decision.resolved.model : undefined
     if (decision?.resolved.overrides) this.staffed.set(step.id, { ...(staffedModel ? { model: staffedModel } : {}), ...(decision.resolved.effortChanged && decision.resolved.effort ? { effort: decision.resolved.effort } : {}) })
     else this.staffed.delete(step.id)
     const agentParent = resolveParent(this.agents, step.id, parentId, ROOT_AGENT_ID)
+    // AgentInstance.brief: set once, when the agent is first created.
+    const agentBrief = this.agents.get(step.id)?.brief ?? agentBriefOf(brief)
     this.upsert({
-      ...this.ensureAgent(step.id, { roleSlug: slug, parentId: agentParent }),
+      // The brief goes into the creation too, so the agent.upsert that first creates the agent already carries it.
+      ...this.ensureAgent(step.id, { roleSlug: slug, parentId: agentParent, ...(agentBrief ? { brief: agentBrief } : {}) }),
+      ...(agentBrief ? { brief: agentBrief } : {}),
       roleId: role?.id ?? null,
       roleSlug: slug,
       name: role?.name ?? slug,
@@ -2816,7 +3693,7 @@ export class MockSession implements RuntimeSession {
     let text: string
     let isError = false
     try {
-      const res = await this.untilStopped(t.call(args, { agentId, roleId: role.id }))
+      const res = await this.untilStopped(t.call(args, { agentId, roleId: role.id, cwd: this.ctx.project.path }))
       if (res === STOPPED) return
       text = res
     } catch (e) {
@@ -2845,7 +3722,7 @@ export class MockSession implements RuntimeSession {
       let text: string
       let isError = false
       try {
-        const res = await this.untilStopped(t.call(step.args ?? {}, { agentId: ROOT_AGENT_ID, roleId: this.root.id }))
+        const res = await this.untilStopped(t.call(step.args ?? {}, { agentId: ROOT_AGENT_ID, roleId: this.root.id, cwd: this.ctx.project.path }))
         if (res === STOPPED) return undefined
         text = res
       } catch (e) {
@@ -2884,6 +3761,11 @@ export class MockSession implements RuntimeSession {
       await this.step({ type: 'text', text: MOCK_REVISE_REGISTERED })
       return
     }
+    if (message.includes(REVISE_HOLD_TOKEN)) {
+      // The hold: one foreground permission card; the step returns when it is answered (or the session stopped).
+      await this.step({ type: 'tool', name: 'Bash', input: { command: 'npm test' }, ask: true, result: 'ok' })
+      if (this.stopped || this.interrupted) return
+    }
     const read = await this.harnessStep({ type: 'harness', name: OUTPUT_TOOLS.read, args: { action: 'read', outputId: req.outputId }, retryOnRevise: false })
     if (this.stopped || this.interrupted) return
     const got = read === undefined ? null : readOutputText(read)
@@ -2913,12 +3795,36 @@ export class MockSession implements RuntimeSession {
     await this.harnessStep({ type: 'harness', name: KNOWLEDGE_TOOL, args: { action: 'retire', factId, ...(step.reason ? { reason: step.reason } : {}) } })
   }
 
+  /** The orgChange step (see MockStep): the [mock:org-change] proposal, then a delegation to the new role once approved. */
+  private async orgChangeStep(): Promise<void> {
+    const result = await this.harnessStep({ type: 'harness', name: PROPOSE_ORG_TOOL, args: orgChangeArgs(this.ctx.roles), retryOnRevise: false })
+    if (this.stopped || this.interrupted) return
+    if (result === undefined) return this.step({ type: 'text', text: MOCK_ORG_CHANGE_NONE })
+    if (!result.startsWith('APPROVED')) return this.step({ type: 'text', text: MOCK_ORG_CHANGE_DECLINED })
+    // Read now: the live roster (RunManager applied the approved chart to ctx.roles before the tool returned).
+    const tester = this.ctx.roles.find((r) => r.name === MOCK_ROSTER_TESTER.name)
+    if (tester) {
+      const steps: MockStep[] = [
+        { type: 'spawn', id: MOCK_ROSTER_REPORT, role: tester.slug, description: 'Check that the new role works in this run' },
+        { type: 'tool', agent: MOCK_ROSTER_REPORT, name: 'Read', input: { file_path: 'README.md' }, result: '# Mock project\n' },
+        { type: 'finish', id: MOCK_ROSTER_REPORT, result: MOCK_ROSTER_RESULT }
+      ]
+      for (const s of steps) {
+        await this.pause(this.script.delayMs)
+        if (this.stopped || this.interrupted) return
+        await this.step(s)
+      }
+      if (this.stopped || this.interrupted) return
+    }
+    await this.step({ type: 'text', text: `${MOCK_ORG_CHANGE_APPROVED} ${result}` })
+  }
+
   /** The harnessAnswer step: one call through the real harness tool (no REVISE retry), then the matching sentence. */
   private async harnessAnswerStep(step: MockHarnessAnswerStep): Promise<void> {
     const result = await this.harnessStep({ type: 'harness', name: step.name, args: step.args ?? {}, retryOnRevise: false })
     if (this.stopped || this.interrupted) return
     const answer = result === undefined ? undefined : step.answers.find((a) => result.startsWith(a.prefix))
-    const echoed = step.otherwiseResult && result !== undefined ? result.split('\n')[0]!.trim() : ''
+    const echoed = result === undefined ? '' : step.echoAll ? result : step.otherwiseResult ? result.split('\n')[0]!.trim() : ''
     await this.step({ type: 'text', text: answer?.text ?? (echoed || step.otherwise) })
   }
 
@@ -2991,6 +3897,83 @@ export function selfConfigProjectSteps(): MockStep[] {
       }
     }
   ]
+}
+
+/** Trigger token (Chat and work runs, default script): add one to-do through the real todo_list tool (todoMarkerSteps). */
+export const TODO_TOKEN = '[mock:todo]'
+export const MOCK_TODO_TITLE = 'Follow up with Acme about the export format'
+export const MOCK_TODO_DETAIL = 'They asked whether the export can be CSV as well as XLSX.'
+export const MOCK_TODO_ADDED = 'Added to your to-do list.'
+export const MOCK_TODO_NONE = 'To-dos are not available in this run.'
+
+/**
+ * The [mock:todo] turn: todo_list add through the bound tool (so RunManager writes the transcript row and the service
+ * pushes todos:changed). "Added to-do ..." and "Already on the list (open) ..." both say MOCK_TODO_ADDED; any other
+ * answer (REFUSED:, "To-dos are not available") is said back as its first line. Tool not bound: MOCK_TODO_NONE.
+ * null when the marker is not in the prompt.
+ */
+export function todoMarkerSteps(prompt: string): MockStep[] | null {
+  if (!prompt.includes(TODO_TOKEN)) return null
+  return [
+    {
+      type: 'harnessAnswer',
+      name: TODO_TOOL,
+      args: { action: 'add', title: MOCK_TODO_TITLE, detail: MOCK_TODO_DETAIL },
+      answers: [
+        { prefix: 'Added to-do', text: MOCK_TODO_ADDED },
+        { prefix: 'Already on the list (open)', text: MOCK_TODO_ADDED }
+      ],
+      otherwise: MOCK_TODO_NONE,
+      otherwiseResult: true
+    }
+  ]
+}
+
+/** Trigger prefix (Chat and work runs, default script): `[mock:read <path>]` makes the root call read_document (readMarkerSteps). */
+export const READ_TOKEN_PREFIX = '[mock:read '
+export const MOCK_READ_NONE = 'read_document is not available in this run.'
+
+/**
+ * The `[mock:read <path>]` turn: read_document { path } through the bound tool (the root's role and the project folder as
+ * the caller), then the root says the tool's whole text (a refusal included). Tool not bound: MOCK_READ_NONE. null when
+ * the marker is not in the prompt or names no path.
+ */
+export function readMarkerSteps(prompt: string): MockStep[] | null {
+  const start = prompt.indexOf(READ_TOKEN_PREFIX)
+  if (start < 0) return null
+  const end = prompt.indexOf(']', start)
+  const path = end < 0 ? '' : prompt.slice(start + READ_TOKEN_PREFIX.length, end).trim()
+  if (!path) return null
+  return [{ type: 'harnessAnswer', name: READ_DOCUMENT_TOOL, args: { path }, answers: [], otherwise: MOCK_READ_NONE, echoAll: true }]
+}
+
+/** Trigger prefix (Chat and work runs, default script): `[mock:edit <path>]` makes the root call edit_document (editMarkerSteps). */
+export const EDIT_TOKEN_PREFIX = '[mock:edit '
+export const MOCK_EDIT_NONE = 'edit_document is not available in this run.'
+
+/**
+ * The fixed, harmless operation list `[mock:edit <path>]` sends, chosen by the path's extension (case-insensitive). Any
+ * other extension gets the .docx list, which the tool refuses for that file (e2e can check the refusal).
+ */
+export function mockEditOperations(path: string): DocumentEditOperation[] {
+  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+  if (ext === 'pptx') return [{ op: 'append_slides', slides: [{ layout: 'content', title: 'Mock slide', bullets: [{ text: 'Edited by the mock' }] }] }]
+  if (ext === 'xlsx') return [{ op: 'add_sheet', name: 'Mock edit' }, { op: 'set_cells', sheet: 'Mock edit', start: 'A1', values: [['Edited by the mock', 1]] }]
+  return [{ op: 'append_markdown', markdown: 'Edited by the mock.' }]
+}
+
+/**
+ * The `[mock:edit <path>]` turn: edit_document { path, operations: mockEditOperations(path) } through the bound tool (the
+ * root's role and the project folder as the caller), then the root says the tool's whole text (a refusal included).
+ * Tool not bound: MOCK_EDIT_NONE. null when the marker is not in the prompt or names no path.
+ */
+export function editMarkerSteps(prompt: string): MockStep[] | null {
+  const start = prompt.indexOf(EDIT_TOKEN_PREFIX)
+  if (start < 0) return null
+  const end = prompt.indexOf(']', start)
+  const path = end < 0 ? '' : prompt.slice(start + EDIT_TOKEN_PREFIX.length, end).trim()
+  if (!path) return null
+  return [{ type: 'harnessAnswer', name: EDIT_DOCUMENT_TOOL, args: { path, operations: mockEditOperations(path) }, answers: [], otherwise: MOCK_EDIT_NONE, echoAll: true }]
 }
 
 /** Trigger token (work runs, Chat or project, default script): propose_schedule one daily create (scheduleSteps). */

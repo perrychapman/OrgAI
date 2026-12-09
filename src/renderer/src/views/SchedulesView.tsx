@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarClock, Plus } from 'lucide-react'
 import type { Schedule } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
-import { SCHEDULES_EMPTY_HINT, SCHEDULES_PAUSED_BANNER, SCHEDULE_UNATTENDED_NOTE, resultText, scheduleRows } from '@shared/view/schedules'
+import { SCHEDULES_PAUSED_BANNER, resultText, scheduleRows } from '@shared/view/schedules'
 import { useAppStore } from '../store/useAppStore'
 import AppNavigateBanner from '../components/AppNavigateBanner'
 import { Banner } from '../components/ui/Banner'
@@ -13,6 +13,10 @@ import { Switch } from '../components/ui/Switch'
 import { useConfirm } from '../components/ui/ConfirmDialog'
 import ScheduleRow from '../components/schedules/ScheduleRow'
 import ScheduleEditor from '../components/schedules/ScheduleEditor'
+import ScheduleDetail from '../components/schedules/ScheduleDetail'
+import WeekStrip from '../components/schedules/WeekStrip'
+import { boardSummary, lastTone, scheduleColour, scheduleCostFigure, summaryText, totalCostFigure, type CostFigure } from '../lib/schedulesBoard'
+import { useScheduleInsights } from '../components/schedules/useScheduleInsights'
 import { saveSchedulesPaused, useSchedules } from '../components/schedules/useSchedules'
 import { cleanIpcError } from '../lib/ipcError'
 import { folderName } from '../lib/paths'
@@ -69,6 +73,19 @@ export default function SchedulesView(): ReactElement {
   const refs = useMemo(() => projects.filter((p) => !isVirtualProjectId(p.id)).map((p) => ({ id: p.id, name: p.name })), [projects])
   const rows = useMemo(() => (data.list ? scheduleRows(data.list, { now, projects: refs, globalPaused: !!data.paused, folderName }) : []), [data.list, now, refs, data.paused])
   const byId = useMemo(() => new Map((data.list ?? []).map((s) => [s.id, s])), [data.list])
+  const [pickedId, setSelectedId] = useState<string | null>(null)
+  // The picked schedule, else the one a focus request names, else the first row. A deleted pick falls back.
+  const selectedId = pickedId && byId.has(pickedId) ? pickedId : (rows[0]?.id ?? null)
+  const selectedRow = rows.find((r) => r.id === selectedId) ?? null
+  const selectedSchedule = selectedId ? (byId.get(selectedId) ?? null) : null
+  const insights = useScheduleInsights(data.list)
+  const totalFigure = useMemo(() => totalCostFigure(insights.costs.report), [insights.costs.report])
+  const costFor = (id: string): CostFigure => {
+    if (insights.costs.status === 'loading') return { text: 'Weekly cost…', basis: 'Loading the cost figure.', known: false }
+    if (insights.costs.status === 'failed') return { text: 'Weekly cost unavailable', basis: 'The cost figures could not be loaded.', known: false }
+    return scheduleCostFigure(insights.costs.report?.schedules.find((c) => c.scheduleId === id))
+  }
+  const summary = useMemo(() => boardSummary(data.list ?? [], !!data.paused), [data.list, data.paused])
 
   // Land on the page heading, or on one schedule's row (the run meta's "Scheduled:" label).
   useEffect(() => {
@@ -76,6 +93,7 @@ export default function SchedulesView(): ReactElement {
     // Wait for the list when a row is the target, unless it failed to load (then land on the heading).
     if (focus.scheduleId && !data.list && !data.error) return
     handledFocusSeq = focus.seq
+    if (focus.scheduleId) setSelectedId(focus.scheduleId)
     requestAnimationFrame(() => {
       const row = focus.scheduleId ? document.querySelector<HTMLElement>(`[data-testid="schedule-row"][data-schedule-id="${CSS.escape(focus.scheduleId)}"]`) : null
       if (row) {
@@ -171,9 +189,22 @@ export default function SchedulesView(): ReactElement {
   return (
     <div className="schedules-view" data-testid="schedules-view" aria-busy={data.loading && !data.list}>
       <div className="topbar">
-        <h1 ref={h1Ref} tabIndex={-1}>
+        <h1 ref={h1Ref} tabIndex={-1} className="schedules-title">
           Schedules
         </h1>
+        {data.list && data.list.length > 0 && (
+          <span className="schedules-summary" data-testid="schedules-summary">
+            {summaryText(summary, now, !!data.paused)}
+          </span>
+        )}
+        {data.list && data.list.length > 0 && (
+          <span className={`schedules-cost${totalFigure.known ? '' : ' is-unknown'}`} data-testid="schedules-cost" data-known={totalFigure.known} aria-describedby="schedules-cost-basis">
+            {insights.costs.status === 'loading' ? 'Weekly cost…' : insights.costs.status === 'failed' ? 'Weekly cost could not be loaded' : totalFigure.text}
+            <span id="schedules-cost-basis" className="sr-only">
+              . {insights.costs.status === 'ok' ? totalFigure.basis : ''}
+            </span>
+          </span>
+        )}
         <div className="spacer" />
         <div className="schedules-pause-all">
           <Switch
@@ -208,7 +239,7 @@ export default function SchedulesView(): ReactElement {
               {failure}
             </Banner>
           )}
-          <p className="schedules-intro muted">{SCHEDULE_UNATTENDED_NOTE} Times are in this computer&apos;s time zone.</p>
+          <p className="schedules-intro muted">Runs only while OrgAI is open. Times use this computer&apos;s time zone.</p>
           {data.error && !data.list ? (
             <EmptyState
               icon={CalendarClock}
@@ -229,17 +260,10 @@ export default function SchedulesView(): ReactElement {
             <EmptyState
               icon={CalendarClock}
               title="No schedules yet"
-              description={
-                <>
-                  A schedule starts a team run or a Chat run at the times you choose. {SCHEDULES_EMPTY_HINT}, or create one here.
-                </>
-              }
+              description="Ask in Chat or create one with New schedule."
               testId="schedules-empty"
               actions={
                 <>
-                  <Button variant="primary" icon={Plus} onClick={openNew} testId="schedules-empty-new">
-                    New schedule
-                  </Button>
                   <Button onClick={() => void useAppStore.getState().openAssistant('quick', { fresh: true })} testId="schedules-empty-chat">
                     Open Chat
                   </Button>
@@ -253,6 +277,8 @@ export default function SchedulesView(): ReactElement {
                   {data.error} The list may be out of date.
                 </p>
               )}
+              <WeekStrip list={data.list} now={now} globalPaused={!!data.paused} />
+              <div className="schedules-board">
               <ul className="schedules-list" data-testid="schedules-list" aria-label="Schedules">
                 {rows.map((row) => {
                   const s = byId.get(row.id) as Schedule
@@ -262,6 +288,12 @@ export default function SchedulesView(): ReactElement {
                       row={row}
                       busy={!!busy[row.id]}
                       historyKey={historyKeys[row.id] ?? 0}
+                      selected={row.id === selectedId}
+                      colour={scheduleColour(data.list ?? [], row.id)}
+                      tone={lastTone(s)}
+                      cost={costFor(row.id)}
+                      history={insights.histories[row.id]}
+                      onSelect={() => setSelectedId(row.id)}
                       onRunNow={() => runNow(s)}
                       onToggle={() => toggle(s, row.toggle === 'Resume')}
                       onEdit={() => setEditor({ open: true, editing: s })}
@@ -275,6 +307,8 @@ export default function SchedulesView(): ReactElement {
                   )
                 })}
               </ul>
+              {selectedRow && selectedSchedule && <ScheduleDetail schedule={selectedSchedule} row={selectedRow} cost={costFor(selectedRow.id)} history={insights.histories[selectedRow.id]} />}
+              </div>
             </>
           )}
         </div>

@@ -5,8 +5,14 @@
 
 /* Needs you: warning tint. */
 .dash-needs-row {
-  background: var(--warning-soft);
+  /* An amber-edged glass card (Main board): the glass fill, the amber line and a short amber stripe on the left. */
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
   border-color: var(--warning-border);
+  box-shadow:
+    inset 3px 0 0 var(--warning),
+    var(--elev-2);
   container: needs-row / inline-size;
 }
 .dash-needs-row:hover {
@@ -75,15 +81,6 @@
   width: 16px;
   height: 16px;
   color: var(--text-secondary);
-}
-/* L7: the Paused reason may use two lines. */
-.dash-row-paused .dash-row-detail {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
 }
 .dash-needs-code {
   font-family: var(--font-mono);
@@ -163,8 +160,11 @@
   font-size: var(--text-caption);
   color: var(--danger-text, var(--danger));
 }
-/* Narrow rows stack the buttons under the ask. */
-@container needs-row (max-width: 360px) {
+/* Narrow rows stack the buttons under the ask (the list is the container: a row cannot query itself). */
+.dash-needs-list {
+  container: needs-list / inline-size;
+}
+@container needs-list (max-width: 480px) {
   .dash-needs-row[data-has-action='true'] {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -175,7 +175,55 @@
   }
 }
 
-/* Rows the user answers leave by fading and folding shut; the list gap folds away with them (cards.css .leave-collapse). */
-.dash-section[data-testid='dash-needs-you'] > .dash-rows {
-  --leave-gap: var(--space-2);
+/* ---------- Needs you (docs/design/dashboard-usage-redesign/project/components/NeedsYou) ----------
+   A fixed region drawn only while a decision is open (AttentionColumn.tsx). The one amber surface of the page: each row is
+   a --warning-soft fill with a --warning-border edge, and the count beside the heading is --warning-text. The section
+   itself is not boxed (a heading and its rows). Rows keep the inline answers of NeedsInline.tsx; a row that arrives
+   rises (.motion-enter) and rings once (.motion-ring, amber here), the count pings (data-ping); rows on screen never move
+   for it. Nothing loops. Tokens only. */
+.dash-section.dash-needs {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.dash-needs .dash-section-head {
+  margin-bottom: var(--space-2);
+}
+.dash-needs .dash-count {
+  font-weight: var(--weight-semibold);
+}
+.dash-needs-list {
+  gap: var(--space-2);
+}
+.dash-row.dash-needs-row {
+  border-radius: var(--radius-xl);
+  min-height: 52px;
+}
+/* The count beside "Waiting on you" is an amber pill (the board's badge); the words stay in it. */
+.dash-needs .dash-count {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--warning-soft);
+}
+.dash-needs .dash-section-head .dash-section-action {
+  margin-left: auto;
+}
+.dash-needs-row.motion-ring::after {
+  border-color: var(--warning);
+  border-radius: inherit;
+}
+/* A sent answer locks the row: the buttons keep focus and say so (aria-disabled), they just do nothing until the result. */
+.dash-needs-actions .btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-needs-row.motion-ring::after {
+    display: none;
+  }
+}
+:root[data-reduce-motion='on'] .dash-needs-row.motion-ring::after {
+  display: none;
 }

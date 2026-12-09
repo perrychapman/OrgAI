@@ -62,6 +62,7 @@ import type {
   McpLibraryEntry,
   McpLibraryInfo,
   McpLinkLibraryInput,
+  LiveRunChange,
   McpMutationResult,
   McpRegistrySearchInput,
   McpRegistrySearchResult,
@@ -126,6 +127,7 @@ import {
   MCP_SCOPE_IPC,
   QUICK_PROJECT_ID,
   SCHEDULES_IPC,
+  TODOS_IPC,
   SECRETS_IPC,
   SKILLS_PROJECT_ID,
   TEAM_FILES_IPC,
@@ -141,8 +143,10 @@ import { buildAppInfo, buildSettingsInfo } from '../appInfo'
 import type { CapabilityServiceApi } from '../capabilities/types'
 import { claudeAuthStatus } from '../connections/anthropicAuth'
 import type { ConnectionService } from '../connections/service'
-import { applyBundleArgs, exportBundleArgs, previewBundleArgs, type KitService } from '../kit/service'
-import { logPath } from '../log'
+import { isPickedAgentFolder } from '../agentFolderPicks'
+import type { AgentImportAccess } from '../setup/import/importer'
+import { applyBundleArgs,exportBundleArgs, previewBundleArgs, type KitService } from '../kit/service'
+import { log, logPath } from '../log'
 import { assistPrompt, harnessProject as buildHarnessProject } from '../mcp/assist'
 import type { McpService } from '../mcp/service'
 import type { QuickRunService } from '../quick/quickRuns'
@@ -150,6 +154,9 @@ import { createScratchDir } from '../quick/scratch'
 import { folderConfigReview } from '../runtime/folderConfigTrust'
 import { addRules, listIgnoredRules, listRules, removeRule } from '../runtime/permissionRules'
 import type { RunManager, StartUserChoice } from '../runtime/runManager'
+import type { HostItemChange, HostProjectChange } from '../runtime/hostChange'
+import { terminalUpsertField, upsertFieldsOf } from '../runtime/hostChange'
+import { lockedForProcess } from '../store/shared/storeSync'
 import type { EvolveService } from '../evolve/service'
 import { EVOLVE_AFTER_RUN_CHANNEL } from './jsonCodec'
 import { overridesWidening } from '../runtime/runOverrides'
@@ -227,6 +234,7 @@ import {
   withEffectiveDefault
 } from './args'
 import { HostEventBus } from './events'
+import { desktopOnlyProjectChanges, desktopOnlyProjectMessage, desktopOnlySettingChanges, desktopOnlySettingMessage, guardedFieldsOf, removeCarriedMessage } from './projectSaveGuard'
 import { COMMIT_LEASED_CHANNELS, LIFECYCLE_CHANNELS, drainingFailure, runLeased } from './mutationLease'
 import { secretsConfirmDeleteArgs, secretsInitArgs, secretsResetArgs, secretsStatusArgs, secretsUndeleteArgs } from './secretsArgs'
 import { HostRpcFailure, channelEntry, gateRequest, type GateFn, type StoresSecretHostView } from './registry'
@@ -258,7 +266,8 @@ const RPC_ERROR_CODES: ReadonlySet<string> = new Set<HostRpcErrorCode>([
   'auth_failed',
   'protocol_mismatch',
   'too_many_connections',
-  'too_many_requests'
+  'too_many_requests',
+  'session_busy'
 ])
 
 /** Used when no env is given (unit tests that only exercise other channels): app:info reports placeholders. */
@@ -345,7 +354,11 @@ export class HostDispatcher {
     const leased = mutation && !COMMIT_LEASED_CHANNELS.has(g.channel)
     const release = leased ? this.activity.acquire('inFlightRpcMutations', channel) : undefined
     let writing = false
+    // What the session guard holds for the length of this request (a project held alone while it is removed or moved).
+    let guardDone: (() => void) | undefined
     try {
+      // Several orgai sessions on this data folder: what the request names must be this session's to change.
+      if (mutation) guardDone = this.services.sessionGuard?.(g.channel, g.args) || undefined
       // Wave 7 (cli-standalone.md 5.6): a call that will store a non-empty secret value prepares the vault first (Node /
       // inproc hosts create it lazily), inside the mutation lease, so the handler stays synchronous. Clears and calls
       // that store nothing never reach prepareWrite. The predicates live in storesSecret.ts. From the prepare until the
@@ -361,6 +374,7 @@ export class HostDispatcher {
       throw rpcError(err)
     } finally {
       if (writing) this.secretWritesInFlight -= 1
+      if (guardDone) guardDone()
       release?.()
     }
   }
@@ -403,6 +417,24 @@ export class HostDispatcher {
  * A decision only the user's own surfaces make: the window or the in-process CLI / TUI (surface 'desktop' / 'inproc').
  * Any other surface (a socket client) is refused first, whatever scopes it holds.
  */
+/** projects:previewImport / applyImport: what the importer needs to honour sourcePath / fromProjectId (desktop only, own picks only). */
+function importAccess(ctx: InvokeContext): AgentImportAccess {
+  return { surface: ctx.surface, isPickedFolder: (path) => isPickedAgentFolder(ctx.senderId, path) }
+}
+
+/**
+ * What a service that saves a project on a client's behalf (an import or a template that replaces roles) checks first, for any
+ * surface but the desktop window: the same widening rule as projects:save (projectSaveGuard.ts), so a replaced chart cannot
+ * shed a role's cap or restriction. undefined on the desktop (no check).
+ */
+function widenGuard(ctx: InvokeContext): ((stored: Project, next: Project) => void) | undefined {
+  if (ctx.surface === 'desktop') return undefined
+  return (stored, next) => {
+    const refused = desktopOnlyProjectChanges(stored, next)
+    if (refused.length) throw new HostRpcFailure('scope_denied', desktopOnlyProjectMessage(refused))
+  }
+}
+
 function refuseSocketDecision(ctx: InvokeContext, what: string): void {
   if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('scope_denied', `${what} is the user's own decision, made in the OrgAI window or the terminal UI.`)
 }
@@ -483,6 +515,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   }
   const { projects, runs, setup, maintenance, settings, connections, mcp, adapterIds, harnessProject, importer, skills, skillEvaluation, capabilities, quick, templates, kit, teamFiles, usage, desktop, host } = services
   const mock = adapterIds.includes('mock')
+  const projectStep = <R>(fn: () => R): R => projectStepOf(projects, fn)
   // Always served: without a usage monitor the answer is null (nothing to refresh).
   handle(IPC.usageRefresh, () => usage?.refresh() ?? Promise.resolve(null))
   // app:reference (read scope): the user and terminal clients may see the secret-free status snapshot.
@@ -526,6 +559,34 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     desktopOnly(ctx)
     return scheduleService().runNow(scheduleId(raw))
   })
+  // To-dos (docs/design/todos.md): list is readable on every surface; save / remove / clearDone / linkRun are wired for
+  // the desktop surface only for now (to-dos are not desktop-only by design; the CLI has no to-do surface yet), refused
+  // with scope_denied before the input is read. TodoService rebuilds every input and checks the project, ids and caps;
+  // linkRun checks the run exists and belongs to the item's list and only records the id (nothing starts a run here).
+  const todoService = (): NonNullable<HostServices['todos']> => {
+    if (!services.todos) throw new Error('To-dos are not available in this host.')
+    return services.todos
+  }
+  const todosDesktop = (ctx: InvokeContext): void => {
+    if (ctx.surface !== 'desktop') throw new HostRpcFailure('scope_denied', 'To-dos can be changed in the desktop app only for now.')
+  }
+  handle(TODOS_IPC.todosList, (_ctx, raw: unknown) => todoService().list(raw))
+  handle(TODOS_IPC.todosSave, (ctx, raw: unknown) => {
+    todosDesktop(ctx)
+    return todoService().save(raw)
+  })
+  handle(TODOS_IPC.todosRemove, (ctx, raw: unknown) => {
+    todosDesktop(ctx)
+    todoService().remove(raw)
+  })
+  handle(TODOS_IPC.todosClearDone, (ctx, raw: unknown) => {
+    todosDesktop(ctx)
+    return todoService().clearDone(raw)
+  })
+  handle(TODOS_IPC.todosLinkRun, (ctx, raw: unknown) => {
+    todosDesktop(ctx)
+    return todoService().linkRun(raw)
+  })
   /**
    * A stored project, or the display project of a virtual id (harness, quick = "Chat", skills). Never listed by
    * projects:list. The Chat's display project has no roles and creates no directory.
@@ -564,14 +625,38 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   })
   // Agent import: read-only scans of the stored project's folder; the renderer supplies choices, never roles.
   handle(IPC.projectsScanAgents, (_e, path: string): AgentImportScan => importer.scan(path))
-  handle(IPC.projectsPreviewImport, (_e, input: AgentImportInput): AgentImportPreview => importer.preview(input))
+  // sourcePath / fromProjectId are honoured on the desktop surface only, and a folder only when this window picked it.
+  handle(IPC.projectsPreviewImport, (ctx, input: AgentImportInput): AgentImportPreview => importer.preview(input, importAccess(ctx)))
   // The digest of the reviewed preview is required; apply refuses without it or when the folder changed since.
-  handle(IPC.projectsApplyImport, (_e, input: AgentImportApplyInput): AgentImportApplyResult => importer.apply(input))
+  // The widening check reads the stored project and the save follows it: one step under the write lock (see projects:save).
+  handle(IPC.projectsApplyImport, (ctx, input: AgentImportApplyInput): AgentImportApplyResult => projectStep(() => importer.apply(input, importAccess(ctx), widenGuard(ctx))))
   handle(IPC.projectsExportOrg, (_e, projectId: string): OrgExportResult => importer.exportOrg(projectId))
   // The renderer's copy never changes mcpServers or plugins; those go through mcp:* and plugins:*.
-  handle(IPC.projectsSave, (_e, project: Project) => {
+  handle(IPC.projectsSave, (ctx, project: Project): Project | Promise<Project> => {
     if (typeof project?.id === 'string' && isVirtualProjectId(project.id)) throw new Error('This assistant project cannot be saved.')
-    return projects.saveFromRenderer(project)
+    // Read BEFORE the save: the save ingests team files inside the service, and a live run must not see that as the user's edit.
+    // A copy: nothing the save or its ingest does to the stored object may reach the comparison.
+    const stored = ctx.surface === 'desktop' && typeof project?.id === 'string' ? projects.get(project.id) : null
+    // The terminal's own orgai process shares its data folder with other orgai processes: the stored project can be
+    // newer than the copy the user edited, and can change again before the save takes the write lock. There the edit
+    // is read against the version the request was made from (ProjectStore.baseOf); unknown = no live change.
+    const base = ctx.surface === 'inproc' && typeof projects.baseOf === 'function' ? projects.baseOf(project) : null
+    const before = stored ? structuredClone(stored) : base
+    // Spend and command settings (daily / monthly caps, test gate, schedules near the plan limit) are widened in the window only.
+    // The check and the save are ONE step under the data folder's write lock (re-entrant with the store's own hold; plain
+    // calls with one process per data folder): with several orgai sessions on the folder, another one could otherwise
+    // lower a cap between the two, and the save would then raise it again from what the check had passed.
+    const saved = projectStep(() => {
+      if (ctx.surface !== 'desktop' && typeof project?.id === 'string') {
+        const current = projects.get(project.id)
+        const refused = current ? desktopOnlyProjectChanges(current, project) : []
+        if (refused.length) throw new HostRpcFailure('scope_denied', desktopOnlyProjectMessage(refused))
+      }
+      return projects.saveFromRenderer(project)
+    })
+    // Sync for any other surface (and when there is nothing to compare against), exactly as before.
+    if (!before) return saved
+    return liveRunsOf(ctx, runs, saved.id, saved, { kind: 'projectSave', before, request: project }).then(() => saved)
   })
   // Folder config trust: what the folder's own agent config would do (read from disk now). The user's decision
   // (projects:setFolderConfigTrust) is desktop only and is served by ipc.ts alone: no socket handler exists for it.
@@ -581,10 +666,16 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     return folderConfigReview(project)
   })
   // A string id or ProjectRemoveInput. Facts are gathered before anything is deleted (removalFacts).
-  handle(IPC.projectsRemove, async (_e, input: unknown): Promise<ProjectRemoveResult> => {
+  handle(IPC.projectsRemove, async (ctx, input: unknown): Promise<ProjectRemoveResult> => {
     const { projectId: id, removeRuns: asked } = projectRemoveArgs(input)
     const stored = projects.get(id)
     if (!stored) throw new Error('Project not found')
+    // Removing a project and creating one at the same path would start it with no limits: a project that carries any
+    // guarded limit is removed in the OrgAI window only (a project with none removes from every surface, as before).
+    if (ctx.surface !== 'desktop') {
+      const carried = guardedFieldsOf(stored)
+      if (carried.length) throw new HostRpcFailure('scope_denied', removeCarriedMessage(carried))
+    }
     const removeRuns = effectiveRemoveRuns(projectKindOf(stored), asked)
     if (!removeRuns) retainRunProject(settings.dataDir, id)
     const facts = removalFacts({ dataDir: settings.dataDir, project: stored, runCount: (pid) => runs.list(pid).length }, id, removeRuns)
@@ -596,6 +687,12 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     removeProjectData(settings.dataDir, id)
     removeSkillEvaluation(settings.dataDir, id)
     removeEvolutionLedger(settings.dataDir, id)
+    // The project's to-do list goes with it (a failed write is logged; the orphan list is unreachable without the project).
+    try {
+      services.todos?.removeScope({ kind: 'project', projectId: id })
+    } catch (e) {
+      log.warn(`To-dos of project ${id} were not removed: ${(e as Error).message}`)
+    }
     return { ...facts, runsRemoved: typeof removed === 'number' ? removed : facts.runsRemoved }
   })
   handle(IPC.projectsRemovePreview, (_e, input: unknown): ProjectRemoveResult => {
@@ -628,6 +725,10 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     if (chosen.length && ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app and the terminal UI only: ${chosen.join(', ')}.`)
     // They can raise spend (model, effort) or widen what the run may do (permission mode): in-process, 'configure' only.
     if (chosen.length && ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
+    // UI overhaul start choices (roles left out, a per-run spending limit) are the desktop window's alone: the socket, the
+    // terminal UI and every other client are refused, never ignored (a limit that silently did not apply would look kept).
+    const overhaul = [...(input.excludeRoleIds !== undefined ? ['excludeRoleIds'] : []), ...(input.maxBudgetUsd !== undefined ? ['maxBudgetUsd'] : []), ...(input.planning !== undefined ? ['planning'] : [])]
+    if (overhaul.length && ctx.surface !== 'desktop') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app only: ${overhaul.join(', ')}.`)
     // Team evolution after the run changes the team: the user's own surfaces only (an agent or another process must never
     // evolve it), and in-process only with 'configure', like org:evolveApply (the pass may apply, roll back or spend a model call).
     if (input.evolve !== undefined && input.evolve !== false) {
@@ -641,7 +742,9 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       images: input.images,
       ...(input.team === 'single' ? { team: 'single' as const } : {}),
       ...(o.overrides ? { overrides: o.overrides, allowWidening: o.allowWidening } : {}),
-      ...(chosen.length ? { userChoice: choice } : {}),
+      ...(chosen.length || overhaul.length
+        ? { userChoice: { ...choice, ...(input.excludeRoleIds !== undefined ? { excludeRoleIds: input.excludeRoleIds } : {}), ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}), ...(input.planning !== undefined ? { planning: input.planning } : {}) } }
+        : {}),
       ...(input.evolve !== undefined && input.evolve !== false ? { evolve: input.evolve, ...(input.evolveWindowRuns !== undefined ? { evolveWindowRuns: input.evolveWindowRuns } : {}) } : {})
     })
   })
@@ -683,11 +786,12 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     const record = runs.get(input.runId)
     if (!record || record.summary.projectId !== existing.id) throw new Error('Run not found')
     const project = await setup.prepare(existing)
+    const crossRun = await setup.retroEvolveContext(project.id)
     return runs.start({
       project,
       kind: 'setup',
       prompt: setup.retroPrompt(record),
-      hiddenContext: `${setup.hiddenContext(project)}\n\n${setup.retroContext(record, project)}`
+      hiddenContext: `${setup.hiddenContext(project)}\n\n${setup.retroContext(record, project)}${crossRun ? `\n\n${crossRun}` : ''}`
     })
   })
   handle(
@@ -838,8 +942,15 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   const settingsInfo = (): AppSettingsInfo =>
     buildSettingsInfo(withEffectiveDefault(settings.get(), connections.effectiveDefault()), { dataDir: settings.dataDir, appVersion: env.app.getVersion() })
   handle(IPC.settingsGet, () => settingsInfo())
-  handle(IPC.settingsSet, (_e, next: unknown) => {
-    settings.set(settingsSetArgs(next, settings.get()))
+  handle(IPC.settingsSet, (ctx, next: unknown) => {
+    const merged = settingsSetArgs(next, settings.get())
+    // Start at login, close behaviour, keep awake and the spend warning change how the host lives and what it warns about:
+    // the window only. A round trip that leaves them as stored passes.
+    if (ctx.surface !== 'desktop') {
+      const refused = desktopOnlySettingChanges(settings.get(), merged)
+      if (refused.length) throw new HostRpcFailure('scope_denied', desktopOnlySettingMessage(refused))
+    }
+    settings.set(merged)
     return settingsInfo()
   })
   handle(IPC.appLogPath, () => logPath())
@@ -878,8 +989,8 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   )
 
   registerConnectionIpc(handle, projects, connections)
-  registerMcpIpc(handle, runs, mcp, projectOrHarness, { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock })
-  registerSkillIpc(handle, skills, skillEvaluation)
+  registerMcpIpc(handle, runs, mcp, projectOrHarness, (id) => projects.get(id), { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock }, projects)
+  registerSkillIpc(handle, skills, skillEvaluation, runs, (id) => projects.get(id))
   registerCapabilityIpc(handle, capabilities)
   if (teamFiles) registerTeamFilesIpc(handle, teamFiles)
   if (kit) registerKitBundleIpc(handle, kit)
@@ -972,16 +1083,30 @@ function registerKnowledgeIpc(handle: Register, { projects, dataDir, events }: {
   })
 }
 
+/**
+ * A check that reads the stored project plus the save that follows it, as ONE step under the project store's write lock
+ * (ProjectStore.locked: just the call with one process per data folder, or for a store without it, e.g. a test double).
+ */
+function projectStepOf<R>(projects: ProjectStore, fn: () => R): R {
+  return typeof projects.locked === 'function' ? projects.locked(fn) : fn()
+}
+
 function registerTemplateEngagementIpc(handle: Register, { projects, templates, dataDir, events }: { projects: ProjectStore; templates: TemplateService; dataDir: string; events: HostEventBus }): void {
+  const projectStep = <R,>(fn: () => R): R => projectStepOf(projects, fn)
   const stored = (id: string): Project => {
     const p = projects.get(id)
     if (!p) throw new Error('Project not found')
     return p
   }
-  handle(IPC.templatesList, (): OrgTemplateInfo[] => templates.list())
+  // The window's (and the CLI's) list leads with the two built-in starting teams (read-only); remove answers the same list.
+  handle(IPC.templatesList, (): OrgTemplateInfo[] => templates.listWithBuiltIns())
   handle(IPC.templatesSaveFromProject, (_e, input: unknown): OrgTemplateInfo => templates.saveFromProject(templateEngagementArgs.saveTemplate(input)))
-  handle(IPC.templatesRemove, (_e, id: unknown): OrgTemplateInfo[] => templates.remove(templateEngagementArgs.templateId(id)))
-  handle(IPC.templatesApply, (_e, input: unknown): AgentImportApplyResult => templates.apply(templateEngagementArgs.applyTemplate(input)))
+  handle(IPC.templatesRemove, (_e, id: unknown): OrgTemplateInfo[] => {
+    templates.remove(templateEngagementArgs.templateId(id))
+    return templates.listWithBuiltIns()
+  })
+  // Same as projects:applyImport: the check, the save and the apply count are one step under the write lock.
+  handle(IPC.templatesApply, (ctx, input: unknown): AgentImportApplyResult => projectStep(() => templates.apply(templateEngagementArgs.applyTemplate(input), widenGuard(ctx))))
 
   handle(IPC.projectsEngagementDocument, (_e, id: unknown): EngagementDocumentInfo => {
     const project = stored(templateEngagementArgs.projectId(id))
@@ -1017,7 +1142,89 @@ function registerTemplateEngagementIpc(handle: Register, { projects, templates, 
 }
 
 /** Project skills, the skill library, the repo import and evaluation: the services 1:1, ids checked first. */
-function registerSkillIpc(handle: Register, skills: SkillServiceApi, evaluation: SkillEvaluationApi): void {
+/**
+ * The user's own surface: the desktop window, or the terminal's own orgai process (surface 'inproc': the host runs
+ * inside the `orgai` command the user typed and serves that process only). A save from either (projects:save, mcp:*,
+ * skills:*) is the user's own action and may reach the project's live runs (the terminal's through
+ * RunManagerOptions.liveUserSaves). A socket client is not.
+ */
+const isUsersOwnSurface = (ctx: InvokeContext): boolean => ctx.surface === 'desktop' || ctx.surface === 'inproc'
+
+/**
+ * Live work runs of the project and a change the user saved in the desktop window (RunManager.applyProjectChange).
+ * The user's own surfaces only (isUsersOwnSurface); undefined for any other surface, an empty answer or a failure (the
+ * save's own result and error are never affected).
+ */
+async function liveRunsOf(
+  ctx: InvokeContext,
+  runs: RunManager,
+  projectId: string,
+  saved: Project,
+  change: HostProjectChange
+): Promise<LiveRunChange[] | undefined> {
+  if (!isUsersOwnSurface(ctx)) return undefined
+  try {
+    const live = await runs.applyProjectChange(projectId, saved, change, { source: 'user' })
+    return Array.isArray(live) && live.length ? live : undefined
+  } catch (e) {
+    log.warn(`Live run change for project ${projectId} failed: ${(e as Error).message}`)
+    return undefined
+  }
+}
+
+const clampName = (name: string): string => (name.length > 80 ? `${name.slice(0, 79)}…` : name)
+/** What the input set beyond the item list (hostChange.ts HostItemChange): definition fields and grants. */
+type ItemScope = Pick<HostItemChange, 'fields' | 'grants'>
+const mcpChange = (before: Project, ids: string[], names: string[], scope: ItemScope = {}): HostProjectChange => ({
+  kind: 'mcp',
+  ids,
+  names,
+  label: `the MCP server ${clampName(names[0] ?? ids[0] ?? '')}`,
+  before,
+  ...scope
+})
+const skillChange = (before: Project, ids: string[], names: string[], scope: ItemScope = {}): HostProjectChange => ({
+  kind: 'skills',
+  ids,
+  names,
+  label: `the skill ${clampName(names[0] ?? ids[0] ?? '')}`,
+  before,
+  ...scope
+})
+const uniq = (list: string[]): string[] => [...new Set(list.filter((s) => typeof s === 'string' && s))]
+/** What a save handler did in its one locked step: the service's result and, when a live run may take it, the change. */
+interface SavedStep<R> {
+  result: R
+  change?: HostProjectChange
+}
+/**
+ * The read of the project before a save and the save itself as ONE step under the data folder's write lock
+ * (lockedForProcess: re-entrant with the service's own hold; plain `fn()` with one process per data folder). Several
+ * orgai processes share a data folder, and without it another one could save between the read and the save, so its
+ * change would look like this save's. The live part (withLive) runs after the lock is released.
+ */
+const oneStep = <R>(fn: () => SavedStep<R>): SavedStep<R> => lockedForProcess(fn)
+/**
+ * The stored project BEFORE a save from the user's own surface (call it inside oneStep), as a copy (projects:save does the
+ * same): the save and its team-file ingest change the store's object, and live runs take only what this save changed
+ * against it (review M1). Null for any other surface.
+ */
+const beforeSave = (ctx: InvokeContext, getProject: (id: string) => Project | null, projectId: unknown): Project | null => {
+  if (!isUsersOwnSurface(ctx) || typeof projectId !== 'string') return null
+  const p = getProject(projectId)
+  return p ? structuredClone(p) : null
+}
+/** Skill roleIds given in the input: the complete set of roles holding the skill afterwards (SkillService.setGrants). */
+const skillGrants = (item: string, roleIds: unknown): ItemScope =>
+  Array.isArray(roleIds) ? { grants: [{ item, roleIds: roleIds.filter((r): r is string => typeof r === 'string') }] } : {}
+
+function registerSkillIpc(
+  handle: Register,
+  skills: SkillServiceApi,
+  evaluation: SkillEvaluationApi,
+  runs: RunManager,
+  getProject: (id: string) => Project | null
+): void {
   type ProjectSkill = { projectId: string; skillId: string }
   const projectSkill = (input: unknown): ProjectSkill => {
     const i = obj<ProjectSkill>(input)
@@ -1037,15 +1244,65 @@ function registerSkillIpc(handle: Register, skills: SkillServiceApi, evaluation:
   }
   handle(IPC.skillsList, (_e, projectId: unknown): SkillInfo[] => skills.list(projectIdArg(projectId)))
   handle(IPC.skillsRead, (_e, input: unknown): SkillContent => skills.read(projectSkill(input)))
-  handle(IPC.skillsCreate, (_e, input: unknown): SkillMutationResult => skills.create(withProject<SkillCreateInput>(input)))
-  handle(IPC.skillsUpdate, (_e, input: unknown): SkillMutationResult => {
-    const i = withProject<SkillUpdateInput>(input)
-    return skills.update({ ...i, ...projectSkill(i) })
+  /** Attach liveRuns (the user's own surfaces only, non-empty only) to a skills mutation result. */
+  const withLive = (ctx: InvokeContext, result: SkillMutationResult, projectId: string, change: HostProjectChange): SkillMutationResult | Promise<SkillMutationResult> => {
+    if (!isUsersOwnSurface(ctx)) return result
+    return liveRunsOf(ctx, runs, projectId, result.project, change).then((live) => (live ? { ...result, liveRuns: live } : result))
+  }
+  const skillName = (p: Project | null | undefined, id: string): string | undefined => p?.skills?.find((s) => s.id === id)?.name
+  handle(IPC.skillsCreate, (ctx, input: unknown): SkillMutationResult | Promise<SkillMutationResult> => {
+    const i = withProject<SkillCreateInput>(input)
+    const step = oneStep((): SavedStep<SkillMutationResult> => {
+      const before = beforeSave(ctx, getProject, i.projectId)
+      const result = skills.create(i)
+      if (!before) return { result }
+      // Review L1: the skill this call created (its name, new since before), never another new item of the same save.
+      const had = new Set((before.skills ?? []).map((s) => s.id))
+      const name = typeof i.draft?.name === 'string' ? i.draft.name.trim() : ''
+      const made = result.project.skills?.find((s) => !had.has(s.id) && s.name === name)
+      if (!made) return { result }
+      return { result, change: skillChange(before, [made.id], [made.name], skillGrants(made.id, i.roleIds)) }
+    })
+    return step.change ? withLive(ctx, step.result, i.projectId, step.change) : step.result
   })
-  handle(IPC.skillsRemove, (_e, input: unknown): SkillMutationResult => skills.remove(projectSkill(input)))
-  handle(IPC.skillsLinkLibrary, (_e, input: unknown): SkillMutationResult => {
+  handle(IPC.skillsUpdate, (ctx, input: unknown): SkillMutationResult | Promise<SkillMutationResult> => {
+    const i = withProject<SkillUpdateInput>(input)
+    const args = { ...i, ...projectSkill(i) }
+    const step = oneStep((): SavedStep<SkillMutationResult> => {
+      const before = beforeSave(ctx, getProject, i.projectId)
+      const result = skills.update(args)
+      if (!before) return { result }
+      const names = uniq([skillName(before, args.skillId) ?? '', skillName(result.project, args.skillId) ?? ''])
+      // A draft rewrites the skill (any field the save changed); otherwise only `enabled`, when given.
+      const fields = i.draft !== undefined ? undefined : i.enabled !== undefined ? ['enabled'] : []
+      return { result, change: skillChange(before, [args.skillId], names, { ...(fields ? { fields } : {}), ...skillGrants(args.skillId, i.roleIds) }) }
+    })
+    return step.change ? withLive(ctx, step.result, i.projectId, step.change) : step.result
+  })
+  handle(IPC.skillsRemove, (ctx, input: unknown): SkillMutationResult | Promise<SkillMutationResult> => {
+    const i = projectSkill(input)
+    const step = oneStep((): SavedStep<SkillMutationResult> => {
+      const before = beforeSave(ctx, getProject, i.projectId)
+      const result = skills.remove(i)
+      if (!before) return { result }
+      return { result, change: skillChange(before, [i.skillId], uniq([skillName(before, i.skillId) ?? i.skillId]), { fields: [] }) }
+    })
+    return step.change ? withLive(ctx, step.result, i.projectId, step.change) : step.result
+  })
+  handle(IPC.skillsLinkLibrary, (ctx, input: unknown): SkillMutationResult | Promise<SkillMutationResult> => {
     const i = withProject<SkillLinkLibraryInput>(input)
-    return skills.linkLibrary({ ...i, ...libraryArg(i) })
+    const args = { ...i, ...libraryArg(i) }
+    const step = oneStep((): SavedStep<SkillMutationResult> => {
+      const before = beforeSave(ctx, getProject, i.projectId)
+      const result = skills.linkLibrary(args)
+      if (!before) return { result }
+      // Review L1: the link this call made (its library id, new since before).
+      const had = new Set((before.skills ?? []).map((s) => s.id))
+      const linked = result.project.skills?.find((s) => s.libraryId === args.libraryId && !had.has(s.id))
+      if (!linked) return { result }
+      return { result, change: skillChange(before, uniq([args.libraryId, linked.id]), [linked.name], skillGrants(linked.id, i.roleIds)) }
+    })
+    return step.change ? withLive(ctx, step.result, i.projectId, step.change) : step.result
   })
   handle(IPC.skillsPromote, (_e, input: unknown): SkillMutationResult => skills.promote(projectSkill(input)))
   // Import: read-only scans of the stored project's folder; the renderer supplies choices and the preview digest.
@@ -1133,11 +1390,59 @@ function registerMcpIpc(
   runs: RunManager,
   mcp: McpService,
   projectOrHarness: (id: string) => Project | null,
-  assist: { quick: QuickRunService; settings: SettingsStore; effectiveSettings: () => AppSettings; mock: boolean }
+  getProject: (id: string) => Project | null,
+  assist: { quick: QuickRunService; settings: SettingsStore; effectiveSettings: () => AppSettings; mock: boolean },
+  /** ProjectStore's rename bookkeeping (renamedSlugGrants); optional so fakes without it keep working. */
+  projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>
 ): void {
   handle(IPC.mcpList, (_e, projectId: string): McpServerInfo[] => mcp.list(projectId))
-  handle(IPC.mcpUpsert, (_e, input: McpUpsertInput): McpMutationResult => mcp.upsert(input))
-  handle(IPC.mcpRemove, (_e, input: { projectId: string; serverId: string }): McpMutationResult => mcp.remove(input))
+  /** Attach liveRuns (the user's own surfaces only, non-empty only) to an MCP mutation result. */
+  const withLive = (ctx: InvokeContext, result: McpMutationResult, projectId: string, change: HostProjectChange): McpMutationResult | Promise<McpMutationResult> => {
+    if (!isUsersOwnSurface(ctx)) return result
+    return liveRunsOf(ctx, runs, projectId, result.project, change).then((live) => (live ? { ...result, liveRuns: live } : result))
+  }
+  const serverName = (p: Project | null | undefined, id: string): string | undefined => p?.mcpServers?.find((s) => s.id === id)?.name
+  handle(IPC.mcpUpsert, (ctx, input: McpUpsertInput): McpMutationResult | Promise<McpMutationResult> => {
+    const step = oneStep((): SavedStep<McpMutationResult> => {
+      const before = beforeSave(ctx, getProject, input?.projectId)
+      // Third review: a renamed role's old slug that main moved to an id grant (ProjectStore renamedSlugGrants) and no role
+      // holds now is not written back by a stale whole-spec copy; any other slug is kept as sent. The user acted on this
+      // server, so main stops carrying its id grant into later renderer saves.
+      if (typeof input?.projectId === 'string' && input.spec && typeof input.spec.id === 'string') {
+        const away = projects?.renamedAwaySlugs?.(input.projectId)
+        if (away?.size && Array.isArray(input.spec.roles) && input.spec.roles.some((s) => away.has(s))) input = { ...input, spec: { ...input.spec, roles: input.spec.roles.filter((s) => !away.has(s)) } }
+        projects?.forgetRenamedServer?.(input.projectId, input.spec.id)
+      }
+      // The terminal's own host: the server as mcp:list answers it now, read before the save under the same lock
+      // (hostChange.ts terminalUpsertField).
+      const shown = before && ctx.surface === 'inproc' ? mcp.list(input.projectId).find((s) => s.spec.id === input.spec?.id)?.spec : undefined
+      const result = mcp.upsert(input)
+      if (!before) return { result }
+      if (ctx.surface === 'inproc') {
+        const field = terminalUpsertField(input.spec as unknown as Record<string, unknown>, shown as unknown as Record<string, unknown> | undefined)
+        return field ? { result, change: mcpChange(before, [input.spec.id], [input.spec.name], { fields: [field] }) } : { result }
+      }
+      // The spec replaces the stored one: the fields it sets and the ones it leaves out (cleared). Grants are not named:
+      // the run's grants to the server stay (review M1).
+      const stored = before.mcpServers?.find((s) => s.id === input.spec.id)
+      // Review L4: for a server linked to a library entry, library-sourced keys the input did not change against the
+      // entry are not the user's edit (the saved copy is refreshed from the library; the raw `before` is not).
+      const entry = stored?.libraryId ? mcp.libraryEntries().find((e) => e.id === stored.libraryId) : undefined
+      const fields = upsertFieldsOf((input.spec ?? {}) as unknown as Record<string, unknown>, stored as unknown as Record<string, unknown> | undefined, entry as unknown as Record<string, unknown> | undefined)
+      return { result, change: mcpChange(before, [input.spec.id], [input.spec.name], { fields }) }
+    })
+    return step.change ? withLive(ctx, step.result, input.projectId, step.change) : step.result
+  })
+  handle(IPC.mcpRemove, (ctx, input: { projectId: string; serverId: string }): McpMutationResult | Promise<McpMutationResult> => {
+    const step = oneStep((): SavedStep<McpMutationResult> => {
+      const before = beforeSave(ctx, getProject, input?.projectId)
+      if (typeof input?.projectId === 'string' && typeof input.serverId === 'string') projects?.forgetRenamedServer?.(input.projectId, input.serverId)
+      const result = mcp.remove(input)
+      if (!before) return { result }
+      return { result, change: mcpChange(before, [input.serverId], [serverName(before, input.serverId) ?? input.serverId], { fields: [] }) }
+    })
+    return step.change ? withLive(ctx, step.result, input.projectId, step.change) : step.result
+  })
   handle(IPC.mcpSetSecret, (_e, input: unknown): McpMutationResult => mcp.setSecret(mcpSecretArgs(input)))
   handle(IPC.mcpTest, (_e, input: { projectId: string; serverId: string }): Promise<McpTestResult> => mcp.test(input))
   handle(IPC.mcpRegistrySearch, (_e, input: McpRegistrySearchInput): Promise<McpRegistrySearchResult> => mcp.registrySearch(input))
@@ -1166,7 +1471,19 @@ function registerMcpIpc(
     if (!project) throw new Error('Project not found')
     return runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction) })
   })
-  handle(IPC.mcpLinkLibrary, (_e, input: McpLinkLibraryInput): McpMutationResult => mcp.linkLibrary(input))
+  handle(IPC.mcpLinkLibrary, (ctx, input: McpLinkLibraryInput): McpMutationResult | Promise<McpMutationResult> => {
+    const step = oneStep((): SavedStep<McpMutationResult> => {
+      const before = beforeSave(ctx, getProject, input?.projectId)
+      const result = mcp.linkLibrary(input)
+      if (!before) return { result }
+      // Review L1: the link this call made (its library id, new since before).
+      const had = new Set((before.mcpServers ?? []).map((s) => s.id))
+      const linked = result.project.mcpServers?.find((s) => s.libraryId === input.libraryId && !had.has(s.id))
+      if (!linked) return { result }
+      return { result, change: mcpChange(before, uniq([linked.id, input.libraryId]), [linked.name]) }
+    })
+    return step.change ? withLive(ctx, step.result, input.projectId, step.change) : step.result
+  })
   handle(IPC.mcpPromote, (_e, input: { projectId: string; serverId: string }): McpMutationResult => mcp.promote(input))
   // Resolves when the browser flow ends (or fails, as state 'error'); client id and secret are write-only.
   handle(IPC.mcpAuthorize, (_e, input: McpAuthorizeInput): Promise<McpAuthStatus> => mcp.authorize(input))
@@ -1186,7 +1503,18 @@ function registerMcpIpc(
 
   // ---- MCP per-project secrets and custom connector presets ----
   handle(MCP_SCOPE_IPC.mcpCopyFromLibrary, (_e, input: unknown) => mcp.copyFromLibrary(mcpCopyArgs(input)))
-  handle(MCP_SCOPE_IPC.mcpSetProjectOverrides, (_e, input: unknown) => mcp.setProjectOverrides(mcpOverridesArgs(input)))
+  handle(MCP_SCOPE_IPC.mcpSetProjectOverrides, (ctx, input: unknown): McpMutationResult | Promise<McpMutationResult> => {
+    const args = mcpOverridesArgs(input)
+    const step = oneStep((): SavedStep<McpMutationResult> => {
+      const before = beforeSave(ctx, getProject, args.projectId)
+      const result = mcp.setProjectOverrides(args)
+      if (!before) return { result }
+      // Only the override maps the input gave (review M1): a stored launch change of the same server stays out.
+      const fields = [...(args.env !== undefined ? ['envOverrides'] : []), ...(args.headers !== undefined ? ['headerOverrides'] : [])]
+      return { result, change: mcpChange(before, [args.serverId], [serverName(result.project, args.serverId) ?? args.serverId], { fields }) }
+    })
+    return step.change ? withLive(ctx, step.result, args.projectId, step.change) : step.result
+  })
   handle(MCP_SCOPE_IPC.connectorPresetsList, () => mcp.connectorPresetsList())
   // The service validates the whole definition (validateUserPreset); the handler passes the raw structured-clone input.
   handle(MCP_SCOPE_IPC.connectorPresetsUpsert, (_e, input: unknown) => mcp.connectorPresetsUpsert(input))

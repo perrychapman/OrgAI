@@ -8,7 +8,6 @@ import type { PermissionMode, PermissionSuggestion } from '@shared/types'
 import { PROJECT_ALLOWED_DIRECTORIES_MAX, PROJECT_ALLOWED_DIRECTORY_MAX_CHARS } from '@shared/types'
 import { isCdSegment, oneLine, shellSegments } from './decisionTitle'
 import { abbreviatePath } from './paths'
-import { PERMISSION_MODE_SHORT } from './settingsCopy'
 
 // ---------- Paths ----------
 
@@ -307,15 +306,16 @@ export interface ScopeCopy {
   once: string
   /** Absent when the card offers no session or project scope. */
   session?: string
+  /** Absent when no project scope is offered or the project answer would save nothing (no rule, folder or mode switch). */
   project?: string
 }
 
 /**
  * One sentence per answer, from what the suggestions grant. Session: rules, folders and a mode for the rest of this
  * run. Project: rules saved to the project's rules file, folders added to its allowed folders, and an edit in a project
- * on "Ask for everything risky" switches it to "Auto-accept edits" (PERMISSION_MODE_SHORT).
+ * on "Ask before risky actions" switches it to "Edit freely, ask for commands" (the renderer's permissionWords titles).
  */
-export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode): ScopeCopy {
+export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode, modeUnknown = false): ScopeCopy {
   const once = 'Allow once: this call only.'
   const list = (suggestions ?? []).filter((s) => s && typeof s === 'object')
   if (!list.length) return { once }
@@ -340,8 +340,10 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
   for (const mode of modes) {
     if (mode === 'acceptEdits') {
       session.push('auto-accepts file edits')
-      // Main switches the project's mode only from "Ask for everything risky"; in other modes the switch is session-only.
-      if (projectMode === 'default') project.push(`switches this project to ${PERMISSION_MODE_SHORT.acceptEdits}`)
+      // Main switches the project's mode only from "Ask before risky actions";in other modes the switch is session-only.
+      if (projectMode === 'default') project.push('switches this project to Edit freely, ask for commands')
+      // The project's mode is not known here: main decides, so the wording promises no particular save.
+      else if (projectMode === undefined && modeUnknown) project.push("may switch this project's permission mode")
     } else {
       session.push(oneLine(`uses permission mode ${mode}`, 60))
     }
@@ -358,8 +360,21 @@ export function scopeCopy(suggestions: readonly PermissionSuggestion[] | undefin
   return {
     once,
     session: oneLine(`Allow for session: ${joinList(session)} until you end this session.`, 400),
-    project: oneLine(`Always allow for project: ${project.length ? joinList(project) : 'the same as Allow for session; nothing is saved for later runs'}.`, 400)
+    // Absent when the project answer would save nothing: the card then offers no "Always allow in this project" at all.
+    project: project.length ? oneLine(`Always allow for project: ${joinList(project)}.`, 400) : undefined
   }
+}
+
+/**
+ * The "Always allow for project" sentence for a surface that may not know the project's permission mode (the terminal
+ * UI knows it only for a run of the project it has open). With a known mode this is `scopeCopy(...).project`. With an
+ * unknown mode a card whose project answer includes the mode switch keeps its sentence, but the switch is worded "may
+ * switch" (main makes it only from "Ask before risky actions"), so it never promises what main may not do. Absent when
+ * no mode could make the project answer save or switch anything.
+ */
+export function projectScopeSentence(suggestions: readonly PermissionSuggestion[] | undefined, projectMode?: PermissionMode): string | undefined {
+  if (projectMode) return scopeCopy(suggestions, projectMode).project
+  return scopeCopy(suggestions, 'default').project?.replace('switches this project to Edit freely', 'may switch this project to Edit freely')
 }
 
 /**
@@ -399,15 +414,41 @@ export function referenceEffect(toolName: string): string {
  * What a card offers. A request flagged with `referenceFolder` offers Allow once and Deny only: no scope buttons, rule
  * chips or settings link, even when suggestions arrive with it.
  */
-export function permissionOffer(request: { referenceFolder?: unknown; suggestions?: readonly unknown[] }): {
+export function permissionOffer(request: { referenceFolder?: unknown; autoModeDenial?: unknown; suggestions?: readonly unknown[] }): {
   referenceFolder: string | undefined
+  /** The cleaned reason of a card OrgAI raised because the provider's auto mode blocked the call; offers Allow once and Deny only. */
+  autoDenied: string | undefined
   canScope: boolean
   showRuleChips: boolean
   showSettingsLink: boolean
 } {
   const referenceFolder = typeof request.referenceFolder === 'string' && request.referenceFolder.trim() ? request.referenceFolder : undefined
-  const canScope = !referenceFolder && (request.suggestions?.length ?? 0) > 0
-  return { referenceFolder, canScope, showRuleChips: canScope, showSettingsLink: !referenceFolder }
+  const autoDenied = autoDenialReason(request.autoModeDenial)
+  const once = !!referenceFolder || autoDenied !== undefined
+  const canScope = !once && (request.suggestions?.length ?? 0) > 0
+  return { referenceFolder, autoDenied, canScope, showRuleChips: canScope, showSettingsLink: !once }
+}
+
+/** The fixed label before the reason on a card raised for an auto mode block. */
+export const AUTO_DENIED_LABEL = 'Auto mode blocked this call'
+
+/** The sentence under the buttons of that card: Allow once is the only allow. */
+export const AUTO_DENIED_ONCE = 'Allow once runs this call one time, exactly as shown. Nothing is saved.'
+
+/** Longest reason the card shows (main already caps it; this guards a bad value). */
+export const AUTO_DENIED_MAX = 400
+
+/**
+ * The reason of `PermissionRequest.autoModeDenial` as plain one-paragraph text, or undefined when absent or blank.
+ * Part of it quotes provider text: whitespace runs collapse to one space and the length is capped; the card still
+ * renders it as React text only and makes hidden characters visible.
+ */
+export function autoDenialReason(denial: unknown): string | undefined {
+  const reason = denial && typeof denial === 'object' ? (denial as { reason?: unknown }).reason : undefined
+  if (typeof reason !== 'string') return undefined
+  const text = reason.replace(/\s+/g, ' ').trim()
+  if (!text) return undefined
+  return text.length > AUTO_DENIED_MAX ? `${text.slice(0, AUTO_DENIED_MAX - 1)}…` : text
 }
 
 /** The line a card without scope buttons shows: why no rule is offered (shell commands only), else null. */

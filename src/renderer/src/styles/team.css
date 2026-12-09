@@ -132,6 +132,74 @@
   gap: var(--space-1);
   color: var(--warning-text);
 }
+.role-cap-none {
+  flex: 1 1 auto;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.role-cap-group[data-empty='true'] .role-cap-head {
+  flex-wrap: nowrap;
+}
+.role-tool-elevated-text .icon,
+.role-tool-elevated-text svg {
+  vertical-align: -2px;
+  margin-inline-end: var(--space-1);
+}
+.role-tool-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.role-tool-group-row .checkbox {
+  display: flex;
+  width: 100%;
+}
+.role-tool-group-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+.role-tool-group-desc {
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.role-tool-group-names {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.role-tool-group-row .checkbox input:indeterminate + .checkbox-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.role-tool-group-row .checkbox input:indeterminate + .checkbox-box::after {
+  content: '';
+  width: 8px;
+  height: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--text-on-accent);
+}
+.role-tool-group-row .checkbox input:indeterminate + .checkbox-box svg {
+  display: none;
+}
+.role-tool-individual > summary {
+  cursor: pointer;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.role-tool-individual > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.role-tool-individual[open] > summary {
+  margin-bottom: var(--space-2);
+}
 .role-fold > summary {
   display: flex;
   flex-wrap: wrap;
@@ -802,6 +870,9 @@
 }
 .template-option input {
   grid-row: 1 / span 3;
+  /* A grid item stretches: without these the radio (and its focus ring) became a tall oval the height of the card. */
+  align-self: start;
+  justify-self: start;
   margin-top: var(--space-0h);
 }
 .template-option > :not(input) {
@@ -868,4 +939,169 @@
 }
 .template-skeleton {
   height: var(--space-8);
+}
+
+/* Role inspector: header actions and the Delegation list (one row per role, never a sideways scroll). */
+/* QA P4: one row whatever the name's length: the name truncates, the actions never wrap or shrink. */
+.side-header:has(.role-header-actions) {
+  flex-wrap: nowrap;
+}
+.role-header-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.delegate-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.delegate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.delegate-row .checkbox,
+.delegate-row .checkbox-text,
+.delegate-row .checkbox-label {
+  min-width: 0;
+}
+.delegate-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.delegate-name .avatar {
+  flex: none;
+}
+.delegate-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.delegate-other {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.delegate-other > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  padding: var(--space-1) 0;
+}
+.delegate-other[open] > summary {
+  margin-bottom: var(--space-2);
+}
+
+/* ---------- UI overhaul: glass side panel, Ask bar, Catalog cards (Team and EngagementTeam boards) ----------
+   --glass, --glass-blur, --glass-line and the display and serif faces come from the shared theme tokens; each use has a
+   fallback so the panel reads the same before they land. */
+
+/* The panel floats on the stage as one glass card; the collapsed rail keeps the flat column. */
+.editor > .side-panel:has(.team-panel):not([data-collapsed='true']) {
+  background: transparent;
+  border-left-color: transparent;
+}
+.team-panel {
+  margin: 0 var(--space-2) var(--space-2);
+  border: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: var(--radius-xl);
+  background: var(--glass, var(--surface-2));
+  -webkit-backdrop-filter: var(--glass-blur, none);
+  backdrop-filter: var(--glass-blur, none);
+  box-shadow: var(--elev-2);
+  overflow: hidden;
+  animation: motion-rise-lg var(--dur-slow) var(--ease-out) backwards;
+}
+.team-panel-tabs {
+  background: transparent;
+  border-bottom-color: var(--glass-line, var(--border-default));
+}
+
+/* Catalog: each group is a glass card. */
+.team-catalog {
+  gap: var(--space-3);
+}
+.catalog-group {
+  padding: var(--space-3);
+  border: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: var(--radius-lg);
+  background: var(--glass-strong, var(--surface-1));
+}
+.catalog-group-title {
+  font-family: var(--font-display, inherit);
+}
+.catalog-chip {
+  background: var(--field-bg);
+}
+
+/* The Team assistant tray: the glass "Ask the Architect" bar. */
+.team-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.team-ask-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: var(--radius-lg);
+  background: var(--glass, var(--surface-2));
+  -webkit-backdrop-filter: var(--glass-blur, none);
+  backdrop-filter: var(--glass-blur, none);
+  color: var(--accent-text);
+}
+.team-ask-bar:has(.input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.team-ask-bar > svg {
+  flex: none;
+}
+/* The shared Input, flattened into the glass bar: the bar draws the border and the focus ring. */
+.team-ask-bar > .input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: var(--space-8);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-body);
+}
+.team-ask-bar > .input:focus {
+  border: 0;
+  box-shadow: none;
+}
+.team-ask-bar > .input::placeholder {
+  text-overflow: ellipsis;
+}
+.team-ask-hint {
+  padding: 0 var(--space-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-panel {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .team-panel {
+  animation: none;
 }

@@ -2,6 +2,7 @@
 @import './tokens.css';
 /* Shared motion recipes (docs/design/motion.md 2.1): keyframes, .motion-* classes, disclosure and collapse. */
 @import './motion.css';
+@import './instruments.css';
 @import './shell.css';
 @import './controls.css';
 @import './ui.css';
@@ -30,7 +31,45 @@
 @import './skill-library.css';
 @import './team.css';
 @import './teamFiles.css';
+@import './teamHeader.css';
+@import './teamStartFrom.css';
+@import './roleEditor.css';
 @import './permissions.css';
+
+/* Space Grotesk (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: never fetched. Headings only, via --font-display. */
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('../assets/fonts/SpaceGrotesk-Variable.ttf') format('truetype');
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Inter (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: body text via --font-sans. Upright and italic variable files. */
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/InterVariable-Italic.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* JetBrains Mono (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: code text via --font-mono. Upright only; italic is synthesized. */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/JetBrainsMono-Variable.ttf') format('truetype');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
 
 * {
   box-sizing: border-box;
@@ -43,12 +82,15 @@ body,
   margin: 0;
 }
 
+/* The ambient ground (UI overhaul): violet and cyan light behind everything. html keeps the plain surface so the window
+   colour (main THEME_BACKGROUND) matches before the body paints; glass panels (.glass) sit on the body ground. */
 html {
   background: var(--surface-0);
 }
 
 body {
-  background: var(--surface-0);
+  background: var(--bg-art);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-body);
@@ -65,6 +107,26 @@ textarea {
   color: inherit;
 }
 
+/* Page and section headings use the display face; everything else stays on the system sans. */
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+/* Bare code elements follow the mono token (every existing code/pre/kbd rule is class-scoped and wins over this). */
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+::selection {
+  background: var(--accent-soft-border);
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -72,12 +134,17 @@ textarea {
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: var(--radius-md);
-  border: 2px solid var(--surface-0);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
 }
 ::-webkit-scrollbar-track {
+  background: transparent;
+}
+/* A box that scrolls on both axes has a corner; unstyled it is a white square in the dark theme. */
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 

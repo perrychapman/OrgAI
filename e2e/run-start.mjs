@@ -8,7 +8,7 @@
 //   1 defaults   2 pick model / effort / permission / goal then Start   3 a start refusal keeps the draft
 //   4 widening on the start page   5 mid-run narrowing   6 mid-run widening, confirm and cancel
 //   7 ended run: saved for the next message   8 mock markers   9 keyboard pass   V sizes x themes
-import { check, cleanup, finish, launch, log, makeFixtureRepo, openProject, projectTab, removeFixture, setReduceMotion, sleep } from './lib.mjs'
+import { check, cleanup, finish, launch, log, makeFixtureRepo, openProject, projectTab, removeFixture, setReduceMotion, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E run start (orgai test)'
@@ -18,7 +18,9 @@ const { app, page, shot } = await launch({ shotPrefix: 'run-start' })
 const T = (id) => `[data-testid=${id}]`
 const START_ROW = `${T('run-settings')}[data-surface=start]`
 const LIVE_ROW = `${T('run-settings')}[data-surface=live]`
-const MODE_NAME = { auto: 'Unattended', acceptEdits: 'Auto-accept edits', default: 'Ask for everything risky', dontAsk: 'Never ask', plan: 'Plan only', bypassPermissions: 'Bypass all prompts' }
+// The chip's value is one word per mode (permissionChip); the full titles are in the popover and the chip's title.
+const MODE_NAME = { auto: 'Auto', acceptEdits: 'Edits', default: 'Ask', dontAsk: 'Strict', plan: 'Plan', bypassPermissions: 'Bypass' }
+const MODE_TITLE = { auto: 'Go ahead within the rules', acceptEdits: 'Edit freely, ask for commands', default: 'Ask before risky actions', dontAsk: 'Never ask', plan: 'Plan only', bypassPermissions: 'Skip all checks' }
 const IDLE_MARK = '[mock:model-switch]'
 
 let gatewayA = ''
@@ -41,7 +43,7 @@ const mainSize = async (w, h) => {
     const win = BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('#/run/'))
     win.setContentSize(cw, ch)
   }, [w, h])
-  await page.waitForFunction((cw) => Math.abs(window.innerWidth - cw) <= 1, w, { timeout: 10_000 }).catch(() => {})
+  await page.waitForFunction((cw) => Math.abs(window.innerWidth - cw) <= 1, w, { timeout: t(10_000) }).catch(() => {})
   // The height may not be granted exactly (macOS): wait until it is stable across two reads instead.
   let last = -1
   for (let i = 0; i < 20; i++) {
@@ -64,14 +66,14 @@ const setTheme = (theme) =>
 /** Reload the renderer (the store re-reads projects), open the project's New run page. */
 async function reopen() {
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 60_000 })
+  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
   await openProject(page, NAME)
   await projectTab(page, 'Live').click()
   if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')
-  await page.locator('.new-run').waitFor({ timeout: 10_000 })
-  await page.locator(START_ROW).waitFor({ timeout: 10_000 })
+  await page.locator('.new-run').waitFor({ timeout: t(10_000) })
+  await page.locator(START_ROW).waitFor({ timeout: t(10_000) })
   // The default model needs the project's connection catalog.
-  await page.waitForFunction(() => !/Project default/.test(document.querySelector('[data-testid=run-model-current]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
+  await page.waitForFunction(() => !/Project default/.test(document.querySelector('[data-testid=run-model-current]')?.textContent ?? ''), null, { timeout: t(10_000) }).catch(() => {})
 }
 
 const saveProject = (patch) =>
@@ -97,7 +99,7 @@ async function newestRunAfter(count) {
   return undefined
 }
 const waitStatus = (id, statuses, timeout = 25_000) =>
-  page.waitForFunction(async ({ id, statuses }) => statuses.includes((await window.orgai.runs.get(id))?.summary.status), { id, statuses }, { timeout, polling: 200 })
+  page.waitForFunction(async ({ id, statuses }) => statuses.includes((await window.orgai.runs.get(id))?.summary.status), { id, statuses }, { timeout: t(timeout), polling: 200 })
 const startViaApi = async (prompt, extra = {}) => {
   const run = await page.evaluate((a) => window.orgai.runs.start(a), { projectId: project.id, prompt, ...extra })
   await waitStatus(run.id, ['idle'])
@@ -115,7 +117,7 @@ async function openRunWindow(run, size) {
   }
   if (!view) throw new Error('Run window did not open')
   view.setDefaultTimeout(10_000)
-  await view.waitForSelector('.composer textarea', { timeout: 20_000 })
+  await view.waitForSelector('.composer textarea', { timeout: t(20_000) })
   if (size) {
     await app.evaluate(({ BrowserWindow }, { id, w, h }) => BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes(id))?.setContentSize(w, h), { id: run.id, w: size[0], h: size[1] })
     await sleep(300)
@@ -123,19 +125,32 @@ async function openRunWindow(run, size) {
   return view
 }
 
-/** Pick a mode in the permission popover of `p` (page or window) and press "Use this mode". */
+/** Pick a mode in the permission popover of `p` (page or window): one click on the option applies it. */
 async function chooseMode(p, mode) {
   await p.locator(T('run-permission-change')).click()
   await p.locator(T('run-permission-picker')).waitFor({ state: 'visible' })
-  await p.locator(`${T('run-permission-choice')}[value="${mode}"]`).check()
-  await p.locator(T('run-permission-apply')).click()
+  await p.locator(`${T('run-permission-choice')}[value="${mode}"]`).click()
 }
+/** What the live permission status region (polite, screen-reader only) says: a success leaves no visible line. */
+const statusText = async (p) => ((await p.locator(T('run-permission-status')).textContent({ timeout: t(5000) }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
+const waitStatusText = (p, re) => p.waitForFunction((src) => new RegExp(src).test(document.querySelector('[data-testid=run-permission-status]')?.textContent ?? ''), re.source, { timeout: t(8000) }).catch(() => {})
+/** The live row's geometry that must not depend on how the run got there: its height and each chip's offset inside the (scrollable) row. */
+const rowGeometry = (p) =>
+  p.evaluate(() => {
+    const row = document.querySelector('[data-testid=run-settings][data-surface=live]')
+    const rr = row.getBoundingClientRect()
+    return {
+      height: Math.round(rr.height),
+      noteBlock: document.querySelectorAll('.run-settings-row > .run-settings-note, .run-settings-row > .run-permission-note').length,
+      chips: [...row.children].map((c) => `${c.getAttribute('data-testid') ?? c.className.split(' ')[0]}@${Math.round(c.getBoundingClientRect().left - rr.left + row.scrollLeft)}`)
+    }
+  })
 const activeTestId = (p) =>
   p.evaluate(() => {
     const el = document.activeElement
     return el?.getAttribute('data-testid') ?? (el?.tagName === 'TEXTAREA' ? 'TEXTAREA' : (el?.getAttribute('aria-label') ?? el?.tagName))
   })
-const text = async (p, sel) => ((await p.locator(sel).first().innerText({ timeout: 5000 }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
+const text = async (p, sel) => ((await p.locator(sel).first().innerText({ timeout: t(5000) }).catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
 
 /**
  * Move keyboard focus to `selector` inside an open popover (a radio other than the one the Popover focused first),
@@ -158,13 +173,13 @@ async function pickStartModel(modelId, connection) {
   await page.locator(T('run-model-change')).click()
   await page.locator(T('run-model-picker')).waitFor({ state: 'visible' })
   const choice = page.locator(`${T('run-model-choice')}[value="${modelId}"][data-connection="${connection}"]`)
-  await choice.waitFor({ timeout: 15_000 })
+  await choice.waitFor({ timeout: t(15_000) })
   // The Popover is placed once; a catalog that loads after that can grow the panel past the window edge (see the V check).
-  // Place it again so the rest of the flow can reach "Use this model".
+  // Place it again so the option is reachable.
   await page.evaluate(() => window.dispatchEvent(new Event('resize')))
   await sleep(100)
-  await choice.check()
-  await page.locator(T('run-model-apply')).click()
+  // One click picks it and closes the picker.
+  await choice.click()
   await page.locator(T('run-model-picker')).waitFor({ state: 'hidden' })
 }
 
@@ -193,15 +208,17 @@ try {
     check((await page.locator(START_ROW).count()) === 1, '1 the start page has one run settings row')
     check((await page.locator(T('run-settings-note')).count()) === 1, '1 run-settings-note appears once')
     const order = await page.evaluate(() => [...document.querySelectorAll('[data-testid=run-settings] .popover-wrap > button')].map((b) => b.getAttribute('data-testid')))
-    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change']), '1 chips are Model, Effort, Permission, Goal in that order', order.join(','))
+    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '1 chips are Model, Effort, Permission, Planning, Goal in that order', order.join(','))
+    check((await text(page, T('run-planning-current'))) === 'Quick plan', '1 Planning chip says Quick plan by default', await text(page, T('run-planning-current')))
     const model = await text(page, T('run-model-current'))
     check(/opus/i.test(model) && /Start gateway/.test(model), '1 Model chip shows the root model on the project connection', model)
     check((await text(page, T('run-effort-current'))) === 'Model default', '1 Effort chip says Model default while the root role sets none', await text(page, T('run-effort-current')))
     // Fresh mock projects start in Unattended (auto): a permissive default shows the warning tone, still the default.
     check((await text(page, T('run-permission-current'))) === MODE_NAME.auto, '1 Permission chip shows the project mode (Unattended)', await text(page, T('run-permission-current')))
     check((await page.locator(T('run-permission-change')).getAttribute('data-tone')) === 'warning', '1 a permissive project mode carries data-tone=warning')
+    check(/^\S+$/.test(await text(page, T('run-permission-current'))), '1 (e) the Permission chip value is one word', await text(page, T('run-permission-current')))
     check((await text(page, T('run-goal-current'))) === 'Balanced', '1 Goal chip shows Balanced', await text(page, T('run-goal-current')))
-    for (const id of ['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change']) {
+    for (const id of ['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']) {
       check((await page.locator(T(id)).getAttribute('data-default')) === 'true', `1 ${id} is data-default=true`)
     }
 
@@ -228,6 +245,7 @@ try {
     await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
     check((await page.locator(T('new-run-ask-lead')).count()) === 1, '1 Ask page shows new-run-ask-lead')
     check((await page.locator(START_ROW).count()) === 1 && (await page.locator(T('run-goal-change')).count()) === 0, '1 Ask page keeps the settings row without the Goal chip')
+    check((await page.locator(T('run-planning-change')).count()) === 0, '1 Ask page has no Planning chip')
     await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
     await page.locator(T('run-goal-change')).waitFor()
   })
@@ -241,19 +259,163 @@ try {
     await page.getByRole('button', { name: 'Keep current mode', exact: true }).click()
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
     check((await text(page, T('run-permission-current'))) === MODE_NAME.default, '4 "Keep current mode" keeps the old mode', await text(page, T('run-permission-current')))
-    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'run-permission-change', null, { timeout: 3000 }).catch(() => {})
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'run-permission-change', null, { timeout: t(3000) }).catch(() => {})
     check((await activeTestId(page)) === 'run-permission-change', '4 focus returns to the permission chip after Keep current mode', await activeTestId(page))
     await chooseMode(page, 'bypassPermissions')
     await page.locator(T('run-permission-confirm')).click()
-    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-current]')?.textContent === 'Bypass all prompts', null, { timeout: 5000 }).catch(() => {})
+    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-current]')?.textContent === 'Bypass', null, { timeout: t(5000) }).catch(() => {})
     check((await text(page, T('run-permission-current'))) === MODE_NAME.bypassPermissions, '4 confirming sets Bypass', await text(page, T('run-permission-current')))
     const chip = page.locator(T('run-permission-change'))
     check((await chip.getAttribute('data-tone')) === 'danger' && (await chip.getAttribute('data-default')) === 'false', '4 Bypass shows data-tone=danger (not the warning amber) and data-default=false')
     await shot('widen-bypass')
     // Back to the project's mode: that is the default again and is not a widening.
     await chooseMode(page, 'default')
-    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-change]')?.getAttribute('data-default') === 'true', null, { timeout: 5000 }).catch(() => {})
+    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-change]')?.getAttribute('data-default') === 'true', null, { timeout: t(5000) }).catch(() => {})
     check((await chip.getAttribute('data-default')) === 'true' && (await chip.getAttribute('data-tone')) === null, '4 choosing the project mode again is the default without a confirmation')
+  })
+
+  // ---------- E. Enter must not send on key repeat or on a press that began outside the field ----------
+  await section('enter-guard', async () => {
+    await mainSize(1600, 1000)
+    await reopen()
+    const before = (await runsOf()).length
+    const ta = page.locator('.composer textarea')
+    const draft = `${IDLE_MARK} the repeat guard draft`
+    await ta.fill(draft)
+    await ta.focus()
+    // A held Enter and a held Ctrl+Enter arrive as repeat keydowns: nothing is sent.
+    await ta.evaluate((el) => {
+      for (const ctrlKey of [false, true]) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey, repeat: true, bubbles: true, cancelable: true }))
+    })
+    await sleep(700)
+    check((await runsOf()).length === before, 'E Enter and Ctrl+Enter with repeat: true send nothing')
+    check((await ta.inputValue()) === draft, 'E the draft is still in the box after repeated Enter')
+    // An Enter that went down elsewhere (a button, the page) before the box had focus does not send when focus lands here.
+    await ta.evaluate((el) => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      el.focus()
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await sleep(700)
+    check((await runsOf()).length === before, 'E an Enter that began before the box had focus sends nothing')
+    // Once that key is released a fresh Enter is allowed again (checked without sending: only the guard state is read).
+    await ta.evaluate(() => window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })))
+    check((await ta.inputValue()) === draft, 'E the draft is kept')
+    await ta.fill('')
+  })
+
+  // ---------- P. images pasted on the New run page ----------
+  // In the box, and anywhere on the page while no other text field has focus (Composer pasteAnywhere); a paste into
+  // another text field and a text-only paste are never taken.
+  await section('paste', async () => {
+    await mainSize(1600, 1000)
+    await reopen()
+    const ta = page.locator('.new-run .composer textarea')
+    const thumbsNow = () => page.locator('.new-run .attach-thumb').count()
+    const paste = (sel, withImage, txt = '') =>
+      page.evaluate(
+        ([s, img, tx]) => {
+          const el = s ? document.querySelector(s) : document.activeElement ?? document.body
+          const dt = new DataTransfer()
+          if (img) dt.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))], 'shot.png', { type: 'image/png' }))
+          if (tx) dt.setData('text/plain', tx)
+          const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+          el.dispatchEvent(ev)
+          return ev.defaultPrevented
+        },
+        [sel, withImage, txt]
+      )
+    await ta.waitFor({ state: 'visible', timeout: t(10_000) })
+    await paste('.new-run .composer textarea', true)
+    await until(async () => (await thumbsNow()) === 1, 5000)
+    check((await thumbsNow()) === 1, 'P a screenshot pasted into the New run box shows a thumbnail')
+    // Focus on a setting (a button, not a text field): the image still joins the draft.
+    await page.locator(`${START_ROW} button`).first().focus()
+    await paste(null, true)
+    await until(async () => (await thumbsNow()) === 2, 5000)
+    check((await thumbsNow()) === 2, 'P an image pasted with focus on a setting button joins the draft')
+    // Focus in another text field (the spending limit): that field keeps the paste, nothing joins the draft.
+    const limitField = page.locator(`${START_ROW} input`).first()
+    check((await page.locator(`${START_ROW} input`).count()) >= 1, 'P the settings row has a text field (the spending limit)')
+    if (await limitField.count()) {
+      await limitField.focus()
+      const cancelled = await paste(null, true, '5')
+      await sleep(400)
+      check(cancelled === false && (await thumbsNow()) === 2, 'P a paste into another text field is left to that field')
+    }
+    check((await paste('.new-run .composer textarea', false, 'plain words')) === false, 'P a text-only paste into the box is not cancelled')
+    await shot('new-run-pasted-images')
+    while ((await page.locator('.new-run .attach-item').count()) > 0) await page.getByRole('button', { name: 'Remove image 1' }).click()
+    await ta.fill('')
+  })
+
+  // ---------- W. who will work on it, the spending limit, the one Start ----------
+  await section('who-limit', async () => {
+    await mainSize(1600, 1000)
+    await setTheme('dark')
+    await reopen()
+    const before = (await runsOf()).length
+    check((await page.locator(T('new-run-who')).isVisible()) && (await page.locator(T('new-run-start')).isVisible()), 'W the aside with Start is beside the task at 1600x1000')
+    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(`.composer ${T('new-run-who')} ${T('new-run-start')}`).count()) === 1, 'W there is one Start and it is the aside one, inside .composer')
+    check(/^Start run/.test(await text(page, T('new-run-start'))), 'W the Start reads "Start run"', await text(page, T('new-run-start')))
+    check((await page.locator(T('new-run-start')).isDisabled()), 'W Start is off with an empty draft')
+    await page.waitForFunction(() => document.querySelector('[data-testid=new-run-estimate]')?.getAttribute('data-state') !== 'loading', null, { timeout: t(10_000) }).catch(() => {})
+    const cost = await text(page, T('new-run-estimate-cost'))
+    const time = await text(page, T('new-run-estimate-time'))
+    check(cost === 'Unknown' || /^(about )?\$[\d.]+( to \$[\d.]+)?$/.test(cost), 'W the cost is Unknown or a real range, never invented', cost)
+    check(time === 'Unknown' || /\d+ (to .*)?(min|h)/.test(time), 'W the time is Unknown or a real figure', time)
+    if (cost === 'Unknown') check((await page.locator(T('new-run-estimate-note')).count()) === 1, 'W an Unknown estimate carries main\'s sentence')
+    // Groups are native checkboxes; the orchestrator is on and disabled.
+    check((await page.locator(`${T('new-run-role-root')}`).isDisabled()) && (await page.locator(T('new-run-role-root')).isChecked()), 'W the orchestrator checkbox is checked and disabled')
+    const info = await page.evaluate(async (id) => {
+      const p = (await window.orgai.projects.list()).find((x) => x.id === id)
+      const root = p.roles.find((r) => r.reportsTo === null)
+      return { groups: p.roles.filter((r) => r.reportsTo === root.id).map((r) => r.id), cap: p.maxBudgetUsd ?? null }
+    }, project.id)
+    const groupBoxes = page.locator(T('new-run-group-check'))
+    check((await groupBoxes.count()) === info.groups.length, 'W one checkbox per direct report of the orchestrator', `${await groupBoxes.count()} vs ${info.groups.length}`)
+    // The limit: higher than the project's own is refused with the reason; empty means the project default.
+    const limit = page.locator(T('new-run-limit'))
+    const text1 = `${IDLE_MARK} who and limit`
+    await page.locator('.composer textarea').fill(text1)
+    if (info.cap !== null) {
+      await limit.fill(String(info.cap + 1))
+      check((await page.locator(T('new-run-limit-error')).count()) === 1, 'W a limit above the project limit shows its reason')
+      await page.locator(T('new-run-start')).click()
+      await page.locator(T('composer-error')).waitFor({ state: 'visible', timeout: t(5000) })
+      check((await runsOf()).length === before && (await page.locator('.composer textarea').inputValue()) === text1, 'W a refused limit sends nothing and keeps the draft')
+    }
+    await limit.fill('0')
+    check((await page.locator(T('new-run-limit-error')).count()) === 1, 'W a limit of 0 is refused')
+    await limit.fill('0.75')
+    check((await page.locator(T('new-run-limit-error')).count()) === 0, 'W 0.75 is accepted')
+    if (info.groups.length > 0) {
+      await groupBoxes.first().uncheck()
+      check((await page.locator(T('new-run-group')).first().getAttribute('data-on')) === 'false', 'W unchecking a group marks it off')
+    }
+    await page.locator(T('new-run-start')).click()
+    const run = await newestRunAfter(before)
+    check(!!run, 'W Start from the aside creates a run')
+    if (run) {
+      check(run.runBudgetUsd === 0.75, 'W the run records its own limit', String(run.runBudgetUsd))
+      if (info.groups.length > 0) check(JSON.stringify(run.excludedRoleIds) === JSON.stringify([info.groups[0]]), 'W the run records the group left out', JSON.stringify(run.excludedRoleIds))
+      await waitStatus(run.id, ['idle']).catch(() => {})
+      await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
+    }
+    // The next draft starts clean again.
+    await page.keyboard.press('Control+t')
+    await page.locator(T('new-run-limit')).waitFor()
+    check((await page.locator(T('new-run-limit')).inputValue()) === '', 'W the next draft has no limit and every group on')
+    // One column (a 1024 window at 150% zoom is about 680 CSS px wide): the composer keeps its own Start and the aside has none.
+    await mainSize(1024, 640)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('#/run/'))?.webContents.setZoomFactor(1.5))
+    await sleep(500)
+    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(T('new-run-start')).count()) === 0, 'W in one column the composer keeps the one Start')
+    check(/^Start$/.test(await text(page, '.composer .btn.primary')), 'W the one-column Start reads "Start"')
+    check((await page.locator(T('new-run-who')).count()) === 1 && (await page.locator(`.composer ${T('new-run-who')}`).count()) === 0, 'W in one column the aside sits after the settings, outside .composer')
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('#/run/'))?.webContents.setZoomFactor(1))
+    await sleep(300)
+    await mainSize(1600, 1000)
   })
 
   // ---------- V. sizes x themes ----------
@@ -282,7 +444,7 @@ try {
           await page.locator(T(trigger)).click()
           await page.locator(T(picker)).waitFor({ state: 'visible' })
           // Measure the panel with its content: the model list loads after the panel opens.
-          await page.locator(`${T(picker)} input[type=radio]`).first().waitFor({ timeout: 15_000 })
+          await page.locator(`${T(picker)} [data-testid$=-choice]`).first().waitFor({ timeout: t(15_000) })
           await sleep(300)
           const box = await page.locator(T(picker)).boundingBox()
           const vp = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))
@@ -303,7 +465,7 @@ try {
     const before = (await runsOf()).length
     // Model by mouse.
     await pickStartModel('claude-sonnet-5-5', gatewayA)
-    check((await text(page, T('run-model-current'))).includes('claude-sonnet-5-5'), '2 Model chip shows the picked model', await text(page, T('run-model-current')))
+    check((await text(page, T('run-model-current'))).includes('Claude Sonnet 5.5'), '2 Model chip shows the picked model', await text(page, T('run-model-current')))
     check((await page.locator(T('run-model-change')).getAttribute('data-default')) === 'false', '2 a picked model is data-default=false')
     // Effort by keyboard: Enter opens, the radio takes Space, Escape closes and returns focus to the chip.
     await page.locator(T('run-effort-change')).focus()
@@ -319,9 +481,8 @@ try {
     await page.keyboard.press('Enter')
     await page.locator(T('run-permission-picker')).waitFor({ state: 'visible' })
     await focusInside(`${T('run-permission-choice')}[value=plan]`)
+    // Space on a focused option applies it (a native button), no apply step.
     await page.keyboard.press('Space')
-    await focusInside(T('run-permission-apply'))
-    await page.keyboard.press('Enter')
     await page.locator(T('run-permission-picker')).waitFor({ state: 'hidden' })
     check((await text(page, T('run-permission-current'))) === MODE_NAME.plan, '2 narrowing to Plan only applies without a confirmation', await text(page, T('run-permission-current')))
     check((await page.locator(T('run-permission-confirm')).count()) === 0, '2 no confirmation for a narrowing mode')
@@ -349,14 +510,15 @@ try {
     check(JSON.stringify(rec.transcript).includes('Mock root model: claude-sonnet-5-5'), '2 the mock root ran on the picked model', JSON.stringify(rec.transcript.map((t) => t.block?.text).filter(Boolean)).slice(0, 200))
 
     // The live row (the same page, now showing the run).
-    await page.locator(T('run-meta')).waitFor({ timeout: 15_000 })
+    await page.locator(T('run-meta')).waitFor({ timeout: t(15_000) })
     await sleep(500)
     check((await page.locator(LIVE_ROW).count()) === 1, '2 (live row) the live composer has the settings row')
     check(((await page.locator(T('live-model-change')).getAttribute('title').catch(() => '')) ?? '').includes('claude-sonnet-5-5'), '2 (live row) the live model chip shows the picked model')
     check((await text(page, T('run-effort-readonly'))).includes('Medium'), '2 (live row) run-effort-readonly says Medium', await text(page, T('run-effort-readonly')))
     check((await text(page, T('run-permission-current'))) === MODE_NAME.plan, '2 (live row) the live permission chip says Plan only', await text(page, T('run-permission-current')))
     check((await text(page, T('run-goal-readonly'))).includes('Faster'), '2 (live row) run-goal-readonly says Faster', await text(page, T('run-goal-readonly')))
-    check((await page.locator(`${T('run-meta-permission')}[data-mode=plan]`).count()) === 1, '2 (live row) RunMeta shows run-meta-permission[data-mode=plan]')
+    // RunMeta omits the mode chip while the composer's settings row shows it, so the row carries the mode.
+    check((await text(page, T('run-permission-current'))) === 'Plan' && (await page.locator(LIVE_ROW).count()) === 1, '2 (live row) the composer settings row shows Plan (RunMeta omits the mode chip there)')
     await shot('live-after-start')
     // The next draft starts from the defaults again.
     await page.keyboard.press('Control+t')
@@ -381,11 +543,11 @@ try {
     const removed = await page.evaluate((id) => window.orgai.connections.removeProxy(id).then(() => 'ok', (e) => String(e.message ?? e)), gatewayB)
     check(removed === 'ok', '3 the spare gateway was removed so main will refuse its model', removed)
     await page.locator('.composer .btn.primary').click()
-    await page.locator(T('composer-error')).waitFor({ state: 'visible', timeout: 10_000 })
+    await page.locator(T('composer-error')).waitFor({ state: 'visible', timeout: t(10_000) })
     const err = await text(page, T('composer-error'))
     check(err.length > 0 && /model|connection/i.test(err), '3 composer-error shows main\'s refusal', err)
     check((await page.locator('.composer textarea').inputValue()) === draft, '3 the textarea keeps the draft')
-    check((await text(page, T('run-model-current'))).includes('claude-haiku-4-5-20251001'), '3 the Model chip keeps the pick', await text(page, T('run-model-current')))
+    check((await text(page, T('run-model-current'))).includes('Claude Haiku 4.5'), '3 the Model chip keeps the pick', await text(page, T('run-model-current')))
     check((await text(page, T('run-effort-current'))) === 'Low' && (await text(page, T('run-permission-current'))) === MODE_NAME.plan, '3 the Effort and Permission chips keep their picks')
     check((await runsOf()).length === before && (await page.locator('.new-run').count()) === 1, '3 no run was created and the page stayed on the draft')
     await shot('refused')
@@ -400,6 +562,181 @@ try {
     }
   })
 
+  // ---------- P. planning: three keyboard choices, sent on start, shown as a chip on the run ----------
+  // (main) marks checks that need runtime-plan's side: runs:start accepting `planning` and RunSummary.planning.
+  await section('planning', async () => {
+    await mainSize(1600, 1000)
+    await setTheme('dark')
+    await reopen()
+    const chip = page.locator(T('run-planning-change'))
+    check((await chip.count()) === 1, 'P the Planning chip is on the team start page')
+    // Each choice by keyboard: Enter opens on the focused chip, the radios take the arrow keys, Escape closes and returns focus.
+    for (const [value, label] of [['thorough', 'Plan first'], ['approve', 'Plan first, then ask me'], ['quick', 'Quick plan']]) {
+      await chip.focus()
+      await page.keyboard.press('Enter')
+      await page.locator(T('run-planning-picker')).waitFor({ state: 'visible' })
+      await focusInside(`${T('run-planning-picker')} input[value=${value}]`)
+      await page.keyboard.press('Space')
+      // The help says what is enforced and what is only asked, and never claims more or borrows the permission mode's words.
+      const help = await text(page, T('run-planning-help'))
+      const wantHelp = {
+        thorough: 'The lead is asked to read the project first and write a detailed plan.',
+        approve: 'The lead is asked to only read until you approve its plan. Team members cannot start before that.',
+        quick: 'The lead plans as it starts working.'
+      }[value]
+      check(help === wantHelp, `P ${label}: the help line is exact`, help)
+      check(!/before any change|waits? for your approval|plan only|plan mode|no changes/i.test(help), `P ${label}: the help promises nothing more than is enforced`, help)
+      await page.keyboard.press('Escape')
+      await page.locator(T('run-planning-picker')).waitFor({ state: 'hidden' })
+      check((await text(page, T('run-planning-current'))) === label, `P keyboard picks ${label}`, await text(page, T('run-planning-current')))
+      check((await chip.getAttribute('data-default')) === (value === 'quick' ? 'true' : 'false'), `P ${label}: data-default follows the choice`)
+      check((await activeTestId(page)) === 'run-planning-change', `P Escape returns focus to the Planning chip (${label})`, await activeTestId(page))
+    }
+    check(!/plan only|plan mode/i.test(await text(page, T('new-run-planning'))), 'P the chip never says "plan only" or "plan mode"')
+    await shot('planning-quick')
+    // Switching to Ask drops a staged choice.
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=approve]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    await shot('planning-approve')
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
+    await chip.waitFor()
+    check((await text(page, T('run-planning-current'))) === 'Quick plan', 'P a choice made before switching to Ask is dropped')
+    // Start with "Plan first": the run records it and its meta line shows the chip. (main) needs runs:start `planning`.
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=thorough]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    const before = (await runsOf()).length
+    await page.locator('.composer textarea').fill(`${IDLE_MARK} planning start`)
+    await page.locator('.composer .btn.primary').click()
+    const run = await newestRunAfter(before)
+    check(!!run, 'P Start creates a run with a planning choice')
+    if (run) {
+      check(run.planning === 'thorough', 'P (main) the run records planning=thorough', String(run.planning))
+      await page.locator(T('run-meta-planning')).waitFor({ timeout: t(15_000) }).catch(() => {})
+      check((await text(page, T('run-meta-planning'))) === 'Plan first', 'P (main) RunMeta shows the "Plan first" chip', await text(page, T('run-meta-planning')))
+      await shot('planning-meta')
+      await waitStatus(run.id, ['idle', 'waiting', 'finished']).catch(() => {})
+      await page.evaluate((id) => window.orgai.runs.stop(id), run.id).catch(() => {})
+    }
+    // A quick start sends nothing and shows no chip.
+    await page.keyboard.press('Control+t')
+    await page.locator(START_ROW).waitFor()
+    const before2 = (await runsOf()).length
+    await page.locator('.composer textarea').fill(`${IDLE_MARK} quick planning start`)
+    await page.locator('.composer .btn.primary').click()
+    const quick = await newestRunAfter(before2)
+    check(!!quick && quick.planning === undefined, 'P a quick start records no planning', String(quick?.planning))
+    check((await page.locator(T('run-meta-planning')).count()) === 0, 'P a quick run shows no planning chip')
+    if (quick) await page.evaluate((id) => window.orgai.runs.stop(id), quick.id).catch(() => {})
+
+    // "Plan first, then ask me": the mock's [mock:compact] turn calls set_plan (a goal and two steps), so main asks the
+    // plan on the ordinary question card. Checked: line by line, heading weight, the group's name and description, keyboard.
+    await page.keyboard.press('Control+t')
+    await page.locator(START_ROW).waitFor()
+    await chip.focus()
+    await page.keyboard.press('Enter')
+    await focusInside(`${T('run-planning-picker')} input[value=approve]`)
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Escape')
+    const before3 = (await runsOf()).length
+    await page.locator('.composer textarea').fill('[mock:compact] approve the plan')
+    await page.locator('.composer .btn.primary').click()
+    const planned = await newestRunAfter(before3)
+    check(!!planned && planned.planning === 'approve', 'P (main) a "Plan first, then ask me" start records planning=approve', String(planned?.planning))
+    const card = page.locator('.decision-card.kind-question')
+    await card.waitFor({ timeout: t(20_000) })
+    const full = card.locator(T('question-full'))
+    check((await full.count()) === 1 && (await full.getAttribute('data-multiline')) === 'true', 'P the plan approval card shows its whole question as a multi-line block')
+    const shape = await page.evaluate(() => {
+      const f = document.querySelector('[data-testid=question-full]')
+      const head = f?.querySelector('.question-full-head')
+      const rest = f?.querySelector('.question-full-rest')
+      const group = document.querySelector('.decision-card.kind-question .question-options')
+      const labelOf = group?.getAttribute('aria-label') ?? ''
+      const described = document.getElementById(group?.getAttribute('aria-describedby') ?? '')
+      const lh = rest ? parseFloat(getComputedStyle(rest).lineHeight) || 16 : 16
+      return {
+        headWeight: head ? Number(getComputedStyle(head).fontWeight) : 0,
+        restWeight: rest ? Number(getComputedStyle(rest).fontWeight) : 0,
+        whiteSpace: rest ? getComputedStyle(rest).whiteSpace : '',
+        restLines: rest ? Math.round(rest.getBoundingClientRect().height / lh) : 0,
+        label: labelOf,
+        describedByFull: described === f,
+        text: rest?.textContent ?? '',
+        headText: head?.textContent ?? ''
+      }
+    })
+    check(shape.whiteSpace === 'pre-line' && shape.restLines >= 4, 'P the goal and each step render on their own lines', JSON.stringify(shape))
+    check(shape.headWeight > shape.restWeight, 'P the first line is heading weight and the rest normal weight', `${shape.headWeight} vs ${shape.restWeight}`)
+    check(/Goal: Read the whole project/.test(shape.text) && /1\. Read everything/.test(shape.text) && /2\. Change it/.test(shape.text), 'P the block holds the goal and both steps', shape.text)
+    check(shape.label === shape.headText && shape.label.length > 0 && shape.label.length <= 120 && shape.describedByFull, 'P the radio group is named by the first line and described by the full text', JSON.stringify({ label: shape.label, d: shape.describedByFull }))
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await sleep(400)
+      await shot(`plan-approval-${theme}-1600`)
+    }
+    await mainSize(1024, 640)
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await sleep(400)
+      await shot(`plan-approval-${theme}-1024`)
+    }
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'P the approval card causes no horizontal overflow at 1024x640')
+    // In the compact tray the plan sits behind Details: it must open from there, by keyboard, and be scrollable.
+    const details = card.locator('.decision-details')
+    if (await details.isVisible().catch(() => false)) {
+      check(!(await full.isVisible()), 'P compact: the plan block is folded until Details is opened')
+      await details.focus()
+      await page.keyboard.press('Enter')
+      await full.waitFor({ state: 'visible', timeout: t(3000) }).catch(() => {})
+      check(await full.isVisible(), 'P compact: Details by keyboard shows the plan block')
+      await shot('plan-approval-details-1024')
+    } else {
+      check(await full.isVisible(), 'P the plan block is visible at 1024x640 without Details')
+    }
+    // Keyboard only: "Ask for changes" with a note first (the radio, Tab to the note, Ctrl+Enter), then "Approve".
+    const choose = async (label, note) => {
+      const ok = await page.evaluate((l) => {
+        const lab = [...document.querySelectorAll('.decision-card.kind-question .question-option')].find((x) => x.querySelector('.question-label')?.textContent === l)
+        const input = lab?.querySelector('input')
+        input?.focus()
+        return document.activeElement === input
+      }, label)
+      check(ok, `P keyboard: the "${label}" radio takes focus`)
+      await page.keyboard.press('Space')
+      if (note) {
+        await page.keyboard.press('Tab')
+        check((await page.evaluate(() => document.activeElement?.tagName)) === 'TEXTAREA', `P keyboard: Tab from "${label}" reaches the note field`)
+        await page.keyboard.type(note)
+      } else {
+        await page.keyboard.press('Tab')
+      }
+      await page.keyboard.press('Control+Enter')
+    }
+    await choose('Ask for changes', 'Add a step to run the tests')
+    await page.waitForFunction(() => !document.querySelector('[data-testid=question-full][data-multiline=true]') || /tests/i.test(document.body.innerText), null, { timeout: t(15_000) }).catch(() => {})
+    const afterChanges = planned ? await getRun(planned.id) : undefined
+    check(!!afterChanges && !afterChanges.plan?.approvedAt, 'P (main) asking for changes does not approve the plan', JSON.stringify(afterChanges?.plan ?? null))
+    if (await card.locator(T('question-full')).count()) {
+      await choose('Approve')
+      if (planned) await page.waitForFunction(async (id) => !!(await window.orgai.runs.get(id))?.plan?.approvedAt, planned.id, { timeout: t(8000), polling: 200 }).catch(() => {})
+    }
+    if (planned) {
+      const done = await getRun(planned.id)
+      check(!!done?.plan?.approvedAt, 'P (main) Approve by keyboard approves the plan', JSON.stringify(done?.plan ?? null))
+      log(`plan run after the card: status ${done?.summary.status}, approvedAt ${done?.plan?.approvedAt ?? 'none'}`)
+      await page.evaluate((id) => window.orgai.runs.stop(id), planned.id).catch(() => {})
+    }
+    await mainSize(1600, 1000)
+    await setTheme('dark')
+  })
+
   // ---------- 9. keyboard pass at 1024x640 ----------
   await section('keyboard', async () => {
     await mainSize(1024, 640)
@@ -408,23 +745,27 @@ try {
     const before = (await runsOf()).length
     await page.locator('[data-testid=new-run-mode] input:checked').focus()
     const stops = []
-    for (let i = 0; i < 6; i++) {
+    // The textarea and Attach come first, then (two columns) the aside's group checkboxes and "Save as a schedule instead"
+    // (the one Start is off with an empty draft), then the setting tiles Model, Effort, Asking you, Goal and the limit.
+    for (let i = 0; i < 13; i++) {
       await page.keyboard.press('Tab')
       stops.push(await activeTestId(page))
     }
-    check(JSON.stringify(stops) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-goal-change', 'Attach images', 'TEXTAREA']), '9 Tab order after Team|Ask is Model, Effort, Permission, Goal, Attach, textarea', stops.join(' > '))
-    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-goal-change', 'run-goal-picker']]) {
+    const tiles = stops.filter((s) => /^run-(model|effort|permission|planning|goal)-change$/.test(s))
+    check(stops[0] === 'TEXTAREA' && stops.includes('Attach images') && JSON.stringify(tiles) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '9 Tab order after Team|Ask is the textarea, Attach, then the setting tiles Model, Effort, Asking you, Planning, Goal', stops.join(' > '))
+    check(stops.includes('new-run-limit'), '9 the spending limit field is a tab stop after the tiles', stops.join(' > '))
+    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-planning-change', 'run-planning-picker'], ['run-goal-change', 'run-goal-picker']]) {
       await page.locator(T(trigger)).focus()
       await page.keyboard.press('Enter')
       await page.locator(T(picker)).waitFor({ state: 'visible' })
       // The shared Popover moves focus into the panel on the very first open too: to the checked radio when there is one
       // (permission: the project's mode), else the first control (effort / goal with nothing checked: the first radio;
       // the model picker keeps focusing its search box).
-      await page.waitForFunction((p) => !!document.querySelector(`[data-testid=${p}]`)?.contains(document.activeElement), picker, { timeout: 3000 }).catch(() => {})
+      await page.waitForFunction((p) => !!document.querySelector(`[data-testid=${p}]`)?.contains(document.activeElement), picker, { timeout: t(3000) }).catch(() => {})
       const where = await page.evaluate((p) => {
         const panel = document.querySelector(`[data-testid=${p}]`)
         const el = document.activeElement
-        return { inside: !!panel?.contains(el), id: el?.getAttribute('data-testid') ?? el?.tagName, checked: el?.matches?.('input[type=radio]') ? el.checked : null, type: el?.getAttribute?.('type') ?? '' }
+        return { inside: !!panel?.contains(el), id: el?.getAttribute('data-testid') ?? el?.tagName, checked: el?.matches?.('input[type=radio]') ? el.checked : el?.getAttribute?.('aria-checked') === 'true' ? true : null, type: el?.getAttribute?.('type') ?? '' }
       }, picker)
       check(where.inside, `9 opening ${picker} with Enter moves focus inside it`, JSON.stringify(where))
       if (picker === 'run-model-picker') check(where.id === 'run-model-search', '9 the model picker focuses its search box', where.id)
@@ -439,7 +780,7 @@ try {
     const run = await newestRunAfter(before)
     check(!!run, '9 Enter in the textarea starts the run')
     if (run) {
-      await page.locator(T('run-meta')).waitFor({ timeout: 15_000 })
+      await page.locator(T('run-meta')).waitFor({ timeout: t(15_000) })
       await sleep(600)
       const focus = await page.evaluate(() => {
         const el = document.activeElement
@@ -460,21 +801,45 @@ try {
   await section('mid-run-narrowing', async () => {
     const run = await startViaApi(`${IDLE_MARK} narrowing`)
     const v = await openRunWindow(run, [1024, 640])
-    await v.locator(LIVE_ROW).waitFor({ timeout: 10_000 })
+    await v.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
     check(true, '5 (live row) the live composer has the settings row')
     check((await text(v, T('run-permission-current'))) === MODE_NAME.default, '5 (live row) the live chip starts at the project mode', await text(v, T('run-permission-current')))
+    const rowBefore = await rowGeometry(v)
     await chooseMode(v, 'plan')
-    await v.waitForFunction(() => /Permission mode is now Plan only\./.test(document.querySelector('[data-testid=run-permission-note]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => {})
-    check((await text(v, T('run-permission-note'))) === 'Permission mode is now Plan only.' || (await text(v, T('run-permission-note'))).startsWith('Permission mode is now Plan only.'), '5 (merged mock) run-permission-note says "Permission mode is now Plan only."', await text(v, T('run-permission-note')))
+    await waitStatusText(v, /Permission mode is now Plan only\./)
+    // A success is said in the polite status region and leaves no line behind (it used to stay as run-permission-note).
+    check((await statusText(v)).startsWith('Permission mode is now Plan only.'), '5 (merged mock) the status region says "Permission mode is now Plan only."', await statusText(v))
+    check((await v.locator(T('run-permission-note')).count()) === 0, '5 a successful change leaves no persistent note line')
+    // The status line is set inside onChoose; the picker closes in the same handler right after the await, so one more task
+    // later (macOS CI 2026-12-08 sampled it in between). Wait for the close; a picker that stays open still fails.
+    check(await v.locator(T('run-permission-picker')).waitFor({ state: 'hidden', timeout: t(5000) }).then(() => true, () => false), '5 the picker closes after one click')
+    check((await activeTestId(v)) === 'run-permission-change', '5 focus returns to the permission chip', await activeTestId(v))
+    check((await v.locator(T('run-permission-apply')).count()) === 0 && (await v.locator(T('run-permission-cancel')).count()) === 0, '5 there is no apply or cancel button')
+    check((await text(v, T('run-permission-current'))).split(/\s+/).length === 1, '5 the chip value is one word', await text(v, T('run-permission-current')))
+    const full = (await v.locator(T('run-permission-change')).getAttribute('title')) ?? ''
+    const ariaName = (await v.locator(T('run-permission-change')).getAttribute('aria-label')) ?? ''
+    check(full.includes(MODE_TITLE.plan) && ariaName.includes(MODE_TITLE.plan), '5 the full title stays in the chip title and accessible name', `${full} | ${ariaName}`)
+    // The row after the change is the row after a remount: same height, same chip offsets, nothing but chips in the flow.
+    const rowAfter = await rowGeometry(v)
+    await sleep(400)
+    check(rowBefore.height === rowAfter.height && rowAfter.noteBlock === 0, '5 (a) the settings row keeps its height after a permission change', `${rowBefore.height} -> ${rowAfter.height}`)
+    check(!(await v.evaluate(() => [...document.querySelector('[data-testid=run-settings][data-surface=live]').children].some((c) => c.matches('dialog, [role=status], p, .run-settings-note')))), '5 (a) the row holds only chips: no status region, dialog or note in its flex layout')
     const rec = await getRun(run.id)
     check(rec.summary.permissionMode === 'plan' && rec.summary.permissionModeChosen === true, '5 (merged mock) runs.get permissionMode is plan', `${rec.summary.permissionMode}`)
     const logs = rec.logs.map((l) => l.message)
     const i = logs.findIndex((m) => m === 'Mock session permission mode: plan.')
     check(i >= 0 && logs.slice(i + 1).some((m) => /^Permission mode set to .+ for this run\.$/.test(m)), '5 (merged mock) the mock logs its mode, then "Permission mode set to <label> for this run."', logs.filter((m) => /ermission/.test(m)).join(' | '))
     check((await text(v, T('run-permission-current'))) === MODE_NAME.plan, '5 (merged mock) the chip shows Plan only', await text(v, T('run-permission-current')))
-    check((await v.locator(`${T('run-meta-permission')}[data-mode=plan]`).count()) === 1, '5 (merged mock) RunMeta shows run-meta-permission[data-mode=plan]')
+    check((await text(v, `${LIVE_ROW} ${T('run-permission-current')}`)) === 'Plan', '5 (merged mock) the composer settings row shows Plan (RunMeta omits the mode chip there)')
     check(await v.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '5 (live row) the live window has no horizontal overflow at 1024x640')
     await v.screenshot({ path: 'e2e/shots/run-start-live-narrowed-1024.png' })
+    // (a) reopen the run (a fresh mount of the row) and compare: same height, same chip offsets.
+    const reopened = await openRunWindow(run, [1024, 640])
+    await reopened.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
+    await sleep(500)
+    const rowRemount = await rowGeometry(reopened)
+    check(rowAfter.height === rowRemount.height && JSON.stringify(rowAfter.chips) === JSON.stringify(rowRemount.chips), '5 (a) after a permission change the row has the height and chip offsets of the same row after reopening the run', `${JSON.stringify(rowAfter)} vs ${JSON.stringify(rowRemount)}`)
+    await reopened.screenshot({ path: 'e2e/shots/run-start-live-reopened-1024.png' })
     await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
   })
 
@@ -482,9 +847,33 @@ try {
   await section('mid-run-widening', async () => {
     const run = await startViaApi(`${IDLE_MARK} widening`)
     const v = await openRunWindow(run)
-    await v.locator(LIVE_ROW).waitFor({ timeout: 10_000 })
-    await chooseMode(v, 'acceptEdits')
+    await v.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
+    // (b) arrowing through the options only moves focus: no change, no dialog, the picker stays open.
+    await v.locator(T('run-permission-change')).click()
+    await v.locator(T('run-permission-picker')).waitFor({ state: 'visible' })
+    await focusInside(`${T('run-permission-choice')}[aria-checked=true]`, v)
+    const seen = []
+    for (let i = 0; i < 6; i++) {
+      await v.keyboard.press('ArrowDown')
+      seen.push(await v.evaluate(() => document.activeElement?.getAttribute('value')))
+    }
+    check(new Set(seen).size >= 4, '6 (b) the arrow keys step focus through the options', seen.join(','))
+    check((await v.locator(T('run-permission-confirm')).count()) === 0 && (await v.locator(T('run-permission-picker')).isVisible()), '6 (b) arrowing opens no confirmation and keeps the picker open')
+    check((await text(v, T('run-permission-current'))) === MODE_NAME.default && (await getRun(run.id)).summary.permissionMode === 'default', '6 (b) arrowing changes nothing (chip and runs.get keep the mode)')
+    check((await v.locator(`${T('run-permission-choice')}[aria-checked=true]`).count()) === 1, '6 (b) exactly one option is marked current')
+    await v.keyboard.press('Escape')
+    await v.locator(T('run-permission-picker')).waitFor({ state: 'hidden' })
+    check((await text(v, T('run-permission-current'))) === MODE_NAME.default, '6 (b) Escape closes without a change')
+    // (d) a widening click opens exactly one confirmation, even when activated twice in one task.
+    await v.locator(T('run-permission-change')).click()
+    await v.locator(T('run-permission-picker')).waitFor({ state: 'visible' })
+    await v.locator(`${T('run-permission-choice')}[value="acceptEdits"]`).evaluate((b) => {
+      b.click()
+      b.click()
+    })
     await v.locator(T('run-permission-confirm')).waitFor({ state: 'visible' })
+    await sleep(300)
+    check((await v.locator(T('run-permission-confirm')).count()) === 1, '6 (d) a widening click opens exactly one confirmation', String(await v.locator(T('run-permission-confirm')).count()))
     check(true, '6 (live row) widening a live run asks for confirmation')
     await v.getByRole('button', { name: 'Keep current mode', exact: true }).click()
     await v.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
@@ -494,8 +883,9 @@ try {
     check((await activeTestId(v)) === 'run-permission-change', '6 (live row) cancel returns focus to the permission chip', await activeTestId(v))
     await chooseMode(v, 'acceptEdits')
     await v.locator(T('run-permission-confirm')).click()
-    await v.waitForFunction(() => /Permission mode is now Auto-accept edits\./.test(document.querySelector('[data-testid=run-permission-note]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => {})
-    check((await text(v, T('run-permission-note'))).startsWith('Permission mode is now Auto-accept edits.'), '6 (merged mock) confirming applies the wider mode', await text(v, T('run-permission-note')))
+    const acceptNote = `Permission mode is now ${MODE_TITLE.acceptEdits}.`
+    await waitStatusText(v, new RegExp(acceptNote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    check((await statusText(v)).startsWith(acceptNote), '6 (merged mock) confirming applies the wider mode', await statusText(v))
     check((await getRun(run.id)).summary.permissionMode === 'acceptEdits', '6 (merged mock) runs.get permissionMode is acceptEdits')
     check((await v.locator(T('run-permission-change')).getAttribute('data-tone')) === 'warning', '6 (merged mock) a permissive live mode shows data-tone=warning')
     await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
@@ -507,18 +897,19 @@ try {
     await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
     await waitStatus(run.id, ['finished'])
     const v = await openRunWindow(run)
-    await v.locator(LIVE_ROW).waitFor({ timeout: 10_000 })
+    await v.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
     check(!/Next message:/.test(await text(v, T('run-permission-change'))), '7 (live row) an ended run with no pending choice shows its mode without a "Next message:" prefix', await text(v, T('run-permission-change')))
     await chooseMode(v, 'plan')
-    await v.waitForFunction(() => /applies from your next message/.test(document.querySelector('[data-testid=run-permission-note]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => {})
-    check((await text(v, T('run-permission-note'))).includes('Plan only applies from your next message.'), '7 (live row) run-permission-note says "Plan only applies from your next message."', await text(v, T('run-permission-note')))
-    check(/^Permission:\s*Next message:/.test(await text(v, T('run-permission-change'))) &&(await text(v, T('run-permission-current'))) === MODE_NAME.plan, '7 (live row) a saved choice reads "Permission: Next message: Plan only"', await text(v, T('run-permission-change')))
+    await waitStatusText(v, /applies from your next message/)
+    check((await statusText(v)).includes('Plan only applies from your next message.'), '7 (live row) the status region says "Plan only applies from your next message."', await statusText(v))
+    check((await v.locator(T('run-permission-note')).count()) === 0, '7 a saved choice leaves no persistent note line')
+    check(/^Permission:\s*Next message:/.test(await text(v, T('run-permission-change'))) &&(await text(v, T('run-permission-current'))) === MODE_NAME.plan, '7 (live row) a saved choice reads "Permission: Next message: Plan"', await text(v, T('run-permission-change')))
     const rec = await getRun(run.id)
     check(rec.summary.permissionMode === 'plan' && rec.summary.permissionModeChosen === true, '7 runs.get permissionMode is plan and permissionModeChosen is true', `${rec.summary.permissionMode} ${rec.summary.permissionModeChosen}`)
     // The next message carries it.
     await v.locator('.composer textarea').fill(`${IDLE_MARK} continue in plan mode`)
     await v.locator('.composer textarea').press('Enter')
-    await page.waitForFunction(async (id) => (await window.orgai.runs.listLive()).some((r) => r.resumedFrom === id), run.id, { timeout: 20_000 }).catch(() => {})
+    await page.waitForFunction(async (id) => (await window.orgai.runs.listLive()).some((r) => r.resumedFrom === id), run.id, { timeout: t(20_000) }).catch(() => {})
     const successor = await page.evaluate(async (id) => (await window.orgai.runs.listLive()).find((r) => r.resumedFrom === id), run.id)
     check(successor?.permissionMode === 'plan' && successor?.permissionModeChosen === true, '7 the continuation starts in the saved mode', JSON.stringify({ m: successor?.permissionMode, c: successor?.permissionModeChosen }))
     if (successor) await page.evaluate((id) => window.orgai.runs.stop(id), successor.id)
@@ -528,11 +919,11 @@ try {
   await section('mock-markers', async () => {
     const refuse = await startViaApi(`[mock:mode-refuse] ${IDLE_MARK}`)
     let v = await openRunWindow(refuse)
-    await v.locator(LIVE_ROW).waitFor({ timeout: 10_000 })
+    await v.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
     await chooseMode(v, 'plan')
     // A provider refusal arrives either thrown (run-permission-error) or as a refused result (run-permission-note).
     const refusalSel = `${T('run-permission-error')}, ${T('run-permission-note')}`
-    await v.locator(refusalSel).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    await v.locator(refusalSel).first().waitFor({ state: 'visible', timeout: t(8000) }).catch(() => {})
     const refusal = await text(v, refusalSel)
     check(refusal.includes('This provider applies a new permission mode from the next session.') || refusal.includes('The session could not change its permission mode now.'), "8 (merged mock) [mock:mode-refuse] shows main's refusal (the mock's sentence or the fixed one) in run-permission-error", refusal)
     check((await text(v, T('run-permission-current'))) === MODE_NAME.default && (await getRun(refuse.id)).summary.permissionMode === 'default', '8 (merged mock) a refused change keeps the old mode on the chip and in runs.get')
@@ -541,10 +932,10 @@ try {
 
     const unchanged = await startViaApi(`[mock:mode-reports-unchanged] ${IDLE_MARK}`)
     v = await openRunWindow(unchanged)
-    await v.locator(LIVE_ROW).waitFor({ timeout: 10_000 })
+    await v.locator(LIVE_ROW).waitFor({ timeout: t(10_000) })
     await chooseMode(v, 'plan')
-    await v.waitForFunction(() => /keeps? the earlier mode until (they|it) finish/.test(document.querySelector('[data-testid=run-permission-note]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => {})
-    check(/keeps? the earlier mode until (they|it) finish/.test(await text(v, T('run-permission-note'))),'8 (merged mock) [mock:mode-reports-unchanged] says running reports keep the earlier mode', await text(v, T('run-permission-note')))
+    await waitStatusText(v, /keeps? the earlier mode until (they|it) finish/)
+    check(/keeps? the earlier mode until (they|it) finish/.test(await statusText(v)), '8 (merged mock) [mock:mode-reports-unchanged] says (status region) running reports keep the earlier mode', await statusText(v))
     await page.evaluate((id) => window.orgai.runs.stop(id), unchanged.id)
   })
 
@@ -557,15 +948,14 @@ try {
     const icons = await page.locator(`${T('run-permission-picker')} .run-permission-option[data-tone] ${T('run-permission-option-icon')} svg[aria-hidden=true]`).count()
     const danger = await page.locator(`${T('run-permission-picker')} .run-permission-option[data-tone=danger]`).count()
     check(permissive === 3 && icons === permissive && danger === 1, '10 every permissive mode in the list carries a hidden icon (not colour alone) and only Bypass is danger', `${icons}/${permissive}, danger ${danger}`)
-    await page.locator(`${T('run-permission-choice')}[value="bypassPermissions"]`).check()
     // Two activations in one task (a double click, Enter twice): a real second click would land on the opened dialog.
-    await page.locator(T('run-permission-apply')).evaluate((b) => {
+    await page.locator(`${T('run-permission-choice')}[value="bypassPermissions"]`).evaluate((b) => {
       b.click()
       b.click()
     })
-    await page.locator(T('run-permission-confirm')).waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator(T('run-permission-confirm')).waitFor({ state: 'visible', timeout: t(5000) })
     await sleep(300)
-    check((await page.locator(T('run-permission-confirm')).count()) === 1 && (await page.locator('dialog[open], [role=dialog][aria-modal=true]').count()) <= 1, '10 a double click on "Use this mode" opens one confirmation', String(await page.locator(T('run-permission-confirm')).count()))
+    check((await page.locator(T('run-permission-confirm')).count()) === 1 && (await page.locator('dialog[open], [role=dialog][aria-modal=true]').count()) <= 1, '10 a double click on a widening option opens one confirmation', String(await page.locator(T('run-permission-confirm')).count()))
     await page.getByRole('button', { name: 'Keep current mode', exact: true }).click()
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
 
@@ -574,10 +964,81 @@ try {
     await page.evaluate((id) => window.orgai.runs.stop(id), ended.id)
     await waitStatus(ended.id, ['finished'])
     const ev = await openRunWindow(ended)
-    await ev.locator(T('run-meta-permission')).waitFor({ timeout: 10_000 })
-    check(/^Next message:\s*Plan only/.test(await text(ev, T('run-meta-permission'))) && (await ev.locator(T('run-meta-permission')).getAttribute('data-next')) === 'true', '10 an ended run\'s RunMeta reads "Next message: Plan only", like the chip', await text(ev, T('run-meta-permission')))
+    // The permission chip never folds into the "more" menu: it is visible (icon at least) at the run window's default width.
+    // RunMeta omits the mode while the composer's settings row shows it, so the composer chip carries "Next message: Plan only".
+    await ev.locator(T('run-permission-current')).waitFor({ state: 'visible', timeout: t(10_000) })
+    const permChip = await text(ev, `${LIVE_ROW} ${T('run-permission-current')}`)
+    const permRow = await text(ev, LIVE_ROW)
+    check(permChip === 'Plan' && /Next message:\s*Plan/.test(permRow), '10 an ended run\'s composer chip reads "Next message: Plan"', permRow.slice(0, 200))
 
     await page.evaluate((id) => window.orgai.runs.stop(id), ended.id).catch(() => {})
+  })
+
+  // 11. the conversation dock is never hidden by the window size alone: a fresh profile shows the composer and the settings row
+  // at the smallest window, an explicit Hide hides them, the Conversation button restores them, and the choice survives a reload.
+  await section('dock-default', async () => {
+    const KEY = 'orgai.sidePanel.run'
+    const info = (p) =>
+      p.evaluate(() => {
+        const rect = (sel) => {
+          const b = document.querySelector(sel)?.getBoundingClientRect()
+          return b && { w: Math.round(b.width), h: Math.round(b.height), t: Math.round(b.top), b: Math.round(b.bottom) }
+        }
+        const body = document.querySelector('.run-body')
+        const visible = (sel) => { const el = document.querySelector(sel); return !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' }
+        return {
+          dock: body?.getAttribute('data-dock'),
+          bodyW: body?.clientWidth,
+          frame: rect('.canvas-frame'),
+          composer: rect('.live-composer-region'),
+          textarea: visible('.composer textarea'),
+          row: visible('[data-testid=run-settings][data-surface=live]'),
+          button: visible('[data-testid=dock-show]'),
+          overflow: document.documentElement.scrollWidth > innerWidth || (body ? body.scrollWidth > body.clientWidth + 1 : false)
+        }
+      })
+    const expectShown = (i, tag) => {
+      check(i.textarea && i.row, `11 ${tag}: the composer and the settings row are on screen without a click`, JSON.stringify(i))
+      check(!i.overflow, `11 ${tag}: no horizontal overflow`)
+      check(!!i.frame && i.frame.w >= 480 && i.frame.h >= 250 && (!i.composer || i.frame.b <= i.composer.t + 1 || i.dock === 'open'), `11 ${tag}: the canvas keeps a usable area (${i.frame?.w}x${i.frame?.h}, run view ${i.bodyW}, dock ${i.dock})`, JSON.stringify(i))
+    }
+    const run = await startViaApi(`${IDLE_MARK} dock default`)
+    // Fresh profile, smallest window, rail sidebar (run view about 968 px): the dock is open.
+    await page.evaluate((k) => { localStorage.removeItem(k); localStorage.removeItem('orgai.sidebar') }, KEY)
+    let v = await openRunWindow(run, [1024, 640])
+    await v.locator(LIVE_ROW).waitFor({ state: 'visible', timeout: t(10_000) })
+    expectShown(await info(v), 'run window 1024x640')
+    await v.screenshot({ path: 'e2e/shots/run-start-dock-default-1024.png' })
+    // The sidebar expanded leaves the run view under 900 px: the rail layout, composer under the canvas.
+    await page.evaluate(() => localStorage.setItem('orgai.sidebar', 'expanded'))
+    v = await openRunWindow(run, [1024, 640])
+    await v.locator(LIVE_ROW).waitFor({ state: 'visible', timeout: t(10_000) })
+    const narrow = await info(v)
+    check(narrow.bodyW < 900 && narrow.dock === 'rail', '11 a run view under 900 px with no saved choice is the rail layout', JSON.stringify(narrow))
+    expectShown(narrow, 'run window with the sidebar expanded')
+    check(narrow.button, '11 the toolbar Conversation button is there in the rail layout')
+    await v.screenshot({ path: 'e2e/shots/run-start-dock-rail-1024.png' })
+    check((await page.evaluate((k) => localStorage.getItem(k), KEY)) === null, '11 the window size alone saved no choice')
+    await page.evaluate(() => localStorage.removeItem('orgai.sidebar'))
+    // Explicit Hide (the default wide case): hidden, the Conversation button restores, the choice survives a reload.
+    v = await openRunWindow(run, [1600, 1000])
+    await v.locator(LIVE_ROW).waitFor({ state: 'visible', timeout: t(10_000) })
+    expectShown(await info(v), 'run window 1600x1000')
+    await v.getByRole('button', { name: /^Hide run panel/ }).click()
+    await sleep(700)
+    let h = await info(v)
+    check(h.dock === 'hidden' && !h.textarea && !h.row && h.button, '11 an explicit Hide hides the composer and the settings row and shows the Conversation button', JSON.stringify(h))
+    check((await activeTestId(v)) === 'dock-show', '11 Hide moves focus to the Conversation button', await activeTestId(v))
+    await v.reload()
+    await v.waitForSelector('.run-body', { timeout: t(20_000) })
+    await sleep(800)
+    h = await info(v)
+    check(h.dock === 'hidden' && !h.textarea && h.button, '11 the hidden choice survives a reload', JSON.stringify(h))
+    await v.locator(T('dock-show')).click()
+    await v.locator(LIVE_ROW).waitFor({ state: 'visible', timeout: t(5000) })
+    expectShown(await info(v), 'after the Conversation button')
+    await page.evaluate((k) => localStorage.removeItem(k), KEY)
+    await page.evaluate((id) => window.orgai.runs.stop(id), run.id)
   })
 } catch (error) {
   check(false, 'run-start script completes', error.stack || String(error))
@@ -588,3 +1049,6 @@ try {
   removeFixture(repo)
 }
 finish('run-start')
+// A run left waiting on a card or a window the app could not close kept the process alive after the last check once;
+// every run above is stopped, and this watchdog (unref'd, so a clean exit is never delayed) ends the process if not.
+setTimeout(() => process.exit(process.exitCode ?? 0), 5000).unref()

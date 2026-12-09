@@ -8,16 +8,59 @@
   font-size: var(--text-body);
   line-height: var(--text-body-lh);
 }
+/* Rows never shrink: .transcript is a flex column AND the bounded scroller (the dock's tab panel), so once the feed is taller
+   than the panel every flex item may shrink to its min-height. Rows with an explicit min-height (the avatar row's 24 px) did,
+   and the text of a taller row was drawn over the next message. The panel scrolls instead. */
+.transcript > *,
+.conversation-newest > *,
+.conversation-earlier > * {
+  flex-shrink: 0;
+}
 /* Entries are not boxes by default: assistant text flows, only the user's messages and cross-run notes are bubbles. */
 .entry {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* The user's message: a right-aligned bubble with a small tail corner (board "Conversation"). */
 .entry.user {
+  align-self: flex-end;
+  max-width: min(88%, 90ch);
   background: var(--accent-soft);
-  border: 1px solid var(--accent-soft-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
   padding: var(--space-2) var(--space-3);
+}
+.entry.user .tag {
+  justify-content: flex-end;
+  margin-bottom: var(--space-0h);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+/* Assistant text: plain, --text-secondary, with a small avatar chip in the root conversation. */
+.entry.text {
+  color: var(--text-secondary);
+}
+.entry.text.has-avatar {
+  display: block;
+  position: relative;
+  padding-left: calc(var(--space-6) + var(--space-2));
+  min-height: var(--space-6);
+}
+.entry.text.has-avatar::before {
+  content: attr(data-initial);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: var(--radius-md);
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
 }
 .panel-note {
   margin: 0;
@@ -75,22 +118,33 @@
   border: 1px solid var(--border-default);
 }
 .entry.thinking {
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font-style: italic;
   font-size: var(--text-small);
   border-left: 2px solid var(--border-default);
   padding-left: var(--space-3);
 }
-/* Where a continuation starts in the merged feed: one quiet centred line. */
+/* Where a continuation starts in the merged feed: a subtle centred pill on a hairline. */
 .chain-divider {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   color: var(--text-tertiary);
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   text-align: center;
   margin: var(--space-2) 0;
+}
+.chain-divider > span:not(.sr-only) {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 80%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--space-0h) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
 }
 .chain-divider::before,
 .chain-divider::after {
@@ -112,17 +166,63 @@
   justify-content: center;
   margin: var(--space-1) 0 var(--space-2);
 }
-/* Compact one-line rows: tool calls, tool results and harness lines. */
+/* "Load earlier sessions": a quiet pill, not a button block. */
+.chain-load-earlier .btn {
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}
+/* Compact quiet rows: tool calls, tool results and harness lines. */
 .entry.tool_use,
 .entry.tool_result,
 .entry.system {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
   white-space: normal;
+}
+.entry.system .md,
+.entry.tool_use .entry-detail summary,
+.entry.tool_result .entry-detail summary {
+  font-size: var(--text-caption);
+}
+/* A non-root agent's transcript reads as a vertical timeline: a hairline down the left, a dot on each tool row. */
+.transcript.timeline {
+  gap: 0;
+  padding-left: var(--space-4);
+}
+.transcript.timeline > .entry {
+  margin-block: var(--space-1h);
+}
+.transcript.timeline > .entry.tool_use,
+.transcript.timeline > .entry.tool_result,
+.transcript.timeline > .entry.system {
+  position: relative;
+  margin-block: 0;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 1px solid var(--border-default);
+}
+.transcript.timeline > .entry.tool_use::before,
+.transcript.timeline > .entry.tool_result::before,
+.transcript.timeline > .entry.system::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--space-0h) * -1 - 1px);
+  top: calc(var(--space-1) + var(--space-1));
+  width: var(--space-1h);
+  height: var(--space-1h);
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+}
+.transcript.timeline > .entry.tool_use::before {
+  background: var(--accent);
+}
+.transcript.timeline > .entry.tool_result.error::before {
+  background: var(--danger);
 }
 .entry.tool_use > svg,
 .entry.tool_result > svg,
@@ -144,6 +244,26 @@
   white-space: nowrap;
   margin-left: var(--space-1);
   font-size: var(--text-small);
+}
+/* A knowledge write row: icon, headline (two lines at most) and "Open" stay on one line, even in the narrowest dock. */
+.knowledge-row-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.knowledge-row-head > .entry-plain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.knowledge-row-head > .knowledge-row-open {
+  flex: none;
+  margin-left: 0;
 }
 .tool-label {
   overflow-wrap: anywhere;
@@ -224,7 +344,6 @@
 }
 /* Very wide panels: keep reading lines short, left aligned. Tool rows and the composer stay full width. */
 .entry.text,
-.entry.user,
 .entry.thinking {
   max-width: 90ch;
 }
@@ -304,12 +423,14 @@
   margin: 10px 0;
 }
 .entry.system .md {
-  font-size: var(--text-small);
+  font-size: var(--text-caption);
 }
 .entry-detail summary {
+  /* 24 px tall hit area (it was 16): padding, not a negative margin, so rows never overlap. */
+  padding-block: var(--space-1);
   cursor: pointer;
   color: var(--text-tertiary);
-  font-size: var(--text-small);
+  font-size: var(--text-caption);
 }
 .entry-detail summary:hover {
   color: var(--text-secondary);
@@ -357,6 +478,10 @@
 .entry.text.streaming {
   border-left: 2px solid var(--accent);
   padding-left: var(--space-3);
+}
+/* With the avatar chip, keep its gutter (the 2px border counts toward it) so the text x matches the final entry and clears the chip. */
+.entry.text.streaming.has-avatar {
+  padding-left: calc(var(--space-6) + var(--space-2) - 2px);
 }
 
 
@@ -538,6 +663,17 @@
   color: var(--text-secondary);
 }
 
+/* The run details line (RunMeta, impl-run-header.md "Canvas drawer") between the dock's title and its tabs: one row of
+   chips; what does not fit folds into its "more" menu. Block level, so its width is the column's, never its chips'. */
+.side-run-details {
+  display: block;
+  min-width: 0;
+  padding-block: var(--space-0h);
+}
+.side-run-details > .run-meta {
+  width: 100%;
+}
+
 /* Side-panel header: name and role once, then the compact underline tabs under them. */
 .side-header.side-header-col {
   flex-direction: column;
@@ -554,8 +690,7 @@
 }
 .side-run > .side-header,
 .side-run > .agent-meta,
-.side-run > .agent-staffing,
-.side-run > .transcript-bar {
+.side-run > .agent-staffing {
   flex: none;
 }
 .side-run > .side-header {
@@ -590,13 +725,23 @@
 /* Five tabs (Transcript, Plan, Usage, Knowledge, Logs) must fit a 280 px panel without clipping the last. */
 @container (max-width: 340px) {
   .side-header .tabs-list.compact {
-    gap: var(--space-1);
+    gap: var(--space-0h);
+  }
+  .side-header .tabs-list.compact .tabs-tab {
+    font-size: var(--text-small);
+    /* Six tabs (with Agents and Files) are 18 px too wide for a 270 px dock in Inter: less padding, never a cut word. */
+    padding-inline: var(--space-0h);
   }
 }
-.transcript-bar {
-  padding: var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
+/* "Show thinking" sits at the end of the title line (it used to take a 30 px row of its own under the agent details). */
+.side-title-end {
+  margin-left: auto;
+  flex: none;
   font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+.side-title:has(.side-title-end) {
+  align-items: center;
 }
 .md .md-link-host {
   color: var(--text-secondary);

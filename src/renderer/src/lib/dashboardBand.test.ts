@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentInstance, Project, RunSummary } from '@shared/types'
 import {
-  BAND_BUDGET_FLOOR_PX,
+  BAND_BREATHING_MAX,
+  BAND_MARKS_MAX,
+  bandBreathingCount,
   BAND_MAX_DEPTH,
-  BAND_MIN_AGENT_ROWS,
-  BAND_MIN_RUNS,
-  BAND_PX,
-  BAND_SLACK_PX,
-  bandBudget,
-  bandHeightEstimate,
-  fitBandModel,
+  bandRunIds,
+  holdBandOrder,
+  planCurrentText,
+  planProgress,
+  planProgressText,
+  runMarks,
   agentRowName,
   bandAgentState,
   bandAgents,
@@ -22,7 +23,6 @@ import {
   currentStep,
   decisionsSuffix,
   doneText,
-  emptyLine,
   groupOf,
   markLines,
   moreAgentsText,
@@ -30,14 +30,12 @@ import {
   openedText,
   roleColorFor,
   treeOrder,
+  type BandModel,
   type BandRow,
   type BandRunIn
 } from './dashboardBand'
-import { statusSentence } from './dashboard'
 
-describe('bandWorkFacts (walk-3 M1: one source for the status sentence and the band)', () => {
-  const sentence = (f: ReturnType<typeof bandWorkFacts>): string =>
-    statusSentence({ workingAgents: f.workingAgents, agentRuns: f.counts.working, workingRuns: f.counts.working, openRuns: f.total, pausedRuns: 0, closedWaiting: 0 })
+describe('bandWorkFacts (walk-3 M1: one source for the greeting brief and the band)', () => {
   it('counts no working agents in a run that waits on a decision', () => {
     const runs = [
       // The root still says "Delegating" while its report waits on a card: the run waits, nobody counts as working.
@@ -47,7 +45,14 @@ describe('bandWorkFacts (walk-3 M1: one source for the status sentence and the b
     const f = bandWorkFacts(runs, [project()], {})
     expect(f.workingAgents).toBe(0)
     expect(f.counts).toEqual({ working: 0, waiting: 1, idle: 1 })
-    expect(sentence(f)).toBe('2 runs open, none working.')
+  })
+  it('counts idle runs whose root waits for the reply, not decisions or working runs (walk 4 M3)', () => {
+    const runs = [
+      input('reply', [root({ state: 'idle', activity: 'Waiting for you' })], { summary: summary('reply', { status: 'idle' }) }),
+      input('idle', [root({ state: 'idle', activity: 'Done' })], { summary: summary('idle', { status: 'idle' }) }),
+      input('wait', [root({ state: 'idle', activity: 'Waiting for you' })], { decisions: 1, firstDecision: 'Allow: Run npm test' })
+    ]
+    expect(bandWorkFacts(runs, [project()], {}).awaitingReply).toBe(1)
   })
   it('agrees with bandModel counts', () => {
     const runs = [
@@ -60,7 +65,6 @@ describe('bandWorkFacts (walk-3 M1: one source for the status sentence and the b
     const m = bandModel(runs, [project()], {}, NOW, { ...caps, bandRuns: 10 })
     expect(f.counts).toEqual(m.counts)
     expect(f.workingAgents).toBe(4)
-    expect(sentence(f)).toBe('4 agents working in 2 runs.')
   })
 })
 
@@ -93,6 +97,17 @@ describe('decisionLine and clipAtWord (walk-3 M5)', () => {
     ]
     const m = bandModel(runs, [project()], {}, NOW, caps)
     expect(m.projects[0].runs[0].line2).toBe('Allow: Run npm test')
+  })
+  it('never falls back to the root activity (it can carry the raw command) when the label is missing', () => {
+    const runs = [input('wait', [root({ state: 'delegating', activity: 'Needs approval: $ npm test' })], { decisions: 1 })]
+    expect(bandModel(runs, [project()], {}, NOW, caps).projects[0].runs[0].line2).toBe('')
+  })
+  it('keeps a waiting run inside the cap when many working runs are older or newer', () => {
+    const runs = [
+      ...['a', 'b', 'c', 'd'].map((id, i) => input(id, [root()], { summary: summary(id, { startedAt: 10 + i }) })),
+      input('wait', [root({ state: 'waiting' })], { decisions: 1, summary: summary('wait', { startedAt: 1 }) })
+    ]
+    expect(bandModel(runs, [project()], {}, NOW, caps).projects[0].runs.map((r) => r.id)).toEqual(['wait', 'd', 'c'])
   })
 })
 
@@ -245,13 +260,12 @@ describe('groups and words', () => {
     expect(currentStep(undefined)).toBeUndefined()
   })
   it('words counts, suffixes and summaries', () => {
-    expect(countParts({ working: 2, waiting: 1, idle: 0 }).map((p) => p.text)).toEqual(['2 working', '1 waiting for you'])
+    expect(countParts({ working: 2, waiting: 1, idle: 0 }).map((p) => p.text)).toEqual(['2 working', '1 waiting on you'])
     expect(countParts({ working: 0, waiting: 0, idle: 0 })).toEqual([])
     expect(decisionsSuffix(0)).toBe('')
-    expect(decisionsSuffix(1)).toBe(' · 1 decision in Needs you')
-    expect(decisionsSuffix(3)).toBe(' · 3 decisions in Needs you')
-    expect(emptyLine(0)).toBe('Nothing is running.')
-    expect(emptyLine(2)).toBe('Nothing is running. 2 paused, see Paused.')
+    // Plain text, no count: the decision itself lives in Waiting on you.
+    expect(decisionsSuffix(1)).toBe(' · Waiting on you')
+    expect(decisionsSuffix(3)).toBe(' · Waiting on you')
     expect(moreRunsLabel(1)).toBe('Show 1 more run')
     expect(moreRunsLabel(4)).toBe('Show 4 more runs')
     expect(moreAgentsText(1)).toBe('1 more agent')
@@ -264,7 +278,7 @@ describe('groups and words', () => {
 describe('bandModel', () => {
   const projects = [project(), project({ id: 'p2', name: 'Beta', kind: 'engagement', client: 'Acme' } as never)]
 
-  it('counts groups over every open run and orders working, waiting, idle then newest', () => {
+  it('counts groups over every open run and orders waiting first, then working, idle, newest first within a group', () => {
     const runs = [
       input('idle1', [root({ state: 'idle', activity: 'Waiting for you' })], { summary: summary('idle1', { status: 'idle', startedAt: 5 }) }),
       input('work-old', [root()], { summary: summary('work-old', { startedAt: 1 }) }),
@@ -273,9 +287,9 @@ describe('bandModel', () => {
     ]
     const m = bandModel(runs, projects, {}, NOW, { ...caps, bandRuns: 10 })
     expect(m.counts).toEqual({ working: 2, waiting: 1, idle: 1 })
-    expect(m.projects[0].runs.map((r) => r.id)).toEqual(['work-new', 'work-old', 'wait', 'idle1'])
-    expect(m.projects[0].runs[2].suffix).toBe(' · 2 decisions in Needs you')
-    expect(m.projects[0].runs[2].group).toBe('waiting')
+    expect(m.projects[0].runs.map((r) => r.id)).toEqual(['wait', 'work-new', 'work-old', 'idle1'])
+    expect(m.projects[0].runs[0].suffix).toBe(' · Waiting on you')
+    expect(m.projects[0].runs[0].group).toBe('waiting')
     expect(m.projects[0].runs[3].line2).toBe('Waiting for your reply')
   })
 
@@ -338,41 +352,24 @@ describe('bandModel', () => {
   })
 })
 
-describe('band height budget (walk-3 M4)', () => {
+describe('band caps (no height budget, docs/design/dashboard-overhaul.md 2.2)', () => {
   const projects = [project()]
   const many = (n: number): AgentInstance[] => [root(), ...Array.from({ length: n }, (_, i) => ag(`x${i}`, { startedAt: i + 1 }))]
   const runs = ['a', 'b', 'c'].map((id, i) => input(id, many(6), { summary: summary(id, { startedAt: 9 - i }) }))
   const wide = { ...caps, bandRuns: 5, bandAgents: 12, bandAgentsPerRun: 6 }
   const build = (c: typeof caps) => bandModel(runs, projects, {}, NOW, c)
 
-  it('estimates the height from projects, runs and rows', () => {
+  it('keeps the caps as given: nothing is fitted to a height', () => {
     const m = build(wide)
-    const rows = m.projects.flatMap((p) => p.runs).reduce((n, r) => n + r.rows.length, 0)
-    expect(bandHeightEstimate(m)).toBe(BAND_PX.chrome + BAND_PX.project + 3 * BAND_PX.run + rows * BAND_PX.row)
-  })
-  it('turns the other column into a budget with a floor, and none without one', () => {
-    expect(bandBudget(0)).toBeUndefined()
-    expect(bandBudget(Number.NaN)).toBeUndefined()
-    expect(bandBudget(100)).toBe(BAND_BUDGET_FLOOR_PX)
-    expect(bandBudget(500)).toBe(500 + BAND_SLACK_PX)
-  })
-  it('lowers the agent cap until the band fits, never under the minimum rows', () => {
-    const free = fitBandModel(wide, undefined, build)
-    const fitted = fitBandModel(wide, 460, build)
-    expect(bandHeightEstimate(fitted)).toBeLessThanOrEqual(460)
-    expect(bandHeightEstimate(fitted)).toBeLessThan(bandHeightEstimate(free))
-    const agentRows = (m: ReturnType<typeof build>): number => m.projects.flatMap((p) => p.runs).reduce((n, r) => n + r.rows.filter((x) => x.kind === 'agent').length, 0)
-    expect(agentRows(fitBandModel(wide, 1, build))).toBeGreaterThanOrEqual(BAND_MIN_AGENT_ROWS)
-    expect(fitBandModel(wide, 1, build).shownRuns).toBe(3)
-  })
-  it('then lowers the run cap to the narrow cap, keeping the rest behind "Show more"', () => {
+    expect(m.shownRuns).toBe(3)
+    expect(m.projects[0].runs.map((r) => r.rows.filter((x) => x.kind === 'agent').length)).toEqual([6, 6, 0])
     const five = ['a', 'b', 'c', 'd', 'e'].map((id, i) => input(id, many(2), { summary: summary(id, { startedAt: 9 - i }) }))
-    const buildFive = (c: typeof caps) => bandModel(five, projects, {}, NOW, c)
-    expect(fitBandModel(wide, undefined, buildFive).shownRuns).toBe(5)
-    const tight = fitBandModel(wide, 300, buildFive)
-    expect(tight.shownRuns).toBe(BAND_MIN_RUNS)
-    expect(tight.hiddenRuns).toBe(2)
-    expect(tight.total).toBe(5)
+    const wideModel = bandModel(five, projects, {}, NOW, wide)
+    expect(wideModel.shownRuns).toBe(5)
+    expect(wideModel.hiddenRuns).toBe(0)
+    const narrow = bandModel(five, projects, {}, NOW, { bandRuns: 3, bandAgents: 6, bandAgentsPerRun: 4 })
+    expect(narrow.shownRuns).toBe(3)
+    expect(narrow.hiddenRuns).toBe(2)
   })
 })
 
@@ -398,5 +395,109 @@ describe('accessible names and signature', () => {
     const s = (r: BandRunIn[]): string => bandSignature(r, [project()], {})
     expect(s(a)).toBe(s(same))
     expect(s(a)).not.toBe(s(moved))
+  })
+})
+
+describe('plan progress (the card bar)', () => {
+  const step = (status: string): never => ({ id: 'p', title: 't', status }) as never
+  const plan = (status: string, steps: string[]): never => ({ goal: 'g', status, autoContinues: 0, updatedAt: 0, steps: steps.map(step) }) as never
+
+  it('counts done of counted steps and leaves skipped steps out of both', () => {
+    expect(planProgress(plan('active', ['done', 'done', 'in_progress', 'pending', 'skipped']))).toEqual({
+      done: 2,
+      total: 4,
+      blocked: false,
+      segments: ['done', 'done', 'now', 'todo'],
+      current: { index: 3, title: 't', running: true }
+    })
+    expect(planProgressText({ done: 2, total: 4, blocked: false, segments: [] })).toBe('2 of 4 steps')
+    expect(planProgressText({ done: 0, total: 1, blocked: false, segments: [] })).toBe('0 of 1 step')
+  })
+  it('reads a finished plan as full and flags a blocked one in words', () => {
+    expect(planProgress(plan('done', ['done', 'pending', 'in_progress']))).toEqual({ done: 3, total: 3, blocked: false, segments: ['done', 'done', 'done'] })
+    const blocked = planProgress(plan('blocked', ['done', 'blocked']))
+    expect(blocked).toEqual({ done: 1, total: 2, blocked: true, segments: ['done', 'now'], current: { index: 2, title: 't', running: false } })
+    expect(planProgressText(blocked!)).toBe('1 of 2 steps, blocked')
+  })
+  it('names the current step beside the bar', () => {
+    const p = planProgress(plan('active', ['done', 'in_progress', 'pending']))!
+    expect(planCurrentText(p)).toBe('Step 2 of 3 · t')
+    expect(planCurrentText(planProgress(plan('blocked', ['done', 'blocked']))!)).toBe('Step 2 of 2, blocked · t')
+    expect(planCurrentText(planProgress(plan('done', ['done']))!)).toBe('1 of 1 step')
+  })
+  it('is null without a plan or a counted step', () => {
+    expect(planProgress(undefined)).toBeNull()
+    expect(planProgress(plan('active', []))).toBeNull()
+    expect(planProgress(plan('active', ['skipped']))).toBeNull()
+  })
+  it('puts it on the run card, and nothing without a plan', () => {
+    const withPlan = bandModel([input('a', [root()], { plan: plan('active', ['done', 'pending']) })], [project()], {}, NOW, caps).projects[0].runs[0]
+    expect(withPlan.plan).toEqual({ done: 1, total: 2, blocked: false, segments: ['done', 'now'], current: { index: 2, title: 't', running: false } })
+    expect(bandModel([input('a', [root()])], [project()], {}, NOW, caps).projects[0].runs[0].plan).toBeNull()
+  })
+})
+
+describe('run marks (the card glance row)', () => {
+  const many = (states: AgentInstance['state'][]): AgentInstance[] => [root(), ...states.map((s, i) => ag(`a${i}`, { state: s, startedAt: i + 1 }))]
+
+  it('never draws the root and says nothing for a run without reports', () => {
+    expect(runMarks([root()])).toEqual({ marks: [], more: 0, summary: '' })
+  })
+  it('orders waiting, failed, working, idle, done and keeps tree order inside a group', () => {
+    const r = runMarks(many(['done', 'thinking', 'idle', 'waiting', 'error', 'tool']))
+    expect(r.marks.map((m) => m.state)).toEqual(['waiting', 'failed', 'working', 'working', 'idle', 'done'])
+    expect(r.marks.filter((m) => m.state === 'working').map((m) => m.id)).toEqual(['a1', 'a5'])
+    expect(r.more).toBe(0)
+  })
+  it('caps at eight marks and counts the rest, keeping the ones that need the person', () => {
+    const r = runMarks(many(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'waiting']))
+    expect(r.marks).toHaveLength(BAND_MARKS_MAX)
+    expect(r.marks[0].state).toBe('waiting')
+    expect(r.more).toBe(2)
+  })
+  it('writes one sentence about every agent, singular for one', () => {
+    expect(runMarks(many(['thinking', 'thinking', 'waiting', 'done'])).summary).toBe('4 agents: 1 waiting on you, 2 working, 1 done')
+    expect(runMarks(many(['idle'])).summary).toBe('1 agent: 1 idle')
+  })
+  it('staggers working marks across the whole band, in the order they are drawn, so the 12 cap holds for the page', () => {
+    const a = input('a', many(['thinking', 'tool', 'idle']), { summary: summary('a', { startedAt: 9 }) })
+    const b = input('b', many(['thinking', 'thinking']), { summary: summary('b', { startedAt: 8 }) })
+    const m = bandModel([a, b], [project()], {}, NOW, { ...caps, bandRuns: 5 })
+    const runs = m.projects.flatMap((p) => p.runs)
+    expect(runs.flatMap((r) => r.marks.filter((x) => x.state === 'working').map((x) => x.breath))).toEqual([0, 1, 2, 3])
+    expect(runs[0].marks.find((x) => x.state === 'idle')?.breath).toBeUndefined()
+  })
+  it('counts the marks that breathe (the share of the page budget Right now takes first), at most 12', () => {
+    const a = input('a', many(['thinking', 'tool', 'idle']), { summary: summary('a', { startedAt: 9 }) })
+    const b = input('b', many(['thinking', 'thinking']), { summary: summary('b', { startedAt: 8 }) })
+    expect(bandBreathingCount(bandModel([a, b], [project()], {}, NOW, { ...caps, bandRuns: 5 }))).toBe(4)
+    expect(bandBreathingCount(bandModel([], [project()], {}, NOW, caps))).toBe(0)
+    // Past the cap the extra working marks stay static and do not count.
+    const wide = Array.from({ length: 7 }, (_, i) => input(`w${i}`, many(['thinking', 'thinking', 'thinking']), { summary: summary(`w${i}`, { startedAt: 100 - i }) }))
+    const m = bandModel(wide, [project()], {}, NOW, { ...caps, bandRuns: 10 })
+    expect(m.projects.flatMap((p) => p.runs).flatMap((r) => r.marks).filter((x) => x.state === 'working').length).toBeGreaterThan(BAND_BREATHING_MAX)
+    expect(bandBreathingCount(m)).toBe(BAND_BREATHING_MAX)
+  })
+})
+
+describe('holdBandOrder (rows do not reorder while reading)', () => {
+  const model = (...groups: string[][]): BandModel =>
+    ({ counts: { working: 0, waiting: 0, idle: 0 }, total: 0, shownRuns: 0, hiddenRuns: 0, projects: groups.map((ids, i) => ({ id: `p${i}`, label: `p${i}`, runs: ids.map((id) => ({ id })) })) }) as unknown as BandModel
+
+  it('takes the model order the first time and whenever a run joins or leaves', () => {
+    const first = holdBandOrder(model(['a', 'b'], ['c']), null)
+    expect(first.order).toEqual(['a', 'b', 'c'])
+    const joined = holdBandOrder(model(['d', 'a', 'b'], ['c']), first.order)
+    expect(joined.order).toEqual(['d', 'a', 'b', 'c'])
+    const left = holdBandOrder(model(['b'], ['c']), first.order)
+    expect(left.order).toEqual(['b', 'c'])
+  })
+  it('keeps the last drawn order while the same runs are shown, even when the model ranks them differently', () => {
+    const first = holdBandOrder(model(['a', 'b'], ['c']), null)
+    // `c` became urgent and the model ranks its project first now.
+    const held = holdBandOrder(model(['c'], ['b', 'a']), first.order)
+    expect(bandRunIds(held.model)).toEqual(['a', 'b', 'c'])
+    expect(held.model.projects.map((p) => p.id)).toEqual(['p1', 'p0'])
+    expect(held.order).toEqual(['a', 'b', 'c'])
   })
 })

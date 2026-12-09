@@ -513,6 +513,78 @@ all done or skipped.
 **What is measured**: overlap ratio (summed agent time over wall time), ready-idle time (a ready step with a free
 slot and nobody on it), the critical path's length against the run's, time to first spawn.
 
+**Parallel-first additions (2026-11-30).** The user asked that every run keep evaluating what can run together
+instead of walking the plan in order. Built, all provider-neutral; checked by unit tests only (`planGraph.test.ts`,
+`continuation.test.ts`, `harnessTools.test.ts`, `prompts.test.ts`); live provider behaviour is unverified.
+- `continueNudgeText` (with `slots` and the root's roles, passed by `nextNudge`) names the ready set when two or more
+  steps are ready: the report steps that fit the free slots go out together in one message, the rest when a slot
+  frees, and the root works on its own ready steps meanwhile. At most 8 ids are listed, then "and N more". With at
+  most one ready step, or a plan with no `after` / `paths` / `staff` (where every pending step reads as ready), the old
+  "Continue with the next step" wording stays. `SET_PLAN_NUDGE` ends "then start every step that is ready together".
+- `set_plan` ends "Start every step that is ready now, together: reports in one message, your own beside them" when the
+  plan uses the graph (or has one step); a plan with no graph field keeps "Start on p1 now." plus one sentence asking
+  for `after`, `paths` and `staff` (a single-agent run is not asked for `staff`). A pure chain (`isChain` in
+  `shared/planGraph.ts`: three or more unfinished steps, at most one ready or running, every other waiting through its
+  own `after`) gets one note asking to drop any `after` that is order by habit; `update_plan` does not repeat it. Both
+  plan tools add "Yours to start now: …" for ready steps that are the root's own or unstaffed (graph plans only).
+- The `ready` nudge (D7) also fires for ready steps that are the root's own or unstaffed while reports run and the root
+  is idle, once per ready-set signature, with its own wording ("work on it yourself while reports run"). Report steps
+  still need a free slot; own steps do not. Every blocker is unchanged.
+- The root's unattended paragraph gains `PLAN_PARALLEL_TEXT`: re-check the plan at every turn and whenever a report
+  lands or a step finishes, start what is ready together within the sizing rule, order steps by the results they
+  need, and `update_plan` an `after` that turns out unneeded. It says nothing about tests (the phase 6 lesson stands).
+- Spend: no limit, ceiling, delay or `maxAutoContinues` default changed. The ways it can change spend: (1) the `ready`
+  nudge now fires in more situations (own steps), each one a root turn counted against `maxAutoContinues`; (2) the
+  wording asks for more reports at once, so more agents can run concurrently within the existing concurrency and spawn
+  caps (same total work, more overlap, possibly more tokens if the root splits work it would have done itself); (3)
+  the prompt and plan tool results grow by a few sentences (input tokens on every root turn).
+- Not built: a report's delivery naming the steps its completion made ready (the bullet above still holds); the
+  `ready` nudge and the plan tool results cover the two moments the root decides.
+
+### 4.2a Plan first (per-run planning mode, 2026-11-30)
+
+A three-way per-run choice on New run, `StartRunInput.planning` / `RunSummary.planning` (`PlanningMode`): 'quick'
+(default, stored as absent), 'thorough' and 'approve'. Unrelated to the permission mode 'plan'. Desktop only (the
+dispatcher refuses it from socket and inproc clients); refused on non-work, Chat, build, single-assistant and exec
+runs (`checkStartChoice`). Continuations carry it; an exec continuation turns 'approve' into 'thorough' (nobody can
+answer the card) and logs that.
+- 'thorough' and 'approve': RunManager appends `planningText(mode)` to the first message's hidden context (start and
+  continuations), which replaces the batching rule with a read-only investigation, then `set_plan` with `after`,
+  `paths` and `staff` on every step and verification last. The set-plan nudge (`setPlanNudgeText`) says "finish your
+  read-only investigation, then call set_plan" and never "start on step 1"; the adapters pass
+  `ContinuationHost.planning` (a getter over `ctx.run.planning`).
+- 'thorough': `set_plan` lists the steps without `paths` or `staff` (and those that start at once) as advice; it never
+  refuses.
+- 'approve': `set_plan` puts the goal and steps on an `ask_user`-style question card (`planApprovalQuestion`: plain
+  text, whitespace folded, titles 160 chars, at most 3 paths per step, 6000 chars in all) with "Approve" and "Ask for
+  changes" plus free text. Approve: the plan is saved with `RunPlan.approvedAt` and the result starts "APPROVED" and
+  names the ready steps. Otherwise nothing is saved and the result is "REVISE. The user asked for changes:" followed by
+  the user's own request (fenced and cut to 2000 characters, the form the proposal tools use; "NOT APPROVED" when the
+  card ended unanswered); a previously approved plan stays in force. A replacing `set_plan` asks again.
+- `update_plan` in this mode: with no approved plan (none, or a `mark_blocked` placeholder) it refuses with "No approved
+  plan: call set_plan" and changes nothing. On an approved plan, a call that adds steps or changes any step's `staff`
+  asks again on the same kind of card (`planChangeQuestion`: only the change, new steps in full and each restaffed step
+  as before and after; plain text, 6000 characters at most). Approve applies the whole call and keeps the plan approved
+  (a new `approvedAt`); "Ask for changes" or no answer applies nothing of the call and returns REVISE / NOT APPROVED.
+  Status, note, `after` and `paths` changes never ask.
+- Main owns `approvedAt`: only `RuntimeContext.approvePlan` (the set_plan approval and the update_plan approval) stamps
+  it. RunManager's `updatePlan` keeps the stored value while the goal and every step's id, title and staff are
+  unchanged (`sameApprovedPlan`, so the driver's `autoContinues` bump keeps it), drops it otherwise and never adds one.
+  A continuation keeps the approved plan's approval (the continued run carries the plan it was approved with; a replacing
+  `set_plan` asks again). Checked by code reading, not by a test.
+- An active plan without `approvedAt` in this mode is no plan to the driver (`drivablePlan`): `nextNudge` and the
+  `ContinuationDriver` send at most the one set-plan nudge, never a `continue` or `ready` nudge, and the plan tools
+  print no "Ready now" lines for it. A blocked or done plan is left as it is.
+- Enforced versus instructed: report spawns are refused through `RuntimeContext.planSpawnRefusal`
+  (`planApprovalRefusal`) while no plan has `approvedAt`: the bridge's delegate path and the native spawn points of
+  Claude, Codex and the mock. Edits and commands by the root before approval are prompt-level only: no
+  provider-neutral gate exists for them.
+- Checked by `runManager.startChoice.test.ts` (planSpawnRefusal absent on quick and single runs, present until approval,
+  `approvedAt` kept or dropped by `updatePlan`, stamped only by `approvePlan`), `startOverhaul.test.ts`,
+  `store/runs.test.ts`, `bridgeSpawnCaps.test.ts`, `harnessTools.test.ts` (update_plan refusal, change card, Approve,
+  REVISE, no-ask cases, fenced note), `continuation.test.ts` (unapproved plan nudges, driver bump) and `prompts.test.ts`;
+  live provider behaviour is unverified.
+
 ### 4.3 Model and effort per assignment
 
 - `Role.staffing?: { mode: 'auto' | 'fixed'; minTier?: ModelTier; maxEffort?: Effort }`. Absent means `auto` with the
@@ -712,7 +784,7 @@ The "Decided" column is what this spec builds. The last column records what was 
 | D4. Solo edits | In the project checkout, as a team root's own edits today; never chosen while another run is live in an isolating project | Always a worktree: safer beside other runs, adds a merge to every small task |
 | D5. Review | By risk | `always`: today's tail on every change |
 | D6. Goal | `balanced` | `speed` as default: shortest runs, higher spend on side work |
-| D7. Idle-ready nudge | On, once per ready set, counted against the auto-continue limit | Off: the root is told what is ready only when it touches the plan |
+| D7. Idle-ready nudge | On, once per ready set, counted against the auto-continue limit (since 2026-11-30 also for the root's own or unstaffed ready steps while reports run, 4.2) | Off: the root is told what is ready only when it touches the plan |
 | D8. Learning from history | On, per project, local file | Off: rubric only |
 | D9. Top tier | Never automatic | Allowed on a second escalation: better odds on the hardest step, least predictable spend |
 

@@ -6,7 +6,11 @@ import { effectiveNodeStyle } from './canvas'
  * Applies AppearanceSettings to <html>. What it sets (consumed by CSS and by canvas views through useCssVar):
  *   data-theme            'dark' | 'light' (system is resolved here with matchMedia)
  *   --accent (+ hover/active/text/on-accent) inline, only when the accent differs from the default (the designed token values stay otherwise)
- *   data-reduce-motion    'on' when AppearanceSettings.reduceMotion is 'on' (absent otherwise); global.css honours it like prefers-reduced-motion
+ *   data-reduce-motion    'on' when AppearanceSettings.reduceMotion is 'on' or noMotion is true (absent otherwise); global.css honours it like prefers-reduced-motion
+ *   data-glass            'off' when AppearanceSettings.glass is false (tokens.css swaps glass for opaque surfaces)
+ *   data-text-size        'small' | 'large' (absent = default; tokens.css scales the text ramp)
+ *   data-density          'compact' (absent = comfortable; tokens.css tightens control heights and spacing)
+ *   data-activity-dots    'off' when sidebarActivityDots is false (Sidebar also leaves the dots out)
  *   data-canvas-pattern   a CanvasPattern ('dots' | 'grid' | 'none' | 'blueprint' | 'paper' | 'isometric' | 'circuit' | 'terminal' | 'starfield')
  *   data-canvas-tint      'on' | 'off'    (off sets --canvas-wash-opacity to 0 in tokens.css)
  *   data-canvas-edges     'curved' | 'orthogonal' | 'straight'
@@ -67,8 +71,18 @@ export function applyAppearance(a: AppearanceSettings, prefersDark: boolean, roo
   root.dataset.theme = theme
   for (const name of ACCENT_VARS) root.style.removeProperty(name)
   for (const [k, v] of Object.entries(accentVars(a.accent, theme))) root.style.setProperty(k, v)
-  if (a.reduceMotion === 'on') root.dataset.reduceMotion = 'on'
+  // Motion Off (noMotion) uses the same switch as Reduce motion, so every surface that honours one honours both.
+  if (a.reduceMotion === 'on' || a.noMotion === true) root.dataset.reduceMotion = 'on'
   else delete root.dataset.reduceMotion
+  // UI overhaul Appearance: attributes appear only for a non-default choice (tokens.css scopes its overrides to them).
+  if (a.glass === false) root.dataset.glass = 'off'
+  else delete root.dataset.glass
+  if (a.textSize === 'small' || a.textSize === 'large') root.dataset.textSize = a.textSize
+  else delete root.dataset.textSize
+  if (a.density === 'compact') root.dataset.density = 'compact'
+  else delete root.dataset.density
+  if (a.sidebarActivityDots === false) root.dataset.activityDots = 'off'
+  else delete root.dataset.activityDots
   const c = a.canvas
   root.dataset.canvasPresentation = c.presentation ?? 'graph'
   root.dataset.canvasScenePalette = c.scenePalette ?? DEFAULT_APPEARANCE.canvas.scenePalette
@@ -89,15 +103,72 @@ export function applyAppearance(a: AppearanceSettings, prefersDark: boolean, roo
 
 let current: AppearanceSettings = DEFAULT_APPEARANCE
 let query: MediaQueryList | null = null
+let appearanceKnown = false
+
+/** localStorage copy of the last saved appearance, applied synchronously at startup before the settings reply. */
+export const APPEARANCE_CACHE_KEY = 'orgai.appearance'
+
+/**
+ * The cached appearance as full settings (missing fields from the defaults), or null when absent or not an object.
+ * Only a first paint reads it; the settings reply replaces it moments later.
+ */
+export function parseCachedAppearance(raw: string | null): AppearanceSettings | null {
+  if (!raw) return null
+  try {
+    const v: unknown = JSON.parse(raw)
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+    const a = v as Partial<AppearanceSettings>
+    const canvas = a.canvas && typeof a.canvas === 'object' && !Array.isArray(a.canvas) ? a.canvas : {}
+    return { ...DEFAULT_APPEARANCE, ...a, canvas: { ...DEFAULT_APPEARANCE.canvas, ...canvas } }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True once this window applied the saved appearance (from the startup cache or the settings reply), so motion tokens
+ * read now honour the saved Reduce motion. The page arrival (usePageArrival) stages only then: the app renders at once and
+ * never waits for settings (a delayed first render made run windows subscribe late and miss run events).
+ */
+export function isAppearanceKnown(): boolean {
+  return appearanceKnown
+}
+
+/** The saved appearance (settings reply or settings:changed): apply, remember for the next startup. */
+function adoptSaved(a: AppearanceSettings): void {
+  appearanceKnown = true
+  setAppearance(a)
+  try {
+    window.localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify(a))
+  } catch {
+    // storage unavailable: the next startup waits for the settings reply instead
+  }
+}
 
 function reapply(): void {
   applyAppearance(current, query?.matches ?? true)
 }
 
+const listeners = new Set<() => void>()
+
 /** Apply new appearance settings now (the settings view calls this for instant preview). */
 export function setAppearance(a: AppearanceSettings): void {
   current = a
   reapply()
+  for (const l of listeners) l()
+}
+
+/** The appearance in force (for useSyncExternalStore readers such as the sidebar's activity dots). */
+export function currentAppearance(): AppearanceSettings {
+  return current
+}
+
+/** Called after every appearance change; returns the unsubscribe. */
+export function subscribeAppearance(cb: () => void): () => void {
+  listeners.add(cb)
+  return () => {
+    listeners.delete(cb)
+  }
 }
 
 /**
@@ -107,12 +178,26 @@ export function setAppearance(a: AppearanceSettings): void {
 export function initTheme(): () => void {
   query = window.matchMedia('(prefers-color-scheme: dark)')
   query.addEventListener('change', reapply)
+  let cached: AppearanceSettings | null = null
+  try {
+    cached = parseCachedAppearance(window.localStorage.getItem(APPEARANCE_CACHE_KEY))
+  } catch {
+    cached = null
+  }
+  if (cached) {
+    // Last saved appearance, before the first paint: theme and Reduce motion are right from the first frame.
+    current = cached
+    appearanceKnown = true
+  }
   reapply()
-  const off = window.orgai.onSettingsChanged((s: AppSettingsInfo) => setAppearance(s.appearance ?? DEFAULT_APPEARANCE))
+  const off = window.orgai.onSettingsChanged((s: AppSettingsInfo) => adoptSaved(s.appearance ?? DEFAULT_APPEARANCE))
   void window.orgai.settings
     .get()
-    .then((s) => setAppearance(s.appearance ?? DEFAULT_APPEARANCE))
-    .catch(() => undefined)
+    .then((s) => adoptSaved(s.appearance ?? DEFAULT_APPEARANCE))
+    .catch(() => {
+      // The read failed: the defaults (or the cache) stand, and pages may decide from them.
+      appearanceKnown = true
+    })
   return () => {
     query?.removeEventListener('change', reapply)
     off()

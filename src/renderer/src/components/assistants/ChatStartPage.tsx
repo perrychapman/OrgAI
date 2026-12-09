@@ -10,12 +10,14 @@ import { connectionLabel } from '../../lib/connectionLabel'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../../lib/settingsTarget'
 import { newRunDraftKey, useAppStore } from '../../store/useAppStore'
 import { ASK_ORGAI_SEED } from '../../lib/menuActions'
+import { linkedStart, useTodoDraftLinked } from '../../lib/todoStart'
+import TodoDraftNote from '../todos/TodoDraftNote'
 import { Button } from '../ui/Button'
-import { EmptyState } from '../ui/EmptyState'
 import { Input } from '../ui/Input'
 import { Switch } from '../ui/Switch'
-import { CHAT_ASKS_LINE, CHAT_CHANGES_SWITCH, chatChangesHint } from '../../lib/chatPermissions'
+import { CHAT_CHANGES_SWITCH, chatChangesHint } from '../../lib/chatPermissions'
 import Composer from '../Composer'
+import '../../styles/new-run.css'
 
 const TEAMS: { value: QuickRunTeam; label: string }[] = [
   { value: 'single', label: 'One assistant' },
@@ -23,8 +25,9 @@ const TEAMS: { value: QuickRunTeam; label: string }[] = [
 ]
 
 /**
- * The Chat start page: a folder (typed, pasted or browsed; or a scratch area), a team, whether edits are allowed,
- * then the composer. The typed path is checked like the New project form's (checkPath, 300 ms debounce). Starting
+ * The Chat start page: a general chat (scratch area by default) with the composer first; below it a quiet options
+ * area: summary line, team, whether edits are allowed, and a collapsed "Work in a folder instead" disclosure
+ * (typed, pasted or browsed; open whenever a folder is set). The typed path is checked like the New project form's (checkPath, 300 ms debounce). Starting
  * calls startQuick; a rejection shows in the composer and keeps the draft.
  */
 export default function ChatStartPage({ project }: { project: Project }): ReactElement {
@@ -40,6 +43,9 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
   const [pickError, setPickError] = useState<string | null>(null)
   const [team, setTeam] = useState<QuickRunTeam>('single')
   const [allowEdits, setAllowEdits] = useState(false)
+  const [userOpen, setUserOpen] = useState(false)
+  const [focusFolder, setFocusFolder] = useState(false)
+  const panelId = useId()
   const teamName = useId()
   const folderId = useId()
   const statusId = useId()
@@ -47,6 +53,8 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
   const examplesHint = useId()
   const typed = text.trim()
   const draftKey = newRunDraftKey(project.id)
+  const todoNoteId = useId()
+  const todoDrafted = useTodoDraftLinked(draftKey)
   const focusToken = useAppStore((s) => s.composerFocusToken)
   const seed = useAppStore((s) => s.assistantSeed[project.id as VirtualProjectId])
 
@@ -91,7 +99,14 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
     }
   }, [typed])
 
-  const current = checked && checked.path === typed ? checked.result : null
+  // After the toggle opens the panel, move focus to the path field.
+  useEffect(() => {
+    if (!focusFolder) return
+    setFocusFolder(false)
+    document.getElementById(folderId)?.focus()
+  }, [focusFolder, folderId])
+
+  const current = checked &&checked.path === typed ? checked.result : null
   const status = typed ? pathStatus('existing', typed, current) : null
   const blocked = status?.blocking ? status.text : null
   // The folder the chat will use: a typed path counts until the check says it cannot.
@@ -110,7 +125,13 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
   }
   const clear = (): void => {
     setText('')
+    setPickError(null)
+    // The Clear button disappears with the text; keep focus in the field.
+    document.getElementById(folderId)?.focus()
   }
+  // Open while a folder is typed or an error is showing, so a chosen folder is never hidden.
+  const folderForced = !!typed || !!blocked || !!pickError
+  const folderOpen = userOpen || folderForced
 
   const summary = chatSummaryLine({
     scratch,
@@ -123,19 +144,19 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
 
   return (
     <div className="new-run" data-testid="assistant-start-quick">
-      <div className="new-run-inner">
-        <EmptyState title={copy.title} description={copy.description} />
-        <p className="muted chat-asks-line" data-testid="chat-asks-line">
-          {CHAT_ASKS_LINE}
-        </p>
+      <div className="new-run-inner nr-single-col motion-enter-lg">
+        <div className="assist-start__intro">
+          <h2 className="nr-heading">{copy.title}</h2>
+          <p className="nr-lead">{copy.description}</p>
+        </div>
         <div className="chat-examples" data-testid="chat-examples">
           <p className="muted chat-examples-hint" id={examplesHint}>
             {CHAT_EXAMPLES_HINT}
           </p>
-          <ul className="chat-examples-list" aria-describedby={examplesHint}>
+          <ul className="assist-examples" aria-describedby={examplesHint}>
             {CHAT_EXAMPLES.map((ex) => (
               <li key={ex.id}>
-                <button type="button" className="chip chat-example" data-testid="chat-example" data-example={ex.id} onClick={() => fillInstruction(ex.text)}>
+                <button type="button" className="assist-example chat-example" data-testid="chat-example" data-example={ex.id} onClick={() => fillInstruction(ex.text)}>
                   {ex.text}
                 </button>
               </li>
@@ -143,59 +164,45 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
           </ul>
         </div>
 
+        <Composer
+          draftKey={draftKey}
+          modeLabel="New chat"
+          primaryLabel="Start"
+          placeholder="Ask about OrgAI or describe the task"
+          autoFocus
+          describedBy={todoDrafted ? todoNoteId : undefined}
+          focusToken={focusToken}
+          onSubmit={linkedStart(draftKey, async (prompt, images) => {
+            if (prompt.length > QUICK_RUN_MAX_PROMPT_CHARS) {
+              throw new Error(`That message is too long (the limit is ${QUICK_RUN_MAX_PROMPT_CHARS.toLocaleString()} characters). Shorten it and try again.`)
+            }
+            // Check the folder again at Start: the debounced check may not have answered yet.
+            if (typed) {
+              const fresh = await window.orgai.projects.checkPath(typed).catch(() => null)
+              const problem = pathStatus('existing', typed, fresh)
+              if (problem?.blocking) throw new Error(`Cannot start in that folder. ${problem.text} Clear the folder to chat in a scratch area.`)
+            }
+            return startQuick({ prompt, ...(typed ? { folder: typed } : {}), team, allowEdits,...(images ? { images } : {}) })
+          }, (summary) => summary.id)}
+        />
+        {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel="Start" />}
+
         <div className="chat-options">
-          <div className="chat-folder" data-testid="chat-folder">
-            <label className="chat-folder-label" htmlFor={folderId}>
-              Work in a folder
-            </label>
-            <Input
-              id={folderId}
-              mono
-              data-testid="chat-folder-input"
-              value={text}
-              placeholder="No folder (a scratch area)"
-              title={typed || undefined}
-              invalid={!!blocked}
-              aria-describedby={blocked ? statusId : undefined}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={setText}
-            />
-            <span className="chat-folder-actions">
-              <Button size="sm" testId="chat-folder-browse" onClick={() => void browse()}>
-                Browse
-              </Button>
-              {text && (
-                <Button size="sm" variant="ghost" testId="chat-folder-clear" onClick={clear}>
-                  Clear
-                </Button>
-              )}
-            </span>
-          </div>
-          {blocked && (
-            <p className="chat-note is-error" id={statusId} role="status" data-testid="chat-folder-error">
-              {blocked}
-            </p>
-          )}
-          {pickError && (
-            <p className="chat-note is-error" role="alert">
-              {pickError}
-            </p>
-          )}
-          {existing && (
-            <p className="chat-note" data-testid="chat-existing-project">
-              This folder is the project {existing.name}.{' '}
-              <Button
-                size="sm"
-                testId="chat-open-project"
-                onClick={() => {
-                  void openProject(existing.id).then(() => setView('run'))
-                }}
-              >
-                Open {existing.name}
-              </Button>
-            </p>
-          )}
+          <p className="muted chat-summary" data-testid="chat-summary">
+            {summary}{' '}
+            <button
+              type="button"
+              className="link-btn chat-model-change"
+              data-testid="chat-model-change"
+              onClick={() => {
+                requestAppSettingsSection(APP_SETTINGS_SECTIONS.assistantModels)
+                setView('appSettings')
+                window.dispatchEvent(new Event('orgai:settings-section'))
+              }}
+            >
+              Change in App settings
+            </button>
+          </p>
 
           <div className="chat-options-row">
             <details className="chat-team" data-testid="chat-team">
@@ -222,43 +229,80 @@ export default function ChatStartPage({ project }: { project: Project }): ReactE
             </div>
           </div>
 
-          <p className="muted chat-summary" data-testid="chat-summary">
-            {summary}
-          </p>
-          <button
-            type="button"
-            className="link-btn chat-model-change"
-            data-testid="chat-model-change"
-            onClick={() => {
-              requestAppSettingsSection(APP_SETTINGS_SECTIONS.assistantModels)
-              setView('appSettings')
-              window.dispatchEvent(new Event('orgai:settings-section'))
-            }}
-          >
-            Change in App settings
-          </button>
+          <div className="chat-folder-disclosure">
+            <button
+              type="button"
+              className="link-btn chat-folder-toggle"
+              data-testid="chat-folder-toggle"
+              aria-expanded={folderOpen}
+              aria-controls={panelId}
+              aria-disabled={folderForced || undefined}
+              onClick={() => {
+                if (folderForced) return
+                if (!userOpen) setFocusFolder(true)
+                setUserOpen(!userOpen)
+              }}
+            >
+              Work in a folder instead
+            </button>
+            {folderOpen && (
+              <div className="chat-folder-panel" id={panelId}>
+                <div className="chat-folder" data-testid="chat-folder">
+                  <label className="chat-folder-label" htmlFor={folderId}>
+                    Folder
+                  </label>
+                  <Input
+                    id={folderId}
+                    mono
+                    data-testid="chat-folder-input"
+                    value={text}
+                    placeholder="No folder (a scratch area)"
+                    title={typed || undefined}
+                    invalid={!!blocked}
+                    aria-describedby={blocked ? statusId : undefined}
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={setText}
+                  />
+                  <span className="chat-folder-actions">
+                    <Button size="sm" testId="chat-folder-browse" onClick={() => void browse()}>
+                      Browse
+                    </Button>
+                    {text && (
+                      <Button size="sm" variant="ghost" testId="chat-folder-clear" onClick={clear}>
+                        Clear
+                      </Button>
+                    )}
+                  </span>
+                </div>
+                {blocked && (
+                  <p className="chat-note is-error" id={statusId} role="status" data-testid="chat-folder-error">
+                    {blocked}
+                  </p>
+                )}
+                {pickError && (
+                  <p className="chat-note is-error" role="alert">
+                    {pickError}
+                  </p>
+                )}
+                {existing && (
+                  <p className="chat-note" data-testid="chat-existing-project">
+                    This folder is the project {existing.name}.{' '}
+                    <Button
+                      size="sm"
+                      testId="chat-open-project"
+                      onClick={() => {
+                        void openProject(existing.id).then(() => setView('run'))
+                      }}
+                    >
+                      Open {existing.name}
+                    </Button>
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-
-        <Composer
-          draftKey={draftKey}
-          modeLabel="New chat"
-          primaryLabel="Start"
-          placeholder="Ask about OrgAI or describe the task"
-          autoFocus
-          focusToken={focusToken}
-          onSubmit={async (prompt, images) => {
-            if (prompt.length > QUICK_RUN_MAX_PROMPT_CHARS) {
-              throw new Error(`That message is too long (the limit is ${QUICK_RUN_MAX_PROMPT_CHARS.toLocaleString()} characters). Shorten it and try again.`)
-            }
-            // Check the folder again at Start: the debounced check may not have answered yet.
-            if (typed) {
-              const fresh = await window.orgai.projects.checkPath(typed).catch(() => null)
-              const problem = pathStatus('existing', typed, fresh)
-              if (problem?.blocking) throw new Error(`Cannot start in that folder. ${problem.text} Clear the folder to chat in a scratch area.`)
-            }
-            await startQuick({ prompt, ...(typed ? { folder: typed } : {}), team, allowEdits,...(images ? { images } : {}) })
-          }}
-        />
       </div>
     </div>
   )

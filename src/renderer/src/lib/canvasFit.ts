@@ -7,6 +7,16 @@ const NAME_PX = 13
 export const SHORT_STAGE_PX = 300
 export const SHORT_STAGE_MIN_ZOOM = 0.8
 
+/**
+ * React Flow 12 read a fit padding of `p` as "bounds times (1 + p)", so each side kept p / (1 + p) / 2 of the stage.
+ * React Flow 13 reads a bare number as pixels (0.3 would be 0.3 px) and wants a percentage of the stage per side. This
+ * turns a v12 value into the same fit as a v13 percentage string, so the canvases frame exactly as before. Pure.
+ */
+export function legacyFitPadding(p: number): `${number}%` {
+  const side = Math.round((p / (1 + p) / 2) * 10000) / 100
+  return `${side}%`
+}
+
 export interface FitInput {
   /** Height of the canvas stage in px. */
   stageHeight: number
@@ -14,10 +24,17 @@ export interface FitInput {
   /** The node style on screen; unknown counts as a card. */
   nodeStyle?: CanvasNodeStyle | undefined
   duration: number
+  /**
+   * Px at the stage's top that something floats over (the canvas drawer over the org chart): the fit keeps at least this
+   * much free above the chart, so no node, focused or not, is placed under it. 0 or absent: the plain padding.
+   */
+  topInset?: number
 }
 
+export type FitPadding = `${number}%` | { top: `${number}px`; right: `${number}%`; bottom: `${number}%`; left: `${number}%` }
+
 export interface FitOptions {
-  padding: number
+  padding: FitPadding
   maxZoom: number
   duration: number
   minZoom?: number
@@ -33,5 +50,15 @@ export function fitOptions(i: FitInput): FitOptions {
   const floors: number[] = []
   if (i.stageHeight < SHORT_STAGE_PX) floors.push(SHORT_STAGE_MIN_ZOOM)
   if (i.radial && (i.nodeStyle === undefined || i.nodeStyle === 'card')) floors.push(Math.ceil((MIN_NAME_PX / NAME_PX) * 100) / 100)
-  return { padding: i.radial ? 0.12 : 0.25, maxZoom: 1, duration: i.duration, ...(floors.length ? { minZoom: Math.max(...floors) } : {}) }
+  return { padding: insetPadding(legacyFitPadding(i.radial ? 0.12 : 0.25), i.stageHeight, i.topInset), maxZoom: 1, duration: i.duration, ...(floors.length ? { minZoom: Math.max(...floors) } : {}) }
+}
+
+/**
+ * The fit padding with a floor for the top side: the larger of the percentage (of the stage height) and `topInset` px.
+ * Without an inset that is larger, the plain percentage string (the fit is unchanged). Pure.
+ */
+export function insetPadding(pct: `${number}%`, stageHeight: number, topInset: number | undefined): FitPadding {
+  const side = parseFloat(pct)
+  if (!topInset || !(topInset > 0) || (stageHeight * side) / 100 >= topInset) return pct
+  return { top: `${Math.ceil(topInset)}px`, right: pct, bottom: pct, left: pct }
 }

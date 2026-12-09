@@ -2,13 +2,13 @@ import type { ReactElement } from 'react'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { PermissionMode, Project, TeamReviewAuto } from '@shared/types'
-import { DEFAULT_MAX_AUTO_CONTINUES, PERMISSION_MODE_OPTIONS } from '@shared/types'
-import { MAX_AUTO_CONTINUES_LIMIT, isolateWritersOn, projectKindOf, runMessagingOn, teamReviewOf } from '@shared/defaults'
+import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
+import { MAX_AUTO_CONTINUES_LIMIT, projectKindOf, runMessagingOn, teamReviewOf } from '@shared/defaults'
 import PermissionRulesPanel from '../PermissionRulesPanel'
-import { Select } from '../ui/Select'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
-import { PERMISSION_MODE_SHORT, SETTINGS_COPY, ISOLATE_WRITERS_STATE, RUN_MESSAGING_ENGAGEMENT_DESCRIPTION, TEAM_ASSISTANT_COPY } from '../../lib/settingsCopy'
+import { PERMISSION_TITLE } from '../../lib/permissionWords'
+import { PERMISSION_MODE_SHORT, SETTINGS_COPY, RUN_MESSAGING_ENGAGEMENT_DESCRIPTION, TEAM_ASSISTANT_COPY } from '../../lib/settingsCopy'
 import { foldersSummary } from '../../lib/folderLists'
 import { PERMISSION_MODE_TRADEOFF, collapseRules, rulesApplyInMode } from '../../lib/permissionCopy'
 import { scrollWithin } from '../../lib/scrollWithin'
@@ -19,6 +19,7 @@ import {
   takeProjectSettingsSection,
   type ProjectSettingsSection
 } from '../../lib/settingsTarget'
+import { PermissionModeCards } from './PermissionModeCards'
 import { FolderTrustSection } from './FolderTrustSection'
 import { useFolderTrustReview } from './useFolderTrustReview'
 import { AllowedDirectoriesSection } from './AllowedDirectoriesSection'
@@ -33,7 +34,7 @@ export { PERMISSION_MODE_SHORT }
 
 /** What still asks in each mode (renderer copy; provider-neutral, config-review spec 5). */
 const MODE_MORE =
-  'Every mode except Never ask and Bypass can show approval cards in the live view. Unattended lets the model\'s safety check approve routine calls and asks least without turning checks off; Auto-accept edits still asks for commands and for files outside the project and its allowed folders. A card\'s "Always allow for project" saves its rules below, adds its folders to Allowed folders, and for an edit on "Ask for everything risky" switches the project to Auto-accept edits.'
+  'Approval cards appear in every mode except Never ask and Bypass. "Always allow in this project" on a card saves its rules below and adds its folders to Allowed folders. For an edit on "Ask before risky actions" it also switches the project to Edit freely, ask for commands.'
 
 /** "3 rules and 1 folder you allowed" / "2 reference folders, 1 folder you allowed"; null while the rule count is loading. */
 export function allowedSummary(rules: number | null, folders: number, reference = 0): string | null {
@@ -63,7 +64,7 @@ function useSectionTarget(openSummary: () => void): void {
       requestAnimationFrame(() => {
         const section = document.getElementById(target)
         const h3 = section?.querySelector<HTMLElement>('h3')
-        // The Permissions section title repeats the pane title and is hidden (display: none), so the pane heading takes the focus.
+        // A section whose title is hidden (it repeats the pane title) hands focus to the pane heading; a visible one takes it.
         const heading = h3?.checkVisibility() ? h3 : section?.closest('[role=tabpanel]')?.querySelector<HTMLElement>('.settings-pane-title')
         scrollWithin(section, 'start')
         if (heading) {
@@ -117,47 +118,10 @@ export function PermissionsSection({ project, patch }: { project: Project; patch
   const referenceCount = (project.referenceDirectories ?? []).length
   const engagement = projectKindOf(project) === 'engagement'
 
-  // Git state, once per mount and path.
-  const [isGit, setIsGit] = useState<boolean | null>(null)
-  useEffect(() => {
-    let live = true
-    window.orgai.projects
-      .checkPath(project.path)
-      .then((c) => live && setIsGit(c.isGitRepo))
-      .catch(() => live && setIsGit(null))
-    return () => {
-      live = false
-    }
-  }, [project.path])
-
-  const current = PERMISSION_MODE_OPTIONS.find((o) => o.value === project.permissionMode)
+  const currentTitle = PERMISSION_TITLE[project.permissionMode]
   const review = teamReviewOf(project)
   const autoOn = project.autoContinue !== false
-  const noGit = isGit === false
-  // The switch always shows the stored value (isolateWritersOn); a missing git repository is explained, never shown as Off.
-  const isoStored = isolateWritersOn(project)
-  const isolated = isoStored && !noGit
-  const isoDesc = engagement
-    ? !isoStored
-      ? ISOLATE_WRITERS_STATE.off
-      : noGit
-        ? ISOLATE_WRITERS_STATE.engagementOnNoGit
-        : ISOLATE_WRITERS_STATE.engagementOn
-    : noGit
-      ? isoStored
-        ? 'On, but this folder is not a git repository, so writers work in the folder itself.'
-        : ISOLATE_WRITERS_STATE.off
-      : isoStored
-        ? ISOLATE_WRITERS_STATE.auto
-        : ISOLATE_WRITERS_STATE.off
-  // Engagements show the isolation rows only once the user opted in (isolateWriters === true); once seen on they stay
-  // for this visit, so turning it off does not make the row vanish under the keyboard.
-  const [isoSeenOn, setIsoSeenOn] = useState(false)
-  useEffect(() => {
-    if (project.isolateWriters === true) setIsoSeenOn(true)
-  }, [project.isolateWriters])
-  const showIsolation = !engagement || isoSeenOn || project.isolateWriters === true
-  const isoLabel = engagement ? 'Give each writer its own copy (git worktrees)' : copy.isolateWriters.label
+  // Worktree isolation and merge review moved to the Branches pane (WorkCopiesSection, Branches board).
   const trust = useFolderTrustReview(project)
   // The folder's own settings have their own row below (FolderTrustSection); this row is only the saved rules and folders.
   const summary = allowedSummary(ruleCount, folderCount, referenceCount)
@@ -165,36 +129,29 @@ export function PermissionsSection({ project, patch }: { project: Project; patch
 
   return (
     <>
-      <SettingsSection id={PROJECT_SETTINGS_SECTIONS.permissions} title="Permissions">
-        <SettingsCard>
-          <SettingRow
-            id={row('mode-row')}
-            title={copy.permissionMode.label}
-            description={
+      <SettingsSection
+        id={PROJECT_SETTINGS_SECTIONS.permissions}
+        title="How much the team asks you"
+        description={`Applies to new runs in ${project.name}.`}
+      >
+        <SettingsCard className="perm-mode-card">
+          <div className="perm-mode-head" id={row('mode-row')}>
+            <PermissionModeCards mode={project.permissionMode} label={copy.permissionMode.label} projectName={project.name} onChange={(permissionMode) => patch({ permissionMode })} />
+            <p className="perm-mode-now">
+              <span className="sr-only">Now: </span>
               <span className="perm-mode-tradeoff" data-testid="permission-mode-tradeoff">
-                {PERMISSION_MODE_TRADEOFF[project.permissionMode] ?? current?.label}
+                {PERMISSION_MODE_TRADEOFF[project.permissionMode] ?? currentTitle}
               </span>
-            }
-            width="select"
-            hint={
-              appDefault ? (
-                <span data-testid="permission-mode-default">App default for new projects: {PERMISSION_MODE_SHORT[appDefault] ?? appDefault}</span>
-              ) : undefined
-            }
-            control={
-              <Select
-                id={row('mode')}
-                label={copy.permissionMode.label}
-                describedBy={settingDescId(row('mode-row'))}
-                value={project.permissionMode}
-                options={PERMISSION_MODE_OPTIONS.map((o) => ({ value: o.value, label: PERMISSION_MODE_SHORT[o.value] ?? o.label }))}
-                onChange={(v) => patch({ permissionMode: v as PermissionMode })}
-              />
-            }
-          />
+              {appDefault && (
+                <span className="perm-mode-default" data-testid="permission-mode-default">
+                  App default for new projects: {PERMISSION_TITLE[appDefault] ?? appDefault}
+                </span>
+              )}
+            </p>
+          </div>
           <p className="perm-mode-note" data-testid="permission-mode-note">
             {rulesApplyInMode(project.permissionMode)
-              ? 'Saved rules and allowed folders apply in every mode except Plan only and Bypass.'
+              ? 'Saved rules and allowed folders apply in every mode except Plan only and Skip all checks.'
               : 'Saved rules and allowed folders are not used in this mode.'}
           </p>
           <div data-testid="permissions-summary">
@@ -231,41 +188,6 @@ export function PermissionsSection({ project, patch }: { project: Project; patch
       <SettingsAdvanced paneKey="project-permissions">
         <SettingsGroup title="Runs">
           <SettingsCard>
-            {showIsolation && (
-              <SettingRow
-                id={row('iso-row')}
-                title={isoLabel}
-                description={isoDesc}
-                control={
-                  <Switch
-                    checked={isoStored}
-                    // A code folder without git cannot turn it on, but a stored "on" can always be turned off.
-                    disabled={noGit && !isoStored && !engagement}
-                    title={noGit && !isoStored && !engagement ? ISOLATE_WRITERS_STATE.noGit : undefined}
-                    label={isoLabel}
-                    describedBy={settingDescId(row('iso-row'))}
-                    onChange={(v) => patch({ isolateWriters: engagement ? (v ? true : undefined) : v ? undefined : false })}
-                  />
-                }
-              />
-            )}
-            {showIsolation && (
-              <SettingRow
-                id={row('review-row')}
-                title={copy.reviewMerges.label}
-                description={isolated ? copy.reviewMerges.description : copy.reviewMerges.disabled}
-                control={
-                  <Switch
-                    checked={!!project.reviewMerges}
-                    disabled={!isolated}
-                    title={isolated ? undefined : copy.reviewMerges.disabled}
-                    label={copy.reviewMerges.label}
-                    describedBy={settingDescId(row('review-row'))}
-                    onChange={(v) => patch({ reviewMerges: v })}
-                  />
-                }
-              />
-            )}
             <SettingRow
               id={row('msg-row')}
               title={copy.runMessaging.label}

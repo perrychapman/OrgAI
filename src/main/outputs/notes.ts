@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import type { OutputNote, OutputNoteAnchor, OutputNoteStatus, OutputRevisionRequest } from '@shared/types'
+import type { OutputKind, OutputNote, OutputNoteAnchor, OutputNoteStatus, OutputRevisionRequest } from '@shared/types'
 import {
   OUTPUT_ID_RE,
+  OUTPUT_INK_KINDS,
+  OUTPUT_NOTE_INK_DECIMALS,
+  OUTPUT_NOTE_INK_POINTS_MAX,
+  OUTPUT_NOTE_INK_STROKES_MAX,
   OUTPUT_NOTES_MAX,
   OUTPUT_NOTE_ID_RE,
   OUTPUT_NOTE_LABELS_MAX,
@@ -102,15 +106,79 @@ export function cleanAnchor(raw: unknown): OutputNoteAnchor {
       }
       return out
     }
+    case 'ink': {
+      if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error(BAD_ANCHOR)
+      const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
+      if (a.slide !== undefined) {
+        if (!posInt(a.slide)) throw new Error(BAD_ANCHOR)
+        out.slide = a.slide
+      }
+      if (a.labels !== undefined) {
+        if (!Array.isArray(a.labels)) throw new Error(BAD_ANCHOR)
+        const labels = a.labels.slice(0, OUTPUT_NOTE_LABELS_MAX).filter((l): l is string => typeof l === 'string').map((l) => untrusted(l, OUTPUT_NOTE_LABEL_MAX_CHARS))
+        if (labels.length) out.labels = labels
+      }
+      return out
+    }
     default:
       throw new Error(BAD_ANCHOR)
   }
 }
 
-/** Note text: 1..OUTPUT_NOTE_TEXT_MAX, no hidden characters (line breaks allowed). Throws a sentence. */
-export function cleanNoteText(raw: unknown): string {
+const INK_SCALE = 10 ** OUTPUT_NOTE_INK_DECIMALS
+
+/** One coordinate: finite, clamped to 0..1, rounded to OUTPUT_NOTE_INK_DECIMALS. Throws on anything else. */
+function inkCoord(v: unknown): number {
+  if (!finite(v)) throw new Error(BAD_ANCHOR)
+  const c = Math.min(1, Math.max(0, v))
+  return Math.round(c * INK_SCALE) / INK_SCALE
+}
+
+/**
+ * Ink strokes rebuilt from untrusted input: an array of 1..OUTPUT_NOTE_INK_STROKES_MAX strokes, each an array of at
+ * least one [x, y] pair (exactly two finite numbers), at most OUTPUT_NOTE_INK_POINTS_MAX points in all. Counts are
+ * checked before any point is read, so a huge input is refused without walking it. Throws BAD_ANCHOR.
+ */
+export function cleanInkStrokes(raw: unknown): [number, number][][] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > OUTPUT_NOTE_INK_STROKES_MAX) throw new Error(BAD_ANCHOR)
+  let total = 0
+  for (const s of raw) {
+    if (!Array.isArray(s) || s.length < 1) throw new Error(BAD_ANCHOR)
+    total += s.length
+    if (total > OUTPUT_NOTE_INK_POINTS_MAX) throw new Error(BAD_ANCHOR)
+  }
+  // Index loops, not map: map skips the holes of a sparse array, which would store null and lose the note on read.
+  const out: [number, number][][] = []
+  for (let i = 0; i < raw.length; i++) {
+    const s = raw[i] as unknown[]
+    const stroke: [number, number][] = []
+    for (let j = 0; j < s.length; j++) {
+      const p = s[j]
+      if (!Array.isArray(p) || p.length !== 2) throw new Error(BAD_ANCHOR)
+      stroke.push([inkCoord(p[0]), inkCoord(p[1])])
+    }
+    out.push(stroke)
+  }
+  return out
+}
+
+/** Whether an anchor may sit on an output of this kind (ink only on drawings). Throws a sentence when not. */
+export function checkAnchorKind(anchor: OutputNoteAnchor, kind: OutputKind): void {
+  if (anchor.type === 'ink' && !OUTPUT_INK_KINDS.includes(kind)) throw new Error(INK_KIND_REFUSAL)
+}
+
+export const INK_KIND_REFUSAL = 'Drawing on a note is only available for slides, images, SVG files and diagrams.'
+
+/**
+ * Note text: 1..OUTPUT_NOTE_TEXT_MAX, no hidden characters (line breaks allowed). Throws a sentence. With an anchor
+ * that is not 'whole', an empty (or blank) text is a mark with no comment and comes back as ''.
+ */
+export function cleanNoteText(raw: unknown, anchor?: OutputNoteAnchor): string {
   if (typeof raw !== 'string') throw new Error('The note must be text.')
-  if (!raw.trim()) throw new Error('The note is empty.')
+  if (!raw.trim()) {
+    if (anchor && anchor.type !== 'whole') return ''
+    throw new Error('The note is empty.')
+  }
   if (raw.length > OUTPUT_NOTE_TEXT_MAX) throw new Error(`The note is longer than ${OUTPUT_NOTE_TEXT_MAX} characters.`)
   const hidden = hiddenCharProblem('The note', raw, { prose: true })
   if (hidden) throw new Error(hidden)
@@ -127,7 +195,7 @@ function cleanStoredNote(x: unknown, outputId: string): OutputNote | undefined {
   let text: string
   try {
     anchor = cleanAnchor(n.anchor)
-    text = cleanNoteText(n.text)
+    text = cleanNoteText(n.text, anchor)
   } catch {
     return undefined
   }
@@ -188,11 +256,14 @@ export function addNote(
   projectId: string,
   outputId: string,
   input: { version: number; anchor: unknown; text: unknown },
-  now: number
+  now: number,
+  /** The output's kind: an ink anchor on a kind that is not a drawing is refused. */
+  kind: OutputKind
 ): { note: OutputNote; all: OutputNote[] } {
   if (!posInt(input.version)) throw new Error('That version is not valid.')
-  const text = cleanNoteText(input.text)
   const anchor = cleanAnchor(input.anchor)
+  const text = cleanNoteText(input.text, anchor)
+  checkAnchorKind(anchor, kind)
   const all = notesForWrite(dataDir, projectId, outputId)
   if (all.length >= OUTPUT_NOTES_MAX) throw new Error(`This output already has ${OUTPUT_NOTES_MAX} notes; remove some first.`)
   const note: OutputNote = { id: newNoteId(), outputId, version: input.version, anchor, text, status: 'open', createdAt: now }
@@ -213,7 +284,7 @@ export function updateNote(
   const i = typeof noteId === 'string' ? all.findIndex((n) => n.id === noteId) : -1
   if (i < 0) throw new Error('That note is not on this output.')
   const next: OutputNote = { ...all[i] }
-  if (patch.text !== undefined) next.text = cleanNoteText(patch.text)
+  if (patch.text !== undefined) next.text = cleanNoteText(patch.text, next.anchor)
   if (patch.status !== undefined) {
     if (patch.status !== 'open' && patch.status !== 'resolved') throw new Error('A note can be set to open or resolved only.')
     next.status = patch.status

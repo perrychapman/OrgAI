@@ -1,7 +1,7 @@
-import type { PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
+import type { PlanningMode, PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
 import { effectiveSubagentLimits } from '@shared/defaults'
-import { pathOverlaps, readySteps, type PathOverlap } from '@shared/planGraph'
+import { pathOverlaps, planUsesGraph, readySteps, type PathOverlap } from '@shared/planGraph'
 
 /**
  * Unattended execution, vendor-neutral. The orchestrator keeps a plan with the harness's plan tools
@@ -39,7 +39,17 @@ export function continuationWaitMs(input: { delayMs: number; liveReports: number
   return Math.min(delayMs, Math.max(0, delayMs - elapsed))
 }
 
-export const SET_PLAN_NUDGE = 'Harness: before continuing, call set_plan with the goal and the concrete steps, then start on step 1.'
+export const SET_PLAN_NUDGE = 'Harness: before continuing, call set_plan with the goal and the concrete steps, then start every step that is ready together.'
+/** Plan first ('thorough' / 'approve'): the set-plan nudge never pushes the root to execute before its plan is written. */
+export const SET_PLAN_NUDGE_THOROUGH =
+  'Harness: this run plans first. Finish your read-only investigation, then call set_plan with the goal and every step (after, paths, staff); start steps only once the plan is set.'
+export const SET_PLAN_NUDGE_APPROVE =
+  'Harness: this run plans first. Finish your read-only investigation, then call set_plan with the goal and every step (after, paths, staff); the user approves it before any step starts.'
+
+/** The set-plan nudge for a run's planning mode. Pure. */
+export function setPlanNudgeText(planning: PlanningMode | undefined): string {
+  return planning === 'approve' ? SET_PLAN_NUDGE_APPROVE : planning === 'thorough' ? SET_PLAN_NUDGE_THOROUGH : SET_PLAN_NUDGE
+}
 /** What the user reads in the transcript for SET_PLAN_NUDGE (the full text is the entry's `detail`). */
 export const SET_PLAN_SUMMARY = 'Continuing: asked the orchestrator to write a plan before it works.'
 
@@ -141,13 +151,55 @@ export function describePlanChange(previous: RunPlan | undefined, next: RunPlan)
   return `Plan updated: ${progress}.`
 }
 
-/** The instruction sent to the orchestrator when steps remain. The transcript shows continueSummary instead. */
-export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code'): string {
+/** Most step ids a nudge lists by name; the rest are counted ("and N more"). */
+export const READY_LIST_MAX = 8
+
+/** Ids for a nudge, at most READY_LIST_MAX, then "and N more". */
+function idList(steps: readonly PlanStep[]): string {
+  const shown = steps.slice(0, READY_LIST_MAX).map((s) => s.id).join(', ')
+  return steps.length > READY_LIST_MAX ? `${shown} and ${steps.length - READY_LIST_MAX} more` : shown
+}
+
+/**
+ * A plan's ready steps split: those that name a report (another role) and the root's own or unstaffed ones. A plan that
+ * uses no graph field (planUsesGraph false) has no own ready steps: without after, every pending step reads as ready,
+ * which says nothing about what may run together. Pure.
+ */
+export function readySplit(plan: RunPlan, ownRoles: readonly string[] = []): { reports: PlanStep[]; own: PlanStep[] } {
+  const reports = readyReports(plan, ownRoles)
+  if (!planUsesGraph(plan.steps)) return { reports, own: [] }
+  const ids = new Set(reports.map((s) => s.id))
+  return { reports, own: readySteps(plan).filter((s) => !ids.has(s.id)) }
+}
+
+/**
+ * The "what to do now" sentence of a continue nudge when two or more steps are ready (else undefined): every report
+ * step that fits the free slots goes out together in one message, and the root works on its own ready step meanwhile.
+ * Without `slots` every ready report counts as fitting. Pure.
+ */
+function readyNowText(plan: RunPlan, slots: AgentSlots | undefined, ownRoles: readonly string[] | undefined): string | undefined {
+  const { reports, own } = readySplit(plan, ownRoles)
+  if (reports.length + own.length <= 1) return undefined
+  const free = slots ? Math.max(0, slots.free) : reports.length
+  const fit = reports.slice(0, free)
+  const parts: string[] = []
+  if (fit.length) parts.push(`start the reports for ${idList(fit)} together in one message (calls in one message run together)`)
+  if (reports.length > fit.length) parts.push(`start ${idList(reports.slice(fit.length))} when an agent slot frees up`)
+  if (own.length) parts.push(`${fit.length ? 'work on' : 'do'} ${idList(own)} yourself${fit.length ? ' while they run' : ', together where you can'}`)
+  return `Ready now: ${idList([...reports, ...own])}. Do not take them one by one: ${parts.join('; ')}. Mark steps with update_plan as you go. `
+}
+
+/**
+ * The instruction sent to the orchestrator when steps remain. The transcript shows continueSummary instead. With two or
+ * more ready steps it names them and asks for them to start together (`ready`: the free slots and the root's own role).
+ */
+export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code', ready: { slots?: AgentSlots; ownRoles?: readonly string[] } = {}): string {
   const remaining = remainingSteps(plan)
   const list = remaining.map((s) => `${s.id} ${s.title}${s.status === 'in_progress' ? ' (in progress)' : s.status === 'blocked' ? ' (blocked)' : ''}`).join('; ')
+  const now = readyNowText(plan, ready.slots, ready.ownRoles)
   return (
     `Harness: plan ${finishedCount(plan)} of ${plan.steps.length} done. Remaining: ${list}. ` +
-    'Continue with the next step; mark steps with update_plan as you go. ' +
+    (now ?? 'Continue with the next step; mark steps with update_plan as you go. ') +
     (kind === 'engagement'
       ? 'When all are done, review the deliverables against the brief and call complete_plan. '
       : "When all are done, run the project's verification (build/tests) and call complete_plan. ") +
@@ -173,6 +225,43 @@ export function continueSummary(plan: RunPlan): string {
   if (!step) return `Continuing: ${done}, asked the orchestrator to verify and complete the plan.`
   const title = step.title.length > 80 ? `${step.title.slice(0, 79)}…` : step.title
   return `Continuing: ${done}, next "${title}".`
+}
+
+/** What a report spawn is refused with while a Plan first ('approve') run has no approved plan. */
+export const PLAN_APPROVAL_SPAWN_REFUSAL =
+  'Refused: this run plans first and the user has not approved a plan yet. Call set_plan with the goal and every step (after, paths, staff); reports can start once the user approves it.'
+
+/**
+ * Plan first: the refusal for a report spawn while `planning` is 'approve' and the plan has no approvedAt (no plan, a
+ * mark_blocked placeholder, or one never approved), else undefined. Every other mode never refuses. Pure.
+ */
+export function planApprovalRefusal(planning: PlanningMode | undefined, plan: RunPlan | undefined): string | undefined {
+  if (planning !== 'approve') return undefined
+  return plan && typeof plan.approvedAt === 'number' ? undefined : PLAN_APPROVAL_SPAWN_REFUSAL
+}
+
+/**
+ * Plan first: the plan the harness may drive. In 'approve' mode an active plan without a numeric approvedAt (a
+ * mark_blocked placeholder that was reactivated, or any write that did not come through the approval card) is no plan
+ * at all, so nothing nudges it forward. Every other mode and every approved, blocked or done plan returns as it is.
+ * Pure.
+ */
+export function drivablePlan(planning: PlanningMode | undefined, plan: RunPlan | undefined): RunPlan | undefined {
+  if (planning === 'approve' && plan && plan.status === 'active' && typeof plan.approvedAt !== 'number') return undefined
+  return plan
+}
+
+/**
+ * Plan first: whether a replacement plan is still the plan the user approved. True when the goal and every step's id,
+ * title and staff pick are the same (status, notes, `after` and `paths` may differ). RunManager keeps approvedAt only
+ * over such a write. Pure.
+ */
+export function sameApprovedPlan(approved: RunPlan, next: RunPlan): boolean {
+  if (approved.goal !== next.goal || approved.steps.length !== next.steps.length) return false
+  return approved.steps.every((s, i) => {
+    const n = next.steps[i]
+    return s.id === n.id && s.title === n.title && s.staff?.role === n.staff?.role && s.staff?.tier === n.staff?.tier && s.staff?.effort === n.staff?.effort
+  })
 }
 
 export function limitReachedText(max: number): string {
@@ -301,6 +390,11 @@ export interface NudgeInput {
    * required delegation. With no plan, the turn-1 set-plan nudge is skipped (nothing to plan). Missing = false.
    */
   directAnswerOnly?: boolean
+  /**
+   * The run's planning mode (RunSummary.planning). Words the set-plan nudge, and in 'approve' an active plan without
+   * approvedAt counts as no plan (drivablePlan). Missing = 'quick'.
+   */
+  planning?: PlanningMode
 }
 
 export interface NudgeDecision {
@@ -329,27 +423,38 @@ export function nudgeBlocked(input: NudgeInput): string | null {
 }
 
 /**
- * The `ready` nudge (decision D7), the one that may fire while reports run: ready steps that name a report, a free slot
- * and a ready set not yet nudged for. Counts against maxAutoContinues like a continue nudge.
+ * The `ready` nudge (decision D7), the one that may fire while reports run and the root is idle: ready steps that name
+ * a report (only with a free slot), and ready steps that are the root's own or unstaffed (the root works on them while
+ * the reports run), for a ready set not yet nudged for. Counts against maxAutoContinues like a continue nudge.
  */
 function readyNudge(input: NudgeInput): NudgeDecision {
   const { plan, slots } = input
-  if (!plan || plan.status !== 'active' || !slots || slots.free < 1) return { kind: 'none' }
-  const ready = readyReports(plan, input.ownRoles)
+  if (!plan || plan.status !== 'active' || !slots) return { kind: 'none' }
+  const split = readySplit(plan, input.ownRoles)
+  const reports = slots.free >= 1 ? split.reports : []
+  const own = split.own
+  const ready = [...reports, ...own]
   if (!ready.length) return { kind: 'none' }
   const signature = readySignature(ready)
   if (signature === input.lastReadySignature) return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
+  const lines: string[] = []
+  if (reports.length) lines.push(readyLine(reports.length > READY_LIST_MAX ? reports.slice(0, READY_LIST_MAX) : reports, slots, true))
+  if (own.length) lines.push(`Your own step${own.length === 1 ? '' : 's'} ${idList(own)} ${own.length === 1 ? 'is' : 'are'} ready: work on ${own.length === 1 ? 'it' : 'them'} yourself while reports run, marking ${own.length === 1 ? 'it' : 'each'} in_progress with update_plan.`)
+  const what = reports.length && own.length ? 'start the reports and work on its own step' : reports.length ? `start ${reports.length === 1 ? 'it' : 'them'}` : `work on ${own.length === 1 ? 'it' : 'them'} while reports run`
   return {
     kind: 'ready',
     readySignature: signature,
-    text: `Harness: ${readyLine(ready, slots, true)}`,
-    summary: `Continuing: ${ready.map((s) => s.id).join(', ')} ready, asked the orchestrator to start ${ready.length === 1 ? 'it' : 'them'}.`
+    text: `Harness: ${lines.join(' ')}`,
+    summary: `Continuing: ${idList(ready)} ready, asked the orchestrator to ${what}.`
   }
 }
 
 /** What the harness should tell the orchestrator after a turn ended. Pure. */
-export function nextNudge(input: NudgeInput): NudgeDecision {
+export function nextNudge(rawInput: NudgeInput): NudgeDecision {
+  // Plan first 'approve': an active plan the user never approved is no plan (at most the set-plan nudge, never a
+  // continue or ready nudge that would drive it).
+  const input: NudgeInput = { ...rawInput, plan: drivablePlan(rawInput.planning, rawInput.plan) }
   const blocked = nudgeBlocked(input)
   if (blocked === 'reports are running') {
     // Everything else that blocks a nudge still blocks the ready nudge.
@@ -358,10 +463,11 @@ export function nextNudge(input: NudgeInput): NudgeDecision {
   if (blocked) return { kind: 'none' }
   const { plan } = input
   if (!plan && input.directAnswerOnly && input.turnsWithoutPlan === 1 && input.liveReports === 0 && input.pendingInteractions === 0) return { kind: 'none' }
-  if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: SET_PLAN_NUDGE, summary: SET_PLAN_SUMMARY } : { kind: 'none' }
+  if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: setPlanNudgeText(input.planning), summary: SET_PLAN_SUMMARY } : { kind: 'none' }
   if (plan.status !== 'active') return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
-  const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind) : finishNudgeText(plan, input.projectKind)
+  const ready = { ...(input.slots ? { slots: input.slots } : {}), ...(input.ownRoles ? { ownRoles: input.ownRoles } : {}) }
+  const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind, ready) : finishNudgeText(plan, input.projectKind)
   return { kind: 'continue', text, summary: continueSummary(plan) }
 }
 
@@ -387,6 +493,76 @@ export function peerDeliveryBlocked(input: PeerDeliveryInput): 'held' | 'rate li
 }
 
 /**
+ * Provider recovery (2026-12-08): a root turn that ended on a transient provider or API error (a dropped connection, a
+ * 5xx, an overload) after the provider SDK's own retries gave up. The harness tries again on its own, bounded: at most
+ * PROVIDER_RECOVERY_MAX_ATTEMPTS consecutive tries with a growing wait, for every run kind, independent of
+ * autoContinue, the plan and maxAutoContinues (its own cap). Never while held by an interrupt, stopping, usage-limited,
+ * waiting on a card or stopped by compactions. The harness's sentences never carry the provider's text.
+ */
+export const PROVIDER_RECOVERY_MAX_ATTEMPTS = 4
+
+/** Wait before try 1, 2, 3, 4 (ms). A host may override it (`recoveryDelaysMs`, mock and tests). */
+export const PROVIDER_RECOVERY_DELAYS_MS: readonly number[] = [5_000, 15_000, 45_000, 120_000]
+
+export interface ProviderRecoveryInput {
+  /** The failure is one a new try can fix (connection, 5xx, overload, 408/409/425, a 429 that is not a usage limit). */
+  transient: boolean
+  /** Consecutive recovery tries already sent in this failure streak (0 for the first failure). */
+  attempts: number
+  /** Held by the user's interrupt until their next message. */
+  held: boolean
+  /** The session is ending or a window cap stopped it. */
+  stopping: boolean
+  /** The provider reported a usage-limit rejection. */
+  rateLimited: boolean
+  /** Cards waiting for the user. */
+  pendingInteractions: number
+  /** Compactions without progress stopped the automatic continues. */
+  compactionThrash: boolean
+  disposed: boolean
+  /** Waits per try; missing = PROVIDER_RECOVERY_DELAYS_MS. */
+  delaysMs?: readonly number[]
+}
+
+export type ProviderRecoveryDecision =
+  | { kind: 'retry'; delayMs: number; attempt: number }
+  | { kind: 'give-up'; reason: 'attempts' }
+  | { kind: 'none'; reason: string }
+
+/** Whether and when to try a failed root turn again. Live reports do not block it. Pure. */
+export function providerRecoveryDecision(i: ProviderRecoveryInput): ProviderRecoveryDecision {
+  if (i.disposed) return { kind: 'none', reason: 'disposed' }
+  if (!i.transient) return { kind: 'none', reason: 'not transient' }
+  if (i.held) return { kind: 'none', reason: 'held' }
+  if (i.stopping) return { kind: 'none', reason: 'stopping' }
+  if (i.rateLimited) return { kind: 'none', reason: 'rate limited' }
+  if (i.pendingInteractions > 0) return { kind: 'none', reason: 'waiting for the user' }
+  if (i.compactionThrash) return { kind: 'none', reason: 'compactions without progress' }
+  const done = Math.max(0, Math.floor(i.attempts) || 0)
+  if (done >= PROVIDER_RECOVERY_MAX_ATTEMPTS) return { kind: 'give-up', reason: 'attempts' }
+  const delays = i.delaysMs && i.delaysMs.length ? i.delaysMs : PROVIDER_RECOVERY_DELAYS_MS
+  const raw = delays[Math.min(done, delays.length - 1)]
+  const delayMs = Number.isFinite(raw) && raw >= 0 ? raw : PROVIDER_RECOVERY_DELAYS_MS[Math.min(done, PROVIDER_RECOVERY_DELAYS_MS.length - 1)]
+  return { kind: 'retry', delayMs, attempt: done + 1 }
+}
+
+/** What the orchestrator gets for recovery try `attempt` (OrgAI's own words only). */
+export function providerRecoveryText(attempt: number): string {
+  return `Harness: your last turn ended because the connection to the model provider failed (attempt ${attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}). Nothing you sent was lost on the harness side; check what you already did, then continue where you stopped.`
+}
+
+/** The transcript line for recovery try `attempt`. */
+export function providerRecoverySummary(attempt: number): string {
+  return `Retrying after a provider connection error (${attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}).`
+}
+
+/** What the user reads once the tries are used up. */
+export const PROVIDER_RECOVERY_GIVE_UP_TEXT = `The provider connection kept failing (${PROVIDER_RECOVERY_MAX_ATTEMPTS} tries), so the run is waiting. Reply to try again, or choose another model.`
+
+/** The root's activity while a recovery try is going out. */
+export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
+
+/**
  * What a ContinuationDriver needs from the adapter and the run manager. `autoContinue` and `maxAutoContinues` are read
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
@@ -397,6 +573,8 @@ export interface ContinuationHost {
   delayMs?: number
   /** The run's project kind (projectKindOf(ctx.project)); only changes the nudge wording. Missing = 'code'. */
   projectKind?: ProjectKind
+  /** The run's planning mode (a getter over ctx.run.planning); only the set-plan nudge's wording. Missing = 'quick'. */
+  readonly planning?: PlanningMode
   getPlan(): RunPlan | undefined
   updatePlan(plan: RunPlan): Promise<void>
   /**
@@ -433,11 +611,19 @@ export interface ContinuationHost {
    * skipped, or the driver is off). Adapters forward it as ctx.noteActivity('continuation'). Optional.
    */
   onSettled?(turnGen: number): void
+  /** Provider recovery waits (ms) per try; missing = PROVIDER_RECOVERY_DELAYS_MS. The mock and tests shorten them. */
+  recoveryDelaysMs?: readonly number[]
+  /**
+   * A scheduled recovery try was dropped when it was due (held, stopping, a card opened, the orchestrator is busy):
+   * the adapter shows the root's failed state instead of "retrying". Optional.
+   */
+  recoveryDropped?(): void
 }
 
 /**
  * Re-engages the orchestrator after a turn ends with plan steps left. The adapter calls `turnEnded(gen)`
- * at every successful root turn end, `skipTurn(gen)` at a failed or interrupted one, `userMessage` when
+ * at every successful root turn end, `skipTurn(gen)` at a failed or interrupted one (`turnFailed(gen, ...)` instead
+ * when the provider ended it: a bounded provider recovery try may follow), `userMessage` when
  * the user sends a message, `hold` on interrupt and `dispose` when the session ends.
  *
  * Turn generations (cli-spec 6.2(2)): each root turn end carries the adapter's monotonic `turnGen`. A
@@ -465,6 +651,10 @@ export class ContinuationDriver {
   private compactionTracks = new Map<string, CompactionTrack>()
   /** An agent's compactions stopped the automatic continues; lifted by the user's next message. */
   private thrashStopped = false
+  /** Provider recovery tries sent in the current failure streak; reset by an ok turn end and by the user's message. */
+  private recoveryAttempts = 0
+  /** The user was told the tries are used up (once per streak). */
+  private recoveryGaveUp = false
 
   constructor(private host: ContinuationHost) {}
 
@@ -477,6 +667,16 @@ export class ContinuationDriver {
   get nudgeTurn1Sent(): boolean {
     // A direct answer needs no set-plan nudge, so the exec rule "nudge before an unplanned end" is met without one.
     return this.setPlanNudgeSent || this.directAnswerSettled
+  }
+
+  /** Read-only: the `turnsWithoutPlan` its decide() would use for a plan-less turn end evaluated next (the count plus that turn). */
+  get nextTurnsWithoutPlan(): number {
+    return this.turnsWithoutPlan + 1
+  }
+
+  /** Read-only: the signature of the last ready set a `ready` nudge was sent for (decide() passes it as lastReadySignature). */
+  get readySignatureSent(): string | undefined {
+    return this.lastReadySignature
   }
 
   /** The generation of the newest root turn end the driver heard of. */
@@ -505,6 +705,9 @@ export class ContinuationDriver {
   turnEnded(turnGen?: number): void {
     this.currentTurnGen = turnGen ?? this.currentTurnGen + 1
     this.cancel()
+    // A turn that ended well ends a provider failure streak.
+    this.recoveryAttempts = 0
+    this.recoveryGaveUp = false
     if (!this.enabled || this.disposed) {
       this.markSettled(this.currentTurnGen)
       return
@@ -527,6 +730,78 @@ export class ContinuationDriver {
     this.currentTurnGen = turnGen
     this.cancel()
     this.markSettled(turnGen)
+  }
+
+  private recoveryDecision(transient: boolean): ProviderRecoveryDecision {
+    return providerRecoveryDecision({
+      transient,
+      attempts: this.recoveryAttempts,
+      held: this.held,
+      stopping: this.host.stopping(),
+      rateLimited: this.host.rateLimited(),
+      pendingInteractions: this.host.pendingInteractions(),
+      compactionThrash: this.thrashStopped,
+      disposed: this.disposed,
+      ...(this.host.recoveryDelaysMs ? { delaysMs: this.host.recoveryDelaysMs } : {})
+    })
+  }
+
+  /**
+   * Read-only: whether turnFailed would schedule a recovery try right now, so the adapter can say so on the turn end
+   * it reports (RootTurnEnd.retrying) before calling turnFailed. Same inputs, same answer.
+   */
+  wouldRecover(input: { transient: boolean }): boolean {
+    return this.recoveryDecision(input.transient).kind === 'retry'
+  }
+
+  /** Provider recovery tries sent in the current failure streak. */
+  get recoveryAttemptsSent(): number {
+    return this.recoveryAttempts
+  }
+
+  /**
+   * A root turn ended on a provider or API error (`transient`: a new try can fix it). Schedules a bounded recovery try
+   * (providerRecoveryDecision) and returns true, or behaves exactly like skipTurn and returns false. While a try is
+   * pending the generation is not settled. The tries used up: one warning, one line to the user, then settled.
+   */
+  turnFailed(turnGen: number, input: { transient: boolean }): boolean {
+    this.currentTurnGen = turnGen
+    this.cancel()
+    const d = this.recoveryDecision(input.transient)
+    if (d.kind === 'give-up' && !this.recoveryGaveUp) {
+      // Once per failure streak: a report waking the root into another failed turn does not say it again.
+      this.recoveryGaveUp = true
+      this.host.log('warn', `The provider connection failed ${PROVIDER_RECOVERY_MAX_ATTEMPTS + 1} turns in a row; automatic retries stopped. The run waits for the user.`)
+      this.host.tellUser(PROVIDER_RECOVERY_GIVE_UP_TEXT)
+    }
+    if (d.kind !== 'retry') {
+      this.markSettled(turnGen)
+      return false
+    }
+    this.host.log('info', `Provider error ended the turn; retrying in ${Math.round(d.delayMs / 1000)} s (${d.attempt} of ${PROVIDER_RECOVERY_MAX_ATTEMPTS}).`)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.fireRecovery(turnGen, d.attempt)
+    }, d.delayMs)
+    return true
+  }
+
+  /** A recovery try is due: re-check every condition, then send it, or settle the generation. */
+  private fireRecovery(gen: number, attempt: number): void {
+    const again = this.recoveryDecision(true)
+    const busy = this.host.orchestratorBusy()
+    if (again.kind !== 'retry' || busy) {
+      this.host.log('info', `Provider retry ${attempt} dropped: ${busy ? 'the orchestrator is busy' : again.kind === 'none' ? again.reason : 'no tries left'}.`)
+      try {
+        this.host.recoveryDropped?.()
+      } catch {
+        /* a listener never breaks the driver */
+      }
+      this.markSettled(gen)
+      return
+    }
+    this.recoveryAttempts = attempt
+    this.host.nudge(providerRecoveryText(attempt), PROVIDER_RECOVERY_ACTIVITY, providerRecoverySummary(attempt))
   }
 
   /**
@@ -560,6 +835,9 @@ export class ContinuationDriver {
     this.thrashStopped = false
     this.compactionTracks.clear()
     this.lastEvaluatedTurnGen = -1
+    // "Reply to try again": the user's message starts a new provider failure streak.
+    this.recoveryAttempts = 0
+    this.recoveryGaveUp = false
   }
 
   /** The user interrupted the turn: no automatic continues until they send a message. */
@@ -608,7 +886,9 @@ export class ContinuationDriver {
 
   private async decide(): Promise<{ decision: NudgeDecision; sent: boolean }> {
     if (this.disposed) return { decision: { kind: 'none' }, sent: false }
-    const plan = this.host.getPlan()
+    const stored = this.host.getPlan()
+    // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
+    const plan = drivablePlan(this.host.planning, stored)
     const input: NudgeInput = {
       plan,
       kind: this.host.kind,
@@ -625,7 +905,8 @@ export class ContinuationDriver {
       ...(this.host.ownRoles ? { ownRoles: this.host.ownRoles() } : {}),
       ...(this.lastReadySignature !== undefined ? { lastReadySignature: this.lastReadySignature } : {}),
       ...(this.host.projectKind ? { projectKind: this.host.projectKind } : {}),
-      ...(this.thrashStopped ? { compactionThrash: true } : {})
+      ...(this.thrashStopped ? { compactionThrash: true } : {}),
+      ...(this.host.planning ? { planning: this.host.planning } : {})
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
     const decision = nextNudge(input)

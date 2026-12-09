@@ -34,7 +34,8 @@ import {
   upsertAction
 } from '../../shared/view/mcpProposal'
 import { pinnedVersionOf } from '../../shared/view/mcpVersion'
-import { collapseRules, noRuleLine, permissionOffer, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
+import { collapseRules, noRuleLine, permissionOffer, projectScopeSentence, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
+import { orgChartAppliesNow, orgChartCardDiff, orgChartCardLines,orgChartSummaryLine } from './orgChartCard'
 import { graphemes, graphemeWidth, textWidth, truncateEnd } from './panes/text'
 import { sanitizeTty } from './sanitizeTty'
 import type { DecisionCall, TrayCard } from './types'
@@ -105,15 +106,34 @@ export function secretSlotsFor(card: TrayCard): SecretSlotView[] {
 
 // ---------- Bindings ----------
 
+/** True when the card offers Allow once and Deny only: main's `maxScope` is 'once' or an `autoModeDenial` is present. */
+function onceOnly(c: { maxScope?: unknown; autoModeDenial?: unknown }): boolean {
+  return c.maxScope === 'once' || (c.autoModeDenial !== undefined && c.autoModeDenial !== null)
+}
+
+/**
+ * What "Always allow for project" would do on a permission card, as one sentence, or undefined when the card cannot
+ * offer it: main's `maxScope` is below 'project' (restricted runs, reference folders) or no mode of the project would
+ * make the answer save a rule, add a folder or switch the mode. Display only: main narrows an answer the same way.
+ */
+function projectSentence(card: Extract<TrayCard, { kind: 'permission' }>): string | undefined {
+  const c = card.card
+  if (onceOnly(c) || c.maxScope === 'session') return undefined
+  if (!permissionOffer(c).canScope) return undefined
+  const s = projectScopeSentence(Array.isArray(c.suggestions) ? c.suggestions : undefined, card.projectMode)
+  return s ? oneText(s, 400) : undefined
+}
+
 export function bindingsFor(card: TrayCard): TrayBinding[] {
   switch (card.kind) {
     case 'permission': {
       const offer = permissionOffer(card.card)
       const out: TrayBinding[] = [{ key: 'y', label: 'Allow once', act: 'allow-once' }]
-      if (offer.canScope) {
-        out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
-        out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
-      }
+      // Main's maxScope 'once' (a reference folder, or the provider's auto mode blocked the call) offers no wider scope,
+      // whatever suggestions the card still carries.
+      if (offer.canScope && !onceOnly(card.card)) out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
+      // "Always allow" only when it saves or switches something (what the desktop card shows; src/shared/view/permissionCopy.ts).
+      if (projectSentence(card)) out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
       out.push({ key: 'n', label: 'Deny', act: 'deny', text: 'optional' })
       out.push({ key: 'v', label: 'Full view', act: 'view' })
       return out
@@ -125,7 +145,8 @@ export function bindingsFor(card: TrayCard): TrayBinding[] {
         { key: 'n', label: 'Deny', act: 'deny', text: 'optional' }
       ]
     case 'proposal': {
-      const out: TrayBinding[] = [{ key: 'y', label: 'Approve', act: 'approve' }]
+      // Approving a team change this run takes now re-teams a live run: the tray asks for a second key press.
+      const out: TrayBinding[] = [{ key: 'y', label: 'Approve', act: 'approve', ...(orgChartAppliesNow(card.card) ? { twoStep: true } : {}) }]
       if (secretSlotsFor(card).length > 0) out.push({ key: 's', label: 'Enter secrets', act: 'secrets' })
       out.push({ key: 'e', label: 'Revise', act: 'revise', text: 'required' })
       if (card.runKind === 'work') out.push({ key: 'd', label: 'Decline', act: 'decline', text: 'optional' })
@@ -161,8 +182,11 @@ export function bindingsFor(card: TrayCard): TrayBinding[] {
 /** The confirmation question of a two-step binding. */
 export function confirmQuestion(card: TrayCard, b: TrayBinding): string {
   switch (b.act) {
-    case 'allow-project':
-      return 'Always allow for project (saved to permission rules)?'
+    case 'allow-project': {
+      // The sentence says what will be saved or switched ("... stops asking for ... in this project"); a mode switch is named as one.
+      const sentence = card.kind === 'permission' ? projectSentence(card) : undefined
+      return sentence ? `${sentence.replace(/\.$/, '')}?` : 'Always allow for project?'
+    }
     case 'grant-project':
       return 'Always grant these rules for the project (saved to permission rules)?'
     case 'discard':
@@ -171,6 +195,15 @@ export function confirmQuestion(card: TrayCard, b: TrayBinding): string {
       return 'Install this MCP server and save it to the project?'
     case 'save-library':
       return 'Install this MCP server and save it to the global library?'
+    case 'approve': {
+      // A team change this live run takes now: name what it does before the second key press.
+      if (card.kind === 'proposal' && card.card.kind === 'orgChart' && orgChartAppliesNow(card.card)) {
+        const d = orgChartCardDiff(card.card.payload, card.savedRoles)
+        // Short: the tray adds "y to confirm · Esc cancels" on the same line, and [v] Review is among the keys below.
+        return `Change this run's team now (${d ? d.diff.summary : 'the proposed team'})?`
+      }
+      return `${b.label} (${cardTitle(card)})?`
+    }
     default:
       return `${b.label} (${cardTitle(card)})?`
   }
@@ -344,9 +377,16 @@ function permissionLines(card: Extract<TrayCard, { kind: 'permission' }>, full =
     else out.push(`Tool: ${oneText(tool, 80)}${Object.keys(o).length ? ` ${text(inputText(c.input, full))}` : ''}`)
   }
   const offer = permissionOffer(c)
+  // The provider's auto mode blocked this call: the reason is OrgAI's own wording quoting the provider's note. Untrusted
+  // text, so one sanitised line. Only Allow once and Deny are offered, and nothing is saved.
+  const denial = (c as { autoModeDenial?: { reason?: unknown } }).autoModeDenial
+  const denialReason = denial && typeof denial === 'object' && typeof denial.reason === 'string' ? oneText(denial.reason, 400) : ''
+  if (denialReason) out.push(`Auto mode: ${denialReason}`)
   if (offer.referenceFolder) {
     out.push(text(referenceLocation(offer.referenceFolder).label))
     out.push(referenceEffect(tool))
+  } else if (onceOnly(c)) {
+    if (denialReason) out.push('Only Allow once or Deny: nothing is saved.')
   } else if (offer.showRuleChips) {
     const labels = Array.isArray(c.ruleLabels) ? c.ruleLabels.filter((l) => typeof l === 'string') : []
     for (const l of labels) {
@@ -413,6 +453,12 @@ function proposalLines(card: Extract<TrayCard, { kind: 'proposal' }>, full: bool
       break
     }
     case 'orgChart': {
+      const diff = orgChartCardLines(p.payload, card.savedRoles, full, { one: oneText, text })
+      if (diff) {
+        out.push(...diff)
+        break
+      }
+      // Nothing to compare with (no run baseline, no saved roles): list the proposed chart as before.
       const roles = Array.isArray(p.payload.roles) ? p.payload.roles : []
       out.push(`${roles.length} ${roles.length === 1 ? 'role' : 'roles'}:`)
       for (const r of roles) {
@@ -549,8 +595,15 @@ function cutChars(s: string, max: number): string {
   return s.slice(0, end)
 }
 
+/** An org chart card whose approval changes the live run's team now: y waits until its whole body was read. */
+export function appliesToLiveRun(card: TrayCard): boolean {
+  return card.kind === 'proposal' && card.card.kind === 'orgChart' && orgChartAppliesNow(card.card)
+}
+
 /** The body items (each may hold line breaks); `cut` says the card or the full view left text out. */
-function logicalLines(card: TrayCard, full: boolean): { lines: string[]; cut: boolean } {
+function logicalLines(card: TrayCard, fullView: boolean): { lines: string[]; cut: boolean } {
+  // A team change that applies to the live run shows every value in the card body itself (same text as v).
+  const full = fullView || appliesToLiveRun(card)
   const raw = rawLines(card, full)
   let cut = false
   if (full) {
@@ -622,11 +675,20 @@ export interface CardDetail {
 }
 
 const detailCache = new WeakMap<object, Map<string, CardDetail>>()
+/** One number per saved-roles list, so a card compared with the saved team is built again when that list is replaced. */
+const rolesIds = new WeakMap<object, number>()
+let nextRolesId = 1
+function rolesId(roles: object | undefined): number {
+  if (!roles) return 0
+  let id = rolesIds.get(roles)
+  if (id === undefined) rolesIds.set(roles, (id = nextRolesId++))
+  return id
+}
 
 /** The card's wrapped body (memoised per card data and width) and whether it was cut. */
 export function cardDetail(card: TrayCard, width: number): CardDetail {
   const data = card.card as object
-  const key = `${Math.floor(width)}|${card.kind}|${card.projectKind ?? ''}|${card.runKind}`
+  const key = `${Math.floor(width)}|${card.kind}|${card.projectKind ?? ''}|${card.runKind}|${rolesId(card.savedRoles)}`
   let perCard = detailCache.get(data)
   const hit = perCard?.get(key)
   if (hit) return hit
@@ -648,9 +710,13 @@ export function cardDetailLines(card: TrayCard, width: number): string[] {
 export function proposalPreview(card: TrayCard, width: number): string[] | undefined {
   if (card.kind !== 'proposal' || (card.card.kind !== 'architecture' && card.card.kind !== 'orgChart')) return undefined
   const p = card.card
+  // A card that changes this run's team shows its whole value-bearing body (scrollable), never names alone.
+  if (appliesToLiveRun(card)) return cardDetail(card, width).lines
   const lines = [oneText(p.title, 200)]
   if (p.kind === 'architecture' && p.payload.summary) lines.push(oneText(p.payload.summary, 160))
-  if (p.kind === 'orgChart') lines.push(`${p.payload.roles.length} roles proposed`)
+  if (p.kind === 'orgChart') {
+    lines.push(orgChartSummaryLine(p.payload, card.savedRoles) ?? `${p.payload.roles.length} roles proposed`)
+  }
   const effect = p.effect === 'next-run' ? 'Applies to the next run.' : proposalEffectCopy(p.effect)
   if (effect) lines.push(effect)
   if (anyHidden(card.card)) lines.unshift(HIDDEN_BADGE)

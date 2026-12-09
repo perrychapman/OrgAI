@@ -52,6 +52,10 @@ describe('mcpProposal', () => {
     expect(whoCanUse({ ...base, roles: ['ghost'] }, roles)).toBeNull()
     expect(whoCanUse({ ...base, roles: [] }, roles)).toBe('No role yet')
   })
+  it('third review: a slug two roles share names both (a slug grant reaches every role holding it)', () => {
+    const dup = [...roles, { slug: 'reviewer', name: 'Second Reviewer' }]
+    expect(whoCanUse({ ...base, roles: ['reviewer'] }, dup)).toBe('Reviewer, Second Reviewer')
+  })
   it('roles, secrets', () => {
     expect(whoCanUse(base)).toBe('Every role')
     const secrets = [{ serverId: 'a', kind: 'env', name: 'TOKEN' }] as never
@@ -72,6 +76,7 @@ describe('mcpProposal', () => {
   it('words the effect by proposer and drops unknown values', () => {
     expect(proposalEffectCopy('now')).toBe('Takes effect now.')
     expect(proposalEffectCopy('next-run')).toBe('Takes effect from the next run. This run keeps what it has.')
+    expect(proposalEffectCopy('next-run', 'assistant', { otherLiveRuns: true })).toBe('Takes effect from the next run; this session keeps what it has. Other live team runs of this project take it when their session can; each run log says when.')
     expect(proposalEffectCopy('after-turn')).toBe("Takes effect after the orchestrator's current turn. Reports already running keep what they have.")
     expect(proposalEffectCopy('after-turn', 'assistant')).toContain("the assistant's current turn")
     expect(proposalEffectCopy('after-turn', 'architect')).toContain("the Architect's current turn")
@@ -94,11 +99,11 @@ describe('mcpProposal', () => {
     // Main saves `enabled !== false`: an omitted flag switches a disabled server on, so it reads as a toggle.
     const omitted = { ...base, enabled: undefined } as unknown as McpProposalServer
     expect(classifyUpsert(omitted, [cur], 'project').change).toBe('toggle')
-    expect(toggleLine(omitted, cur)).toBe('Switches pg on. It runs code on this machine from the next run.')
+    expect(toggleLine(omitted, cur)).toBe('Switches pg on. It runs code on this machine once a run uses it.')
     expect(classifyUpsert(omitted, [{ ...cur, enabled: true }], 'project').change).not.toBe('toggle')
-    expect(toggleLine(on, cur)).toBe('Switches pg on. It runs code on this machine from the next run.')
+    expect(toggleLine(on, cur)).toBe('Switches pg on. It runs code on this machine once a run uses it.')
     const remote = spec({ id: 'a', transport: 'http', url: 'https://h.example.com/mcp', enabled: false, command: undefined, args: undefined })
-    expect(toggleLine({ ...base, transport: 'http', url: 'https://h.example.com/mcp', enabled: true } as McpProposalServer, remote)).toBe('Switches pg on. It connects to h.example.com from the next run.')
+    expect(toggleLine({ ...base, transport: 'http', url: 'https://h.example.com/mcp', enabled: true } as McpProposalServer, remote)).toBe('Switches pg on. It connects to h.example.com once a run uses it.')
     expect(toggleLine({ ...base, enabled: false } as McpProposalServer, spec({ id: 'a', enabled: true }))).toBe('Switches pg off.')
     expect(toggleLine(on, spec({ id: 'a', enabled: true }))).toBeNull()
   })

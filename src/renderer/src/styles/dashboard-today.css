@@ -1,0 +1,54 @@
+/* Dashboard To-dos (components/dashboard/TodosSection.tsx; section id `todos`). Tokens only; nothing here animates.
+   The open to-dos are an unboxed list: no fill at rest, a border-default hairline between rows, surface-2 on hover. Each
+   row is the project's badge, the title on one line and Start session. Nothing here draws a checkbox. The schedule half of
+   the old Today section moved to Up next (dashboard-upnext.css). */
+
+.dash-today-todos {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.dash-todo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.dash-todo + .dash-todo {
+  border-top: 1px solid var(--border-default);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.dash-todo:hover {
+  background: var(--surface-2);
+}
+/* Positioned so the screen-reader-only list name stays inside the row. */
+.dash-todo-text {
+  position: relative;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dash-todo-title {
+  display: block;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  color: var(--text-primary);
+}
+.dash-todo-agent {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+.dash-todo > .btn {
+  flex: none;
+}
+.dash-today-more {
+  margin-top: var(--space-2);
+}

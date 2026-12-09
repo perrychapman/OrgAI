@@ -95,6 +95,30 @@ describe('project skills', () => {
     expect(r.skills[0].spec.digest).not.toBe(svc.create({ projectId: 'p1', draft: draft('zz') }).skills[1].spec.digest)
   })
 
+  it('switching a skill on or granting it to a new role moves updatedAt; switching it off or taking a grant away does not', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-01T00:00:00.000Z'))
+      const id = svc.create({ projectId: 'p1', draft: draft('one'), roleIds: ['r-eng'] }).skills[0].spec.id
+      const at = () => svc.list('p1').find((s) => s.spec.id === id)!.spec.updatedAt
+      vi.setSystemTime(new Date('2026-11-02T00:00:00.000Z'))
+      svc.update({ projectId: 'p1', skillId: id, enabled: false })
+      svc.update({ projectId: 'p1', skillId: id, roleIds: [] })
+      expect(at()).toBe('2026-11-01T00:00:00.000Z')
+      vi.setSystemTime(new Date('2026-11-03T00:00:00.000Z'))
+      svc.update({ projectId: 'p1', skillId: id, enabled: true })
+      expect(at()).toBe('2026-11-03T00:00:00.000Z')
+      vi.setSystemTime(new Date('2026-11-04T00:00:00.000Z'))
+      svc.update({ projectId: 'p1', skillId: id, roleIds: ['r-rev'] })
+      expect(at()).toBe('2026-11-04T00:00:00.000Z')
+      vi.setSystemTime(new Date('2026-11-05T00:00:00.000Z'))
+      svc.update({ projectId: 'p1', skillId: id, enabled: true, roleIds: ['r-rev'] })
+      expect(at()).toBe('2026-11-04T00:00:00.000Z')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses a rename onto another skill and unknown ids', () => {
     svc.create({ projectId: 'p1', draft: draft('one') })
     const id = svc.create({ projectId: 'p1', draft: draft('two') }).skills[1].spec.id
@@ -515,7 +539,9 @@ describe('applyProposal', () => {
       svc.libraryCreate(draft('shared'))
       const entry = svc.libraryList()[0].entry
       svc.applyProposal('p1', payload(item({ scope: 'project', draft: draft('own'), roles: ['engineer'] })))
-      const snap = () => JSON.stringify({ ...store.get('p1'), updatedAt: 0 })
+      // A grant the restore puts back is a new grant to the store (ProjectStore stamps the skill's updatedAt, which only
+      // delays a never-loaded finding), so that one time is left out of the comparison.
+      const snap = () => JSON.stringify({ ...store.get('p1'), updatedAt: 0, skills: store.get('p1')?.skills?.map((s) => ({ ...s, updatedAt: 0 })) })
       const before = snap()
       const real = svc.remove.bind(svc)
       vi.spyOn(svc, 'remove').mockImplementation((i) => {

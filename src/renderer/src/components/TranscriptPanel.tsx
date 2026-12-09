@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Files,
@@ -23,6 +23,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
+import { friendlyModelName } from '@shared/modelNames'
 import { isRunWindow } from '../lib/runKnowledge'
 import '../styles/knowledge-run.css'
 import { useAppStore, useRunIndexes, type LogLine, type SideTab } from '../store/useAppStore'
@@ -31,7 +32,8 @@ import { parsePeerNote, type PeerNote } from '../lib/peerNotes'
 import { formatElapsed, formatTokens } from '../lib/layout'
 import { agentStaffingView, assignmentOf } from '../lib/runStaffing'
 import { Cost } from './ui/Cost'
-import { agentCostInput } from '../lib/cost'
+import { agentCostInput, costView } from '../lib/cost'
+import { agentStateWord, tokensLabel, wallTimeLabel } from '../lib/runDetails'
 import { connectionTag, connectionTagTitle } from '../lib/roleConnection'
 import { RunTabBody, useRunTabs } from './RunDetailTabs'
 import { Markdown } from './Markdown'
@@ -49,10 +51,11 @@ import { useArrival } from '../lib/useArrival'
 import { useReducedMotion } from '../lib/canvas'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
-import { revealOutputsTab } from './outputs/revealOutputsTab'
+import { openOutputInPane } from './outputs/pane/openOutputPane'
 import ReviseDialog from './outputs/ReviseDialog'
 import { canRevise } from '../lib/outputRevise'
 import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentence, type OutputWriteRow } from '../lib/outputsRun'
+import { focusLaterUnlessMoved } from '../lib/laterFocus'
 
 interface Props {
   /** The run this panel shows. */
@@ -72,6 +75,13 @@ interface Props {
   lead?: ReactNode
   /** Held by the caller when the "Show thinking" control sits outside this component (the assistant stage strip). */
   showThinking?: boolean
+  /**
+   * The root conversation, shown when the chart has no selection: with no `agent`, no `finished` group and this prop,
+   * the panel renders as if `agent` and `feed` were these (header "Conversation").
+   */
+  fallback?: { agent: AgentInstance | undefined; feed: FeedItem[] }
+  /** The run details line (RunMeta), drawn in the header under the title on every tab; panel variant only. */
+  details?: ReactNode
 }
 
 const TOOL_ICONS: Record<ToolKind, LucideIcon> = {
@@ -109,7 +119,9 @@ function PeerNoteRow({ note, at, arrive }: { note: PeerNote; at: number; arrive?
   )
 }
 
-function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
+// The tool rows are memoised like Markdown: their props come from the stored entry (stable references), so a streamed event
+// renders only the new row instead of every row of a long transcript (docs/design/perf-benchmark-renderer.md F3).
+const ToolUseRow = memo(function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
   const row = humanizeToolUse(name, input)
   return (
     <div className={`entry tool_use${arriveClass(arrive)}`}>
@@ -125,7 +137,7 @@ function ToolUseRow({ name, input, label, arrive }: { name: string; input: unkno
       </div>
     </div>
   )
-}
+})
 
 function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
   return <div data-testid="transcript-media">{media.kind === 'image' && usableTranscriptImage(media.image)
@@ -133,7 +145,7 @@ function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
     : <span data-testid="transcript-image-unavailable">{media.kind === 'unsupported' ? `${media.reason || 'Media unavailable'}${media.name ? `: ${media.name}` : ''}${media.mediaType ? ` (${media.mediaType})` : ''}` : 'Image unavailable'}</span>}</div>
 }
 
-function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
+const ToolResultRow = memo(function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
   const row = humanizeToolResult(toolName, content, isError)
   if (!row && !parts) return null
   const failed = isError || !!row?.failed
@@ -158,7 +170,7 @@ function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName
       </div>
     </div>
   )
-}
+})
 
 /** Pairs each `load_skill` call (no file) with the harness "Loaded skill" row it caused. */
 export function collapseSkillLoads(entries: TranscriptEntry[]): { hidden: Set<string>; body: Map<string, string> } {
@@ -201,15 +213,14 @@ function KnowledgeWriteRow({ row, body, projectId, runId, arrive }: { arrive?: b
     <div className={`entry system harness knowledge-write-row${arriveClass(arrive)}`} data-testid="knowledge-write-row">
       <Icon icon={Database} size="sm" />
       <div className="tool-main">
-        <span className="entry-plain">{row.text}</span>
-        {row.focus && projectId && (
-          <>
-            {' '}
+        <div className="knowledge-row-head">
+          <span className="entry-plain">{row.text}</span>
+          {row.focus && projectId && (
             <button type="button" className="link-btn knowledge-row-open" data-testid="knowledge-row-open" aria-label={`Open ${row.name || 'this item'} in Knowledge`} onClick={open}>
               Open
             </button>
-          </>
-        )}
+          )}
+        </div>
         {body && (
           <details className="entry-detail">
             <summary>Show output</summary>
@@ -245,10 +256,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
         {id && (
           <>
             {' '}
-            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title} in Outputs`} onClick={() => {
-                useAppStore.getState().openRunOutput(tabRunId, id)
-                revealOutputsTab()
-              }}
+            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
             >
               Show
             </button>
@@ -265,7 +273,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
                 output={matched}
                 onClose={() => {
                   setRevising(false)
-                  requestAnimationFrame(() => reviseBtn.current?.focus())
+                  focusLaterUnlessMoved(() => reviseBtn.current)
                 }}
               />
             )}
@@ -321,7 +329,13 @@ function SelfHelpRowView({ row, arrive }: { row: SelfHelpRow; arrive?: boolean }
   )
 }
 
-export default function TranscriptPanel({ runId, agent, entries: ownEntries, feed, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking }: Props): ReactElement {
+export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback, details }: Props): ReactElement {
+  const usingFallback = !agentProp && !finished && !!fallback
+  const agent = usingFallback ? fallback.agent : agentProp
+  const feed = usingFallback ? fallback.feed : feedProp
+  // The root's conversation (a merged feed) is titled "Conversation" and gets a small avatar on assistant text.
+  const isConversation = variant === 'conversation' || usingFallback || (!!agent && feed !== undefined)
+  const avatar = isConversation ? { 'data-initial': (agent?.name ?? 'A').trim().charAt(0).toUpperCase() || 'A' } : undefined
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
   const [ownThinking, setShowThinking] = useState(false)
   const showThinking = heldThinking ?? ownThinking
@@ -421,7 +435,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         )
       case 'text':
         return (
-          <div key={e.id} className={`entry text${arriveClass(arrive(e.id))}`}>
+          <div key={e.id} className={`entry text${avatar ? ' has-avatar' : ''}${arriveClass(arrive(e.id))}`} {...avatar}>
             <Markdown text={b.text} />
           </div>
         )
@@ -516,7 +530,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
             {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
             {newestRows}
             {partial && (
-              <div className="entry text streaming">
+              <div className={`entry text streaming${avatar ? ' has-avatar' : ''}`} {...avatar}>
                 <Markdown text={partial} />
               </div>
             )}
@@ -533,7 +547,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     )
   }
 
-  const headerTitle = agent ? agent.name : finished ? 'Finished reports' : 'Transcript'
+  const headerTitle = isConversation ? 'Conversation' : agent ? agent.name : finished ? 'Finished reports' : 'Transcript'
   const idPrefix = `side-${runId}`
   return (
     <div className="side-run">
@@ -543,12 +557,18 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
             {runTag(index)}
           </span>
           <h2 title={headerTitle}>{headerTitle}</h2>
-          {agent && (
+          {agent && !isConversation && (
             <span className="side-role" title={`Role: ${agent.roleSlug}`}>
               {agent.roleSlug}
             </span>
           )}
+          {agent && tab === 'transcript' && (
+            <span className="side-title-end">
+              <Checkbox checked={showThinking} onChange={setShowThinking} label="Show thinking" />
+            </span>
+          )}
         </div>
+        {details && <div className="side-run-details">{details}</div>}
         <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label={`Run ${runTag(index)} details`} idPrefix={idPrefix} compact />
       </div>
       <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} />
@@ -558,22 +578,38 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         </TabPanel>
       )}
       {agent && tab === 'transcript' && (
-        <div className="agent-meta" aria-label="Agent details">
-          <span>{agent.model ?? 'model unknown'}</span>
+        // Plain words with a label each (impl-run-header.md "Canvas drawer"). For the conversation (the lead agent) the run
+        // details line above already has the model (composer), cost and time for the whole conversation, so this row
+        // keeps what only the lead agent has: its tokens and what it is doing now.
+        <div className="agent-meta" data-testid="agent-meta" role="group" aria-label={isConversation ? 'Lead agent' : 'Agent details'}>
+          {!isConversation && (
+            <span data-testid="agent-meta-model" title={agent.model ? `Model ${agent.model}` : undefined}>
+              Model: {agent.model ? friendlyModelName(agent.model) : 'unknown'}
+              {agent.model && friendlyModelName(agent.model) !== agent.model && <span className="sr-only"> ({agent.model})</span>}
+            </span>
+          )}
           {connectionTag(agent.connection, runConnection) && (
             <span data-testid="agent-connection" data-connection={agent.connection} title={connectionTagTitle(agent.connection!, runConnection!, 'run')}>
               Runs on {connectionTag(agent.connection, runConnection)}
             </span>
           )}
-          <span title="Input and output tokens">
-            {formatTokens(agent.inputTokens)} in / {formatTokens(agent.outputTokens)} out
+          <span data-testid="agent-meta-tokens" title={isConversation ? 'Input and output tokens of the lead agent' : 'Input and output tokens'}>
+            Tokens: {tokensLabel(formatTokens(agent.inputTokens), formatTokens(agent.outputTokens))}
           </span>
-          <Cost value={agentCostInput(agent)} hideEmpty labelled />
-          <span>{formatElapsed(agent.startedAt, agent.endedAt)}</span>
-          <span>{agent.state}</span>
+          {!isConversation && !costView(agentCostInput(agent)).empty && (
+            <span data-testid="agent-meta-cost">
+              {/* "Cost $0.12"; unpriced reads "Cost unknown", never $0. */}
+              {costView(agentCostInput(agent)).kind !== 'unknown' && 'Cost '}
+              <Cost value={agentCostInput(agent)} labelled />
+            </span>
+          )}
+          {!isConversation && formatElapsed(agent.startedAt, agent.endedAt) && <span data-testid="agent-meta-time">{wallTimeLabel(formatElapsed(agent.startedAt, agent.endedAt), !agent.endedAt)}</span>}
+          <span data-testid="agent-meta-state" data-state={agent.state}>
+            Status: {agentStateWord(agent.state)}
+          </span>
           {agent.worktree && (
             <span title={agent.worktree.path}>
-              {agent.worktree.branch} · {agent.worktree.status}
+              Branch: {agent.worktree.branch} · {agent.worktree.status}
             </span>
           )}
         </div>
@@ -589,19 +625,14 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           </div>
         </details>
       )}
-      {agent && tab === 'transcript' && (
-        <div className="transcript-bar">
-          <Checkbox checked={showThinking} onChange={setShowThinking} label="Show thinking" />
-        </div>
-      )}
       {tab === 'transcript' && !(finished && !agent) && (
-        <TabPanel idPrefix={idPrefix} id="transcript" value={tab} className="transcript">
-          {!agent && <p className="panel-note">Select an agent on the chart to read its transcript.</p>}
-          {agent && visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
+        <TabPanel idPrefix={idPrefix} id="transcript" value={tab} className={`transcript${agent && !isConversation ? ' timeline' : ''}`}>
+          {!agent && !usingFallback && <p className="panel-note">Select an agent to read its transcript.</p>}
+          {(agent || usingFallback) && visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
           {feed && lead}
           {rows}
           {agent && partial && (
-            <div className="entry text streaming">
+            <div className={`entry text streaming${avatar ? ' has-avatar' : ''}`} {...avatar}>
               <Markdown text={partial} />
             </div>
           )}

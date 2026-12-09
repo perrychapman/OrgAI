@@ -26,7 +26,7 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
     'clampLabel'
   ],
   cost: [
-    'COST_TITLES', 'agentCostInput', 'costView', 'formatDuration', 'formatTokens', 'formatUsd', 'formatUsdCompact', 'formatUsdFull', 'formatUsdPage', 'runCostInput',
+    'COST_TITLES', 'agentCostInput', 'costView', 'formatDuration', 'formatTokens', 'formatUsd', 'formatUsdCompact', 'formatUsdFull', 'formatUsdGrouped', 'formatUsdPage', 'runCostInput',
     'sumCosts', 'unpricedModels'
   ],
   dates: [
@@ -70,7 +70,7 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
     'waitingItems'
   ],
   orgDiff: [
-    'RENAME_SIMILARITY', 'diffOrgChart', 'diffSummary', 'modelDisplay', 'nameSimilarity', 'promptChange',
+    'RENAME_SIMILARITY', 'addedRoleLines', 'diffOrgChart', 'diffSummary', 'modelDisplay', 'nameSimilarity', 'orgDiffBase', 'promptChange',
     'responsibilitiesChange'
   ],
   paths: [
@@ -80,10 +80,11 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
     'mergeById', 'mergePendingCards'
   ],
   permissionCopy: [
-    'PERMISSION_MODE_TRADEOFF', 'REFERENCE_EFFECT', 'REFERENCE_EFFECT_TOOL', 'RULE_FORMAT_HINT',
-    'SINGLE_SLASH_REASON', 'allowedFolderDraftProblem', 'checkRuleDraft', 'collapseRules', 'droppedFolderNotice',
+    'AUTO_DENIED_LABEL', 'AUTO_DENIED_MAX', 'AUTO_DENIED_ONCE', 'PERMISSION_MODE_TRADEOFF', 'REFERENCE_EFFECT', 'REFERENCE_EFFECT_TOOL', 'RULE_FORMAT_HINT',
+    'SINGLE_SLASH_REASON', 'allowedFolderDraftProblem', 'autoDenialReason', 'checkRuleDraft', 'collapseRules', 'droppedFolderNotice',
     'droppedFolders', 'isAbsolutePath', 'isInsidePath', 'mcpServerOf', 'noRuleLine', 'normalizePath', 'parentPath',
-    'pathKey', 'permissionLocation', 'permissionOffer', 'referenceEffect', 'referenceLocation', 'relativePath',
+    'pathKey', 'permissionLocation', 'permissionOffer', 'projectScopeSentence', 'referenceEffect', 'referenceLocation',
+    'relativePath',
     'resolvePath', 'ruleChip', 'ruleInfo', 'ruleSubject', 'rulesApplyInMode', 'scopeCopy'
   ],
   roleServices: [

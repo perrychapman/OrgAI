@@ -76,10 +76,10 @@ function SkillRow({
         {elevated && <span className="chip warn">{elevated}</span>}
       </div>
       {item.description && <p className="import-desc muted">{item.description}</p>}
-      {item.nameConflict && <p className="hint">Another skill in this project already has this name, so it cannot be added.</p>}
+      {item.nameConflict && <p className="hint">This project already has a skill with this name.</p>}
       {item.duplicateOf && (
         <p className="hint" id={hintId} data-testid="skill-import-duplicate-hint">
-          Skipped. {item.duplicateOf} has the same name and is imported instead. To use this one, rename or remove the other in the repository.
+          Skipped. {item.duplicateOf} has the same name and is imported instead.
         </p>
       )}
       {item.notes.length > 0 && (

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SlideDeckInput } from '@shared/types'
 import { OUTPUT_PPTX_ELEMENTS_PER_SLIDE, OUTPUT_PPTX_IMAGE_MAX_BYTES, OUTPUT_PPTX_MAX_SLIDES, OUTPUT_PPTX_TEXT_MAX_CHARS } from '@shared/types'
-import { renderDeck, TABLE_MAX_COLUMNS, type DeckImageReader } from './pptxWrite'
+import { rels, renderDeck, TABLE_MAX_COLUMNS, type DeckImageReader } from './pptxWrite'
+import { parseXml } from './xmlLite'
 import { previewFile } from './preview'
 import { zipProblem, zipVerifyEntries } from './zipGuard'
 import { imageSize, sniffImage } from './imageInfo'
@@ -214,6 +215,15 @@ describe('deck round trip through the preview', () => {
     const p = await previewFile(path, 'pptx')
     expect(p.kind === 'slides' && p.size).toEqual({ w: 720, h: 540 })
     expect(p.kind === 'slides' && p.slides.length).toBe(6)
+  })
+})
+
+describe('rels attribute escaping', () => {
+  it('escapes & " \' < > in Id, Type and Target and the result parses', () => {
+    const x = rels([{ id: 'r"1', type: "t'<y>", target: '../a"b<c>&d\'.xml' }])
+    expect(x).toContain('Id="r&quot;1"')
+    expect(x).toContain('Target="../a&quot;b&lt;c&gt;&amp;d&apos;.xml"')
+    expect(parseXml(x).children[0].attrs.Target).toBe('../a"b<c>&d\'.xml')
   })
 })
 

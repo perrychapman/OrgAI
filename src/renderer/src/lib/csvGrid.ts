@@ -8,7 +8,7 @@ export const CSV_RAGGED_SHARE = 0.1
 export const CSV_UNDO_STEPS = 100
 /** Shown in place of the grid when it is not offered. */
 export const CSV_AS_TEXT_LINE = 'This file is better edited as text.'
-export const CSV_FORMULA_NOTE = 'Some cells start with = and are saved as text. OrgAI does not calculate formulas.'
+export const CSV_FORMULA_NOTE = 'Cells starting with = are saved as text, not calculated.'
 
 export type Eol = '\r\n' | '\n'
 

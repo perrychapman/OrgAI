@@ -1,14 +1,18 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { currentAppearance, subscribeAppearance } from '../lib/theme'
 import type { AuthStatusResult, ConnectionId, ConnectionStatus, Project, RunSummary, UsageStatus, VirtualProjectId } from '@shared/types'
 import { projectConnection, projectKindOf } from '@shared/defaults'
-import { BellRing, Briefcase, CalendarClock, ChartColumn, ChevronDown, ChevronRight, LayoutDashboard, MessageSquare, Network, PanelLeftClose, Plug, Settings, Sparkles, type LucideIcon } from 'lucide-react'
+import { AppWindow, BellRing, Briefcase, Code, ExternalLink, FolderOpen, House, Inbox, Plus, CalendarClock, ChartColumn, ChevronDown, ChevronRight, MessageSquare, Network, PanelLeftClose, Plug, Search, Settings, Sparkles, X, type LucideIcon } from 'lucide-react'
 import { ASSISTANT_ORDER, assistantLabel, displayProject } from '../lib/assistants'
 import { decisionLocationLabel } from '../lib/chatPermissions'
 import { useShallow } from 'zustand/react/shallow'
-import { isRunLive, useAppStore, useRunIndexes, waitingRuns, type RunState } from '../store/useAppStore'
+import { useConfirm } from './ui/ConfirmDialog'
+import { closeConfirmFor, isRunLive, openNewProject, useAppStore, useRunIndexes, waitingRuns, type RunState } from '../store/useAppStore'
+import { paletteShortcut } from './layout/CommandPalette'
 import { combinedDecisionCount, teamDecisionsFor, waitingItems } from '../lib/needsYou'
-import { openTeamFilesDecision, useTeamAttentionItems } from '../lib/menuActions'
+import { announceMenu, openRunWindow, openTeamFilesDecision, useTeamAttentionItems } from '../lib/menuActions'
+import { ContextMenu, useContextMenu, type MenuEntry } from './ui/ContextMenu'
 import { groupByClient, readCollapsedClients, writeCollapsedClients } from '../lib/clientGroups'
 import { needsYou } from '../lib/runChains'
 import { oneLine } from '../lib/decisionTitle'
@@ -37,6 +41,9 @@ import UpdateNotice from './updates/UpdateNotice'
 
 const MOCK_TIP = 'ORGAI_MOCK is on: runs use scripted data, no tokens are spent'
 
+/** The views that belong to one project (its tabs). Everything else is an app-level place. */
+const PROJECT_VIEWS: ReadonlySet<string> = new Set(['home', 'run', 'history', 'outputs', 'knowledge', 'todos', 'team', 'settings'])
+
 const ASSISTANT_ICONS: Record<VirtualProjectId, LucideIcon> = { quick: MessageSquare, harness: Plug, skills: Sparkles }
 
 /** One sidebar row: a project or an assistant. */
@@ -51,6 +58,8 @@ interface NavEntry {
   titleLines: string[]
   /** The mark in the 56 px rail: initials or an icon. */
   railMark: ReactNode
+  /** An icon the full row leads with (Chat and the helpers); project rows lead with their status dot instead. */
+  icon?: LucideIcon
   /** Rail accessible name; default is "<name>, N need you". */
   accessibleName?: (decisions: number, needsLabel: string) => string
   /** 'engagement' rows carry a kind mark (icon in the full list, tooltip and name in the rail). */
@@ -108,22 +117,29 @@ function connectionPill(id: ConnectionId, status: ConnectionStatus | undefined, 
 }
 
 export default function Sidebar({
-  resize
+  resize,
+  onOpenPalette
 }: {
   /** Drag-resize wiring from App (width in px, range, change and reset). The handle shows only in the full sidebar. */
   resize: { value: number; min: number; max: number; onChange: (w: number) => void; onReset: () => void }
+  /** Opens the command palette (App owns it; Ctrl/Cmd+K opens it too). */
+  onOpenPalette: () => void
 }): ReactElement {
+  const activityDots = useSyncExternalStore(subscribeAppearance, () => currentAppearance().sidebarActivityDots !== false)
   const projects = useAppStore((s) => s.projects)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const view = useAppStore((s) => s.view)
   const setView = useAppStore((s) => s.setView)
   const openUsage = useAppStore((s) => s.openUsage)
   const openSchedules = useAppStore((s) => s.openSchedules)
-  const openProject = useAppStore((s) => s.openProject)
+  const openProjectHome = useAppStore((s) => s.openProjectHome)
   const openAssistant = useAppStore((s) => s.openAssistant)
   const virtualProjects = useAppStore((s) => s.virtualProjects)
   const openRun = useAppStore((s) => s.openRun)
   const selectProject = useAppStore((s) => s.selectProject)
+  const openDraft = useAppStore((s) => s.openDraft)
+  const focusComposer = useAppStore((s) => s.focusComposer)
+  const setProjectSettingsPane = useAppStore((s) => s.setProjectSettingsPane)
   const jumpToDecision = useAppStore((s) => s.jumpToDecision)
   const auth = useAppStore((s) => s.auth)
   const usageByConnection = useAppStore((s) => s.usageByConnection)
@@ -185,7 +201,8 @@ export default function Sidebar({
   const needsCount = items.length + teamItems.length
   const bellCue = useBellCue(needsCount)
 
-  const inProject = (v: string): boolean => v !== 'projects' && v !== 'appSettings'
+  // A project row is the current place only on one of the project's own tabs (not Home, Inbox, Usage, Schedules or App settings).
+  const inProject = (v: string): boolean => PROJECT_VIEWS.has(v)
   const names = projects.map((p) => p.name)
 
   const account = mockAdapter ? { tone: 'ok', label: 'Mock adapter', title: undefined } : pill
@@ -211,6 +228,72 @@ export default function Sidebar({
   const sidebarKey = isMacPlatform(currentPlatform()) ? '⌘B' : `${modKeyLabel(currentPlatform())}+B`
 
   const newChatKey = isMacPlatform(currentPlatform()) ? '⌘⇧N' : 'Ctrl+Shift+N'
+  const shortcut = paletteShortcut()
+
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  const closeRun = useAppStore((s) => s.closeRun)
+  const projectMenu = useContextMenu<string>()
+  const runMenu = useContextMenu<{ projectId: string; runId: string }>()
+  const openRunRow = (projectId: string, runId: string): void => {
+    if (selectedId !== projectId) selectProject(projectId)
+    void openRun(runId)
+  }
+  /** Close from the run menu: ask first when live work would end, then end the session and hide the tab. */
+  const closeRunRow = async (runId: string): Promise<void> => {
+    const run = useAppStore.getState().runs[runId]
+    const ask = run ? closeConfirmFor(run) : null
+    if (ask && !(await confirm({ ...ask, confirmLabel: 'Close run', danger: true, confirmTestId: 'nav-run-close-confirm' }))) return
+    await closeRun(runId)
+  }
+  /** Where focus goes when Close removes the row: the next run row, else the previous one, else the project's row. */
+  const runRowFallback = (row: HTMLElement): (() => HTMLElement | null) => {
+    const li = row.closest('li')
+    const sibs = [li?.nextElementSibling, li?.previousElementSibling]
+    const ids = sibs.map((s) => s?.querySelector<HTMLElement>('[data-testid=nav-run]')?.dataset.run).filter((v): v is string => !!v)
+    const project = row.closest('.nav-runs')?.parentElement?.querySelector<HTMLElement>('.nav-project-btn') ?? null
+    return () => {
+      for (const sid of ids) {
+        const el = document.querySelector<HTMLElement>(`[data-testid=nav-run][data-run="${sid}"]`)
+        if (el) return el
+      }
+      return project && document.contains(project) ? project : document.querySelector<HTMLElement>('.nav-project-btn')
+    }
+  }
+  /** The same steps as the Dashboard tile's New run. */
+  const newRunIn = (projectId: string): void => {
+    selectProject(projectId)
+    openDraft()
+    focusComposer()
+  }
+  /** openProjectSettings needs a section id; the General pane itself has none, so select the pane directly. */
+  const openProjectSettingsGeneral = (projectId: string): void => {
+    if (selectedId !== projectId) selectProject(projectId)
+    setProjectSettingsPane(projectId, 'general')
+    setView('settings')
+  }
+  const projectMenuItems =(projectId: string): MenuEntry[] => {
+    const p = projects.find((q) => q.id === projectId)
+    if (!p) return []
+    return [
+      { id: 'open', label: 'Open', icon: ExternalLink, testId: 'nav-project-menu-open', onSelect: () => entryById.get(projectId)?.onOpen() },
+      { id: 'new-run', label: 'New run', icon: Plus, testId: 'nav-project-menu-new-run', onSelect: () => newRunIn(projectId) },
+      {
+        id: 'open-folder',
+        label: 'Open folder',
+        icon: FolderOpen,
+        testId: 'nav-project-menu-open-folder',
+        onSelect: () => {
+          window.orgai.app
+            .openPath(p.path)
+            .then((err) => {
+              if (err) announceMenu(`Could not open the folder: ${err}`)
+            })
+            .catch(() => announceMenu('Could not open the folder.'))
+        }
+      },
+      { id: 'settings', label: 'Project settings', icon: Settings, testId: 'nav-project-menu-settings', onSelect: () => openProjectSettingsGeneral(projectId) }
+    ]
+  }
 
   /** Project rows and Assistants rows share one renderer so their DOM, status and open-run lists stay identical. */
   const renderEntry = (entry: NavEntry): ReactElement => {
@@ -229,27 +312,17 @@ export default function Sidebar({
     }
     // One unit per level: decisions (the same count as the Needs-you row and the bell), with the run count beside it.
     const st = projectStatus({ open: open.length, decisions: combinedDecisionCount(projectRuns, teamDecisionsFor(teamItems, id)), newest: newest && last ? { startedAt: newest.startedAt, status: last } : undefined })
+    // Appearance "Activity dots" off: the row keeps a quiet dot (no working / waiting colour or pulse); counts stay.
+    const dotTone = activityDots ? st.dot : ''
     const active = selectedId === id && inProject(view)
     const viewedId = draftPage[id] ? undefined : viewedByProject[id]
     const baseName = entry.accessibleName ? entry.accessibleName(st.decisions, st.needsLabel) : st.needsLabel ? `${name}, ${st.needsLabel}` : name
     // In the rail the name replaces the visible content, so it says the kind; the full row's icon carries the label.
     const accessibleName = rail && entry.kind === 'engagement' ? `${baseName}, engagement` : baseName
+    const projectEntry = entry.testId === 'nav-project'
     return (
       <div key={id} className="nav-project">
         <div className="nav-row">
-          {rail ? null : open.length > 0 ? (
-            <button
-              type="button"
-              className="nav-chevron"
-              aria-expanded={expanded}
-              aria-label={`${expanded ? 'Hide' : 'Show'} open runs of ${name}`}
-              onClick={() => setCollapsedRuns((c) => ({ ...c, [id]: expanded }))}
-            >
-              <Icon icon={expanded ? ChevronDown : ChevronRight} size="xs" />
-            </button>
-          ) : (
-            <span className="nav-chevron-spacer" aria-hidden="true" />
-          )}
           <button
             type="button"
             className={`nav-item nav-project-btn ${active ? 'active' : ''}`}
@@ -260,24 +333,39 @@ export default function Sidebar({
             data-kind={entry.kind}
             title={[rail ? (entry.kind === 'engagement' ? `${baseName} · Engagement` : baseName) : '', ...entry.titleLines, st.subtitle].filter(Boolean).join('\n')}
             onClick={entry.onOpen}
+            onContextMenu={projectEntry ? (e) => projectMenu.onContextMenu(e, id) : undefined}
+            onKeyDown={projectEntry ? (e) => void projectMenu.onKeyDown(e, id) : undefined}
           >
             {rail ? (
               <span className="nav-initials">
                 {entry.railMark}
-                <span className={`dot ${st.dot}`} aria-hidden="true" />
+                <span className={`dot ${dotTone}`} aria-hidden="true" />
               </span>
             ) : (
               <>
-                <span className={`dot ${st.dot}`} aria-hidden="true" />
-                {entry.kind === 'engagement' && (
-                  <span className="nav-kind" data-testid="nav-kind-mark">
-                    <Icon icon={Briefcase} size="xs" label="Engagement" />
+                {entry.icon ? (
+                  // A helper or Chat: its own mark, the status dot rides on it.
+                  <span className="nav-icon">
+                    <Icon icon={entry.icon} size="sm" />
+                    {dotTone && <span className={`dot ${dotTone}`} aria-hidden="true" />}
                   </span>
+                ) : (
+                  <span className={`dot ${dotTone}`} aria-hidden="true" />
                 )}
                 <span className="nav-text">
                   <span className="nav-name">{name}</span>
                   {active && st.subtitle && <span className="nav-counts">{st.subtitle}</span>}
                 </span>
+                {entry.kind === 'engagement' && (
+                  <span className="nav-kind" data-testid="nav-kind-mark">
+                    <Icon icon={Briefcase} size="xs" label="Engagement" />
+                  </span>
+                )}
+                {projectEntry && entry.kind !== 'engagement' && (
+                  <span className="nav-kind" data-testid="nav-code-mark" aria-hidden="true">
+                    <Icon icon={Code} size="xs" />
+                  </span>
+                )}
                 {st.decisions > 0 && (
                   <Badge tone="attention" title={st.needsLabel}>
                     {st.decisions}
@@ -286,6 +374,17 @@ export default function Sidebar({
               </>
             )}
           </button>
+          {!rail && open.length > 0 && (
+            <button
+              type="button"
+              className="nav-chevron"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? 'Hide' : 'Show'} open runs of ${name}`}
+              onClick={() => setCollapsedRuns((c) => ({ ...c, [id]: expanded }))}
+            >
+              <Icon icon={expanded ? ChevronDown : ChevronRight} size="xs" />
+            </button>
+          )}
         </div>
         {expanded && (
           <ul className="nav-runs" aria-label={`Open runs of ${name}`}>
@@ -293,7 +392,7 @@ export default function Sidebar({
               const rs = statusOfRun(r, p, needsYou(r))
               const first = firstOf.get(r.summary.id) ?? r.summary
               const tag = runTag(indexes.get(first.id))
-              const here = active && viewedId === r.summary.id
+              const here = active && view === 'run' && viewedId === r.summary.id
               const orgChange = isOrgChangeRun(first)
               return (
                 <li key={r.summary.id}>
@@ -305,10 +404,9 @@ export default function Sidebar({
                     data-run={r.summary.id}
                     data-kind={orgChange ? 'org-change' : undefined}
                     title={`${tag}: ${orgChange ? `${ORG_CHANGE_KIND_LABEL} · ` : ''}${oneLine(promptLine(first.prompt), 300)}\n${statusText(rs)}`}
-                    onClick={() => {
-                      if (selectedId !== id) selectProject(id)
-                      void openRun(r.summary.id)
-                    }}
+                    onClick={() => openRunRow(id, r.summary.id)}
+                    onContextMenu={(e) => runMenu.onContextMenu(e, { projectId: id, runId: r.summary.id }, { fallbackFocus: runRowFallback(e.currentTarget) })}
+                    onKeyDown={(e) => void runMenu.onKeyDown(e, { projectId: id, runId: r.summary.id }, { fallbackFocus: runRowFallback(e.currentTarget) })}
                   >
                     <span className={`run-dot ${rs.tone}`} aria-hidden="true" />
                     <span className="run-index">{tag}</span>
@@ -339,10 +437,8 @@ export default function Sidebar({
     titleLines: [p.path],
     railMark: initials(p.name, names),
     kind: projectKindOf(p) === 'engagement' ? 'engagement' : undefined,
-    onOpen: () => {
-      void openProject(p.id)
-      if (!inProject(view)) setView('run')
-    }
+    // The name opens the project's Home; its open runs are separate rows below it.
+    onOpen: () => openProjectHome(p.id)
   }))
   const entryById = new Map(projectEntries.map((e) => [e.id, e]))
   const grouping = groupByClient(projects)
@@ -362,6 +458,7 @@ export default function Sidebar({
     dataAttr: { 'data-id': id },
     titleLines: id === 'quick' ? [`New chat (${newChatKey})`] : [],
     railMark: <Icon icon={ASSISTANT_ICONS[id]} size="sm" />,
+    icon: ASSISTANT_ICONS[id],
     accessibleName: (decisions) => (decisions > 0 ? `${assistantLabel(id)}, ${decisions} ${decisions === 1 ? 'decision' : 'decisions'}` : assistantLabel(id)),
     onOpen: () => void openAssistant(id)
   }))
@@ -400,42 +497,67 @@ export default function Sidebar({
         }
         trailing={<IconButton icon={PanelLeftClose} label={`Collapse sidebar (${sidebarKey})`} size="sm" testId="sidebar-toggle" onClick={toggle} />}
       />
-      <div className="sidebar-section sidebar-nav">
+      <div className="sidebar-search">
+        <button
+          type="button"
+          className="sidebar-search-btn"
+          data-testid="sidebar-search"
+          aria-label={rail ? `Search or jump to (${shortcut.text})` : undefined}
+          aria-keyshortcuts={shortcut.aria}
+          title={rail ? `Search or jump to (${shortcut.text})` : undefined}
+          onClick={onOpenPalette}
+        >
+          <Icon icon={Search} size="sm" />
+          {!rail && (
+            <>
+              <span className="nav-text">Search or jump to</span>
+              <kbd className="sidebar-search-kbd" aria-hidden="true">
+                {shortcut.text}
+              </kbd>
+            </>
+          )}
+        </button>
+      </div>
+      <nav className="sidebar-section sidebar-nav" aria-label="Main">
         <button
           type="button"
           className={`nav-item ${view === 'projects' ? 'active' : ''}`}
+          data-testid="nav-home"
           aria-current={view === 'projects' ? 'page' : undefined}
-          aria-label={rail ? 'Dashboard' : undefined}
-          title={rail ? 'Dashboard' : undefined}
+          aria-label={rail ? 'Home' : undefined}
+          title={rail ? 'Home' : undefined}
           onClick={() => setView('projects')}
         >
-          <Icon icon={LayoutDashboard} size="sm" />
-          {!rail && 'Dashboard'}
+          <Icon icon={House} size="sm" />
+          {!rail && 'Home'}
         </button>
-        <button
-          type="button"
-          className={`nav-item ${view === 'usage' ? 'active' : ''}`}
-          data-testid="nav-usage"
-          aria-current={view === 'usage' ? 'page' : undefined}
-          aria-label={rail ? 'Usage' : undefined}
-          title={rail ? 'Usage' : undefined}
-          onClick={() => openUsage()}
-        >
-          <Icon icon={ChartColumn} size="sm" />
-          {!rail && 'Usage'}
-        </button>
-        <button
-          type="button"
-          className={`nav-item ${view === 'schedules' ? 'active' : ''}`}
-          data-testid="nav-schedules"
-          aria-current={view === 'schedules' ? 'page' : undefined}
-          aria-label={rail ? 'Schedules' : undefined}
-          title={rail ? 'Schedules' : undefined}
-          onClick={() => openSchedules()}
-        >
-          <Icon icon={CalendarClock} size="sm" />
-          {!rail && 'Schedules'}
-        </button>
+        <div className="nav-split">
+          <button
+            type="button"
+            className={`nav-item ${view === 'inbox' ? 'active' : ''}`}
+            data-testid="nav-inbox"
+            aria-current={view === 'inbox' ? 'page' : undefined}
+            aria-label={rail ? (needsCount > 0 ? `Inbox, ${needsCount} waiting on you` : 'Inbox') : undefined}
+            title={rail ? 'Inbox' : undefined}
+            onClick={() => setView('inbox')}
+          >
+            <Icon icon={Inbox} size="sm" />
+            {rail ? (
+              needsCount > 0 && <span className="nav-rail-count" aria-hidden="true">{needsCount}</span>
+            ) : (
+              <>
+                <span className="nav-text">Inbox</span>
+                {needsCount > 0 && (
+                  <span className="needs-count" data-ping={bellCue.ping ? '' : undefined} onAnimationEnd={bellCue.onPingEnd}>
+                    <Badge tone="attention" testId="nav-inbox-count">
+                      <span aria-hidden="true">{needsCount}</span>
+                    </Badge>
+                    <span className="sr-only">{`, ${needsCount} waiting on you`}</span>
+                  </span>
+                )}
+              </>
+            )}
+          </button>
         {needsCount > 0 && (
           <Popover
             trigger={
@@ -443,21 +565,10 @@ export default function Sidebar({
                 <span className={`needs-bell${bellCue.ring ? ' motion-ring' : ''}`}>
                   <Icon icon={BellRing} size="sm" />
                 </span>
-                {rail ? (
-                  <span className="needs-count" data-ping={bellCue.ping ? '' : undefined} onAnimationEnd={bellCue.onPingEnd}>
-                    <span className="nav-rail-count">{needsCount}</span>
-                  </span>
-                ) : (
-                  <span className="nav-text">
-                    <span className="needs-count" data-ping={bellCue.ping ? '' : undefined} onAnimationEnd={bellCue.onPingEnd}>
-                      {needsLabel}
-                    </span>
-                  </span>
-                )}
-                {!rail && <Icon icon={ChevronDown} size="xs" />}
+                <span className="sr-only">{needsLabel}</span>
               </>
             }
-            triggerLabel={rail ? needsLabel : undefined}
+            triggerTitle="Everything waiting for you"
             triggerClassName="nav-item needs-row"
             triggerTestId="needs-you-row"
             label="Everything waiting for you"
@@ -509,14 +620,19 @@ export default function Sidebar({
             )}
           </Popover>
         )}
+        </div>
+        {assistantEntries.filter((e) => e.id === 'quick').map(renderEntry)}
+      </nav>
+
+      {!rail && <div className="sidebar-label">Helpers</div>}
+      <div className="sidebar-section sidebar-assistants" role="group" aria-label="Helpers">
+        {assistantEntries.filter((e) => e.id !== 'quick').map(renderEntry)}
       </div>
 
-      {!rail && <div className="sidebar-label">Assistants</div>}
-      <div className="sidebar-section sidebar-assistants" role="group" aria-label="Assistants">
-        {assistantEntries.map(renderEntry)}
+      <div className="sidebar-heading">
+        {!rail && <span className="sidebar-label sidebar-heading-text">Projects</span>}
+        <IconButton icon={Plus} label="New project or engagement" size="sm" testId="nav-new-project" onClick={openNewProject} />
       </div>
-
-      {!rail && <div className="sidebar-label">Projects</div>}
       <div className="sidebar-section sidebar-projects">
         {projects.length === 0 && !rail && <div className="sidebar-empty">No projects yet</div>}
         {!grouping.showHeaders
@@ -579,25 +695,69 @@ export default function Sidebar({
       </div>
 
       <UpdateNotice rail={rail} />
+      <div className="sidebar-section sidebar-foot-nav">
+        <button
+          type="button"
+          className={`nav-item ${view === 'usage' ? 'active' : ''}`}
+          data-testid="nav-usage"
+          aria-current={view === 'usage' ? 'page' : undefined}
+          aria-label={rail ? 'Usage' : undefined}
+          title={rail ? 'Usage' : undefined}
+          onClick={() => openUsage()}
+        >
+          <Icon icon={ChartColumn} size="sm" />
+          {!rail && 'Usage'}
+        </button>
+        <button
+          type="button"
+          className={`nav-item ${view === 'schedules' ? 'active' : ''}`}
+          data-testid="nav-schedules"
+          aria-current={view === 'schedules' ? 'page' : undefined}
+          aria-label={rail ? 'Schedules' : undefined}
+          title={rail ? 'Schedules' : undefined}
+          onClick={() => openSchedules()}
+        >
+          <Icon icon={CalendarClock} size="sm" />
+          {!rail && 'Schedules'}
+        </button>
+        <button
+          type="button"
+          className={`nav-item ${view === 'appSettings' ? 'active' : ''}`}
+          data-testid="app-settings-button"
+          aria-current={view === 'appSettings' ? 'page' : undefined}
+          // The visible word is "Settings"; the name says which settings (there are project settings too).
+          aria-label="App settings"
+          title={rail ? 'App settings' : undefined}
+          onClick={() => setView('appSettings')}
+        >
+          <Icon icon={Settings} size="sm" />
+          {!rail && 'Settings'}
+        </button>
+      </div>
       <div className="sidebar-footer">
         <Popover
           trigger={
             <>
-              <span className={`dot ${account.tone}`} aria-hidden="true" />
-              {rowView.figures.length > 0 ? (
-                <span className="account-label account-figures" data-testid="account-figures">
-                  {rowView.figures.map((f) => (
-                    <span key={f.key} className="account-fig" data-level={f.level || undefined} data-window={f.key}>
-                      <span className="account-fig-name">{f.name}</span> <span className="account-fig-value">{f.value}</span>
-                      {f.level ? <span className="sr-only">{f.level === 'danger' ? ' (limit reached)' : ' (high)'}</span> : null}
+              <span className="account-top">
+                <span className={`dot ${account.tone}`} aria-hidden="true" />
+                {rowView.figures.length > 0 ? (
+                  <>
+                    <span className="account-caption">Plan limit</span>
+                    <span className="account-label account-figures" data-testid="account-figures">
+                      {rowView.figures.map((f) => (
+                        <span key={f.key} className="account-fig" data-level={f.level || undefined} data-window={f.key}>
+                          <span className="account-fig-name">{f.name}</span> <span className="account-fig-value">{f.value}</span>
+                          {f.level ? <span className="sr-only">{f.level === 'danger' ? ' (limit reached)' : ' (high)'}</span> : null}
+                        </span>
+                      ))}
                     </span>
-                  ))}
-                </span>
-              ) : (
-                <span className="account-label" data-testid="account-text">
-                  {rowView.text}
-                </span>
-              )}
+                  </>
+                ) : (
+                  <span className="account-label" data-testid="account-text">
+                    {rowView.text}
+                  </span>
+                )}
+              </span>
               {!rail && !mockAdapter && (onProxy ? currentSpends ? <SpendBar spend={currentUsage?.spend} id={current} /> : null : <UsageBar usage={currentUsage} />)}
             </>
           }
@@ -614,7 +774,7 @@ export default function Sidebar({
             <div className="account-pop">
               <div className="account-pop-title">{account.label}</div>
               {account.title && <p className="account-pop-note">{account.title}</p>}
-              {mockAdapter ? <p className="account-pop-note">Runs use scripted data. No plan limits apply. No spend is tracked.</p> : <UsageMeter current={current} />}
+              {mockAdapter ? <p className="account-pop-note">Scripted runs: no plan limits, no spend tracked.</p> : <UsageMeter current={current} />}
               <Button
                 size="sm"
                 variant="ghost"
@@ -630,10 +790,30 @@ export default function Sidebar({
             </div>
           )}
         </Popover>
-        <span className="sidebar-gear" data-active={view === 'appSettings'}>
-          <IconButton icon={Settings} label="App settings" testId="app-settings-button" onClick={() => setView('appSettings')} />
-        </span>
       </div>
+      <ContextMenu control={projectMenu} label={(id) => `Actions for ${projects.find((p) => p.id === id)?.name ?? 'project'}`} items={projectMenuItems} testId="nav-project-menu" />
+      <ContextMenu
+        control={runMenu}
+        label={(t) => {
+          const r = runs[t.runId] ?? null
+          return `Actions for ${r ? `${runTag(indexes.get(t.runId))} ${displayRunName(r.summary)}` : 'open run'}`
+        }}
+        testId="nav-run-menu"
+        items={(t) => [
+          { id: 'open', label: 'Open', icon: ExternalLink, testId: 'nav-run-menu-open', onSelect: () => openRunRow(t.projectId, t.runId) },
+          { id: 'window', label: 'Open in new window', icon: AppWindow, testId: 'nav-run-menu-window', onSelect: () => openRunWindow(t.projectId, t.runId) },
+          'separator' as const,
+          {
+            id: 'close',
+            label: 'Close',
+            icon: X,
+            testId: 'nav-run-menu-close',
+            title: 'Ends the session and hides the tab. It stays in History.',
+            onSelect: () => void closeRunRow(t.runId)
+          }
+        ]}
+      />
+      {confirmDialog}
       {!rail && <ResizeHandle label="Resize sidebar" edge="end" testId="sidebar-resize" {...resize} />}
     </aside>
   )

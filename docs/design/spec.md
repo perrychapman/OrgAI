@@ -594,7 +594,7 @@ Naming of buttons whose accessible names are relied on (`End session`, `Approve`
 | D2 | Add `sonner` for toasts. | Yes (small); otherwise inline banners only. |
 | D3 | Rename tabs: `Live` to `Run`; split `Org chart & settings` into `Org chart`, `History`, `Settings`. Moves run history out of the transcript panel. | Yes. |
 | D4 | Proposals, questions and merge reviews open in a right-side sheet instead of floating over the canvas (permissions stay in a compact tray). | Yes. Alternative: keep floating cards but dock them as a column that pushes the canvas. |
-| D5 | Bundle Inter and JetBrains Mono. | Yes for cross-platform consistency (~100 kB); otherwise system stack. |
+| D5 | Bundle Inter and JetBrains Mono. | Decided 2026-12-01 (owner): bundled as local files under `src/renderer/src/assets/fonts` (not the fontsource packages; sources and hashes in its PROVENANCE.md), about 1.0 MB on disk. |
 | D6 | Default edge style: keep curved (current look) or switch to orthogonal. | Keep curved as default; orthogonal is an option. |
 | D7 | Custom title bar (`titleBarStyle: 'hidden'` + `titleBarOverlay`) to merge window chrome with the app. | Not in this phase; revisit after the rebrand. |
 | D8 | Working state color: blue (`--info`) instead of the accent, so accent choice cannot collide with state. | Yes. |

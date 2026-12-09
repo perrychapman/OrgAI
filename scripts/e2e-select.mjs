@@ -31,10 +31,12 @@ const L = `${R}lib/`
 
 // Script groups used by several rules.
 const KNOWLEDGE = ['knowledge', 'knowledge-graph', 'knowledge-run']
+// e2e/outputs-pane.mjs is run by hand (`npm run e2e:outputs-pane`) until its timing-sensitive checks are hardened;
+// three local runs each failed one different check out of about 1,240 (docs/design/outputs-viewer.md, open items).
 const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides']
 const USAGE = ['usage', 'usage-app']
 const PROJECT_FORM = ['dashboard', 'layout', 'engagement', 'engagement2', 'clone-start', 'import', 'team-files', 'project-connection']
-const RUN_VIEW = ['runs', 'run-start', 'model-switch', 'org-change', 'menu', 'usage']
+const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'canvas-drawer', 'model-switch', 'org-change', 'menu', 'usage']
 
 /**
  * Each rule: `match` (globs: `**` crosses folders, `*` does not), `scripts` (names from the e2e:free chain), `why`, and
@@ -51,12 +53,17 @@ export const RULES = [
   { match: ['.github/workflows/**'], kind: 'full', scripts: [], why: 'CI workflow change' },
   { match: ['.github/**'], kind: 'none', scripts: [], why: 'GitHub metadata (templates, dependabot)' },
   { match: ['scripts/smoke-*.mjs', 'scripts/probe-*.mjs', 'scripts/readme-media.mjs', 'scripts/measure-prompt-size.mjs', 'scripts/list-proxy-models.mjs'], kind: 'none', scripts: [], why: 'manual helper script no e2e runs' },
+  { match: ['scripts/bench-org-chart.mjs', 'scripts/bench-org-heal.mjs', 'scripts/lib/org-bench/**'], kind: 'none', scripts: [], why: 'org chart benchmark (manual, token-spending when run live); its node:test files run in test:scripts' },
+  { match: ['.gitignore'], kind: 'none', scripts: [], why: 'ignore list: no e2e reads it' },
   { match: ['scripts/audit-gate.mjs'], kind: 'none', scripts: [], why: 'CI dependency audit gate (the audit job); no e2e runs it' },
   { match: ['scripts/merge-latest-mac.mjs'], kind: 'none', scripts: [], why: 'release-only script (release.yml publish job); its node:test runs in test:scripts' },
   { match: ['e2e/setup.mjs', 'e2e/history.mjs', 'e2e/worktree.mjs', 'e2e/shots/**'], kind: 'none', scripts: [], why: 'token-spending e2e or screenshots, not part of the free chain' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
-  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
+  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
+
+  // ---- To-dos: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
+  { match: ['src/shared/todos.ts', 'src/shared/view/todos.ts', 'src/main/todos/**', `${C}todos/**`, `${R}views/TodosView.tsx`, `${S}todos.css`, `${R}store/todosStore.ts`, `${L}todoStart.ts`], scripts: ['todos', 'todos-edge'], why: 'To-dos (list, start session, chat tool)' },
 
   // ---- shared or hot paths: every flow passes through them ----
   { match: ['scripts/e2e-select.mjs'], kind: 'full', scripts: [], why: 'the selector itself changed' },
@@ -67,13 +74,15 @@ export const RULES = [
   { match: ['src/main/runtime/runManager.ts', 'src/main/runtime/mock.ts', 'src/main/runtime/harnessTools.ts', 'src/main/runtime/types.ts', 'src/main/ipc.ts', 'src/main/index.ts', 'src/main/store/**', 'src/main/host/**'], kind: 'full', scripts: [], why: 'hot main-process file every flow passes through' },
 
   // ---- e2e helpers that belong to one script ----
-  { match: ['e2e/ptyDriver.mjs', 'e2e/pty-helper.py'], scripts: ['cli-tui'], why: 'pseudo-terminal driver of cli-tui' },
+  { match: ['e2e/ptyDriver.mjs', 'e2e/pty-helper.py'], scripts: ['cli-tui', 'cli-parallel'], why: 'pseudo-terminal driver of cli-tui and cli-parallel' },
   { match: ['e2e/dialog-stub.cjs'], scripts: ['separation'], why: 'dialog stub of separation' },
   { match: ['e2e/office.mjs', 'e2e/pocket-office.mjs'], scripts: ['canvas'], why: 'Pocket Office checks canvas.mjs imports' },
   { match: ['e2e/outputs-compare.part.mjs', 'e2e/outputs-edit.part.mjs'], scripts: ['outputs-versions'], why: 'part called by outputs-versions' },
   { match: ['e2e/outputs-revise.part.mjs'], scripts: ['outputs-notes'], why: 'part called by outputs-notes' },
 
   // ---- renderer, narrow feature areas (specific files first) ----
+  // The shared context menu primitive: its own script plus every area script that opens one (docs/design/context-menus.md).
+  { match: [`${C}ui/ContextMenu.tsx`, `${L}contextMenu.ts`], scripts: ['context-menus', 'dashboard', 'knowledge', 'runs', 'assistants', 'team', 'outputs', 'schedules'], why: 'shared context menu' },
   { match: [`${C}settings/CliCommandRow.tsx`], scripts: ['install-row'], why: 'Terminal install row' },
   { match: [`${C}settings/CanvasSection.tsx`], scripts: ['canvas'], why: 'canvas settings' },
   { match: [`${C}settings/FolderTrustSection.tsx`, `${C}settings/useFolderTrustReview.ts`], scripts: ['folder-trust'], why: 'folder trust settings' },
@@ -81,28 +90,46 @@ export const RULES = [
   { match: [`${C}settings/ModelPricesSection.tsx`], scripts: ['usage'], why: 'model prices' },
   { match: [`${C}settings/ContextNotesSection.tsx`, `${C}settings/EngagementPlanSection.tsx`, `${C}settings/ReferenceDirectoriesSection.tsx`], scripts: ['engagement', 'engagement2'], why: 'engagement settings' },
   { match: [`${C}settings/MaintenanceSection.tsx`], scripts: ['maintenance'], why: 'maintenance panel' },
-  { match: [`${C}settings/**`, `${R}views/SettingsView.tsx`, `${R}views/AppSettingsView.tsx`, `${S}settings.css`, `${S}model-prices.css`], scripts: ['connections', 'permissions', 'folder-trust', 'engagement', 'engagement2', 'canvas', 'install-row', 'usage', 'maintenance', 'self-help', 'updates'], why: 'settings pages (About holds Updates)' },
+  { match: [`${C}settings/**`, `${R}views/SettingsView.tsx`, `${R}views/AppSettingsView.tsx`, `${S}settings.css`, `${S}model-prices.css`, `${L}settingsMenu.ts`, `${L}settingsSearch.ts`], scripts: ['connections', 'permissions', 'folder-trust', 'engagement', 'engagement2', 'canvas', 'install-row', 'usage', 'maintenance', 'self-help', 'updates'], why: 'settings pages (About holds Updates)' },
 
   { match: [`${C}team/TeamFiles*`, `${C}team/useTeamFilesActions.ts`, `${L}teamFiles.ts`, `${L}teamFound.ts`, `${S}teamFiles.css`, `${S}teamFound.css`, `${C}dashboard/TeamFoundPanel.tsx`], scripts: ['team-files'], why: 'team files UI' },
   { match: [`${C}team/OrgChangePointer.tsx`, `${C}team/useOrgChange.ts`, `${L}orgChange.ts`], scripts: ['org-change'], why: 'org change sessions' },
-  { match: [`${C}team/**`, `${R}views/TeamView.tsx`, `${S}team.css`, `${L}roleCapabilities.ts`, `${L}roleModels.ts`, `${L}roleOps.ts`, `${L}roleStaffing.ts`, `${L}teamView.ts`, `${L}orgDiff.ts`], scripts: ['team', 'org-change', 'multi-provider'], why: 'Team tab' },
+  { match: [`${C}team/**`, `${R}views/TeamView.tsx`, `${S}team.css`, `${L}roleCapabilities.ts`, `${L}roleModels.ts`, `${L}roleOps.ts`, `${L}roleStaffing.ts`, `${L}teamView.ts`, `${L}orgDiff.ts`], scripts: ['team', 'org-change', 'multi-provider', 'live-changes'], why: 'Team tab (its capability chooser, role capabilities and org chart footer carry the live change line)' },
   { match: [`${C}templates/**`, `${L}templates.ts`], scripts: ['engagement2'], why: 'team templates' },
   { match: [`${C}import/**`, `${S}import.css`, `${L}agentImport.ts`], scripts: ['import'], why: 'agent import' },
 
   { match: [`${C}dashboard/SecretNotices.tsx`], scripts: ['secrets-notices'], why: 'secure storage notices' },
   { match: [`${C}dashboard/RepoStartPanel.tsx`, `${L}repoStart.ts`, `${L}repoCloneSession.ts`], scripts: ['clone-start'], why: 'From GitHub start' },
   { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
-  { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement'], why: 'project tile (client display)' },
+  { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
+  { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
+  { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`, `${S}banners.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
+  { match: [`${S}onboarding.css`, `${C}dashboard/FirstLaunch.tsx`], scripts: ['dashboard', 'assistants', 'folder-trust', ...PROJECT_FORM], why: 'first launch, New project kinds and the folder review (ui-overhaul)' },
+  { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement', 'context-menus'], why: 'project tile (client display, More menu)' },
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },
+  { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}attentionTiles*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}gauge*`, `${L}heroStats*`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}projectShare*`, `${L}resumeRows*`, `${L}scheduleRail*`, `${L}sinceSummary*`, `${L}teamPulse*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
+  { match: [`${C}limits/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'plan gauges (Dashboard Briefing, Usage pacing)' },
 
-  { match: [`${C}knowledge/**`, `${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
-  { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`], scripts: OUTPUTS, why: 'Outputs' },
+  { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
+  { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
+  { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`, `${S}output-*.css`], scripts: OUTPUTS, why: 'Outputs' },
   { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}trends.ts`, `${L}modelPrices.ts`, `${S}usage*.css`, `${S}history-trends.css`], scripts: USAGE, why: 'Usage pages' },
   { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'presets', 'team'], why: 'Connectors' },
   { match: [`${C}connections/**`, `${S}connections.css`, `${S}project-connection.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`, `${C}ProviderAuthPicker.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
-  { match: [`${C}mcp/**`, `${C}McpInstallCard.tsx`, `${S}mcp*.css`, `${L}mcp*.ts`], scripts: ['per-project', 'presets', 'connections', 'proposals'], why: 'MCP settings and install card' },
-  { match: [`${C}skills/**`, `${S}skill-library.css`, `${L}skills.ts`, `${L}skillProposal.ts`], scripts: ['skills'], why: 'Skills' },
-
+  { match: [`${C}mcp/**`, `${C}McpInstallCard.tsx`, `${S}mcp*.css`, `${L}mcp*.ts`], scripts: ['per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP settings and install card' },
+  { match: [`${C}skills/**`, `${S}skill-library.css`, `${L}skills.ts`, `${L}skillProposal.ts`], scripts: ['skills', 'live-changes'], why: 'Skills' },
+  { match: [`${C}LiveChangeNote.tsx`, `${R}store/liveChangeStore.ts`, `${L}liveRunChange.ts`], scripts: ['live-changes', 'skills', 'connectors'], why: 'live run change status line' },
+  // Run view pieces (UI overhaul, docs/design/ui-overhaul/impl-run.md): before the broad canvas, proposals and lib rules (first match wins).
+  { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`, `${S}run-header.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
+  { match: [`${C}proposals/ProposalNextNote.tsx`], scripts: ['proposals', 'runs', 'self-help'], why: 'proposal next-step note above the run body' },
+  { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
+  { match: [`${C}history/**`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (ui-overhaul)' },
+  { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs'], why: 'New run page (ui-overhaul)' },
+  // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
+  // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
+  { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
+  // Narrow before the broad canvas rule below (first match wins): the Factory Floor 3D scene (docs/design/factory-floor.md 10.5).
+  { match: [`${C}canvas/factory/**`, `${L}factory/**`, `${S}factory*.css`, `${R}assets/factory/**`, 'e2e/factory-floor.mjs'], scripts: ['factory-floor', 'canvas'], why: 'Factory Floor 3D scene' },
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },
   { match: [`${C}AgentNode.tsx`, `${C}DoneGroupNode.tsx`, `${C}RoleNode.tsx`], scripts: ['canvas', 'runs', 'team'], why: 'canvas nodes' },
   { match: [`${C}LiveModelSwitch.tsx`, `${S}live-model-switch.css`, `${L}liveModelSwitch.ts`, `${C}runSettings/**`, `${S}run-settings.css`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings row and live model switch' },
@@ -113,7 +140,8 @@ export const RULES = [
   { match: [`${C}DecisionCard.tsx`, `${C}DecisionTray.tsx`, `${C}QuestionCard.tsx`, `${C}MergeReviewCard.tsx`, `${L}decisionTitle.ts`], scripts: ['proposals', 'permissions', 'runs'], why: 'decision cards' },
   { match: [`${L}transcriptMedia.ts`], scripts: ['transcript-media', 'runs'], why: 'transcript media' },
   { match: [`${C}TranscriptPanel.tsx`, `${S}transcript.css`, `${L}transcript*.ts`], scripts: ['runs', 'transcript-media', 'knowledge-run', 'outputs'], why: 'transcript rendering' },
-  { match: [`${R}views/LiveRunView.tsx`, `${C}RunTabs.tsx`, `${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${L}run*.ts`, `${L}chainView.ts`], scripts: RUN_VIEW, why: 'live run view' },
+  { match: [`${C}RunTabs.tsx`], scripts: [...RUN_VIEW, 'context-menus'], why: 'run tabs and their tab menu' },
+  { match: [`${R}views/LiveRunView.tsx`,`${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${L}run*.ts`, `${L}chainView.ts`], scripts: RUN_VIEW, why: 'live run view (canvas drawer, run details)' },
   { match: [`${C}AppMenuLayer.tsx`, `${C}KeyboardShortcutsDialog.tsx`, `${S}menu.css`, `${L}menu*.ts`, `${L}useAppMenu.ts`, 'src/main/appMenu.ts'], scripts: ['menu', 'self-help', 'updates'], why: 'application menu (Help > Check for Updates… routes through menuActions)' },
   { match: [`${C}updates/**`, `${L}updates.ts`, `${R}store/updatesStore.ts`, `${S}updates.css`], scripts: ['updates'], why: 'desktop updater UI (About > Updates, sidebar notice)' },
   { match: [`${S}motion.css`, `${L}motion.ts`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
@@ -140,7 +168,9 @@ export const RULES = [
   { match: ['src/main/setup/**'], scripts: ['import', 'org-change', 'team', 'engagement2', 'dashboard'], why: 'setup, org merge, templates' },
 
   // ---- CLI, by command ----
-  { match: ['src/cli/tui/**', 'src/cli/commands/tui.ts', 'src/cli/commands/interactive.ts'], scripts: ['cli-tui'], why: 'terminal UI' },
+  { match: ['src/cli/tui/**', 'src/cli/commands/tui.ts', 'src/cli/commands/interactive.ts'], scripts: ['cli-tui', 'cli-parallel'], why: 'terminal UI (cli-parallel opens two at once)' },
+  // Sessions (docs/design/cli-sessions.md): how an orgai starts its host, joins other sessions and reads beside them.
+  { match: ['src/cli/inprocHost.ts', 'src/cli/context.ts', 'src/cli/compileCache.ts', 'src/cli/ownedMessage.ts', 'src/cli/runRef.ts', 'src/cli/client/**', 'e2e/cli-parallel.mjs'], scripts: ['cli-parallel', 'cli-readonly', 'cli-exec', 'cli-tui'], why: 'the in-process host, sessions and the hostless reader' },
   { match: ['src/cli/commands/projects.ts', 'src/cli/commands/init.ts', 'src/cli/entries/projects.ts', 'src/cli/entries/init.ts'], scripts: ['cli-projects'], why: 'orgai projects / init' },
   { match: ['src/cli/commands/{org,team,permissions,worktrees}.ts', 'src/cli/entries/{org,team,permissions,worktrees}.ts'], scripts: ['cli-org', 'cli-org-evolve'], why: 'orgai org / team / permissions / worktrees (org retro --unattended and org evolve route through org.ts)' },
   { match: ['src/cli/commands/orgEvolve.ts', 'src/main/evolve/**', 'e2e/cli-org-evolve.mjs'], scripts: ['cli-org-evolve'], why: 'orgai org evolve, loop and retro --unattended; the team-evolution engine' },
@@ -348,6 +378,22 @@ async function main() {
 
 /** One script's wall-clock budget. The slowest macOS script took about 4.5 minutes; the whole job has 50. E2E_SCRIPT_TIMEOUT_MS overrides. */
 export const SCRIPT_TIMEOUT_MS = 10 * 60 * 1000
+/**
+ * Scripts that need more than the default. factory-floor runs a SwiftShader WebGL2 scene with a 40-agent stress and a
+ * 121-agent case on windows-latest (the 2026-11-23 push run 45208950226 spent 600 s there and was killed in its leak phase,
+ * after every check had passed); macOS skips the WebGL2 phases. The rest keep the default.
+ * 35 minutes since run 45364861814 (2026-11-24, windows-latest): it needed 15.6 minutes to reach the end of the stress
+ * run's ambient window, of which about 2.5 were a wait that could not succeed (fixed), and the phases behind that window
+ * (near zoom, the 121-agent team, the leak and sample checks) took 0.75 times as long again as everything before it on a
+ * desktop (7.0 minutes in all), 0.95 on two cores at 3x throttle (9.5 to 10 minutes) and 1.1 on two cores at 6x (11
+ * minutes; the 121-agent run view alone took 113 s to show). Applied to the runner's 13 minutes that is 23 to 28 minutes.
+ * The e2e job has 110 minutes; the chain without this script took 63.
+ */
+export const SCRIPT_TIMEOUTS_MS = { 'factory-floor': 35 * 60 * 1000 }
+/** The wall-clock budget of one script: E2E_SCRIPT_TIMEOUT_MS wins, then the per-script entry, then the default. */
+export function scriptTimeoutMs(name, env = process.env) {
+  return Number(env.E2E_SCRIPT_TIMEOUT_MS) || SCRIPT_TIMEOUTS_MS[name] || SCRIPT_TIMEOUT_MS
+}
 /** After SIGTERM a timed-out script gets this long to close its Electron app (playwright closes it on SIGTERM) before the kill. */
 const TERM_GRACE_MS = 10_000
 
@@ -394,7 +440,7 @@ function killTree(child, signal) {
 }
 
 /** Runs e2e/<name>.mjs with inherited output and a wall-clock limit (E2E_SCRIPT_TIMEOUT_MS or SCRIPT_TIMEOUT_MS). */
-export function runScript(name, timeoutMs = Number(process.env.E2E_SCRIPT_TIMEOUT_MS) || SCRIPT_TIMEOUT_MS) {
+export function runScript(name, timeoutMs = scriptTimeoutMs(name)) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [join('e2e', `${name}.mjs`)], { cwd: ROOT, stdio: 'inherit' })
     let timedOut = false

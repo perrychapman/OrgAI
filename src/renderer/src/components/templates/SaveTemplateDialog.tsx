@@ -76,7 +76,7 @@ export default function SaveTemplateDialog({
       size="md"
       testId="template-save-dialog"
       title="Save this team as a template"
-      description="Start new projects with this team. You can remove templates in App settings."
+      description="Start new projects with this team."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

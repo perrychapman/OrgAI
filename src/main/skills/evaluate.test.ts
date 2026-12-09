@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { SkillInfo, TranscriptEntry } from '@shared/types'
+import type { RunRecord, SkillInfo, TranscriptEntry } from '@shared/types'
 import { role, runSummary } from '../runtime/testHelpers'
+import { digestRun, type RunDigest } from '../store/runDigest'
 import { correctionFindings, evaluateSkills, qualityFindings, referencedPaths, relativePathCandidate, toolSequenceFindings, vagueReason, type EvalInput, type EvalRun } from './evaluate'
 
 const GOOD = 'Use when filling in or reading PDF forms, extracting text and merging documents.'
 function skill(id: string, over: Partial<SkillInfo['spec']> = {}, info: Partial<SkillInfo> = {}): SkillInfo {
   return {
-    spec: { id, name: id, description: GOOD, enabled: true, source: 'user', digest: 'x', files: [{ path: 'SKILL.md', bytes: 1 }], addedAt: '', updatedAt: '', ...over },
+    // Added before every fixture run (runSummary starts them at 0), so neverLoaded counts them all unless a test says otherwise.
+    spec: { id, name: id, description: GOOD, enabled: true, source: 'user', digest: 'x', files: [{ path: 'SKILL.md', bytes: 1 }], addedAt: '1969-12-31T00:00:00.000Z', updatedAt: '1969-12-31T00:00:00.000Z', ...over },
     grantedTo: [],
     ...info
   }
@@ -84,6 +86,23 @@ describe('quality findings', () => {
     expect(performance.now() - t).toBeLessThan(500)
   })
 
+  it('neverLoaded counts only runs started after the skill was added and last switched on or granted (review fix M3)', () => {
+    const roles = [role({ id: 'r', slug: 'r', skills: ['a'] })]
+    const today = Date.parse('2026-11-25T09:00:00.000Z')
+    const older = Array.from({ length: 20 }, (_, i) => ({ ...run(`old${i}`, []), summary: runSummary({ id: `old${i}`, startedAt: today - (i + 1) * 3_600_000 }) }))
+    // Switched on (or granted) today: 20 older runs say nothing about it.
+    const enabledToday = [{ info: skill('a', { addedAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-11-25T09:00:00.000Z' }, { grantedTo: ['r'] }), skillMd: '' }]
+    expect(kinds(qualityFindings(input({ roles, skills: enabledToday, runs: older })))).not.toContain('neverLoaded')
+    // Three runs after that are enough again, and the evidence names only them.
+    const after = [1, 2, 3].map((i) => ({ ...run(`new${i}`, []), summary: runSummary({ id: `new${i}`, startedAt: today + i * 60_000 }) }))
+    const f = qualityFindings(input({ roles, skills: enabledToday, runs: [...after, ...older] })).find((x) => x.kind === 'neverLoaded')
+    expect(f?.evidence?.runIds).toEqual(['new1', 'new2', 'new3'])
+    expect(f?.detail).toContain('last 3 runs')
+    // An unreadable timestamp counts no run.
+    const bad = [{ info: skill('a', { updatedAt: 'not a date' }, { grantedTo: ['r'] }), skillMd: '' }]
+    expect(kinds(qualityFindings(input({ roles, skills: bad, runs: older })))).not.toContain('neverLoaded')
+  })
+
   it('neverLoaded evidence has no zero count', () => {
     const runs = [1, 2, 3].map((i) => run(String(i), []))
     const f = qualityFindings(input({ roles: [role({ id: 'r', slug: 'r', skills: ['a'] })], skills: [{ info: skill('a', {}, { grantedTo: ['r'] }), skillMd: '' }], runs })).find((x) => x.kind === 'neverLoaded')
@@ -147,12 +166,42 @@ describe('gap findings', () => {
     expect(toolSequenceFindings([runWith('1', same), runWith('2', same), runWith('3', same)])).toHaveLength(0)
   })
 
+  it('shows a tool name that is not a plain identifier as "an unnamed tool", keeping the key in the evidence', () => {
+    const names = ['Read', 'Odd tool name!', 'Edit', 'Bash']
+    const f = toolSequenceFindings([runWith('1', names), runWith('2', names), runWith('3', names)])
+    expect(f).toHaveLength(1)
+    expect(f[0].detail).toContain('Read, then an unnamed tool, then Edit')
+    expect(f[0].detail).not.toContain('#')
+    expect(f[0].evidence?.sequence?.[1]).toMatch(/^#/)
+  })
+
   it('counts a window once per run and keeps top 5', () => {
     const many = Array.from({ length: 8 }, (_, i) => [`T${i}`, 'X', 'Y', 'Z'])
     const runs = [1, 2, 3].map((i) => runWith(String(i), [...many.flat(), ...seq, ...seq]))
     const f = toolSequenceFindings(runs)
     expect(f.length).toBeLessThanOrEqual(5)
     expect(f.every((x) => x.evidence?.runIds?.length === 3 && x.evidence.count === undefined)).toBe(true)
+  })
+
+  it('needs 3 distinct tools in a window: a two-tool back-and-forth is not a routine', () => {
+    const two = ['Read', 'Grep', 'Read', 'Grep', 'Read']
+    expect(toolSequenceFindings([runWith('1', two), runWith('2', two), runWith('3', two)])).toHaveLength(0)
+    const three = ['Read', 'Grep', 'Read', 'Edit']
+    expect(toolSequenceFindings([runWith('1', three), runWith('2', three), runWith('3', three)])).toHaveLength(1)
+  })
+
+  it('drops windows holding an orchestration tool (Claude, Codex and harness names, with or without the orgai prefix)', () => {
+    for (const orch of ['Agent', 'Task', 'TodoWrite', 'Skill', 'SendMessage', 'ListAgents', 'spawn_report', 'list_team', 'message_agent', 'mcp__orgai__set_plan', 'mcp__orgai__update_plan', 'mcp__orgai__todo_list', 'integrate_worktrees']) {
+      const names = ['Read', orch, 'Edit', 'Bash']
+      expect(toolSequenceFindings([runWith('1', names), runWith('2', names), runWith('3', names)])).toHaveLength(0)
+    }
+    // A routine between orchestration calls still counts, once its own window is clean.
+    const around = ['TodoWrite', 'Glob', 'Read', 'Bash', 'Edit', 'Agent']
+    const f = toolSequenceFindings([runWith('1', around), runWith('2', around), runWith('3', around)])
+    expect(f.map((x) => x.evidence?.sequence)).toEqual([['Glob', 'Read', 'Bash', 'Edit']])
+    // An MCP tool from another server is ordinary work.
+    const mcp = ['Read', 'mcp__github__get_issue', 'Edit', 'Bash']
+    expect(toolSequenceFindings([runWith('1', mcp), runWith('2', mcp), runWith('3', mcp)])).toHaveLength(1)
   })
 
   it('does not join tool calls of different agents', () => {
@@ -188,6 +237,26 @@ describe('gap findings', () => {
     expect(f).toHaveLength(1)
     const quoted = f[0].detail.match(/"([^"]*)"/)![1]
     expect(quoted.length).toBeLessThanOrEqual(160)
+  })
+
+  it('gives the same findings from digests as from records, also after a JSON round trip', () => {
+    const rec = (id: string, skills?: { skillId: string; loads: number }[]): EvalRun =>
+      run(
+        id,
+        [user('Please add a login page'), ...seq.map((nm) => tool('a', nm)), user("No, don't use var, always use const for declarations"), tool('b', 'odd name!'), tool('b', 'Read')],
+        skills
+      )
+    const records = ['1', '2', '3', '4'].map((id) => rec(id, id === '2' ? [{ skillId: 'sk a', loads: 1 }] : undefined))
+    const digests = records.map((r) => JSON.parse(JSON.stringify(digestRun({ ...r, agents: {}, logs: [] } as RunRecord))) as RunDigest)
+    const roles = [role({ id: 'r', slug: 'r', skills: ['sk a'] })]
+    const skills = [{ info: skill('sk a', {}, { grantedTo: ['r'] }), skillMd: '' }]
+    const fromRecords = evaluateSkills(input({ roles, skills, runs: records }))
+    const fromDigests = evaluateSkills(input({ roles, skills, runs: digests }))
+    expect(fromRecords.gaps.map((g) => g.kind)).toEqual(['repeatedToolSequence', 'repeatedCorrection'])
+    expect(fromDigests).toEqual(fromRecords)
+    // A skill id that is not a plain identifier is compared through its digest key, so its load still counts.
+    expect(fromDigests.quality.map((f) => f.kind)).not.toContain('neverLoaded')
+    expect(evaluateSkills(input({ roles, skills, runs: digests.map((d) => ({ ...d, skillLoads: [] })) })).quality.map((f) => f.kind)).toContain('neverLoaded')
   })
 
   it('is linear-time on a large transcript', () => {

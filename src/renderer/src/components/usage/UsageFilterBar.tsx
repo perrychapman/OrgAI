@@ -126,7 +126,7 @@ export function ProjectsPicker({
           Clear
         </Button>
       </div>
-      {cleared && filters.projectIds.length === 0 && <p className="usage-picker-hint">Nothing is picked, so every project still counts.</p>}
+      {cleared && filters.projectIds.length === 0 && <p className="usage-picker-hint">None picked: every project counts.</p>}
       {groups.map((g) => {
         const options = filterOptions(g.options, query)
         if (options.length === 0) return null
@@ -226,15 +226,13 @@ export interface UsageFilterBarProps {
   groups: ProjectOptionGroup[]
   connections: readonly UsageOverviewConnection[]
   projectName: (id: string) => string
-  /** The scope line again, as sr-only text, so it is known after scrolling. */
-  scope: string
   barRef: Ref<HTMLDivElement>
   /** Runs under the filters, shown after the date text ("· 10 runs"); null while loading. */
   runs?: number | null
 }
 
 /** The sticky filter bar (docs/design/usage-app.md 3). Row one: period, months and group by; row two: the rest. */
-export default function UsageFilterBar({ filters, onChange, now, compact, groups, connections, projectName, scope, barRef, runs }: UsageFilterBarProps): ReactElement {
+export default function UsageFilterBar({ filters, onChange, now, compact, groups, connections, projectName, barRef, runs }: UsageFilterBarProps): ReactElement {
   const runsText = runs === null || runs === undefined ? null : `${runs} ${runs === 1 ? 'run' : 'runs'}`
   const months = usageMonthOptions(now)
   const period = filters.period
@@ -262,7 +260,6 @@ export default function UsageFilterBar({ filters, onChange, now, compact, groups
 
   return (
     <div className="usage-filters" data-testid="usage-filters" ref={barRef} role="group" aria-label="Usage filters">
-      <p className="sr-only">{scope}</p>
       <div className="usage-filters-row">
         <div className="usage-field" title={`Period: ${periodLabel(period, now)}${runsText ? ` · ${runsText}` : ''}`}>
           <div data-testid="usage-period">

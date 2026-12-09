@@ -1,4 +1,5 @@
 import type {
+  AgentInstance,
   ConnectionId,
   DelegationVerdict,
   EngagementNote,
@@ -59,9 +60,10 @@ import type {
   UsageStatus,
   UserQuestion
 } from '@shared/types'
-import type { OutputReadResult, OutputWriteResult } from '../outputs/api'
+import type { OutputEditFileInput, OutputEditFileResult, OutputReadResult, OutputWriteResult } from '../outputs/api'
 import type { StaffingProfile } from '../store/staffingProfile'
-import type { AppNavigateEvent, AppNavigateOutcome, AppReferenceQuery, AppReferenceResult, AppSettings, AppSettingsProposalPayload, AtlasSurfaceId, PermissionMode, Schedule, SchedulesProposalPayload } from '@shared/types'
+import type { ConfigChange, ConfigChangeResult } from './harnessTools'
+import type { AppNavigateEvent, AppNavigateOutcome, AppReferenceQuery, AppReferenceResult, AppSettings, AppSettingsProposalPayload, AtlasSurfaceId, PermissionMode, Schedule, SchedulesProposalPayload, TodoItem, TodoScope } from '@shared/types'
 
 /**
  * RuntimeContext.schedules: what list_schedules / propose_schedule may read. Every Schedule is a copy. The checks run
@@ -78,6 +80,30 @@ export interface RuntimeScheduleAccess {
   now(): number
   /** The schedules an approved proposal saved, by the payload object the tool sent (identity); undefined before approval. */
   applied(payload: SchedulesProposalPayload): Schedule[] | undefined
+}
+
+/**
+ * RuntimeContext.todos (docs/design/todos.md): the run's own to-do list, scope bound by RunManager (Chat runs: the
+ * Chat list; work runs: their project's list). Every write is checked again by TodoService (text, caps, the per-run
+ * write limit, the user-item rule); RunManager fills the source from the run, writes one harness transcript row on the
+ * root per changed item and the service pushes todos:changed. Refusals throw one plain sentence (the tool answers
+ * "REFUSED: <sentence>"). An agent never removes items.
+ */
+export interface RuntimeTodoAccess {
+  /** Which list this run writes: for wording only. */
+  scope: 'chat' | 'project'
+  list(): TodoItem[]
+  add(text: { title: string; detail?: string }, caller: { agentId?: string }): { item: TodoItem; changed: boolean }
+  setStatus(id: string, status: 'open' | 'done', caller: { agentId?: string }): { item: TodoItem; changed: boolean }
+  update(id: string, text: { title?: string; detail?: string | null }, caller: { agentId?: string }): { item: TodoItem; changed: boolean }
+}
+
+/** RunManagerOptions.todos (bootstrap.ts wires TodoService, desktop host only). */
+export interface RunManagerTodoHooks {
+  list(scope: TodoScope): TodoItem[]
+  add(scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
+  setStatus(scope: TodoScope, id: unknown, status: 'open' | 'done', caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
+  update(scope: TodoScope, id: unknown, text: { title?: unknown; detail?: unknown }, caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
 }
 
 /**
@@ -290,11 +316,26 @@ export interface RuntimeContext {
   project: Project
   /**
    * The org chart to run. For setup runs this is the built-in Architect, not the project's roles. A work run gets its own
-   * copies of the roles: RunManager rewrites their grant fields (mcpServers, skills) in place when the user approves a
-   * grant change mid-run (refreshRoleGrants), so hold these objects and read the grants at call time. Ids and every
-   * other field stay as the run started (an org change applies from the next run).
+   * copies of the roles, and RunManager changes them IN PLACE, so hold this array and these objects and read fields at
+   * call time (never copy them into maps that outlive a call):
+   * - a grant change (approved MCP / skill proposal or install): the grant fields (mcpServers, skills) are rewritten
+   *   (refreshRoleGrants);
+   * - an approved org chart (propose_org_change) on a session with `RuntimeSession.liveRoster` (runRoster.ts
+   *   applyRosterChange): a changed role's object keeps its identity (id) and gets every other field rewritten except its
+   *   grants; a new role is appended (no grants of its own); a removed role leaves the array (it is then in
+   *   `retiredRoles()`). The root stays the root (same id, same object) and keeps its model, tier, effort and connection
+   *   (live model switching owns those) and canSpawn (review M1); its prompt, description, tools, spawnable and the
+   *   rest do change. RunManager has done all of this, and called RuntimeSession.rosterApplied, before
+   *   HarnessToolHooks.configChanged is called with `roles`.
+   * Setup-like, assistant, quick and single-agent runs never see a roster change.
    */
   roles: Role[]
+  /**
+   * Roles an approved org change removed from this run, as they were when removed (copies). For agents that started on
+   * one and are still running (they finish on their start-time definition), events and settlement that need the old
+   * name, colour or connection. Never spawnable. Missing or empty = none.
+   */
+  retiredRoles?(): readonly Role[]
   /** The first user message. May be empty when `images` is set. */
   prompt: string
   /**
@@ -324,7 +365,7 @@ export interface RuntimeContext {
   /** Setup runs only: the Architect declares setup finished. */
   completeSetup(summary: string): Promise<void>
   /** Ask the user a multiple-choice question (ask_user). Resolves with their answer (empty if the run ends first). */
-  requestQuestion(req: Omit<UserQuestion, 'id' | 'runId' | 'createdAt'>): Promise<QuestionAnswer>
+  requestQuestion(req: Omit<UserQuestion, 'id' | 'runId' | 'createdAt'>, opts?: { signal?: AbortSignal }): Promise<QuestionAnswer>
   /**
    * request_permission_rules: an agent asks for rules after a policy denial. Resolves with the user's decision; a
    * grant is already in allowedRules() when it resolves. Missing = the tool answers DENIED.
@@ -411,6 +452,13 @@ export interface RuntimeContext {
     register(input: OutputRegisterInput, caller: KnowledgeCaller): Promise<OutputWriteResult>
     /** read_output (list / read / notes) over the service; a refusal throws a sentence the tool shows after "REFUSED: ". Read-only, no cap. */
     read(input: OutputReadInput, caller: KnowledgeCaller): Promise<OutputReadResult>
+    /**
+     * edit_document's write (runtime/documentEdit.ts checks access first) through OutputsServiceApi.editFile with the
+     * scope from the stored project and the source from the agent record. An indexed output's new version counts toward
+     * OUTPUTS_RUN_MAX and emits `output.versioned` like produce; a plain file edit writes one transcript row only. At the
+     * cap every edit is refused ("The output limit for this run ... nothing was saved."). Throws a sentence.
+     */
+    edit?<T extends { buffer: Buffer }>(input: OutputEditFileInput<T>, caller: KnowledgeCaller): Promise<OutputEditFileResult<T>>
   }
   /**
    * knowledge_recall (KNOWLEDGE_RECALL_TOOL): one budgeted, ranked answer as fenced data. RunManager provides it on
@@ -574,6 +622,8 @@ export interface RuntimeContext {
   maxAutoContinues?: number
   /** Delay between a turn ending and the continuation check, in ms. Tests shorten it. */
   continuationDelayMs?: number
+  /** Provider recovery waits per try, in ms (continuation.ts PROVIDER_RECOVERY_DELAYS_MS when missing). Tests shorten them. */
+  providerRecoveryDelaysMs?: readonly number[]
   /**
    * Headless exec settlement (cli-spec 6.2(2)). Adapters call it on EVERY root turn end, failed ones included,
    * BEFORE emitting run.status 'idle'. Optional: missing = nobody listens.
@@ -581,6 +631,12 @@ export interface RuntimeContext {
   onRootTurnEnded?(e: RootTurnEnd): void
   /** Adapter-internal activity that should keep an exec run from settling or stalling (bumps activityGen). */
   noteActivity?(reason: ExecActivityReason): void
+  /**
+   * Whether another run of this project has not ended, in this process or in another orgai session
+   * (docs/design/cli-sessions.md): a few words saying so, else null. While one is, the report branches already in the
+   * repository may be that run's work in progress, so this run neither commits nor merges branches it did not make.
+   */
+  otherRunsLive?(): string | null
   /**
    * Required delegation (docs/design/delegation-enforcement.md 5.2): the run's ledger gate, implemented by RunManager on
    * work runs only (missing on setup, assistant, quick and single-agent runs: nothing is enforced). Adapters call it at
@@ -694,6 +750,12 @@ export interface RuntimeContext {
    * build-session and virtual-project runs. A run with RunSummary.scheduleId keeps it so the tools can refuse in words.
    */
   schedules?: RuntimeScheduleAccess
+  /**
+   * To-dos (docs/design/todos.md): the todo_list tool. Set by RunManager on Chat runs and on work runs (team or single)
+   * of a stored project; never setup-like, build-session (trust-restricted) or virtual-project runs. The list is the
+   * run's own (Chat or its project), bound by RunManager; the tool takes no scope. See RuntimeTodoAccess.
+   */
+  todos?: RuntimeTodoAccess
 
   /**
    * Skill assistant runs ('skill-assist'): the skill library and, in a project session, the project's skills with
@@ -725,6 +787,38 @@ export interface RuntimeContext {
     roles(): BridgedRole[]
     spawn(input: BridgeSpawnInput): Promise<BridgeSpawnResult>
   }
+  /**
+   * Spawn caps (Project.maxAgentsPerRun, Role.maxConcurrent; spawnCaps.ts): the agents of this run that the session's own
+   * adapter does not hold, read live at every spawn, never a snapshot. In the run's own session these are the bridged
+   * children's agents (the root of each and everything it started, ended ones included); inside a bridged child they are
+   * the run's native agents (ids prefixed `run:`), the other children's agents and this child's own root. The adapter
+   * passes the result as `extraAgents` to `spawnCapRefusal` next to its own agents (an id that is in both counts once).
+   * Present only on a run with bridged roles and on the contexts of its bridged children; missing = nothing to add.
+   */
+  spawnCapAgents?(): readonly Pick<AgentInstance, 'id' | 'state' | 'roleId'>[]
+  /**
+   * The other half of spawnCapAgents: an adapter that approves a spawn before the agent exists (Claude: PreToolUse approves,
+   * task_started follows) hands over a reader of those approved-but-not-started spawns (the role id of each, undefined when
+   * unknown), once at session start. The bridge counts them in a bridged delegation's cap check, and shows them to the other
+   * sessions through spawnCapAgents as `pending:` entries, so a delegation in that window cannot pass maxAgentsPerRun or
+   * Role.maxConcurrent. Present only on a run with bridged roles and on its bridged children; the adapter just passes its own
+   * list through.
+   */
+  spawnCapPending?(read: () => readonly (string | undefined)[]): void
+  /**
+   * Plan first ('approve', RunSummary.planning): the refusal text while this run has no plan the user approved
+   * (continuation.ts planApprovalRefusal over ctx.run.planning and ctx.getPlan()), else undefined. Read live at every
+   * report spawn; an adapter refuses the spawn with the text, like a spawnCapRefusal. RunManager sets it on team work runs;
+   * the bridge's delegate path checks it itself. Missing = never refused.
+   */
+  planSpawnRefusal?(): string | undefined
+  /**
+   * Plan first ('approve'): store a plan the user just approved on its question card, stamping `approvedAt` (main
+   * time). The only way to set or change it: `updatePlan` keeps a stored `approvedAt` only while the goal and every
+   * step's id, title and staff are unchanged, drops it otherwise and never introduces one. RunManager sets it on team
+   * work runs; harnessTools' set_plan and update_plan approvals call it. Missing = the caller falls back to `updatePlan`.
+   */
+  approvePlan?(plan: RunPlan): Promise<void>
   /** The connection a role's agents run on in this run (defaults.ts roleConnection), for adapters that label agents. Missing = the run's connection. */
   agentConnection?(roleId: string): ConnectionId | undefined
   /**
@@ -812,8 +906,42 @@ export interface SkillAssistCatalog {
 }
 
 export interface RuntimeSession {
+  /**
+   * True when this session's HarnessToolHooks.configChanged handles `ConfigChange.roles` (an approved org chart used in
+   * the same run). RunManager reads it when the user approves an 'orgChart' card: without it the run's roles stay as
+   * they started and the chart applies from the next run (the pre-2026-11-18 behaviour). Set it only once the adapter
+   * really brings its spawn path, agent definitions and root prompt in line with ctx.roles.
+   */
+  readonly liveRoster?: boolean
+  /**
+   * Called by RunManager synchronously, in the same tick as the in-place update of ctx.roles for an approved org chart
+   * (after ctx.roles moved, before anything awaits), with the role ids that moved; only when something was applied.
+   * Mark your spawn gate now (a removed role, or a changed one whose agent definition is stale, must be refused from
+   * this moment); HarnessToolHooks.configChanged({ roles }) follows and only schedules the restart. Must not throw
+   * (RunManager catches and logs a throw and goes on), must not call back into the session, must not await.
+   */
+  rosterApplied?(change: { added: string[]; changed: string[]; removed: string[] }): void
+  /**
+   * A change the user made in the desktop app (projects:save, mcp:*, skills:*) or approved on another session's card for
+   * this run's project reached this live work run (RunManager.applyProjectChange, hostChange.ts). Called by RunManager
+   * after it has moved ctx.project / ctx.mcpServers() / ctx.skills() / the role grants on ctx.roles and, for roles,
+   * ctx.roles itself (rosterApplied was called in that same tick). Same meaning of `change` as
+   * HarnessToolHooks.configChanged, but no tool call is waiting: the session brings itself in line as for configChanged
+   * and tells the orchestrator itself, once (one harness notice; with the restart notice when a restart is needed). It
+   * never starts a turn on its own: on an idle or held run (interrupt, usage limit, open cards) the notice travels with
+   * the user's next message. Reject (throw) when it cannot apply the change. Absent method or a rejection = the change
+   * applies from the next run (RunManager then leaves the run's view as it was when the method is absent; after a
+   * rejection the view has moved, so gates already refuse what was taken away). Never called on the CLI / TUI / exec host.
+   */
+  hostConfigChanged?(change: ConfigChange): Promise<ConfigChangeResult>
   /** Change only the root model at a safe boundary; refuse without changing state when unsafe. */
   switchModel?(input: { model: string; connection?: RunConnection }): Promise<void>
+  /**
+   * UI overhaul (runs:stopAgent, desktop only): stop one running report (never the root) and its own reports. Resolve
+   * true when the adapter stopped it (its agent.upsert follows with a final state), false when it cannot (already ended,
+   * or the provider has no per-agent stop). Never throws for an unknown id (false). Absent = not supported.
+   */
+  stopAgent?(agentId: string): Promise<boolean>
   /**
    * Change the live session's permission mode (RunManager.setPermissionMode, desktop runs:setPermissionMode only).
    * `mode` is already validated by RunManager (runPermissionModeChoices, never on setup-like or exec runs). The adapter
@@ -906,6 +1034,16 @@ export interface RootTurnEnd {
   limited?: boolean
   /** The user interrupted the turn. */
   interrupted?: boolean
+  /**
+   * The turn ended on a provider or API error after the provider SDK's own retries (Claude: a 'success' result with
+   * is_error, errorSubtype 'api_error', or 'error_during_execution'; Codex: a failed turn). Never set with ok.
+   */
+  apiError?: true
+  /**
+   * The continuation driver scheduled a bounded provider recovery try for this failed turn (continuation.ts
+   * providerRecoveryDecision): an exec run is not finalized for it, and RunManager waits for the retry's turn.
+   */
+  retrying?: true
 }
 
 /** Why RuntimeContext.noteActivity was called. */

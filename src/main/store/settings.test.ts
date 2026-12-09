@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_APPEARANCE } from '@shared/defaults'
 import { SettingsStore, normalizeAppearance, normalizeSettings, reconcileAnthropicAuth, reconcileNearLimit } from './settings'
 
@@ -9,6 +9,47 @@ describe('schedulesPaused (Schedules global pause)', () => {
   it('is exactly true or absent', () => {
     expect(normalizeSettings({ schedulesPaused: true } as never).schedulesPaused).toBe(true)
     for (const v of [false, 'true', 1, null, undefined]) expect('schedulesPaused' in normalizeSettings({ schedulesPaused: v } as never)).toBe(false)
+  })
+})
+
+describe('displayName', () => {
+  const name = (v: unknown): string | undefined => normalizeSettings({ displayName: v } as never).displayName
+  it('round trips and collapses whitespace', () => {
+    expect(name('Ada')).toBe('Ada')
+    expect(name('  Ada \n  Lovelace ')).toBe('Ada Lovelace')
+    const once = normalizeSettings({ displayName: 'Ada' } as never)
+    expect(normalizeSettings(once).displayName).toBe('Ada')
+  })
+  it('refuses hidden characters', () => {
+    for (const v of ['A‮da', 'A​da', 'A\u0000da']) expect('displayName' in normalizeSettings({ displayName: v } as never)).toBe(false)
+  })
+  it('accepts 40 characters and refuses 41', () => {
+    expect(name('a'.repeat(40))).toBe('a'.repeat(40))
+    expect('displayName' in normalizeSettings({ displayName: 'a'.repeat(41) } as never)).toBe(false)
+  })
+  it('refuses non-strings and clears when absent', () => {
+    for (const v of [5, null, {}, ['a'], '', '   ']) expect('displayName' in normalizeSettings({ displayName: v } as never)).toBe(false)
+    expect('displayName' in normalizeSettings({} as never)).toBe(false)
+  })
+})
+
+describe('unreadable settings.json logging', () => {
+  it('never logs file content or the parse error message', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-settings-log-'))
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      writeFileSync(join(dir, 'settings.json'), '{"settings":{"displayName":"Zebediah Quux" oops}}', 'utf8')
+      const store = new SettingsStore(dir)
+      expect(store.get().displayName).toBeUndefined()
+      expect(spy).toHaveBeenCalled()
+      const text = spy.mock.calls.map((c) => c.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')).join('\n')
+      expect(text).not.toContain('Zebediah')
+      expect(text).not.toContain('Quux')
+      expect(text).toContain('SyntaxError')
+    } finally {
+      spy.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -260,7 +301,18 @@ describe('appearance', () => {
   it('keeps valid values and falls back field by field', () => {
     expect(
       normalizeAppearance({ theme: 'light', accent: '#22C58B', canvas: { pattern: 'grid', tint: false, edges: 'orthogonal', minimap: true }, reduceMotion: 'on' })
-    ).toEqual({ theme: 'light', accent: '#22c58b', canvas: { presentation: 'graph', scenePalette: 'color', pattern: 'grid', tint: false, edges: 'orthogonal', layout: 'top-down', nodeStyle: 'card', minimap: true }, reduceMotion: 'on' })
+    ).toEqual({
+      theme: 'light',
+      accent: '#22c58b',
+      canvas: { presentation: 'graph', scenePalette: 'color', pattern: 'grid', tint: false, edges: 'orthogonal', layout: 'top-down', nodeStyle: 'card', minimap: true },
+      reduceMotion: 'on',
+      noMotion: false,
+      glass: true,
+      textSize: 'default',
+      density: 'comfortable',
+      sidebarActivityDots: true,
+      openOutputsBesideChat: true
+    })
     expect(normalizeAppearance({ theme: 'sepia', accent: 'purple', canvas: { pattern: 'stars', tint: 'yes', edges: 3, layout: 'spiral', nodeStyle: 'blob' }, reduceMotion: 'always' })).toEqual(DEFAULT_APPEARANCE)
     expect(normalizeAppearance({ theme: 'system', accent: '#AbC' })).toMatchObject({ theme: 'system', accent: '#aabbcc' })
     expect(normalizeAppearance('nonsense')).toEqual(DEFAULT_APPEARANCE)
@@ -286,6 +338,15 @@ describe('appearance', () => {
     }
   })
 
+  it('keeps the factory-floor presentation and the saved scene palette', () => {
+    expect(normalizeAppearance({ canvas: { presentation: 'factory-floor', scenePalette: 'green' } }).canvas)
+      .toMatchObject({ presentation: 'factory-floor', scenePalette: 'green' })
+    expect(normalizeAppearance({ canvas: { presentation: 'factory-floor', scenePalette: 'invalid' } }).canvas)
+      .toMatchObject({ presentation: 'factory-floor', scenePalette: 'color' })
+    const saved = normalizeAppearance({ canvas: { presentation: 'factory-floor' } })
+    expect(normalizeAppearance(JSON.parse(JSON.stringify(saved)))).toEqual(saved)
+  })
+
   it('round-trips scene selection without losing any graph preference or palette', () => {
     const graph = normalizeAppearance({ canvas: { pattern: 'circuit', tint: false, edges: 'straight', layout: 'left-right', nodeStyle: 'station', minimap: true, scenePalette: 'green' } })
     const scene = normalizeAppearance({ ...graph, canvas: { ...graph.canvas, presentation: 'pocket-office' } })
@@ -301,8 +362,173 @@ describe('appearance', () => {
   })
 })
 
+describe('UI overhaul appearance fields', () => {
+  it('defaults to the pre-overhaul look when missing', () => {
+    expect(normalizeAppearance({})).toMatchObject({ noMotion: false, glass: true, textSize: 'default', density: 'comfortable', sidebarActivityDots: true })
+    expect(DEFAULT_APPEARANCE).toMatchObject({ noMotion: false, glass: true, textSize: 'default', density: 'comfortable', sidebarActivityDots: true })
+  })
+
+  it('keeps valid values', () => {
+    expect(normalizeAppearance({ noMotion: true, glass: false, textSize: 'large', density: 'compact', sidebarActivityDots: false })).toMatchObject({
+      noMotion: true,
+      glass: false,
+      textSize: 'large',
+      density: 'compact',
+      sidebarActivityDots: false
+    })
+    expect(normalizeAppearance({ textSize: 'small' }).textSize).toBe('small')
+  })
+
+  it('falls back field by field on invalid values', () => {
+    expect(normalizeAppearance({ noMotion: 'yes', glass: 0, textSize: 'huge', density: 'tight', sidebarActivityDots: null })).toMatchObject({
+      noMotion: false,
+      glass: true,
+      textSize: 'default',
+      density: 'comfortable',
+      sidebarActivityDots: true
+    })
+  })
+})
+
+describe('openOutputsBesideChat', () => {
+  it('is true when missing, keeps a boolean and drops anything else', () => {
+    expect(normalizeAppearance({}).openOutputsBesideChat).toBe(true)
+    expect(DEFAULT_APPEARANCE.openOutputsBesideChat).toBe(true)
+    expect(normalizeAppearance({ openOutputsBesideChat: false }).openOutputsBesideChat).toBe(false)
+    expect(normalizeAppearance({ openOutputsBesideChat: true }).openOutputsBesideChat).toBe(true)
+    for (const junk of ['false', 0, 1, null, {}, []]) expect(normalizeAppearance({ openOutputsBesideChat: junk }).openOutputsBesideChat).toBe(true)
+    const saved = normalizeAppearance({ openOutputsBesideChat: false })
+    expect(normalizeAppearance(JSON.parse(JSON.stringify(saved)))).toEqual(saved)
+  })
+})
+
+describe('UI overhaul app settings', () => {
+  const defaults = {
+    playSound: false,
+    spendWarnPercent: null,
+    openAtLogin: false,
+    closeBehavior: 'quit',
+    keepAwakeDuringRuns: false,
+    notifyNeedsMe: true,
+    notifyApprovals: true,
+    notifyQuestions: true,
+    notifyTurnEnded: true,
+    notifyUsageLimit: true,
+    notifyRunFinished: true,
+    notifyRunFailed: true,
+    notifyScheduleFindings: true,
+    dateFormat: 'd MMM yyyy'
+  }
+
+  it('migrates the old notification switches without losing a saved choice', () => {
+    const four = { notifyApprovals: false, notifyQuestions: false, notifyTurnEnded: false, notifyUsageLimit: false }
+    const fourOn = { notifyApprovals: true, notifyQuestions: true, notifyTurnEnded: true, notifyUsageLimit: true }
+    // Old file, needs-me off: the four successors are off, run switches untouched.
+    const a = normalizeSettings({ notifyNeedsMe: false })
+    expect(a).toMatchObject({ ...four, notifyNeedsMe: false, notifyRunFinished: true, notifyRunFailed: true })
+    // Old file, run-finished off: failures follow it, requests stay on.
+    const b = normalizeSettings({ notifyRunFinished: false })
+    expect(b).toMatchObject({ ...fourOn, notifyNeedsMe: true, notifyRunFinished: false, notifyRunFailed: false })
+    // Explicit new values beat the legacy ones; notifyNeedsMe becomes the OR of the four.
+    const c = normalizeSettings({ notifyNeedsMe: false, notifyApprovals: true, notifyRunFinished: false, notifyRunFailed: true })
+    expect(c).toMatchObject({ ...four, notifyApprovals: true, notifyNeedsMe: true, notifyRunFinished: false, notifyRunFailed: true })
+    const d = normalizeSettings({ notifyNeedsMe: true, notifyQuestions: false, notifyTurnEnded: false })
+    expect(d).toMatchObject({ notifyApprovals: true, notifyQuestions: false, notifyTurnEnded: false, notifyUsageLimit: true, notifyNeedsMe: true })
+    // Once explicit, notifyNeedsMe no longer influences them, and normalizing again changes nothing.
+    for (const s of [a, b, c, d]) {
+      expect(normalizeSettings(JSON.parse(JSON.stringify(s)))).toEqual(s)
+      expect(normalizeSettings({ ...s, notifyNeedsMe: !s.notifyNeedsMe })).toMatchObject({
+        notifyApprovals: s.notifyApprovals,
+        notifyQuestions: s.notifyQuestions,
+        notifyTurnEnded: s.notifyTurnEnded,
+        notifyUsageLimit: s.notifyUsageLimit
+      })
+    }
+  })
+
+  it('writes explicit contract defaults for settings saved before the fields existed', () => {
+    expect(normalizeSettings(null)).toMatchObject(defaults)
+    expect(normalizeSettings({ notifications: false })).toMatchObject(defaults)
+  })
+
+  it('keeps valid values', () => {
+    const s = normalizeSettings({
+      playSound: true,
+      spendWarnPercent: 80,
+      openAtLogin: true,
+      closeBehavior: 'keepRunning',
+      keepAwakeDuringRuns: true,
+      notifyNeedsMe: false,
+      notifyRunFinished: false,
+      notifyScheduleFindings: false,
+      dateFormat: 'yyyy-MM-dd'
+    })
+    expect(s).toMatchObject({
+      playSound: true,
+      spendWarnPercent: 80,
+      openAtLogin: true,
+      closeBehavior: 'keepRunning',
+      keepAwakeDuringRuns: true,
+      notifyNeedsMe: false,
+      notifyRunFinished: false,
+      notifyScheduleFindings: false,
+      dateFormat: 'yyyy-MM-dd'
+    })
+    expect(normalizeSettings(JSON.parse(JSON.stringify(s)))).toEqual(s)
+  })
+
+  it('accepts spendWarnPercent only as an integer from 50 to 99', () => {
+    for (const v of [50, 80, 99]) expect(normalizeSettings({ spendWarnPercent: v }).spendWarnPercent).toBe(v)
+    for (const v of [49, 100, 0, -80, 80.5, NaN, Infinity, '80', null, undefined, {}, true]) {
+      expect(normalizeSettings({ spendWarnPercent: v as never }).spendWarnPercent).toBeNull()
+    }
+  })
+
+  it('falls back to the defaults on invalid values', () => {
+    const junk = {
+      playSound: 'yes',
+      openAtLogin: 1,
+      closeBehavior: 'minimize',
+      keepAwakeDuringRuns: 'true',
+      notifyNeedsMe: 'no',
+      notifyRunFinished: 0,
+      notifyScheduleFindings: null,
+      dateFormat: 'dd/MM/yyyy'
+    }
+    // A non-boolean notify switch is not an explicit off: it stays on.
+    expect(normalizeSettings(junk as never)).toMatchObject(defaults)
+  })
+
+  it('keeps stored values when a partial save leaves the fields out, and null turns the warning off', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-settings-'))
+    try {
+      const store = new SettingsStore(dir)
+      store.set({ ...store.get(), playSound: true, spendWarnPercent: 80, closeBehavior: 'keepRunning', notifyRunFinished: false, dateFormat: 'MMM d, yyyy' })
+      const {
+        playSound: _a,
+        spendWarnPercent: _b,
+        openAtLogin: _c,
+        closeBehavior: _d,
+        keepAwakeDuringRuns: _e,
+        notifyNeedsMe: _f,
+        notifyRunFinished: _g,
+        notifyScheduleFindings: _h,
+        dateFormat: _i,
+        ...older
+      } = store.get()
+      store.set(older)
+      expect(store.get()).toMatchObject({ playSound: true, spendWarnPercent: 80, closeBehavior: 'keepRunning', notifyRunFinished: false, dateFormat: 'MMM d, yyyy' })
+      store.set({ ...store.get(), spendWarnPercent: null })
+      expect(store.get().spendWarnPercent).toBeNull()
+      expect(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).settings).toMatchObject({ spendWarnPercent: null, playSound: true })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('SettingsStore', () => {
-  const tmp = (): string => mkdtempSync(join(tmpdir(), 'orgai-settings-'))
+  const tmp =(): string => mkdtempSync(join(tmpdir(), 'orgai-settings-'))
 
   it('migrates an old settings.json and keeps the stored appearance when a caller leaves it out', () => {
     const dir = tmp()

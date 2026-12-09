@@ -2,7 +2,7 @@
 // long repository path (no horizontal page scroll, sidebar visible, empty state shown), screenshots, and deletes them.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, endSession, openAppSettings, projectTab, teamPanelTab, runRecordsDir, createProject, deleteProject, findProject, finish, launch, log, makeFixtureRepo, openProject, removeFixture, sleep } from './lib.mjs'
+import { TMP, check, checkRadio, cleanup, endSession, openAppSettings, projectTab, teamPanelTab, runRecordsDir, createProject, gotoProjects, openProjectForm, deleteProject, findProject, finish, launch, log, makeFixtureRepo, openProject, openViewMenu, removeFixture, sleep, t, until } from './lib.mjs'
 
 // The scripted mock adapter (no tokens) is opt-in via this env var; the app child inherits it.
 process.env.ORGAI_MOCK = '1'
@@ -22,6 +22,98 @@ const { app, page, shot } = await launch({ shotPrefix: 'layout' })
 try {
   log('auth pill:', await page.locator('[data-testid=auth-pill]').innerText())
 
+  // ---- First launch setup steps (ui-overhaul Welcome); only on a data dir with no projects yet ----
+  if (await page.locator('[data-testid=dash-start-choice]').isVisible().catch(() => false)) {
+    await page.evaluate(() => localStorage.removeItem('orgai.welcome.done'))
+    await page.reload()
+    const setup = page.locator('[data-testid=welcome-setup]')
+    await setup.waitFor({ timeout: 15_000 })
+    check((await setup.getAttribute('data-stage')) === '1', 'W1 first launch opens on step 1 of the setup')
+    check((await page.locator('.welcome-steps [aria-current=step]').count()) === 1, 'W1 exactly one step is current')
+    const n1 = await page.locator('[data-testid=welcome-next], [data-testid=welcome-sign-in]').count()
+    check(n1 === 1, 'W1 step 1 offers one primary action (Continue, or Sign in when the pick is not connected)')
+    // Step 1 -> 2: continue (without signing in when nothing is connected; no IPC is spent on a mock).
+    const anyway = page.locator('[data-testid=welcome-continue-anyway]')
+    if (await anyway.isVisible().catch(() => false)) await anyway.click()
+    else await page.locator('[data-testid=welcome-next]').click()
+    await page.locator('[data-testid=welcome-setup][data-stage="2"]').waitFor({ timeout: 5000 })
+    check(await page.evaluate(() => document.activeElement?.classList.contains('welcome-title') ?? false), 'W2 Continue moves focus to the new step heading')
+    // Arrow keys move inside the radiogroup.
+    await page.locator('[data-testid=welcome-option][data-value=code] input').focus()
+    await page.keyboard.press('ArrowDown')
+    check(await page.locator('[data-testid=welcome-option][data-value=engagement] input').isChecked(), 'W2 ArrowDown picks the next kind of work')
+    await page.locator('[data-testid=welcome-next]').click()
+    await page.locator('[data-testid=welcome-setup][data-stage="3"]').waitFor({ timeout: 5000 })
+    check((await page.locator('[data-testid=welcome-option]').count()) === 3, 'W3 step 3 offers three ways to ask')
+    // The preselected way is the app's own default for a new project; only that one says Recommended; one name per mode.
+    const appDefault = await page.evaluate(async () => (await window.orgai.settings.get()).defaultPermissionMode)
+    await page.locator('[data-testid=welcome-option] input:checked').waitFor({ timeout: 5000 })
+    const checkedMode = await page.locator('[data-testid=welcome-option]:has(input:checked)').getAttribute('data-value')
+    check(checkedMode === appDefault, 'W3 step 3 preselects the app default permission mode', `${checkedMode} vs ${appDefault}`)
+    const recommended = await page.locator('[data-testid=welcome-option]:has(.welcome-option-badge[data-kind=recommended])').evaluateAll((els) => els.map((e) => e.getAttribute('data-value')))
+    check(recommended.length === 1 && recommended[0] === appDefault, 'W3 only the default is marked Recommended', recommended.join(','))
+    const askTitles = await page.locator('[data-testid=welcome-option] .welcome-option-title').allInnerTexts()
+    check(askTitles.some((t) => t.startsWith('Ask before risky actions')) && askTitles.some((t) => t.startsWith('Go ahead within the rules')) && !askTitles.some((t) => /Ask about everything|Unattended/.test(t)), 'W3 step 3 uses the one name set', askTitles.join(' | '))
+    // At the smallest supported window the step's buttons are fully inside the viewport (sticky footer).
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 640))
+    await sleep(300)
+    for (const tid of ['welcome-back', 'welcome-next']) {
+      const box = await page.locator(`[data-testid=${tid}]`).boundingBox()
+      const vh = await page.evaluate(() => window.innerHeight)
+      check(!!box && box.y >= 0 && box.y + box.height <= vh + 0.5, `W3 ${tid} is fully visible at 1024x640`, JSON.stringify({ box, vh }))
+    }
+    await shot('welcome-step3-1024')
+    await page.locator('[data-testid=welcome-back]').click()
+    check((await page.locator('[data-testid=welcome-setup]').getAttribute('data-stage')) === '2', 'W3 Back returns to step 2')
+    await page.locator('[data-testid=welcome-skip]').click()
+    await page.locator('[data-testid=dash-start-choice]').waitFor({ timeout: 5000 })
+    check(await page.locator('[data-testid=project-kind-option][data-kind=engagement] input').isChecked(), 'W4 Skip setup lands on the start choice with the picked kind preselected')
+    check(await page.evaluate(() => localStorage.getItem('orgai.welcome.done') === '1'), 'W4 skipping is remembered')
+    await shot('welcome-start')
+  }
+
+  // ---- Setup choices are never covered by the sticky submit row (inline first-launch form, or the dialog) ----
+  {
+    const countProjects = () => page.evaluate(async () => (await window.orgai.projects.list()).length)
+    const before = await countProjects()
+    await gotoProjects(page)
+    const form = await openProjectForm(page)
+    await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
+    await checkRadio(form.getByRole('radio', { name: 'Existing code', exact: true }), 'the Existing code choice')
+    await form.locator('input[placeholder*="repo"]').fill(repo)
+    const fieldset = form.locator('[data-testid=setup-choice]')
+    await fieldset.or(form.locator('[data-testid=architect-setup]')).first().waitFor({ timeout: 30_000 })
+    if (await fieldset.count()) {
+      for (const [w, h] of [[1600, 1000], [1024, 640]]) {
+        await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
+        await sleep(300)
+        const radios = fieldset.locator('input[type=radio]')
+        const n = await radios.count()
+        for (let i = 0; i < n; i++) {
+          const radio = radios.nth(i)
+          const value = await radio.getAttribute('value')
+          // Keyboard focus scrolls the radio the least it can; it must still clear the sticky row.
+          await radio.focus()
+          const hit = await radio.evaluate((el) => {
+            const r = el.getBoundingClientRect()
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            return { ok: !!top && (top === el || !!top.closest('label')?.contains(el)), tag: top ? `${top.tagName}.${String(top.className)}` : 'none', submit: !!top?.closest('[data-testid=new-project-submit]') }
+          })
+          check(hit.ok && !hit.submit, `the "${value}" setup choice is not under the submit row at ${w}x${h}`, JSON.stringify(hit))
+          await radio.click()
+          check(await radio.isChecked(), `clicking the "${value}" setup choice only selects it at ${w}x${h}`)
+        }
+        check((await countProjects()) === before, `no project is created by clicking the setup choices at ${w}x${h}`)
+      }
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1000))
+      await sleep(300)
+    }
+    if (await page.locator('[data-testid=new-project-dialog]').count()) {
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid=new-project-dialog]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+    }
+  }
+
   const project = await createProject(page, { mode: 'existing', path: repo, name: NAME })
   check(!!project, 'existing-repo project created')
   check(project?.setup === undefined, 'skip AI setup leaves no setup record')
@@ -36,13 +128,86 @@ try {
   await sleep(300)
   check((await teamPanelTab(page, 'Role').getAttribute('aria-selected')) === 'true', 'selecting a role switches the panel to Role')
   check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Role pane has the What it can use block')
-  await page.locator('[data-testid=architect-open]').click()
-  await page.locator('[data-testid=team-assistant]').waitFor({ state: 'visible', timeout: 5000 })
-  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Architect in the tray does not replace the role inspector')
-  await shot('team-architect')
-  await page.locator('[data-testid=team-mode-recommend]').click()
+  // The Architect is reached from Start from (docs/design/team-tab-overhaul.md 1.3), not from the tray. The menu and its
+  // dialog are another engineer's component: the step runs when the menu is mounted.
+  const startFrom = page.locator('[data-testid=team-start-from]')
+  check((await startFrom.count()) === 1, 'the Start from menu is in the header')
+  if ((await startFrom.count()) === 1) {
+    await startFrom.click()
+    await page.locator('[data-testid=start-from-architect]').click()
+    // The tray's Design pane still holds the same form until phase 3: scope to the dialog.
+    await page.locator('[data-testid=architect-dialog] [data-testid=org-change-start]').waitFor({ state: 'visible', timeout: 5000 })
+    check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Architect dialog does not replace the role inspector')
+    await shot('team-architect')
+    await page.keyboard.press('Escape')
+    await sleep(300)
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-start-from'), 'closing the Architect dialog returns focus to Start from')
+  } else log('Start from is not mounted yet: the Architect step was skipped')
   await page.locator('.react-flow__pane').click({ position: { x: 5, y: 5 } })
   await shot('editor')
+
+  // The Team header: one row, no overlap, no hint sentence, the notice row reserves its 32 px and the stage never moves
+  // (docs/design/team-tab-overhaul.md 1.1, 1.5 and 1.10). Both window sizes, both themes.
+  const frameSlots = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer']
+  for (const [w, h] of [[1024, 640], [1600, 1000]]) {
+    await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
+    await sleep(500)
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+      await sleep(300)
+      const tag = `${w}x${h} ${theme}`
+      const m = await page.evaluate((slots) => {
+        const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
+        const header = document.querySelector('.editor [data-testid=team-header]')
+        const parts = header ? [...header.querySelectorAll('[data-testid=team-title], [data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
+        const primary = [...document.querySelectorAll('.editor .frame-toolbar .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
+        return {
+          header: header && box(header),
+          parts,
+          primary,
+          slots: Object.fromEntries(slots.map((s) => [s, document.querySelectorAll(s).length])),
+          stage: box(document.querySelector('.frame-stage')),
+          footer: box(document.querySelector('.frame-footer')),
+          footerText: document.querySelector('.frame-footer')?.textContent ?? '',
+          iw: window.innerWidth,
+          sw: document.documentElement.scrollWidth
+        }
+      }, frameSlots)
+      check(!!m.header && m.parts.length >= 4, `the Team header shows its controls at ${tag}`, JSON.stringify(m.parts.map((p) => p.id)))
+      const row = m.parts.length > 0 && Math.max(...m.parts.map((p) => (p.t + p.b) / 2)) - Math.min(...m.parts.map((p) => (p.t + p.b) / 2)) <= 4
+      check(row, `the Team header is one row at ${tag}`, JSON.stringify(m.parts))
+      const overlap = m.parts.some((p, i) => m.parts.some((q, j) => j > i && p.l < q.r - 0.5 && q.l < p.r - 0.5 && p.t < q.b - 0.5 && q.t < p.b - 0.5))
+      check(!overlap, `no two Team header controls overlap at ${tag}`, JSON.stringify(m.parts))
+      check(m.parts.every((p) => p.l >= m.header.l - 0.5 && p.r <= m.header.r + 0.5), `the Team header controls stay inside the header at ${tag}`, JSON.stringify([m.header, m.parts]))
+      check(m.primary === 1, `the header has exactly one primary button (Add role) at ${tag}`, String(m.primary))
+      check(Object.values(m.slots).every((n) => n === 1), `the frame slots toolbar, stage, tray and footer exist at ${tag}`, JSON.stringify(m.slots))
+      check(Math.abs(m.footer.b - m.footer.t - 32) <= 1.5, `the notice row is 32 px high at ${tag}`, JSON.stringify(m.footer))
+      check(!/Drag from a node|Shift\+F10/.test(m.footerText), `the footer hint sentence is gone at ${tag}`, m.footerText)
+      check((await page.locator('[data-testid=team-title]').innerText()) === 'Team' && /^\d+ roles?$/.test(await page.locator('[data-testid=team-role-count]').innerText()), `the Team title and role count show at ${tag}`)
+      check(m.sw <= m.iw, `the Team tab has no horizontal page scroll at ${tag}`)
+      await shot(`team-header-${w}x${h}-${theme}`)
+    }
+  }
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  {
+    // Adding a role posts a notice with Undo: the stage's top and bottom edges are the same before, during and after.
+    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.frame-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
+    await page.locator('[data-testid=team-hint-dismiss]').click().catch(() => {})
+    await sleep(300)
+    const still = await stageEdges()
+    await page.locator('[data-testid=team-add-role]').click()
+    await page.locator('[data-testid=add-role-popover]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[data-testid=add-role-submit]').click()
+    await page.locator('[data-testid=team-notice-undo]').waitFor({ timeout: 5000 })
+    check(/^Added New role under /.test(await page.locator('[data-testid=team-notice-row]').innerText()), 'adding a role says "Added {name} under {Parent}." in the notice row')
+    check(JSON.stringify(await stageEdges()) === JSON.stringify(still), 'the stage top and bottom do not move when a notice appears', JSON.stringify([still, await stageEdges()]))
+    await page.locator('[data-testid=team-notice-undo]').click()
+    await sleep(500)
+    check((await page.locator('.react-flow__node').count()) === 4, 'Undo takes the added role out again')
+    check(JSON.stringify(await stageEdges()) === JSON.stringify(still), 'the stage top and bottom do not move when the notice clears', JSON.stringify([still, await stageEdges()]))
+  }
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
+  await sleep(400)
 
   await projectTab(page, 'Live').click()
   await sleep(800)
@@ -52,8 +217,8 @@ try {
   const pillBox = await page.locator('[data-testid=project-folder]').boundingBox()
   const vw = await page.evaluate(() => window.innerWidth)
   check(!!pillBox && pillBox.x + pillBox.width <= vw, 'folder name fits in the window', JSON.stringify(pillBox))
-  const heading = await page.locator('.new-run h2').innerText({ timeout: 5000 }).catch(() => '')
-  check(/something to do/i.test(heading), 'empty state invites a first task', heading)
+  const heading = await page.locator('.new-run h2').first().innerText({ timeout: 5000 }).catch(() => '')
+  check(/something to do|What should the team do/i.test(heading), 'empty state invites a first task', heading)
   check((await page.locator('.composer textarea').count()) === 1, 'composer is present')
   await shot('live-long-path')
 
@@ -96,7 +261,10 @@ try {
   check((await page.getByRole('button', { name: 'Remove image 1' }).count()) === 1, 'thumbnail has a "Remove image 1" button')
   const cm = await page.evaluate(() => {
     const f = document.querySelector('.composer-field')?.getBoundingClientRect()
-    const c = document.querySelector('.composer')?.getBoundingClientRect()
+    const comp = document.querySelector('.composer')
+    // The two-column New run page lays the composer out with display: contents (its field is the card, its aside is the
+    // second column): then the field is the box that must stay inside the window.
+    const c = getComputedStyle(comp).display === 'contents' ? { left: 0, right: window.innerWidth } : comp?.getBoundingClientRect()
     return { f: f && [f.left, f.right], c: c && [c.left, c.right] }
   })
   check(!!cm.f && !!cm.c && cm.f[0] >= cm.c[0] - 0.5 && cm.f[1] <= cm.c[1] + 0.5, 'composer-field stays inside the composer', JSON.stringify(cm))
@@ -128,10 +296,11 @@ try {
   await page.reload()
   await page.waitForSelector('.sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
-  await sleep(800)
+  // The newest run is opened by an async restore after the reload: wait for its tab, then read, rather than read once after a pause.
+  await page.locator('.run-tab[aria-selected="true"]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.new-run').count()) === 0 && (await page.locator('.run-tab[aria-selected="true"]').count()) === 1, 'a project with history opens on its newest run, not the empty state')
   await projectTab(page, 'History').click()
-  await sleep(500)
+  await page.locator('.run-row').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.run-row').count()) >= 1, 'run appears in the History tab after reload')
   if ((await page.locator('.run-row button.run-open').count()) > 0) await page.locator('.run-row button.run-open').first().click()
   else await projectTab(page, 'Live').click()
@@ -139,6 +308,7 @@ try {
   await page.locator('[data-testid=side-tab-transcript], .side .tabs button:has-text("Transcript")').first().click()
   await sleep(500)
   const reopenedThumb = page.locator('.entry.user .entry-thumb').first()
+  await reopenedThumb.waitFor({ state: 'attached', timeout: t(10_000) }).catch(() => {})
   check((await reopenedThumb.count()) >= 1, 'reopened run transcript still shows the image thumbnail')
   const loaded = await reopenedThumb.evaluate((el) => {
     const img = el.tagName === 'IMG' ? el : el.querySelector('img')
@@ -213,17 +383,53 @@ try {
       check(inside(m.strip), `run strip inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.strip))
       check(inside(m.composer), `composer with mode row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.composer))
       check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && Math.abs(m.strip.b - m.strip.t - 40) <= 1.5, `run strip is 40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
-      check(!!m.toolbar && !!m.strip && m.toolbar.t >= m.strip.b - 0.5 && Math.abs(m.toolbar.b - m.toolbar.t - 32) <= 1.5, `canvas toolbar is 32 px and sits under the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.toolbar]))
+      // The project header (name, kind chip, folder, section tabs, settings button) never overlaps itself, leaves the
+      // topbar or reaches the run strip; clipped text ends in an ellipsis (or is the icon-only chip with its full name as title).
+      const headerFit = async () =>
+        page.evaluate(() => {
+          const rc = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom } }
+          const top = document.querySelector('main .project-topbar')
+          const strip = document.querySelector('[data-testid=run-strip]')
+          const items = ['h1', '.kind-chip', '.project-folder', '.topbar-tabs', '.topbar-needs', '.save-indicator', '.topbar-settings']
+            .map((s) => [s, top.querySelector(s)]).filter(([, e]) => e && e.getBoundingClientRect().width > 0)
+          const tb = rc(top)
+          const problems = []
+          for (const [s, e] of items) { const r = rc(e); if (r.r > tb.r + 0.5 || r.l < tb.l - 0.5 || r.b > tb.b + 0.5 || r.t < tb.t - 0.5) problems.push(`${s} leaves the topbar`) }
+          for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+            const a = rc(items[i][1]), b = rc(items[j][1])
+            if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 1 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 1) problems.push(`${items[i][0]} overlaps ${items[j][0]}`)
+          }
+          if (strip && rc(strip).t < tb.b - 0.5) problems.push('the run strip starts inside the topbar')
+          const h1 = top.querySelector('h1')
+          if (h1.scrollWidth > h1.clientWidth + 1 && (getComputedStyle(h1).textOverflow !== 'ellipsis' || !h1.title)) problems.push('the project name is clipped without an ellipsis and a title')
+          const chip = top.querySelector('.kind-chip')
+          if (chip && !chip.title) problems.push('the kind chip has no full-name title')
+          return problems
+        })
+      check((await headerFit()).length === 0, `project header fits and does not touch the run strip at ${w}x${h} ${theme}`, JSON.stringify(await headerFit()))
+      if (w < 1180 && theme === 'dark') {
+        // The narrowest main pane the header meets: 1024 px with the sidebar expanded leaves 792 px, which a 848 px window
+        // gives next to the 56 px rail (the sidebar is automatic, so no explicit choice is stored).
+        await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [848, h])
+        await sleep(500)
+        check((await headerFit()).length === 0, `project header fits in a 792 px main pane (848x${h}) ${theme}`, JSON.stringify(await headerFit()))
+        await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
+        await sleep(500)
+      }
+      check(!!m.toolbar && !!m.strip && m.toolbar.t >= m.strip.b - 0.5 && m.toolbar.b - m.toolbar.t >= 28 && m.toolbar.b - m.toolbar.t <= 48, `canvas drawer is a floating bar (28-48 px) under the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.toolbar]))
       check(!!m.tabs && !!m.strip && m.tabs.l >= m.strip.l - 0.5 && m.tabs.r <= m.strip.r + 0.5, `run tabs live inside the strip at ${w}x${h} ${theme}`, JSON.stringify([m.strip, m.tabs]))
-      check(!!m.stage && !!m.toolbar && m.stage.t >= m.toolbar.b - 0.5, `stage sits under the toolbar at ${w}x${h} ${theme}`, JSON.stringify([m.toolbar, m.stage]))
-      // A run in the conversation layout (an ended run opened under 1100 px) has no panel at all; on the canvas it starts collapsed.
-      check(m.layout === 'conversation' ? m.panels === 0 && m.flag === 'none' : w >= 1100 || m.side === 'true', `run panel starts collapsed below 1100 px of main width (none in the conversation layout) at ${w}x${h} ${theme}`, JSON.stringify([m.layout, m.panels, m.flag, m.side]))
+      check(!!m.stage && !!m.toolbar && m.toolbar.l >= m.stage.l - 0.5 && m.toolbar.r <= m.stage.r + 0.5 && m.toolbar.t >= m.stage.t - 0.5 && m.toolbar.b <= m.stage.b + 0.5, `the floating drawer sits inside the stage area at ${w}x${h} ${theme}`, JSON.stringify([m.toolbar, m.stage]))
+      // A run in the conversation layout has no panel at all. On the canvas the conversation dock is open when the run
+      // view has room (900 px) and folds to the rail otherwise; either way the composer stays on screen (checked above,
+      // and in e2e/run-start.mjs section 11). Only the user's own Hide hides it.
+      check(m.layout === 'conversation' ? m.panels === 0 && m.flag === 'none' : inside(m.composer), `no run panel in the conversation layout; on the canvas the composer is on screen whatever the dock does at ${w}x${h} ${theme}`, JSON.stringify([m.layout, m.panels, m.flag, m.side]))
       check((await page.locator('.react-flow__controls').count()) === 0, `React Flow controls are gone from the canvas at ${w}x${h} ${theme}`)
       check((await page.locator('[data-testid=run-strip] .btn:visible').first().evaluate((el) => el.getBoundingClientRect().height).catch(() => 28)) <= 36, `strip buttons fit the 40 px strip at ${w}x${h} ${theme}`)
       log(`chrome above canvas at ${w}x${h} ${theme}:`, m.stage ? Math.round(m.stage.t) : '?', 'px; stage', m.stage ? `${Math.round(m.stage.r - m.stage.l)}x${Math.round(m.stage.b - m.stage.t)}` : '?')
-      // The legend lives behind the toolbar "?" popover: a shape plus a word per state.
+      // The legend lives in the toolbar's View menu: a shape plus a word per state.
       // An ended single-agent run opens as the conversation under 1100 px; the legend belongs to the agents layout.
-      if ((await page.locator('[data-testid=canvas-legend-trigger]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
+      if ((await page.locator('.run-body [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
+      await openViewMenu(page)
       const legendBtn = page.locator('[data-testid=canvas-legend-trigger]')
       await legendBtn.click()
       await sleep(250)
@@ -237,7 +443,13 @@ try {
       await sleep(150)
       check((await page.locator('.frame-footer').count()) === 0, `no legend row under the canvas at ${w}x${h} ${theme}`)
       const zoomBefore = await page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '')
-      await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+      // Zoom in is in the row in a roomy frame and in the View menu in a narrow one; it is one control either way.
+      const rowZoomIn = page.locator('.frame-toolbar').getByRole('button', { name: 'Zoom in', exact: true })
+      if (await rowZoomIn.count()) await rowZoomIn.click()
+      else {
+        await (await openViewMenu(page)).getByRole('button', { name: 'Zoom in', exact: true }).click()
+        await page.keyboard.press('Escape')
+      }
       await sleep(350)
       const zoomAfter = await page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '')
       check(zoomBefore !== zoomAfter, `the toolbar Zoom in button zooms the canvas at ${w}x${h} ${theme}`, `${zoomBefore} -> ${zoomAfter}`)
@@ -269,7 +481,7 @@ try {
   }
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
 
-  // Keyboard order: skip to content, skip to sidebar, the sidebar toggle, then Dashboard.
+  // Keyboard order: skip to content, skip to sidebar, the sidebar toggle, then Search or jump to.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1000))
   await sleep(300)
   await page.reload()
@@ -281,15 +493,105 @@ try {
     if (i > 0) await page.keyboard.press('Tab')
     stops.push(await page.evaluate(() => (document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent || '').trim()))
   }
-  check(stops[0] === 'Skip to content' && stops[1] === 'Skip to sidebar' && /sidebar/i.test(stops[2]) && /Dashboard/.test(stops[3]), 'first Tab stops are the two skip links, the sidebar toggle and Dashboard', JSON.stringify(stops))
+  check(stops[0] === 'Skip to content' && stops[1] === 'Skip to sidebar' && /sidebar/i.test(stops[2]) && /Search or jump to/.test(stops[3]), 'first Tab stops are the two skip links, the sidebar toggle and Search or jump to', JSON.stringify(stops))
+  await page.keyboard.press('Tab')
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'nav-home'), 'the next Tab stop is Home')
+  await page.keyboard.press('Tab')
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'nav-inbox'), 'then Inbox')
+
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+
+  // The top nav group: Home, Inbox, Chat; Inbox navigates and Home returns. The sidebar rows keep their testids.
+  await page.locator('[data-testid=nav-inbox]').click()
+  await sleep(400)
+  check((await page.locator('[data-testid=nav-inbox]').getAttribute('aria-current')) === 'page' && (await page.title()) === 'Inbox · OrgAI', 'the Inbox row opens the Inbox and is the current page', await page.title())
+  check((await page.locator('[data-testid=nav-home]').getAttribute('aria-current')) === null && (await page.locator('[data-testid=nav-project][data-name="' + NAME + '"][aria-current=page]').count()) === 0, 'on Inbox neither Home nor a project row is current')
+  check((await page.locator('[data-testid=needs-you-row]').count()) === 0, 'no Needs-you bell while nothing waits')
+  await page.locator('[data-testid=nav-home]').click()
+  await page.waitForSelector('[data-testid=dashboard]', { timeout: 10_000 })
+  check((await page.locator('[data-testid=nav-home]').innerText()).trim() === 'Home', 'the Home row reads "Home"')
+  check((await page.locator('[data-testid=nav-assistant][data-id=quick]').innerText()).includes('Chat') && (await page.locator('.sidebar-assistants [data-testid=nav-assistant]').count()) === 2, 'Chat leads the nav group and two helpers sit in their own group')
+  check((await page.getByRole('button', { name: 'New project or engagement', exact: true }).count()) === 1, 'the Projects heading has its New project or engagement button')
+  await page.getByRole('button', { name: 'New project or engagement', exact: true }).click()
+  await page.locator('[data-testid=new-project-dialog], [data-testid=new-project-form]').first().waitFor({ timeout: 10_000 }).catch(() => {})
+  check((await page.locator('[data-testid=new-project-dialog], form.card').count()) >= 1, 'the + button opens the new-project form')
+  await page.keyboard.press('Escape')
+  await sleep(400)
+
+  // Command palette: Ctrl/Cmd+K and the sidebar button open one dialog with a combobox over a listbox.
+  const paletteBox = () => page.locator('[data-testid=command-palette]')
+  const input = page.locator('[data-testid=command-palette-input]')
+  const activeOption = () => page.evaluate(() => {
+    const i = document.querySelector('[data-testid=command-palette-input]')
+    const id = i?.getAttribute('aria-activedescendant')
+    const o = id ? document.getElementById(id) : null
+    return { id, selected: o?.getAttribute('aria-selected'), text: o?.textContent ?? '' }
+  })
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+  await page.keyboard.press(`${mod}+k`)
+  await input.waitFor({ state: 'visible', timeout: 5000 })
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'command-palette-input'), 'Ctrl/Cmd+K opens the palette with focus in the search field')
+  check((await input.getAttribute('role')) === 'combobox' && (await input.getAttribute('aria-controls')) !== null && (await page.locator('[role=listbox] [role=option]').count()) >= 5, 'the field is a combobox over a listbox with options')
+  const first = await activeOption()
+  check(first.selected === 'true' && !!first.text, 'the first option is the active descendant', JSON.stringify(first))
+  await page.keyboard.press('ArrowDown')
+  const second = await activeOption()
+  check(second.id !== first.id && second.selected === 'true', 'ArrowDown moves the active option', JSON.stringify([first, second]))
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowUp')
+  check((await activeOption()).id !== first.id, 'ArrowUp from the first option wraps to the last')
+  const texts = await page.locator('[role=option]').allInnerTexts()
+  check(['Home', 'Inbox', 'Chat', 'Usage', 'Schedules', 'App settings', 'New project or engagement', 'New chat'].every((t) => texts.some((x) => x.includes(t))), 'the palette lists the app destinations and both create actions', texts.join(' | ').replace(/\s+/g, ' ').slice(0, 300))
+  check(texts.some((x) => x.includes(NAME)), 'the palette lists the project', texts.length + ' options')
+  await shot('palette-open')
+  await page.keyboard.type('usag')
+  await sleep(150)
+  check((await activeOption()).text.includes('Usage'), 'typing ranks the match first', JSON.stringify(await activeOption()))
+  await page.keyboard.press('Enter')
+  await sleep(500)
+  check(!(await paletteBox().evaluate((el) => el.open)) && (await page.locator('[data-testid=nav-usage]').getAttribute('aria-current')) === 'page', 'Enter on Usage closes the palette and opens Usage')
+  // A project by name, then the empty state, then Esc and focus return to the button that opened it.
+  await page.keyboard.press(`${mod}+k`)
+  await input.waitFor({ state: 'visible', timeout: 5000 })
+  await page.keyboard.type('e2e layout')
+  await sleep(150)
+  check((await activeOption()).text.includes(NAME), 'typing a project name puts it first', JSON.stringify(await activeOption()))
+  await page.keyboard.press('Enter')
+  await sleep(800)
+  check((await page.locator('[data-testid=nav-project][data-name="' + NAME + '"]').getAttribute('aria-current')) === 'page', 'Enter on a project opens it')
+  await page.locator('[data-testid=sidebar-search]').click()
+  await input.waitFor({ state: 'visible', timeout: 5000 })
+  await page.keyboard.type('zzzzqqqq')
+  await sleep(150)
+  check(/No results for "zzzzqqqq"/.test(await page.locator('[data-testid=command-palette-empty]').innerText().catch(() => '')), 'a query with no match shows No results for "x"')
+  check((await page.locator('[role=option]').count()) === 0 && (await input.getAttribute('aria-activedescendant')) === null, 'no option and no active descendant while empty')
+  await page.keyboard.press('Escape')
+  await sleep(400)
+  check(!(await paletteBox().evaluate((el) => el.open)), 'Esc closes the palette')
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'sidebar-search'), 'focus returns to the Search or jump to button')
+  // Both themes: the dialog sits inside the window.
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+    await sleep(200)
+    await page.keyboard.press(`${mod}+k`)
+    await input.waitFor({ state: 'visible', timeout: 5000 })
+    await sleep(300)
+    const pb = await paletteBox().boundingBox()
+    const vp = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))
+    check(!!pb && pb.x >= 0 && pb.y >= 0 && pb.x + pb.width <= vp.w && pb.y + pb.height <= vp.h, `the palette sits inside the window in ${theme}`, JSON.stringify([pb, vp]))
+    await shot(`palette-${theme}`)
+    await page.keyboard.press(`${mod}+k`)
+    await sleep(300)
+    check(!(await paletteBox().evaluate((el) => el.open)), `Ctrl/Cmd+K again closes the palette in ${theme}`)
+  }
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
 
   // Ctrl/Cmd+B toggles the sidebar between the 232 px column and the 56 px rail, and the choice survives a reload.
   const sideW = () => page.evaluate(() => Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0))
-  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
   const wide = await sideW()
   await page.keyboard.press(`${mod}+b`)
-  await sleep(400)
+  await until(async () => Math.abs((await sideW()) - 56) <= 1, 5_000, 100)
   const narrow = await sideW()
   check(Math.abs(wide - 232) <= 1 && Math.abs(narrow - 56) <= 1, 'Ctrl/Cmd+B collapses the sidebar to the rail', `${wide} -> ${narrow}`)
   await page.reload()
@@ -297,7 +599,8 @@ try {
   await sleep(600)
   check(Math.abs((await sideW()) - 56) <= 1, 'the collapsed sidebar persists across a reload', String(await sideW()))
   await page.keyboard.press(`${mod}+b`)
-  await sleep(400)
+  // Wait for the width transition to end, not a fixed time: Windows CI 2026-11-25 (run 45592437685) read 227 mid-transition.
+  await until(async () => Math.abs((await sideW()) - 232) <= 1, 5_000, 100)
   check(Math.abs((await sideW()) - 232) <= 1, 'Ctrl/Cmd+B expands the sidebar again', String(await sideW()))
   await page.reload()
   await page.waitForSelector('.sidebar', { timeout: 30_000 })
@@ -358,10 +661,11 @@ try {
 
   // Settings > Appearance: the theme switch flips data-theme on <html>, persists across a reload and reaches a second window.
   await openAppSettings(page)
+  await page.getByRole('tab', { name: 'Appearance', exact: true }).click()
   const appearance = page.locator('[data-testid=appearance-section]')
   await appearance.waitFor({ timeout: 10_000 })
-  const themeGroup = appearance.getByRole('radiogroup', { name: 'Theme' })
-  await themeGroup.locator('label.seg-item', { hasText: 'Light' }).click()
+  const themeGroup = appearance.getByRole('radiogroup', { name: 'Colour mode' })
+  await themeGroup.getByRole('radio', { name: 'Light', exact: true }).check()
   await sleep(800)
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'Settings > Appearance Light flips data-theme to light')
   await shot('settings-appearance-light')
@@ -387,8 +691,9 @@ try {
     }
   }
   await openAppSettings(page)
+  await page.getByRole('tab', { name: 'Appearance', exact: true }).click()
   await appearance.waitFor({ timeout: 10_000 })
-  await themeGroup.locator('label.seg-item', { hasText: 'Dark' }).click()
+  await themeGroup.getByRole('radio', { name: /^Dark\b/ }).check()
   await sleep(800)
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'Settings > Appearance Dark flips data-theme back to dark')
 

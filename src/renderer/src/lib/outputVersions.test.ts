@@ -25,7 +25,7 @@ describe('version wording', () => {
     expect(sizeDelta(undefined, 5)).toBe('')
     expect(restoredNotice(2, 5)).toBe('Restored version 2 as version 5.')
     expect(externalNotice(4, 'Word')).toBe('Version 4 added from your changes in Word.')
-    expect(oldVersionText(2, 3)).toBe('You are looking at version 2. The current version is 3.')
+    expect(oldVersionText(2, 3)).toBe('Viewing version 2. The current version is 3.')
   })
 })
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunEvent } from '@shared/types'
-import { CodexAdapter, type CodexServerLike } from './codex'
+import { CodexAdapter, codexFailureTransient, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role } from './testHelpers'
 import { execNotQuiescentReason, execOutcomeFor } from './execSettle'
@@ -78,6 +78,38 @@ class FakeServer implements CodexServerLike {
 
 const turnDone = (threadId: string, turnId: string, status = 'completed', error: unknown = null) => ({ threadId, turn: { id: turnId, status, items: [], error } })
 
+// Codex error info names (codexEvents.test.ts and the app-server's CodexErrorInfo); unverified live which ones a real
+// provider failure carries.
+const TRANSIENT_INFOS = ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'internalServerError', 'serverOverloaded', 'responseTooManyFailedAttempts']
+const LASTING_INFOS = [
+  'apiKeySpendLimitExceeded',
+  'projectSpendLimitExceeded',
+  'organizationSpendLimitExceeded',
+  'bioPolicy',
+  'contextWindowExceeded',
+  'badRequest',
+  'unauthorized',
+  'sandboxError',
+  'usageLimitExceeded',
+  'rateLimitExceeded',
+  'other',
+  'someFutureInfo'
+]
+
+describe('codexFailureTransient', () => {
+  it('no error, or an error without info, is transient', () => {
+    expect(codexFailureTransient(undefined)).toBe(true)
+    expect(codexFailureTransient({})).toBe(true)
+    expect(codexFailureTransient({ info: '' })).toBe(true)
+  })
+  it.each(TRANSIENT_INFOS)('%s is transient', (info) => {
+    expect(codexFailureTransient({ info })).toBe(true)
+  })
+  it.each(LASTING_INFOS)('%s is lasting', (info) => {
+    expect(codexFailureTransient({ info })).toBe(false)
+  })
+})
+
 describe('CodexSession exec settlement (fake app-server)', () => {
   let dir = ''
   let session: RuntimeSession | undefined
@@ -128,7 +160,8 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     s.push('turn/completed', turnDone('th-1', 'tu-4', 'interrupted'))
     expect(ends).toEqual([
       { turnGen: 1, ok: true },
-      { turnGen: 2, ok: false, errorSubtype: 'failed', isAuthError: false },
+      // Provider recovery: a failed turn that is no auth failure and no usage limit gets a retry scheduled.
+      { turnGen: 2, ok: false, errorSubtype: 'failed', isAuthError: false, apiError: true, retrying: true },
       { turnGen: 3, ok: false, errorSubtype: 'failed', isAuthError: true },
       { turnGen: 4, ok: true, interrupted: true }
     ])
@@ -192,7 +225,7 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(2))
   })
 
-  it('settlement(): the set-plan nudge leaves the turn unsettled; the next completed turn settles; a failed one is skipped', async () => {
+  it('settlement(): the set-plan nudge leaves the turn unsettled; the next completed turn settles; a failed one waits for its retry', async () => {
     const { s, session: sess, activity } = await start({ autoContinue: true })
     s.push('item/started', command)
     s.push('turn/completed', turnDone('th-1', 'tu-1'))
@@ -204,7 +237,52 @@ describe('CodexSession exec settlement (fake app-server)', () => {
     await vi.waitFor(() => expect(sess.settlement!()).toMatchObject({ rootTurnGen: 2, continuationSettled: true, quiescent: true }))
     expect(activity).toContain('continuation')
     s.push('turn/completed', turnDone('th-1', 'tu-3', 'failed', { message: 'boom', codexErrorInfo: null }))
-    expect(sess.settlement!()).toMatchObject({ rootTurnGen: 3, continuationSettled: true })
+    // Provider recovery: the failed turn's generation is not settled while its retry is pending.
+    expect(sess.settlement!()).toMatchObject({ rootTurnGen: 3, continuationSettled: false })
+  })
+
+  it('provider recovery: failed turns are retried with OrgAI text, at most 4 times, then the user is told once and the turn settles', async () => {
+    const { s, ends, ctx, session: sess } = await start({ providerRecoveryDelaysMs: [5] })
+    const fail = (n: number) => s.push('turn/completed', turnDone('th-1', `tu-${n}`, 'failed', { message: 'stream disconnected: secret-provider-text', codexErrorInfo: null }))
+    fail(1)
+    for (let i = 1; i <= 4; i++) {
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(i + 1))
+      const input = JSON.stringify(s.turnStarts('th-1')[i].params)
+      expect(input).toContain(`the connection to the model provider failed (attempt ${i} of 4)`)
+      expect(input).not.toContain('secret-provider-text')
+      fail(i + 1)
+    }
+    await vi.waitFor(() => expect(sess.settlement!()).toMatchObject({ rootTurnGen: 5, continuationSettled: true }))
+    expect(ends.map((e) => !!e.retrying)).toEqual([true, true, true, true, false])
+    expect(ends.every((e) => e.apiError === true && !e.ok)).toBe(true)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(s.turnStarts('th-1')).toHaveLength(5)
+    const told = ctx.events.filter((e) => e.type === 'transcript' && e.entry.source === 'harness' && e.entry.block.kind === 'system' && e.entry.block.text.startsWith('The provider connection kept failing'))
+    expect(told).toHaveLength(1)
+  })
+
+  it('provider recovery: a failed turn with a lasting error info is an API error without a retry, settled at once', async () => {
+    for (const info of LASTING_INFOS) {
+      const { s, ends, session: sess } = await start({ providerRecoveryDelaysMs: [5] })
+      s.push('turn/completed', turnDone('th-1', 'tu-1', 'failed', { message: 'the turn failed', codexErrorInfo: info }))
+      expect(ends, info).toEqual([{ turnGen: 1, ok: false, errorSubtype: 'failed', isAuthError: false, apiError: true }])
+      expect(sess.settlement!(), info).toMatchObject({ rootTurnGen: 1, continuationSettled: true })
+      await new Promise((r) => setTimeout(r, 25))
+      expect(s.turnStarts('th-1'), info).toHaveLength(1)
+      await sess.stop()
+      session = undefined
+    }
+  })
+
+  it('provider recovery: a transient error info (object-shaped too) is retried', async () => {
+    for (const codexErrorInfo of ['responseStreamDisconnected', { httpConnectionFailed: { httpStatusCode: 502 } }, 'serverOverloaded']) {
+      const { s, ends, session: sess } = await start({ providerRecoveryDelaysMs: [5] })
+      s.push('turn/completed', turnDone('th-1', 'tu-1', 'failed', { message: 'stream dropped', codexErrorInfo }))
+      expect(ends[0]).toMatchObject({ ok: false, apiError: true, retrying: true })
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(2))
+      await sess.stop()
+      session = undefined
+    }
   })
 
   it('settlement(): a pending app-server restart and a thread start in flight are not quiescent', async () => {

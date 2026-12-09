@@ -1,0 +1,543 @@
+/*
+ * Factory Floor: scene, stage, mirror, floor plan, labels and notices (docs/design/factory-floor.md sections 6, 7 and 8).
+ * Tokens only. Shares nothing with the Pocket Office styles. Controls, find and log live in factory-chrome.css (which
+ * also sets the scene's container query context).
+ */
+
+.factory-scene {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* Transparent: the run view's stage (ov-run's glass frame) shows through; the 3D canvas paints its own clear colour. */
+  background: transparent;
+}
+
+.factory-notice {
+  flex: none;
+  padding: var(--space-2) var(--space-2) 0;
+}
+
+/*
+ * The stage clips (overflow: clip, never scrollable): off-screen worker buttons stay focusable, and focusing one must
+ * not scroll the stage; the camera pans it into view instead (section 7.1).
+ */
+.factory-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: clip;
+  touch-action: none;
+  user-select: none;
+}
+
+.factory-stage[data-panning='true'] {
+  cursor: grabbing;
+}
+
+/* ---- 3D canvas ---- */
+
+.factory-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+
+.factory-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+/*
+ * Context lost: Chromium drops the drawing buffer and paints a grey placeholder with a broken-image glyph, so there is
+ * no last frame to dim. The canvas hides and the stage surface shows under the centred note.
+ */
+.factory-canvas-host[data-lost='true'] .factory-canvas {
+  visibility: hidden;
+}
+
+/* ---- stage notes (run not started, context lost) ---- */
+
+.factory-stage-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: var(--space-4);
+  pointer-events: none;
+  z-index: var(--z-canvas-overlay);
+}
+
+.factory-stage-note > span {
+  max-width: 36ch;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--elev-2);
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  text-align: center;
+}
+
+/* ---- mirror (3D: transparent buttons over the stations; floor plan: the station tiles) ---- */
+
+.factory-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.factory-worker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.factory-stage[data-panning='true'] .factory-worker {
+  cursor: grabbing;
+}
+
+/* Section 7.2: 2 px focus ring at 2 px offset plus a 1 px inner surface ring, instant. */
+button.factory-worker:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 1px var(--surface-0);
+}
+
+/* Floor plan tiles. */
+.factory-mirror[data-renderer='floor-plan'] .factory-worker {
+  gap: 2px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  overflow: hidden;
+  container-type: size;
+}
+
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[data-kind='booth'] {
+  background: var(--surface-3);
+}
+
+/* Factory board: a lit lamp tints the tile's edge (the status word and icon carry it too, never colour alone). */
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[data-lamp='running'] {
+  border-color: color-mix(in oklab, var(--working) 60%, var(--border-default));
+}
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[data-lamp='needs-you'] {
+  border-color: var(--warning);
+  background-image: linear-gradient(var(--warning-soft), var(--warning-soft));
+}
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[data-lamp='failed'] {
+  border-color: var(--danger);
+}
+
+/* Show filter: floor plan tiles outside it are dimmed; they stay focusable, and focus or selection lifts the dim. */
+.factory-scene[data-show='working'] .factory-mirror[data-renderer='floor-plan'] [data-testid='factory-worker']:not([data-lamp='running']):not(:focus-visible):not([aria-current='true']),
+.factory-scene[data-show='waiting'] .factory-mirror[data-renderer='floor-plan'] [data-testid='factory-worker']:not([data-lamp='needs-you']):not(:focus-visible):not([aria-current='true']) {
+  opacity: 0.4;
+}
+
+.factory-mirror[data-renderer='floor-plan'] button.factory-worker:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[aria-current='true'] {
+  border-color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+}
+
+.factory-mirror[data-renderer='floor-plan'] .factory-worker[aria-current='true']:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent-text), 0 0 0 1px var(--surface-0);
+}
+
+.factory-worker-face {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.factory-worker-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+}
+
+.factory-worker-kind {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+
+.factory-worker-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+.factory-worker-status svg {
+  flex: none;
+}
+
+/* Floor plan worktree / crate mark and the plan step chip (slice 3); the description carries the full phrase. */
+.factory-worker-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+.factory-worker-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factory-worker-mark svg {
+  flex: none;
+}
+
+/* Conflict: the hazard icon in the warning colour, the word stays in the text colour (never colour alone). */
+.factory-worker-mark[data-mark='hold-striped'] svg {
+  color: var(--warning-text);
+}
+
+.factory-step-chip {
+  flex: none;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Small tiles (zoomed out): the word goes, the icon and the name stay; the word is in the button's name. */
+@container (max-height: 66px) {
+  .factory-worker-mark-text {
+    display: none;
+  }
+}
+@container (max-height: 52px) {
+  .factory-worker-kind {
+    display: none;
+  }
+}
+@container (max-height: 40px) or (max-width: 96px) {
+  .factory-worker-word,
+  .factory-worker-marks {
+    display: none;
+  }
+}
+@container (max-height: 30px) {
+  .factory-worker-status {
+    display: none;
+  }
+}
+
+/* The plan board tile in the floor plan (in the 3D view it is a transparent button over the board). */
+.factory-mirror[data-renderer='floor-plan'] .factory-plan-board {
+  justify-content: center;
+  background: var(--surface-1);
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
+.factory-plan-board-count {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+@container (max-height: 30px) {
+  .factory-plan-board-count {
+    display: none;
+  }
+}
+
+/* The status icon carries the lamp colour; the word stays in the text colour for contrast. */
+.factory-worker[data-lamp='running'] .factory-worker-status svg,
+.factory-nameplate[data-lamp='running'] .factory-nameplate-status svg {
+  color: var(--working-text);
+}
+.factory-worker[data-lamp='needs-you'] .factory-worker-status svg,
+.factory-nameplate[data-lamp='needs-you'] .factory-nameplate-status svg {
+  color: var(--warning-text);
+}
+.factory-worker[data-lamp='failed'] .factory-worker-status svg,
+.factory-nameplate[data-lamp='failed'] .factory-nameplate-status svg {
+  color: var(--danger-text);
+}
+
+/* ---- floor plan backdrop (straight top-down: hall, gantry, dock, board, routes, vacant slots) ---- */
+
+.factory-stage[data-renderer='floor-plan'] {
+  background: transparent;
+}
+
+.factory-plan,
+.factory-plan > * {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+}
+
+.factory-plan {
+  inset: 0;
+}
+
+.factory-plan-hall {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+
+.factory-plan-gantry {
+  border-bottom: 1px solid var(--border-default);
+  background: var(--surface-2);
+}
+
+.factory-plan-zone {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  white-space: nowrap;
+}
+
+.factory-plan-zone {
+  grid-auto-flow: row;
+  align-content: center;
+  gap: 0;
+}
+
+.factory-plan-zone-count {
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+
+.factory-plan-route {
+  background: var(--border-strong);
+  border-radius: 1px;
+}
+
+.factory-plan-sign {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  overflow: hidden;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+
+.factory-plan-sign > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.factory-plan-sign-line {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.factory-plan-vacant {
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+/* ---- labels (section 6.2): DOM plates positioned by the camera callback ---- */
+
+.factory-labels {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.factory-nameplate,
+.factory-line-sign,
+.factory-zone-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  max-width: 260px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  /* Solid enough to read over the floor without a backdrop blur (up to 24 plates move with the camera). */
+  background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+  box-shadow: var(--elev-1);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* Factory board: a plate's edge takes its lamp's colour (cyan running, amber needs you, red failed). */
+.factory-nameplate[data-lamp='running'] {
+  border-color: var(--working);
+}
+.factory-nameplate[data-lamp='needs-you'] {
+  border-color: var(--warning);
+  box-shadow: var(--elev-1), 0 0 0 1px var(--warning);
+}
+.factory-nameplate[data-lamp='failed'] {
+  border-color: var(--danger);
+}
+
+/* Line signs: the line on the first row, its lead under it. */
+.factory-line-sign-line,
+.factory-line-sign-lead {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.factory-line-sign-line {
+  color: var(--text-primary);
+}
+.factory-line-sign-lead {
+  color: var(--text-tertiary);
+  font-weight: var(--weight-regular);
+}
+.factory-line-sign-sep {
+  display: none;
+}
+
+.factory-line-sign {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.factory-nameplate[data-shown='false'],
+.factory-line-sign[data-shown='false'],
+.factory-zone-label[data-shown='false'] {
+  visibility: hidden;
+}
+
+.factory-nameplate {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px var(--space-2);
+}
+
+.factory-nameplate-name {
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+}
+
+.factory-nameplate-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+.factory-nameplate-activity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.factory-nameplate-word,
+.factory-nameplate-conflict,
+.factory-nameplate-status .factory-step-chip {
+  flex: none;
+}
+
+.factory-nameplate-conflict {
+  color: var(--text-primary);
+}
+
+.factory-line-sign,
+.factory-zone-label {
+  padding: 2px var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+/* The settings sample is a static picture (slice 6): its rules live in factory-sample.css. */
+
+/* No chrome transition here; the rule keeps any later one honest under both reduced-motion selectors. */
+@media (prefers-reduced-motion: reduce) {
+  .factory-scene * {
+    transition: none;
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion='on'] .factory-scene * {
+  transition: none;
+  animation: none;
+}

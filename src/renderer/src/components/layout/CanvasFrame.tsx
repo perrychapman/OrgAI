@@ -4,7 +4,7 @@ import { beginLayoutMotion } from '../../lib/layoutMotion'
 import { exitProps, tokenMs, useExitPresence } from '../../lib/useExitPresence'
 
 /** Frame height under which the tray's cards switch to their compact layout (data-compact on section.frame-tray). */
-export const COMPACT_FRAME_HEIGHT = 480
+export const COMPACT_FRAME_HEIGHT = 570
 /**
  * A compact frame stays compact until it is this much taller than the threshold. An expanded proposal folds the composer
  * under the frame, which grows the frame by up to ~60 px; without the margin that growth would end compact mode, unfold
@@ -170,18 +170,46 @@ function hasContent(children: ReactNode): boolean {
   return true
 }
 
-/** `dense` is the run view's 32px single-line toolbar: metadata at the start, a `.frame-toolbar-end` group at the end. */
-export function FrameToolbar({ children, label = 'Canvas toolbar', dense }: { children?: ReactNode; label?: string; dense?: boolean }): ReactElement | null {
+/**
+ * `dense` is the run view's single-line toolbar. `float` makes it the run view's canvas drawer (canvas-drawer.css): a
+ * rounded glass bar at the stage's top-left instead of a full-width row. 'over' lets the stage run under it (the org
+ * chart); 'above' starts the stage below it (a scene, the conversation or the one-agent view, each with controls along
+ * its top edge). This is the one slot that sits over the canvas. `collapsed` marks the drawer folded to its handle.
+ */
+export function FrameToolbar({
+  children,
+  label = 'Canvas toolbar',
+  dense,
+  float,
+  collapsed
+}: {
+  children?: ReactNode
+  label?: string
+  dense?: boolean
+  float?: 'over' | 'above'
+  collapsed?: boolean
+}): ReactElement | null {
   if (!hasContent(children)) return null
+  const cls = `frame-toolbar${dense ? ' frame-toolbar-dense' : ''}${float ? ' frame-toolbar-float' : ''}`
   return (
-    <div className={dense ? 'frame-toolbar frame-toolbar-dense' : 'frame-toolbar'} role="toolbar" aria-label={label}>
+    <div className={cls} role="toolbar" aria-label={label} data-float={float} data-collapsed={float ? (collapsed ? 'true' : 'false') : undefined} data-testid={float ? 'canvas-drawer' : undefined}>
       {children}
     </div>
   )
 }
 
-export function FrameStage({ children }: { children?: ReactNode }): ReactElement {
-  return <div className="frame-stage">{children}</div>
+/**
+ * The stage. `overlay` (the output pane, docs/design/outputs-viewer.md 1.1) renders after the content in
+ * `.frame-stage-overlay` (absolute, inset 0, pointer-events none; its child takes pointer events), so the content is
+ * covered, never resized, and Tab reaches the overlay after the content.
+ */
+export function FrameStage({ children, overlay }: { children?: ReactNode; overlay?: ReactNode }): ReactElement {
+  return (
+    <div className="frame-stage">
+      {children}
+      {overlay ? <div className="frame-stage-overlay">{overlay}</div> : null}
+    </div>
+  )
 }
 
 /** Decision tray. `label` names the region for assistive tech; arrivals are announced by CanvasFrame's `announcement`. */

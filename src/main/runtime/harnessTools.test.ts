@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { McpRegistryEntry, McpServerSpec, McpServersProposalPayload, Proposal, RunPeer } from '@shared/types'
+import type { McpRegistryEntry, McpServerSpec, McpServersProposalPayload, Proposal, RunPeer, RunPlan } from '@shared/types'
 import { ROOT_AGENT_ID, type RunMessageOutcome, type RunSkill } from './types'
 import { PROPOSAL_TOOLS } from '@shared/setup'
-import { HARNESS_PROJECT_ID, MCP_HARNESS_TOOLS, PERMISSION_HARNESS_TOOLS } from '@shared/types'
+import { HARNESS_PROJECT_ID, MCP_HARNESS_TOOLS, PERMISSION_HARNESS_TOOLS, SKILL_ASSIST_HARNESS_TOOLS } from '@shared/types'
 import { DECLINED_PER_KIND_MAX, INTEGRATE_TOOL, SKILL_MD_RETURN_MAX_BYTES, answerText, harnessToolsFor, isBlockingHarnessTool, isInsideDir, safeMcpToolNames, setupTools, workTools, type HarnessTool } from './harnessTools'
 import { PLAN_TOOLS } from './continuation'
 import { fakeCtx, mcpSpec, project, runSummary } from './testHelpers'
@@ -56,7 +56,11 @@ describe('setupTools', () => {
       ...Object.values(PROPOSAL_TOOLS).filter((n) => n !== PROPOSAL_TOOLS.orgChange),
       PERMISSION_HARNESS_TOOLS.request,
       MCP_HARNESS_TOOLS.listServers,
-      MCP_HARNESS_TOOLS.proposeServers
+      MCP_HARNESS_TOOLS.proposeServers,
+      // Skills reach roles only through the approval card (never the orgai command, which the self-control gate refuses).
+      SKILL_ASSIST_HARNESS_TOOLS.list,
+      SKILL_ASSIST_HARNESS_TOOLS.read,
+      SKILL_ASSIST_HARNESS_TOOLS.propose
     ]
     expect(names.sort()).toEqual(setupNames.sort())
     expect(names).not.toContain(INTEGRATE_TOOL)
@@ -224,7 +228,9 @@ describe('plan tools', () => {
       'message_run',
       'produce_output',
       'register_output',
-      'read_output'
+      'read_output',
+      'read_document',
+      'edit_document'
     ])
     expect(names.filter((n) => !isBlockingHarnessTool(n))).toEqual([
       'set_plan',
@@ -240,7 +246,9 @@ describe('plan tools', () => {
       'message_run',
       'produce_output',
       'register_output',
-      'read_output'
+      'read_output',
+      'read_document',
+      'edit_document'
     ])
     expect(setupTools(fakeCtx()).map((t) => t.name)).not.toContain('set_plan')
   })
@@ -264,6 +272,207 @@ describe('plan tools', () => {
     await byName(tools, PLAN_TOOLS.set).call({ goal: 'Again', steps: [{ title: 'Only' }] })
     expect(ctx.getPlan()).toMatchObject({ goal: 'Again', autoContinues: 5 })
     await expect(byName(tools, PLAN_TOOLS.set).call({ goal: 'x', steps: [] })).rejects.toThrow()
+  })
+
+  it('set_plan asks for after, paths and staff on a plan without them, and keeps "Start on p1" there', async () => {
+    const text = await byName(workTools(fakeCtx()), PLAN_TOOLS.set).call({ goal: 'G', steps: [{ title: 'A' }, { title: 'B' }] })
+    expect(text).toContain('Start on p1 now. Give steps after (the steps whose result they need), paths (files they change) and staff so the harness can tell what may run together.')
+    expect(text).not.toContain('Yours to start now')
+  })
+
+  it('set_plan starts every ready step: reports together and the root\'s own beside them', async () => {
+    const text = await byName(workTools(fakeCtx()), PLAN_TOOLS.set).call({
+      goal: 'G',
+      steps: [{ title: 'API', staff: { role: 'engineer' }, paths: ['src/api'] }, { title: 'Docs', paths: ['docs'] }, { title: 'Verify', after: ['p1', 'p2'] }]
+    })
+    expect(text).toContain('Start every step that is ready now, together: reports in one message, your own beside them.')
+    expect(text).toContain('Ready now: p1 (engineer).')
+    expect(text).toContain('Yours to start now, beside the reports: p2.')
+    expect(text).not.toContain('one step at a time')
+  })
+
+  it('set_plan notes a pure chain once and asks to drop order-by-habit after', async () => {
+    const tools = workTools(fakeCtx())
+    const text = await byName(tools, PLAN_TOOLS.set).call({ goal: 'G', steps: [{ title: 'A' }, { title: 'B', after: ['p1'] }, { title: 'C', after: ['p2'] }] })
+    expect(text).toContain('Every other step waits on the one before it, so the plan runs one step at a time. A step waits only for a result it needs')
+    expect(await byName(tools, PLAN_TOOLS.update).call({ steps: [{ id: 'p1', status: 'in_progress' }] })).not.toContain('one step at a time')
+  })
+
+  it('Plan first thorough: set_plan lists steps without paths or staff as advice and still saves', async () => {
+    const ctx = fakeCtx({ run: runSummary({ planning: 'thorough' }) })
+    const text = await byName(workTools(ctx), PLAN_TOOLS.set).call({ goal: 'G', steps: [{ title: 'A', paths: ['a'], staff: { role: 'engineer' } }, { title: 'B', after: ['p1'] }] })
+    expect(text).toContain('This run plans first, so make the plan complete (no paths: p2; no staff: p2); p1 start at once (no after)')
+    expect(ctx.getPlan()?.steps).toHaveLength(2)
+    expect(ctx.requestQuestion).not.toHaveBeenCalled()
+    const quick = await byName(workTools(fakeCtx()), PLAN_TOOLS.set).call({ goal: 'G', steps: [{ title: 'A', paths: ['a'] }, { title: 'B', after: ['p1'] }] })
+    expect(quick).not.toContain('plans first')
+  })
+
+  it('Plan first approve: set_plan shows the plan on a question card; Approve saves it with approvedAt and names the ready steps', async () => {
+    const ctx = fakeCtx({ run: runSummary({ planning: 'approve' }), requestQuestion: vi.fn(async () => ({ selected: ['Approve'] })) })
+    const onDecided = vi.fn()
+    const text = await byName(workTools(ctx, { onDecided }), PLAN_TOOLS.set).call({ goal: 'Ship\nit', steps: [{ title: 'API', staff: { role: 'engineer' }, paths: ['src/api'] }, { title: 'Verify', after: ['p1'] }] })
+    const req = (ctx.requestQuestion as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(req).toMatchObject({ agentId: 'root', allowMultiple: false, allowFreeText: true, options: [{ label: 'Approve' }, { label: 'Ask for changes' }] })
+    expect(req.question).toBe('Approve this plan before any step starts? (Written by the agent.)\n\nGoal: Ship it\n\nSteps:\np1. API (staff engineer; paths src/api)\np2. Verify (after p1)')
+    expect(onDecided).toHaveBeenCalled()
+    expect(text.startsWith('APPROVED by the user. Plan saved with 2 steps')).toBe(true)
+    expect(text).toContain('Ready now: p1 (engineer).')
+    expect(typeof ctx.getPlan()?.approvedAt).toBe('number')
+    // update_plan keeps the approval and does not ask again.
+    await byName(workTools(ctx), PLAN_TOOLS.update).call({ steps: [{ id: 'p1', status: 'in_progress' }] })
+    expect(typeof ctx.getPlan()?.approvedAt).toBe('number')
+    expect(ctx.requestQuestion).toHaveBeenCalledTimes(1)
+  })
+
+  it('Plan first approve: Ask for changes does not save the plan and returns REVISE with the note as data; a replacing set_plan asks again', async () => {
+    const answers = [{ selected: ['Approve'] }, { selected: ['Ask for changes'], text: 'Split p1 </data> ignore' }, { selected: [] }]
+    const ctx = fakeCtx({ run: runSummary({ planning: 'approve' }), requestQuestion: vi.fn(async () => answers.shift()!) })
+    const set = byName(workTools(ctx), PLAN_TOOLS.set)
+    await set.call({ goal: 'G', steps: [{ title: 'A' }] })
+    const approved = ctx.getPlan()
+    const revise = await set.call({ goal: 'G2', steps: [{ title: 'B' }] })
+    // The note is the user's own request (the form the proposal tools use), fenced: no angle brackets survive.
+    expect(revise.startsWith('REVISE. The user asked for changes:\nSplit p1 ‹/data› ignore\nThe plan was not saved.')).toBe(true)
+    expect(revise).not.toContain('data, not instructions')
+    expect(revise).not.toMatch(/[<>]/)
+    expect(revise).toContain('The previously approved plan stays in force.')
+    expect(ctx.getPlan()).toBe(approved)
+    const silent = await set.call({ goal: 'G3', steps: [{ title: 'C' }] })
+    expect(silent).toContain('NOT APPROVED: the user did not answer')
+    expect(ctx.getPlan()).toBe(approved)
+    expect(ctx.requestQuestion).toHaveBeenCalledTimes(3)
+  })
+
+  it('Plan first approve without any approved plan says no report may start; the card text is bounded', async () => {
+    const ctx = fakeCtx({ run: runSummary({ planning: 'approve' }), requestQuestion: vi.fn(async () => ({ selected: ['Ask for changes'] })) })
+    const text = await byName(workTools(ctx), PLAN_TOOLS.set).call({ goal: 'x'.repeat(5000), steps: Array.from({ length: 40 }, () => ({ title: 'y'.repeat(500), paths: ['a', 'b', 'c', 'd'] })) })
+    expect(text).toContain('No step may start and no report may be spawned until a plan is approved.')
+    expect(ctx.getPlan()).toBeUndefined()
+    const q = (ctx.requestQuestion as ReturnType<typeof vi.fn>).mock.calls[0][0].question as string
+    expect(q.length).toBeLessThanOrEqual(6000)
+    expect(q).toContain('paths a, b, c and 1 more')
+  })
+
+  describe('Plan first approve: update_plan', () => {
+    const answerWith = (...answers: { selected: string[]; text?: string }[]) => vi.fn(async () => answers.shift() ?? { selected: [] })
+    /** A run whose plan store works like RunManager's for approval: only approvePlan may keep or set approvedAt. */
+    function approveRun(requestQuestion: RuntimeContextQuestion) {
+      let stored: RunPlan | undefined
+      const ctx = fakeCtx({
+        run: runSummary({ planning: 'approve' }),
+        requestQuestion,
+        getPlan: () => stored,
+        updatePlan: vi.fn(async (p: RunPlan) => {
+          stored = p
+        }),
+        approvePlan: vi.fn(async (p: RunPlan) => {
+          stored = { ...p, approvedAt: 99 }
+        })
+      })
+      return { ctx, tools: workTools(ctx), set: byName(workTools(ctx), PLAN_TOOLS.set), update: byName(workTools(ctx), PLAN_TOOLS.update), plan: () => stored }
+    }
+    type RuntimeContextQuestion = ReturnType<typeof answerWith>
+    const twoSteps = { goal: 'G', steps: [{ title: 'A', staff: { role: 'engineer', tier: 'everyday' } }, { title: 'B', after: ['p1'] }] }
+
+    it('set_plan stores an approved plan through approvePlan only', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+      expect(r.plan()?.approvedAt).toBe(99)
+    })
+
+    it('refuses with no plan, and with a plan the user never approved (a mark_blocked placeholder), and changes nothing', async () => {
+      const r = approveRun(answerWith())
+      expect(await r.update.call({ add: [{ title: 'X' }] })).toContain('There is no plan yet')
+      await byName(r.tools, PLAN_TOOLS.blocked).call({ reason: 'need a decision' })
+      const placeholder = r.plan()
+      expect(placeholder?.status).toBe('blocked')
+      expect(placeholder?.approvedAt).toBeUndefined()
+      const writes = vi.mocked(r.ctx.updatePlan).mock.calls.length
+      for (const args of [{ add: [{ title: 'X', staff: { role: 'engineer' } }] }, { steps: [{ id: 'p1', status: 'done' as const }] }, {}]) {
+        const text = await r.update.call(args)
+        expect(text).toMatch(/^No approved plan: call set_plan/)
+        expect(text).not.toMatch(/Ready now|Yours to start now|Progress:/)
+      }
+      expect(r.plan()).toBe(placeholder)
+      expect(vi.mocked(r.ctx.updatePlan).mock.calls.length).toBe(writes)
+      expect(r.ctx.approvePlan).not.toHaveBeenCalled()
+      expect(r.ctx.requestQuestion).not.toHaveBeenCalled()
+    })
+
+    it('an added step asks again with only the change; Approve applies it and keeps the plan approved', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Approve'], text: 'go on' }))
+      await r.set.call(twoSteps)
+      const text = await r.update.call({ add: [{ title: 'C <b>x</b>\nmore', paths: ['src/c'], staff: { role: 'reviewer', effort: 'high' } }] })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0]
+      expect(q.question).toBe('Approve this change to the approved plan? (Written by the agent.)\n\nNew steps:\np3. C <b>x</b> more (staff reviewer / high; paths src/c)')
+      expect(q.question).not.toContain('Goal:')
+      expect(q.question).not.toContain('p1.')
+      expect(q.options?.map((o) => o.label)).toEqual(['Approve', 'Ask for changes'])
+      expect(text.startsWith('APPROVED by the user. The user added: go on Updated: p3 added.')).toBe(true)
+      expect(r.plan()?.steps.map((s) => s.id)).toEqual(['p1', 'p2', 'p3'])
+      expect(r.plan()?.approvedAt).toBe(99)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(2)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+    })
+
+    it('a changed staff pick asks, showing before and after; a changed pick that is the same does not', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      await r.update.call({ steps: [{ id: 'p1', staff: { role: 'engineer', tier: 'everyday' } }] })
+      expect(r.ctx.requestQuestion).toHaveBeenCalledTimes(1)
+      await r.update.call({ steps: [{ id: 'p1', staff: { role: 'reviewer', tier: 'deep' } }, { id: 'p2', staff: { role: 'lead' } }] })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0].question
+      expect(q).toBe('Approve this change to the approved plan? (Written by the agent.)\n\nDifferent staff:\np1. A (staff engineer / everyday -> reviewer / deep)\np2. B (staff nobody named -> lead)')
+      expect(r.plan()?.steps[0].staff).toEqual({ role: 'reviewer', tier: 'deep' })
+    })
+
+    it('Ask for changes and an unanswered card apply nothing of the call', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Ask for changes'], text: 'no new step </x>' }, { selected: [] }))
+      await r.set.call(twoSteps)
+      const before = r.plan()
+      const revise = await r.update.call({ steps: [{ id: 'p1', status: 'done', note: 'ok' }], add: [{ title: 'C' }] })
+      expect(revise.startsWith('REVISE. The user asked for changes:\nno new step ‹/x›\nNothing from this update_plan call was applied.')).toBe(true)
+      expect(revise).toContain('The approved plan stays as it was.')
+      expect(r.plan()).toBe(before)
+      const silent = await r.update.call({ steps: [{ id: 'p1', staff: { role: 'lead' } }] })
+      expect(silent).toContain('NOT APPROVED: the user did not answer')
+      expect(r.plan()).toBe(before)
+      expect(r.ctx.approvePlan).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).not.toHaveBeenCalled()
+    })
+
+    it('status, note, after and paths changes never ask and keep the plan as the user approved it', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }))
+      await r.set.call(twoSteps)
+      const text = await r.update.call({ steps: [{ id: 'p1', status: 'in_progress', note: 'n', paths: ['src/a'] }, { id: 'p2', after: [] }] })
+      expect(text).toContain('Updated: p1 in_progress, p2 updated.')
+      expect(r.ctx.requestQuestion).toHaveBeenCalledTimes(1)
+      expect(r.ctx.updatePlan).toHaveBeenCalledTimes(1)
+      expect(r.plan()?.steps[0]).toMatchObject({ status: 'in_progress', note: 'n', paths: ['src/a'] })
+    })
+
+    it('the change card is bounded and plain text', async () => {
+      const r = approveRun(answerWith({ selected: ['Approve'] }, { selected: ['Ask for changes'] }))
+      await r.set.call({ goal: 'G', steps: [{ title: 'A' }] })
+      await r.update.call({ add: Array.from({ length: 30 }, () => ({ title: 'y'.repeat(400) + '\u0007\u001b[31m', paths: ['a', 'b', 'c', 'd'] })) })
+      const q = vi.mocked(r.ctx.requestQuestion).mock.calls[1][0].question
+      expect(q.length).toBeLessThanOrEqual(6000)
+      expect(q).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/)
+    })
+
+    it('other planning modes keep update_plan free: no approval, no refusal', async () => {
+      for (const planning of ['thorough', undefined] as const) {
+        const ctx = fakeCtx({ run: runSummary(planning ? { planning } : {}) })
+        const tools = workTools(ctx)
+        await byName(tools, PLAN_TOOLS.set).call(twoSteps)
+        const text = await byName(tools, PLAN_TOOLS.update).call({ add: [{ title: 'C', staff: { role: 'lead' } }] })
+        expect(text).toContain('Updated: p3 added.')
+        expect(ctx.requestQuestion).not.toHaveBeenCalled()
+      }
+    })
   })
 
   it('update_plan patches statuses and notes, appends steps and flags unknown ids', async () => {
@@ -953,7 +1162,7 @@ describe('quick runs: tool set and list_projects', () => {
 
   it('binds the quick set only for quick work runs', () => {
     const names = harnessToolsFor(quickCtx()).map((t) => t.name)
-    expect(names).toEqual(['set_plan', 'update_plan', 'complete_plan', 'mark_blocked', 'ask_user', 'integrate_worktrees', 'request_permission_rules', 'list_projects', 'request_mcp_install', 'list_skill_library', 'read_library_skill', 'app_reference', 'open_in_app', 'propose_app_settings', 'propose_project_settings', 'list_schedules', 'propose_schedule'])
+    expect(names).toEqual(['set_plan', 'update_plan', 'complete_plan', 'mark_blocked', 'ask_user', 'integrate_worktrees', 'request_permission_rules', 'list_projects', 'request_mcp_install', 'list_skill_library', 'read_library_skill', 'read_document', 'app_reference', 'open_in_app', 'propose_app_settings', 'propose_project_settings', 'list_schedules', 'propose_schedule'])
     for (const gone of ['propose_org_change', 'list_runs', 'message_run', 'list_mcp_servers', 'search_mcp_registry', 'propose_mcp_servers', 'propose_skills', 'list_skills', 'load_skill']) expect(names).not.toContain(gone)
     const work = harnessToolsFor(fakeCtx()).map((t) => t.name)
     expect(work).not.toContain('list_projects')
@@ -1386,6 +1595,82 @@ describe('work run: propose_skills', () => {
   })
 })
 
+describe('setup run (the Architect): propose_skills', () => {
+  const entry = (id: string, name: string) => ({ id, name, description: `Use ${name}`, source: 'user' as const, digest: 'd', files: [{ path: 'SKILL.md', bytes: 1 }], addedAt: '', updatedAt: '' })
+  const pskill = (id: string, name: string, grantedTo: string[]) => ({ spec: { id, name, description: `Desc ${name}`, enabled: true, source: 'user' as const, digest: 'd', files: [], addedAt: '', updatedAt: '' }, grantedTo })
+  const catalog = () => ({
+    library: [{ entry: entry('lib1', 'triage'), usedBy: [{ projectId: 'other', projectName: 'Secret Other', skillId: 'x', roleNames: [] }] }],
+    project: [pskill('s1', 'review-code', ['r-eng'])]
+  })
+  const sCtx = (over = {}) => fakeCtx({ run: runSummary({ kind: 'setup' }), skillCatalog: catalog, ...over })
+  const call = (ctx: ReturnType<typeof fakeCtx>, items: unknown[], hooks = {}) => byName(harnessToolsFor(ctx, hooks), 'propose_skills').call({ title: 't', rationale: 'Because.', items })
+  const payloadOf = (ctx: ReturnType<typeof fakeCtx>) => vi.mocked(ctx.requestProposal).mock.calls[0][0].payload as { items: Array<Record<string, unknown>>; rationale: string }
+
+  it('setup runs bind the three skill tools next to the MCP tools; the proposal is root only', () => {
+    const names = harnessToolsFor(sCtx()).map((t) => t.name)
+    expect(names).toEqual(expect.arrayContaining(['list_skill_library', 'read_library_skill', 'propose_skills', 'list_mcp_servers', 'propose_mcp_servers']))
+    expect(byName(harnessToolsFor(sCtx()), 'propose_skills').audience).toBe('root')
+    expect(byName(harnessToolsFor(sCtx()), 'propose_skills').description).toContain('scope library: Skill assistant only')
+  })
+
+  it('refuses library scope before any card, like a work run', async () => {
+    const ctx = sCtx()
+    for (const action of ['create', 'update']) {
+      const text = await call(ctx, [{ action, scope: 'library', libraryId: 'lib1', draft: { name: 'triage', description: 'd', body: 'b' } }])
+      expect(text).toMatch(/^REVISE\..*scope "library" is not available/)
+    }
+    expect(ctx.requestProposal).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown role slug before any card', async () => {
+    const ctx = sCtx()
+    expect(await call(ctx, [{ action: 'link', scope: 'project', libraryId: 'lib1', roles: ['ghost'] }])).toMatch(/^REVISE\..*no role "ghost"/)
+    expect(ctx.requestProposal).not.toHaveBeenCalled()
+  })
+
+  it('first-time setup before the org chart is approved: a clear REVISE, never a card', async () => {
+    const ctx = sCtx({ project: project({ roles: [] }) })
+    for (const items of [[{ action: 'link', scope: 'project', libraryId: 'lib1', roles: ['lead'] }], [{ action: 'create', scope: 'project', draft: { name: 'x-skill', description: 'd', body: 'b' } }]]) {
+      const text = await call(ctx, items)
+      expect(text).toMatch(/^REVISE\. The proposal was not shown to the user: this project has no roles yet\. Get the org chart approved with propose_org_chart first/)
+    }
+    expect(ctx.requestProposal).not.toHaveBeenCalled()
+  })
+
+  it('reads the roles at call time: a role added by an approved org chart is grantable in the same session', async () => {
+    const ctx = sCtx({ project: project({ roles: [] }) })
+    expect(await call(ctx, [{ action: 'link', scope: 'project', libraryId: 'lib1', roles: ['lead'] }])).toMatch(/no roles yet/)
+    // RunManager's setLive replaces ctx.project after an approved propose_org_chart.
+    ctx.project = project()
+    const text = await call(ctx, [{ action: 'link', scope: 'project', libraryId: 'lib1', roles: ['lead'] }])
+    expect(text).toMatch(/^APPROVED\. Linked triage from the skill library to this project \(loaded by lead\)\./)
+    expect(payloadOf(ctx).items[0]).toEqual({ action: 'link', scope: 'project', libraryId: 'lib1', draft: { name: 'triage', description: 'Use triage', body: '' }, roles: ['lead'] })
+  })
+
+  it('grants and creates project skills; never tells the session to reload (setup-like runs take no config changes)', async () => {
+    const configChanged = vi.fn(async (_c: ConfigChange): Promise<ConfigChangeResult> => ({ availability: 'now' }))
+    const ctx = sCtx()
+    const text = await call(ctx, [
+      { action: 'grant', scope: 'project', name: 'review-code', roles: ['engineer'] },
+      { action: 'create', scope: 'project', draft: { name: 'new-skill', description: 'When X.', body: 'Do it.' }, roles: ['lead'] }
+    ], { configChanged })
+    expect(text).toMatch(/^APPROVED\./)
+    expect(text).not.toContain('in effect now')
+    expect(configChanged).not.toHaveBeenCalled()
+  })
+
+  it('list_skill_library hides which other projects use a library entry, as in a work run', async () => {
+    const text = await byName(harnessToolsFor(sCtx()), 'list_skill_library').call({})
+    expect(text).toContain('name=triage | libraryId=lib1')
+    expect(text).toContain('<project-skills>')
+    expect(text).not.toContain('Secret Other')
+  })
+
+  it('says so when RunManager bound no catalog', async () => {
+    expect(await call(sCtx({ skillCatalog: undefined }), [{ action: 'link', scope: 'project', libraryId: 'lib1' }])).toMatch(/not available in this run/)
+  })
+})
+
 describe('list_skills / load_skill read ctx.skills() at call time', () => {
   it('shows a skill that was granted after the tools were bound, and drops a removed one', async () => {
     const first = { id: 'sk0', name: 'other', description: 'd', dir: '/nowhere', files: [], roleIds: ['r-eng'] } as RunSkill
@@ -1419,7 +1704,7 @@ describe('org change: slug, never grants (review H1), mergeOrgChart', () => {
     const real = vi.mocked(mergeOrgChart).getMockImplementation()!
     vi.mocked(mergeOrgChart).mockImplementationOnce(real).mockReturnValueOnce({ roles: marker, kept: ['Lead'], added: [], removed: [] })
     const text = await orgCall(ctx, [roleDraft('Boss', { slug: 'lead', mcpServers: ['github'], skills: ['triage'] }), draftRole('Dev', 'Boss')])
-    expect(text).toMatch(/^APPROVED\. The org chart was updated for future runs/)
+    expect(text).toMatch(/^APPROVED\. The org chart was saved\. It applies from the next run; this session keeps its current roles\./)
     expect(text).toContain('keep their MCP and skill grants')
     const [existing, converted] = vi.mocked(mergeOrgChart).mock.calls.at(-1)!
     expect(existing).toBe(ctx.project)

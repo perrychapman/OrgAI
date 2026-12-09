@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeArgs, isCredentialArg, capabilityId, clampText, hiddenCharIn, hiddenCharProblem, displayPath, isKeyLikeArg, isKeyLikeValue, isSecretFlag, isSecretName, scrubUrl, validKeyName, MCP_TARGET_MAX, mcpSpecDigest, reviewTarget } from './sanitize'
+import { sanitizeArgs, isCredentialArg, capabilityId, clampText, hiddenCharIn, hiddenCharProblem, displayPath, isKeyLikeArg, isKeyLikeValue, isSecretFlag, isSecretName, redactCredentialWords, scrubLocalPaths, scrubUrl, validKeyName, MCP_TARGET_MAX, mcpSpecDigest, reviewTarget } from './sanitize'
 
 describe('hiddenCharIn / hiddenCharProblem', () => {
   it('finds bidi, zero-width and control characters; multi-line fields allow tab and line breaks', () => {
@@ -35,6 +35,158 @@ describe('clampText', () => {
     expect(clampText('x'.repeat(50), 10)).toBe('xxxxxxxxx…')
     expect(clampText(42)).toBe('')
     expect(clampText(undefined)).toBe('')
+  })
+})
+
+describe('scrubLocalPaths', () => {
+  it('replaces drive, home-relative and rooted paths and a URL host, and leaves ordinary text and rules alone', () => {
+    expect(scrubLocalPaths('Read(C:\\Users\\a\\x.txt) and Read(~/proj/y) and Bash(node /opt/t.js)')).toBe('Read([path]) and Read([path]) and Bash(node [path])')
+    expect(scrubLocalPaths('Read(//c/work/**)')).toBe('Read([path])')
+    expect(scrubLocalPaths('fetched https://host.example/p')).toBe('fetched https:[path]')
+    expect(scrubLocalPaths('Bash(npm run build:*) and WebFetch(domain:github.com) v1.2.3 node.js')).toBe('Bash(npm run build:*) and WebFetch(domain:github.com) v1.2.3 node.js')
+    expect(scrubLocalPaths(undefined as unknown as string)).toBe('')
+  })
+
+  it('removes a path whose folder names hold spaces whole, with no fragment left', () => {
+    expect(scrubLocalPaths('C:\\Users\\chapp\\OneDrive - Acme Corp\\Clients\\X')).toBe('[path]')
+    expect(scrubLocalPaths('C:\\Users\\John Smith\\Documents\\x.txt')).toBe('[path]')
+    expect(scrubLocalPaths('D:\\Client Work\\Acme')).toBe('[path]')
+    for (const out of [
+      scrubLocalPaths('Read(C:\\Users\\chapp\\OneDrive - Acme Corp\\Clients\\X\\plan.md)'),
+      scrubLocalPaths('Read(D:\\Client Work\\Acme\\notes.txt) and Read(~/My Stuff/Acme Corp/x.txt)'),
+      scrubLocalPaths('looked for a connection (C:\\Users\\John Smith\\Acme Corp)')
+    ]) {
+      expect(out).not.toMatch(/Acme|Smith|Client|Work|OneDrive|Corp/)
+    }
+    expect(scrubLocalPaths('Read(D:\\Client Work\\Acme\\notes.txt) and Read(~/My Stuff/Acme Corp/x.txt)')).toBe('Read([path]) and Read([path])')
+    expect(scrubLocalPaths('Read(\\\\fileserver\\Team Share\\Acme\\x) and Read(\\\\?\\C:\\Big Folder\\y) and Read(file:///C:/Big Folder/y)')).toBe('Read([path]) and Read([path]) and Read(file:[path])')
+  })
+
+  it('removes relative paths, `..` paths and any word that holds a separator', () => {
+    expect(scrubLocalPaths('Read(secrets/prod.env)')).toBe('Read([path])')
+    expect(scrubLocalPaths('Read(..\\..\\x)')).toBe('Read([path])')
+    expect(scrubLocalPaths('Bash(cat secrets/prod.env)')).toBe('Bash(cat [path])')
+    // Adjacent removed words collapse into one token.
+    expect(scrubLocalPaths('Bash(cat a\\b.txt c/d.txt)')).toBe('Bash(cat [path])')
+    // The stated rule: a word holding / or \ is removed ("and/or", "read/write" too); "v1.2.3" and "node.js" are not.
+    expect(scrubLocalPaths('read/write')).toBe('[path]')
+    expect(scrubLocalPaths('and/or read/write v1.2.3 node.js')).toBe('[path] v1.2.3 node.js')
+  })
+
+  it('removes user@host, IPv4 and IPv6 literals and private host names', () => {
+    expect(scrubLocalPaths('Bash(ssh admin@db.internal)')).toBe('Bash(ssh [host])')
+    expect(scrubLocalPaths('mail me@example.com')).toBe('mail [host]')
+    expect(scrubLocalPaths('WebFetch(domain:db.internal) and nas.home and git.corp.example')).toBe('WebFetch(domain:[host]) and [host] and [host]')
+    expect(scrubLocalPaths('open github.com and example.org/x.local')).toBe('open github.com and [path]')
+    expect(scrubLocalPaths('Bash(curl 10.0.0.5:8080)')).toBe('Bash(curl [host]:8080)')
+    expect(scrubLocalPaths('ping 192.168.1.20 and 2001:db8::1 and ::1 and fe80:0:0:0:1:2:3:4')).toBe('ping [host] and [host] and [host] and [host]')
+    expect(scrubLocalPaths('host DB-01.Intranet, printer.lan; x.local')).toBe('host [host], [host]; [host]')
+    // Over-removal, by design: anything shaped name@name goes, a package pin included.
+    expect(scrubLocalPaths('npm i left-pad@1.2.3')).toBe('npm i [host]')
+    expect(scrubLocalPaths('Bash(npm run build:*) WebFetch(domain:github.com)')).toBe('Bash(npm run build:*) WebFetch(domain:github.com)')
+  })
+
+  it('removes folder names holding parentheses, commas and quotes whole', () => {
+    // Balanced (...) groups are part of the name.
+    expect(scrubLocalPaths('D:\\Clients\\Acme (UK) Ltd\\x')).toBe('[path]')
+    expect(scrubLocalPaths('Read(D:\\Clients\\Acme (UK) Ltd\\x\\plan.md) done')).toBe('Read([path]) done')
+    // A comma, semicolon or quote does not end it while a separator still follows on the line.
+    expect(scrubLocalPaths('D:\\Clients\\Smith, Jones & Co\\x')).toBe('[path]')
+    // Through the last separator and the name after it (which runs to the next delimiter or the line end).
+    expect(scrubLocalPaths("D:\\Clients\\O'Brien; Sons\\x.txt and more")).toBe('[path]')
+    expect(scrubLocalPaths("D:\\Clients\\O'Brien; Sons\\x.txt, and more")).toBe('[path], and more')
+    for (const out of [scrubLocalPaths('D:\\Clients\\Acme (UK) Ltd\\x'), scrubLocalPaths('D:\\Clients\\Smith, Jones & Co\\x'), scrubLocalPaths('Read(C:\\Smith, Jones & Co\\x.md)')]) {
+      expect(out).not.toMatch(/UK|Ltd|Jones|Smith|Co\b/)
+    }
+    // The enclosing rule stays intact: an unbalanced ) ends the path.
+    expect(scrubLocalPaths('Bash(cat C:\\a b\\c.txt)')).toBe('Bash(cat [path])')
+    // With no separator after the delimiter the old end holds.
+    expect(scrubLocalPaths('see C:\\work, then stop')).toBe('see [path], then stop')
+    // Two paths in two rules on one line are not merged across the closing parenthesis.
+    expect(scrubLocalPaths('Read(C:\\a\\x, y) and Read(D:\\b\\z)')).toBe('Read([path], y) and Read([path])')
+  })
+
+  it('stays linear on hostile input', () => {
+    const t0 = Date.now()
+    scrubLocalPaths(`${'/'.repeat(200_000)}x`)
+    scrubLocalPaths(`C:\\${'(,'.repeat(100_000)}`)
+    scrubLocalPaths(`${'C:\\a,'.repeat(40_000)}`)
+    expect(Date.now() - t0).toBeLessThan(1500)
+  })
+
+  it('keeps a bare ~ and a bare host name (residue, stated)', () => {
+    expect(scrubLocalPaths('~ and db01')).toBe('~ and db01')
+  })
+})
+
+describe('redactCredentialWords: PowerShell env and key headers without -H', () => {
+  it('redacts $env:NAME="value" and X-Api-Key: value, idempotently, and leaves plain text alone', () => {
+    const a = redactCredentialWords('$env:DB_PASSWORD="hunter2" node app.js')
+    expect(a).not.toContain('hunter2')
+    expect(a).toContain('$env:DB_PASSWORD=')
+    const b = redactCredentialWords('curl -s X-Api-Key: abc123xyz https://h/x')
+    expect(b).not.toContain('abc123xyz')
+    expect(redactCredentialWords('Api-Key: s3cretvalue and more')).not.toContain('s3cretvalue')
+    expect(redactCredentialWords(a)).toBe(a)
+    expect(redactCredentialWords(b)).toBe(b)
+    expect(redactCredentialWords('$env:PATH and $HOME and api key is needed')).toBe('$env:PATH and $HOME and api key is needed')
+  })
+
+  it('is linear on a long run of closers or separators (no regex backtracking)', () => {
+    const t0 = Date.now()
+    const out = redactCredentialWords(`${')'.repeat(200_000)}x`)
+    redactCredentialWords(`--password=${')'.repeat(200_000)}x`)
+    redactCredentialWords(`${'/'.repeat(100_000)}${'\\'.repeat(100_000)}`)
+    expect(out.length).toBeGreaterThan(0)
+    expect(Date.now() - t0).toBeLessThan(500)
+  })
+})
+
+describe('redactCredentialWords', () => {
+  it('removes URL userinfo of any scheme and keeps the rest of the address', () => {
+    expect(redactCredentialWords('git clone https://user:pass@host.example/repo.git')).toBe('git clone https://host.example/repo.git')
+    expect(redactCredentialWords('Bash(psql postgres://admin:hunter2@db:5432/app)')).toBe('Bash(psql postgres://db:5432/app)')
+    expect(redactCredentialWords('fetch https://example.com/@scope/pkg')).toBe('fetch https://example.com/@scope/pkg')
+  })
+
+  it('drops the value after a credential flag: next word, quoted run, glued or inline', () => {
+    expect(redactCredentialWords('Bash(curl -u user:pass https://x.example)')).toBe('Bash(curl -u [redacted] https://x.example)')
+    expect(redactCredentialWords('Bash(curl -uuser:pass https://x.example)')).toBe('Bash(curl -u[redacted] https://x.example)')
+    expect(redactCredentialWords('Bash(mysql --password secret db)')).toBe('Bash(mysql --password [redacted] db)')
+    expect(redactCredentialWords('Bash(mysql --password "my pass word" db)')).toBe('Bash(mysql --password "[redacted]" db)')
+    expect(redactCredentialWords('Bash(tool --token ab --api-key x1 --auth foo --bearer bar)')).toBe('Bash(tool --token [redacted] --api-key [redacted] --auth [redacted] --bearer [redacted])')
+    expect(redactCredentialWords('tool --token=ab --password=xy -u=me:pw')).toBe('tool --token=[redacted] --password=[redacted] -u=[redacted]')
+    expect(redactCredentialWords('Bash(curl --user me:pw -X POST)')).toBe('Bash(curl --user [redacted] -X POST)')
+    // A flag followed by another flag has no value to drop.
+    expect(redactCredentialWords('tool --token --verbose')).toBe('tool --token --verbose')
+  })
+
+  it('drops header values, quoted or not, and Authorization headers', () => {
+    expect(redactCredentialWords('Bash(curl --header "Authorization: Bearer abc.def" https://x.example)')).toBe('Bash(curl --header "[redacted]" https://x.example)')
+    expect(redactCredentialWords("Bash(curl -H 'X-Api-Key: zzz' x)")).toBe('Bash(curl -H \'[redacted]\' x)')
+    expect(redactCredentialWords('curl --header Authorization: Bearer abc123 https://x')).toBe('curl --header [redacted] https://x')
+    expect(redactCredentialWords('curl --header Authorization: Basic dXNlcjpwdw== https://x')).toBe('curl --header [redacted] https://x')
+    expect(redactCredentialWords('sent Authorization: Basic dXNlcjpwdw== ok')).toBe('sent Authorization: [redacted] ok')
+    expect(redactCredentialWords('curl --header=Foo:bar x')).toBe('curl --header=[redacted] x')
+  })
+
+  it('masks KEY=value pairs whose name says secret, and bare key-like words', () => {
+    expect(redactCredentialWords('Bash(DB_PASSWORD=hunter2 npm test)')).toBe('Bash(DB_PASSWORD=[redacted] npm test)')
+    expect(redactCredentialWords('export GITHUB_TOKEN=abc')).toBe('export GITHUB_TOKEN=[redacted]')
+    expect(redactCredentialWords('use sk-abcdef123456 now')).toBe('use [redacted] now')
+    expect(redactCredentialWords('jwt eyJhbGciOiJI.eyJzdWIiOiIx.abcdefghij1 ok')).toBe('jwt [redacted] ok')
+  })
+
+  it('leaves ordinary text alone and is idempotent', () => {
+    for (const t of ['Bash(npm run build:*) and Read(src/**)', 'denied Bash(git status) -x -h --verbose', 'name=value other=thing']) expect(redactCredentialWords(t)).toBe(t)
+    for (const t of ['curl -u me:pw --password x --header "A: b"', 'Bash(curl --header Authorization: Bearer abc https://u:p@h/x)']) {
+      const once = redactCredentialWords(t)
+      expect(redactCredentialWords(once)).toBe(once)
+    }
+  })
+
+  it('never throws on odd input', () => {
+    for (const t of ['', ' ', '--password', '-u', '--header "unclosed', '"""', undefined as unknown as string, '--token=']) expect(() => redactCredentialWords(t)).not.toThrow()
   })
 })
 

@@ -6,7 +6,7 @@ import { TMP, check, cleanup, createProject, deleteProject, endSession, finish, 
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E assistants (orgai test)'
-const LABELS = { quick: 'Chat', harness: 'MCP assistant', skills: 'Skill assistant' }
+const LABELS = { quick: 'Chat', harness: 'Tools helper', skills: 'Skills helper' }
 const IDS = ['quick', 'harness', 'skills']
 const repo = makeFixtureRepo('assistants')
 
@@ -106,9 +106,13 @@ async function checkStageTabs(label, must) {
   check((await conv.getAttribute('aria-selected')) === 'true', `${label}: Home returns to Conversation`)
 }
 
+/** Opens an assistant on its start page: the row returns to the last viewed tab (ended or not), "+" starts fresh. */
 async function openAssistant(id) {
   await row(id).click()
-  await page.locator(`[data-testid=assistant-start-${id}]`).waitFor({ timeout: 10_000 }).catch(() => {})
+  const start = page.locator(`[data-testid=assistant-start-${id}]`)
+  await page.waitForFunction((sel) => !!document.querySelector(sel) || !!document.querySelector('.run-tablist .run-tab-wrap.selected:not([data-run="new"])'), `[data-testid=assistant-start-${id}]`, { timeout: 10_000 }).catch(() => {})
+  if (!(await start.count()) && (await page.locator('.run-tab-new').count())) await page.locator('.run-tab-new').click()
+  await start.waitFor({ timeout: 10_000 }).catch(() => {})
   await sleep(300)
 }
 
@@ -171,7 +175,15 @@ try {
         await shot(`start-${id}-${w}x${h}-${theme}`)
 
         if (id === 'quick') {
+          check(!(await visible('[data-testid=chat-folder-input]')), `the folder field is collapsed on first load ${tag}`)
+          check(await visible('[data-testid=chat-folder-toggle]'), `chat-folder-toggle is visible ${tag}`)
+          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Runs on '), `the scratch summary shows with the folder collapsed ${tag}`)
+          check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'false', `chat-folder-toggle is aria-expanded=false ${tag}`)
+          await page.locator('[data-testid=chat-folder-toggle]').click()
+          check(await visible('[data-testid=chat-folder-input]'), `the toggle opens the folder field ${tag}`)
           check((await page.locator('[data-testid=chat-folder-input]').getAttribute('placeholder').catch(() => '')) === 'No folder (a scratch area)', `chat-folder-input says "No folder (a scratch area)" ${tag}`)
+          await page.locator('[data-testid=chat-folder-toggle]').click()
+          check(!(await visible('[data-testid=chat-folder-input]')), `the toggle closes an empty folder field ${tag}`)
           const st = await switchState('[data-testid=chat-allow-edits]')
           check(!!st && !st.disabled && !st.checked, `chat-allow-edits is an enabled, unchecked switch for scratch ${tag}`, JSON.stringify(st))
           const edits = await page.locator('[data-testid=chat-allow-edits]').evaluate((el) => ({
@@ -180,10 +192,10 @@ try {
             hint: document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim() ?? '',
             label: el.getAttribute('aria-label') ?? ''
           }))
-          check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. You approve each one.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
-          check((await page.locator('[data-testid=chat-asks-line]').innerText().catch(() => '')).trim() === 'It asks before it changes anything.', `chat-asks-line reads "It asks before it changes anything." ${tag}`)
+          check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. Changes and commands ask you first.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
+          check((await page.locator('[data-testid=chat-asks-line]').count()) === 0, `the safety fact is not repeated as a separate asks line ${tag}`)
           const scratchSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-          check(scratchSummary.startsWith('Works in a private scratch area. Asks before it changes a file or runs a command.'), `chat-summary scratch + off copy ${tag}`, scratchSummary)
+          check(/^Runs on .*Counts toward your usage\./.test(scratchSummary) || /^Runs on .*Mock run, no tokens\./.test(scratchSummary), `chat-summary scratch copy ${tag}`, scratchSummary)
           // M6: composer, Start and the trust line are in view without scrolling the page.
           const fit = await page.evaluate(() => {
             const pane = document.querySelector('[data-testid=assistant-start-quick]')
@@ -356,7 +368,7 @@ try {
   if (/No handler registered/.test(probe)) {
     for (const s of [
       'Chat run starts from the start page and shows a run tab',
-      'Chat run reaches Idle with "Your turn. Reply, ask a follow-up, or end the session."',
+      'Chat run reaches Idle with "Your turn. Reply or ask a follow-up."',
       'Save as project is disabled for a scratch chat, with a reason',
       'Chat History shows Scratch in history-folder',
       'Skill assistant run shows a proposal with proposal-skill-item and Approve resolves it'
@@ -371,8 +383,8 @@ try {
     await ta.press('Enter')
     await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
     check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, 'Chat run starts and a run tab appears')
-    await page.getByText('Your turn. Reply, ask a follow-up, or end the session.').first().waitFor({ timeout: 60_000 }).catch(() => {})
-    check((await page.getByText('Your turn. Reply, ask a follow-up, or end the session.').count()) > 0, 'Chat run reaches Idle with the follow-up label')
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    check((await page.getByText('Your turn. Reply or ask a follow-up.').count()) > 0, 'Chat run reaches Idle with the follow-up label')
     await shot('chat-idle-1600x1000')
     const idleChip = page.locator('[data-testid=run-meta-access]')
     check((await idleChip.getAttribute('data-state').catch(() => null)) === 'asks' && ((await idleChip.innerText().catch(() => '')) || '').trim().startsWith('asks first'), 'a scratch Chat started with edits off shows the "asks first" chip')
@@ -430,7 +442,7 @@ try {
     await page.locator('.run-body .composer textarea').press('Enter')
     await sleep(600)
     check((await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').getAttribute('aria-selected')) === 'true' && (await visible('[data-testid=conversation-transcript]')), 'a send from the Usage tab returns the stage to Conversation')
-    await page.getByText('Your turn. Reply, ask a follow-up, or end the session.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
     // New-reply cue: send, move to Usage before the reply lands; Conversation is marked and named, one cue, cleared on selecting it.
     const convTab = page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]')
     await page.locator('.run-body .composer textarea').fill('And one more, briefly.')
@@ -446,7 +458,7 @@ try {
       await sleep(300)
       check((await convTab.getAttribute('aria-label')) === null && (await page.locator('[data-testid=run-tab-conversation-dot]').count()) === 0, 'selecting Conversation clears the new-reply cue')
     }
-    await page.getByText('Your turn. Reply, ask a follow-up, or end the session.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
     await toggle.click()
     await sleep(500)
     check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.react-flow').count()) > 0 && !(await visible('[data-testid=run-conversation]')), '"Show agents" switches to the canvas')
@@ -460,6 +472,8 @@ try {
     check(focusAfter === 'run-layout-toggle', 'focus stays on the layout toggle across the switch', String(focusAfter))
 
     await endSession(page)
+    const endedChain = await page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
+    check((await page.locator('.run-tablist .run-tab-wrap.selected:not([data-run="new"])').count()) === 1, 'the Chat tab stays after End session')
     const save = page.locator('[data-testid=run-save-as-project]')
     const saveOff = (await save.getAttribute('aria-disabled').catch(() => null)) === 'true' || (await save.isDisabled().catch(() => false))
     check((await save.count()) === 1 && saveOff, 'Save as project is disabled for a scratch chat')
@@ -472,20 +486,27 @@ try {
     await sleep(800)
     check(((await page.locator('[data-testid=history-folder]').first().innerText().catch(() => '')) || '').trim() === 'Scratch', 'Chat History shows "Scratch" in history-folder')
     check((await page.getByRole('radio', { name: 'Run', exact: true }).count()) === 0, 'Chat History has no kind filter chips')
+    await page.locator('[data-testid=history-more]').first().click()
     const histSave = page.locator('[data-testid=history-save-as-project]').first()
-    check((await histSave.count()) === 1 && (await histSave.isDisabled()), 'the scratch chat row in History has a disabled Save as project')
+    await histSave.waitFor({ timeout: 5000 }).catch(() => {})
+    check((await histSave.count()) === 1 && (await histSave.getAttribute('aria-disabled')) === 'true', 'the scratch chat row in History has a disabled Save as project in its More menu')
+    await page.keyboard.press('Escape')
     await shot('chat-history-1600x1000')
 
-    // An ended Chat: the sidebar row opens the start page, not the stopped run.
+    // An ended Chat: its tab stays, and the sidebar row returns to it (the last viewed tab), not the start page.
+    await gotoProjects(page)
     await row('quick').click()
     await sleep(600)
-    check(await visible('[data-testid=assistant-start-quick]'), 'Chat sidebar row after an ended chat shows the start page')
+    check(!(await visible('[data-testid=assistant-start-quick]')), 'Chat sidebar row after an ended chat returns to its tab, not the start page')
+    const backChain = await page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
+    check(!!endedChain && backChain === endedChain, 'the ended chat tab is the selected tab after leave and return', `${endedChain} -> ${backChain}`)
 
     // Save as project from a chat in a real folder: typed path, then the action is gone once the project exists.
     const chatRepo = makeFixtureRepo('chat-promote')
     const chatProject = path.basename(chatRepo)
     await openAssistant('quick')
     const folderInput = page.locator('[data-testid=chat-folder-input]')
+    await page.locator('[data-testid=chat-folder-toggle]').click()
     await folderInput.fill(path.join(TMP, 'orgai-e2e-no-such-folder-xyz'))
     await sleep(900)
     check(await visible('[data-testid=chat-folder-error]'), 'a typed folder that does not exist shows an error')
@@ -498,12 +519,14 @@ try {
     await folderInput.fill(chatRepo)
     await sleep(900)
     check(!(await visible('[data-testid=chat-folder-error]')), 'a valid typed folder clears the error')
+    check(await visible('[data-testid=chat-folder-input]'), 'a typed folder keeps the folder field open')
+    check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'true', 'the toggle reads expanded while a folder is typed')
     check((await switchState('[data-testid=chat-allow-edits]'))?.disabled === false, 'a folder keeps the edits switch enabled')
     const folderSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(folderSummary.startsWith(`Works in ${chatProject}. Reads freely, asks before it changes a file or runs a command.`), 'chat-summary folder + off copy', folderSummary)
+    check(folderSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy', folderSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     const onSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(onSummary.startsWith(`Works in ${chatProject}. Ready to make changes; asks before each edit and command.`), 'chat-summary on copy', onSummary)
+    check(onSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy with edits on', onSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     await setSize(1024, 640)
     const fitWithFolder = await page.evaluate(() => {
@@ -516,7 +539,7 @@ try {
     await setSize(1600, 1000)
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').fill('Say hello in one short sentence.')
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').press('Enter')
-    await page.getByText('Your turn. Reply, ask a follow-up, or end the session.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
     await endSession(page)
     const promote = page.locator('[data-testid=run-save-as-project]')
     check((await promote.count()) === 1 && !(await promote.isDisabled()), 'Save as project is enabled for a chat in a folder')
@@ -529,7 +552,9 @@ try {
     check((await page.locator('[data-testid=run-save-as-project]').count()) === 0, 'Save as project is gone from the run strip once the run moved')
     await page.locator('[data-testid=tab-history]').click()
     await sleep(800)
+    await page.locator('[data-testid=history-more]').first().click().catch(() => {})
     check((await page.locator('[data-testid=history-save-as-project]').count()) === 0, 'History of the new project has no Save as project')
+    await page.keyboard.press('Escape')
     await deleteProject(page, chatProject).catch(() => {})
     removeFixture(chatRepo)
 
@@ -574,7 +599,7 @@ try {
     const loc = (await page.locator('[data-testid=perm-location][data-kind=chat]').first().innerText().catch(() => '')).trim()
     check(/^Runs in this chat's scratch area/.test(loc), 'the Chat card says it runs in the scratch area', loc)
     check((await page.locator('[data-testid=perm-quick-readonly]').count()) === 1, 'the card says the chat started read-only (perm-quick-readonly)')
-    check((await page.locator('[data-testid=perm-scope-project]').count()) === 0 && (await dismissLabel(/Always allow for project/).count()) === 0, 'a Chat card offers no project scope and no "Always allow for project"')
+    check((await page.locator('[data-testid=perm-scope-project]').count()) === 0 && (await dismissLabel(/Always allow in this project/).count()) === 0, 'a Chat card offers no project scope and no "Always allow in this project"')
     check((await page.locator('[data-testid=perm-scope-session]').count()) === 1, 'a Chat card explains Allow for session (perm-scope-session)')
     check((await dismissLabel(/^Allow once$/).count()) === 1 && (await dismissLabel(/^Allow for session$/).count()) === 1 && (await dismissLabel(/^Deny$/).count()) === 1, 'the Chat card has Allow once, Allow for session and Deny')
     const chip = page.locator('[data-testid=run-meta-access]')
@@ -745,7 +770,9 @@ try {
       check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'Skill assistant run metadata has no "unattended"')
       const card = page.locator('article.decision-card', { has: page.locator('[data-testid=proposal-skill-item]') }).first()
       await card.getByRole('button', { name: 'Approve' }).click()
-      await sleep(2000)
+      // Wait for the card to resolve and the link to appear (a fixed 2 s was too short on the loaded macOS runner).
+      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {})
+      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
       check((await page.locator('[data-testid=proposal-skill-item]').count()) === 0, 'approving the skills proposal resolves the card')
       check(await visible('[data-testid=proposal-next-skills]'), 'an approved library skills proposal leaves a link to the Skill library')
     }
@@ -775,13 +802,15 @@ try {
     await page.locator('[data-testid=run-meta-workspace]').first().waitFor({ timeout: 20_000 }).catch(() => {})
     check(await visible('[data-testid=run-meta-workspace]'), 'an MCP assistant run with the build switch on shows run-meta-workspace')
     await endSession(page)
-    // An ended MCP run: the sidebar row and Configure with AI both land on the start page.
+    // An ended MCP run: the sidebar row returns to its tab (sessions never have to be ended, tabs never close on their
+    // own); Configure with AI is a fresh entry and lands on the start page.
+    await gotoProjects(page)
     await row('harness').click()
-    await sleep(600)
-    check(await visible('[data-testid=assistant-start-harness]'), 'MCP assistant sidebar row after an ended run shows the start page')
+    await sleep(800)
+    check(!(await visible('[data-testid=assistant-start-harness]')) && (await page.locator('.run-tablist .run-tab-wrap.selected:not([data-run="new"])').count()) === 1, 'MCP assistant sidebar row after an ended run returns to its tab')
     await gotoProjects(page)
     await openAppSettings(page)
-    await page.getByRole('tab', { name: 'Connectors', exact: true }).click()
+    await page.getByRole('tab', { name: 'Tools and services', exact: true }).click()
     await page.locator('[data-testid=mcp-library-assist]').click()
     await sleep(800)
     check(await visible('[data-testid=assistant-start-harness]'), 'Configure with AI after an ended MCP run shows the start page')

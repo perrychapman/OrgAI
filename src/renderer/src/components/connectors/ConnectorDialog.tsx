@@ -277,8 +277,8 @@ export default function ConnectorDialog({
       {connected && (
         <p id={lockedId} className="muted connector-locked" data-testid="connector-locked">
           {auth.kind === 'none'
-            ? 'Access was chosen when you added this service. Remove the service and add it again to change it.'
-            : 'Access was chosen when you connected this service. Disconnect it to change it.'}
+            ? 'Access is fixed once added. Remove the service and add it again to change it.'
+            : 'Access is fixed once connected. Disconnect to change it.'}
         </p>
       )}
     </fieldset>
@@ -430,7 +430,7 @@ export default function ConnectorDialog({
                 <div className="field">
                   <label htmlFor={`${ids}-sec`}>Client secret{secretOptional ? ' (optional)' : ''}</label>
                   <Input id={`${ids}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientSecret} />
-                  <span className="hint">Stored encrypted on this computer and never shown again.</span>
+                  <span className="hint">Encrypted on this computer. Never shown again.</span>
                 </div>
               </>
             )}
@@ -440,7 +440,7 @@ export default function ConnectorDialog({
                 <Input id={`${ids}-tok`} data-autofocus mono type="password" value={token} autoComplete="off" spellCheck={false} disabled={busy} onChange={setToken} />
                 <span className="hint">{auth.help}</span>
                 {auth.link && <ExtLink href={auth.link}>Create one</ExtLink>}
-                <span className="hint">Stored encrypted on this computer and never shown again.</span>
+                <span className="hint">Encrypted on this computer. Never shown again.</span>
               </div>
             )}
 
@@ -456,7 +456,7 @@ export default function ConnectorDialog({
             )}
             {stuck && !error && (
               <p className="invalid-text connector-error" role="alert" data-testid="connector-stuck">
-                Connected, but we could not continue. Close this and use it from your project's Tools settings.
+                Connected, but setup could not continue. Add it from your project's Tools settings.
               </p>
             )}
             {sentence && (
@@ -475,7 +475,7 @@ export default function ConnectorDialog({
               <span>{account ? `Connected as ${clampText(account, 200)}` : 'Connected'}</span>
             </p>
             <p className="muted">
-              {usedBy.length > 0 ? `Used by: ${usedBy.map((u) => clampText(u.projectName, 80)).join(', ')}` : "Not used by any project yet. Add it from a project's Tools settings."}
+              {usedBy.length > 0 ? `Used by: ${usedBy.map((u) => clampText(u.projectName, 80)).join(', ')}` : "No project uses it yet."}
             </p>
             <div className="connector-actions">
               <button ref={checkBtn} type="button" className="btn" data-testid="connector-test" disabled={checking} aria-busy={checking || undefined} onClick={check}>
@@ -519,7 +519,7 @@ export default function ConnectorDialog({
             )}
             {disconnectKind(auth) !== 'none' && (
               <div className="connector-danger-row">
-                <p className="muted">{disconnectKind(auth) === 'clearToken' ? 'Disconnect clears the saved token but keeps the service here.' : 'Disconnect signs out but keeps the service here.'}</p>
+                <p className="muted">{disconnectKind(auth) === 'clearToken' ? 'Clears the saved token. The service stays.' : 'Signs out. The service stays.'}</p>
                 {connected && (
                   <Button icon={Unplug} testId="connector-disconnect" onClick={() => setConfirm('disconnect')}>
                     Disconnect
@@ -528,7 +528,7 @@ export default function ConnectorDialog({
               </div>
             )}
             <div className="connector-danger-row">
-              <p className="muted">Remove deletes the service and its saved sign-in from this computer.</p>
+              <p className="muted">Deletes the service and its saved sign-in.</p>
               <Button variant="danger" testId="connector-remove" onClick={() => setConfirm('remove')}>
                 Remove service
               </Button>

@@ -6,6 +6,9 @@ import type { McpMutationResult, McpServerInfo, McpServerSpec, McpTestResult, Pr
 import { adapterForProject, projectConnection, projectKindOf } from '@shared/defaults'
 import { secretEnvClashes, type McpSecretClash } from '@shared/mcpSecretClash'
 import { useAppStore } from '../../store/useAppStore'
+import { reportLiveRuns } from '../../store/liveChangeStore'
+import { inferAction, serverReach } from '../../lib/liveRunChange'
+import { LiveChangeNote } from '../LiveChangeNote'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../../lib/settingsTarget'
 import { mcpProjectApi, secretScopeOf } from '../../lib/mcpScope'
 import { projectNoun } from '../../lib/projectKindCopy'
@@ -147,11 +150,20 @@ export default function McpSection({ project, onSelectRole }: { project: Project
     clearMcpFocus()
   }, [focus, servers, project.id, clearMcpFocus])
 
+  const serversNow = useRef<McpServerInfo[] | null>(null)
+  serversNow.current = servers
   const applyResult = useCallback((result: McpMutationResult): void => {
     seq.current++
+    const before = serversNow.current
     setServers(result.servers)
     setLoadError(null)
     useAppStore.getState().replaceProject(result.project)
+    reportLiveRuns(
+      result.project.id,
+      'mcp',
+      result.liveRuns,
+      inferAction(before ? before.map((s) => serverReach(s.spec)) : null, result.servers.map((s) => serverReach(s.spec)))
+    )
     refreshLibrary()
   }, [refreshLibrary])
   const writer = useMemo(() => projectWriter(project, applyResult), [project, applyResult])
@@ -230,6 +242,7 @@ export default function McpSection({ project, onSelectRole }: { project: Project
         <p className="sr-only" role="status" data-testid="mcp-section-status">
           {status}
         </p>
+        <LiveChangeNote projectId={project.id} surface="mcp" />
         {assistRun && (
           <Banner
             tone="neutral"
@@ -282,13 +295,13 @@ export default function McpSection({ project, onSelectRole }: { project: Project
             {emptyKind(connectors) === 'use' ? (
               <>
                 <strong>Use a connected service</strong>
-                <p className="muted">Pick one of your connected services and choose which roles may use it.</p>
+                <p className="muted">Pick a connected service and the roles that may use it.</p>
                 {addButton}
               </>
             ) : (
               <>
                 <strong>No connections yet</strong>
-                <p className="muted">Connect a service like Slack or Gmail, or set up a custom server. You then choose which roles in this project may use it.</p>
+                <p className="muted">Connect a service like Slack or Gmail, or set up a custom server.</p>
                 {addButton}
               </>
             )}
@@ -368,12 +381,12 @@ export default function McpSection({ project, onSelectRole }: { project: Project
           onClose={() => setModal(null)}
           onStart={(text) => useAppStore.getState().startMcpAssist(text)}
           title="Ask the Team assistant"
-          description="An assistant run proposes servers, using your connected services and custom servers first. You approve each one in the live run."
+          description="It proposes servers and you approve each one in the live run."
           placeholder="Search the web, read GitHub issues..."
         />
         {!empty && servers !== null && (
           <p className="hint catalog-note">
-            Sign in, tokens and permissions are managed in App settings.{' '}
+            Sign-in and tokens are managed in App settings.{' '}
             <button type="button" className="link-btn" data-testid="catalog-open-connectors" onClick={openConnectors}>
               Open Connectors
             </button>
@@ -424,7 +437,7 @@ function CopyDialog({
       open
       onClose={busy ? () => undefined : onClose}
       title={`Make a project-only copy of ${info.spec.name}?`}
-      description={`This ${noun} stops following the library entry. Later changes to the entry in your library do not reach the copy. Roles keep their access.`}
+      description={`The copy stops following the library entry. Roles keep their access.`}
       size="md"
       testId="mcp-copy-dialog"
       footer={
@@ -623,7 +636,7 @@ function McpRow({
       {info.libraryMissing && (
         <p className="mcp-row-note warn" role="status" data-testid="mcp-library-missing">
           <Icon icon={TriangleAlert} size="sm" />
-          <span>Its library entry was removed. Agents will not get this server. Unlink it, or add it back to the library.</span>
+          <span>Its library entry was removed, so agents will not get this server. Unlink it or restore the entry.</span>
         </p>
       )}
       {clashes?.map((c) => (

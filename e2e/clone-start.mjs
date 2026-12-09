@@ -3,7 +3,7 @@
 // the e2e data dir, because main refuses a clone inside OrgAI's own data folder (that refusal is driven below too).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { DATA_DIR, TMP, check, finish, findProject, gitSafe, gotoProjects, launch, log, openProjectForm, screenshot, sleep } from './lib.mjs'
+import { DATA_DIR, TMP, check, checkRadio, finish, findProject, gitSafe, gotoProjects, launch, log, openProjectForm, screenshot, sleep, pickSetup, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 delete process.env.ORGAI_MOCK_GH
@@ -30,8 +30,8 @@ async function size(w, h, theme) {
 async function openGithub() {
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]').check({ force: true })
-  await form.getByRole('radio', { name: 'From GitHub', exact: true }).check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
+  await checkRadio(form.getByRole('radio', { name: 'From GitHub', exact: true }), 'the From GitHub choice')
   await tid('repo-source').waitFor({ timeout: 10_000 })
   return form
 }
@@ -117,7 +117,7 @@ try {
   {
     await gotoProjects(page)
     const form = await openProjectForm(page)
-    await form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]').check({ force: true })
+    await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
     const seg = form.locator('.seg input[type=radio]')
     check((await seg.count()) === 3, 'three segments')
     await form.getByRole('radio', { name: 'New idea', exact: true }).focus()
@@ -172,8 +172,7 @@ try {
     check((await page.locator('input[placeholder*="Defaults to the folder name"]').count()) === 1, 'the name field appears')
     await layoutOk('inline after clone 1024')
     await choiceInView('inline after clone 1024', '.form-options')
-    await page.locator('[data-testid=architect-setup]').waitFor()
-    await page.locator('label.checkbox', { hasText: 'Set up with the Architect' }).click()
+    await pickSetup(page.locator('[data-testid=dashboard] form.project-form'), true)
     await tid('new-project-submit').click()
     await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
     const p = await findProject(page, 'first')
@@ -208,13 +207,16 @@ try {
     const forkDir = path.join(base, `forkme-${tag}`)
     const result = await textOf('repo-fork-result')
     check(result.includes('Forked to github.com/mock-user/forkme') && result.includes('upstream'), `${tag}: fork result`, result)
-    const remotes = gitSafe(forkDir, ['remote'])
-    check(/upstream/.test(String(remotes.stdout ?? remotes)) && /origin/.test(String(remotes.stdout ?? remotes)), `${tag}: the clone has origin and upstream`, JSON.stringify(remotes))
+    // Wait for the folder and its .git before running git in it; a missing cwd shows up as "spawnSync git ENOENT".
+    const forkOnDisk = await until(() => fs.existsSync(path.join(forkDir, '.git')), 10_000, 100)
+    const remotes = forkOnDisk ? gitSafe(forkDir, ['remote']) : 'ERR folder missing'
+    const forkWhere = forkOnDisk ? '' : ` expected ${forkDir}; the success line says: ${await textOf('repo-cloned-line')}; ${base} holds: ${fs.existsSync(base) ? fs.readdirSync(base).join(', ') : '(gone)'}`
+    check(/upstream/.test(String(remotes)) && /origin/.test(String(remotes)), `${tag}: the clone has origin and upstream`, JSON.stringify(remotes) + forkWhere)
     await layoutOk(`${tag} after fork`)
     await screenshot(page, `clone-start-${tag}-forked`)
     // Closing keeps the folder; dismiss the offer so the next round starts clean.
     await closeForm()
-    check(fs.existsSync(forkDir), `${tag}: closing keeps the folder`)
+    check(fs.existsSync(forkDir), `${tag}: closing keeps the folder`, `${forkDir}; ${base} holds: ${fs.existsSync(base) ? fs.readdirSync(base).join(', ') : '(gone)'}`)
     await openGithub()
     await tid('repo-use-cloned-dismiss').click()
     check((await tid('repo-offer').count()) === 0, `${tag}: the offer can be dismissed`)
@@ -227,8 +229,11 @@ try {
     const cfg = await textOf('repo-config-line')
     check(cfg.indexOf('.claude/settings.json') < cfg.indexOf('.mcp.json') && cfg.indexOf('.mcp.json') < cfg.indexOf('AGENTS.md') && cfg.includes('subfolders'), `${tag}: repo config ranked by effect, with the nested note`, cfg)
     check(/until you allow them in the project's Settings/.test(cfg), `${tag}: repo config says agents wait for the user's allow`, cfg)
+    // With templates (the built-in charts) the setup choice is on screen before the agent scan of the clone settles,
+    // so wait for the scan's line and the announcement rather than reading them at once.
+    await page.waitForFunction(() => /Claude Code/.test(document.querySelector('[data-testid=agents-found]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
     check((await textOf('agents-found')).includes('Claude Code'), `${tag}: agents found from the clone`, await textOf('agents-found'))
-    await sleep(300)
+    await page.waitForFunction(() => /Choose how the team starts/.test(document.querySelector('[data-testid=new-project-status]')?.textContent ?? ''), null, { timeout: 5_000 }).catch(() => {})
     check((await textOf('new-project-status')).includes('Choose how the team starts'), `${tag}: the setup choice is announced`, await textOf('new-project-status'))
     await layoutOk(`${tag} after clone with agents`)
     await choiceInView(`${tag} after clone with agents`)
@@ -518,8 +523,8 @@ try {
   {
     await gotoProjects(page)
     const form = await openProjectForm(page)
-    await form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]').check({ force: true })
-    await form.getByRole('radio', { name: 'Existing code', exact: true }).check({ force: true })
+    await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
+    await checkRadio(form.getByRole('radio', { name: 'Existing code', exact: true }), 'the Existing code choice')
     const folder = form.locator('input[placeholder*="repo"]')
     await folder.fill('git@github.com:octocat/hello-world.git')
     await tid('repo-bridge').waitFor({ timeout: 5_000 })
@@ -535,7 +540,7 @@ try {
     check((await tid('repo-source').inputValue()) === 'octocat/hello-world', 'the source is filled in')
     check((await activeTestId()) === 'repo-source', 'focus lands on Repository', String(await activeTestId()))
     check(await form.getByRole('radio', { name: 'From GitHub', exact: true }).isChecked(), 'the segment switched')
-    await form.getByRole('radio', { name: 'Existing code', exact: true }).check({ force: true })
+    await checkRadio(form.getByRole('radio', { name: 'Existing code', exact: true }), 'the Existing code choice')
     await folder.fill(base)
     await sleep(600)
     check((await tid('repo-bridge').count()) === 0, 'a real path offers nothing')

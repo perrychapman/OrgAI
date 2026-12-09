@@ -4,7 +4,7 @@
 // Revoke, the stale-digest path, the 'changed' state, the "Not used" ignored-rules group and the keyboard path.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { DATA_DIR, TMP, check, finish, findProject, gotoProjects, launch, openProjectForm, projectTab, runRecordsDir, screenshot, sleep } from './lib.mjs'
+import { DATA_DIR, TMP, check, checkRadio, finish, findProject, gotoProjects, launch, openProjectForm, projectTab, runRecordsDir, screenshot, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 delete process.env.ORGAI_MOCK_GH
@@ -19,7 +19,7 @@ const { app, page } = await launch({ shotPrefix: 'folder-trust' })
 page.setDefaultTimeout(10_000)
 
 const until = async (fn, ms = 10_000) => {
-  const end = Date.now() + ms
+  const end = Date.now() + t(ms)
   while (Date.now() < end) {
     if (await fn()) return true
     await sleep(200)
@@ -63,7 +63,7 @@ const endRun = async () => {
 // The transcript is not always on screen (side panel collapsed), so read what the newest run saved.
 const pageHas = async (text, timeout = 20_000) => {
   const dir = runRecordsDir()
-  const end = Date.now() + timeout
+  const end = Date.now() + t(timeout)
   while (Date.now() < end) {
     try {
       const files = fs.readdirSync(dir).map((f) => path.join(dir, f))
@@ -119,8 +119,8 @@ try {
   // ---- Clone and create ----
   await gotoProjects(page)
   const form = await openProjectForm(page)
-  await form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]').check({ force: true })
-  await form.getByRole('radio', { name: 'From GitHub', exact: true }).check({ force: true })
+  await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=code] input[type=radio]'), 'the Code kind')
+  await checkRadio(form.getByRole('radio', { name: 'From GitHub', exact: true }), 'the From GitHub choice')
   await tid('repo-source').fill('mock-org/with-agents')
   await tid('repo-parent').fill(base)
   await tid('repo-folder').fill(FOLDER)
@@ -138,7 +138,13 @@ try {
   const cfg = await textOf('repo-config-line')
   check(/until you allow them in the project's Settings/.test(cfg), 'clone form: agents will not use these settings until allowed', cfg)
   await tid('setup-choice').waitFor()
-  await form.locator('[data-testid=setup-choice] input[value=default]').check({ force: true })
+  // The choice is there before the clone's folder check answers; when it does, the "import" row appears above "default" and the
+  // fieldset rises in, so a forced click aimed at the earlier position can land on another row (CI macOS run 46802965281:
+  // "Clicking the checkbox did not change its state"). Wait for the settled layout, then choose and verify with retries.
+  await form.locator('[data-testid=setup-choice] input[value=import]').waitFor({ state: 'attached', timeout: 15_000 })
+  await page.evaluate(() => document.fonts.ready)
+  await sleep(400)
+  await checkRadio(form.locator('[data-testid=setup-choice] input[value=default]'), 'the default chart choice')
   const mock = tid('use-mock')
   if ((await mock.count()) && !(await mock.isChecked())) await form.locator('label.checkbox', { hasText: 'Use the mock adapter' }).click()
   await tid('new-project-submit').click()

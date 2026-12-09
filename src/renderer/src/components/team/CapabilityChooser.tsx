@@ -35,7 +35,7 @@ export interface ChooserActions {
   linkLibraryServer: (libraryId: string) => Promise<void>
   /** The wrapped gallery dialog saved a project change. */
   applyResult: (r: McpMutationResult) => void
-  grantSkill: (skillId: string) => void
+  grantSkill: (skillId: string) => Promise<void>
 }
 
 interface Pick {
@@ -97,7 +97,7 @@ export function CapabilityChooser({
   const setView = useAppStore((s) => s.setView)
   const { connectors, error: connectorsError } = useConnectors()
   const { library } = useMcpLibrary()
-  const skillsApi = useProjectSkills(project.id)
+  const skillsApi = useProjectSkills(project.id, `role:${role.id}`)
   const skillLib = useSkillLibrary()
 
   // Skills on this computer: token-free, local sources only.
@@ -291,7 +291,7 @@ export function CapabilityChooser({
                     )}
                     {pin && <span className="mono">{pin}</span>}
                   </div>
-                  <p className="hint">Check what it can do, then add it. Only {role.name} gets it.</p>
+                  <p className="hint">Only {role.name} gets it.</p>
                   <div className="row gap-2">
                     <Button variant="primary" disabled={busy} testId="chooser-confirm-add" onClick={() => void choose(p)}>
                       Add to {role.name}
@@ -327,7 +327,7 @@ export function CapabilityChooser({
   if (isConn) {
     body =
       connTab === 'yours' ? (
-        list(connPicks, 'Nothing else to add from this project or your app. Use Browse to connect a new service.', connectors === null && !connectorsError)
+        list(connPicks, 'Nothing else to add. Use Browse to connect a new service.', connectors === null && !connectorsError)
       ) : (
         <div className="stack-2">
           <p className="hint">
@@ -350,7 +350,7 @@ export function CapabilityChooser({
   } else if (skillTab === 'repo') {
     body = (
       <div className="stack-2">
-        <p className="hint">Look through this repo for skills it already has, review them, and import the ones you want. You choose who can load each one.</p>
+        <p className="hint">Review skills found in this repo and import the ones you want.</p>
         <div>
           <Button variant="primary" testId="chooser-open-import" onClick={() => setSub('import')}>
             Review skills found in this repo
@@ -361,7 +361,7 @@ export function CapabilityChooser({
   } else {
     body = (
       <div className="stack-2">
-        <p className="hint">Write a new skill. {role.name} gets it once you save.</p>
+        <p className="hint">{role.name} gets it once you save.</p>
         <div>
           <Button variant="primary" testId="chooser-open-new" onClick={() => setSub('new')}>
             Write a new skill
@@ -395,7 +395,7 @@ export function CapabilityChooser({
         open
         onClose={busy ? () => undefined : onClose}
         title={isConn ? `Add a connection to ${role.name}` : `Add a skill to ${role.name}`}
-        description="Only this role gets what you add. Other roles are not changed."
+        description="Only this role gets what you add."
         size="md"
         testId="capability-chooser"
         footer={
@@ -473,7 +473,7 @@ export function CapabilityChooser({
           project={project}
           skillsApi={skillsApi}
           onSaved={(saved) => {
-            if (saved.created && saved.skillId) actions.grantSkill(saved.skillId)
+            if (saved.created && saved.skillId) void actions.grantSkill(saved.skillId).catch(() => undefined)
             onDone(saved.skillId)
           }}
           onClose={() => setSub(null)}

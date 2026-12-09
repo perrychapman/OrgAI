@@ -53,7 +53,7 @@ function SecretField({ slot, forServer, value, onChange }: { slot: McpSecretSlot
     <div className="mcp-prop-secret" data-testid="mcp-proposal-secret" data-secret={name} data-server-id={clampLabel(slot.serverId, 60)} data-kind={slot.kind}>
       <label htmlFor={id} className="mcp-prop-secret-label">
         {name}
-        {forServer ? ` for ${forServer}` : ''} <span className="muted">(optional, set it later if you prefer)</span>
+        {forServer ? ` for ${forServer}` : ''} <span className="muted">(optional)</span>
       </label>
       <Input id={id} type="password" mono autoComplete="new-password" spellCheck={false} value={value} onChange={onChange} aria-describedby={slot.description ? hintId : undefined} />
       {slot.description && (

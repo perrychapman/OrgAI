@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { RULES, SMOKE, ciPlan, changedFilesBetween, globToRegExp, loadChain, parseArgs, parseChain, runScripts, selectE2e } from './e2e-select.mjs'
+import { RULES, SMOKE, ciPlan, changedFilesBetween, globToRegExp, loadChain, parseArgs, parseChain, runScripts, scriptTimeoutMs, SCRIPT_TIMEOUT_MS, selectE2e } from './e2e-select.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const all = loadChain()
@@ -60,7 +60,7 @@ test('shared and hot paths force full, even next to a narrow change', () => {
 })
 
 test('a narrow renderer change selects its scripts plus the smoke set, in chain order', () => {
-  const r = sel('src/renderer/src/components/knowledge/KnowledgeRow.tsx')
+  const r = sel('src/renderer/src/components/knowledge/KnowledgeDetail.tsx')
   assert.equal(r.mode, 'selected')
   assert.deepEqual(r.scripts, all.filter((s) => ['knowledge', 'knowledge-graph', 'knowledge-run', ...SMOKE].includes(s)))
   assert.equal(r.scripts.length, 6)
@@ -123,6 +123,25 @@ test('e2e helper parts map to the script that calls them', () => {
   assert.deepEqual(sel('e2e/pocket-office.mjs').scripts.filter((s) => !SMOKE.includes(s)), ['canvas'])
 })
 
+test('Factory Floor paths select factory-floor and canvas, ahead of the broad canvas rule', () => {
+  // The chain is read from package.json; give it the new script even before e2e:free lists it.
+  const chain = all.includes('factory-floor') ? all : [...all, 'factory-floor']
+  const pick = (...changedFiles) => selectE2e({ changedFiles, allScripts: chain })
+  for (const p of [
+    'src/renderer/src/components/canvas/factory/FactoryScene.tsx',
+    'src/renderer/src/lib/factory/layout.ts',
+    'src/renderer/src/styles/factory.css',
+    'src/renderer/src/assets/factory/sample-dark.png',
+    'e2e/factory-floor.mjs',
+  ]) {
+    const r = pick(p)
+    assert.equal(r.mode, 'selected', p)
+    assert.deepEqual(r.scripts.filter((s) => !SMOKE.includes(s)), ['canvas', 'factory-floor'], p)
+  }
+  // The broad canvas rule alone still selects only canvas.
+  assert.deepEqual(pick('src/renderer/src/components/canvas/CanvasPreview.tsx').scripts.filter((s) => !SMOKE.includes(s)), ['canvas'])
+})
+
 test('docs and unit tests alone select nothing (not even the smoke set)', () => {
   for (const files of [
     ['CLAUDE.md'],
@@ -140,6 +159,21 @@ test('bundled reference docs select self-help, other docs do not', () => {
   assert.deepEqual(sel('docs/design/pocket-office.md').scripts.filter((s) => !SMOKE.includes(s)), ['self-help'])
   assert.deepEqual(sel('README.md').scripts.filter((s) => !SMOKE.includes(s)), ['self-help'])
   assert.deepEqual(sel('docs/agent-notes/cli-host.md').scripts, [])
+})
+
+test('the org chart benchmark and the ignore list select no e2e, not even the smoke set', () => {
+  for (const files of [
+    ['scripts/bench-org-chart.mjs'],
+    ['scripts/lib/org-bench/score.mjs', 'scripts/lib/org-bench/scenarios.mjs', 'scripts/lib/org-bench/fixtures/sample-results.json', 'scripts/lib/org-bench/score.test.mjs'],
+    ['.gitignore'],
+  ]) {
+    const r = sel(...files)
+    assert.equal(r.mode, 'selected', files.join())
+    assert.deepEqual(r.scripts, [], files.join())
+  }
+  // package.json (the bench:org script) is still a shared file, and the benchmark's design doc is a bundled doc: self-help only.
+  assert.equal(sel('package.json', 'scripts/bench-org-chart.mjs').mode, 'full')
+  assert.deepEqual(sel('docs/design/org-chart-benchmark.md').scripts.filter((s) => !SMOKE.includes(s)), ['self-help'])
 })
 
 test('docs plus code still gets the smoke set', () => {
@@ -276,6 +310,14 @@ test('the CLI exits non-zero on an empty chain', async () => {
   assert.equal(r.status, 2)
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { 'e2e:free': 'node e2e/a.mjs && echo hi' } }))
   assert.equal(spawnSync(process.execPath, [join(dir, 'scripts', 'e2e-select.mjs'), '--full'], { encoding: 'utf8' }).status, 2)
+})
+
+test('scriptTimeoutMs gives factory-floor more room, keeps the default elsewhere and honours the override', () => {
+  assert.equal(scriptTimeoutMs('layout', {}), SCRIPT_TIMEOUT_MS)
+  assert.ok(scriptTimeoutMs('factory-floor', {}) > SCRIPT_TIMEOUT_MS)
+  assert.equal(scriptTimeoutMs('factory-floor', { E2E_SCRIPT_TIMEOUT_MS: '2000' }), 2000)
+  assert.equal(scriptTimeoutMs('layout', { E2E_SCRIPT_TIMEOUT_MS: '2000' }), 2000)
+  assert.equal(scriptTimeoutMs('layout', { E2E_SCRIPT_TIMEOUT_MS: 'x' }), SCRIPT_TIMEOUT_MS)
 })
 
 test('runScripts keeps going after a failure and lists every failed script', async () => {

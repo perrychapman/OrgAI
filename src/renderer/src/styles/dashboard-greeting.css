@@ -1,0 +1,36 @@
+/* Dashboard greeting: the name popover (components/dashboard/NameControl.tsx). The Briefing itself is dashboard-briefing.css;
+   the old stat tiles, salutation sizes and the footer facts are retired (dashboard-usage-redesign). Tokens only. */
+
+/* The name popover body. */
+.dash-name-panel {
+  width: min(20rem, calc(100vw - var(--space-6)));
+}
+.dash-name-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+.dash-name-label {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.dash-name-hint {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.dash-name-error {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--danger-text);
+}
+.dash-name-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, RunEvent } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, READ_DOCUMENT_TOOL } from '@shared/types'
 import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, offerableByRealPath, type CodexServerLike } from './codex'
 import { CodexRpcError } from './codexAppServer'
 import { folderTrustEntry } from './codexProtocol'
@@ -13,7 +14,7 @@ import { acquireCodexStartLock, codexStartLockKey, codexStartLockState, type Cod
 import { fakeCtx, project, role, runSummary } from './testHelpers'
 import { ROOT_AGENT_ID, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
-import { buildRolePrompt } from './prompts'
+import { buildRolePrompt, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
 import { harnessToolsFor } from './harnessTools'
 import { withRepoLock } from './worktrees'
@@ -669,7 +670,7 @@ describe('CodexAdapter session', () => {
     expect(childStart.developerInstructions).toContain('You are engineer.')
     expect(childStart.sandbox).toBe('workspace-write')
     // A report without reports of its own gets only the every-agent tools: request_permission_rules and the skill tools (outputs belong to the root on a code project, app_reference to roles that spawn).
-    expect((childStart.dynamicTools as { name: string }[]).map((t) => t.name)).toEqual(['request_permission_rules', 'list_skills', 'load_skill'])
+    expect((childStart.dynamicTools as { name: string }[]).map((t) => t.name)).toEqual(['request_permission_rules', 'read_document', 'list_skills', 'load_skill'])
     expect(s.turnStarts('th-2')[0].params.input[0].text).toContain('Build the login form')
     const childId = ctx.events.find((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.handle === 'engineer-1')!.agent.id
     expect(lastAgent(ctx, childId)).toMatchObject({ handle: 'engineer-1', parentId: 'root', spawnToolUseId: 'c-spawn', roleSlug: 'engineer' })
@@ -802,8 +803,33 @@ describe('CodexAdapter session', () => {
     expect('engagementDocument' in vi.mocked(buildRolePrompt).mock.calls.at(-1)![3]!).toBe(false)
   })
 
+  describe('to-dos prompt paragraph', () => {
+    const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
+    const instructionsOf = async (over: Partial<RuntimeContext>): Promise<string[]> => {
+      const { adapter, servers } = setup()
+      session = await adapter.start(ctxFor({ project: project({ path: dir, isolateWriters: false }), autoContinue: false, ...over }))
+      const s = servers[0]!
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+      await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c1', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'x' } })
+      return s.of('thread/start').map((r) => r.params.developerInstructions as string)
+    }
+
+    it('the root thread carries todosText() with ctx.todos, a report thread never does', async () => {
+      const [root, report] = await instructionsOf({ todos })
+      expect(root).toContain(todosText())
+      expect(report).toBeDefined()
+      expect(report).not.toContain(todosText())
+    })
+
+    it('no paragraph without ctx.todos', async () => {
+      const all = await instructionsOf({})
+      expect(all.length).toBeGreaterThan(0)
+      for (const i of all) expect(i).not.toContain(todosText())
+    })
+  })
+
   describe('knowledge retrieval', () => {
-    const BLOCK = 'KNOWN-ITEMS-BLOCK'
+    const BLOCK ='KNOWN-ITEMS-BLOCK'
     const inputText = (r: { params: any }): string => r.params.input.map((i: { text?: string }) => i.text ?? '').join('\n')
     const known = () => vi.fn<NonNullable<RuntimeContext['knowledgeContext']>>((t) => (t.includes('Acme') ? BLOCK : null))
     const engagementCtx = (over: Partial<RuntimeContext> = {}) => ctxFor({ project: project({ path: dir, isolateWriters: false, kind: 'engagement' }), autoContinue: false, ...over })
@@ -972,6 +998,57 @@ describe('CodexAdapter session', () => {
     expect(out.success).toBe(true)
     expect(out.contentItems[0].text).toContain('Engagement context: notes')
     expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('read_document callers carry the role and the working folder (the project folder, no isolation); other tools get no cwd', async () => {
+    const seen: unknown[] = []
+    const other = vi.fn(async (_a: unknown, _c?: unknown) => 'ok')
+    vi.mocked(harnessToolsFor).mockImplementationOnce((c, h) => [
+      ...harnessToolsActual.harnessToolsFor(c, h),
+      { name: READ_DOCUMENT_TOOL, description: 'stub', audience: 'all', inputSchema: z.object({ path: z.string() }), call: async (_a: unknown, caller?: unknown) => (seen.push(caller), 'doc text') },
+      { name: 'engagement_context', description: 'ctx', audience: 'all', inputSchema: z.object({}), call: other }
+    ])
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Look' } })
+    const root = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-r1', namespace: null, tool: READ_DOCUMENT_TOOL, arguments: { path: 'a.xlsx' } })
+    expect(root.contentItems[0].text).toBe('doc text')
+    await s.ask('item/tool/call', { threadId: 'th-2', turnId: 'tu-2', callId: 'c-r2', namespace: null, tool: READ_DOCUMENT_TOOL, arguments: { path: 'a.xlsx' } })
+    expect(seen).toEqual([
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir },
+      { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir }
+    ])
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-o', namespace: null, tool: 'engagement_context', arguments: {} })
+    expect(other.mock.calls[0]![1]).not.toHaveProperty('cwd')
+  })
+
+  it('edit_document callers carry the role and the working folder like read_document', async () => {
+    const seen: { args: unknown; caller: unknown }[] = []
+    vi.mocked(harnessToolsFor).mockImplementationOnce((c, h) => [
+      ...harnessToolsActual.harnessToolsFor(c, h).filter((t) => t.name !== EDIT_DOCUMENT_TOOL),
+      {
+        name: EDIT_DOCUMENT_TOOL,
+        description: 'stub',
+        audience: 'all',
+        inputSchema: z.object({ path: z.string(), operations: z.array(z.unknown()) }),
+        call: async (a: unknown, caller?: unknown) => (seen.push({ args: a, caller }), 'edited')
+      }
+    ])
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Look' } })
+    const ops = [{ op: 'append_markdown', markdown: 'x' }]
+    const root = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-e1', namespace: null, tool: EDIT_DOCUMENT_TOOL, arguments: { path: 'a.docx', operations: ops } })
+    expect(root.contentItems[0].text).toBe('edited')
+    await s.ask('item/tool/call', { threadId: 'th-2', turnId: 'tu-2', callId: 'c-e2', namespace: null, tool: EDIT_DOCUMENT_TOOL, arguments: { path: 'a.docx', operations: ops } })
+    expect(seen).toEqual([
+      { args: { path: 'a.docx', operations: ops }, caller: { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir } },
+      { args: { path: 'a.docx', operations: ops }, caller: { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir } }
+    ])
   })
 
   it('steers the running turn when a message arrives mid-turn, and falls back to a new turn', async () => {
@@ -2017,6 +2094,39 @@ describe('CodexAdapter session', () => {
     expect(usage.models).toHaveLength(1)
     expect(usage.models[0]?.providerCostUsd).toBeUndefined()
     expect(usage).toMatchObject({ turns: 1, toolCalls: 1, retries: 1 })
+  })
+
+  it('emits provider.retry for each retried error (counted, no delay, no provider text) and one ok after the next output', async () => {
+    const { adapter, servers } = setup()
+    const ctx = ctxFor()
+    session = await adapter.start(ctx)
+    const s = servers[0]
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    const retries = () => ctx.events.filter((e) => e.type === 'provider.retry')
+    s.push('error', { threadId: 'th-1', turnId: 'tu-1', willRetry: true, error: { message: 'Reconnecting... 1/5 secret-provider-text' } })
+    s.push('error', { threadId: 'th-1', turnId: 'tu-1', willRetry: true, error: { message: 'Reconnecting... 2/5' } })
+    expect(retries()).toEqual([
+      { type: 'provider.retry', runId: ctx.run.id, attempt: 1 },
+      { type: 'provider.retry', runId: ctx.run.id, attempt: 2 }
+    ])
+    expect(JSON.stringify(retries())).not.toContain('secret-provider-text')
+    // The retried call answers: one ok with the last attempt, then nothing more for later output.
+    s.push('item/completed', { threadId: 'th-1', turnId: 'tu-1', item: { type: 'agentMessage', id: 'm1', text: 'Hello', phase: 'final_answer' } })
+    s.push('item/completed', { threadId: 'th-1', turnId: 'tu-1', item: { type: 'agentMessage', id: 'm2', text: 'More', phase: 'final_answer' } })
+    expect(retries().slice(2)).toEqual([{ type: 'provider.retry', runId: ctx.run.id, attempt: 2, ok: true }])
+    // A later streak starts again at 1.
+    s.push('error', { threadId: 'th-1', turnId: 'tu-1', willRetry: true, error: { message: 'again' } })
+    expect(retries().at(-1)).toEqual({ type: 'provider.retry', runId: ctx.run.id, attempt: 1 })
+  })
+
+  it('emits no provider.retry for an error that is not retried', async () => {
+    const { adapter, servers } = setup()
+    const ctx = ctxFor()
+    session = await adapter.start(ctx)
+    const s = servers[0]
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    s.push('error', { threadId: 'th-1', turnId: 'tu-1', willRetry: false, error: { message: 'boom' } })
+    expect(ctx.events.some((e) => e.type === 'provider.retry')).toBe(false)
   })
 
   it('pauses on a usage limit and ends the session after the failed turn', async () => {

@@ -32,7 +32,7 @@ const CODE: ProjectKindCopy = {
   architectureTitle: 'Approve architecture proposal',
   architectureApplyNote: 'Approving writes .orgai/ARCHITECTURE.md into the working directory and references it from CLAUDE.md.',
   settingsApplyNote: 'Approving updates the project settings and brief, and saves any allowed commands to .claude/settings.local.json.',
-  setupLead: 'The Architect scans the repository, reads the code, and proposes an architecture document, an org chart that fits the work already done, and run settings. You approve each one.'
+  setupLead: 'The Architect reads the code and proposes an architecture, an org chart and run settings. You approve each one.'
 }
 
 const ENGAGEMENT: ProjectKindCopy = {
@@ -72,5 +72,5 @@ export function projectNoun(kind: ProjectKind): 'engagement' | 'project' {
 /** The "give the lead a task" line of an engagement's new-run page; null for code (the page keeps its own words). */
 export function newRunLead(kind: ProjectKind, rootName: string): string | null {
   if (kind !== 'engagement') return null
-  return `Give ${rootName} a task. It plans the work and hands parts to the team. Each team member appears here when they start.`
+  return `Give ${rootName} a task. It plans the work and hands parts to the team.`
 }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { TeamReview } from '@shared/types'
-import { normalizeReview, readReview, removeReview, REVIEW_MAX_ROLE_IDS, reviewFile, reviewSummary, writeReview } from './reviewStore'
+import { normalizeReview, publicReview, readReview, removeReview, REVIEW_MAX_ROLE_IDS, REVIEW_MAX_SEEN_EVIDENCE, reviewFile, reviewSummary, writeReview, type StoredReview } from './reviewStore'
 
 let dir: string
 beforeEach(() => {
@@ -126,6 +126,40 @@ describe('normalizeReview field by field (review L1)', () => {
   })
 })
 
+describe('modelSeen (main-only, what the last successful model step saw)', () => {
+  const hash = 'a'.repeat(64)
+  const evId = (n: number): string => `ev-${n.toString(16).padStart(16, '0')}`
+  it('is read back when well formed and dropped when the hash is not 64 hex characters', () => {
+    const ok = normalizeReview({ ...review(), modelSeen: { hash, evidence: [{ id: evId(1), count: 2 }], extra: 1 } }, 'p1')!
+    expect(ok.modelSeen).toEqual({ hash, evidence: [{ id: evId(1), count: 2 }] })
+    for (const bad of ['', 'a'.repeat(63), 'A'.repeat(64), `${'a'.repeat(63)}g`, 5, null, { hash }, [hash]]) {
+      expect(normalizeReview({ ...review(), modelSeen: { hash: bad, evidence: [] } }, 'p1')!.modelSeen).toBeUndefined()
+    }
+    expect(normalizeReview({ ...review(), modelSeen: 'x' }, 'p1')!.modelSeen).toBeUndefined()
+    expect(normalizeReview({ ...review(), modelSeen: [] }, 'p1')!.modelSeen).toBeUndefined()
+  })
+  it('drops malformed evidence entries, floors counts and caps the list', () => {
+    const many = Array.from({ length: REVIEW_MAX_SEEN_EVIDENCE + 30 }, (_, i) => ({ id: evId(i), count: 1 }))
+    const bad = ['a', 'ev-1', 'EV-0000000000000001', 'ev-000000000000000g', 'ev-00000000000000001', ' ev-0000000000000001']
+    const n = normalizeReview({ ...review(), modelSeen: { hash, evidence: [{ id: evId(255), count: 2.9 }, ...bad.map((id) => ({ id, count: 1 })), { id: 5, count: 1 }, { id: evId(2), count: -1 }, { id: evId(3), count: 'x' }, null, 'junk', { id: 'x'.repeat(65), count: 1 }, ...many] } }, 'p1')!
+    expect(n.modelSeen!.evidence[0]).toEqual({ id: evId(255), count: 2 })
+    expect(n.modelSeen!.evidence.some((e) => bad.includes(e.id))).toBe(false)
+    expect(n.modelSeen!.evidence.length).toBeLessThanOrEqual(REVIEW_MAX_SEEN_EVIDENCE)
+    expect(normalizeReview({ ...review(), modelSeen: { hash, evidence: 'no' } }, 'p1')!.modelSeen).toBeUndefined()
+  })
+  it('a review stored before the field existed loads without it', () => {
+    expect(normalizeReview(review({ modelInput: 'proactive' }), 'p1')).toMatchObject({ modelInput: 'proactive' })
+    expect(normalizeReview(review(), 'p1')).not.toHaveProperty('modelSeen')
+  })
+  it('round-trips through the file and publicReview removes it', () => {
+    const stored: StoredReview = { ...review(), modelSeen: { hash, evidence: [] } }
+    expect(writeReview(dir, stored)).toBe(true)
+    expect(readReview(dir, 'p1')!.modelSeen).toEqual({ hash, evidence: [] })
+    expect(publicReview(readReview(dir, 'p1')!)).not.toHaveProperty('modelSeen')
+    expect(publicReview(stored).projectId).toBe('p1')
+  })
+})
+
 describe('persistence', () => {
   it('round-trips and removes', () => {
     expect(readReview(dir, 'p1')).toBeNull()
@@ -168,5 +202,43 @@ describe('normalizeReview dismissals', () => {
       { candidateId: 'cap-1', fingerprint: 'f', at: 'a', name: 'code-review', kind: 'skill' },
       { candidateId: 'cap-2', fingerprint: 'f', at: 'a', name: 'kept', kind: 'mcp' }
     ])
+  })
+})
+
+describe('normalizeReview re-redacts stored evidence (old files)', () => {
+  const ev = (id: string, summary: string) => ({ id, kind: 'ruleRequest' as const, runIds: ['r1'], summary, count: 2, lastSeenAt: '2026-01-01T00:00:00.000Z' })
+  const hex = (n: number): string => `ev-${n.toString(16).padStart(16, '0')}`
+
+  it('removes a password flag, URL userinfo and an Authorization header from a review saved before the rules existed', () => {
+    const old = review({
+      evidence: [
+        ev(hex(1), 'Dev asked for Bash(mysql --password hunter2 -h db).'),
+        ev(hex(2), 'Dev looked for a connection (https://u:p4ss@host.example/x).'),
+        ev(hex(3), 'Dev asked for Bash(curl -H "Authorization: Bearer abcDEF123456789xyz" https://h/x).')
+      ]
+    })
+    const n = normalizeReview(JSON.parse(JSON.stringify(old)), 'p1')!
+    const text = JSON.stringify(n.evidence)
+    for (const secret of ['hunter2', 'u:p4ss', 'p4ss@', 'abcDEF123456789xyz']) expect(text).not.toContain(secret)
+    expect(n.evidence.map((e) => e.id)).toEqual([hex(1), hex(2), hex(3)])
+    expect(n.evidence[0]!.count).toBe(2)
+  })
+
+  it('is idempotent, and a clean review loads unchanged (ids and modelSeen untouched)', () => {
+    const seen = { hash: 'a'.repeat(64), evidence: [{ id: hex(1), count: 2 }] }
+    const clean = review({ evidence: [ev(hex(1), 'Dev asked for permission rules: Read(~/x).'), ev(hex(2), 'The same correction came up in 3 runs.')] })
+    const stored = { ...clean, modelSeen: seen }
+    const once = normalizeReview(JSON.parse(JSON.stringify(stored)), 'p1')!
+    expect(once.evidence).toEqual(clean.evidence)
+    expect(once.modelSeen).toEqual(seen)
+    const dirty = review({ evidence: [ev(hex(1), 'x --password hunter2 https://u:p@host/x Authorization: Bearer abc123def456ghi')] })
+    const a = normalizeReview(JSON.parse(JSON.stringify(dirty)), 'p1')!
+    const b = normalizeReview(JSON.parse(JSON.stringify(a)), 'p1')!
+    expect(b).toEqual(a)
+  })
+
+  it('drops a non-object evidence entry', () => {
+    const bad = { ...review(), evidence: [null, 5, ev(hex(1), 'ok')] }
+    expect(normalizeReview(bad, 'p1')!.evidence).toHaveLength(1)
   })
 })

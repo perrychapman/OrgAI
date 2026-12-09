@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PermissionMode, Project, ProviderModel } from '@shared/types'
 import { PERMISSION_MODES } from '@shared/types'
-import { applyPermissionModePatch, metaPermissionMode as metaMode, modeInForce, modeInForceLabel, permissionModeEventPatch, sessionEditsAccepted } from './runSettings'
+import { PLANNING_HELP, PLANNING_LABEL, planningChipLabel, planningToSend, showsPlanningChoice, applyPermissionModePatch, metaPermissionMode as metaMode, modeInForce, modeInForceLabel, permissionModeEventPatch, sessionEditsAccepted } from './runSettings'
 import {
   EFFORT_LABEL,
   defaultRunEffort,
@@ -197,7 +197,7 @@ describe('live composer row', () => {
   it('says roles set to inherit follow the lead on team model help', () => {
     expect(MODEL_HELP_TEAM).toContain('Roles set to inherit follow it')
     expect(LIVE_MODEL_HELP_TEAM).toContain('Roles set to inherit follow it')
-    expect(LIVE_MODEL_HELP_ASSISTANT).toBe('Applies to this conversation’s lead agent.')
+    expect(LIVE_MODEL_HELP_ASSISTANT).toBe('Applies to the lead agent.')
   })
 })
 
@@ -303,9 +303,41 @@ describe('run.permissionMode events and the session accept-edits grant', () => {
     expect(sessionEditsAccepted(run)).toBe(true)
     expect(modeInForce(run, 'default')).toBe('acceptEdits')
     expect(modeInForce(run, 'auto')).toBe('auto')
-    expect(modeInForceLabel(run, 'default')).toBe('Ask for everything risky · edits accepted this session')
-    expect(modeInForceLabel({}, 'default')).toBe('Ask for everything risky')
+    expect(modeInForceLabel(run, 'default')).toBe('Ask before risky actions · edits accepted this session')
+    expect(modeInForceLabel({}, 'default')).toBe('Ask before risky actions')
     expect(metaMode(run, { permissionMode: 'default' })).toBe('default')
     expect(metaMode({ kind: 'work', permissionMode: 'default' }, { permissionMode: 'default' })).toBeNull()
+  })
+})
+
+describe('planning choice', () => {
+  it('uses plain words that never say plan mode', () => {
+    expect(PLANNING_LABEL).toEqual({ quick: 'Quick plan', thorough: 'Plan first', approve: 'Plan first, then ask me' })
+    for (const m of ['quick', 'thorough', 'approve'] as const) {
+      expect(PLANNING_HELP[m].length).toBeGreaterThan(10)
+      expect(`${PLANNING_LABEL[m]} ${PLANNING_HELP[m]}`).not.toMatch(/plan only|plan mode/i)
+    }
+    // Say what is enforced (team members wait for approval) and what is only asked (the lead reads first).
+    expect(PLANNING_HELP.thorough).toBe('The lead is asked to read the project first and write a detailed plan.')
+    expect(PLANNING_HELP.approve).toBe('The lead is asked to only read until you approve its plan. Team members cannot start before that.')
+    expect(PLANNING_HELP.thorough).not.toMatch(/before any change/i)
+    expect(PLANNING_HELP.approve).not.toMatch(/waits? for your approval/i)
+  })
+  it('shows only for a team work run', () => {
+    expect(showsPlanningChoice({ ask: false, canChooseMode: true })).toBe(true)
+    expect(showsPlanningChoice({ ask: true, canChooseMode: true })).toBe(false)
+    expect(showsPlanningChoice({ ask: false, canChooseMode: false })).toBe(false)
+  })
+  it('sends nothing for quick or a hidden control', () => {
+    expect(planningToSend('quick', true)).toEqual({})
+    expect(planningToSend('thorough', false)).toEqual({})
+    expect(planningToSend('thorough', true)).toEqual({ planning: 'thorough' })
+    expect(planningToSend('approve', true)).toEqual({ planning: 'approve' })
+  })
+  it('labels the RunMeta chip only for the planned choices', () => {
+    expect(planningChipLabel(undefined)).toBeNull()
+    expect(planningChipLabel('quick')).toBeNull()
+    expect(planningChipLabel('thorough')).toBe('Plan first')
+    expect(planningChipLabel('approve')).toBe('Plan first, approval')
   })
 })

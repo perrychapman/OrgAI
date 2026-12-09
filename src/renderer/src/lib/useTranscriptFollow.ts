@@ -266,12 +266,27 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts.resetKey])
 
-  // New content at the end; rows may have been added or removed, so the observed children are synced first.
+  // New content at the end; rows may have been added or removed, so the observed children are synced first. The follow
+  // itself runs once per frame (docs/design/perf-benchmark-renderer.md F1): reading the list's size right after a commit
+  // forced a whole layout on every streamed event (about 40 percent of the renderer's time in a long run). A frame callback
+  // runs before that frame's style, layout and paint, so the list still moves in the same frame its content appears.
+  const contentFrame = useRef(0)
   useLayoutEffect(() => {
     rendered.current.observe?.()
-    onContent()
+    if (contentFrame.current) return
+    contentFrame.current = requestAnimationFrame(() => {
+      contentFrame.current = 0
+      onContent()
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts.contentKey])
+  useLayoutEffect(
+    () => () => {
+      if (contentFrame.current) cancelAnimationFrame(contentFrame.current)
+      contentFrame.current = 0
+    },
+    []
+  )
 
   const jumpToEnd = useCallback((): void => {
     const st = s.current

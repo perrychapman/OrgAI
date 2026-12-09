@@ -23,7 +23,7 @@ describe('cliCommandView', () => {
     expect(cliCommandView({ ...base, state: 'npm', path: '/x/orgai' }).removeByHand).toBeUndefined()
   })
   it('blocks Install without npm and hides a hostile version', () => {
-    expect(cliCommandView({ ...base, npmFound: false }).installBlockedReason).toMatch(/npm was not found/)
+    expect(cliCommandView({ ...base, npmFound: false }).installBlockedReason).toMatch(/npm not found/)
     expect(cliCommandView({ ...base, state: 'npm', version: 'x y‮' }).line).toBe('Installed (npm)')
   })
 })

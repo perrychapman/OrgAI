@@ -17,13 +17,14 @@ import { clearCountsLine } from '../../lib/knowledge'
 import { MAINTENANCE_ENGAGEMENT_LINE } from '../../lib/settingsCopy'
 import { useOrgChange } from '../team/useOrgChange'
 import { SettingsGroup, SettingsSection } from './SettingsSection'
+import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 
 /** The Maintenance notice after knowledge:clear (docs/design/knowledge.md section 9). */
 export const KNOWLEDGE_CLEARED_NOTICE = 'Cleared everything the team recorded.'
 
 /** The engagement danger-zone text; "what the team recorded" names the knowledge graph. */
 export const ENGAGEMENT_DANGER_TEXT =
-  'Deletes everything OrgAI keeps for this engagement: the plan, context notes, what the team recorded, saved permission rules, run history and costs, and saved service values for it. Files in the working folder and in reference folders are not touched.'
+  'Deletes everything OrgAI keeps for this engagement: the plan, context notes, what the team recorded, permission rules, run history and costs, and saved service values. Files in the working and reference folders are not touched.'
 
 /** Leftover report branches, the org chart and setup review, and (in a danger zone at the foot) removing OrgAI's files. */
 export function MaintenanceSection({ project }: { project: Project }): ReactElement {
@@ -87,7 +88,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       confirmTestId: 'knowledge-clear-confirm'
     })
     if (!ok) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=knowledge-clear]')?.focus())
+      focusLaterUnlessMoved(() => document.querySelector<HTMLElement>('[data-testid=knowledge-clear]'))
       return
     }
     setBusy('knowledge-clear')
@@ -99,7 +100,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       setNoticeFocus((n) => n + 1)
     } catch (e) {
       setNotice({ ok: false, message: cleanIpcError(e) })
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=knowledge-clear]')?.focus())
+      focusLaterUnlessMoved(() => document.querySelector<HTMLElement>('[data-testid=knowledge-clear]'))
     } finally {
       setBusy(null)
     }
@@ -160,6 +161,48 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
     if (ok) await act(w.branch, () => window.orgai.maintenance.discardWorktree({ projectId: project.id, branch: w.branch }))
   }
 
+  // Delete branch is never offered for the checked-out or the default / main branch (main refuses them too). Until git
+  // says which those are, it is not offered at all.
+  const [protectedBranches, setProtectedBranches] = useState<Set<string> | null>(null)
+  useEffect(() => {
+    let live = true
+    setProtectedBranches(null)
+    window.orgai.gitInfo
+      .summary(project.id)
+      .then((g) => live && setProtectedBranches(g ? new Set([g.branch, g.defaultBranch, project.mainBranch].filter((b): b is string => !!b)) : null))
+      .catch(() => live && setProtectedBranches(null))
+    return () => {
+      live = false
+    }
+  }, [project.id, project.mainBranch, worktrees])
+  const deleting = useRef(false)
+  const deleteBranch = async (w: PendingWorktree): Promise<void> => {
+    if (deleting.current) return
+    deleting.current = true
+    try {
+      const ok = await confirm({
+        title: `Delete the branch ${w.branch}?`,
+        body: (
+          <>
+            <p data-testid="delete-branch-body">
+              This deletes the branch <code>{w.branch}</code>
+              {w.exists ? ' and its finished copy' : ''}. Its {w.commitsAhead} commit{w.commitsAhead === 1 ? '' : 's'} not merged into main
+              {w.uncommittedFiles > 0 ? ` and ${w.uncommittedFiles} uncommitted file${w.uncommittedFiles === 1 ? '' : 's'}` : ''} are lost. This cannot be undone.
+            </p>
+          </>
+        ),
+        confirmLabel: 'Delete branch',
+        cancelLabel: 'Keep branch',
+        danger: true,
+        confirmTestId: 'delete-branch-confirm'
+      })
+      if (!ok) return
+      await act(w.branch, () => window.orgai.maintenanceExtra.deleteBranch({ projectId: project.id, branch: w.branch }))
+    } finally {
+      deleting.current = false
+    }
+  }
+
   const uninstall = async (): Promise<void> => {
     const ok = await confirm({
       title: 'Remove OrgAI files from this repository?',
@@ -179,10 +222,10 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
     const out = await forget(project, openRuns)
     setBusy(null)
     if (out.status === 'cancelled') {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=forget-engagement]')?.focus())
+      focusLaterUnlessMoved(() => document.querySelector<HTMLElement>('[data-testid=forget-engagement]'))
     } else if (out.status === 'error') {
       setForgetError(out.message)
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=forget-engagement]')?.focus())
+      focusLaterUnlessMoved(() => document.querySelector<HTMLElement>('[data-testid=forget-engagement]'))
     }
     else {
       // Done: the store already left this project for the Dashboard, where the notice shows (its Banner is the live region).
@@ -193,11 +236,11 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
   }
 
   return (
-    <SettingsSection id="settings-section-maintenance" title="Maintenance">
+    <SettingsSection id="settings-section-maintenance" title={engagement ? 'Maintenance' : 'Branches'}>
       {engagement && (
         <p className="settings-card-note" data-testid="maintenance-engagement-line">
           {isolating
-            ? 'OrgAI keeps its notes for this engagement in its own data folder. Because separate git copies are on, it adds them and a .git/info/exclude line in the working folder.'
+            ? 'OrgAI keeps its notes for this engagement in its own data folder. Separate git copies are on, so it adds them and a .git/info/exclude line in the working folder.'
             : MAINTENANCE_ENGAGEMENT_LINE}
         </p>
       )}
@@ -244,6 +287,11 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
                     <Button variant="danger" size="sm" disabled={busy !== null} onClick={() => void discard(w)}>
                       Discard
                     </Button>
+                    {protectedBranches !== null && !protectedBranches.has(w.branch) && (
+                      <Button variant="danger" size="sm" disabled={busy !== null} testId="delete-branch" onClick={() => void deleteBranch(w)}>
+                        Delete branch…
+                      </Button>
+                    )}
                     <Button variant="ghost" size="sm" disabled={diff === 'loading'} onClick={() => void toggleDiff(w.branch)}>
                       {diff === 'loading' ? 'Loading…' : diff ? 'Hide diff' : 'View diff'}
                     </Button>
@@ -259,11 +307,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
             <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy !== null}>
               Refresh
             </Button>
-            <span className="hint">Left by conflicts or interrupted runs.</span>
-            <details className="setting-row-more">
-              <summary>Learn more</summary>
-              <div className="setting-row-more-body">Merging commits any leftovers first. Conflicts are reported and the branch is kept.</div>
-            </details>
+            <span className="hint">Left by conflicts or interrupted runs. Merging commits leftovers first; conflicts keep the branch.</span>
           </div>
         )}
       </div>}
@@ -271,13 +315,9 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       <SettingsCard>
         <SettingRow
           title="Org chart and setup"
-          description={`The Architect reviews the ${engagement ? 'engagement' : 'code'}, the org chart and the settings${
-            project.setup?.architecturePath ? `, and the ${engagement ? 'plan' : 'architecture document'}` : ''
-          }, then proposes changes for you to approve. It opens as an org change session on Live.${
-            project.setup?.architecturePath
-              ? project.setup.architectureUpdatedAt
-                ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
-                : ` The ${engagement ? 'plan' : 'architecture document'} has not been edited by agents since setup.`
+          description={`The Architect proposes changes for you to approve.${
+            project.setup?.architecturePath && project.setup.architectureUpdatedAt
+              ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
               : ''
           }`}
           control={

@@ -1,8 +1,31 @@
 import { app, BrowserWindow, Notification } from 'electron'
-import type { FocusRunTarget, RunEvent, RunKind, RunPlan } from '@shared/types'
+import type { AppSettings, FocusRunTarget, RunEvent, RunKind, RunPlan } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES, IPC, QUICK_PROJECT_ID } from '@shared/types'
 import { pickFocusWindow } from './windowScope'
 import { APP_USER_MODEL_ID } from './appIdentity'
+
+/**
+ * What a notification is about, for the per-event settings: 'approvals' (permission, rules, MCP install requests),
+ * 'questions' (a question, proposal or review, a plan that blocked), 'turnEnded' (a turn waiting for the user),
+ * 'usageLimit' (a usage-limit pause), 'runFinished' (a run that finished, a plan that completed), 'runFailed' and
+ * 'scheduleFindings' (Schedules notices: a start that failed, a schedule paused or stopped).
+ */
+export type NotifyCategory = 'approvals' | 'questions' | 'turnEnded' | 'usageLimit' | 'runFinished' | 'runFailed' | 'scheduleFindings'
+
+const CATEGORY_FIELD: Record<NotifyCategory, keyof AppSettings> = {
+  approvals: 'notifyApprovals',
+  questions: 'notifyQuestions',
+  turnEnded: 'notifyTurnEnded',
+  usageLimit: 'notifyUsageLimit',
+  runFinished: 'notifyRunFinished',
+  runFailed: 'notifyRunFailed',
+  scheduleFindings: 'notifyScheduleFindings'
+}
+
+/** Whether a category's switch is on in the settings; a missing field counts as on. */
+export function notifyCategoryEnabled(settings: Partial<AppSettings>, category: NotifyCategory): boolean {
+  return settings[CATEGORY_FIELD[category]] !== false
+}
 
 /** What the notifier knows about a run. */
 export interface NotifierRun {
@@ -27,8 +50,23 @@ export interface NotifierDeps {
    * and a save takes effect at once.
    */
   enabled(): boolean
+  /**
+   * Per-event switches under the master one (AppSettings.notifyApprovals ... notifyScheduleFindings; see notifyCategoryEnabled),
+   * read at every decision. Missing = every category on (settings saved before the fields existed).
+   */
+  categoryEnabled?(category: NotifyCategory): boolean
   /** Absolute PNG path for Linux notifications; never used on Windows or macOS. */
   iconPath?(): string | undefined
+  /**
+   * Test plumbing (ORGAI_QUIET=1, quietMode.ts), fixed at process start: no OS notification is shown, no taskbar flash, no
+   * Dock bounce. Every decision before that last step is made as usual.
+   */
+  quiet?: boolean
+  /**
+   * Bring a window forward after a notification click (index.ts passes `showWindow`, which decides the show mode: a hidden
+   * test window is never activated). Missing = restore, show and focus directly.
+   */
+  reveal?(win: BrowserWindow): void
 }
 
 /**
@@ -89,14 +127,14 @@ export class Notifier {
     if (!body || !run) return
     if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())) return
 
-    if (isRequest && process.platform === 'win32') {
+    if (isRequest && process.platform === 'win32' && !this.deps.quiet) {
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.flashFrame(true)
     }
     // macOS: bounce the Dock icon until the user returns (no-op when the app is frontmost, which we ruled out above).
-    if (isRequest && process.platform === 'darwin') app.dock?.bounce('critical')
+    if (isRequest && process.platform === 'darwin' && !this.deps.quiet) app.dock?.bounce('critical')
     // macOS shows notifications only after the user allows them (System Settings > Notifications > OrgAI). An
     // unsigned or ad-hoc build may be listed under Electron or not at all; a signed build is reliable.
-    if (!this.deps.enabled() || !Notification.isSupported()) return
+    if (!this.deps.enabled() || !this.categoryOn(this.categoryOf(event, isRequest)) || !Notification.isSupported()) return
 
     const notification = new Notification({
       title: this.deps.projectName(run.projectId) ?? 'OrgAI',
@@ -113,6 +151,7 @@ export class Notifier {
       this.focus(target)
     })
     notification.on('close', release)
+    if (this.deps.quiet) return
     this.alive.add(notification)
     notification.show()
   }
@@ -122,8 +161,9 @@ export class Notifier {
    * project). OrgAI-written text only. Honours AppSettings.notifications; shown whether or not a window is focused,
    * since nobody was there when it happened. A click focuses the run when one is named, else the main window.
    */
-  notice(input: { title: string; body: string; target?: FocusRunTarget }): void {
-    if (!this.deps.enabled() || !Notification.isSupported()) return
+  notice(input: { title: string; body: string; target?: FocusRunTarget; category?: NotifyCategory }): void {
+    // Every caller today is Schedules, so a notice without a category counts as 'scheduleFindings'.
+    if (!this.deps.enabled() || !this.categoryOn(input.category ?? 'scheduleFindings') || !Notification.isSupported()) return
     const notification = new Notification({ title: input.title.slice(0, 120), body: input.body.slice(0, 240), urgency: 'normal', ...this.iconOption() })
     const release = (): void => {
       this.alive.delete(notification)
@@ -133,16 +173,30 @@ export class Notifier {
       if (input.target) this.focus(input.target)
       else {
         const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
-        if (win) {
-          if (win.isMinimized()) win.restore()
-          win.show()
-          win.focus()
-        }
+        if (win) this.reveal(win)
       }
     })
     notification.on('close', release)
+    if (this.deps.quiet) return
     this.alive.add(notification)
     notification.show()
+  }
+
+  private categoryOn(category: NotifyCategory): boolean {
+    return this.deps.categoryEnabled ? this.deps.categoryEnabled(category) : true
+  }
+
+  /** Which per-event switch a run event's notification falls under. */
+  private categoryOf(event: RunEvent, isRequest: boolean): NotifyCategory {
+    if (event.type === 'permission.request' || event.type === 'rules.request' || event.type === 'mcpInstall.request') return 'approvals'
+    if (isRequest) return 'questions' // question, proposal, merge, a blocked plan and any future *.request
+    if (event.type === 'plan.updated') return 'runFinished'
+    if (event.type === 'run.status') {
+      if (event.status === 'finished') return 'runFinished'
+      if (event.status === 'error') return 'runFailed'
+      if (event.status === 'paused') return 'usageLimit'
+    }
+    return 'turnEnded'
   }
 
   private lookup(runId: string): NotifierRun | undefined {
@@ -218,10 +272,18 @@ export class Notifier {
       target
     )
     if (!win) return
+    this.reveal(win)
+    if (process.platform === 'win32') win.flashFrame(false)
+    win.webContents.send(IPC.appFocusRun, target)
+  }
+
+  private reveal(win: BrowserWindow): void {
+    if (this.deps.reveal) {
+      this.deps.reveal(win)
+      return
+    }
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
-    if (process.platform === 'win32') win.flashFrame(false)
-    win.webContents.send(IPC.appFocusRun, target)
   }
 }

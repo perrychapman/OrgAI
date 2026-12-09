@@ -26,6 +26,21 @@ export interface DiffRole {
   responsibilities?: readonly string[]
   /** The tier behind `model` (Role.tier); remaps follow it, so a change the model line does not show is diffed too. */
   tier?: string
+  /** Role.effort. Compared whenever either side is a full role: a missing one reads as none. */
+  effort?: string
+  /** Role.staffing: mode and bounds. */
+  staffing?: { mode?: string; minTier?: string; maxEffort?: string }
+  /** Role.connection: the provider connection the role runs on; missing = the project's. */
+  connection?: string
+}
+
+/**
+ * The roles an org chart card diffs against. A work run that takes roster changes live records its own view of
+ * its roles (`runBaseline`) when the card is created; that is what approval changes, so it wins over the stored
+ * project. An empty array counts as present (a run with no roles); only an absent baseline falls back.
+ */
+export function orgDiffBase<R extends DiffRole>(payload: { runBaseline?: readonly R[] }, stored: readonly R[]): readonly R[] {
+  return payload.runBaseline ?? stored
 }
 
 export interface FieldChange {
@@ -95,6 +110,12 @@ function keyOf(r: DiffRole): string {
   return r.slug || r.id
 }
 
+function staffingLabel(s: DiffRole['staffing']): string {
+  if (!s || !s.mode) return NONE
+  const bounds = [s.minTier ? `from ${tierLabel(s.minTier)}` : '', s.maxEffort ? `up to ${s.maxEffort} effort` : ''].filter(Boolean)
+  return bounds.length > 0 ? `${s.mode} (${bounds.join(', ')})` : s.mode
+}
+
 function sortedList(v: readonly string[] | undefined): string {
   return v && v.length > 0 ? [...v].sort().join(', ') : NONE
 }
@@ -108,7 +129,20 @@ function parentName(r: DiffRole, byId: Map<string, DiffRole>): string {
 function spawnNames(r: DiffRole, byId: Map<string, DiffRole>): string {
   if (!r.canSpawn) return 'cannot spawn'
   const names = (r.spawnable ?? []).map((id) => byId.get(id)?.name ?? id).sort()
-  return names.length > 0 ? names.join(', ') : 'any'
+  return names.length > 0 ? names.join(', ') : 'none listed'
+}
+
+/** The lines an added role's row shows for what it may start and must delegate to, named against the proposed chart. */
+export function addedRoleLines(role: DiffRole, all: readonly DiffRole[]): string[] {
+  const byId = new Map<string, DiffRole>(all.map((r) => [r.id, r]))
+  const lines: string[] = []
+  if (role.canSpawn || (role.spawnable?.length ?? 0) > 0) {
+    lines.push(role.canSpawn ? `spawns: ${spawnNames(role, byId)}` : 'spawns: cannot spawn (the listed roles are ignored)')
+  }
+  if ((role.requiredReports?.length ?? 0) > 0) {
+    lines.push(`must delegate to: ${sortedList((role.requiredReports ?? []).map((id) => byId.get(id)?.name ?? id))}`)
+  }
+  return lines
 }
 
 function fieldChanges(before: DiffRole, after: DiffRole, cur: Map<string, DiffRole>, prop: Map<string, DiffRole>): FieldChange[] {
@@ -126,6 +160,14 @@ function fieldChanges(before: DiffRole, after: DiffRole, cur: Map<string, DiffRo
   const tierFrom = tierLabel(effectiveTier(before))
   const tierTo = tierLabel(effectiveTier(after))
   if (tierFrom !== tierTo && !(modelDisplay(before.model) === tierFrom && modelDisplay(after.model) === tierTo)) push('tier', 'tier', tierFrom, tierTo)
+  else if (tierFrom === tierTo && (before.tier === undefined) !== (after.tier === undefined)) {
+    // Same tier on both sides, but a concrete model without a tier is staffed as fixed and a tier makes it automatic.
+    const fixedLabel = (r: DiffRole): string => (r.tier === undefined && settingTier(r.model) === undefined ? `${NONE} (fixed)` : tierLabel(effectiveTier(r)))
+    push('tier', 'tier', fixedLabel(before), fixedLabel(after))
+  }
+  push('effort', 'effort', before.effort ?? NONE, after.effort ?? NONE)
+  push('staffing', 'staffing', staffingLabel(before.staffing), staffingLabel(after.staffing))
+  push('connection', 'connection', before.connection || 'project default', after.connection || 'project default')
   push('reportsTo', 'reports to', parentName(before, cur), parentName(after, prop))
   // A field the proposal leaves out (undefined) is not a change: only what it states is compared.
   if (after.description !== undefined) push('description', 'description', before.description ?? '', after.description)
@@ -188,24 +230,31 @@ function withPrompt<R extends DiffRole>(c: ChangedRole<R>): ChangedRole<R> {
 export function diffOrgChart<R extends DiffRole>(current: readonly DiffRole[], proposed: readonly R[]): OrgDiff<R> {
   const curById = new Map(current.map((r) => [r.id, r]))
   const propById = new Map<string, DiffRole>(proposed.map((r) => [r.id, r]))
-  const curByKey = new Map(current.map((r) => [keyOf(r), r]))
-  const seen = new Set<string>()
+  const propIds = new Set(proposed.map((r) => r.id))
+  const seen = new Set<DiffRole>()
   const added: R[] = []
   const changed: ChangedRole<R>[] = []
   const unchanged: R[] = []
+  // Third review L-1: a role is matched by id when both sides have it under the same slug, so two roles sharing a slug (a
+  // live run's kept slug and a waiting role) pair with their own rows; otherwise by slug, never with a current role whose
+  // id another proposed role carries (that role is someone else, e.g. renamed away from this slug).
+  const match = (role: R): DiffRole | undefined => {
+    const byId = curById.get(role.id)
+    if (byId && keyOf(byId) === keyOf(role) && !seen.has(byId)) return byId
+    return current.find((c) => !seen.has(c) && keyOf(c) === keyOf(role) && !(c.id !== role.id && propIds.has(c.id)))
+  }
   for (const role of proposed) {
-    const key = keyOf(role)
-    const before = curByKey.get(key)
+    const before = match(role)
     if (!before) {
       added.push(role)
       continue
     }
-    seen.add(key)
+    seen.add(before)
     const changes = fieldChanges(before, role, curById, propById)
     if (changes.length > 0) changed.push(withPrompt({ role, before, changes }))
     else unchanged.push(role)
   }
-  let removed = current.filter((r) => !seen.has(keyOf(r)))
+  let removed = current.filter((r) => !seen.has(r))
   // A rename that also changes the slug looks like one removed plus one added role. Pair the most alike ones.
   const pairs: { r: DiffRole; a: R; score: number }[] = []
   for (const r of removed) for (const a of added) pairs.push({ r, a, score: nameSimilarity(r.name, a.name) })

@@ -43,7 +43,15 @@ Chat (`assistant-start-quick`):
 - EmptyState "Chat with an assistant" / "Ask a question or hand over a task. Nothing becomes a project unless you save it."
 - The `Composer` (placeholder "Describe the task", primary "Start", image attachments as today). Submit calls
   `startQuick` and opens the run.
-- "Work in a folder" row (`chat-folder`): the folder name or "No folder (a scratch area)", Browse
+- Layout (2026-11-30): a general chat first: intro, example chips, then the composer. Below the composer sits a quiet
+  options area: the `chat-summary` trust line with "Change in App settings", the Team disclosure and the edits switch,
+  and a collapsed-by-default "Work in a folder instead" toggle (`chat-folder-toggle`, a link-style button with
+  `aria-expanded` / `aria-controls`). With no folder the chat uses a scratch area and nothing asks for a folder. The
+  disclosure opens on click (focus moves to the path field) and stays open, with the toggle inert, while a folder is
+  typed or an error shows, so a chosen folder is never hidden; Clear keeps focus in the field. Checked by
+  `e2e/assistants.mjs` (collapsed on load, toggle opens and closes, a typed folder keeps it open, scratch summary
+  visible collapsed); the 1024x640 / 1600x1000 fit checks in that script; no manual screen-reader pass.
+- Folder panel (`chat-folder`, inside the disclosure): the folder name or "No folder (a scratch area)", Browse
   (`projects.pickDirectory`) and, with a folder, Clear. A chosen folder that is already a project
   (`projects.checkPath` → `existingProjectId/Name`) shows "This folder is the project <name>." with a secondary
   "Open <name>" (`chat-open-project`); Start stays available (a chat may still run there).
@@ -128,7 +136,7 @@ Elsewhere:
 ## Test ids
 
 `nav-assistant[data-id=quick|harness|skills]`, `assistant-start-<id>`, `assistant-instruction`, `assistant-start`,
-`chat-folder`, `chat-folder-browse`, `chat-open-project`, `chat-team`, `chat-allow-edits`, `chat-summary`,
+`chat-folder-toggle`, `chat-folder`, `chat-folder-browse`, `chat-open-project`, `chat-team`, `chat-allow-edits`, `chat-summary`,
 `mcp-allow-build`, `projects-new-chat`, `empty-chat-now`, `run-save-as-project`, `save-as-project-dialog`,
 `history-folder`, `history-save-as-project`, `skill-ask-assistant`, `skill-assist-model-row`, `quick-run-model-row`,
 `proposal-skill-item`.
@@ -223,8 +231,8 @@ These supersede the earlier text above where they differ (idle label, "+" tab, S
   `aria-describedby` to a separate hint).
 - M3/M4 copy: `assistantModeLabel`: "Waiting for your answer" while a card is open, else idle "Your turn. Reply, ask a
   follow-up, or end the session." (`ASSISTANT_IDLE_LABEL`), else "Reply to the assistant" (`speaksAsAssistant` covers
-  virtual projects, single-agent chats and project-scope Skill assistant runs). `composerPlaceholder` drops doubled
-  punctuation ("What next? Enter to send..."). RunMeta shows "unattended" only on real projects' work runs, and the MCP
+  virtual projects, single-agent chats and project-scope Skill assistant runs). the placeholder no longer repeats the
+  keyboard hint (`composerPlaceholder` was deleted, copy reduction 2026-12-01). RunMeta shows "unattended" only on real projects' work runs, and the MCP
   assistant's `buildWorkspace` folder (`run-meta-workspace`, full path in the title). The "+" tab and the draft tab of
   a virtual project read "New chat" / "New session".
 - M6: `.new-run` is a size container; under 560 px of height the hero glyph goes and gaps tighten; Team and the edits
@@ -250,9 +258,10 @@ CLAUDE.md "Chat asks"). The renderer follows the walk's "What the ask path shoul
 - Wording lives in `lib/chatPermissions.ts` (pure, unit-tested; the project wording stays in `lib/permissionCopy.ts`).
 - Permission card: `scopeLimit(request)` reads `maxScope`. 'session' (Chat, MCP build sessions) shows no "Always allow
   for project" button, no `perm-scope-project` and no settings link; the effect line is `perm-scope-session`
-  (`sessionScopeCopy`: "Allow for session: stops asking for edits in this chat's folder until you end this chat." for
-  the quick session edit offer, "... stops asking for "npm test" commands until you end this chat." for a rule; a build
-  session says "until you end this session") with the rule chips. 'once' keeps the reference-folder card. A Chat card
+  (`sessionScopeCopy`: "Allow for session: stops asking for edits in this chat's folder until this chat session ends."
+  for the quick session edit offer, "... stops asking for "npm test" commands until this chat session ends." for a
+  rule; a build session says "until this session ends"; reworded 2026-11-18 because ending a session is never a
+  required step, and the grant also ends when OrgAI quits; chatPermissions unit tests) with the rule chips. 'once' keeps the reference-folder card. A Chat card
   has `perm-location[data-kind=chat]` "Runs in <folder name>" (full path in the title, hidden characters shown) or "Runs
   in this chat's scratch area", and with `quickReadOnly` the line `perm-quick-readonly` "This chat started read-only.
   Allowing lets it change <the scratch area | folder>." (commands: "... lets it run this command in ...").
@@ -263,11 +272,10 @@ CLAUDE.md "Chat asks"). The renderer follows the walk's "What the ask path shoul
   and Deny only (no "Always allow for project" or its sentence; main keeps a project grant on the run there).
   `PermissionRuleRequest` has no `maxScope` yet, so the renderer reads the run summary.
 - Start page: the switch `chat-allow-edits` is the shared `ui/Switch` "Let it make changes", enabled for scratch too
-  (hint through aria-describedby: "Changes happen in a private scratch folder. You approve each one." / "Changes happen
-  in <folder>. You approve each one."); `chat-asks-line` "It asks before it changes anything." under the description;
-  `chat-summary` "Works in a private scratch area. Asks before it changes a file or runs a command." / "Works in <name>.
-  Reads freely, asks before it changes a file or runs a command." / with the switch on "... Ready to make changes; asks
-  before each edit and command.".
+  (hint through aria-describedby: "Changes happen in a private scratch folder. Changes and commands ask you first." /
+  "Reads <folder> freely. Changes and commands ask you first."); `chat-asks-line` was removed (copy reduction
+  2026-12-01); `chat-summary` (`chatSummaryLine`) "[Works in <name>. ]Runs on <model> via <connection>. Counts toward
+  your usage." (or "Mock run, no tokens.").
 - RunMeta chip `run-meta-access[data-state=asks|edits|session]`: "asks first", "edits allowed", "changes allowed this
   session" (title explains). 'session' comes from store `RunState.sessionChanges`, set when `permission.resolved`
   carries scope 'session' (or 'project') for a write or command tool (`QUICK_WRITE_TOOLS`) on a quick run; live only (a
@@ -306,6 +314,8 @@ Final empty-config integration exposed a native popover event-ordering defect. E
 Verification on the correction: typecheck, build, 48 focused picker/motion/token unit tests, the strengthened model-switch e2e with normal configuration and a fresh empty `CLAUDE_CONFIG_DIR`, and `e2e/motion.mjs` passed. Reviewer inspected all 22 shared Popover uses across 18 consumers and approved the concrete product/e2e changes with no actionable findings or Critical/High blockers. No provider, adapter, IPC or proxy-setup code changed. Live providers, screen-reader speech, browser zoom and cross-platform behavior remain unverified.
 
 The focused UX follow-up reran the built mock model-switch matrix and reviewed picker screenshots; it was automated verification plus visual inspection, not a complete first-time keyboard walkthrough. The connection legend is partly clipped by the scrolled list in inspected images; this correction does not change list styling. Canvas checked-radio entry/reopen, Usage Projects-to-Kinds light dismissal, and Add Service More-to-custom-dialog focus handoff were not driven locally and were handed to root QA for the final shared-consumer gate.
+Choose-to-apply (2026-12-08): the "Use model" / "Interrupt and switch" / Cancel footer and the staged selection are gone. A model is a native button in `ModelPickerList` (arrow keys and typing only move focus or filter; a click or Enter applies and focuses the chip). Every guard in `performModelSwitch` is unchanged (open decisions, active reports, handoff confirmation "End session and select model", ended session saves for the next message, draft never sent). A reply in progress asks once before interrupting (`live-model-interrupt-confirm`, "Interrupt and switch"); an idle or ended run applies with no dialog. A failure keeps the popover (or reopens it after a handoff) with `live-model-error`. Checked by `e2e/model-switch.mjs` (click and Enter apply at both sizes and themes, arrows change nothing and open no dialog, interrupt confirmation and its Cancel, handoff Cancel and injected failure recovery, the row's height and chip offsets equal to a reopened run); focused helper tests are unchanged. Live providers and screen-reader speech remain unverified.
+macOS CI failure triage (2026-11-24, run 45536354637, `e2e/model-switch.mjs` after "duplicate model ids retain separate connection identities"): the picker showed "The session state changed (running to idle). Review the action before trying again." instead of the handoff confirmation, so `performModelSwitch` refused at its first fresh read (the window's run was `running`, main's idle). The product behaved as designed. Cause: `page.waitForFunction(async ...)` in the script does not poll (Playwright awaits the promise once and treats it as success), so "wait until main reports idle" after the Verify send was one read taken while the mock turn (400 ms) ran, and Apply was pressed mid-turn. Measured: 25 of 25 sends returned from the old wait with main still `running`. Fixed in `e2e/lib.mjs` (async predicates are polled by timer); the script also records the window's run-status changes and says why the confirmation did not appear (error line, pending line, Apply label, busy flag, main and window status). Not reproduced locally with the old waits (the race needs the picker steps to start inside the 400 ms turn). Live providers and a real macOS runner remain unverified.
 
 ## Open items
 

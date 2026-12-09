@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -162,6 +162,94 @@ describe('brand tokens (ui-review-2.md C)', () => {
       })
     })
   }
+})
+
+const OVERHAUL_TOKENS = ['--bg-art', '--glass', '--glass-strong', '--glass-line', '--sheen', '--glass-blur', '--working', '--working-soft', '--working-text', '--glow-working', '--eng', '--eng-soft', '--eng-line']
+
+/** Parses `rgb(r g b / a)` into channels and alpha. */
+function rgba(v: string): [number[], number] {
+  const m = v.match(/rgb\((\d+)\s+(\d+)\s+(\d+)\s*\/\s*([\d.]+)\)/)
+  if (!m) throw new Error(`not rgb(): ${v}`)
+  return [[Number(m[1]), Number(m[2]), Number(m[3])], Number(m[4])]
+}
+const hex = (c: number[]): string => `#${c.map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`
+const over = (fg: number[], a: number, bg: string): string => {
+  const b = [1, 3, 5].map((i) => parseInt(bg.slice(i, i + 2), 16))
+  return hex(fg.map((v, i) => v * a + b[i] * (1 - a)))
+}
+
+describe('ui overhaul tokens (docs/design/ui-overhaul)', () => {
+  it('every theme block defines the overhaul tokens', () => {
+    for (const set of [dark, light, system]) for (const t of OVERHAUL_TOKENS) expect(set).toContain(t)
+  })
+
+  it('defines the display and serif stacks', () => {
+    expect(css).toMatch(/--font-display:\s*'Space Grotesk'/)
+    expect(css).toMatch(/--font-serif:/)
+  })
+
+  it('puts the bundled Inter and JetBrains Mono first in the sans and mono stacks', () => {
+    expect(css).toMatch(/--font-sans:\s*'Inter'/)
+    expect(css).toMatch(/--font-mono:\s*'JetBrains Mono'/)
+  })
+
+  it('every @font-face url points at a bundled file with a PROVENANCE row', () => {
+    const globalCss = readFileSync(join(__dirname, 'global.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const fontsDir = join(__dirname, '..', 'assets', 'fonts')
+    const provenance = readFileSync(join(fontsDir, 'PROVENANCE.md'), 'utf8')
+    const urls = [...globalCss.matchAll(/@font-face\s*\{[^}]*?url\(\s*['"]?([^'")]+)['"]?\s*\)/g)].map((m) => m[1])
+    expect(urls.length).toBeGreaterThanOrEqual(4)
+    for (const u of urls) {
+      const file = u.split('/').pop() as string
+      expect(existsSync(join(fontsDir, file)), file).toBe(true)
+      expect(provenance, file).toContain(`\`${file}\``)
+    }
+  })
+
+  // Glass over the brightest point of the ambient ground (the violet corner, unblurred: a worst case).
+  for (const [name, body, ground, alpha] of [['dark', darkBody, [124, 108, 255], 0.3], ['light', lightBody, [124, 108, 255], 0.22]] as const) {
+    it(`text passes 4.5 on glass over the ambient ground, ${name}`, () => {
+      const v = (t: string): string => value(body, t)
+      const peak = over([...ground], alpha, v('--surface-0'))
+      for (const g of ['--glass', '--glass-strong']) {
+        const [c, a] = rgba(v(g))
+        const bg = over(c, a, peak)
+        for (const t of ['--text-primary', '--text-secondary', '--text-tertiary', '--accent-text', '--success-text', '--warning-text', '--danger-text', '--working-text']) {
+          expect(contrast(v(t), bg), `${t} on ${g}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    })
+
+    it(`soft-fill badges, focus ring and input border hold on glass, ${name}`, () => {
+      const v = (t: string): string => value(body, t)
+      const peak = over([...ground], alpha, v('--surface-0'))
+      for (const g of ['--glass', '--glass-strong']) {
+        const [c, a] = rgba(v(g))
+        const bg = over(c, a, peak)
+        // Soft-fill badges (amber tray row, kind chips): text over its own tint over glass.
+        for (const tone of ['accent', 'warning', 'success', 'danger', 'working', 'info']) {
+          const soft = tone === 'working' ? v('--working-soft') : v(`--${tone}-soft`)
+          const text = v(`--${tone}-text`)
+          const mix = soft.match(/var\((--[a-z-]+)\)\s+(\d+)%/)
+          const fill = mix ? blend(v(mix[1]), Number(mix[2]), bg) : (() => { const [sc, sa] = rgba(soft); return over(sc, sa, bg) })()
+          expect(contrast(text, fill), `${tone}-text on ${tone}-soft on ${g}`).toBeGreaterThanOrEqual(4.5)
+        }
+        expect(contrast(v('--focus-ring'), bg), `focus ring on ${g}`).toBeGreaterThanOrEqual(3)
+        expect(contrast(v('--border-input'), bg), `--border-input on ${g}`).toBeGreaterThanOrEqual(3)
+      }
+    })
+  }
+})
+
+describe('output ink token (docs/design/outputs-viewer.md 4.4)', () => {
+  it('every theme block defines a translucent --mark-highlight', () => {
+    for (const set of [dark, light, system]) expect(set).toContain('--mark-highlight')
+    for (const body of [darkBody, lightBody, systemBody]) {
+      const [, alpha] = rgba(value(body, '--mark-highlight'))
+      expect(alpha).toBeGreaterThan(0)
+      expect(alpha).toBeLessThan(0.8)
+    }
+  })
 })
 
 describe('tokens.css', () => {

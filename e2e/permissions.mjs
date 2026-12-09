@@ -5,7 +5,13 @@
 // action; the "Fewer prompts" link opens the Permissions section. Settings: the mode trade-off and note, an allowed
 // folder added by typed path survives a reload, a relative path gets the "was not saved" notice, and the rules panel
 // refuses `Edit` and accepts both prefix forms. A guarded [mock:fatigue] section SKIPs when the runtime has no such
-// marker yet (no card within 10 s).
+// marker yet (no card within 10 s). [mock:auto-denied]: auto mode blocks `git push origin dev`; no rule can be offered
+// for a push, so OrgAI raises the ordinary permission card with autoModeDenial ([data-testid="perm-auto-denied"] with the
+// reason, the exact command, only Allow once and Deny, no escape codes). Allow once lets exactly one identical retry
+// through (not `--force`, not a second identical push, which is asked afresh and denied here); a denied push is not
+// asked again; `gh pr create --fill` gets the rules card Bash(gh pr create:*). Needs RunManager's autoModeDenial
+// handling and the card's perm-auto-denied block. Card and allowance mechanics only: the mock waits for the answer, the
+// real adapter does not (it relies on the model acting on a harness message, unverified live).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
@@ -145,14 +151,14 @@ try {
       }
       await setTheme('dark')
       const effect = await page.locator(`${CARD} [data-testid=perm-scope-project]`).innerText()
-      check(/^Always allow for project: stops asking for .+ in this project\.$/.test(effect), `the effect sentence names what Always allow stops asking for ${tag}`, effect)
+      check(/^Always allow in this project: stops asking for .+\.$/.test(effect), `the effect sentence names what Always allow stops asking for ${tag}`, effect)
       const chips = await page.locator(`${CARD} [data-testid=perm-rule-chip]`).allInnerTexts()
       check(chips.length >= 1 && chips.every((c) => c.trim().length > 0), `the card lists its rule chips ${tag}`, chips.join(' | '))
       // The scope list (behind Details in compact mode) explains all three answers.
       const details = page.locator(`${CARD} .decision-details`)
       if (await details.isVisible()) await details.click()
       const scopes = await page.locator(`${CARD} [data-testid=perm-scopes] li`).allInnerTexts()
-      check(scopes.length === 3 && scopes[0] === 'Allow once: this call only.' && /until you end this session\.$/.test(scopes[1] ?? '') && /^Always allow for project:/.test(scopes[2] ?? ''), `the scope list explains once, session and project ${tag}`, scopes.join(' | '))
+      check(scopes.length === 1 && /until you end this session\.$/.test(scopes[0] ?? ''), `the scope list explains session ${tag}`, scopes.join(' | '))
       check(await page.locator(`${CARD} [data-testid=perm-settings-link]`).isVisible(), `the Fewer prompts link shows with the scope list ${tag}`)
       await answer('Allow once')
     }
@@ -163,7 +169,7 @@ try {
     if (l2) {
       const loc = page.locator(`${CARD} [data-testid=perm-location]`)
       const text = await loc.innerText()
-      check((await loc.getAttribute('data-kind')) === 'worktree' && text.includes('Starts in worktree agent-e2e1 (inside the project)'), `the compound card is placed in its worktree ${tag}`, text)
+      check((await loc.getAttribute('data-kind')) === 'worktree' && text.includes('Starts in its own copy of the project') && text.includes('worktree agent-e2e1'), `the compound card is placed in its worktree ${tag}`, text)
       const badge = await page.locator(`${CARD} .decision-meta .badge`).allInnerTexts()
       check(badge.some((b) => /3 steps/.test(b)), `the compound card is badged with its step count ${tag}`, badge.join(','))
       await shot(`card-compound-${tag}`)
@@ -206,6 +212,66 @@ try {
       await answer('Allow once')
     }
     await sleep(800)
+    await endRun()
+  }
+
+  // ---- "Always allow in this project" only when it saves something ----
+  {
+    await setSize(1600, 1000)
+    await setTheme('dark')
+    // The renderer store only follows saves made through the UI, so a mode is picked on the Permissions mode cards.
+    const pickDefaultMode = async () => {
+      await openPermissionsPane()
+      await page.locator('[data-testid=permission-mode-card][data-mode=default]').click()
+      await sleep(700)
+      check((await findProject(page, NAME))?.permissionMode === 'default', 'the project is on Ask before risky actions for the mode-switch check')
+    }
+    const ALWAYS = (c) => c.getByRole('button', { name: 'Always allow in this project', exact: true })
+    const modeOnly = { type: 'tool', name: 'Edit', input: { file_path: path.join(repo, 'index.js'), old_string: 'a', new_string: 'b' }, ask: true, suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], result: 'File updated.' }
+    const ruled = { type: 'tool', name: 'Bash', input: { command: 'git status --short' }, ask: true, result: '' }
+    // The project is not on "Ask before risky actions": a mode-only suggestion saves nothing, so there is no button and no sentence.
+    const startMode = (await findProject(page, NAME))?.permissionMode
+    check(!!startMode && startMode !== 'default', 'a new project does not start on "Ask before risky actions" (mode-only fallback precondition)', String(startMode))
+    writeScript({ delayMs: 250, work: [modeOnly, ruled, { type: 'text', text: 'Done.' }] })
+    await startRun('Always allow only when it saves something')
+    const m1 = await nextCard('')
+    if (!m1) check(false, 'the mode-only card appeared')
+    else {
+      const card = page.locator(CARD).first()
+      check(await card.getByRole('button', { name: 'Allow for session', exact: true }).isVisible(), 'the no-rule card offers Allow for session')
+      check((await ALWAYS(card).count()) === 0, 'the no-rule card has no "Always allow in this project" button')
+      check((await page.locator(`${CARD} [data-testid=perm-scope-project]`).count()) === 0, 'the no-rule card shows no Always allow sentence')
+      check(!/saves nothing/.test(await card.innerText()), 'the no-rule card never says "saves nothing"')
+      // The glance carries the session sentence when there is no project sentence (compact hides the helper), and it shows once.
+      check(await reallyVisible(`${CARD} [data-testid=perm-scope-session]`), 'the no-rule card shows the session sentence in the glance')
+      check(((await card.innerText()).match(/until you end this session/g) ?? []).length === 1, 'the session sentence appears once on the no-rule card')
+      const names = await card.locator('.decision-footer button').allInnerTexts()
+      check(names.map((n) => n.trim()).join('|') === 'Allow once|Allow for session|Deny', 'the no-rule card offers Allow once, Allow for session and Deny', names.join('|'))
+      await shot('card-no-project-scope')
+      await answer('Allow once')
+    }
+    // A savable rule keeps the button and its sentence.
+    const m2 = await nextCard(m1)
+    if (!m2) check(false, 'the rule card appeared')
+    else {
+      const card = page.locator(CARD).first()
+      check((await ALWAYS(card).count()) === 1, 'a card with a savable rule offers "Always allow in this project"')
+      check((await page.locator(`${CARD} [data-testid=perm-scope-project]`).count()) === 1, 'a card with a savable rule shows its Always allow sentence')
+      await answer('Allow once')
+    }
+    await sleep(600)
+    await endRun()
+    // On "Ask before risky actions" the same suggestion switches the mode, so the button is back.
+    await pickDefaultMode()
+    writeScript({ delayMs: 250, work: [modeOnly, { type: 'text', text: 'Done.' }] })
+    await startRun('Always allow with a mode switch')
+    const m3 = await nextCard('')
+    if (!m3) check(false, 'the mode-switch card appeared')
+    else {
+      check((await ALWAYS(page.locator(CARD).first()).count()) === 1, 'the mode-switch card offers "Always allow in this project"', m3)
+      await answer('Allow once')
+    }
+    await sleep(600)
     await endRun()
   }
 
@@ -420,12 +486,14 @@ try {
       await sleep(200)
       check((await page.locator('[data-testid=permissions-summary-toggle]').getAttribute('aria-expanded')) === 'false', `the Rules and folders summary starts hidden ${tag} ${theme}`)
       const fit = await scrollFits()
-      if (w === 1024) check(fit.sh <= fit.ch, `Permissions at rest needs no scrolling ${tag} ${theme}`, JSON.stringify(fit))
-      // (5) tab stops at rest.
+      // ui-overhaul: the mode is a card group with its effects table, so the pane may scroll; the cards are in view.
+      const cards = await page.locator('[data-testid=permission-mode-cards]').boundingBox()
+      check(!!cards && cards.y + cards.height <= h, `the mode cards are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
+      // (5) tab stops at rest: the mode group (one stop), More options, the rules summary and Advanced.
       const perm = await tabStops()
-      check(perm.length <= 3, `Permissions has at most 3 tab stops at rest ${tag} ${theme}`, perm.join(' | '))
+      check(perm.length <= 4, `Permissions has at most 4 tab stops at rest ${tag} ${theme}`, perm.join(' | '))
       await shot(`pane-permissions-${tag}-${theme}`)
-      await paneTab('General')
+      await paneTab('Basics')
       const gen = await tabStops()
       if (anyConnected) check(gen.length <= 4, `General has at most 4 tab stops at rest ${tag} ${theme}`, gen.join(' | '))
       else log(`SKIP General tab stop count ${tag} ${theme}: no connection connected (the Connection section adds links), saw ${gen.length}`)
@@ -433,23 +501,25 @@ try {
       check((await wd.getAttribute('title')) === repo && (await page.locator('input[aria-label="Working directory"]').count()) === 0, `the working directory is a read-only path with the full path in its title ${tag} ${theme}`)
       await shot(`pane-general-${tag}-${theme}`)
       // (4) subscription project: plan guard line, no percent input at rest.
-      await paneTab('Limits')
+      await paneTab('Spending limits')
       await setAdvanced('project-limits', false)
       await sleep(200)
       const lim = await tabStops()
-      check(lim.length <= 2, `Limits has at most 2 tab stops at rest ${tag} ${theme}`, lim.join(' | '))
+      // ui-overhaul Limits board (ux-review H2): every limit a person sets is on the page with Advanced closed.
+      const limAtRest = await Promise.all(['limit-run-input', 'limit-day-input', 'limit-month-input'].map((id) => page.locator(`[data-testid=${id}]`).isVisible()))
+      check(limAtRest.every(Boolean), `Limits shows the per-run, day and month limits at rest ${tag} ${theme}`, `${limAtRest.join(',')} | ${lim.join(' | ')}`)
       check((await page.locator('[data-testid=plan-guard-line]').count()) === 1, `Limits shows the plan guard line on a subscription project ${tag} ${theme}`)
-      check((await page.locator('[role=tabpanel] input[type=number]:visible').count()) === 0, `no number input is visible at rest on a subscription project ${tag} ${theme}`)
+      check((await page.locator('[role=tabpanel] input[type=number]:visible').count()) === 3, `only the per-run, day and month number inputs are visible at rest on a subscription project ${tag} ${theme}`)
       // N2: the line says only what runs: no five-hour promise unless the share is set.
       const guardText = await page.locator('[data-testid=plan-guard-line]').innerText()
-      check(!/five-hour/i.test(guardText) && /weekly window passes 80%/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
+      check(!/five-hour/i.test(guardText) && /past 80% of your weekly window/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
       await shot(`pane-limits-${tag}-${theme}`)
     }
   }
 
   // N2: with a five-hour share set the line names it; cleared again afterwards.
   {
-    await paneTab('Limits')
+    await paneTab('Spending limits')
     await setAdvanced('project-limits', true)
     const share = page.getByLabel('Stop at a share of the five-hour window (%)', { exact: true })
     await share.fill('30')
@@ -466,7 +536,7 @@ try {
   // checked in connections.mjs), and a closed one stays closed.
   {
     for (const pane of ['project-limits', 'project-permissions']) {
-      const name = pane === 'project-limits' ? 'Limits' : 'Permissions'
+      const name = pane === 'project-limits' ? 'Spending limits' : 'Permissions'
       await paneTab(name)
       await setAdvanced(pane, true)
       await sleep(300)
@@ -485,14 +555,62 @@ try {
   // N8: one short-name table for the permission mode on both settings pages.
   {
     await paneTab('Permissions')
-    const projectModes = await page.locator('[role=tabpanel] select').first().locator('option').allTextContents()
-    check(projectModes.includes('Ask for everything risky') && projectModes.includes('Auto-accept edits'), 'the project mode select uses the shared short names', projectModes.join(' | '))
+    const projectModes = await page.locator('[data-testid=permission-mode-cards] .perm-card-mode').allTextContents()
+    check(projectModes.includes('Ask for everything risky') && projectModes.includes('Auto-accept edits'), 'the project mode cards use the shared short names', projectModes.join(' | '))
+    // ui-overhaul mode cards: a pick saves, the effects table follows, More options toggles, Bypass asks first.
+    const before = (await findProject(page, NAME))?.permissionMode
+    const card = (m) => page.locator(`[data-testid=permission-mode-card][data-mode=${m}]`)
+    const target = before === 'acceptEdits' ? 'default' : 'acceptEdits'
+    await card(target).click()
+    await sleep(700)
+    check((await findProject(page, NAME))?.permissionMode === target, `clicking a mode card saves ${target}`)
+    check((await card(target).locator('.perm-card-current').count()) === 1, 'the chosen card says Current')
+    const firstCell = (await page.locator('[data-testid=permission-mode-effects] td').first().innerText()).trim()
+    check(firstCell === (target === 'acceptEdits' ? 'Goes ahead' : 'Asks first'), 'the effects table follows the mode', firstCell)
+    const more = page.locator('[data-testid=permission-mode-more]')
+    check((await more.getAttribute('aria-expanded')) === 'false' && (await card('bypassPermissions').count()) === 0, 'More options starts closed')
+    await more.click()
+    check((await more.getAttribute('aria-expanded')) === 'true' && (await card('bypassPermissions').count()) === 1, 'More options shows the other modes')
+    await card('bypassPermissions').click()
+    const confirmBtn = page.locator('[data-testid=permission-bypass-confirm]')
+    await confirmBtn.waitFor({ timeout: 5000 }).catch(() => {})
+    check(await confirmBtn.isVisible(), 'Skip all checks asks for confirmation')
+    await page.keyboard.press('Escape')
+    await sleep(500)
+    check((await findProject(page, NAME))?.permissionMode === target, 'cancelling the confirmation keeps the mode')
+    await card(before ?? 'auto').click()
+    await sleep(700)
+    check((await findProject(page, NAME))?.permissionMode === (before ?? 'auto'), 'the mode is restored')
+    // Arrowing through the cards previews a mode without saving it; Enter saves, "Keep" drops the preview.
+    const saved = (await findProject(page, NAME))?.permissionMode
+    await card(saved).locator('input').focus()
+    await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
+    await sleep(700)
+    const arrowed = await page.evaluate(() => document.activeElement?.getAttribute('value'))
+    check((await findProject(page, NAME))?.permissionMode === saved && arrowed !== saved, 'arrowing to another mode card does not save it', `${saved} -> ${arrowed}`)
+    check(await page.locator('[data-testid=permission-mode-pending]').isVisible(), 'the arrowed-to mode says it is not saved yet')
+    await page.locator('[data-testid=permission-mode-keep]').click()
+    await sleep(300)
+    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'Keep drops the preview')
+    await card(saved).locator('input').focus()
+    await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
+    await page.keyboard.press('Enter')
+    await sleep(700)
+    check((await findProject(page, NAME))?.permissionMode === arrowed, 'Enter saves the arrowed-to mode', String(arrowed))
+    await card(saved).click()
+    await sleep(700)
+    check((await findProject(page, NAME))?.permissionMode === saved, 'the mode is restored after the keyboard check')
   }
 
-  // N10: with worktrees off, the review switch says why it is disabled.
+  // N10: with worktrees off, the review switch says why it is disabled. Both rows live on the Branches pane now
+  // (Branches board "Where work happens"), no longer in Permissions > Advanced.
   {
     await paneTab('Permissions')
     await setAdvanced('project-permissions', true)
+    check((await page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true }).count()) === 0, 'worktree isolation is no longer in Permissions > Advanced')
+    await setAdvanced('project-permissions', false)
+    await paneTab('Branches')
+    await page.locator('[data-testid=work-copies-section]').waitFor({ timeout: 5000 }).catch(() => {})
     const iso = page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true })
     if ((await iso.count()) && (await iso.isEnabled())) {
       const wasOn = (await iso.getAttribute('aria-checked')) === 'true'
@@ -507,7 +625,50 @@ try {
       if (wasOn) await iso.click()
       await sleep(300)
     } else check(true, 'worktree isolation is not switchable here; the N10 check was skipped')
-    await setAdvanced('project-permissions', false)
+    // Branches board rules (code projects): main branch list from git, tests gate and failed-branch retention save.
+    const rules = page.locator('[data-testid=branch-rules-section]')
+    if (await rules.count()) {
+      const mainSel = rules.getByRole('combobox', { name: 'Main branch', exact: true })
+      await page.waitForFunction(() => !document.querySelector('[data-testid=branch-rules-section] select')?.disabled, null, { timeout: 8000 }).catch(() => {})
+      const opts = await mainSel.locator('option').allTextContents()
+      check(opts.length >= 1 && /^Automatic/.test(opts[0]), 'Main branch offers Automatic (the detected default) first', opts.join(' | '))
+      const tests = page.locator('[data-testid=require-tests-switch]')
+      const wasTests = (await tests.getAttribute('aria-checked')) === 'true'
+      await tests.click()
+      await sleep(700)
+      check((await findProject(page, NAME))?.requireTestsPass === !wasTests, 'Tests must pass saves to the project')
+      await tests.click()
+      await sleep(700)
+      const keep = rules.getByRole('combobox', { name: 'Keep branches of failed runs for', exact: true })
+      await keep.selectOption('7')
+      await sleep(700)
+      check((await findProject(page, NAME))?.keepFailedBranchesDays === 7, 'Keep branches of failed runs saves the days')
+      await keep.selectOption('')
+      await sleep(700)
+    } else check(true, 'not a code project here; the Branches rules check was skipped')
+
+    // Day and month caps (Limits board): at rest when metered, in Advanced on a plan; saved to the project.
+    await paneTab('Spending limits')
+    if (!(await page.locator('[data-testid=limit-day-input]').isVisible().catch(() => false))) await setAdvanced('project-limits', true)
+    // The caps show only once main measures project spend (LimitsSection PERIOD_CAPS_LIVE).
+    if ((await page.locator('[data-testid=limit-day-input]').count()) === 0) {
+      check(true, 'day and month caps are held back until project spend is measured; the caps check was skipped')
+      await setAdvanced('project-limits', false)
+    } else {
+    await page.locator('[data-testid=limit-day-input]').fill('12.5')
+    await page.locator('[data-testid=limit-day-input]').press('Enter')
+    await sleep(800)
+    check((await findProject(page, NAME))?.maxDailyUsd === 12.5, 'a day limit (with cents) saves to the project')
+    await page.getByRole('radiogroup', { name: 'When a limit is reached' }).locator('label', { hasText: 'Stop the run' }).click()
+    await sleep(700)
+    check((await findProject(page, NAME))?.onSpendLimit === 'stop', '"Stop the run" saves')
+    await page.getByRole('radiogroup', { name: 'When a limit is reached' }).locator('label', { hasText: 'Pause and ask me' }).click()
+    await page.locator('[data-testid=limit-day-input]').fill('')
+    await page.locator('[data-testid=limit-day-input]').press('Enter')
+    await sleep(800)
+    check((await findProject(page, NAME))?.maxDailyUsd === undefined, 'clearing the day limit removes it')
+    await setAdvanced('project-limits', false)
+    }
   }
 
   // N6: the Team tab reaches the Team assistant select in one click (Permissions > Advanced, select focused).
@@ -539,7 +700,7 @@ try {
       for (const theme of ['dark', 'light']) {
         await setTheme(theme)
         const tag = `${w}x${h} ${theme}`
-        await paneTab('Limits')
+        await paneTab('Spending limits')
         for (const open of [false, true]) {
           await setAdvanced('project-limits', open)
           await sleep(200)
@@ -655,7 +816,7 @@ try {
         const text = await page.locator(`${CARD} [data-testid=perm-location]`).innerText()
         check(text.includes('Outside the project'), 'the fatigue outside edit says Outside the project', text)
         const effect = await page.locator(`${CARD} [data-testid=perm-scope-project]`).innerText().catch(() => '')
-        check(/allowed folders|Auto-accept edits/.test(effect), 'the outside edit explains what Always allow saves', effect)
+        check(/allowed folders|Edit freely, ask for commands/.test(effect), 'the outside edit explains what Always allow saves', effect)
         await shot('fatigue-outside')
       }
       prev = next
@@ -663,6 +824,99 @@ try {
     }
     check(sawOutside, 'the fatigue run raised an outside-the-project edit card')
     check(!repeatAsked, 'after Allow for session the repeat cd && npm test raised no card')
+  }
+  await endRun()
+
+  // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the allow-once card itself ----
+  const RULES_CARD = 'section.frame-tray article.decision-card[data-kind="rules"]'
+  const latestRun = async () => {
+    const runs = await page.evaluate((id) => window.orgai.runs.list(id), project?.id)
+    const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
+    return newest ? JSON.stringify(await page.evaluate((id) => window.orgai.runs.get(id), newest.id)) : ''
+  }
+  /** Wait until the newest run's record contains `text` (or the timeout); returns the record as JSON. */
+  const runHas = async (text, timeout = 15_000) => {
+    let rec = ''
+    for (const start = Date.now(); Date.now() - start < timeout; await sleep(300)) {
+      rec = await latestRun()
+      if (rec.includes(text)) break
+    }
+    return rec
+  }
+  const rulesCard = async () => {
+    try {
+      await page.locator(RULES_CARD).first().waitFor({ timeout: 15_000 })
+    } catch {
+      return ''
+    }
+    await sleep(300)
+    return (await page.locator(RULES_CARD).first().textContent()) ?? ''
+  }
+  const AUTO = `${CARD} [data-testid="perm-auto-denied"]`
+  /** Wait for an allow-once card (a permission card with the perm-auto-denied block); returns the card's text, '' on timeout. */
+  const autoCard = async () => {
+    try {
+      await page.locator(AUTO).first().waitFor({ timeout: 15_000 })
+    } catch {
+      return ''
+    }
+    await sleep(300)
+    return (await page.locator(CARD).first().textContent()) ?? ''
+  }
+  /** The buttons the card offers, by accessible name. */
+  const cardButtons = async () => (await page.locator(CARD).first().getByRole('button').allInnerTexts()).map((t) => t.trim()).filter(Boolean)
+  const checkAutoCard = async (text, label) => {
+    const reason = (await page.locator(AUTO).first().textContent().catch(() => '')) ?? ''
+    check(/Auto mode blocked this call\./.test(reason), `${label}: the perm-auto-denied block carries the "Auto mode blocked" reason`, reason.slice(0, 300))
+    check(reason.includes('allowing lets it run once, exactly as shown'), `${label}: the reason says an allow runs it once, exactly as shown`, reason.slice(0, 300))
+    check(reason.includes('Pushing to a remote branch is outside the task'), `${label}: the provider note is quoted on the card`, reason.slice(0, 400))
+    check(text.includes('git push origin dev'), `${label}: the card shows the exact command`, text.slice(0, 300))
+    check(!/\u001b|\[31m|\[0m/.test(text), `${label}: no escape codes on the card`, text.slice(0, 300))
+    const buttons = await cardButtons()
+    check(buttons.includes('Allow once') && buttons.includes('Deny'), `${label}: the card offers Allow once and Deny`, buttons.join(' | '))
+    check(!buttons.some((b) => /Always allow|Allow for session|Allow for this run/.test(b)), `${label}: no Always allow, session or run choice`, buttons.join(' | '))
+    check((await page.locator(`${CARD} [data-testid=perm-rule-chip]`).count()) === 0, `${label}: no rule chips`)
+  }
+  const pushedCount = (rec) => (rec.match(/Pushed to origin\/dev\./g) ?? []).length
+
+  writeScript({ delayMs: 250 })
+  await startRun('[mock:auto-denied] push the branch')
+  const allowText = await autoCard()
+  if (!allowText) {
+    check(false, 'the [mock:auto-denied] run raised an allow-once card (perm-auto-denied) within 15 s')
+  } else {
+    await checkAutoCard(allowText, 'first push')
+    await shot('auto-denied-card')
+    await answer('Allow once')
+    await page.locator(AUTO).first().waitFor({ state: 'detached', timeout: 8000 }).catch(() => {})
+    // The identical push after the allowance is consumed is a fresh decision: a second allow-once card, denied here.
+    const again = await autoCard()
+    check(!!again, 'the next identical push (allowance consumed) is asked afresh')
+    if (again) await answer('Deny')
+    const gh = await rulesCard()
+    check(gh.includes('Bash(gh pr create:*)'), 'gh pr create --fill gets the rules card Bash(gh pr create:*)', gh.slice(0, 300))
+    check(/Auto mode blocked this call\./.test(gh), 'the gh rules card carries the "Auto mode blocked" reason', gh.slice(0, 300))
+    if (gh) await page.locator(RULES_CARD).first().getByRole('button', { name: 'Allow for this run', exact: true }).click()
+    const rec = await runHas('Mock: the auto-denied script is done.')
+    check(pushedCount(rec) === 1, 'Allow once lets exactly one identical retry through', String(pushedCount(rec)))
+    check(!rec.includes('Force-pushed to origin/dev.'), 'the allowance does not let git push origin dev --force through', rec.slice(-400))
+    check(rec.includes('You denied this exact call earlier in this run, so OrgAI did not ask again.'), 'after the deny the identical push is not asked again', rec.slice(-600))
+    check(rec.includes('Opened pull request #1.'), 'the granted gh rule lets the retried gh call through', rec.slice(-400))
+    check((await page.locator(CARD).count()) === 0 && (await page.locator(RULES_CARD).count()) === 0, 'no card left open at the end')
+  }
+  await endRun()
+  await startRun('[mock:auto-denied] push again')
+  const denyText = await autoCard()
+  if (!denyText) {
+    check(false, 'the second [mock:auto-denied] run raised an allow-once card within 15 s')
+  } else {
+    await answer('Deny')
+    const gh = await rulesCard()
+    if (gh) await page.locator(RULES_CARD).first().getByRole('button', { name: 'Deny', exact: true }).click()
+    const rec = await runHas('Mock: the auto-denied script is done.')
+    check(pushedCount(rec) === 0, 'denying lets nothing through', rec.slice(-400))
+    check((rec.match(/You denied this exact call earlier in this run/g) ?? []).length >= 2, 'the denied push is remembered: later identical pushes are not asked again', rec.slice(-600))
+    check((await page.locator(CARD).count()) === 0, 'no second allow-once card after the deny')
   }
   await endRun()
 } catch (e) {

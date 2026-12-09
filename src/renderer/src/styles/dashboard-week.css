@@ -1,0 +1,152 @@
+/* ---------- Dashboard: Your week (docs/design/dashboard-usage-redesign dashboard.md, components/StatCards) ----------
+   Owned by components/dashboard/WeekSection.tsx and StatCards.tsx; the activity map is dashboard-activity.css. The section
+   is a card (the shared .dash-section frame draws it, the icon and the h2). `week` is the size container the stat grid
+   reads. Each stat card is one native button; the focus figure leads (data-focus) and draws its sparkline in the accent
+   text colour. Movement is a glyph and words, never colour. Tokens only; under reduced motion and Pause motion the
+   distance tokens are 0, so the hover lift collapses with them. */
+
+.dash-week {
+  container: week / inline-size;
+}
+.dash-week-range {
+  margin-left: var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.dash-week > .dash-activity {
+  margin-top: var(--space-5);
+}
+
+/* Four cards across from 640 px, two under it, one under 300 px; three cards (no Decisions) share the row the same way. */
+.dash-stats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(max(10rem, 22%), 1fr));
+  gap: var(--space-3);
+}
+.dash-stat {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+.dash-stat:hover,
+.dash-stat:has(.dash-stat-btn:focus-visible) {
+  border-color: var(--border-strong);
+}
+.dash-stat:hover {
+  transform: translateY(calc(var(--motion-distance-sm) / -2));
+  box-shadow: var(--elev-1);
+}
+.dash-stat-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4) 0;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.dash-stat-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-lg);
+}
+.dash-stat-btn:active {
+  transform: scale(0.98);
+  transition: transform var(--dur-instant);
+}
+.dash-stat-label {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.dash-stat-value {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-stat);
+  line-height: var(--text-stat-lh);
+  letter-spacing: var(--text-stat-ls);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+/* A word where a figure would be ("Not priced", "None", "Not measured") reads as a word, not a figure. */
+.dash-stat-value[data-word] {
+  font-size: var(--text-title);
+  line-height: var(--text-stat-lh);
+  color: var(--text-secondary);
+}
+.dash-stat-value .cost {
+  font: inherit;
+  letter-spacing: inherit;
+}
+.dash-stat-move {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-height: var(--text-small-lh);
+  font-size: var(--text-caption);
+  line-height: var(--text-small-lh);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.dash-stat-glyph {
+  flex: none;
+  font-size: calc(var(--text-caption) * 0.85);
+  color: var(--text-primary);
+}
+.dash-stat-move-text {
+  min-width: 0;
+  /* A long note wraps (two lines at 1024 px) instead of being cut. */
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* The area sparkline runs edge to edge along the card's foot. It is decorative, so it takes no pointer. */
+.dash-stat-spark {
+  display: block;
+  margin: var(--space-2) calc(-1 * var(--space-4)) 0;
+  height: 44px;
+  line-height: 0;
+  color: var(--text-secondary);
+}
+.dash-stat[data-focus] .dash-stat-spark {
+  color: var(--accent-text);
+}
+.dash-stat-spark .usage-kpi-spark-box {
+  height: 44px;
+  cursor: inherit;
+  pointer-events: none;
+}
+/* The end dot and the hollow unknown-day dots stay inside the card. */
+.dash-stat-spark .usage-kpi-spark {
+  overflow: hidden;
+}
+
+@container week (max-width: 299px) {
+  .dash-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (forced-colors: active) {
+  .dash-stat-spark .spark-area {
+    forced-color-adjust: none;
+    fill: GrayText;
+  }
+}

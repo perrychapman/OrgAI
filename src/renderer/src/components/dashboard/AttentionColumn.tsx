@@ -1,263 +1,164 @@
-import type { ReactElement } from 'react'
-import { useEffect, useMemo, useState } from 'react'
-import { isVirtualProjectId, type Project, type RunSummary } from '@shared/types'
-import { projectKindOf } from '@shared/defaults'
+import type { CSSProperties, ReactElement } from 'react'
+import { useEffect, useId, useMemo, useRef } from 'react'
 import { useAppStore } from '../../store/useAppStore'
+import { projectKindOf } from '@shared/defaults'
 import { Button } from '../ui/Button'
-import { Cost } from '../ui/Cost'
-import { AttentionSection, focusAfterRemoval, headingAfter, rowMotionProps, useRowExits } from './AttentionSection'
+import { useArrivalSettle, useAttentionList, useRowExits, type RowMotion } from './AttentionSection'
+import { sectionHeadingId, useDashboard } from './DashboardContext'
+import { HomeEmpty } from './HomeEmpty'
 import type { DashCaps } from './dashCaps'
 import { NeedsRow, needsItemKey, useNewDecisionAnnouncer, type NeedsItem } from './NeedsInline'
-import { useAllSummaries, useNow, useWaitingRuns } from './useDashboardData'
-import { runCostInput } from '../../lib/cost'
-import { errorFirstLine, pausedRuns, sinceLastSeen } from '../../lib/dashboard'
-import { locationLabel } from '../../lib/assistants'
+import { useDecisionTotal, useWaitingRuns } from './useDashboardData'
 import { decisionLocationLabel } from '../../lib/chatPermissions'
-import { waitingItems } from '../../lib/needsYou'
-import { hideUserEnded, pausedCaption } from '../../lib/needsInline'
 import { openTeamFilesDecision, useTeamAttentionItems } from '../../lib/menuActions'
-import { canContinue, relativeTime } from '../../lib/runChains'
 import { displayRunName } from '../../lib/orgChange'
-import { statusOfRun, statusText } from '../../lib/runStatus'
+import { waitingItems } from '../../lib/needsYou'
+import { needsCountText } from '../../lib/needsInline'
+import { waitingOrder, type WaitingOrderFacts } from '../../lib/waitingOrder'
+import { useBellCue } from '../../lib/useBellCue'
 
-export { useLastSeen } from './useLastSeen'
+/** Spoken once when the last decision leaves while focus was in Needs you. */
+export const NOTHING_ELSE_NEEDS_YOU = 'Nothing else needs you.'
 
-/** The status dot: colour always sits beside the status word. */
-function Dot({ tone, live }: { tone: string; live?: boolean }): ReactElement {
-  return <span className="dash-dot" data-tone={tone} data-live={live ? 'true' : undefined} aria-hidden="true" />
-}
+/** What the order reads of a row: its kind, the start of its run (a team-files item has none) and its key. */
+const orderFacts = (it: NeedsItem): WaitingOrderFacts => ({ key: needsItemKey(it), kind: it.kind, start: it.kind === 'team' ? 0 : it.run.summary.startedAt })
 
-/** The project a run belongs to (real or virtual), for the autoContinue facts statusOfRun reads. */
-function useProjectLookup(): (id: string) => Project | undefined {
-  const projects = useAppStore((s) => s.projects)
-  const virtual = useAppStore((s) => s.virtualProjects)
-  return useMemo(() => {
-    const byId = new Map<string, Project>(projects.map((p) => [p.id, p]))
-    return (id: string) => byId.get(id) ?? (isVirtualProjectId(id) ? virtual[id] : undefined)
-  }, [projects, virtual])
-}
-
-function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: string) => void }): ReactElement {
+/**
+ * Needs you (docs/design/dashboard-usage-redesign/project/components/NeedsYou): fixed, never hidden, reordered or
+ * collapsed, and drawn only while a decision is open. Every open decision is a row, answerable in place (Allow once and
+ * Deny, or the options of a short question; the rules are in NeedsInline.tsx and lib/needsInline.ts). The only amber
+ * surface of the Dashboard. A row that arrives after the page settled rises and rings once and the count pings; rows on
+ * screen never move for it (`waitingOrder` places only keys that are new). Runs idle on a reply are not decisions: the
+ * Briefing says so and Right now lists them.
+ */
+function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: string) => void }): ReactElement | null {
   const waiting = useWaitingRuns()
   const projects = useAppStore((s) => s.projects)
-  const jumpToDecision = useAppStore((s) => s.jumpToDecision)
   const teamItems = useTeamAttentionItems()
+  const decisionTotal = useDecisionTotal()
+  const jumpToDecision = useAppStore((s) => s.jumpToDecision)
+  const setView = useAppStore((s) => s.setView)
   // Every project's history is in: the first data load is over, and the baseline of seen decisions is taken then.
   const ready = useAppStore((s) => s.projects.length > 0 && s.projects.every((p) => p.id in s.historyByProject))
-  const items = useMemo<NeedsItem[]>(
-    () => [
+  // The order of the rows last shown. The rule (kind, run start, key) places only keys that are new, so an event on
+  // another row never moves one under the pointer (docs/design/dashboard-overhaul.md 7.2).
+  const shownOrder = useRef<string[]>([])
+  const items = useMemo<NeedsItem[]>(() => {
+    const all: NeedsItem[] = [
       ...waiting.flatMap((run) =>
         waitingItems(run, projectKindOf(projects.find((p) => p.id === run.summary.projectId))).map((it): NeedsItem => ({ ...it, projectId: run.summary.projectId, run }))
       ),
       ...teamItems.map((t): NeedsItem => ({ kind: 'team', key: t.key, projectId: t.projectId, label: t.label, projectName: t.projectName }))
-    ],
-    [waiting, projects, teamItems]
-  )
+    ]
+    const ordered = waitingOrder(all, orderFacts, shownOrder.current)
+    shownOrder.current = ordered.map(needsItemKey)
+    return ordered
+  }, [waiting, projects, teamItems])
   const announced = useMemo(
     () => items.map((it) => ({ key: needsItemKey(it), project: it.kind === 'team' ? it.projectName : decisionLocationLabel(it.run.summary, projects), label: it.label })),
     [items, projects]
   )
   useNewDecisionAnnouncer(announced, ready, onAnnounce)
   // Arrival rule: rows present once the data is in (plus a beat for pending cards to arrive) are the baseline and never
-  // animate; a decision that arrives later enters. Same settle as the announcer, so the page loading in stays still.
-  const [settled, setSettled] = useState(false)
+  // animate; a row that arrives later rises and rings. A row arriving is never announced; only a new decision is (above).
+  const settled = useArrivalSettle(ready)
+  const exits = useRowExits()
+  const headingId = useId()
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  const model = useAttentionList<NeedsItem>({ items, cap, itemKey: needsItemKey, arrive: settled, exits, headingRef, sectionRef })
+  const cue = useBellCue(decisionTotal)
+  const { arriving } = useDashboard()
+  const { rows } = model
+
+  // The last decision is answered (or goes): the section is drawn no more, so focus cannot stay in it. It moves to the
+  // Right now heading when a run is open, else to the status sentence under the greeting, and the live region says so
+  // once. Only when focus was inside the section and nothing real holds it by then; the hook above has already handed
+  // focus to the next row when one remains.
+  const none = rows.length === 0
+  const hadRows = useRef(false)
+  const focusInside = useRef(false)
   useEffect(() => {
-    if (!ready) return undefined
-    const t = window.setTimeout(() => setSettled(true), 1500)
-    return () => window.clearTimeout(t)
-  }, [ready])
-  const exits = useRowExits()
-  return (
-    <AttentionSection
-      arrive={settled}
-      exits={exits}
-      testId="dash-needs-you"
-      moreTestId="dash-needs-more"
-      title="Needs you"
-      count={items.length}
-      items={items}
-      cap={cap}
-      itemKey={needsItemKey}
-      quiet
-      renderItem={(it, motion) => (
-        <NeedsRow
-          key={needsItemKey(it)}
-          item={it}
-          motion={motion}
-          onExpectExit={(on) => (on ? exits.mark([needsItemKey(it)]) : exits.unmark(needsItemKey(it)))}
-          projectName={it.kind === 'team' ? it.projectName : decisionLocationLabel(it.run.summary, projects)}
-          runName={it.kind === 'team' ? undefined : displayRunName(it.run.summary)}
-          onAnnounce={onAnnounce}
-          onOpen={() => (it.kind === 'team' ? openTeamFilesDecision(it.projectId) : void jumpToDecision(it.projectId, it.runId, it.kind === 'plan' ? undefined : it.key))}
-        />
-      )}
-    />
-  )
-}
-
-/** After a row opens a run, focus the topbar heading unless focus already moved somewhere real (the composer). */
-function settleFocus(): void {
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => {
+    const onIn = (e: FocusEvent): void => {
+      focusInside.current = !!sectionRef.current?.contains(e.target as Node)
+    }
+    document.addEventListener('focusin', onIn)
+    return () => document.removeEventListener('focusin', onIn)
+  }, [])
+  useEffect(() => {
+    if (!none) {
+      hadRows.current = true
+      return undefined
+    }
+    if (!hadRows.current) return undefined
+    hadRows.current = false
+    if (!focusInside.current) return undefined
+    focusInside.current = false
+    const frame = requestAnimationFrame(() => {
       const active = document.activeElement
-      if (active && active !== document.body) return
-      const h = document.querySelector<HTMLElement>('main .topbar h1')
-      if (!h) return
-      h.tabIndex = -1
-      h.focus({ preventScroll: true })
-    })
-  )
-}
-
-function SinceSection({
-  cap,
-  lastSeen,
-  clearedAt,
-  onMarkAllSeen,
-  now,
-  summaries
-}: {
-  cap: number
-  lastSeen: number
-  clearedAt: number
-  onMarkAllSeen: () => void
-  now: number
-  summaries: RunSummary[]
-}): ReactElement | null {
-  const projects = useAppStore((s) => s.projects)
-  const projectOf = useProjectLookup()
-  const focusRun = useAppStore((s) => s.focusRun)
-  const continueFromHistory = useAppStore((s) => s.continueFromHistory)
-  // L5: a run the user ended in this window's lifetime is left out, they just did it.
-  const items = useMemo(
-    () => hideUserEnded(sinceLastSeen(summaries, lastSeen, now, { cap: Number.MAX_SAFE_INTEGER, clearedAt }).items, performance.timeOrigin),
-    [summaries, lastSeen, clearedAt, now]
-  )
-  const openRow = (projectId: string, runId: string): void => {
-    void focusRun(projectId, runId).then(settleFocus)
-  }
-  const exits = useRowExits()
-
-  const clear = (): void => {
-    // The section disappears: hand focus to the next visible section heading after it (else the previous, else the
-    // topbar h1) once React has removed it (spec 12.2).
-    const target = headingAfter(document.querySelector('[data-testid=dash-since]'))
-    // The user's own removal: the rows fade and fold shut (100 ms) instead of vanishing.
-    exits.mark(items.map((it) => it.run.id))
-    onMarkAllSeen()
-    focusAfterRemoval(target)
-  }
-
-  return (
-    <AttentionSection
-      testId="dash-since"
-      title="Recently ended"
-      count={items.length}
-      items={items}
-      cap={cap}
-      itemKey={(it) => it.run.id}
-      exits={exits}
-      action={
-        <Button variant="ghost" size="sm" testId="dash-since-clear" ariaLabel="Clear recently ended runs" onClick={clear}>
-          Clear
-        </Button>
+      if (!active || active === document.body || active === document.documentElement) {
+        const target = document.getElementById(sectionHeadingId('now')) ?? document.querySelector<HTMLElement>('[data-testid="dash-greeting-brief"]')
+        if (target) {
+          if (!target.hasAttribute('tabindex')) target.tabIndex = -1
+          target.focus({ preventScroll: true })
+        }
       }
-      renderItem={(it, motion) => {
-        const s = it.run
-        const view = statusOfRun({ summary: s }, projectOf(s.projectId), false)
-        const word = statusText(view)
-        const error = it.kind === 'failed' ? errorFirstLine(s.error) : ''
-        const closedWaiting = it.kind === 'closed-waiting'
-        const canGo = closedWaiting && canContinue(summaries, s.id)
-        return (
-          <li key={s.id} {...rowMotionProps(motion, 'dash-row dash-row-since')} data-testid="dash-since-row" data-status={view.word} data-row-key={s.id} data-has-action={canGo ? 'true' : undefined}>
-            <button type="button" className="dash-row-main" data-row-main="" onClick={() => openRow(s.projectId, s.id)}>
-              <Dot tone={view.tone} />
-              <span className="dash-row-text">
-                <span className="dash-row-line">
-                  <span className="dash-status">{word}</span>
-                  <span className="dash-row-name">{displayRunName(s)}</span>
-                </span>
-                <span className="dash-row-cap">
-                  <span className="dash-clip">
-                    {locationLabel(s.projectId, projects)} · {relativeTime(it.endedAt, now)}
-                  </span>
-                  <Cost value={runCostInput(s)} hideEmpty compact className="dash-num" />
-                </span>
-                {error && <span className="dash-row-cap dash-row-detail">{error}</span>}
-                {closedWaiting && <span className="dash-row-cap dash-row-detail">Was waiting on you when OrgAI closed.</span>}
-              </span>
-            </button>
-            {canGo && (
-              <span className="dash-row-side">
-                <Button variant="secondary" size="sm" testId="dash-since-continue" ariaLabel={`Continue ${displayRunName(s)}`} onClick={() => void continueFromHistory(s.id, s.projectId)}>
-                  Continue
-                </Button>
-              </span>
-            )}
-          </li>
-        )
-      }}
-    />
-  )
-}
+      onAnnounce(NOTHING_ELSE_NEEDS_YOU)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [none, onAnnounce])
 
-function PausedSection({ cap, summaries }: { cap: number; summaries: RunSummary[] }): ReactElement | null {
-  const projects = useAppStore((s) => s.projects)
-  const projectOf = useProjectLookup()
-  const focusRun = useAppStore((s) => s.focusRun)
-  const resumeNow = useAppStore((s) => s.resumeNow)
-  const paused = useMemo(() => pausedRuns(summaries), [summaries])
+  if (none) return <HomeEmpty kind="needs" />
+
+  const runIds = new Set(items.flatMap((it) => (it.kind === 'team' ? [] : [it.run.summary.id])))
   return (
-    <AttentionSection
-      testId="dash-paused"
-      title="Paused"
-      count={paused.length}
-      items={paused}
-      cap={cap}
-      itemKey={(s) => s.id}
-      renderItem={(s) => (
-        <li key={s.id} className="dash-row dash-row-paused" data-testid="dash-paused-row" data-row-key={s.id} data-has-action="true">
-          <button type="button" className="dash-row-main" data-row-main="" onClick={() => void focusRun(s.projectId, s.id).then(settleFocus)}>
-            <Dot tone="paused" />
-            <span className="dash-row-text">
-              <span className="dash-row-line">
-                <span className="dash-status">{statusText(statusOfRun({ summary: s }, projectOf(s.projectId), false))}</span>
-                <span className="dash-row-name">{displayRunName(s)}</span>
-              </span>
-              <span className="dash-row-cap">
-                <span className="dash-clip">
-                  {locationLabel(s.projectId, projects)} · {pausedCaption(s)}
-                </span>
-              </span>
-              {s.pauseReason && <span className="dash-row-cap dash-row-detail">{errorFirstLine(s.pauseReason)}</span>}
-            </span>
-          </button>
-          <span className="dash-row-side">
-            <Button variant="secondary" size="sm" testId="dash-paused-resume" ariaLabel={`Resume ${displayRunName(s)} now`} onClick={() => void resumeNow(s.id)}>
-              Resume now
-            </Button>
-          </span>
-        </li>
+    <section
+      ref={sectionRef}
+      className={arriving ? 'dash-section dash-needs motion-arrive-band' : 'dash-section dash-needs'}
+      style={arriving ? ({ '--i': 0 } as CSSProperties) : undefined}
+      data-testid="dash-needs-you"
+      aria-labelledby={headingId}
+    >
+      <div className="dash-section-head">
+        <h2 id={headingId} ref={headingRef} tabIndex={-1} data-section-heading="">
+          Waiting on you
+        </h2>
+        <span className="dash-count" data-testid="dash-needs-count" data-ping={cue.ping ? '' : undefined} onAnimationEnd={cue.onPingEnd}>
+          {needsCountText(decisionTotal, runIds.size)}
+        </span>
+        <Button variant="ghost" size="sm" className="dash-section-action" testId="dash-open-inbox" onClick={() => setView('inbox')}>
+          Open inbox
+        </Button>
+      </div>
+      <ul className="dash-rows dash-needs-list" ref={model.listRef} onFocus={model.onFocus} onBlur={model.onBlur}>
+        {rows.map((r) => {
+          const it = r.item
+          const key = needsItemKey(it)
+          const motion: RowMotion = r.leaving ? { arrived: false, index: 0, leaving: true } : (model.motionOf.get(key) as RowMotion)
+          return (
+            <NeedsRow
+              key={key}
+              item={it}
+              motion={motion}
+              onExpectExit={(on) => (on ? exits.mark([key]) : exits.unmark(key))}
+              projectName={it.kind === 'team' ? it.projectName : decisionLocationLabel(it.run.summary, projects)}
+              runName={it.kind === 'team' ? undefined : displayRunName(it.run.summary)}
+              onAnnounce={onAnnounce}
+              onOpen={() => (it.kind === 'team' ? openTeamFilesDecision(it.projectId) : void jumpToDecision(it.projectId, it.runId, it.kind === 'plan' ? undefined : it.key))}
+            />
+          )
+        })}
+      </ul>
+      {model.hiddenCount > 0 && (
+        <Button id={model.moreId} variant="ghost" size="sm" onClick={model.toggle} testId="dash-needs-more">
+          {model.expanded ? 'Show fewer' : `Show ${model.hiddenCount} more`}
+        </Button>
       )}
-    />
+    </section>
   )
 }
 
-/** Needs you (docs/design/dashboard-2.md section 5), its own grid area. */
-export function NeedsYouRegion({ caps, onAnnounce }: { caps: DashCaps; onAnnounce: (text: string) => void }): ReactElement {
+/** Needs you: a fixed region drawn only while a decision is open. */
+export function NeedsYouRegion({ caps, onAnnounce }: { caps: DashCaps; onAnnounce: (text: string) => void }): ReactElement | null {
   return <NeedsYouSection cap={caps.needs} onAnnounce={onAnnounce} />
-}
-
-/** Paused (section 9.1), its own grid area; renders nothing without paused runs. */
-export function PausedRegion({ caps }: { caps: DashCaps }): ReactElement | null {
-  const summaries = useAllSummaries()
-  return <PausedSection cap={caps.paused} summaries={summaries} />
-}
-
-/** Recently ended (section 9.2), its own grid area; renders nothing when empty. */
-export function EndedRegion({ caps, lastSeen, clearedAt, onMarkAllSeen }: { caps: DashCaps; lastSeen: number; clearedAt: number; onMarkAllSeen: () => void }): ReactElement | null {
-  const now = useNow()
-  const summaries = useAllSummaries()
-  return <SinceSection cap={caps.ended} lastSeen={lastSeen} clearedAt={clearedAt} onMarkAllSeen={onMarkAllSeen} now={now} summaries={summaries} />
 }

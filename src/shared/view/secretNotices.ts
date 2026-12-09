@@ -69,25 +69,25 @@ export function legacySoftDeletes(s: Pick<SecretsStatusResult, 'softDeletes'>): 
 const VAULT_PROBLEM: Partial<Record<SecretsStatusResult['state'], (reason?: string) => { title: string; body: string }>> = {
   locked: (reason) => ({
     title: 'OrgAI could not unlock its secure storage',
-    body: `${reason ? `${reason.replace(/^Secure storage is locked: /, '').replace(/[.\s]+$/, '')}. ` : ''}Saved keys and tokens cannot be read until it opens. Unlock your key store (for example sign in to your computer), then try again.`
+    body: `${reason ? `${reason.replace(/^Secure storage is locked: /, '').replace(/[.\s]+$/, '')}. ` : ''}Saved keys and tokens cannot be read. Unlock your key store, then try again.`
   }),
   'missing-key': () => ({
     title: "The key to OrgAI's secure storage is not available",
-    body: 'This computer account cannot reach the key that opens secure storage, so saved keys and tokens cannot be read. Sign in to the account that created it, or start over and enter your keys again.'
+    body: 'This computer account cannot reach the key, so saved keys and tokens cannot be read. Sign in to the account that created it, or start over and enter your keys again.'
   }),
   'key-mismatch': () => ({
     title: "OrgAI's secure storage does not open with its key",
-    body: 'The key does not match the vault, or it is damaged, so saved keys and tokens cannot be read. Restore the matching key file, or start over and enter your keys again.'
+    body: 'The key is wrong or damaged, so saved keys and tokens cannot be read. Restore the matching key file, or start over and enter your keys again.'
   }),
   corrupt: () => ({
     title: "OrgAI's secure storage is damaged",
-    body: "Saved keys and tokens in secure storage cannot be read. Start over to move it aside; OrgAI then uses the older copies it kept, which may be outdated. Enter any key that is missing again."
+    body: "Saved keys and tokens cannot be read. Start over to move it aside and use older, possibly outdated copies. Re-enter any missing key."
   })
 }
 
 /** What "Start over" gives up, shown in its confirmation (same meaning as VAULT_MESSAGES.resetWarning). */
 export const START_OVER_WARNING =
-  "Starting over moves secure storage aside. OrgAI then uses the older copies it kept, which may be outdated. Enter any key that is missing again."
+  "Moves secure storage aside. OrgAI then uses older copies, which may be outdated. Re-enter any missing key."
 
 /** The notices for a status, most urgent first. Empty when there is nothing to say. */
 export function secretNotices(s: SecretsStatusResult, names: KeyNames = {}): SecretNotice[] {
@@ -102,7 +102,7 @@ export function secretNotices(s: SecretsStatusResult, names: KeyNames = {}): Sec
       kind: 'legacy-corrupt',
       tone: 'warning',
       title: "OrgAI's older secrets file is damaged",
-      body: 'The file secrets.json cannot be read, so the keys and tokens saved in it are not available, and OrgAI will not change it. Keys saved in secure storage still work. Enter any key that is missing again in Connections and Connectors, or start over to move the damaged file aside.',
+      body: 'The keys in secrets.json cannot be read, and OrgAI will not change it. Keys saved in secure storage still work. Re-enter missing keys in Connections and Connectors, or Start over to move the damaged file aside.',
       actions: ['reset']
     })
   }

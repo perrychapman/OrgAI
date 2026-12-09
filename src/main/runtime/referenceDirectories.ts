@@ -1,6 +1,8 @@
+import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, posix, win32 } from 'node:path'
 import { canonicalDeep, isInside } from '../quick/scratch'
+import { canonicalDeepThisTurn } from './realPathTurn'
 import { SHELL_TOOLS, segmentWords, splitCommand, unwrapShellCommand } from './ruleMatch'
 
 /**
@@ -152,6 +154,25 @@ export interface ReferenceCheckOptions {
    * first. Ignored in reference mode.
    */
   prefixed?: readonly PrefixProtection[]
+  /**
+   * Definite mode only (selfControlGate.ts, owner report 2026-12, D): the text is one of the gate's extra spellings with
+   * quotes read as spaces (pathScanVariants), so code or a jq / sed pattern that was quoted stands bare in it. A glob
+   * group that spelling cannot read (an unclosed `[`, an unbalanced `(`) is then read as written instead of stopping the
+   * scan unchecked; the command as given is still read with the strict rule.
+   */
+  groupsAsWritten?: boolean
+  /**
+   * Definite mode only: the folder listings deepTailReaches reads (one Map per self-control gate call, shared by every
+   * spelling of the command, like realCache; review M4). Never keep one across calls.
+   */
+  treeCache?: Map<string, string[][] | null>
+  /**
+   * The real-path memo (absolute path -> canonicalDeep spelling) to use instead of a fresh one per check. The self-control
+   * gate passes one Map per `checkSelfControlDenial` call so the protected paths' real spellings are read from disk once
+   * per tool call, not once per command spelling, target or search root (perf-benchmark-main.md). Never keep one across
+   * calls: a later call must see links created since.
+   */
+  realCache?: Map<string, string>
 }
 
 /** A folder whose direct children are protected by base-name prefix (ReferenceCheckOptions.prefixed). */
@@ -183,6 +204,72 @@ const DEFINITE_MAX_COMMAND_CHARS = 256 * 1024
 const CD_NAMES: ReadonlySet<string> = new Set(['cd', 'pushd', 'push-location', 'set-location', 'sl', 'chdir'])
 /** These make the working folder unknown (the previous folder is not tracked). */
 const POP_NAMES: ReadonlySet<string> = new Set(['popd', 'pop-location'])
+/**
+ * Words before a segment's command word that are not it (review 2026-12, H1 of the self-control gate): bash / zsh
+ * reserved words and `!`, wrappers that run a builtin (`builtin cd`, `command cd`, `time`), PowerShell statement
+ * keywords. Assignments and redirects are skipped as well (headIndex). A `(` or `{` glued to the word is dropped.
+ */
+const HEAD_SKIP: ReadonlySet<string> = new Set([
+  'if', 'then', 'elif', 'else', 'fi', 'do', 'done', 'while', 'until', 'esac', '!', '{', '}', '(', 'time', '-p', 'builtin', 'command',
+  'noglob', 'nocorrect', '-', 'elseif', 'try', 'finally', 'return', 'throw', 'exit', '-not'
+])
+const HEAD_REDIRECT = /^(?:\d+)?(?:&>>?|>>?\|?|<<<|<<-?|<>|<|[<>]&)/
+const HEAD_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** A word as a command name: base name, lowercase, `.exe` / `.cmd` / `.bat` / `.ps1` dropped, leading `(` / `{` dropped. */
+function headName(word: string): string {
+  const w = word.replace(/^[({]+/, '')
+  return (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+}
+
+/** Index of a segment's command word after reserved words, wrappers, assignments and redirects (words.length when none). */
+function headIndex(words: readonly string[]): number {
+  let k = 0
+  while (k < words.length) {
+    const w = words[k]
+    const bare = w.replace(/^[({]+/, '')
+    if (bare === '' || HEAD_SKIP.has(bare.toLowerCase()) || HEAD_ASSIGNMENT.test(bare)) {
+      k++
+      continue
+    }
+    const r = HEAD_REDIRECT.exec(bare)
+    if (r) {
+      k += r[0] === bare ? 2 : 1
+      continue
+    }
+    break
+  }
+  return Math.min(k, words.length)
+}
+
+/**
+ * The segments of splitCommand with each one also split at unquoted newlines (a newline ends a command in bash and
+ * PowerShell, so `cd <dir>` on one line moves the next line; review 2026-12). Quotes are read as splitCommand reads them.
+ */
+function commandSegments(text: string): string[] {
+  const out: string[] = []
+  for (const segment of splitCommand(text)) {
+    if (!segment.includes('\n')) {
+      out.push(segment)
+      continue
+    }
+    let cur = ''
+    let quote: string | null = null
+    for (const ch of segment) {
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '\n') {
+        out.push(cur.trim())
+        cur = ''
+        continue
+      }
+      cur += ch
+    }
+    out.push(cur.trim())
+  }
+  return out
+}
 const PUNCTUATION = /[<>|&;(){}`]|\$\(/
 const GLOB_CHAR = /[*?[]/
 
@@ -197,6 +284,11 @@ const MAX_SHELL_GLOB_GROUP_DEPTH = 64
 const MAX_SHELL_GLOB_PARSE_WORK = 1_000_000
 interface ShellGlobParseBudget {
   work: number
+}
+
+/** An unclosed class at `at` that is `[]` with no other `]` after it: the shell reads both characters literally. */
+function literalEmptyBrackets(pattern: string, at: number): boolean {
+  return pattern[at + 1] === ']' && pattern.indexOf(']', at + 2) < 0
 }
 
 /** Find one balanced zsh alternation or extglob group in a shell word. */
@@ -221,7 +313,15 @@ function shellGlobGroup(pattern: string, allowSimple: boolean, budget: ShellGlob
     if (ch === '[') {
       const cls = parseGlobBracketClass(pattern, i)
       if (cls) {
-        if (cls.unclosed) return 'unreadable'
+        if (cls.unclosed) {
+          // `[]` with no `]` after it is literal. With a later `]` the class may still close for the shell (bash reads
+          // an unterminated `[:` inside it as a plain `[`: `[][:o]` matches `o`), so it stays unreadable (PR 70 review).
+          if (literalEmptyBrackets(pattern, i)) {
+            i++
+            continue
+          }
+          return 'unreadable'
+        }
         budget.work += cls.end - i
         if (budget.work > MAX_SHELL_GLOB_PARSE_WORK) return 'unreadable'
         i = cls.end
@@ -235,6 +335,10 @@ function shellGlobGroup(pattern: string, allowSimple: boolean, budget: ShellGlob
     const start = marker ? i - 1 : i
     // Not after `=`: zsh `=(...)` is process substitution, never a glob group.
     const zshContext = !!before && !/[\s;$|&()<>=]/.test(before)
+    // A subshell, `$(...)`, `<(...)` or a parenthesis after a blank or operator is never a group (the test after the scan
+    // below drops it): its text is not read here, so a jq filter or code inside it is no unreadable group (owner report
+    // 2026-12, D: `J=$(gh ... --jq '.jobs[] | select(.name=="x (y)")')`).
+    if (!marker && !zshContext && !allowSimple) continue
     let depth = 0
     let from = i + 1
     const alternatives: string[] = []
@@ -246,10 +350,28 @@ function shellGlobGroup(pattern: string, allowSimple: boolean, budget: ShellGlob
         j++
         continue
       }
+      // Quoted text inside a group is literal: a bracket or parenthesis there opens nothing.
+      if (inner === "'" || inner === '"') {
+        let e = j + 1
+        while (e < pattern.length && pattern[e] !== inner) {
+          if (inner === '"' && pattern[e] === '\\') e++
+          e++
+        }
+        if (e >= pattern.length) return 'unreadable'
+        budget.work += e - j
+        j = e
+        continue
+      }
       if (inner === '[') {
         const cls = parseGlobBracketClass(pattern, j)
         if (cls) {
-          if (cls.unclosed) return 'unreadable'
+          if (cls.unclosed) {
+            if (literalEmptyBrackets(pattern, j)) {
+              j++
+              continue
+            }
+            return 'unreadable'
+          }
           budget.work += cls.end - j
           if (budget.work > MAX_SHELL_GLOB_PARSE_WORK) return 'unreadable'
           j = cls.end
@@ -340,6 +462,12 @@ interface CheckState {
    * deeper than MAX_NEST): the scanner did not read the whole command, so selfControlGate.ts denies it.
    */
   limited: boolean
+  /** deepTailReaches' folder listings (null: past the bound), and the entries listed so far in this check. */
+  trees: Map<string, string[][] | null>
+  treeEntries: number
+  /** deepTailReaches' answers in this check, and how many it read. */
+  deepMemo: Map<string, boolean>
+  deepReads: number
 }
 
 function fold(s: CheckState, v: string): string {
@@ -358,7 +486,8 @@ function realOf(s: CheckState, abs: string): string {
   let real = abs
   if (!isUncLike(abs)) {
     try {
-      real = canonicalDeep(abs)
+      // Shared with controlProtectedPaths, which the adapters call just before the check (realPathTurn.ts).
+      real = canonicalDeepThisTurn(abs)
     } catch {
       // Unresolvable: the lexical spelling alone.
     }
@@ -743,8 +872,13 @@ export function globMayStartWith(glob: string, prefix: string): boolean {
  * or UNDER it (`<data>/r?n/daemon.secret`, `<data>/r*`); a `**` component reaches anything below. A shallower glob
  * only names a parent, which never counts. A prefix entry also needs the component after the folder's to be a `**`
  * or able to match a name with one of its prefixes (globMayStartWith).
+ *
+ * `lastStarStarIsOne` (a shell word in definite mode, owner report 2026-12, C): a `**` that is the glob's last component
+ * names the entries of the folder before it, as `*` does (bash without globstar reads it so, and with it a folder named as
+ * a whole is a parent, which never counts): `<data>/**` still reaches `<data>/secrets.json`, but a bare `/**` (a JS doc
+ * comment in inline code) reaches nothing. A `**` with components after it (`/**\/daemon.secret`) still reaches below.
  */
-function globReaches(s: CheckState, full: string): string | null {
+function globReaches(s: CheckState, full: string, lastStarStarIsOne = false): string | null {
   const parts = (v: string): string[] => fold(s, v).split(/[\\/]+/).filter((x, i) => x !== '' || i === 0)
   const g = parts(full)
   for (const r of s.refs) {
@@ -759,8 +893,12 @@ function globReaches(s: CheckState, full: string): string | null {
           ok = false
           break
         }
-        if (gc === '**') {
+        if (gc === '**' && !(lastStarStarIsOne && k === g.length - 1)) {
+          // A shell word (lastStarStarIsOne): components after the `**` must be able to end a path that is there, the
+          // protected path itself or an entry under it (deepTailReaches; owner report 2026-12, C: on win32 the `\n` of a
+          // `/**\n` doc-comment anchor in code reads as `/**/n`).
           deep = true
+          if (lastStarStarIsOne && !deepTailReaches(s, r, spelling, rc, k, g.slice(k + 1))) ok = false
           break
         }
         if (!GLOB_CHAR.test(gc) ? gc !== rc[k] : !globComponentMatcher(gc).test(rc[k])) {
@@ -780,12 +918,91 @@ function globReaches(s: CheckState, full: string): string | null {
   return null
 }
 
+/** Most entries deepTailReaches lists under the protected paths in one check; past it a deep glob counts (fail closed). */
+const MAX_DEEP_TAIL_ENTRIES = 4096
+
+/**
+ * Definite mode, a shell word whose `**` component (after the components `rc[0..k-1]` it shares with the protected path
+ * `spelling`) has components `tail` after it: true when some path that exists can end with them, the protected path
+ * itself (`/**\/run`, `/**\/data/run`) or an entry at or under it (`/**\/daemon.secret`, `/**\/*.secret`), each tail
+ * component matched as a glob, case folded on win32 and darwin. The folder is listed from disk without following links,
+ * once per check (CheckState.trees), at most MAX_DEEP_TAIL_ENTRIES entries in all; past that, on another platform than
+ * the host's, or with a `**` in the tail, the answer is true (fail closed). A prefix entry (the data folder's vault
+ * names) lists only its children with a protected prefix.
+ */
+function deepTailReaches(s: CheckState, r: RefEntry, spelling: string, rc: readonly string[], k: number, tail: readonly string[]): boolean {
+  if (!tail.length || tail.includes('**') || !s.real) return true
+  const key = `${r.prefixes ? 'p' : 'f'}${k}\u0000${spelling}\u0000${tail.join('/')}`
+  const known = s.deepMemo.get(key)
+  if (known !== undefined) return known
+  // Review M4: at most MAX_DEEP_TAIL_WORDS distinct deep globs read per check; past that every one counts (fail closed).
+  if (++s.deepReads > MAX_DEEP_TAIL_WORDS) return true
+  const matchers = tail.map((t) => (GLOB_CHAR.test(t) ? globComponentMatcher(t) : { test: (c: string): boolean => c === t }))
+  // A path rc followed by rel ends with the tail, which starts at or after the `**` (index k).
+  const matches = (rel: readonly string[]): boolean => {
+    const len = rc.length + rel.length
+    const from = len - tail.length
+    if (from < k) return false
+    for (let i = 0; i < tail.length; i++) {
+      const at = from + i
+      if (!matchers[i].test(at < rc.length ? rc[at] : rel[at - rc.length])) return false
+    }
+    return true
+  }
+  // The protected path itself (`/**\/data/run`); a parent of it never counts.
+  let hit = !r.prefixes && matches([])
+  if (!hit) {
+    const entries = listTree(s, spelling, r.prefixes)
+    hit = entries === null || entries.some((rel) => matches(rel))
+  }
+  s.deepMemo.set(key, hit)
+  return hit
+}
+
+/** Most distinct deep globs deepTailReaches reads in one check (review M4). */
+const MAX_DEEP_TAIL_WORDS = 256
+
+/**
+ * The entries at or under `dir` as component lists relative to it (folded), listed once per CheckState; with `prefixes`
+ * only the children whose name starts with one and what is under them. Null past MAX_DEEP_TAIL_ENTRIES (shared by every
+ * listing of the check). A folder that cannot be read gives what was read.
+ */
+function listTree(s: CheckState, dir: string, prefixes?: readonly string[]): string[][] | null {
+  const key = `${prefixes ? 'p' : 'f'}${dir}`
+  const known = s.trees.get(key)
+  if (known !== undefined) return known
+  const out: string[][] = []
+  const stack: { abs: string; rel: string[] }[] = [{ abs: dir, rel: [] }]
+  while (stack.length) {
+    const { abs, rel } = stack.pop()!
+    let names: { name: string; dir: boolean }[]
+    try {
+      names = readdirSync(abs, { withFileTypes: true }).map((d) => ({ name: d.name, dir: d.isDirectory() }))
+    } catch {
+      continue
+    }
+    for (const d of names) {
+      const name = fold(s, d.name)
+      if (!rel.length && prefixes && !prefixes.some((p) => name.startsWith(fold(s, p)))) continue
+      if (++s.treeEntries > MAX_DEEP_TAIL_ENTRIES) {
+        s.trees.set(key, null)
+        return null
+      }
+      const next = [...rel, name]
+      out.push(next)
+      if (d.dir) stack.push({ abs: s.p.join(abs, d.name), rel: next })
+    }
+  }
+  s.trees.set(key, out)
+  return out
+}
+
 function checkWord(s: CheckState, part: string, cwd: string | undefined): string | null {
   if (!part) return null
   const full = resolveWord(s, part, cwd)
   if (GLOB_CHAR.test(part)) {
     if (full) {
-      const hit = touchOf(s, full, false) ?? (s.definite ? globReaches(s, full) : null)
+      const hit = touchOf(s, full, false) ?? (s.definite ? globReaches(s, full, true) : null)
       if (hit) return hit
     }
     const dir = resolveWord(s, globDir(s, part), cwd)
@@ -843,16 +1060,25 @@ function limitHit(s: CheckState, touch: Touch): Touch | null {
   return stopOr(s, touch)
 }
 
-function scanCommand(s: CheckState, text: string, startCwd: string | undefined, depth: number, startUnknown = false): Touch | null {
+/**
+ * `lines` (definite mode only, a second pass; review 2026-12): segments also end at unquoted newlines and a cd is found
+ * after reserved words, wrappers, assignments and redirects (`if x; then cd <dir>; fi`, `{ cd <dir>; }`, `! cd <dir>`,
+ * `cd <dir>` on its own line). Such a cd may be conditional, looped or inside a here-document body, so this pass is added
+ * to the first one (which reads the first word only and keeps the folder), never put in its place: a hit in either counts.
+ */
+function scanCommand(s: CheckState, text: string, startCwd: string | undefined, depth: number, startUnknown = false, lines = false): Touch | null {
   let cwd = startCwd
   let unknown = startUnknown
   const first = s.refs[0].ref
-  for (const segment of splitCommand(text)) {
-    const words = segmentWords(segment)
-    if (!words.length) continue
-    const head = (words[0].split(/[\\/]/).pop() ?? words[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+  for (const segment of lines ? commandSegments(text) : splitCommand(text)) {
+    const all = segmentWords(segment)
+    if (!all.length) continue
+    const at = lines ? headIndex(all) : 0
+    const head = at < all.length ? (lines ? headName(all[at]) : (all[0].split(/[\\/]/).pop() ?? all[0]).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '')) : ''
     const isCd = CD_NAMES.has(head) || POP_NAMES.has(head)
-    const scanned = isCd ? words.slice(1) : words
+    // Every word but the cd word itself is scanned, with the folder from before the cd.
+    const words = isCd ? all.slice(at) : all
+    const scanned = isCd ? [...all.slice(0, at), ...words.slice(1)] : all
     // Once the working folder is unknown (an untracked cd), every later segment fails closed until a tracked cd.
     // Definite mode goes on with no working folder: relative words resolve to nothing, absolute ones are checked.
     if (unknown && !s.definite && !(isCd && !POP_NAMES.has(head) && trackedTarget(s, words, cwd))) return { folder: first, how: 'runs-in' }
@@ -860,7 +1086,7 @@ function scanCommand(s: CheckState, text: string, startCwd: string | undefined, 
       if (++s.words > (s.definite ? DEFINITE_MAX_WORDS : MAX_WORDS)) return limitHit(s, { folder: first, how: 'names' })
       if (/\s/.test(word)) {
         if (depth < MAX_NEST) {
-          const nested = scanCommand(s, word, cwd, depth + 1, unknown)
+          const nested = scanCommand(s, word, cwd, depth + 1, unknown, lines)
           if (nested || s.stopped) return nested
         } else if (s.definite) {
           // A quoted word deeper than MAX_NEST is not split again, so a path inside it would go unread.
@@ -936,12 +1162,16 @@ function scanReferenceTouch(
     home: opts.home ?? homedir(),
     refs: entries,
     real: platform === process.platform,
-    cache: new Map(),
+    cache: opts.realCache ?? new Map(),
     words: 0,
     parts: 0,
     definite: opts.mode === 'self-control',
     stopped: false,
-    limited: false
+    limited: false,
+    trees: opts.treeCache ?? new Map(),
+    treeEntries: 0,
+    deepMemo: new Map(),
+    deepReads: 0
   }
   const done = (touch: Touch | null): { touch: Touch | null; limited: boolean } => ({ touch, limited: s.limited })
   if (command.length > (s.definite ? DEFINITE_MAX_COMMAND_CHARS : MAX_COMMAND_CHARS)) return done(limitHit(s, { folder: entries[0].ref, how: 'names' }))
@@ -957,12 +1187,28 @@ function scanReferenceTouch(
   const scanTexts: string[] = []
   for (const text of texts) {
     const variants = expandShellGlobAlternatives(text)
-    if (!variants) return done(limitHit(s, { folder: entries[0].ref, how: 'names' }))
+    if (!variants) {
+      if (s.definite && opts.groupsAsWritten) {
+        scanTexts.push(text)
+        continue
+      }
+      return done(limitHit(s, { folder: entries[0].ref, how: 'names' }))
+    }
     scanTexts.push(...variants)
   }
   for (const text of scanTexts) {
     const hit = scanCommand(s, text, startCwd, 0)
     if (hit || s.stopped) return done(hit)
+  }
+  if (s.definite) {
+    // The self-control gate's second pass (scanCommand `lines`), with its own word and part budgets: a long command
+    // that fits them once still fits them here, and the total cost stays twice one pass.
+    s.words = 0
+    s.parts = 0
+    for (const text of scanTexts) {
+      const hit = scanCommand(s, text, startCwd, 0, false, true)
+      if (hit || s.stopped) return done(hit)
+    }
   }
   return done(null)
 }
@@ -982,7 +1228,7 @@ function refEntries(p: PathModule, refs: readonly string[], prefixed: readonly P
 }
 
 /** A definite-mode CheckState over `refs` (absolute ones only) and `opts.prefixed`, or null when none is usable. */
-function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'>): CheckState | null {
+function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'>): CheckState | null {
   if (!Array.isArray(refs)) return null
   const platform = opts.platform ?? process.platform
   const p: PathModule = platform === 'win32' ? win32 : posix
@@ -995,12 +1241,16 @@ function definiteState(refs: readonly string[], opts: Pick<ReferenceCheckOptions
     home: opts.home ?? homedir(),
     refs: entries,
     real: platform === process.platform,
-    cache: new Map(),
+    cache: opts.realCache ?? new Map(),
     words: 0,
     parts: 0,
     definite: true,
     stopped: false,
-    limited: false
+    limited: false,
+    trees: new Map(),
+    treeEntries: 0,
+    deepMemo: new Map(),
+    deepReads: 0
   }
 }
 
@@ -1048,7 +1298,7 @@ export function pathAtOrUnder(
   target: unknown,
   refs: readonly string[],
   cwd: string | undefined,
-  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'> = {}
+  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'> = {}
 ): string | null {
   const s = definiteState(refs, opts)
   if (!s) return null
@@ -1069,7 +1319,7 @@ export function searchReaches(
   pattern: string | undefined,
   refs: readonly string[],
   cwd: string | undefined,
-  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed'> = {}
+  opts: Pick<ReferenceCheckOptions, 'platform' | 'home' | 'prefixed' | 'realCache'> = {}
 ): string | null {
   const s = definiteState(refs, opts)
   if (!s) return null

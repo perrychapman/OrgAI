@@ -1,7 +1,8 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
+  SKILL_NAME_MAX,
   SKILL_MAX_FILE_BYTES,
   SKILL_MAX_PER_PROJECT,
   SKILL_MAX_TOTAL_BYTES,
@@ -29,9 +30,10 @@ import {
 import { isSafeId, newId } from '@shared/defaults'
 import type { ProjectStore } from '../store/projects'
 import { SkillLibraryStore } from '../store/skillLibrary'
+import { storeSyncFor } from '../store/shared/storeSync'
 import type { RunSkill } from '../runtime/types'
 import type { SkillRunSource, SkillServiceApi, SkillSnapshotInput } from './types'
-import { childPath, digestFiles, fileInfos, readBundle, readStoredFolder, removeFolder, writeFolder, type FileData } from './files'
+import { childPath, digestFiles, fileInfos, readBundle, readStoredFolder, removeFolder, safeRelPath, writeFolder, type FileData } from './files'
 import { composeSkillMd, parseSkillMd, skillFromMd, validDraft } from './skillMd'
 import { skillProposalProblem } from './assist'
 import { buildScannedSkill, planImport, scanRepoSkills, scanSkillFolder, type ScannedSkill } from './scan'
@@ -61,8 +63,13 @@ interface UndoRecord {
   updated: string[]
 }
 
-/** A linked project skill: the snapshot fields come from the library entry, the rest stays the project's. */
-function linkedSnapshot(entry: SkillLibraryEntry, spec: Pick<SkillSpec, 'id' | 'enabled' | 'addedAt'>): SkillSpec {
+/**
+ * A linked project skill: the snapshot fields come from the library entry, the rest stays the project's. updatedAt is
+ * the later of the entry's and the project's own (switching the link on or granting it in this project sets the
+ * latter, so its "never loaded" check counts only runs after that).
+ */
+function linkedSnapshot(entry: SkillLibraryEntry, spec: Pick<SkillSpec, 'id' | 'enabled' | 'addedAt'> & { updatedAt?: string }): SkillSpec {
+  const own = typeof spec.updatedAt === 'string' ? Date.parse(spec.updatedAt) : NaN
   return {
     id: spec.id,
     name: entry.name,
@@ -72,7 +79,7 @@ function linkedSnapshot(entry: SkillLibraryEntry, spec: Pick<SkillSpec, 'id' | '
     digest: entry.digest,
     files: entry.files,
     addedAt: spec.addedAt,
-    updatedAt: entry.updatedAt,
+    updatedAt: Number.isFinite(own) && own > Date.parse(entry.updatedAt) ? (spec.updatedAt as string) : entry.updatedAt,
     libraryId: entry.id
   }
 }
@@ -101,9 +108,11 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
     this.library = new SkillLibraryStore(deps.dataDir)
     this.libRoot = resolve(deps.dataDir, 'skills')
     this.projRoot = resolve(deps.dataDir, 'project-skills')
-    // Backups of an earlier session can never be undone: clear them.
+    // Backups of an earlier session can never be undone: clear them. Not while another orgai session runs on this
+    // data folder: the backups there may be the ones it can still undo (the next lone start clears them).
+    const others = storeSyncFor(deps.dataDir).session?.others().length ?? 0
     try {
-      if (existsSync(this.projRoot)) for (const name of readdirSync(this.projRoot)) removeFolder(join(this.projRoot, name, '.undo'))
+      if (others === 0 && existsSync(this.projRoot)) for (const name of readdirSync(this.projRoot)) removeFolder(join(this.projRoot, name, '.undo'))
     } catch {
       /* best effort */
     }
@@ -262,7 +271,7 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
     return this.storedContent(this.specDir(project.id, spec))
   }
 
-  create(input: SkillCreateInput, source: SkillSpec['source'] = 'user'): SkillMutationResult {
+  create(input: SkillCreateInput, source: SkillSpec['source'] = 'user', opts: { enabled?: boolean } = {}): SkillMutationResult {
     if (source === 'library') throw new Error('Use skills:linkLibrary to add a skill from the library.')
     const project = this.project(input?.projectId)
     const draft = validDraft(input.draft)
@@ -276,7 +285,9 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
       id: newId('skill'),
       name: draft.name,
       description: draft.description,
-      enabled: true,
+      // Enabled unless the caller says so: the evolution port creates its skills disabled in this one save, so no run can
+      // pick one up before a person has read it (opts.enabled is never read from a request, only from main-process callers).
+      enabled: opts.enabled !== false,
       source,
       digest: digestFiles(files),
       files: fileInfos(files),
@@ -315,11 +326,16 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
     if (input.enabled !== undefined) spec = { ...spec, enabled: input.enabled }
     let roles = project.roles
     let lost: { roleId: string; roleName: string }[] = []
+    let granted = false
     if (input.roleIds !== undefined) {
       const g = this.setGrants(roles, stored.id, this.checkRoleIds(project, input.roleIds))
+      granted = g.roles.some((r) => r.skills?.includes(stored.id) && !project.roles.find((p) => p.id === r.id)?.skills?.includes(stored.id))
       roles = g.roles
       lost = g.lost
     }
+    // Switching a skill on or granting it to a new role restarts the runs its "never loaded" check counts
+    // (evaluate.ts qualityFindings reads the later of addedAt and updatedAt; no per-grant time is stored).
+    if ((input.enabled === true && !stored.enabled) || granted) spec = { ...spec, updatedAt: this.now() }
     const saved = this.deps.projects.save({ ...project, roles, skills: (project.skills ?? []).map((s) => (s.id === stored.id ? spec : s)) })
     this.expireUndo(project.id)
     return this.result(saved, lost)
@@ -539,6 +555,15 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
 
   // ---------- library ----------
 
+  /**
+   * A change to the library touches the entry's folder under `<data>/skills/` and its line in skill-library.json. When
+   * several orgai sessions share the data folder the whole change runs under the folder's write lock, so two of them
+   * never work on one entry's files at the same time. A no-op for a process that has its data folder to itself.
+   */
+  private libraryLocked<T>(fn: () => T): T {
+    return storeSyncFor(this.deps.dataDir).locked(fn)
+  }
+
   libraryList(): SkillLibraryInfo[] {
     const all = this.deps.projects.list()
     return this.library.list().map((entry) => ({
@@ -581,6 +606,10 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
   }
 
   libraryCreate(draft: SkillDraft): SkillLibraryInfo[] {
+    return this.libraryLocked(() => this.libraryCreateNow(draft))
+  }
+
+  private libraryCreateNow(draft: SkillDraft): SkillLibraryInfo[] {
     const d = validDraft(draft)
     const files = assembleFiles(d, [])
     this.addEntry(this.newEntry(d.name, d.description, 'user', files), files)
@@ -589,6 +618,10 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
   }
 
   libraryAddFromFolder(input: SkillLibraryFolderInput): SkillLibraryInfo[] {
+    return this.libraryLocked(() => this.libraryAddFromFolderNow(input))
+  }
+
+  private libraryAddFromFolderNow(input: SkillLibraryFolderInput): SkillLibraryInfo[] {
     const scanned = scanSkillFolder(input?.path)
     if ('invalid' in scanned) throw new Error(scanned.invalid)
     const s = scanned.skill
@@ -610,6 +643,10 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
    * the event loop).
    */
   libraryAddFromBundle(input: SkillBundleInput): SkillLibraryInfo[] {
+    return this.libraryLocked(() => this.libraryAddFromBundleNow(input))
+  }
+
+  private libraryAddFromBundleNow(input: SkillBundleInput): SkillLibraryInfo[] {
     const read = readBundle(input)
     if (!read.ok) throw new Error(read.reason)
     const name = typeof input?.name === 'string' ? input.name : ''
@@ -621,6 +658,10 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
   }
 
   libraryUpdate(input: { libraryId: string; draft: SkillDraft }): SkillLibraryInfo[] {
+    return this.libraryLocked(() => this.libraryUpdateNow(input))
+  }
+
+  private libraryUpdateNow(input: { libraryId: string; draft: SkillDraft }): SkillLibraryInfo[] {
     const prev = this.entry(input?.libraryId)
     const d = validDraft(input.draft)
     this.assertNameFree(this.library.list().filter((e) => e.id !== prev.id).map((e) => e.name), d.name, 'The skill library')
@@ -644,7 +685,105 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
     return this.libraryList()
   }
 
+  /**
+   * UI overhaul (skills:duplicate). A project skill copied as a plain project skill named "<name> copy" (then "copy 2" ...),
+   * same description and files, source 'user', no role grants, enabled as the original. A library link is not copied.
+   */
+  duplicate(input: { projectId: string; skillId: string }): SkillInfo[] {
+    const project = this.project(input?.projectId)
+    const existing = this.refreshed(project).project.skills ?? []
+    const src = existing.find((s) => s.id === input?.skillId)
+    if (!src) throw new Error('Skill not found')
+    if (existing.length >= SKILL_MAX_PER_PROJECT) throw new Error(`A project has at most ${SKILL_MAX_PER_PROJECT} skills.`)
+    if (src.libraryId && !this.library.get(src.libraryId)) throw new Error(`${src.name} was removed from the skill library.`)
+    const stored = readStoredFolder(this.specDir(project.id, src))
+    const content = this.storedContent(this.specDir(project.id, src))
+    const taken = new Set(existing.map((s) => s.name))
+    let name = ''
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '-copy' : `-copy-${n}`
+      name = `${src.name.slice(0, Math.max(1, SKILL_NAME_MAX - suffix.length)).replace(/-+$/, '')}${suffix}`
+      if (!taken.has(name)) break
+    }
+    const draft = validDraft({ name, description: src.description, body: content.body })
+    const files = assembleFiles(draft, stored)
+    const now = this.now()
+    const spec: SkillSpec = {
+      id: newId('skill'),
+      name: draft.name,
+      description: draft.description,
+      enabled: src.enabled,
+      source: 'user',
+      digest: digestFiles(files),
+      files: fileInfos(files),
+      addedAt: now,
+      updatedAt: now
+    }
+    const dir = this.ownDir(project.id, spec.id)
+    writeFolder(dir, files)
+    try {
+      const saved = this.deps.projects.save({ ...project, skills: [...(project.skills ?? []), spec] })
+      this.expireUndo(project.id)
+      return this.infos(saved)
+    } catch (e) {
+      removeFolder(dir)
+      throw e
+    }
+  }
+
+  /**
+   * UI overhaul (skills:export). Writes the skill's regular files into a new folder `<destDir>/<slug>` (`-2`, `-3` when
+   * taken); never overwrites and never writes outside the new folder. Resolves to that folder.
+   */
+  async exportTo(input: { projectId: string; skillId: string; destDir: string }): Promise<string> {
+    const project = this.project(input?.projectId)
+    const spec = this.refreshed(project).project.skills?.find((s) => s.id === input?.skillId)
+    if (!spec) throw new Error('Skill not found')
+    const destDir = input?.destDir
+    if (typeof destDir !== 'string' || !isAbsolute(destDir)) throw new Error('Choose a folder to export into.')
+    try {
+      if (!statSync(destDir).isDirectory()) throw new Error('not a folder')
+    } catch {
+      throw new Error('The export folder does not exist or is not a folder.')
+    }
+    if (spec.libraryId && !this.library.get(spec.libraryId)) throw new Error(`${spec.name} was removed from the skill library.`)
+    // The service's reader keeps to regular files and refuses links, size and count caps included.
+    const files = readStoredFolder(this.specDir(project.id, spec))
+    const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, SKILL_NAME_MAX) || 'skill'
+    // A Windows device name (con, nul, com1 ...) is not a folder name there: the export folder gets a suffix (security review L7).
+    const folder = /^(con|prn|aux|nul|com\d|lpt\d)$/.test(slug) ? `${slug}-skill` : slug
+    let target = ''
+    for (let n = 1; n < 1000; n++) {
+      const candidate = resolve(destDir, n === 1 ? folder : `${folder}-${n}`)
+      try {
+        mkdirSync(candidate)
+        target = candidate
+        break
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error('The skill could not be exported to that folder.')
+      }
+    }
+    if (!target) throw new Error('The export folder already holds too many copies of this skill.')
+    try {
+      for (const f of files) {
+        if (!safeRelPath(f.path)) throw new Error(`Unsafe file path: ${f.path}`)
+        const abs = resolve(target, ...f.path.split('/'))
+        if (relative(target, abs).startsWith('..')) throw new Error(`Unsafe file path: ${f.path}`)
+        mkdirSync(dirname(abs), { recursive: true })
+        writeFileSync(abs, f.data, { flag: 'wx' })
+      }
+    } catch (e) {
+      rmSync(target, { recursive: true, force: true })
+      throw e instanceof Error ? e : new Error('The skill could not be exported.')
+    }
+    return target
+  }
+
   libraryRemove(input: { libraryId: string }): SkillLibraryInfo[] {
+    return this.libraryLocked(() => this.libraryRemoveNow(input))
+  }
+
+  private libraryRemoveNow(input: { libraryId: string }): SkillLibraryInfo[] {
     const entry = this.entry(input?.libraryId)
     for (const p of this.deps.projects.list()) {
       const links = (p.skills ?? []).filter((s) => s.libraryId === entry.id).map((s) => s.id)
@@ -671,6 +810,10 @@ export class SkillService implements SkillServiceApi, SkillRunSource {
    * project that links it is refreshed). The caller has already validated name, description and files (buildScannedSkill).
    */
   libraryImportForKit(input: { name: string; description: string; files: FileData[] }, replaceId?: string): SkillLibraryEntry {
+    return this.libraryLocked(() => this.libraryImportForKitNow(input, replaceId))
+  }
+
+  private libraryImportForKitNow(input: { name: string; description: string; files: FileData[] }, replaceId?: string): SkillLibraryEntry {
     if (replaceId === undefined) {
       const entry = this.newEntry(input.name, input.description, 'user', input.files)
       this.addEntry(entry, input.files)

@@ -26,7 +26,25 @@ export function emptyRepoFields(parent = ''): RepoFields {
   return { source: '', mode: 'clone', parent, folder: '', folderEdited: false }
 }
 
-export const LAST_CLONE_PARENT_KEY = 'orgai.lastCloneParent'
+/**
+ * What the folder name field should become because of the address, or null for no change. The name follows the
+ * repository only while the user has not typed one, and never while the field is being edited (a value that changes
+ * under the caret turns a typed name into "<derived><typed>": CI run 46802965281, macOS). Only the parse of the address
+ * that is current counts; an answer for an earlier address is dropped. The patch holds the folder and nothing else, so
+ * the mode, the setup choice and the kind are never touched by a late answer.
+ */
+export function followFolder(
+  fields: Pick<RepoFields, 'folder' | 'folderEdited'>,
+  input: { sourceText: string; parse: { text: string; result: RepoSourceParse } | null; editing: boolean }
+): Pick<RepoFields, 'folder'> | null {
+  if (fields.folderEdited || input.editing) return null
+  if (!input.sourceText) return fields.folder ? { folder: '' } : null
+  const { parse } = input
+  if (!parse || parse.text !== input.sourceText || !parse.result.ok) return null
+  return parse.result.suggestedFolder !== fields.folder ? { folder: parse.result.suggestedFolder } : null
+}
+
+export const LAST_CLONE_PARENT_KEY ='orgai.lastCloneParent'
 
 type ParentStorage = Pick<Storage, 'getItem' | 'setItem'>
 
@@ -73,7 +91,7 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i
 export function folderNameProblem(name: string): string | null {
   const n = name.trim()
   if (!n) return 'Give the folder a name.'
-  if (/[\\/]/.test(n)) return 'Use one folder name here, without slashes. Put the rest of the path in "Save in".'
+  if (/[\\/]/.test(n)) return 'Use one folder name, no slashes. Put the rest of the path in "Save in".'
   if (n === '.' || n === '..') return 'Give the folder a real name.'
   // eslint-disable-next-line no-control-regex
   if (/[<>:"|?*\u0000-\u001f]/.test(n)) return 'A folder name cannot hold these characters: < > : " | ? *'
@@ -145,7 +163,7 @@ export function forkPreview(tools: RepoTools | null, parse: RepoSourceParse | nu
   lines.push(login ? `Signed in to the GitHub CLI as ${login}.` : 'Signed in to the GitHub CLI.')
   if (parse?.ok) lines.push(login ? `Creates github.com/${login}/${parse.repo}.` : `Creates a fork of ${parse.repo} on your GitHub account.`)
   lines.push('A fork of a public repository is public.')
-  lines.push('The clone points at your fork, with the original as the upstream remote.')
+  lines.push('The clone uses your fork, with the original as upstream.')
   return lines
 }
 
@@ -222,7 +240,7 @@ export function isDestinationRefusal(message: string): boolean {
   return DESTINATION_REFUSAL.test(message)
 }
 
-export const CLONE_KEPT_NOTE = 'Closing this form keeps the folder and creates no project.'
+export const CLONE_KEPT_NOTE = 'Closing keeps the folder and creates no project.'
 
 /** Fork facts after a clone, in the order they are shown. */
 export function forkResultLines(fork: RepoCloneFork): { text: string; warn?: boolean }[] {
@@ -231,8 +249,8 @@ export function forkResultLines(fork: RepoCloneFork): { text: string; warn?: boo
   ]
   lines.push(
     fork.upstreamAdded
-      ? { text: 'The clone points at your fork, with the original as the upstream remote.' }
-      : { text: 'The clone points at your fork. OrgAI could not add the original as the upstream remote; the clone is still good.', warn: true }
+      ? { text: 'The clone uses your fork, with the original as upstream.' }
+      : { text: 'The clone uses your fork. The original could not be added as upstream.', warn: true }
   )
   return lines
 }
@@ -273,7 +291,7 @@ export function repoBridge(text: string, parse: RepoSourceParse | null): { line:
   if (!t || isFullPath(t) || !parse?.ok) return null
   const addressLike = /:\/\//.test(t) || /^[^\s/@]+@/.test(t)
   return addressLike
-    ? { line: 'This is a repository address, not a folder on this computer.', replacesError: true }
+    ? { line: 'This is a repository address, not a local folder.', replacesError: true }
     : { line: `If you meant the repository ${parse.display}, OrgAI can clone it.`, replacesError: false }
 }
 

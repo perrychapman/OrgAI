@@ -7,7 +7,7 @@ import { clampLabel } from '../../lib/clampLabel'
 import { showHidden } from '../../lib/hiddenChars'
 import { kitApi, type KitApplyResult, type KitExportResult, type KitImportPreview } from '../../lib/kitApi'
 import { KIT_LAST_KEY, importedCount, importedLine, kitLastLine, needsSecretsLine, parseKitLast, type KitLast } from '../../lib/kit'
-import { APP_SETTINGS_PANES, requestAppSettingsSection } from '../../lib/settingsTarget'
+import { openToolsAndServices } from './openToolsAndServices'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
@@ -61,16 +61,13 @@ export default function KitSection(): ReactElement | null {
     }
   }
 
-  const openConnectors = (): void => {
-    requestAppSettingsSection(APP_SETTINGS_PANES.mcpLibrary)
-    window.dispatchEvent(new Event('orgai:settings-section'))
-  }
+  const openConnectors = (): void => openToolsAndServices()
 
   return (
     <SettingsSection
       id="appsettings-section-kit"
       title="Practice kit"
-      description="Your skills, custom servers, presets and templates in one file, to move to another computer or share with a colleague. Secret values and sign-ins never go in it."
+      description="Skills, custom servers, presets and templates in one file. Secret values and sign-ins never go in it."
       testId="kit-section"
       actions={
         <>
@@ -150,7 +147,7 @@ function ImportNotice({ result, onOpenConnectors, onDismiss }: { result: KitAppl
       actions={
         result.needsSecrets.length > 0 ? (
           <Button size="sm" testId="kit-open-connectors" onClick={onOpenConnectors}>
-            Open Connectors
+            Open Tools and services
           </Button>
         ) : undefined
       }

@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Project, RunSummary, VirtualProjectId } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { newSessionLabel } from '../lib/assistants'
-import { isDraftEmpty, isRunLive, newRunDraftKey, projectTabRuns, useAppStore, useProjectSummaries, useRunIndexes, type RunState } from '../store/useAppStore'
+import { hideEndsSession, isDraftEmpty, isRunLive, newRunDraftKey, projectTabRuns, useAppStore, useProjectSummaries, useRunIndexes, type RunState } from '../store/useAppStore'
 import { chainGroups, needsYou } from '../lib/runChains'
 import { runMenuAction } from '../lib/menuRegistry'
 import { openRunWindow } from '../lib/menuActions'
@@ -13,6 +13,8 @@ import { runTag, shortPrompt } from '../lib/runLabels'
 import { displayRunName, runKindWord } from '../lib/orgChange'
 import { statusOfRun, statusText, type RunTone } from '../lib/runStatus'
 import { Icon } from './ui/Icon'
+import { ContextMenu, useContextMenu, type MenuEntry, type OpenOptions } from './ui/ContextMenu'
+import { isMenuKey } from '../lib/contextMenu'
 import { useArrival } from '../lib/useArrival'
 import { tokenMs } from '../lib/useExitPresence'
 
@@ -97,8 +99,8 @@ interface TabView {
 }
 
 /**
- * Keyboard shortcuts for the run workspace. Ctrl+T opens the New run page. Ctrl+W hides the viewed tab when it is
- * finished (or closes the New run page); Ctrl+W is always swallowed so it can never close the window, even outside the run view.
+ * Keyboard shortcuts for the run workspace. Ctrl+T opens the New run page. Ctrl+W hides the viewed tab whatever its
+ * status (a live session keeps working) or closes the New run page; Ctrl+W is always swallowed so it can never close the window, even outside the run view.
  */
 export function useRunTabShortcuts(): void {
   useEffect(() => {
@@ -124,9 +126,16 @@ export function useRunTabShortcuts(): void {
 
 /**
  * Browser-style run tabs for the selected project. A real tablist: one tab stop (roving tabindex), arrows, Home and
- * End move focus, Enter or Space opens the focused tab, Delete hides a finished one. Tabs that do not fit collapse
+ * End move focus, Enter or Space opens the focused tab, Delete hides it (a live session keeps working; the tab and
+ * the session's lifetime are independent). Tabs that do not fit collapse
  * into a "+n" menu (never a scrollbar); the viewed tab always stays visible and "+" stays at the end.
  */
+/** The hide control's tooltip: says whether the session ends (idle, nothing pending) or stays open (still live). */
+function hideTitle(run: RunState | undefined): string {
+  if (!run || !isRunLive(run)) return 'Hide this tab (Ctrl+W)'
+  return hideEndsSession(run) ? 'Hide this tab (Ctrl+W). Ends its idle session.' : 'Hide this tab (Ctrl+W). The session stays open.'
+}
+
 export default function RunTabs({ project }: { project: Project }): ReactElement {
   const runs = useAppStore(useShallow(projectTabRuns))
   const viewedId = useAppStore((s) => s.activeRunByProject[project.id])
@@ -171,7 +180,7 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       return {
         tag: '',
         title: newLabel,
-        tooltip: virtual ? `${newLabel}: a blank page to start over. The other sessions keep going.` : 'New run: a blank page for a new task. The other runs keep going.',
+        tooltip: virtual ? 'Other sessions keep going.' : 'New run. Other runs keep going.',
         label: draftOnPage ? `${newLabel}. Has an unsent draft.` : newLabel,
         tone: 'none',
         word: '',
@@ -205,7 +214,8 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       waiting,
       hasDraft,
       unread,
-      closable: !isRunLive(run)
+      // Any tab can be hidden: hiding never ends or interrupts the session (a live run keeps working).
+      closable: true
     }
   }
 
@@ -271,11 +281,6 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
   const tabRefs = useRef(new Map<string, HTMLButtonElement>())
   const refocus = useRef(false)
   useEffect(() => setRoving(selectedId), [selectedId])
-  // The "stays open" notice belongs to the tab it was raised on; switching tabs clears it.
-  useEffect(() => {
-    const s = useAppStore.getState()
-    if (s.tabNotice === 'A working run stays open. End its session first.') useAppStore.setState({ tabNotice: null })
-  }, [selectedId])
   useEffect(() => {
     if (!refocus.current) return
     refocus.current = false
@@ -313,9 +318,9 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
     else if (e.key === 'ArrowLeft') next = ids[(at - 1 + ids.length) % ids.length]
     else if (e.key === 'Home') next = ids[0]
     else if (e.key === 'End') next = ids[ids.length - 1]
-    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault()
-      openCtx(rovingId)
+    else if (isMenuKey(e)) {
+      const el = tabRefs.current.get(rovingId)
+      if (el) tabMenu.onKeyDown(e as ReactKeyboardEvent<HTMLElement>, rovingId, tabMenuOpts(rovingId, el))
       return
     } else if (e.key === 'Delete') {
       const item = visible[at]
@@ -346,57 +351,44 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
   useEffect(() => {
     if (hidden.length === 0) setMenuOpen(false)
   }, [hidden.length])
-  // Tab context menu (right click, ContextMenu key or Shift+F10 on a tab): Hide, Open in new window.
-  const [ctx, setCtx] = useState<{ id: string; left: number; top: number } | null>(null)
-  const ctxRef = useRef<HTMLDivElement>(null)
-  const setTabNotice = useAppStore((s) => s.setTabNotice)
-  const openCtx = (id: string): void => {
-    const el = tabRefs.current.get(id)?.parentElement
-    const rect = el?.getBoundingClientRect()
-    if (rect) setCtx({ id, left: rect.left, top: rect.bottom })
-  }
-  useEffect(() => {
-    if (!ctx) return undefined
-    ctxRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus()
-    const onDown = (e: PointerEvent): void => {
-      if (!ctxRef.current?.contains(e.target as Node)) setCtx(null)
-    }
-    const close = (): void => setCtx(null)
-    document.addEventListener('pointerdown', onDown)
-    window.addEventListener('resize', close)
-    window.addEventListener('scroll', close, true)
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      window.removeEventListener('resize', close)
-      window.removeEventListener('scroll', close, true)
-    }
-  }, [ctx])
-  // Keep the menu inside the viewport: pull it left, or open it above the tab when it would run off the bottom.
-  useLayoutEffect(() => {
-    const el = ctxRef.current
-    if (!ctx || !el) return
-    const margin = 8
-    const r = el.getBoundingClientRect()
-    const tabTop = tabRefs.current.get(ctx.id)?.parentElement?.getBoundingClientRect().top ?? ctx.top
-    el.style.left = `${Math.max(margin, Math.min(ctx.left, window.innerWidth - r.width - margin))}px`
-    el.style.top = `${ctx.top + r.height + margin > window.innerHeight ? Math.max(margin, tabTop - r.height) : ctx.top}px`
-  }, [ctx])
-  const closeCtx = (): void => {
-    const id = ctx?.id
-    setCtx(null)
-    // The tab may have moved into the "+n" overflow meanwhile.
-    if (id) (tabRefs.current.get(id) ?? moreRef.current)?.focus()
-  }
+  // Tab context menu (right click, Menu key or Shift+F10 on a tab; components/ui/ContextMenu.tsx): Open in new window
+  // (runs only), then Hide. Anchored to the tab's wrap (tab and its close X), focus returns to the tab.
+  const tabMenu = useContextMenu<string>()
+  const tabMenuOpts = (id: string, tab: HTMLElement): OpenOptions => ({
+    anchor: tab.parentElement ?? tab,
+    invoker: tab,
+    // Hide removed the tab, or it moved into the "+n" overflow meanwhile: the roving tab, else "+n", else "+".
+    fallbackFocus: () => tabRefs.current.get(id) ?? listRef.current?.querySelector<HTMLElement>('[role=tab][tabindex="0"]') ?? moreRef.current ?? newRef.current
+  })
   const openInWindow = (item: TabItem): void => {
     const run = item.run
     if (!run) return
     openRunWindow(run.summary.projectId, run.summary.id)
   }
-  const onMenuKey = (e: ReactKeyboardEvent, root: HTMLElement | null = menuRef.current, close: () => void = () => {
-    setMenuOpen(false)
-    moreRef.current?.focus()
-  }): void => {
-    const buttons = Array.from(root?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])
+  const tabMenuItems = (id: string): MenuEntry[] => {
+    const item = items.find((t) => t.id === id)
+    if (!item) return []
+    const v = view(item)
+    return [
+      ...(item.kind === 'run' ? [{ id: 'window', label: 'Open in new window', icon: AppWindow, testId: 'run-tab-menu-window', onSelect: () => openInWindow(item) }, 'separator' as const] : []),
+      {
+        id: 'hide',
+        label: 'Hide',
+        icon: EyeOff,
+        testId: 'run-tab-menu-hide',
+        title: hideTitle(item.run),
+        disabled: !v.closable,
+        disabledReason: v.closable ? undefined : 'The only tab cannot be hidden.',
+        onSelect: () => hide(item)
+      }
+    ]
+  }
+  const onMenuKey = (e: ReactKeyboardEvent): void => {
+    const close = (): void => {
+      setMenuOpen(false)
+      moreRef.current?.focus()
+    }
+    const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])
     const at = buttons.indexOf(document.activeElement as HTMLElement)
     if (e.key === 'Escape') {
       e.preventDefault()
@@ -415,7 +407,6 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       buttons[buttons.length - 1]?.focus()
     } else if (e.key === 'Tab') {
       setMenuOpen(false)
-      setCtx(null)
     }
   }
 
@@ -469,10 +460,7 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
                 onPointerDown={(e) => e.currentTarget.setAttribute('data-pointer', '')}
                 onBlur={(e) => e.currentTarget.removeAttribute('data-pointer')}
                 onClick={() => activate(item)}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  openCtx(item.id)
-                }}
+                onContextMenu={(e) => tabMenu.onContextMenu(e, item.id, tabMenuOpts(item.id, e.currentTarget))}
               >
                 {item.kind === 'draft' ? (
                   <span className="run-tab-glyph">
@@ -489,7 +477,14 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
                 {v.tooltip}
               </span>
               {v.closable && (
-                <button type="button" className="run-tab-close" tabIndex={-1} aria-label={`Hide ${v.tag || newLabel}`} title="Hide this tab (Ctrl+W)" onClick={() => hide(item)}>
+                <button
+                  type="button"
+                  className="run-tab-close"
+                  tabIndex={-1}
+                  aria-label={`Hide ${v.tag || newLabel}`}
+                  title={hideTitle(item.run)}
+                  onClick={() => hide(item)}
+                >
                   <Icon icon={X} size="xs" />
                 </button>
               )}
@@ -542,51 +537,16 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
           )}
         </div>
       )}
-      {ctx &&
-        (() => {
-          const item = items.find((t) => t.id === ctx.id)
-          if (!item) return null
-          const v = view(item)
-          return (
-            <div
-              className="run-tab-menu run-tab-ctx"
-              role="menu"
-              aria-label={`${v.tag ? `${v.tag}: ${v.title}` : newLabel} actions`}
-              ref={ctxRef}
-              style={{ left: ctx.left, top: ctx.top }}
-              onKeyDown={(e) => onMenuKey(e, ctxRef.current, closeCtx)}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className="run-tab-menuitem"
-                disabled={!v.closable}
-                title={v.closable ? 'Hide this tab (Ctrl+W)' : 'A working run stays open. End its session first.'}
-                onClick={() => {
-                  setCtx(null)
-                  hide(item)
-                }}
-              >
-                <Icon icon={EyeOff} size="xs" />
-                Hide
-              </button>
-              {item.kind === 'run' && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="run-tab-menuitem"
-                  onClick={() => {
-                    setCtx(null)
-                    openInWindow(item)
-                  }}
-                >
-                  <Icon icon={AppWindow} size="xs" />
-                  Open in new window
-                </button>
-              )}
-            </div>
-          )
-        })()}
+      <ContextMenu
+        control={tabMenu}
+        label={(id) => {
+          const item = items.find((t) => t.id === id)
+          const v = item ? view(item) : null
+          return `${v && v.tag ? `${v.tag}: ${v.title}` : newLabel} actions`
+        }}
+        items={tabMenuItems}
+        testId="run-tab-ctx"
+      />
       <button type="button" ref={newRef} className="run-tab-new" aria-label={newLabel} title={`${newLabel} (Ctrl+T)`} onClick={openDraft}>
         <Icon icon={Plus} size="sm" />
       </button>

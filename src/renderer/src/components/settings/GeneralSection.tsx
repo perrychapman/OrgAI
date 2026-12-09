@@ -13,7 +13,7 @@ import { SettingsCard } from './SettingsCard'
 import { SettingsSection } from './SettingsSection'
 
 /**
- * "Client or case" (engagements). Typing saves through the pane's debounced path; leaving the field saves at once and
+ * "Who or what it is for" (engagements; stored as project.client). Typing saves through the pane's debounced path; leaving the field saves at once and
  * shows the value main returns (trimmed, hidden characters dropped). Empty clears it.
  */
 function ClientField({ id, project, patch }: { id: string; project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
@@ -30,7 +30,7 @@ function ClientField({ id, project, patch }: { id: string; project: Project; pat
     <>
       <Input
         id={id}
-        aria-label="Client or case"
+        aria-label="Who or what it is for"
         aria-describedby={error || note ? msgId : undefined}
         invalid={!!error}
         maxLength={PROJECT_CLIENT_MAX_CHARS}
@@ -89,20 +89,20 @@ export function GeneralSection({ project, patch }: { project: Project; patch: (p
   const uid = useId()
   const kind = projectKindOf(project)
   return (
-    <SettingsSection id="settings-section-general" title="General">
+    <SettingsSection id="settings-section-general" title="Basics">
       <SettingsCard>
         <p className="settings-card-note project-kind-line" data-testid="project-kind-line" data-kind={kind}>
           {projectKindLine(kind)}
         </p>
         <SettingRow
           title="Name"
-          width="select"
+          width="full"
           control={<Input id={`${uid}-name`} aria-label="Name" value={project.name} onChange={(v) => patch({ name: v })} />}
         />
         {kind === 'engagement' && (
           <SettingRow
-            title="Client or case"
-            width="select"
+            title="Who or what it is for"
+            width="full"
             control={<ClientField id={`${uid}-client`} project={project} patch={patch} />}
           />
         )}
@@ -128,7 +128,7 @@ export function GeneralSection({ project, patch }: { project: Project; patch: (p
         <SettingRow
           title="Project brief"
           width="full"
-          hint="Added to every role's prompt and used by the drafter."
+          hint="Added to every role's prompt."
           control={<Textarea id={`${uid}-brief`} aria-label="Project brief" rows={4} value={project.brief} onChange={(v) => patch({ brief: v })} />}
         />
       </SettingsCard>

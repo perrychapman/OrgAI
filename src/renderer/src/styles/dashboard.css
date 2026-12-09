@@ -1,142 +1,205 @@
 @import './dashboard-projects.css';
 @import './dashboard-band.css';
-@import './dashboard-strip.css';
+@import './dashboard-greeting.css';
+@import './dashboard-today.css';
+@import './dashboard-week.css';
+@import './dashboard-commits.css';
+@import './dashboard-engagements.css';
+@import './dashboard-briefing.css';
+@import './dashboard-pulse.css';
+@import './dashboard-pickup.css';
+@import './dashboard-upnext.css';
+@import './dashboard-activity.css';
+@import './dashboard-home.css';
 
-/* ---------- Dashboard (docs/design/dashboard-2.md) ----------
-   Page grid (section 2) and the attention rows (Needs you, Paused, Recently ended). Status bar, strip and To set up:
-   dashboard-strip.css. Right now band: dashboard-band.css. Project tiles: dashboard-projects.css. */
+/* ---------- Dashboard (docs/design/dashboard-usage-redesign/project/dashboard.md, docs/design/dashboard-overhaul.md) ----------
+   Page shell: the Briefing, then the work area (one grid: Needs you, Right now, the arranged sections); the customise bar
+   and control rows (section 6) and the shared section and row rules. Briefing: dashboard-briefing.css (the name popover:
+   dashboard-greeting.css). Needs you: dashboard-needs.css.
+   Pick up: dashboard-resume.css. Today: dashboard-today.css. Your week and its ledger: dashboard-week.css and
+   dashboard-strip.css. Working now: dashboard-band.css. Project tiles: dashboard-projects.css. */
 
-/* The scroll region under the topbar. One page scroll, no per-column scroll. Its padding sits on the grid, because a
-   container cannot be styled by its own container query. */
+/* The scroll region under the topbar. One page scroll, no per-column scroll; the window never scrolls. */
 .dashboard {
-  container: dashboard / size;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  /* Contain absolutely positioned descendants (sr-only legends and live regions, native inputs) in the scroll region, so
+     their static position never extends the document: without it the From GitHub form's sr-only legend made the page scroll. */
+  position: relative;
 }
-/* Rows: status bar, forget notice, work area, projects. `dash` is the inline-size container the regions query. */
-.dashboard-grid {
+/* `dash` is the inline-size container every section queries (and DashboardView measures for its row caps); it carries no
+   padding, so its width is the page's width. The padded column is `.dash-inner`: the gutter is --space-4, --space-6 from
+   1100 px (dashboard-usage-redesign README "Layout"), --space-8 between the Briefing and the work area. */
+.dash-page {
   container: dash / inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
+  min-width: 0;
+}
+.dash-inner {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-4);
   padding: var(--space-4);
+  min-width: 0;
 }
-@container dashboard (min-width: 1100px) {
-  .dashboard-grid {
+.dash-inner > * {
+  min-width: 0;
+}
+.dash-inner > .dash-briefing {
+  margin-block-end: var(--space-4);
+}
+@container dash (min-width: 1100px) {
+  .dash-inner {
     padding: var(--space-6);
   }
 }
-.dashboard-grid > * {
-  min-width: 0;
-}
 
-/* The work area: one track in DOM order (needs, now, strip, setup, paused, ended); two tracks from 880 px, the band
-   spanning every row on the right. An area whose region renders nothing collapses. */
+/* The work area (Main board): Working now, Waiting on you, then the arranged sections in the person's order, as direct
+   children of one grid. One column under 880 px of the container. From 880 px twelve columns: Working now takes the left six
+   and Waiting on you the right six (each shows a `.home-empty` panel when idle); every other section takes the full row, and
+   from 1280 px two half-width sections (Pick up and Up next, paired in JS by placeSections) share a row. Customise mode is
+   one column. Empty arrangeable sections are not drawn. */
 .dash-work {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
   align-items: start;
-}
-.dash-area {
+  gap: var(--space-4);
   min-width: 0;
 }
-.dash-area:empty {
+.dash-work:empty {
   display: none;
 }
-/* Quiet states (walk-3 M4). A region with nothing to say is not drawn: Needs you without a decision is hidden
-   (`data-needs-empty`), the band without an open run is hidden (`data-now-empty`, the status sentence says it). */
-.dash-work[data-needs-empty] .dash-area-needs,
-.dash-work[data-now-empty] .dash-area-now,
-.dash-area-now:has(> .dash-now[hidden]) {
-  display: none;
+.dash-slot {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.dash-work > .dash-all-hidden {
+  grid-column: 1 / -1;
+}
+@container dash (min-width: 880px) {
+  .dash-work:not([data-customising]) {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .dash-work:not([data-customising]) > * {
+    grid-column: 1 / -1;
+  }
+  .dash-work:not([data-customising]) > .dash-slot[data-span='half'] {
+    grid-column: span 6;
+  }
+  /* Main board: Working now left, Waiting on you right, equal columns, one row. */
+  .dash-work:not([data-customising]) > .dash-slot[data-section='now'],
+  .dash-work:not([data-customising]) > .home-empty[data-kind='now'] {
+    grid-column: 1 / span 6;
+    grid-row: 1;
+  }
+  .dash-work:not([data-customising]) > .dash-needs,
+  .dash-work:not([data-customising]) > .home-empty[data-kind='needs'] {
+    grid-column: 7 / span 6;
+    grid-row: 1;
+  }
+}
+@container dash (min-width: 1100px) {
+  .dash-work {
+    gap: var(--space-6);
+  }
+}
+
+/* Customise (section 6): the entry button, the sticky bar and each section's control row. */
+.dash-customise {
+  flex: none;
+}
+@container dash (max-width: 559px) {
+  .dash-customise .dash-customise-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+.dash-customise-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  /* Glass over the ambient ground: the page background shows through, text stays on the glass. */
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.dash-customise-bar p {
+  margin: 0;
+  flex: 1 1 240px;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+/* The lead-figure group of Your week: a visible caption over the radio group, and the reason a figure is not offered. */
+.dash-lead-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.dash-lead-caption {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+.dash-lead-reason {
+  max-width: 44ch;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.dash-section-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-md);
+}
+.dash-section-controls-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.dash-slot:not([data-state='shown']) .dash-section-controls-title {
+  color: var(--text-tertiary);
+}
+.dash-section-controls [aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* All sections hidden. */
+.dash-all-hidden {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
 }
 .dash-section[hidden] {
   display: none;
-}
-@container dash (min-width: 880px) {
-  .dash-work {
-    grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr);
-    grid-template-areas:
-      'needs  now'
-      'strip  now'
-      'setup  now'
-      'paused now'
-      'ended  now';
-    grid-template-rows: repeat(4, auto) 1fr;
-    /* A named row whose region renders nothing still has its gaps, so a quiet left column opened 16 px holes per
-       empty row. Rows carry no gap; every area below the first row spaces itself with a top margin instead (an empty
-       area is display: none, so it adds nothing). */
-    row-gap: 0;
-  }
-  .dash-area-strip,
-  .dash-area-setup,
-  .dash-area-paused,
-  .dash-area-ended {
-    margin-block-start: var(--space-4);
-  }
-  .dash-area-needs {
-    grid-area: needs;
-  }
-  .dash-area-now {
-    grid-area: now;
-  }
-  .dash-area-strip {
-    grid-area: strip;
-  }
-  .dash-area-setup {
-    grid-area: setup;
-  }
-  .dash-area-paused {
-    grid-area: paused;
-  }
-  .dash-area-ended {
-    grid-area: ended;
-  }
-  /* No decision, band live: the band leads on the left, the strip and the lists stack beside it. */
-  .dash-work[data-needs-empty]:not([data-now-empty]) {
-    grid-template-columns: minmax(0, 7fr) minmax(340px, 5fr);
-    grid-template-areas:
-      'now strip'
-      'now setup'
-      'now paused'
-      'now ended';
-    grid-template-rows: auto auto auto 1fr;
-  }
-  .dash-work[data-needs-empty]:not([data-now-empty]) .dash-area-strip {
-    margin-block-start: 0;
-  }
-  /* Decisions, band empty: Needs you left, the strip at its tall size right, the lists full width under both. */
-  .dash-work[data-now-empty]:not([data-needs-empty]) {
-    grid-template-areas:
-      'needs  strip'
-      'setup  setup'
-      'paused paused'
-      'ended  ended';
-    grid-template-rows: auto auto auto 1fr;
-  }
-  .dash-work[data-now-empty]:not([data-needs-empty]) .dash-area-strip {
-    margin-block-start: 0;
-  }
-  /* Both quiet: the strip at its tall size across the page, then the lists side by side. A wrapping row, not an
-     auto-fit grid: with one list the grid kept empty tracks under the spanning strip and the list sat in one of
-     them with a blank beside it; here a lone list takes the whole row. */
-  .dash-work[data-now-empty][data-needs-empty] {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--space-4);
-  }
-  .dash-work[data-now-empty][data-needs-empty] .dash-area {
-    flex: 1 1 320px;
-    margin-block-start: 0;
-  }
-  .dash-work[data-now-empty][data-needs-empty] .dash-area-strip {
-    flex-basis: 100%;
-  }
 }
 
 /* Numbers are mono everywhere on this page. */
@@ -163,15 +226,122 @@
 .dash-section > button {
   align-self: flex-start;
 }
+/* A section is a card (Visual pass, replacing the hairline of section 3): a --surface-1 surface, --radius-lg, a soft
+   border and --elev-1, generous padding; the header carries an icon chip, the h2, an optional mono count. */
+.dash-section {
+  /* A glass panel over the ambient ground (ui-overhaul). Working now and Waiting on you are unboxed columns of glass cards. */
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-2);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+.dash-section.dash-now {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+@container dash (max-width: 559px) {
+  .dash-section {
+    padding: var(--space-3) var(--space-4) var(--space-4);
+  }
+}
 .dash-section-head {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
   min-height: 28px;
+  margin-bottom: var(--space-3);
 }
+/* The header icon: a small rounded chip in the accent's soft tint, so every card is recognisable at a glance. */
+.dash-section-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+[data-testid='dash-needs-you'] .dash-section-icon {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+/* ---------- Project identity badge (ProjectBadge.tsx) ---------- */
+.dash-pbadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: var(--radius-md);
+  background: var(--text-tertiary);
+  color: var(--project-ink);
+  font-family: var(--font-sans);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  letter-spacing: 0;
+  user-select: none;
+}
+.dash-pbadge[data-hue='0'] {
+  background: var(--surface-3);
+  color: var(--text-secondary);
+}
+.dash-pbadge:not([data-hue='0']) {
+  background: var(--dash-hue);
+}
+.dash-pbadge[data-size='xs'] {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+}
+.dash-pbadge[data-size='sm'] {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-caption);
+}
+.dash-pbadge[data-size='md'] {
+  width: 28px;
+  height: 28px;
+  font-size: var(--text-small);
+}
+.dash-pbadge[data-size='lg'] {
+  width: 36px;
+  height: 36px;
+  font-size: var(--text-body);
+}
+/* Forced colours: the fill is dropped, so the badge keeps a frame and its letters. */
+@media (forced-colors: active) {
+  .dash-pbadge {
+    border: 1px solid CanvasText;
+  }
+}
+/* Any element can take its project's hue as --dash-hue (bars, bands, dots): set data-hue on it. */
+[data-hue='0'] { --dash-hue: var(--text-tertiary); }
+[data-hue='1'] { --dash-hue: var(--project-1); }
+[data-hue='2'] { --dash-hue: var(--project-2); }
+[data-hue='3'] { --dash-hue: var(--project-3); }
+[data-hue='4'] { --dash-hue: var(--project-4); }
+[data-hue='5'] { --dash-hue: var(--project-5); }
+[data-hue='6'] { --dash-hue: var(--project-6); }
+[data-hue='7'] { --dash-hue: var(--project-7); }
+[data-hue='8'] { --dash-hue: var(--project-8); }
 .dash-section-head h2 {
   margin: 0;
+  font-family: var(--font-display);
   font-size: var(--text-title);
+  line-height: var(--text-title-lh);
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
   border-radius: var(--radius-sm);
@@ -181,27 +351,10 @@
   outline-offset: 2px;
 }
 .dash-count {
-  color: var(--text-secondary);
-}
-/* Lists (To set up, Paused, Recently ended) are quiet: a small heading, a mono count, no box (walk-3 / advice 2). */
-[data-testid='dash-setup'] .dash-section-head,
-[data-testid='dash-paused'] .dash-section-head,
-[data-testid='dash-since'] .dash-section-head {
-  min-height: 24px;
-}
-[data-testid='dash-setup'] .dash-section-head h2,
-[data-testid='dash-paused'] .dash-section-head h2,
-[data-testid='dash-since'] .dash-section-head h2 {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-[data-testid='dash-setup'] .dash-count,
-[data-testid='dash-paused'] .dash-count,
-[data-testid='dash-since'] .dash-count {
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
-/* Amber belongs to the Needs you row alone; its count reads as the alert while a decision waits. */
+/* Amber belongs to the Waiting on you rows alone; its count reads as the alert while a decision waits. */
 [data-testid='dash-needs-you'] .dash-count {
   color: var(--warning-text);
 }
@@ -332,9 +485,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dash-plan {
-  flex: none;
-}
 .dash-row-detail {
   display: block;
 }
@@ -367,11 +517,6 @@
 }
 .dash-dot[data-live='true'] {
   box-shadow: var(--halo-dot-live);
-}
-
-/* The one left rule a list keeps: a failed run. */
-.dash-row.dash-row-since[data-status='Failed'] {
-  border-left: 2px solid var(--state-error);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -421,6 +566,8 @@
   column-gap: var(--space-2);
   row-gap: var(--space-1);
   align-items: start;
+  /* Both cards stretch to the taller one; the spare height stays at the bottom, not between title and text. */
+  align-content: start;
   padding: var(--space-3);
   background: var(--surface-1);
   border: 1px solid var(--border-default);
@@ -444,6 +591,8 @@
   outline-offset: 2px;
 }
 .project-kind-title {
+  /* The mono (Code) and serif (Engagement) titles differ in size: one row height keeps both texts on one line. */
+  min-height: var(--text-title-sm-lh);
   font-size: var(--text-body);
   font-weight: var(--weight-semibold);
 }

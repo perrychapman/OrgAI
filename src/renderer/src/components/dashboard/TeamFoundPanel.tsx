@@ -62,7 +62,7 @@ export function TeamFoundPanel({
         {TEAM_FOUND_TITLE}
       </h3>
       <p className="team-found-counts" data-testid="team-found-counts">
-        {teamFoundCounts(found)}, stored as files in the folder.
+        {teamFoundCounts(found)}.
       </p>
       {existingName ? (
         <p className="field-msg warn" data-testid="team-found-existing">
@@ -70,7 +70,7 @@ export function TeamFoundPanel({
         </p>
       ) : (
         <>
-          <p className="hint">The project starts with this team instead of the default chart. Read it first: it comes from files in the folder.</p>
+          <p className="hint">The project starts with this team. Review it first.</p>
           {blocker && (
             <p className="field-msg error" data-testid="team-found-blocker">
               {blocker}
@@ -261,7 +261,7 @@ export function TeamFoundPanel({
               </dl>
               {unsetSettings > 0 && settings.length > 0 && (
                 <p className="hint" data-testid="team-found-unset">
-                  {unsetSettings} other {unsetSettings === 1 ? 'setting is' : 'settings are'} not set in the files and keep OrgAI's defaults.
+                  {unsetSettings} other {unsetSettings === 1 ? 'setting is' : 'settings are'} not set in the files. Defaults apply.
                 </p>
               )}
             </div>

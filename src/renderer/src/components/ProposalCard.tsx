@@ -4,15 +4,16 @@ import { Minus, Pencil, Plus, TriangleAlert } from 'lucide-react'
 import type { Project, Proposal, ProposalDecision, ProjectKind, Role } from '@shared/types'
 import { folderName } from '../lib/paths'
 import { connectionLabel } from '../lib/connectionLabel'
-import { projectSettingRows, type ProjectSettingRow } from '../lib/appSettingsCard'
+import { permissionModeWord, projectSettingRows, type ProjectSettingRow } from '../lib/appSettingsCard'
 import { AppSettingsProposalBody } from './proposals/AppSettingsProposalBody'
 import { ProjectSettingsChanges } from './proposals/ProjectSettingsChanges'
-import { PERMISSION_MODE_OPTIONS, PROPOSAL_NOTE_MAX_CHARS, proposalSecretKey } from '@shared/types'
+import { PROPOSAL_NOTE_MAX_CHARS, isVirtualProjectId, proposalSecretKey } from '@shared/types'
+import { isOpenStatus } from '../lib/runChains'
 import { initials } from '../lib/layout'
 import { useAppStore } from '../store/useAppStore'
-import { proposalNextFor } from '../lib/proposalNext'
+import { orgChartEffectCopy, proposalNextFor } from '../lib/proposalNext'
 import { mcpApplyNote, proposalScope, proposalEffectCopy, secretsHelp, SKIP_MCP_FEEDBACK, uniqueSecretSlots } from '../lib/mcpProposal'
-import { diffOrgChart, modelDisplay, type ChangedRole, type DiffRole } from '../lib/orgDiff'
+import { addedRoleLines, diffOrgChart, modelDisplay, orgDiffBase, type ChangedRole, type DiffRole } from '../lib/orgDiff'
 import { proposalFoldSummary, proposerName, revisePlaceholder } from '../lib/proposalSummary'
 import DecisionCard, { useDecisionAnswer } from './DecisionCard'
 import { oneLine, proposalTitle } from '../lib/decisionTitle'
@@ -44,13 +45,13 @@ interface Props {
 
 const APPLY_NOTE: Record<Proposal['kind'], string> = {
   architecture: 'Approving writes .orgai/ARCHITECTURE.md into the working directory and references it from CLAUDE.md.',
-  orgChart: 'Approving replaces the project’s org chart with these roles. You can still edit them by hand afterwards.',
+  orgChart: 'Approving replaces the project’s org chart with these roles. You can edit them later.',
   settings: 'Approving updates the project settings and brief, and saves any allowed commands for this project.',
   mcpServers: 'Approving saves these MCP servers to the project. Secrets are stored encrypted.',
   // The skills card picks its own note by scope (skillsApplyNote).
   skills: 'Approving writes these skills to this project and grants them to the listed roles.',
   appSettings: 'Approving changes these app settings for every project.',
-  schedules: 'Approving saves these schedules. Each one starts runs on its own at the times shown.'
+  schedules: 'Approving saves these schedules. Each starts runs on its own at the times shown.'
 }
 
 /** Helper line of the skills card: library-only proposals write to the library, any project item writes to the project. */
@@ -126,7 +127,16 @@ export default function ProposalCard({ proposal, runId, currentRoles, who, agent
     [proposal, currentRoles, mcpCurrent.servers, skillCurrent, mcpLoading, targetKind, existingSchedules]
   )
   const hasSecrets = !!mcp && uniqueSecretSlots(mcp).length > 0
-  const effectCopy = proposalEffectCopy(proposal.effect, isSetup ? 'architect' : runSummary?.kind === 'mcp-assist' || runSummary?.kind === 'skill-assist' || runSummary?.quick ? 'assistant' : 'orchestrator')
+  // Another live team work run of the stored project takes an approved change too (main reaches it), so the card says so.
+  const otherLiveRuns = useAppStore((st) => {
+    if (!(proposal.kind === 'mcpServers' || proposal.kind === 'skills' || proposal.kind === 'orgChart')) return false
+    const pid = runSummary?.projectId
+    if (!pid || isVirtualProjectId(pid)) return false
+    return Object.values(st.runs).some((r) => r.summary.id !== runId && r.summary.projectId === pid && r.summary.kind === 'work' && isOpenStatus(r.summary.status))
+  })
+  const effectCopy =
+    (proposal.kind === 'orgChart' && !isSetup ? orgChartEffectCopy(proposal.effect) : null) ??
+    proposalEffectCopy(proposal.effect, isSetup ? 'architect' : runSummary?.kind === 'mcp-assist' || runSummary?.kind === 'skill-assist' || runSummary?.quick ? 'assistant' : 'orchestrator', { otherLiveRuns })
   const helperText =
     proposal.kind === 'mcpServers'
       ? mcpApplyNote(scope, hasSecrets)
@@ -156,6 +166,8 @@ export default function ProposalCard({ proposal, runId, currentRoles, who, agent
     void submit(async () => {
       await onDecide(decision)
       // The card disappears once resolved; the run's metadata line keeps the pointer to where the result went.
+      // An org chart's note comes from the proposal.resolved outcome (what the run could take live): never cleared here.
+      if (proposal.kind === 'orgChart') return
       const home = useAppStore.getState().runs[runId]?.summary.projectId
       useAppStore.getState().noteProposalNext(runId, home ? proposalNextFor(proposal, home) : null)
     })
@@ -175,6 +187,7 @@ export default function ProposalCard({ proposal, runId, currentRoles, who, agent
       runId={runId}
       who={who}
       agentId={agentId}
+      waitingSince={proposal.createdAt}
       expandSignal={expandSignal}
       focusDetails
       title={proposal.kind === 'architecture' ? kindCopy.architectureTitle : target && proposal.kind === 'settings' ? oneLine(`Change settings of ${targetName}`) : proposal.kind === 'appSettings' ? 'Change app settings' : proposalTitle(proposal.kind)}
@@ -444,7 +457,8 @@ function ResponsibilitiesDisclosure({ before, items, roleName }: { before: reado
 }
 
 function AddedRow({ role, all }: { role: PayloadRole; all: PayloadRole[] }): ReactElement {
-  const hidden = hasHidden(role.name) || hasHidden(role.description) || hasHidden(role.prompt) || role.tools.some(hasHidden) || role.responsibilities.some(hasHidden)
+  const reach = addedRoleLines(role, all)
+  const hidden = hasHidden(role.name) || hasHidden(role.description) || hasHidden(role.prompt) || role.tools.some(hasHidden) || role.responsibilities.some(hasHidden) || reach.some(hasHidden)
   return (
     <details className="org-diff-row is-added" data-testid="org-diff-row" data-change="added" data-role={clampLabel(role.name, 64)}>
       <summary>
@@ -455,12 +469,16 @@ function AddedRow({ role, all }: { role: PayloadRole; all: PayloadRole[] }): Rea
         <span className="org-diff-name">{showHidden(role.name)}</span>
         <span className="org-diff-meta">
           reports to {showHidden(parentLabel(role, all))} · {showHidden(modelDisplay(role.model))}
-          {role.canSpawn ? ` · leads ${role.spawnable.length}` : ''}
         </span>
       </summary>
       <div className="proposal-role-body">
         <div>{showHidden(role.description)}</div>
         <div className="mono-dim">tools: {showHidden(role.tools.join(', ')) || 'none'}</div>
+        {reach.map((line) => (
+          <div key={line} className="mono-dim" data-testid="org-diff-added-reach">
+            {showHidden(line)}
+          </div>
+        ))}
         {role.responsibilities.length > 0 && (
           <ul className="proposal-list">
             {role.responsibilities.map((x, i) => (
@@ -515,10 +533,12 @@ function ChangedRow({ item }: { item: ChangedRole<PayloadRole> }): ReactElement 
 }
 
 function OrgChartBody({ payload, currentRoles }: { payload: Extract<Proposal, { kind: 'orgChart' }>['payload']; currentRoles: Role[] }): ReactElement {
-  const diff = diffOrgChart(currentRoles, payload.roles)
+  // A run that takes roster changes live carries its own roles (runBaseline); approval changes those, not the stored project.
+  const base = orgDiffBase(payload, currentRoles) as Role[]
+  const diff = diffOrgChart(base, payload.roles)
   return (
     <div className="org-diff">
-      <p className="org-diff-summary">{diff.summary}</p>
+      {/* The count ("1 added, 1 changed") is the card's summary line under the title; it is not repeated here. */}
       <p className="proposal-rationale">{showHidden(payload.rationale)}</p>
       {diff.added.length > 0 && (
         <div className="org-diff-group" role="group" aria-label="Added roles">
@@ -543,7 +563,7 @@ function OrgChartBody({ payload, currentRoles }: { payload: Extract<Proposal, { 
                   Removed
                 </Badge>
                 <span className="org-diff-name">{showHidden(r.name)}</span>
-                <span className="org-diff-meta">was reporting to {showHidden(parentLabel(r, currentRoles))}</span>
+                <span className="org-diff-meta">was reporting to {showHidden(parentLabel(r, base))}</span>
               </div>
             </div>
           ))}
@@ -585,9 +605,9 @@ function targetSettingsNote(payload: Extract<Proposal, { kind: 'settings' }>['pa
 function SettingsBody({ payload, kind, rows: tableRows }: { payload: Extract<Proposal, { kind: 'settings' }>['payload']; kind: ProjectKind; rows?: ProjectSettingRow[] }): ReactElement {
   const rows: [string, string][] = []
   const engagement = kind === 'engagement'
-  if (engagement && payload.client !== undefined) rows.push(['Client or case', payload.client.trim() ? showHidden(oneLine(payload.client, 120)) : 'Cleared'])
+  if (engagement && payload.client !== undefined) rows.push(['Who or what it is for', payload.client.trim() ? showHidden(oneLine(payload.client, 120)) : 'Cleared'])
   if (payload.permissionMode) {
-    rows.push(['Permission mode', PERMISSION_MODE_OPTIONS.find((o) => o.value === payload.permissionMode)?.label ?? payload.permissionMode])
+    rows.push(['Permission mode', permissionModeWord(payload.permissionMode)])
   }
   if (payload.maxBudgetUsd !== undefined) rows.push(['Spend cap per run', payload.maxBudgetUsd === null ? 'No cap' : `$${payload.maxBudgetUsd}`])
   if (payload.maxSubagentDepth !== undefined) rows.push(['Max subagent depth', String(payload.maxSubagentDepth)])

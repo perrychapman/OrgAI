@@ -3,10 +3,11 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, useEffect } fr
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { BandRun } from './BandRun'
+import { HomeEmpty } from './HomeEmpty'
+import { DashSection, useDashboard } from './DashboardContext'
 import type { DashCaps } from './dashCaps'
-import { useAllSummaries, useBandSnapshot, useNow } from './useDashboardData'
-import { bandHeightEstimate, bandModel, countParts, fitBandModel, emptyLine, moreRunsLabel } from '../../lib/dashboardBand'
-import { pausedRuns } from '../../lib/dashboard'
+import { useBandSnapshot, useNow } from './useDashboardData'
+import { bandBreathingCount, bandModel, countParts, holdBandOrder, moreRunsLabel } from '../../lib/dashboardBand'
 import { useArrival } from '../../lib/useArrival'
 import { nextSettleAt, settleTimerDelay } from '../../lib/foldFinished'
 
@@ -31,6 +32,14 @@ function settleFocus(targetId: string | null): void {
   )
 }
 
+/** The dots of a run card's agent strip, by state. */
+const LEGEND: { state: string; text: string }[] = [
+  { state: 'working', text: 'Working' },
+  { state: 'waiting', text: 'Waiting on you' },
+  { state: 'done', text: 'Finished' },
+  { state: 'idle', text: 'Queued' }
+]
+
 function openRun(projectId: string, runId: string, agentId: string | null, rootId: string | null): void {
   void useAppStore
     .getState()
@@ -41,11 +50,17 @@ function openRun(projectId: string, runId: string, agentId: string | null, rootI
     })
 }
 
-/** The Right now band (docs/design/dashboard-2.md section 6): runs as small subway lines, never announced. */
-export function RightNowBand({ caps, budget }: { caps: DashCaps; budget?: number; onAnnounce: (text: string) => void }): ReactElement {
+/**
+ * Right now (docs/design/dashboard-usage-redesign/project/components/RightNow; mechanics of dashboard-overhaul.md 7.6): each
+ * open run a card (project badge, the run header as one button, a row of agent marks, the plan bar with one segment per step
+ * and the current step named) with its agents hanging from it as reporting lines, one `--space-4` per level, never
+ * announced. Fixed region: never hidden, reordered or listed in Customise; drawn only while a run is open (through
+ * `DashSection` id 'now'). No height budget: the caps come from the page width alone. Runs keep their places while the
+ * same runs are shown (`holdBandOrder`).
+ */
+export function RightNowBand({ caps }: { caps: DashCaps; onAnnounce: (text: string) => void }): ReactElement {
   const snap = useBandSnapshot()
   const elapsedNow = useNow()
-  const summaries = useAllSummaries()
   const [showAll, setShowAll] = useState(false)
   const [tick, setTick] = useState(0)
   const rootRef = useRef<HTMLElement>(null)
@@ -67,12 +82,18 @@ export function RightNowBand({ caps, budget }: { caps: DashCaps; budget?: number
     return () => window.clearTimeout(id)
   }, [settleDue])
 
+  // Rows do not reorder while the person reads: the order is taken afresh only when a run joins or leaves (holdBandOrder).
+  const heldOrder = useRef<string[] | null>(null)
   const model = useMemo(
-    () => fitBandModel(caps, budget, (c) => bandModel(snap.runs, snap.projects, snap.virtualProjects, Date.now(), c, { showAllRuns: showAll })),
+    () => {
+      const held = holdBandOrder(bandModel(snap.runs, snap.projects, snap.virtualProjects, Date.now(), caps, { showAllRuns: showAll }), heldOrder.current)
+      heldOrder.current = held.order
+      return held.model
+    },
+    // `tick` re-evaluates the agents' grace periods (bandModel reads the clock).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [snap, caps, budget, showAll, tick]
+    [snap, caps, showAll, tick]
   )
-  const paused = useMemo(() => pausedRuns(summaries).length, [summaries])
 
   // Motion (spec 3.14): arrivals after first paint rise in; first paint, relaunch and a hidden band never animate.
   const flatRuns = model.projects.flatMap((p) => p.runs.map((r) => r.id))
@@ -139,69 +160,81 @@ export function RightNowBand({ caps, budget }: { caps: DashCaps; budget?: number
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKeySig, model])
 
+  // The page's breathing budget (12): this band's marks take their share first, Team pulse breathes with what is left.
+  const { reportBreathing } = useDashboard()
+  const breathing = bandBreathingCount(model)
+  useLayoutEffect(() => {
+    reportBreathing(breathing)
+  }, [breathing, reportBreathing])
+  useLayoutEffect(() => () => reportBreathing(0), [reportBreathing])
+
   const parts = countParts(model.counts)
+  // "2 runs · 23 agents": the agents are the run cards' marks, so the figure is left out while some runs are folded away.
+  const agentCount = model.projects.reduce((n, p) => n + p.runs.reduce((m, r) => m + r.marks.length + r.marksMore, 0), 0)
+  const countsLine =
+    model.total > 0 ? (
+      <p className="dash-now-counts" data-testid="dash-now-counts">
+        <span className="dash-num" data-testid="dash-now-totals">
+          {`${model.total} ${model.total === 1 ? 'run' : 'runs'}`}
+          {model.hiddenRuns === 0 ? ` · ${agentCount} ${agentCount === 1 ? 'agent' : 'agents'}` : ''}
+        </span>
+        {parts.map((p) => (
+          <span key={p.group} className="dash-now-group-count">
+            <span className="dash-sep" aria-hidden="true">
+              {' · '}
+            </span>
+            <span className="dash-num" data-group={p.group}>
+              {p.text}
+            </span>
+          </span>
+        ))}
+      </p>
+    ) : null
+  if (model.total === 0) return <HomeEmpty kind="now" />
   return (
-    <section
-      ref={rootRef}
-      className={bandArrived ? 'dash-section dash-now motion-enter' : 'dash-section dash-now'}
-      data-testid="dash-now"
-      data-working={model.counts.working}
-      data-waiting={model.counts.waiting}
-      data-idle={model.counts.idle}
-      data-budget={budget}
-      data-estimate={bandHeightEstimate(model)}
-      aria-labelledby="dash-now-heading"
-      // No open run: the status sentence already says "Nothing is running", so the band is not drawn twice (walk-3).
-      hidden={model.total === 0 ? true : undefined}
+    <DashSection
+      id="now"
+      testId="dash-now"
+      empty={model.total === 0}
+      headExtra={countsLine}
+      className={bandArrived ? 'dash-now motion-enter' : 'dash-now'}
+      sectionRef={rootRef}
+      headingRef={headingRef}
+      sectionData={{ 'data-working': model.counts.working, 'data-waiting': model.counts.waiting, 'data-idle': model.counts.idle }}
       onFocus={onFocus}
       onBlur={onBlur}
     >
-      <div className="dash-section-head">
-        <h2 id="dash-now-heading" ref={headingRef} tabIndex={-1} data-section-heading="">
-          Right now
-        </h2>
-        {parts.length > 0 && (
-          <p className="dash-now-counts" data-testid="dash-now-counts">
-            {parts.map((p, i) => (
-              <span key={p.group}>
-                {i > 0 && <span className="dash-sep" aria-hidden="true"> · </span>}
-                <span className="dash-num" data-group={p.group}>
-                  {p.text}
-                </span>
-              </span>
-            ))}
-          </p>
-        )}
+      <div className="dash-now-groups">
+        {model.projects.map((p) => (
+          <section key={p.id} className="dash-now-project" data-testid="dash-now-project" data-project={p.id} aria-labelledby={`dash-now-p-${p.id}`}>
+            <h3 id={`dash-now-p-${p.id}`}>
+              {p.label}
+              {p.client && <span className="dash-now-client"> · {p.client}</span>}
+            </h3>
+            <ul className="dash-runs">
+              {p.runs.map((r) => {
+                const at = flatRuns.indexOf(r.id)
+                const revealed = reveal !== null && at >= reveal.from
+                const enter = revealed ? Math.min(at - reveal.from, 5) : runArrived(r.id) ? 0 : undefined
+                return <BandRun key={r.id} run={r} now={elapsedNow} onOpen={openRun} enter={enter} />
+              })}
+            </ul>
+          </section>
+        ))}
       </div>
-      {model.total === 0 ? (
-        <p className="dash-empty" data-testid="dash-now-empty">
-          {emptyLine(paused)}
-        </p>
-      ) : (
-        <>
-          {model.projects.map((p) => (
-            <section key={p.id} className="dash-now-project" data-testid="dash-now-project" data-project={p.id} aria-labelledby={`dash-now-p-${p.id}`}>
-              <h3 id={`dash-now-p-${p.id}`}>
-                {p.label}
-                {p.client && <span className="dash-now-client"> · {p.client}</span>}
-              </h3>
-              <ul className="dash-runs">
-                {p.runs.map((r) => {
-                  const at = flatRuns.indexOf(r.id)
-                  const revealed = reveal !== null && at >= reveal.from
-                  const enter = revealed ? Math.min(at - reveal.from, 5) : runArrived(r.id) ? 0 : undefined
-                  return <BandRun key={r.id} run={r} now={elapsedNow} onOpen={openRun} enter={enter} />
-                })}
-              </ul>
-            </section>
-          ))}
-          {(model.hiddenRuns > 0 || showAll) && model.total > caps.bandRuns && (
-            <Button variant="ghost" size="sm" testId="dash-now-more" onClick={toggleAll}>
-              {showAll ? 'Show fewer' : moreRunsLabel(model.hiddenRuns)}
-            </Button>
-          )}
-        </>
+      <ul className="home-legend" data-testid="home-legend" aria-label="What the dots mean">
+        {LEGEND.map((l) => (
+          <li key={l.state}>
+            <span className="home-legend-dot" data-state={l.state} aria-hidden="true" />
+            {l.text}
+          </li>
+        ))}
+      </ul>
+      {(model.hiddenRuns > 0 || showAll) && model.total > caps.bandRuns && (
+        <Button variant="ghost" size="sm" testId="dash-now-more" onClick={toggleAll}>
+          {showAll ? 'Show fewer' : moreRunsLabel(model.hiddenRuns)}
+        </Button>
       )}
-    </section>
+    </DashSection>
   )
 }

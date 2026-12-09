@@ -21,6 +21,7 @@ export function SettingsSection({
   title,
   titleId: pinnedTitleId,
   description,
+  leadId,
   actions,
   testId,
   sectionRef,
@@ -31,6 +32,8 @@ export function SettingsSection({
   titleId?: string
   /** One line under the title. */
   description?: ReactNode
+  /** DOM id of the lead paragraph, so controls can reference it with aria-describedby. */
+  leadId?: string
   /** Section-level buttons, right of the title (wraps below it when narrow). */
   actions?: ReactNode
   testId?: string
@@ -48,7 +51,7 @@ export function SettingsSection({
           <h3 id={titleId} className={`settings-section-title${repeats ? ' sr-only' : ''}`}>
             {title}
           </h3>
-          {description && <p className="settings-section-lead">{description}</p>}
+          {description && <p id={leadId} className="settings-section-lead">{description}</p>}
         </div>
         {actions && <div className="settings-section-actions">{actions}</div>}
       </header>

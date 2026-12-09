@@ -199,8 +199,11 @@ export function inlineRefusal(request: InlineRequest, _location?: PermissionLoca
  * - File tools: a path without hidden characters whose location (`permissionLocation` kind) is the project, a worktree,
  *   an allowed folder or a reference folder; `location` undefined or null (no project, unclear) is never inline.
  * - WebFetch / WebSearch: the URL or query, at most 200 characters, no hidden characters. Every other tool: never.
+ * - A request with `autoModeDenial` (the provider's auto mode blocked that exact call) is never inline: the full card
+ *   shows the reason before the user can allow.
  */
 export function inlineAllowable(request: InlineRequest, location?: PermissionLocationKind | null): boolean {
+  if ((request as { autoModeDenial?: unknown }).autoModeDenial) return false
   if (SHELL.has(request.toolName)) {
     const command = commandOf(request)
     return !!command && commandRefusal(command) === null
@@ -354,6 +357,15 @@ export function newDecisionsText(fresh: readonly { project: string; label: strin
   if (fresh.length === 0) return null
   if (fresh.length === 1) return `New decision in ${oneLine(fresh[0].project, 60)}: ${oneLine(fresh[0].label, 120)}`
   return `${fresh.length} new decisions`
+}
+
+/**
+ * The count beside the Needs you heading: decisions first, then the runs that hold them ("3 decisions · 1 run"). A
+ * decision count never counts runs; with no run behind the decisions (team files) only the decisions are said.
+ */
+export function needsCountText(decisions: number, runs: number): string {
+  const d = `${decisions} ${decisions === 1 ? 'decision' : 'decisions'}`
+  return runs > 0 ? `${d} · ${runs} ${runs === 1 ? 'run' : 'runs'}` : d
 }
 
 /**

@@ -1,7 +1,10 @@
-import type { AgentInstance, MergeDecision, WorktreeInfo, WorktreeStatus } from '@shared/types'
+import type { AgentInstance, MergeReview, WorktreeInfo, WorktreeStatus } from '@shared/types'
 import { ROOT_AGENT_ID, type RuntimeContext } from './types'
 import { INTEGRATE_TOOL } from './harnessTools'
-import { commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateWorktree, prepareRepo } from './worktrees'
+import { branchTip, commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateWorktree, mergeCarriedConfigArgs, prepareRepo, type GateDecision, type IntegrateOptions, type IntegrateResult } from './worktrees'
+import { runTestGate, testGateCommand, testGateMissingCommand } from './testGate'
+import { attributeDirsOf, folderChangeNote, pinDriftMessage, pinRoot, rootDrift, rootVerdict, type RootPin } from './rootPin'
+import { withRepoLock } from './repoLock'
 
 /**
  * The per-run worktree state machine, shared by every adapter whose writing reports work in git
@@ -25,6 +28,9 @@ import { commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateW
  * Merges into the same working directory are serialized (git takes one index lock per worktree),
  * including the review wait, so a reviewed diff is the diff that gets merged.
  */
+
+/** How many times the user is asked about one branch when its tip moves while the gate runs (the first review plus one re-ask). */
+const MERGE_REVIEW_ROUNDS = 2
 
 export interface IntegratorHost {
   /** The adapter's current snapshot of an agent (for its name and activity). */
@@ -52,7 +58,7 @@ function errorText(e: unknown): string {
 }
 
 /** A merge attempt that threw before git could answer: the branch stays pending, reported as a conflict. */
-function integrationFailure(info: WorktreeInfo, e: unknown): { info: WorktreeInfo; message: string } {
+function integrationFailure(info: WorktreeInfo, e: unknown): IntegrateResult {
   return {
     info: { ...info, status: 'conflict' },
     message: `The merge of ${info.branch} could not run (${errorText(e)}). Its changes are still on that branch.`
@@ -91,6 +97,14 @@ export class WorktreeIntegrator {
 
   private nameOf(agentId: string): string {
     return this.host.agent(agentId)?.name ?? agentId
+  }
+
+  private otherRunsLive(): string | null {
+    try {
+      return this.ctx.otherRunsLive?.() ?? null
+    } catch {
+      return null
+    }
   }
 
   /** Run `fn` after every earlier operation on the same working directory has finished. */
@@ -288,15 +302,30 @@ export class WorktreeIntegrator {
     // unwritable owner file). Callers fire and forget, so a throw would leave the worktree 'merging' for good and its
     // parent waiting forever: settle it as a conflict the orchestrator can retry with the integrate tool.
     const result = await this.exclusive(target.root, () =>
-      integrateWorktree(target.root, info, `${name}: ${brief}`.slice(0, 120), this.reviewGate(agentId, info, target.root))
+      integrateWorktree(target.root, info, `${name}: ${brief}`.slice(0, 120), this.reviewGate(agentId, info, target.root), this.optionsFor(target))
     ).catch((e: unknown) => integrationFailure(info, e))
     this.set(agentId, result.info)
     const level = result.info.status === 'conflict' ? 'warn' : 'info'
     this.log(level, `${name}: ${result.message}`)
-    if (target.parent) this.notifyNested(name, result.info, result.message, target.parent)
+    if (result.refused) this.notifyRefused(name, result.info, result.message, target.parent)
+    else if (target.parent) this.notifyNested(name, result.info, result.message, target.parent)
     else this.notifyMain(name, result.info, result.message)
     if (!target.parent && GONE.has(result.info.status)) await this.retarget(agentId)
     await this.settle(info.parentAgentId)
+  }
+
+  /** Project.mainBranch applies only to merges into the main checkout, never into a parent report's branch. */
+  private optionsFor(target: MergeTarget): IntegrateOptions {
+    const mainBranch = this.ctx.project.mainBranch?.trim()
+    return target.parent || !mainBranch ? {} : { mainBranch }
+  }
+
+  /** The test gate refused a merge: say so plainly. The branch is not merged and the harness will not merge it behind the user's setting. */
+  private notifyRefused(name: string, info: WorktreeInfo, message: string, parent?: MergeTarget['parent']): void {
+    const into = parent ? ` into ${parent.name}'s branch ${parent.branch}` : ''
+    this.host.notify(
+      `Harness: ${name}'s report was NOT merged${into}. ${message} Its changes are not in the checkout; do not build on them and do not merge branch ${info.branch} yourself.`
+    )
   }
 
   /** Messages for a report that merged (or not) into the main checkout. */
@@ -366,6 +395,9 @@ export class WorktreeIntegrator {
   private async integratePendingNow(wt: { path: string; branch: string }): Promise<string> {
     const ownerId = [...this.worktrees].find(([, info]) => info.branch === wt.branch)?.[0]
     const tracked = ownerId ? this.worktrees.get(ownerId) : undefined
+    // A branch this run did not make, while another run is working in the project: it may be that run's report at work.
+    const other = tracked ? null : this.otherRunsLive()
+    if (other) return `${wt.branch}: not merged from here (${other}, and this branch may be its work in progress). Merge it once that run has ended.`
     if (tracked && UNSETTLED.has(tracked.status)) {
       return `${wt.branch}: still in progress (${tracked.status}); the harness merges it when its report finishes.`
     }
@@ -385,11 +417,16 @@ export class WorktreeIntegrator {
     if (parentState === 'merging' || parentState === 'review') {
       return `${wt.branch}: its parent ${target.parent!.name} is being merged right now; retry after that finishes.`
     }
+    // A live SDK lock is released only for a copy of an agent this run tracks that has handed back (settled, and not active or
+    // resumed): its SDK process is this harness's own child. Any other copy (a user's own Claude Code session, an orgai CLI on
+    // another data folder) keeps a lock whose process may be alive; the merge still lands, only the removal is refused (review N2).
+    const handedBack = !!tracked && !UNSETTLED.has(tracked.status) && (owner?.state === 'done' || owner?.state === 'error')
+    const options: IntegrateOptions = { ...this.optionsFor(target), ...(handedBack ? {} : { respectLiveAgentLock: true }) }
     if (ownerId) this.set(ownerId, info)
     const name = owner?.name ?? (ownerId ? ownerId : undefined)
     const brief = ownerId ? this.briefs.get(ownerId) ?? owner?.activity ?? '' : wt.branch
     const result = await this.exclusive(target.root, () =>
-      integrateWorktree(target.root, info, `${name ?? 'report'}: ${brief}`.slice(0, 120), this.reviewGate(ownerId ?? null, info, target.root))
+      integrateWorktree(target.root, info, `${name ?? 'report'}: ${brief}`.slice(0, 120), this.reviewGate(ownerId ?? null, info, target.root), options)
     ).catch((e: unknown) => integrationFailure(info, e))
     if (ownerId) this.set(ownerId, result.info)
     this.log(result.info.status === 'conflict' ? 'warn' : 'info', `${name ?? wt.branch}: ${result.message}`)
@@ -407,27 +444,165 @@ export class WorktreeIntegrator {
     agentId: string | null,
     info: WorktreeInfo,
     targetRoot: string = this.root
-  ): ((changedFiles: string[]) => Promise<MergeDecision>) | undefined {
-    if (!this.ctx.project.reviewMerges) return undefined
-    return async (changedFiles) => {
+  ): ((changedFiles: string[], tip: string) => Promise<GateDecision>) | undefined {
+    const testCommand = testGateCommand(this.ctx.project)
+    const missingCommand = testGateMissingCommand(this.ctx.project)
+    if (!this.ctx.project.reviewMerges && !testCommand && !missingCommand) return undefined
+    return async (changedFiles, tip) => {
       const owner = agentId ? this.host.agent(agentId) : undefined
       const ownerName = owner?.name ?? agentId ?? undefined
-      if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
-      const diff = await diffWorktree(targetRoot, info.branch)
-      const into = targetRoot === this.root ? '' : ` into ${info.parentBranch ?? targetRoot}`
-      this.log('info', `${ownerName ?? info.branch}: waiting for the user to review ${info.branch} before merging${into}.`)
-      const decision = await this.ctx.requestMergeReview({
-        agentId: agentId ?? ROOT_AGENT_ID,
-        agentName: ownerName ?? info.branch,
-        branch: info.branch,
-        path: info.path,
-        changedFiles: diff.changedFiles.length ? diff.changedFiles : changedFiles,
-        stat: diff.stat,
-        patch: diff.patch
-      })
-      if (agentId && decision.behavior === 'merge') this.set(agentId, { ...info, status: 'merging', changedFiles })
-      return decision
+      // Tests are required but no command is set: an untested merge is not what the project asked for, so refuse it
+      // (the copy is kept) before any card is shown.
+      if (missingCommand) {
+        this.log('info', `${ownerName ?? info.branch}: ${missingCommand}`)
+        return { behavior: 'refuse', reason: 'tests', message: `Not merged: ${missingCommand} Branch ${info.branch} is kept as it is at ${info.path}.` }
+      }
+      // Without a review the tests run now (no card is waiting on them).
+      if (!this.ctx.project.reviewMerges) {
+        const gate = testCommand ? await this.runTests(ownerName ?? info.branch, info, testCommand, false, targetRoot, changedFiles, false) : undefined
+        return gate?.refusal ?? { behavior: 'merge', ...(gate?.verify ? { verify: gate.verify } : {}), ...(gate?.carried ? { carried: gate.carried } : {}) }
+      }
+      // With reviewMerges the gate runs repository code, so it waits for the user's approval: the card shows tests
+      // 'unknown' and the command runs only after "merge" is chosen.
+      // The user approves one commit (`approved`, recorded before the card is made). The test command is repository code
+      // and may commit to the branch: if the tip moved, the approval does not cover it, so the user is asked again about
+      // the new tip (once), and only the approved commit is handed back to be merged (GateDecision.sha).
+      let approved = tip
+      let gateCarried: readonly string[] | undefined
+      for (let round = 1; round <= MERGE_REVIEW_ROUNDS; round++) {
+        const checks: NonNullable<MergeReview['checks']> = { tests: 'unknown', review: 'unknown' }
+        if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+        const diff = await diffWorktree(targetRoot, info.branch, approved)
+        const into = targetRoot === this.root ? '' : ` into ${info.parentBranch ?? targetRoot}`
+        this.log('info', `${ownerName ?? info.branch}: waiting for the user to review ${info.branch} before merging${into}.`)
+        const decision = await this.ctx.requestMergeReview({
+          agentId: agentId ?? ROOT_AGENT_ID,
+          agentName: ownerName ?? info.branch,
+          branch: info.branch,
+          path: info.path,
+          changedFiles: diff.changedFiles.length ? diff.changedFiles : changedFiles,
+          stat: diff.stat,
+          patch: diff.patch,
+          checks
+        })
+        if (decision.behavior !== 'merge') return decision
+        if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+        let verify: (() => Promise<string | undefined>) | undefined
+        // The settings the merge carries from the user's git config: read where the root pin is read, before any test command
+        // runs (runTests); with no test command no repository code runs here, so they are read now, after the approval.
+        let carried: readonly string[] | undefined
+        if (testCommand) {
+          const gate = await this.runTests(ownerName ?? info.branch, info, testCommand, true, targetRoot, changedFiles, true, gateCarried)
+          if (gate.refusal) return gate.refusal
+          verify = gate.verify
+          carried = gate.carried
+          gateCarried = gate.carried
+          if (gate.reask) {
+            // Something other than OrgAI changed the project folder while the tests ran (the user, or the test command: git
+            // cannot tell them apart). The user is asked once more, with the reason, before the merge lands in it as it is.
+            this.log('warn', `${ownerName ?? info.branch}: the project folder changed while the tests ran; asking the user again.`)
+            const again = await diffWorktree(targetRoot, info.branch, approved)
+            if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+            const second = await this.ctx.requestMergeReview({
+              agentId: agentId ?? ROOT_AGENT_ID,
+              agentName: ownerName ?? info.branch,
+              branch: info.branch,
+              path: info.path,
+              changedFiles: again.changedFiles.length ? again.changedFiles : changedFiles,
+              stat: `${gate.reask.note}\n\n${again.stat}`,
+              patch: again.patch,
+              checks: { tests: 'passed', review: 'unknown' }
+            })
+            if (second.behavior !== 'merge') return second
+            if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+            // The state the user just approved: the soft parts are read now, the config, hooks and attributes stay as they were.
+            const seen = gate.reask.pin
+            const fresh = await withRepoLock(targetRoot, () => pinRoot(targetRoot, { attrDirs: seen.attrDirs }))
+            const confirmed: RootPin = { ...fresh, config: seen.config, attributes: seen.attributes, hooks: seen.hooks }
+            verify = () => rootDrift(targetRoot, confirmed)
+          }
+        }
+        if (!carried) carried = await withRepoLock(targetRoot, () => mergeCarriedConfigArgs(targetRoot))
+        const now = await branchTip(targetRoot, info.branch)
+        if (now === approved) return { behavior: 'merge', sha: approved, carried, ...(verify ? { verify } : {}) }
+        this.log('warn', `${ownerName ?? info.branch}: branch ${info.branch} changed after the review (the tests may have committed to it).`)
+        if (!now) break
+        approved = now
+      }
+      return {
+        behavior: 'refuse',
+        reason: 'tests',
+        message: `Not merged: branch ${info.branch} changed after it was reviewed, so the new commits were not approved. It is kept as it is at ${info.path}; check what changed, then call ${INTEGRATE_TOOL} again.`
+      }
     }
+  }
+
+  /**
+   * The test gate (Project.requireTestsPass + testCommand): run the command in the finished copy's directory before it is
+   * merged. A pass returns its detail; a non-zero exit or a timeout returns the refusal integrateWorktree turns into a
+   * kept copy (status 'conflict'), after a warn line in the run log. Runs outside every lock (tests can take minutes).
+   * The command is repository code the agents edited, run by the user's choice (see testGate.ts). `afterApproval`: the
+   * user already approved the merge on a card; the message and the log then say the approved merge was refused.
+   */
+  private async runTests(
+    ownerName: string,
+    info: WorktreeInfo,
+    command: string,
+    afterApproval: boolean,
+    targetRoot: string,
+    changedFiles: readonly string[],
+    /** A review card is part of this merge, so the user can be asked once more when the project folder changed meanwhile. */
+    canAsk: boolean,
+    /** The carried git settings read before the gate's first test command (a later round reuses them). */
+    firstCarried?: readonly string[]
+  ): Promise<{ detail: string; refusal?: GateDecision; verify?: () => Promise<string | undefined>; reask?: { note: string; pin: RootPin }; carried: readonly string[] }> {
+    this.log('info', `${ownerName}: running the project's tests in ${info.path} before merging ${info.branch}${afterApproval ? ' (the merge was approved)' : ''}.`)
+    // The command is repository code run as the user: it can reach the checkout the merge lands in through the shared git
+    // folder. That checkout is read before and after (rootPin.ts), under the repository lock so that a merge of OrgAI's own
+    // is read whole. Config, hooks and untracked attributes that moved refuse the merge. HEAD, the index or tracked files that
+    // moved only through merges OrgAI itself made meanwhile (a parallel report) are re-read and the merge goes on; moved by
+    // anything else, the user is asked once more when a card is part of this merge, else the merge is refused. The merge step
+    // reads it once more under the lock (GateDecision.verify) in case something changed it after the command ended.
+    const attrDirs = attributeDirsOf(changedFiles)
+    // The settings the merge carries from the user's own git config are read in the same locked reading, BEFORE the command: it
+    // can rewrite the global config, so the merge uses this snapshot and reads no config of its own (worktrees.ts mergeInto).
+    const { pin, carried: fresh } = await withRepoLock(targetRoot, async () => ({ pin: await pinRoot(targetRoot, { attrDirs }), carried: await mergeCarriedConfigArgs(targetRoot) }))
+    // A later review round keeps the snapshot of the first one: the first test command may have rewritten the global config,
+    // which the root pin does not cover. A fresh reading that differs from it refuses the merge before another command runs.
+    const carried = firstCarried ?? fresh
+    if (firstCarried && JSON.stringify(firstCarried) !== JSON.stringify(fresh)) {
+      const message = `Not merged: your git settings (name, email or line endings) changed while the tests ran. Branch ${info.branch} is kept as it is at ${info.path}; check them, then call ${INTEGRATE_TOOL} again.`
+      this.log('warn', `${ownerName}: ${message}`)
+      return { detail: '', carried, refusal: { behavior: 'refuse', reason: 'tests', message } }
+    }
+    const result = await runTestGate(command, info.path)
+    const verdict = await withRepoLock(targetRoot, () => rootVerdict(targetRoot, pin))
+    if (verdict.kind === 'hard' || (verdict.kind === 'folder' && !(canAsk && result.outcome === 'passed'))) {
+      const drift = pinDriftMessage(verdict.labels, targetRoot)
+      this.log('warn', `${ownerName}: ${drift}`)
+      return {
+        detail: result.detail,
+        carried,
+        refusal: { behavior: 'refuse', reason: 'tests', message: `${drift} Branch ${info.branch} is kept as it is at ${info.path}.` }
+      }
+    }
+    if (verdict.kind === 'folder') {
+      this.log('info', `${ownerName}: tests passed before merging ${info.branch}.`)
+      return { detail: result.detail, carried, reask: { note: await folderChangeNote(targetRoot, verdict.was, verdict.pin), pin: verdict.pin } }
+    }
+    const current = verdict.pin
+    if (verdict.kind === 'orgai') this.log('info', `${ownerName}: another merge into ${targetRoot} happened while the tests ran; the merge continues on top of it.`)
+    if (result.outcome === 'passed') {
+      this.log('info', `${ownerName}: tests passed before merging ${info.branch}.`)
+      return { detail: result.detail, carried, ...(pin ? { verify: () => rootDrift(targetRoot, current) } : {}) }
+    }
+    const why = result.outcome === 'timeout' ? 'the tests timed out' : result.exitCode === null ? 'the tests could not complete' : `the tests failed (exit code ${result.exitCode})`
+    const message =
+      `Not merged: ${why}${afterApproval ? ' after the user approved the merge' : ''}, and this project requires its tests to pass first. Branch ${info.branch} is kept as it is at ${info.path}. ` +
+      `Fix what the tests report there, then call ${INTEGRATE_TOOL} again.`
+    // The refusal itself is logged at warn by the caller once integrateWorktree has answered.
+    this.log('info', `${ownerName}: test output (end):\n${result.detail}`)
+    return { detail: result.detail, carried, refusal: { behavior: 'refuse', reason: 'tests', message } }
   }
 
   /**
@@ -435,6 +610,12 @@ export class WorktreeIntegrator {
    * uncommitted work so it is safe, then tell the orchestrator they exist. Returns that message.
    */
   async reconcileLeftovers(): Promise<string | null> {
+    // Another run is working in this project: a branch found here may be its report at work, not a leftover.
+    const other = this.otherRunsLive()
+    if (other) {
+      this.log('info', `Report branches already in this repository are left alone: ${other}.`)
+      return null
+    }
     const pending = await inspectPending(this.root)
     if (!pending.length) return null
     const lines: string[] = []

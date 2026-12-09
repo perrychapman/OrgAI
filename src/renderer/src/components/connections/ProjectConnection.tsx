@@ -25,7 +25,7 @@ import { APP_SETTINGS_SECTIONS, requestAppSettingsSection, requestModelPrice } f
 /** More entries than this and the list scrolls inside its own region (styles/project-connection.css). */
 export const PCONN_LIST_ROWS = 5
 
-const NOT_CONNECTED_WHY = 'Not connected. Connect it in App settings > Connections.'
+const NOT_CONNECTED_WHY = 'Not connected. Connect it in Settings > AI providers.'
 
 function Mark({ id }: { id: ConnectionId }): ReactElement {
   if (brandMark(id)) return <BrandMark id={id} />
@@ -150,7 +150,7 @@ export default function ProjectConnection({ project }: { project: Project }): Re
     <SettingsCard>
       <SettingRow
         title="Run on the mock adapter"
-        description={mock && appInfo?.mockAdapter ? 'On: runs use scripted data, not the connection above.' : 'Scripted runs and approvals, no tokens.'}
+        description={mock && appInfo?.mockAdapter ? 'On: runs use scripted data, not the connection above.' : 'Scripted runs, no tokens.'}
         control={<Switch checked={mock} onChange={(on) => void toggleMock(on)} label="Run on the scripted mock adapter" testId="mock-adapter-toggle" />}
         hint={mock && !appInfo?.mockAdapter ? <span className="pconn-mock-warn">Not loaded in this app. Turn off to use your connection.</span> : undefined}
       />
@@ -187,7 +187,7 @@ export default function ProjectConnection({ project }: { project: Project }): Re
         <p className="pconn-line" data-testid="project-connection-line">
           <span>Default connection for roles: {info ? connectionWithAuth(info) : connectionLabel(current)}.</span>
           <button type="button" className="link-btn" onClick={openConnections}>
-            App settings &gt; Connections
+            App settings &gt; AI providers
           </button>
         </p>
         {ownCount > 0 && (
@@ -249,11 +249,11 @@ export default function ProjectConnection({ project }: { project: Project }): Re
       title="Connection"
       description={
         <>
-          {mock && appInfo?.mockAdapter ? 'This project runs on the mock adapter, so its connections apply once you turn it off. ' : 'Default connection for roles in this project; a role can run on another in its Runs on. '}
-          {defaultConnection && defaultConnection !== current ? `App default for new projects: ${connectionLabel(defaultConnection)}. ` : ''}
-          Sign-in and keys are set in{' '}
+          {mock && appInfo?.mockAdapter ? 'Runs use the mock adapter until you turn it off. ' : 'Default for roles; a role can use another. '}
+          {defaultConnection && defaultConnection !== current ? `App default: ${connectionLabel(defaultConnection)}. ` : ''}
+          Sign-in and keys:{' '}
           <button type="button" className="link-btn" onClick={openConnections}>
-            App settings &gt; Connections
+            App settings &gt; AI providers
           </button>
           .
         </>
@@ -325,7 +325,7 @@ export default function ProjectConnection({ project }: { project: Project }): Re
       {connections && !mock && disconnected(target) && (
         <Banner
           tone="warning"
-          actions={<Button size="sm" onClick={openConnections}>Open connections</Button>}
+          actions={<Button size="sm" onClick={openConnections}>Open AI providers</Button>}
         >
           {targetInfo ? `${targetName} is not connected. Connect it to run this project.` : "This project's connection was removed. Choose another one below."}
         </Banner>
@@ -395,7 +395,7 @@ export default function ProjectConnection({ project }: { project: Project }): Re
         onCancel={() => setPreview(false)}
         onConfirm={() => void apply()}
         confirmDisabled={!!pending && disconnected(pending)}
-        disabledReason={`${connectionLabel(pending ?? target)} is not connected, so its models cannot be checked. Connect it in App settings > Connections first.`}
+        disabledReason={`${connectionLabel(pending ?? target)} is not connected, so its models cannot be checked. Connect it in Settings > AI providers first.`}
       />
     </SettingsSection>
   )

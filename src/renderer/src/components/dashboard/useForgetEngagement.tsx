@@ -27,7 +27,7 @@ export function ForgetConfirmBody({ preview, openRuns, folder }: { preview: Proj
           </ul>
         </>
       ) : (
-        <p>Nothing else is kept for it.</p>
+        <p>Nothing else is kept.</p>
       )}
       <p>{text.stays}</p>
       <p>This cannot be undone.</p>

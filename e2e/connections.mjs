@@ -43,10 +43,10 @@ try {
 
       // App settings > Connections
       await openAppSettings(page)
-      await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+      await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
       await page.waitForSelector('#connections-title', { timeout: 10_000 })
       await sleep(800)
-      const cards = await page.locator('[data-testid=connection-card]').count()
+      const cards = await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()
       const errBanner = await page.getByText('Could not load connections').count()
       check(cards >= 2 || errBanner === 1, `connections page shows the built-in cards or a load error at ${w}x${h} ${theme}`, `${cards}/${errBanner}`)
       const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
@@ -55,15 +55,23 @@ try {
 
       // Five panes, no Defaults tab (config-review spec 8.1)
       const tabNames = await page.getByRole('tab').allTextContents()
-      check(!tabNames.includes('Defaults') && ['General', 'Connections', 'Connectors', 'Skill library', 'About'].every((n) => tabNames.includes(n)), `App settings has no Defaults tab at ${w}x${h} ${theme}`, tabNames.join(', '))
+      check(!tabNames.includes('Defaults') && ['General', 'Appearance', 'AI providers', 'Tools and services', 'Skills', 'Templates', 'About and updates'].every((n) => tabNames.includes(n)), `App settings has no Defaults tab at ${w}x${h} ${theme}`, tabNames.join(', '))
 
-      // Connections: one default badge, "Use for new projects" only on other connected cards, one polite live region
+      // Connections (Providers board: a tile per provider, the selected one's card in the detail panel): one default
+      // tile, "Use for new projects" only on other connected cards, one polite live region
+      const pickProvider = async (id) => {
+        await page.locator(`[data-testid=provider-tile][data-provider="${id}"] .settings-gallery-pick`).click()
+        await page.locator(`[data-testid=providers-gallery-detail] [data-testid=connection-card][data-provider="${id}"]`).waitFor({ timeout: 5000 })
+      }
+      check((await page.locator('[data-testid=provider-tile][data-default=true]').count()) === 1, `exactly one default provider tile at ${w}x${h} ${theme}`)
+      await pickProvider(await page.locator('[data-testid=provider-tile][data-default=true]').getAttribute('data-provider'))
       check((await page.locator('[data-testid=default-connection-badge]').count()) === 1, `exactly one default-connection badge at ${w}x${h} ${theme}`)
       const badgeCard = page.locator('[data-testid=connection-card]:has([data-testid=default-connection-badge])')
       check(/Default for new projects and assistants/.test((await badgeCard.locator('[data-testid=default-connection-badge]').textContent()) ?? ''), 'default badge text reads "Default for new projects and assistants"')
       check(/^(Chosen|Automatic)$/.test(((await badgeCard.locator('[data-testid=default-connection-mode]').textContent()) ?? '').trim()), 'default badge is followed by Chosen or Automatic')
       const listed = await page.evaluate(() => window.orgai.connections.list())
       for (const c of listed) {
+        await pickProvider(c.connection.id)
         const card = page.locator(`[data-testid=connection-card][data-provider=${c.connection.id}]`)
         const makeDefault = card.locator('[data-testid=connection-make-default]')
         if (c.status.state !== 'connected') {
@@ -72,6 +80,9 @@ try {
           check((await makeDefault.count()) === 1 && ((await makeDefault.getAttribute('aria-label')) ?? '').startsWith('Use for new projects'), `${c.connection.id} connected non-default card offers "Use for new projects" with a label-in-name`)
         }
       }
+      // Four tiers in plain words, each with its app tier word and the exact model it resolves to.
+      const tierNames = await page.locator('[data-testid=provider-tier] .providers-tier-name').allTextContents()
+      check(JSON.stringify(tierNames) === JSON.stringify(['Most capable', 'Deep thinking', 'Standard', 'Fast']), `the tier table names all four tiers plainly at ${w}x${h} ${theme}`, tierNames.join(' | '))
       const liveRegions = await page.locator('#appsettings-section-connections [data-testid=connections-live]').count()
       check(liveRegions === 1, `the Connections pane has one polite live region at ${w}x${h} ${theme}`, String(liveRegions))
       // Any other polite region in the pane must be a Banner (the no-connection notice), never a second sr-only region.
@@ -84,7 +95,6 @@ try {
       check(!(await page.locator('[data-testid=model-prices]').isVisible()) && !(await page.locator('#community-prices-row').isVisible()), `Costs and Model prices are hidden while Connections Advanced is closed at ${w}x${h} ${theme}`)
       await openAdvanced('app-connections')
       check((await page.locator('[data-testid=model-prices]').isVisible()) && (await page.locator('#community-prices-row').isVisible()), `Costs and Model prices show with Connections Advanced open at ${w}x${h} ${theme}`)
-      check((await page.locator('#appsettings-section-costs .settings-section-lead').textContent())?.trim() === 'Where cost estimates come from.', 'Costs lead reads "Where cost estimates come from."')
       await shot(`connections-advanced-${w}x${h}-${theme}`)
       await closeAdvanced('app-connections')
 
@@ -109,17 +119,17 @@ try {
       check(!!mb && mb.width >= 170 && mb.width <= 250, `Permission mode select is about 240 px wide at ${w}x${h} ${theme}`, JSON.stringify(mb))
       // N8: the same short names as the project's mode select (lib/settingsCopy.ts PERMISSION_MODE_SHORT).
       const appModes = (await modeSel.locator('option').allTextContents()).map((t) => t.trim())
-      check(JSON.stringify(appModes) === JSON.stringify(['Unattended', 'Auto-accept edits', 'Ask for everything risky', 'Never ask', 'Plan only', 'Bypass all prompts']), `default-mode-select uses the shared short names at ${w}x${h} ${theme}`, appModes.join(' | '))
-      check(/Starting values for new projects\. Existing projects keep their own\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
+      check(JSON.stringify(appModes) === JSON.stringify(['Go ahead within the rules', 'Edit freely, ask for commands', 'Ask before risky actions', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
+      check(/Projects can override these\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
       await shot(`general-${w}x${h}-${theme}`)
       await openAdvanced('app-general')
-      for (const name of ['Setup model', 'MCP assistant model', 'Skill assistant model', 'Chat model', 'Orchestrator starting tier', 'Report starting tier']) {
+      for (const name of ['Setup model', 'Tools helper model', 'Skills helper model', 'Chat model', 'Orchestrator starting tier', 'Report starting tier']) {
         check((await page.getByRole('combobox', { name, exact: true }).count()) === 1, `${name} select in General Advanced at ${w}x${h} ${theme}`)
       }
       const note = page.locator('[data-testid=assistant-models-note]')
       check((await note.count()) === 1, `Assistant models note present at ${w}x${h} ${theme}`)
       const noteText = (await note.innerText().catch(() => '')) ?? ''
-      check(/run on (Anthropic|OpenAI|LiteLLM), the default connection/.test(noteText), `Assistant models note names the default connection at ${w}x${h} ${theme}`, noteText)
+      check(/run on (Anthropic|OpenAI|LiteLLM), the default provider/.test(noteText), `Assistant models note names the default connection at ${w}x${h} ${theme}`, noteText)
       await note.scrollIntoViewIfNeeded()
       const defOv = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
       check(defOv.sw <= defOv.cw, `no horizontal scroll on General at ${w}x${h} ${theme}`, JSON.stringify(defOv))
@@ -167,7 +177,7 @@ try {
         // Spec 8.6: the Advanced summary's name, keys, focus ring and per-pane persistence
         for (const pane of ['app-general', 'app-connections']) {
           if (pane === 'app-connections') {
-            await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+            await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
             await page.waitForSelector('#connections-title', { timeout: 10_000 })
           }
           const sum = advSummary(pane)
@@ -192,7 +202,7 @@ try {
           await page.reload()
           await page.waitForSelector('.nav-item', { timeout: 15_000 })
           await openAppSettings(page)
-          await page.getByRole('tab', { name: pane === 'app-general' ? 'General' : 'Connections', exact: true }).click()
+          await page.getByRole('tab', { name: pane === 'app-general' ? 'General' : 'AI providers', exact: true }).click()
           await page.locator(`[data-testid=settings-advanced][data-pane=${pane}]`).waitFor({ timeout: 10_000 })
           check(await details(pane).evaluate((el) => el.open), `${pane} Advanced stays open after a reload`)
           await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
@@ -211,11 +221,11 @@ try {
           check(shift.ok, `${section} deep link leaves the window unshifted at ${w}x${h} ${theme}`, JSON.stringify(shift))
         }
         await closeAdvanced('app-general')
-        await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+        await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
         await closeAdvanced('app-connections')
-        await page.getByRole('tab', { name: 'About', exact: true }).click()
+        await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-model-prices')
-        check((await page.getByRole('tab', { name: 'Connections', exact: true }).getAttribute('aria-selected')) === 'true', 'model-price deep link lands on Connections')
+        check((await page.getByRole('tab', { name: 'AI providers', exact: true }).getAttribute('aria-selected')) === 'true', 'model-price deep link lands on Connections')
         check(await details('app-connections').evaluate((el) => el.open), 'model-price deep link opens Connections Advanced')
         const priceFocus = await page.evaluate(() => {
           const a = document.activeElement
@@ -224,11 +234,11 @@ try {
         check(priceFocus.inSection, 'model-price deep link focuses the Model prices section', JSON.stringify(priceFocus))
         await deepLink('appsettings-section-costs')
         check(await page.evaluate(() => document.activeElement?.closest('#appsettings-section-costs') !== null), 'costs deep link focuses the Costs section title')
-        await page.getByRole('tab', { name: 'About', exact: true }).click()
+        await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-assistant-models')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true' && (await details('app-general').evaluate((el) => el.open)), 'assistant-models deep link lands on General with Advanced open')
         check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models .settings-group-title') === true), 'assistant-models deep link focuses the group heading')
-        await page.getByRole('tab', { name: 'About', exact: true }).click()
+        await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-defaults')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true', 'the removed Defaults id opens General')
         // Section ids that used to sit under Defaults are gone from the DOM
@@ -236,7 +246,7 @@ try {
       }
 
       // About block
-      await page.getByRole('tab', { name: 'About', exact: true }).click()
+      await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
       const about = page.locator('[data-testid=about-block]')
       check((await about.count()) === 1, `about block present at ${w}x${h} ${theme}`)
       await about.scrollIntoViewIfNeeded()
@@ -271,7 +281,7 @@ try {
       await page.locator('[data-testid=catalog-skills]').scrollIntoViewIfNeeded()
       await shot(`catalog-skills-${w}x${h}-${theme}`)
       await projectTab(page, 'Settings').click()
-      await page.getByRole('tab', { name: 'General', exact: true }).click()
+      await page.getByRole('tab', { name: 'Basics', exact: true }).click()
       await page.waitForSelector('#settings-section-connection', { timeout: 10_000 })
       await page.locator('#settings-section-connection').scrollIntoViewIfNeeded()
       const toggle = page.locator('[data-testid=mock-adapter-toggle]')
@@ -299,32 +309,36 @@ try {
       // Role inspector model picker
       await projectTab(page, 'Team').click()
       await page.locator('.react-flow__node').first().click()
-      // The Model fold is closed when the inspector is not roomy; open it first.
-      await page.waitForSelector('[data-testid=role-model-fold]', { timeout: 5000 })
-      await page.evaluate(() => { const d = document.querySelector('[data-testid=role-model-fold]'); if (d) d.open = true })
+      // The Model and effort section is folded behind its sentence when the inspector is not roomy; open it first.
+      await page.waitForSelector('[data-testid=role-section-model]', { timeout: 5000 })
+      await page.evaluate(() => { const d = document.querySelector('[data-testid=role-model-advanced]'); if (d) d.open = true })
       await page.waitForSelector('[data-testid=role-model]', { timeout: 5000 })
       const roleLabel = ((await page.locator('[data-testid=role-model]').evaluate((el) => (el.matches('select') ? el : el.querySelector('select'))?.selectedOptions[0]?.textContent ?? '')) || '').trim()
       // Spec 5: tier options read "Everyday (sonnet)" (tier word first); Inherit / the connection default otherwise.
       const connected = (await page.evaluate(() => window.orgai.connections.list())).some((c) => c.status.state === 'connected')
-      check(/^(top|deep|everyday|fast)\b/i.test(roleLabel) || /inherit|connection default/i.test(roleLabel) || (!connected && /^custom$/i.test(roleLabel)), `role model select shows a tier or Inherit at ${w}x${h} ${theme}`, roleLabel)
+      check(/^(top|deep|everyday|fast|most capable|advanced|standard)\b/i.test(roleLabel) || /inherit|connection default/i.test(roleLabel) || (!connected && /^custom$/i.test(roleLabel)), `role model select shows a tier or Inherit at ${w}x${h} ${theme}`, roleLabel)
       // Spec 8.3: at rest (role Advanced closed) no option of the Model select is a bare concrete model id.
       const bareIds = await page.locator('[data-testid=role-model]').evaluate((el) =>
-        [...((el.matches('select') ? el : el.querySelector('select'))?.options ?? [])].map((o) => (o.textContent ?? '').trim()).filter((t) => !/^(top|deep|everyday|fast)\b|inherit|connection default|custom/i.test(t))
+        [...((el.matches('select') ? el : el.querySelector('select'))?.options ?? [])].map((o) => (o.textContent ?? '').trim()).filter((t) => !/^(top|deep|everyday|fast|most capable|advanced|standard)\b|inherit|connection default|custom/i.test(t))
       )
       check(bareIds.length === 0, `role Model select lists only tiers and Inherit at ${w}x${h} ${theme}`, bareIds.join(', '))
-      // N4: the fold says "Model" once (the select's own label is visually hidden; role Advanced closed).
-      // Visible words only: text in .sr-only, select options and hidden elements does not count.
-      const foldText = await page.locator('[data-testid=role-model-fold]').evaluate((root) => {
-        const out = []
+      // N4 (phase 2): the section is "Model and effort", one sentence says what the role runs on, and the select's own label
+      // "Model" is visible exactly once. Visible words only: text in .sr-only, select options and hidden elements does not count.
+      const sectionText = await page.locator('[data-testid=role-section-model]').evaluate((root) => {
+        const labels = []
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
         for (let n = walker.nextNode(); n; n = walker.nextNode()) {
           const el = n.parentElement
           if (!el || el.closest('.sr-only, select') || !el.checkVisibility()) continue
-          out.push(n.textContent ?? '')
+          if (el.tagName === 'LABEL' && (n.textContent ?? '').trim() === 'Model') labels.push('Model')
         }
-        return out.join(' ')
+        return { labels: labels.length, sentence: root.querySelector('[data-testid=role-model-sentence]')?.textContent ?? '', title: root.querySelector('h3')?.textContent ?? '' }
       })
-      check((foldText.match(/\bModel\b/g) ?? []).length === 1, `the role Model fold shows the word "Model" once at ${w}x${h} ${theme}`, foldText.replace(/\s+/g, ' ').slice(0, 120))
+      check(sectionText.labels === 1, `the select's label "Model" is visible once in Model and effort at ${w}x${h} ${theme}`, String(sectionText.labels))
+      check(sectionText.title === 'Model', `the section is titled Model at ${w}x${h} ${theme}`, sectionText.title)
+      check(/^(Runs on|Always runs on|Uses the same model as|Uses the connection)/.test(sectionText.sentence), `the section opens with a sentence at ${w}x${h} ${theme}`, sectionText.sentence)
+      const staffing = await page.locator('[data-testid=role-section-model]').evaluate((root) => root.textContent ?? '')
+      check(!/Tier and effort|Follow the project|Lowest tier|Always as configured/.test(staffing), `no retired staffing wording in Model and effort at ${w}x${h} ${theme}`)
       const advancedCount = await page.locator('[data-testid=role-model-advanced] > summary').count()
       if (w === 1024 && theme === 'dark' && (advancedCount === 0 || !connected)) console.log('SKIP role-model-advanced absent: no connected connection')
       else if (w === 1024 && theme === 'dark') {
@@ -332,7 +346,7 @@ try {
         const roleSel = page.locator('[data-testid=role-model]')
         const exactSel = page.locator('[data-testid=role-exact-model]')
         const startChoice = await roleSel.inputValue()
-        await page.locator('[data-testid=role-model-advanced] > summary').click()
+        // "Choose an exact model" was opened above.
         await exactSel.waitFor({ timeout: 5000 }).catch(() => {})
         if (/^(top|deep|everyday|fast)$/.test(startChoice)) check((await exactSel.inputValue()) === '', `a ${startChoice} role's Exact model reads Not set`, await exactSel.inputValue())
         const ids = await exactSel.locator('option:not([disabled])').evaluateAll((os) => os.map((o) => o.value).filter(Boolean))
@@ -363,7 +377,7 @@ try {
   // MCP library: add a stdio server by hand in App settings, then link it from the project's settings.
   try {
     await openAppSettings(page)
-    await page.getByRole('tab', { name: 'Connectors', exact: true }).click()
+    await page.getByRole('tab', { name: 'Tools and services', exact: true }).click()
     const libSec = page.locator('[data-testid=mcp-library-section]')
     await libSec.waitFor({ timeout: 10_000 })
     await libSec.scrollIntoViewIfNeeded()
@@ -406,7 +420,7 @@ try {
   // Connectors gallery: connect Notion (mock sign-in), check it, disconnect, remove.
   try {
     await openAppSettings(page)
-    await page.getByRole('tab', { name: 'Connectors', exact: true }).click()
+    await page.getByRole('tab', { name: 'Tools and services', exact: true }).click()
     const gal = page.locator('[data-testid=connectors-section]')
     await gal.waitFor({ timeout: 10_000 })
     const tile = gal.locator('[data-testid=connector-tile][data-connector=notion]')
@@ -439,14 +453,19 @@ try {
   await sleep(300)
   await openProject(page, NAME)
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+  await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await page.waitForSelector('#connections-title', { timeout: 10_000 })
   const addBtn = page.locator('[data-testid=proxy-add]')
   const live = page.locator('[data-testid=connections-live]')
   const dlg = page.locator('[data-testid=proxy-dialog]')
   const proxyCard = (n) => page.locator(`[data-testid=connection-card][data-kind=proxy][data-name="${n}"]`)
-  check((await page.locator('[data-testid=connection-card]').count()) === 2, 'a fresh profile lists the two built-in cards')
-  check(/No proxies yet\. Add one to route Claude, GPT and other models through a gateway you run\./.test((await page.locator('[data-testid=proxies-empty]').textContent()) ?? ''), 'the empty state is worded as specced')
+  // Providers board: a proxy's card shows in the detail panel once its tile is picked.
+  const pickProxy = async (n) => {
+    await page.locator(`[data-testid=provider-tile][data-name="${n}"] .settings-gallery-pick`).click()
+    await proxyCard(n).waitFor({ timeout: 10_000 })
+  }
+  check((await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()) === 2 && (await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 0, 'a fresh profile lists the two built-in tiles')
+  check((await page.locator('[data-testid=proxies-empty]').count()) === 0, 'the empty proxies group shows no extra line (Add proxy is the prompt)')
   check(/Proxies \(0\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group heading counts 0 proxies')
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.
@@ -497,7 +516,7 @@ try {
   const genericRecord = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, await mg.getAttribute('data-provider'))
   check(genericRecord.kind === 'openai-compatible' && genericRecord.litellmFeatures === false, 'new default proxy saves reporting disabled')
   check(!/Proxy key/.test((await mg.textContent()) ?? ''), 'no "Proxy key" wording')
-  check((await page.locator('[data-testid=proxy-list] [data-testid=connection-card]').count()) === 1 && /Proxies \(1\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group shows one proxy')
+  check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /Proxies \(1\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group shows one proxy')
   await shot('proxy-added')
 
   // LiteLLM proxy, bad key first, then replace it.
@@ -516,7 +535,7 @@ try {
   await lg.locator('[data-testid=proxy-checks]').waitFor({ timeout: 15_000 })
   check((await lg.locator('[data-testid=proxy-check]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-check')}:${e.getAttribute('data-ok')}`))).join(',') === 'reached:true,key:false', 'a refused key shows Reached then "The key was refused"')
   check(/The key was refused \(401\)/.test((await lg.locator('[data-testid=connection-status]').textContent()) ?? ''), 'main\'s refusal text is the status', (await lg.locator('[data-testid=connection-status]').textContent()) ?? '')
-  check((await mg.locator('[data-testid=proxy-checks]').count()) === 0, 'only one proxy card is open at a time')
+  check((await mg.count()) === 0, 'only the selected proxy card is shown')
   await lg.locator('input[type=password]').count().then(async (n) => { if (!n) await lg.getByRole('button', { name: 'Replace' }).click() })
   await lg.locator('input[type=password]').fill('good-key')
   await lg.getByRole('button', { name: 'Save', exact: true }).click()
@@ -587,14 +606,15 @@ try {
   check(leaks.length === 0, 'no plain-text secret in settings, projects or logs in the data dir', leaks.join(', '))
 
   // Remove is refused while a project uses the proxy, and works after the project moves.
-  const mgId = (await mg.getAttribute('data-provider')) ?? ''
+  const mgId = (await page.locator('[data-testid=provider-tile][data-name="Mock gateway"]').getAttribute('data-provider')) ?? ''
   const pid = await page.evaluate(async (n) => (await window.orgai.projects.list()).find((p) => p.name === n)?.id, NAME)
   await page.evaluate(({ p, c }) => window.orgai.projects.remapModels({ projectId: p, connection: c }), { p: pid, c: mgId })
   await sleep(800)
-  await mg.locator('[data-testid=proxy-toggle]').click()
+  // Picking the tile re-reads the list, so "used by" is current.
+  await pickProxy('Mock gateway')
   await mg.locator('[data-testid=proxy-remove-reason]').waitFor({ timeout: 8000 })
   const reason = (await mg.locator('[data-testid=proxy-remove-reason]').textContent()) ?? ''
-  check(reason.includes(NAME) && /will not remove it while they use it/.test(reason), 'Remove names the projects that use the proxy', reason)
+  check(reason.includes(NAME) && /Move those projects to another connection first/.test(reason), 'Remove names the projects that use the proxy', reason)
   check((await mg.locator('[data-testid=proxy-remove]').getAttribute('aria-disabled')) === 'true', 'Remove proxy is inert while a project uses it')
   await mg.locator('[data-testid=proxy-remove]').click({ force: true })
   check((await page.locator('[data-testid=proxy-remove-confirm]').count()) === 0, 'clicking the inert Remove opens nothing')
@@ -603,9 +623,8 @@ try {
   await page.reload()
   await page.waitForSelector('.nav-item', { timeout: 15_000 })
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Connections', exact: true }).click()
-  await mg.waitFor({ timeout: 10_000 })
-  await mg.locator('[data-testid=proxy-toggle]').click()
+  await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
+  await pickProxy('Mock gateway')
   await mg.locator('[data-testid=proxy-remove]').click()
   await page.locator('[data-testid=proxy-remove-confirm]').click()
   await mg.waitFor({ state: 'detached', timeout: 10_000 })
@@ -618,9 +637,9 @@ try {
   await page.reload()
   await page.waitForSelector('.nav-item', { timeout: 15000 })
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+  await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   const legacyCard = proxyCard('Legacy gateway')
-  await legacyCard.locator('[data-testid=proxy-toggle]').click()
+  await pickProxy('Legacy gateway')
   check(await legacyCard.locator('[data-testid=proxy-litellm-features]').isChecked(), 'legacy LiteLLM reporting defaults on')
   await legacyCard.locator('[data-testid=proxy-litellm-features]').uncheck()
   await legacyCard.locator('[data-testid=proxy-test]').click()
@@ -643,20 +662,116 @@ try {
     for (const theme of ['dark', 'light']) {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
       await openAppSettings(page)
-      await page.getByRole('tab', { name: 'Connections', exact: true }).click()
-      await page.waitForSelector('[data-testid=proxy-list]', { timeout: 10_000 })
-      check((await page.locator('[data-testid=proxy-list] [data-testid=connection-card]').count()) === 4, `four proxy cards at ${w}x${h} ${theme}`)
+      await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
+      await page.waitForSelector('[data-testid=provider-tile][data-kind=proxy]', { timeout: 10_000 })
+      check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 4, `four proxy tiles at ${w}x${h} ${theme}`)
       const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
       check(ov.sw <= ov.cw, `no horizontal scroll with four proxies at ${w}x${h} ${theme}`, JSON.stringify(ov))
-      const stops = await page.locator('[data-testid=proxy-list] [data-testid=connection-card]').first().evaluate((el) =>
-        [...el.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')].filter((e) => e.checkVisibility() && !e.disabled).length
-      )
-      check(stops <= 2, `a collapsed proxy card has at most two Tab stops at ${w}x${h} ${theme}`, String(stops))
-      const clipped = await page.locator('[data-testid=proxy-list] .conn-summary').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth && !e.title).length)
+      // The tile grid is one Tab stop (arrow keys move inside it).
+      const stops = await page.locator('[data-testid=providers-gallery] .settings-gallery-pick').evaluateAll((els) => els.filter((e) => e.tabIndex >= 0).length)
+      check(stops === 1, `the provider tiles are one Tab stop at ${w}x${h} ${theme}`, String(stops))
+      const clipped = await page.locator('[data-testid=provider-tile] .settings-gallery-name').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth && !e.title).length)
       check(clipped === 0, `clipped summaries carry a title at ${w}x${h} ${theme}`)
       await shot(`proxies-four-${w}x${h}-${theme}`)
     }
   }
+  // Appearance choices (runtime-backed): attributes on <html> after a change and after a reload; General behaviour rows
+  // save; Play a sound is off by default and nothing chimed.
+  {
+    await openAppSettings(page)
+    await page.getByRole('tab', { name: 'Appearance', exact: true }).click()
+    await page.locator('[data-testid=appearance-reading]').waitFor({ timeout: 10_000 })
+    const attrs = () => page.evaluate(() => ({ ...document.documentElement.dataset }))
+    await page.locator('[data-testid=appearance-glass-switch]').click()
+    await page.getByRole('radiogroup', { name: 'Text size' }).locator('label', { hasText: 'Large' }).click()
+    await page.getByRole('radiogroup', { name: 'Spacing' }).locator('label', { hasText: 'Compact' }).click()
+    await page.locator('[data-testid=appearance-dots-switch]').click()
+    await sleep(800)
+    let a = await attrs()
+    check(a.glass === 'off' && a.textSize === 'large' && a.density === 'compact' && a.activityDots === 'off', 'Appearance choices set their attributes at once', JSON.stringify(a))
+    const savedAppearance = (await page.evaluate(() => window.orgai.settings.get())).appearance
+    check(savedAppearance.glass === false && savedAppearance.textSize === 'large' && savedAppearance.density === 'compact' && savedAppearance.sidebarActivityDots === false, 'Appearance choices are saved by main', JSON.stringify(savedAppearance))
+    await page.reload()
+    await page.waitForSelector('.nav-item', { timeout: 15_000 })
+    await sleep(800)
+    a = await attrs()
+    check(a.glass === 'off' && a.textSize === 'large' && a.density === 'compact' && a.activityDots === 'off', 'Appearance choices survive a reload', JSON.stringify(a))
+    await page.evaluate(async () => {
+      const s = await window.orgai.settings.get()
+      const { dataDir: _d, appVersion: _v, ...rest } = s
+      await window.orgai.settings.set({ ...rest, appearance: { ...s.appearance, glass: true, textSize: 'default', density: 'comfortable', sidebarActivityDots: true } })
+    })
+    await sleep(800)
+    a = await attrs()
+    check(!a.glass && !a.textSize && !a.density && !a.activityDots, 'default choices remove the attributes', JSON.stringify(a))
+
+    await openAppSettings(page)
+    await page.getByRole('tab', { name: 'General', exact: true }).click()
+    const sound = page.locator('[data-testid=play-sound-switch]')
+    await sound.waitFor({ timeout: 10_000 })
+    check((await sound.getAttribute('aria-checked')) === 'false', 'Play a sound starts off')
+    check((await page.evaluate(() => document.documentElement.dataset.chimeCount)) === undefined, 'no chime has played with the sound off')
+    for (const id of ['notifyApprovals-switch', 'notifyQuestions-switch', 'notifyTurnEnded-switch', 'notifyUsageLimit-switch', 'notifyRunFinished-switch', 'notifyRunFailed-switch', 'notifyScheduleFindings-switch', 'open-at-login-switch', 'keep-awake-switch']) {
+      check((await page.locator(`[data-testid=${id}]`).count()) === 1, `General shows ${id}`)
+    }
+    check((await page.locator('[data-testid=notifyNeedsMe-switch]').count()) === 0, 'the old combined switch is gone')
+    const descOk = (masterOff) => page.evaluate((off) => {
+      const masterId = document.querySelector('[data-testid=notifications-switch]')?.getAttribute('aria-describedby')
+      return ['notifications', 'notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => {
+        const el = document.querySelector(`[data-testid=${k === 'notifications' ? 'notifications-switch' : k + '-switch'}]`)
+        const ids = (el?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+        // "When a run finishes" and "When a run fails" have no description of their own: none with the master on,
+        // and with it off every kind switch also points at the master row's explanation.
+        if (!ids.length) return !!el && !off && (k === 'notifyRunFinished' || k === 'notifyRunFailed')
+        if (off && k !== 'notifications' && !ids.includes(masterId)) return false
+        return ids.every((id) => !!document.getElementById(id))
+      })
+    }, masterOff)
+    const keptOk = () => page.evaluate(async () => {
+      const s = await window.orgai.settings.get()
+      return ['notifyApprovals', 'notifyQuestions', 'notifyTurnEnded', 'notifyUsageLimit', 'notifyRunFinished', 'notifyRunFailed', 'notifyScheduleFindings'].every((k) => (document.querySelector(`[data-testid=${k}-switch]`)?.getAttribute('aria-checked') === 'true') === (s[k] !== false))
+    })
+    check(await descOk(false), 'all eight notification switches describe themselves (master on)')
+    await page.locator('[data-testid=notifications-switch]').click()
+    await sleep(700)
+    check(await descOk(true), 'all eight notification switches describe themselves (master off: every kind also points at the master explanation)')
+    check(await keptOk(), 'master off: each kind switch still shows the saved choice (kept, disabled)')
+    check((await page.locator('[data-testid=notifyApprovals-switch]').isDisabled()) && (await page.locator('#notify-notifyApprovals-row-desc').innerText()).includes('permission'), 'master off: kind switches are disabled and keep their own description')
+    await page.locator('[data-testid=notifications-switch]').click()
+    await sleep(700)
+    await page.locator('[data-testid=notifyTurnEnded-switch]').click()
+    await sleep(700)
+    const afterTurn = await page.evaluate(() => window.orgai.settings.get())
+    check(afterTurn.notifyTurnEnded === false && afterTurn.notifyApprovals !== false, 'turning off "When the team replies and waits for me" saves false and leaves approvals on')
+    await page.locator('[data-testid=notifyTurnEnded-switch]').click()
+    await sleep(700)
+    check((await page.evaluate(() => window.orgai.settings.get())).notifyTurnEnded !== false, '"When the team replies and waits for me" turns back on')
+    await page.locator('[data-testid=notifyRunFinished-switch]').click()
+    await sleep(700)
+    check((await page.evaluate(() => window.orgai.settings.get())).notifyRunFinished === false, 'turning off "When a run finishes" is saved')
+    await page.locator('[data-testid=notifyRunFinished-switch]').click()
+    await sleep(700)
+
+    // Templates: the built-in charts are listed read-only; Duplicate makes an editable copy, which can be removed.
+    await page.getByRole('tab', { name: 'Templates', exact: true }).click()
+    const builtins = page.locator('[data-testid=template-builtin]')
+    await builtins.first().waitFor({ timeout: 10_000 }).catch(() => {})
+    check((await builtins.count()) >= 1, 'Templates lists the built-in charts', String(await builtins.count()))
+    if (await builtins.count()) {
+      await builtins.first().locator('.settings-gallery-pick').click()
+      const det = page.locator('[data-testid=template-detail]')
+      check((await det.locator('[data-testid=template-remove]').count()) === 0, 'a built-in template has no Remove')
+      const before = await page.locator('[data-testid=template-row]').count()
+      await det.locator('[data-testid=template-duplicate]').click()
+      await page.waitForFunction((n) => document.querySelectorAll('[data-testid=template-row]').length === n + 1, before, { timeout: 8000 }).catch(() => {})
+      check((await page.locator('[data-testid=template-row]').count()) === before + 1, 'Duplicate adds a saved template')
+      await page.locator('[data-testid=template-detail] [data-testid=template-remove]').click()
+      await page.getByRole('button', { name: 'Remove template', exact: true }).click()
+      await page.waitForFunction((n) => document.querySelectorAll('[data-testid=template-row]').length === n, before, { timeout: 8000 }).catch(() => {})
+      check((await page.locator('[data-testid=template-row]').count()) === before, 'the copy can be removed again')
+    }
+  }
+
   // PROXIES_MAX: Add is inert with a reason.
   await page.evaluate(async () => {
     for (let i = 0; i < 16; i++) await window.orgai.connections.createProxy({ name: `Bulk ${i}`, anthropicBaseUrl: 'https://mock-proxy.example.com' }).catch(() => null)
@@ -664,7 +779,7 @@ try {
   await page.reload()
   await page.waitForSelector('.nav-item', { timeout: 15_000 })
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+  await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await addBtn.waitFor({ timeout: 10_000 })
   check((await addBtn.getAttribute('aria-disabled')) === 'true' && /most OrgAI keeps/.test((await page.locator('[data-testid=proxy-add-reason]').textContent().catch(() => '')) ?? ''), 'Add proxy is inert with a reason at the maximum')
   await openProject(page, NAME)

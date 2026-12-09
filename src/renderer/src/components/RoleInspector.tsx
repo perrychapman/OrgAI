@@ -1,120 +1,340 @@
 import type { KeyboardEvent, ReactElement } from 'react'
-import { useState } from 'react'
-import { Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Eye, Trash2 } from 'lucide-react'
 import type { Project, Role } from '@shared/types'
-import { projectConnection, roleConnection } from '@shared/defaults'
-import RoleModelPicker from './RoleModelPicker'
+import RoleModelPicker, { RoleTierChoice } from './RoleModelPicker'
 import RoleCapabilities from './team/RoleCapabilities'
-import RoleStaffingControls from './team/RoleStaffingControls'
+import RoleStaffingControls, { RoleConcurrency } from './team/RoleStaffingControls'
+import RoleDelegation from './team/RoleDelegation'
+import RoleModelSentence from './team/RoleModelSentence'
 import type { CapabilityKind } from './team/CapabilityBlock'
-import { ROLE_COLORS, slugify } from '@shared/defaults'
+import { ROLE_COLORS, projectKindOf, roleConnection, slugify } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
-import { Banner } from './ui/Banner'
 import { Button } from './ui/Button'
 import { Checkbox } from './ui/Checkbox'
 import { Input } from './ui/Input'
 import { Textarea } from './ui/Textarea'
 import { initials } from '../lib/layout'
-import { setReportsTo, withRequiredReport, withSpawnableToggled, wouldCycle } from '../lib/roleOps'
-import { roleModelSummary } from '../lib/roleModels'
-import { modelFoldSummary } from '../lib/roleConnection'
+import { parentOptions, renamePatch, setReportsTo, settleRename, renameSnapshot, slugFieldEdit, withRequiredReport, type RenameStart } from '../lib/roleOps'
+import { roleSubline, roleWorkPlaces } from '../lib/roleCapabilities'
+import {
+  ROLE_CONCURRENCY_SUPPORTED,
+  ROLE_KNOWLEDGE_WRITE_SUPPORTED,
+  canRequireReview,
+  isRequiredByManager,
+  roleKnowledgeWrite,
+  withKnowledgeWrite
+} from '../lib/roleStaffing'
+
+/** The description a new role is seeded with (TeamView, the CLI). The editor shows it as a placeholder and treats it as empty. */
+const SEEDED_DESCRIPTION = 'Describe when a manager should delegate to this role.'
 
 interface Props {
   project: Project
   role: Role
-  /** Inline explanation of a side effect of the last change ("Implementer can now create subagents"). */
-  notice?: string | null
-  onNotice?: (text: string | null) => void
+  /**
+   * Reports to changed in this editor (phase 2: no inline banner). `before` is the team just before the change; the view
+   * shows "{Role} now reports to {Manager}." with Undo in the notice row.
+   */
+  onReportsToChanged?: (roleId: string, before: Role[]) => void
+  /** A rename cleanup that failed (whether or not this inspector still shows that role): the view's notice row shows it. */
+  onSettleError?: (text: string) => void
   /** Remove goes through the view's confirm dialog and undo row. */
   onRemove: () => void
   /** Escape inside the inspector hands focus back to the node. */
   onEscape?: () => void
-  /** Hands a scope to the Team assistant from an empty capability group. */
+  /** Kept for the capability groups; ignored until the Suggestions drawer takes over (phase 3). */
   onAskAssistant?: (scope: CapabilityKind) => void
+  /** Opens the Add role popover with this role as the parent (the delegation section's empty state). */
+  onAddReport?: () => void
 }
 
-export default function RoleInspector({ project, role, notice, onNotice, onRemove, onEscape, onAskAssistant }: Props): ReactElement {
+const sameIds = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean => {
+  const x = a ?? []
+  const y = b ?? []
+  return x.length === y.length && x.every((v, i) => v === y[i])
+}
+
+export default function RoleInspector({ project, role, onReportsToChanged, onSettleError, onRemove, onEscape, onAskAssistant, onAddReport }: Props): ReactElement {
   const updateRoles = useAppStore((s) => s.updateRoles)
-  const tierModels = useAppStore((s) => s.connections?.find((c) => c.connection.id === roleConnection(role, project))?.connection.tierModels)
-  const others = project.roles.filter((r) => r.id !== role.id)
+  const replaceProject = useAppStore((s) => s.replaceProject)
   const isRoot = role.reportsTo === null
+  const engagement = projectKindOf(project) === 'engagement'
   const id = (name: string): string => `role-${name}`
-  // On a short or narrow window Identity and Model start folded behind a one-line summary; "What it can use" comes first.
-  const [roomy] = useState(() => window.innerHeight >= 800 && window.innerWidth >= 1280)
+  // The instructions field shows a few lines; "Open full editor" grows it. It is the same textarea either way.
+  const [fullPrompt, setFullPrompt] = useState(false)
 
   const patch = (p: Partial<Role>): void =>
     updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, ...p } : r)))
 
-  const toggleSpawnable = (rid: string): void => patch(withSpawnableToggled(role, rid))
-
   const changeParent = (value: string): void => {
     const reportsTo = value || null
-    const parent = project.roles.find((r) => r.id === reportsTo)
+    const before = useAppStore.getState().projects.find((p) => p.id === project.id)?.roles ?? project.roles
+    if (before.find((r) => r.id === role.id)?.reportsTo === reportsTo) return
     updateRoles(project.id, (roles) => setReportsTo(roles, role.id, reportsTo))
-    onNotice?.(parent && !parent.canSpawn ? `${parent.name} can now create subagents, because ${role.name} reports to it.` : null)
+    onReportsToChanged?.(role.id, before)
   }
 
+  // Review H1 / M3: a Name or Slug edit is computed against the role as it was when the edit began, and settled once
+  // when it ends (blur, switching role or project, closing the inspector). See renamePatch and settleRename in lib/roleOps.
+  // `wrote` is the Role.mcpServers this edit last put in the store; anything else there means a change from outside.
+  const renameStart = useRef<(RenameStart & { projectId: string; wrote: string[] | undefined }) | null>(null)
+  // `project/role` the inspector shows now; null once it closed.
+  const shownKey = useRef<string | null>(`${project.id}/${role.id}`)
+  const settleErrorRef = useRef(onSettleError)
+  useEffect(() => {
+    shownKey.current = `${project.id}/${role.id}`
+    settleErrorRef.current = onSettleError
+  })
+  /**
+   * Takes the start snapshot on focus, or on the first keystroke when no focus event came (autofocus, scripted input).
+   * An open edit of another role or project, or one whose grants changed from outside (review L), is settled first and
+   * a fresh snapshot taken, so a grant revoked elsewhere does not come back with the next keystroke.
+   */
+  const beginRename = (): RenameStart => {
+    const open = renameStart.current
+    // Security recheck (Medium): a re-snapshot of the same role and project keeps the slug the edit started from, so an
+    // in-between slug never becomes the "own" slug that reservedSlugs exempts.
+    if (open && (open.id !== role.id || open.projectId !== project.id || !sameIds(open.wrote, role.mcpServers))) endRename.current()
+    if (!renameStart.current) {
+      const start = renameSnapshot(open ? { ...open } : null, role, project.id)
+      renameStart.current = { ...start, wrote: start.mcpServers }
+    }
+    return renameStart.current
+  }
+  /** Applies a rename patch and remembers the grants it wrote. */
+  const renameApply = (start: RenameStart, p: Partial<Role>): void => {
+    if (renameStart.current === start && 'mcpServers' in p) renameStart.current.wrote = p.mcpServers
+    patch(p)
+  }
+  // A Slug value another role holds: shown with a field error, never applied (recheck M).
+  const [slugDraft, setSlugDraft] = useState<{ roleId: string; text: string; error: string } | null>(null)
+  const slugError = slugDraft && slugDraft.roleId === role.id ? slugDraft : null
+  const endRename = useRef<() => void>(() => undefined)
+  endRename.current = (): void => {
+    const s = renameStart.current
+    renameStart.current = null
+    if (!s) return
+    const projectOf = (): Project | undefined => useAppStore.getState().projects.find((p) => p.id === s.projectId)
+    void settleRename(s.id, s.slug, {
+      current: projectOf,
+      // Awaited before any upsert: the save carries the id grants that keep the renamed role's access. Its result is not
+      // put back in the store, so an edit typed meanwhile is not overwritten (the debounced save writes that edit).
+      save: (p) => useAppStore.getState().trackSave(() => window.orgai.projects.save(p)),
+      // Re-read after the save: main may already have dropped the old slug itself, and the spec sent must be current.
+      servers: async () => (await window.orgai.mcp.list(s.projectId)).map((i) => i.spec),
+      upsert: (spec) => window.orgai.mcp.upsert({ projectId: s.projectId, spec }),
+      // Only the server list comes from main's answer; the roles stay the store's, which may be newer than main's copy.
+      applied: (r) => {
+        const cur = projectOf()
+        if (cur) replaceProject({ ...cur, mcpServers: r.project.mcpServers })
+      }
+    }).then((res) => {
+      if (!res.error) return
+      const shown = shownKey.current === `${s.projectId}/${s.id}`
+      // Named when the user has moved on, since the text then shows in the Team view rather than in this role's inspector.
+      const who = shown ? 'This role' : (projectOf()?.roles.find((r) => r.id === s.id)?.name ?? 'The renamed role')
+      const text =
+        res.error === 'save'
+          ? `The project could not be saved, so connections still name the old slug "${s.slug}". ${who} keeps its connections.`
+          : `${res.left === 1 ? '1 connection still names' : `${res.left} connections still name`} the old slug "${s.slug}". Remove and grant ${res.left === 1 ? 'it' : 'them'} again on ${shown ? 'this role' : who} to fix this.`
+      // One place for the failure, whether or not the user switched role (or project): the view's notice row (review L).
+      settleErrorRef.current?.(text)
+    })
+  }
+  // Switching role or project, or closing the inspector, ends an edit that had no blur.
+  // The render after a switch sets shownKey again; after a close nothing does, so a late failure goes to the Team view.
+  useEffect(
+    () => () => {
+      shownKey.current = null
+      endRename.current()
+    },
+    [role.id, project.id]
+  )
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
-    if (e.key === 'Escape' && !e.defaultPrevented && onEscape) {
+    // An Escape that closes a dialog or popover opened from the editor (the capability chooser) belongs to it: its own
+    // focus return wins. (TeamView's focusNode now runs a frame later, so it used to steal that focus back.)
+    const inLayer = (e.target as HTMLElement | null)?.closest?.('dialog, [popover]')
+    if (e.key === 'Escape' && !e.defaultPrevented && !inLayer && onEscape) {
       e.stopPropagation()
       onEscape()
     }
   }
 
+  // The seeded sentence is a hint, not a description: shown as the placeholder and counted as empty.
+  const seeded = role.description === SEEDED_DESCRIPTION
+  const parents = isRoot ? [] : parentOptions(project.roles, role.id)
+  const manager = isRoot ? undefined : project.roles.find((r) => r.id === role.reportsTo)
+  const places = engagement ? roleWorkPlaces(project, role.tools) : []
+  // "Every change must pass this role": the same fact as the manager's "Always involve" box, kept in the manager's requiredReports.
+  const mustPass = canRequireReview(project.roles, role)
+  const setMustPass = (on: boolean): void => {
+    if (!manager) return
+    updateRoles(project.id, (roles) => roles.map((r) => (r.id === manager.id ? { ...r, ...withRequiredReport(r, role.id, on) } : r)))
+  }
+
   return (
-    <>
-      <div className="side-header" onKeyDown={onKeyDown}>
-        <div className="avatar sm" style={{ ['--role' as string]: role.color }} aria-hidden="true">
+    <div className="role-inspector" data-kind={engagement ? 'engagement' : 'code'} onKeyDown={onKeyDown}>
+      <div className="side-header ri-header">
+        <div className="ri-avatar" style={{ ['--role' as string]: role.color }} aria-hidden="true">
           {initials(role.name)}
         </div>
-        <h2>{role.name || 'Role'}</h2>
-        <div className="grow" />
+        <div className="ri-heading">
+          <h2 title={role.name || 'Role'}>{role.name || 'Role'}</h2>
+          <div className="ri-subline" data-testid="role-subline" title={roleSubline(project.roles, role)}>
+            {roleSubline(project.roles, role)}
+          </div>
+        </div>
         {!isRoot && (
-          <Button size="sm" variant="danger" icon={Trash2} onClick={onRemove}>
-            Remove
-          </Button>
+          <div className="role-header-actions">
+            <Button size="sm" variant="danger" icon={Trash2} onClick={onRemove}>
+              Remove
+            </Button>
+          </div>
         )}
       </div>
-      <div className="side-body stack-3" onKeyDown={onKeyDown}>
-        {notice && <Banner tone="info" onDismiss={() => onNotice?.(null)}>{notice}</Banner>}
+      <div className="side-body stack-3 role-editor">
+        <section className="stack-2" aria-labelledby={id('description-title')} data-testid="role-section-job">
+          <div className="field">
+            <label className="ri-label" id={id('description-title')} htmlFor={id('description')}>
+              What this role does
+            </label>
+            <Textarea
+              id={id('description')}
+              value={seeded ? '' : role.description}
+              placeholder={SEEDED_DESCRIPTION}
+              onChange={(v) => patch({ description: v })}
+            />
+          </div>
+        </section>
 
-        <div className="field">
-          <label htmlFor="role-name-input">Name</label>
-          <Input id="role-name-input" value={role.name} onChange={(v) => patch({ name: v, slug: slugify(v) })} />
-        </div>
+        {/* Model: the tier choice and one line naming the resolved model and connection (exact ids stay visible); everything else is behind "Choose an exact model". */}
+        <ModelSection key={role.id} project={project} role={role} headingId={id('model-title')} />
+
+        {ROLE_CONCURRENCY_SUPPORTED && (
+          <section className="stack-2" data-testid="role-section-count" aria-label="How many at once">
+            <RoleConcurrency role={role} onChange={patch} />
+          </section>
+        )}
+
+        {engagement && (
+          <section className="stack-2" aria-labelledby={id('where-title')} data-testid="role-section-where">
+            <h3 className="side-section-title ri-title" id={id('where-title')}>
+              Where it can work
+            </h3>
+            <ul className="ri-places" aria-labelledby={id('where-title')}>
+              {places.map((p, i) => (
+                <li key={`${i}:${p.name}`} className="ri-place" data-testid="role-place" data-mode={p.mode === 'Can write' ? 'write' : 'read'}>
+                  <span className="ri-place-name" title={p.name}>
+                    {p.name}
+                  </span>
+                  <span className="ri-place-mode">{p.mode}</span>
+                </li>
+              ))}
+            </ul>
+            <span className="re-hint">Reference folders are read only.</span>
+          </section>
+        )}
 
         <RoleCapabilities project={project} role={role} onChange={patch} onAskAssistant={onAskAssistant} />
 
-        <details className="role-fold stack-2" open={roomy} data-testid="role-identity-fold">
-          <summary className="side-section-title" id={id('identity')}>
-            Identity
-            <span className="role-fold-summary muted">
-              {role.slug || 'no slug'} · {role.reportsTo ? (project.roles.find((r) => r.id === role.reportsTo)?.name ?? 'unknown') : 'root'}
-            </span>
-          </summary>
-          <div className="field">
-            <label htmlFor={id('slug')}>Slug (subagent type)</label>
-            <Input id={id('slug')} value={role.slug} mono onChange={(v) => patch({ slug: slugify(v) })} />
-          </div>
-          <div className="field">
-            <label htmlFor={id('description')}>When should a manager delegate to this role?</label>
-            <Textarea id={id('description')} value={role.description} onChange={(v) => patch({ description: v })} />
-          </div>
-          <div className="field">
-            <label htmlFor={id('reports-to')}>Reports to</label>
-            <select
-              id={id('reports-to')}
-              className="select"
-              value={role.reportsTo ?? ''}
-              onChange={(e) => changeParent(e.target.value)}
+        <section className="stack-2" aria-labelledby={id('does-title')} data-testid="role-section-does">
+          <div className="ri-head">
+            <h3 className="side-section-title ri-title" id={id('does-title')}>
+              Instructions
+            </h3>
+            <button
+              type="button"
+              className="link-btn ri-edit"
+              data-testid="role-prompt-expand"
+              aria-expanded={fullPrompt}
+              aria-controls={id('prompt')}
+              onClick={() => {
+                setFullPrompt((v) => !v)
+                if (!fullPrompt) window.requestAnimationFrame(() => document.getElementById(id('prompt'))?.focus({ preventScroll: true }))
+              }}
             >
-              <option value="">Nobody (root orchestrator)</option>
-              {others.map((r) => (
-                <option key={r.id} value={r.id} disabled={wouldCycle(project.roles, role.id, r.id)}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
+              {fullPrompt ? 'Close full editor' : 'Open full editor'}
+            </button>
+          </div>
+          <div className="field">
+            <Textarea
+              id={id('prompt')}
+              mono
+              rows={fullPrompt ? 14 : 4}
+              value={role.prompt}
+              aria-labelledby={id('does-title')}
+              data-size={fullPrompt ? 'full' : 'preview'}
+              onChange={(v) => patch({ prompt: v })}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={id('responsibilities')}>Responsibilities</label>
+            <Textarea
+              id={id('responsibilities')}
+              value={role.responsibilities.join('\n')}
+              onChange={(v) =>
+                patch({ responsibilities: v.split('\n').map((s) => s.replace(/^[-•]\s*/, '')).filter((s) => s.trim()) })
+              }
+              placeholder="One per line"
+            />
+          </div>
+          {/* Placeholder until main can hand the assembled prompt over (docs/design/team-tab-overhaul.md 1.13). Stays focusable so its reason is read. */}
+          <div className="re-preview">
+            <Button size="sm" icon={Eye} inert ariaDescribedBy={id('preview-note')} testId="role-preview-prompt">
+              Preview final prompt
+            </Button>
+            <span className="re-preview-note" id={id('preview-note')}>
+              Not available yet.
+            </span>
+          </div>
+        </section>
+
+        <section className="stack-2" aria-labelledby={id('delegate-title')} data-testid="role-section-delegate">
+          <h3 className="side-section-title ri-title" id={id('delegate-title')}>
+            Who it can delegate to
+          </h3>
+          <RoleDelegation roles={project.roles} role={role} onChange={patch} onAddReport={onAddReport} headingId={id('delegate-title')} />
+        </section>
+
+        <section className="stack-2" aria-labelledby={id('who-title')} data-testid="role-section-who">
+          <h3 className="side-section-title ri-title" id={id('who-title')}>
+            Who it is
+          </h3>
+          <div className="field">
+            <label htmlFor="role-name-input">Name</label>
+            <Input
+              id="role-name-input"
+              value={role.name}
+              onFocus={() => void beginRename()}
+              onBlur={() => endRename.current()}
+              onChange={(v) => {
+                const start = beginRename()
+                renameApply(start, renamePatch(project, start, v))
+              }}
+            />
+          </div>
+          <div className="field">
+            {isRoot ? (
+              <>
+                <span className="field-label">Reports to</span>
+                <p className="re-static" data-testid="role-reports-to-root">
+                  Top of the team.
+                </p>
+              </>
+            ) : (
+              <>
+                <label htmlFor={id('reports-to')}>Reports to</label>
+                <select id={id('reports-to')} className="select" data-testid="role-reports-to" value={role.reportsTo ?? ''} onChange={(e) => changeParent(e.target.value)}>
+                  {parents.map((o) => (
+                    <option key={o.id} value={o.id} disabled={o.disabled}>
+                      {`${'  '.repeat(o.depth)}${o.name}`}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
           </div>
           <div className="field">
             <span className="field-label">Color</span>
@@ -148,73 +368,100 @@ export default function RoleInspector({ project, role, notice, onNotice, onRemov
               ))}
             </div>
           </div>
-        </details>
-
-        <details className="role-fold stack-2" open={roomy} data-testid="role-model-fold">
-          <summary className="side-section-title" id={id('model')}>
-            Model
-            <span className="role-fold-summary muted">{modelFoldSummary(roleModelSummary(role, tierModels ?? {}), roleConnection(role, project), projectConnection(project))}</span>
-          </summary>
-          <RoleModelPicker project={project} role={role} />
-          <RoleStaffingControls project={project} role={role} />
-        </details>
-
-        <section className="stack-2" aria-labelledby={id('delegation')}>
-          <h3 className="side-section-title" id={id('delegation')}>
-            Delegation
-          </h3>
-          <Checkbox checked={role.canSpawn} onChange={(v) => patch({ canSpawn: v })} label="May create subagents" />
-          {role.canSpawn && (
-            <div className="check-grid">
-              {others.length === 0 && <span className="hint">Add more roles to delegate to.</span>}
-              {others.map((r) => (
-                <div key={r.id} className="row gap-3">
-                  <Checkbox
-                    checked={role.spawnable.includes(r.id)}
-                    onChange={() => toggleSpawnable(r.id)}
-                    label={
-                      <span className="row gap-2">
-                        <span className="avatar xs" style={{ ['--role' as string]: r.color }} aria-hidden="true" />
-                        {r.name}
-                      </span>
-                    }
-                  />
-                  <Checkbox
-                    checked={(role.requiredReports ?? []).includes(r.id)}
-                    onChange={(v) => patch(withRequiredReport(role, r.id, v))}
-                    disabled={!role.spawnable.includes(r.id)}
-                    title="The harness requires this report to be delegated to every time this role finishes"
-                    testId={`role-required-report-${r.slug}`}
-                    label="Required"
-                  />
-                </div>
-              ))}
+          <details className="re-fold" data-testid="role-details-fold">
+            <summary>Details</summary>
+            <div className="field re-fold-body">
+              <label htmlFor={id('slug')}>ID used in team files</label>
+              <Input
+                id={id('slug')}
+                value={slugError ? slugError.text : role.slug}
+                mono
+                invalid={!!slugError}
+                aria-describedby={slugError ? `${id('slug-help')} ${id('slug-error')}` : id('slug-help')}
+                onFocus={() => void beginRename()}
+                onBlur={() => {
+                  setSlugDraft(null)
+                  endRename.current()
+                }}
+                onChange={(v) => {
+                  const start = beginRename()
+                  const edit = slugFieldEdit(project, start, v)
+                  if ('error' in edit) {
+                    setSlugDraft({ roleId: role.id, text: slugify(v), error: edit.error })
+                    return
+                  }
+                  setSlugDraft(null)
+                  renameApply(start, edit.patch)
+                }}
+              />
+              <span className="re-hint" id={id('slug-help')}>
+                Follows the name unless you edit it.
+              </span>
+              {slugError && (
+                <span className="field-error" id={id('slug-error')} role="alert" data-testid="role-slug-error">
+                  {slugError.error}
+                </span>
+              )}
             </div>
-          )}
+          </details>
         </section>
 
-        <section className="stack-2" aria-labelledby={id('instructions')}>
-          <h3 className="side-section-title" id={id('instructions')}>
-            Instructions
-          </h3>
-          <div className="field">
-            <label htmlFor={id('responsibilities')}>Responsibilities</label>
-            <Textarea
-              id={id('responsibilities')}
-              value={role.responsibilities.join('\n')}
-              onChange={(v) =>
-                patch({ responsibilities: v.split('\n').map((s) => s.replace(/^[-•]\s*/, '')).filter((s) => s.trim()) })
-              }
-              placeholder="One per line"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={id('prompt')}>System prompt</label>
-            <Textarea id={id('prompt')} mono rows={8} value={role.prompt} onChange={(v) => patch({ prompt: v })} />
-            <span className="hint">Responsibilities, the list of reports and the project brief are appended automatically at run time.</span>
-          </div>
-        </section>
+        {(mustPass || (engagement && ROLE_KNOWLEDGE_WRITE_SUPPORTED)) && (
+          <section className="stack-2 ri-rules" aria-label="Team rules for this role" data-testid="role-section-rules">
+            {mustPass && (
+              <Checkbox
+                checked={isRequiredByManager(project.roles, role)}
+                onChange={setMustPass}
+                testId="role-must-pass"
+                label={manager ? `${manager.name} must always involve this role before finishing` : 'Its manager must always involve this role before finishing'}
+                description={manager ? `Saved on ${manager.name}.` : undefined}
+              />
+            )}
+            {engagement && ROLE_KNOWLEDGE_WRITE_SUPPORTED && (
+              <Checkbox checked={roleKnowledgeWrite(role)} onChange={(v) => patch(withKnowledgeWrite(v))} testId="role-knowledge-write" label="Records what it learns in Knowledge" />
+            )}
+          </section>
+        )}
       </div>
-    </>
+    </div>
+  )
+}
+
+/**
+ * "Model": the tier segmented choice, the sentence that names the resolved model and connection, and a reveal
+ * ("Choose an exact model") holding Runs on, the Model select with Inherit, the exact model, effort and Staffing details.
+ * The reveal opens by itself when the role's connection is not connected, so the way to fix that is in sight. It never
+ * closes under the person: once it is open (by the rule or by them) it stays open until they close it or pick another
+ * role (the caller keys this section by role). Pinning a provider that is connected flips `notConnected` back to false
+ * while they are still using the "Runs on" select in it, and that must not fold it away.
+ */
+function ModelSection({ project, role, headingId }: { project: Project; role: Role; headingId: string }): ReactElement {
+  const connection = roleConnection(role, project)
+  const list = useAppStore((s) => s.connections)
+  const notConnected = list !== null && list.find((c) => c.connection.id === connection)?.status.state !== 'connected'
+  const [open, setOpen] = useState(notConnected)
+  useEffect(() => {
+    if (notConnected) setOpen(true)
+  }, [notConnected])
+  return (
+    <section className="re-model stack-2" aria-labelledby={headingId} data-testid="role-section-model">
+      <h3 className="side-section-title ri-title" id={headingId}>
+        Model
+      </h3>
+      <RoleTierChoice project={project} role={role} />
+      <RoleModelSentence project={project} role={role} />
+      <details className="re-fold re-exact" data-testid="role-model-advanced" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary>Choose an exact model</summary>
+        <div className="stack-2 re-model-body">
+          <RoleModelPicker project={project} role={role} />
+          <details className="re-fold" data-testid="role-staffing-fold">
+            <summary>Staffing details</summary>
+            <div className="re-fold-body">
+              <RoleStaffingControls project={project} role={role} />
+            </div>
+          </details>
+        </div>
+      </details>
+    </section>
   )
 }

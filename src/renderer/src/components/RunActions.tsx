@@ -28,7 +28,7 @@ function Described({ text, children }: { text: string; children: ReactNode }): R
 
 /**
  * The viewed run's actions, at the trailing edge of the run strip: Interrupt turn and End session while the session is
- * open (a gap before the destructive one), Org retrospective once a work run has ended. The words collapse to icons
+ * open (a gap before the destructive one; ending is optional: hiding the tab of an idle run with nothing pending ends it too), Org retrospective once a work run has ended. The words collapse to icons
  * in a narrow strip (the label stays the accessible name); End session is destructive and always keeps its words. It carries no status: the active tab is the run's status.
  */
 export default function RunActions({ runId }: { runId: string }): ReactElement | null {
@@ -64,11 +64,12 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
   }, [canSave, canRetro])
   if (!summary) return null
   if (!sessionOpen && !canRetro && !canSave) return null
-  const interruptHelp = 'Stops the current turn. The session stays open.'
-  const endHelp = 'Ends the session and stops all of its agents.'
-  const retroHelp = `Have the Architect (${setupModel}, set in App settings > General) review this run and revise the org chart where roles struggled. Starts a session (${mock ? 'mock, no tokens' : 'spends tokens'}).`
+  const interruptHelp = 'Stops this turn. The session stays open.'
+  // Optional: a session never has to be ended to leave it, hide its tab or come back; a new message continues an ended one.
+  const endHelp = 'Optional. Stops the session and all its agents.'
+  const retroHelp = `The Architect (${setupModel}) reviews this run and revises the org chart. ${mock ? 'Mock, no tokens.' : 'Spends tokens.'}`
   return (
-    <div className="run-actions" role="group" aria-label="Run actions">
+    <div className="run-actions" role="group" aria-label="Run actions" data-testid="run-actions">
       {sessionOpen && (
         <>
           <Described text={interruptHelp}>
@@ -78,7 +79,7 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
           </Described>
           <span className="run-act-end">
             <Described text={endHelp}>
-              <Button size="sm" variant="danger" icon={Square} ariaLabel="End session" onClick={() => void stopRun()} title={endHelp}>
+              <Button size="sm" variant="ghost" className="run-act-quiet-danger" icon={Square} ariaLabel="End session" onClick={() => void stopRun()} title={endHelp}>
                 <span className="run-act-label">End session</span>
               </Button>
             </Described>
@@ -86,9 +87,9 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
         </>
       )}
       {canSave && (
-        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' : (promote.reason ?? '')}>
+        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' :(promote.reason ?? '')}>
           {promote.ok ? (
-            <Button size="sm" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" title="Save this chat as a project in its folder" onClick={() => setSaving(true)}>
+            <Button size="sm" variant="primary" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" title="Save this chat as a project in its folder" onClick={() => setSaving(true)}>
               <span className="run-act-label run-act-collapse">Save as project</span>
             </Button>
           ) : (
@@ -102,7 +103,7 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
       )}
       {canRetro && (
         <Described text={retroHelp}>
-          <Button size="sm" icon={RotateCcw} ariaLabel="Org retrospective" title={retroHelp} onClick={() => void startRetro(summary.id)}>
+          <Button size="sm" variant={canSave ? 'secondary' : 'primary'} icon={RotateCcw} ariaLabel="Org retrospective" title={retroHelp} onClick={() => void startRetro(summary.id)}>
             <span className="run-act-label run-act-collapse">Org retrospective</span>
           </Button>
         </Described>

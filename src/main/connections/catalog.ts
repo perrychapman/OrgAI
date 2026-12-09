@@ -1,4 +1,5 @@
 import { adapterForFamily, builtinModels, defaultTierModels, tierForModel } from '@shared/defaults'
+import { friendlyModelName } from '@shared/modelNames'
 import { MODEL_TIERS, isBuiltinConnectionId } from '@shared/types'
 import { sanitizeModelPrice } from '../runtime/pricing'
 import type { AdapterModelInfo } from '../runtime/types'
@@ -94,7 +95,8 @@ export function makeDiscoveredModel(connection: ConnectionId, m: DiscoveredModel
   const tier = m.tier ?? inferTier(m.id, family)
   return {
     id: m.id,
-    label: m.label?.trim() || m.id,
+    // An explicit provider label wins (Codex model/list, the Claude SDK list); otherwise a readable name derived from the id.
+    label: m.label?.trim() || friendlyModelName(m.id).slice(0, 200) || m.id,
     connection,
     family,
     adapter: adapterForFamily(family),
@@ -107,6 +109,45 @@ export function makeDiscoveredModel(connection: ConnectionId, m: DiscoveredModel
     ...(upstream ? { upstream } : {}),
     ...(ownedBy ? { ownedBy } : {})
   }
+}
+
+/** The part of an id that tells it from a same-named one: its route ("bedrock", "openrouter/anthropic", "us"), else its date. */
+function idRoute(id: string): { route: string; date: string } {
+  const s = id.trim()
+  const slash = s.lastIndexOf('/')
+  const tail = s.slice(slash + 1)
+  const region = /^(us-gov|us|eu|apac|global|jp|au|ca|ap)\./i.exec(tail)?.[1]
+  const date = /(?:^|[-@])(\d{8})(?:$|[-:@])/.exec(tail)?.[1] ?? ''
+  return { route: slash > 0 ? s.slice(0, slash) : (region ?? ''), date }
+}
+
+/**
+ * Make derived labels unique within one discovery result. Models whose label differs from their id and that share a
+ * label get their route or date appended in parentheses ("Claude Sonnet 4.5 (bedrock)"), then route and date, then
+ * their raw id when that is still not unique. Explicit provider labels are the caller's business: pass only the models
+ * whose labels were derived (all of a proxy list). Ids never change. Pure.
+ */
+export function uniqueModelLabels(models: ProviderModel[]): ProviderModel[] {
+  const count = (list: readonly ProviderModel[]): Map<string, number> => {
+    const c = new Map<string, number>()
+    for (const m of list) c.set(m.label, (c.get(m.label) ?? 0) + 1)
+    return c
+  }
+  const dupes = count(models)
+  if (![...dupes.values()].some((n) => n > 1)) return models
+  const labelled = (m: ProviderModel, pick: (r: { route: string; date: string }) => string): ProviderModel => {
+    const q = pick(idRoute(m.id))
+    return q ? { ...m, label: `${m.label} (${q})`.slice(0, 200) } : m
+  }
+  const step = (list: ProviderModel[], base: ProviderModel[], pick: (r: { route: string; date: string }) => string): ProviderModel[] => {
+    const c = count(list)
+    return list.map((m, i) => (m.label !== m.id && (c.get(m.label) ?? 0) > 1 ? labelled(base[i]!, pick) : m))
+  }
+  const pass1 = step(models, models, (r) => r.route || r.date)
+  const c1 = count(pass1)
+  const pass2 = pass1.map((m, i) => (m.label !== m.id && (c1.get(m.label) ?? 0) > 1 ? labelled(models[i]!, (r) => [r.route, r.date].filter(Boolean).join(' ')) : m))
+  const c2 = count(pass2)
+  return pass2.map((m, i) => ((c2.get(m.label) ?? 0) > 1 && models[i]!.label !== models[i]!.id ? { ...m, label: m.id.slice(0, 200) } : m))
 }
 
 /**
@@ -138,9 +179,23 @@ export function tierFromDescription(text: string | undefined): ModelTier | undef
   if (!t) return undefined
   if (/most (capable|intelligent|powerful|advanced)|frontier/.test(t)) return 'top'
   if (/complex|deep reasoning|hardest|difficult/.test(t)) return 'deep'
-  if (/everyday|balanced|general[- ]purpose/.test(t)) return 'everyday'
-  if (/fastest|quick|cheap|lightweight|simple tasks|low[- ]latency/.test(t)) return 'fast'
+  if (/everyday|balanced|general[- ]purpose|\befficient\b/.test(t)) return 'everyday'
+  if (/fastest|quick|cheap|affordable|lightweight|simple(?:r)? tasks?|easier tasks?|low[- ]latency|\bfast\b.*\bmodel\b/.test(t)) return 'fast'
   return undefined
+}
+
+/**
+ * Tier of a model returned by OpenAI/Codex `model/list`. Explicit OpenAI size/capability suffixes (`nano`, `mini`,
+ * `codex`, `pro`) win first; otherwise the provider's description (so `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`
+ * are classified by what Codex says they are instead of collapsing into the generic `gpt-*` -> `deep` fallback);
+ * otherwise `inferTier` or `deep` for Codex's recommended default.
+ */
+export function openaiDiscoveredTier(id: string, description: string | undefined, isDefault?: boolean): ModelTier | undefined {
+  const b = bare(id)
+  if (/nano/.test(b)) return 'fast'
+  if (/mini/.test(b)) return 'everyday'
+  if (/codex/.test(b) || /(^|-)pro($|-)/.test(b)) return 'top'
+  return tierFromDescription(description) ?? inferTier(id, 'openai') ?? (isDefault ? 'deep' : undefined)
 }
 
 /**
@@ -171,6 +226,8 @@ export function anthropicModelsToCatalog(list: readonly AdapterModelInfo[]): Pro
   return out
 }
 
+const isLegacyHint = (m: ProviderModel): boolean => /^(?:legacy|previous generation)\b/i.test(m.hint ?? '')
+
 /**
  * The tier mapping a catalog suggests: defaultTierModels (recommended first, then catalog order). On anthropic a
  * bare alias of the tier (/^[a-z]+$/, e.g. 'sonnet') is preferred over a full id so the tier keeps floating to the
@@ -178,6 +235,18 @@ export function anthropicModelsToCatalog(list: readonly AdapterModelInfo[]): Pro
  */
 export function suggestTierModels(connection: ConnectionId, catalog: readonly ProviderModel[]): Partial<Record<ModelTier, ModelRef>> {
   const own = catalog.filter((m) => m.connection === connection)
+  if (connection === 'openai') {
+    const current = defaultTierModels(own.filter((m) => !isLegacyHint(m)))
+    const legacy = defaultTierModels(own.filter(isLegacyHint))
+    const out: Partial<Record<ModelTier, ModelRef>> = { ...current }
+    // Prefer a current-generation model over a legacy deep model, but never the most capable one: an automatic deep tier
+    // that jumps to `top` on a rediscovery would raise spend with no gate, so deep takes everyday first.
+    if (!out.deep && (out.everyday || out.top)) out.deep = out.everyday ?? out.top
+    for (const tier of MODEL_TIERS) {
+      if (!out[tier] && legacy[tier]) out[tier] = legacy[tier]
+    }
+    return out
+  }
   // A mixed proxy serves Claude-family models on the Claude adapter, which maps tiers through ANTHROPIC_DEFAULT_*_MODEL
   // and runs most roles, so Claude-family ids win a tier when the proxy lists one (stable otherwise: a tier with no
   // Claude model falls back to whatever the catalog suggests). This is auto-fill only: the user may pick a GPT or other

@@ -52,9 +52,9 @@ Glance block (fixes H3, H4, M1):
 
 Detail block: request summary (hidden for shell when the command block is open, L1), then the Command or Tool input preview, the card's only inner scroll. Edit and Write previews open by default like Bash (L2). Hidden characters are escaped visibly in the command block.
 
-Helper: `[data-testid=perm-scopes]` lists the three `scopeCopy` sentences (once, session, project) in that order, `--text-small`, `--text-secondary`. Under it the quiet link button `[data-testid=perm-settings-link]` "Fewer prompts: permission settings" opens Project settings > Agents and focuses the Permissions section heading (`lib/settingsTarget.ts` `requestProjectSettingsSection` plus the `orgai:project-settings-section` window event; the Agents pane takes it on mount or on the event). Not shown on Chat, MCP assistant or Skill assistant runs (virtual projects have no project settings).
+Helper: `[data-testid=perm-scopes]` shows one `scopeCopy` sentence: the session line when scope buttons show, else the once line (the project effect is the line above the buttons), `--text-small`, `--text-secondary`. Under it the quiet link button `[data-testid=perm-settings-link]` "Fewer prompts: permission settings" opens Project settings > Agents and focuses the Permissions section heading (`lib/settingsTarget.ts` `requestProjectSettingsSection` plus the `orgai:project-settings-section` window event; the Agents pane takes it on mount or on the event). Not shown on Chat, MCP assistant or Skill assistant runs (virtual projects have no project settings).
 
-Keyboard and focus: unchanged from spec.md 12.1. Focus lands on Allow once when the card mounts, except a shell command in compact mode, where it lands on Details first. Tab order: Details, settings link (when the helper shows), Allow once, Allow for session, Always allow for project, Deny. The tray's polite live region announces the title only.
+Keyboard and focus: unchanged from spec.md 12.1. Focus lands on Allow once when the card mounts, except a shell command in compact mode, where it lands on Details first. Tab order: Details, settings link (when the helper shows), Allow once, Allow for session, Always allow for project (only when it saves something, section 2), Deny. The tray's polite live region announces the title only.
 
 ## 2. Scope copy (`scopeCopy`, `ruleSubject`)
 
@@ -72,7 +72,7 @@ Once is always "Allow once: this call only." Session reads "Allow for session: <
 | `setMode` acceptEdits | auto-accepts file edits | switches this project to Auto-accept file edits (only when the project mode is `default`, "Ask for everything risky") |
 | `setMode` other | uses permission mode <mode> | none |
 
-When no project phrase applies, the project sentence is "Always allow for project: the same as Allow for session; nothing is saved for later runs." No suggestions: only Allow once and Deny show, `perm-scopes` has the once line only, and there is no effect line or chip.
+When no project phrase applies (for example a `setMode` suggestion on a project not on "Ask for everything risky", or one whose only suggestions are denies or malformed), `scopeCopy` leaves `project` out: the card shows no "Always allow in this project" button, no effect line and no chip for it, and offers Allow once, Allow for session and Deny with the session line under the buttons. The button is decided in one place, `showProjectButton` in `PermissionCard.tsx`, and never when the scope is session-only (Chat, MCP, Skill) or a reference folder narrows to once. No suggestions: only Allow once and Deny show, `perm-scopes` has the once line only, and there is no effect line or chip.
 
 ## 3. Project settings > Agents > Permissions
 

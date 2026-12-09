@@ -21,6 +21,7 @@ import { applyEdit, shownValue } from './cards/textEdit'
 import { boundCardClosedStatus, outcomeStatus, rejectionStatus, type TrayStatus } from './cards/status'
 import { useFocusHandler, useTuiEnv } from './context'
 import {
+  appliesToLiveRun,
   bindingsFor,
   cardDetail,
   cardFullView,
@@ -38,7 +39,7 @@ import {
 } from './decisions'
 import { UNFOCUSED_HINT } from './keymap'
 import { styleFor, type Seg } from './panes/lines'
-import { truncateEnd } from './panes/text'
+import { textWidth, truncateEnd } from './panes/text'
 import { asciiOnly, glyphs, separatorFor, toneColor } from './theme'
 import { NEXT_CARDS_MAX, PROPOSAL_CARD_MAX_WIDTH } from './trayLayout'
 import type { DecisionTrayProps, InputEvent, KeyEvent, TrayCard } from './types'
@@ -261,8 +262,8 @@ export function DecisionTray(props: DecisionTrayProps & { compact?: boolean }) {
     if (b.act === 'view') {
       const title = cardTitle(card)
       const full = cardFullView(card)
-      if (full.cut && card.kind === 'permission') {
-        // The full view itself is cut: the rest of the command cannot be read here, so v does not unlock y / s / a.
+      if (full.cut && (card.kind === 'permission' || appliesToLiveRun(card))) {
+        // The full view itself is cut: the rest cannot be read here, so v does not unlock y / s / a.
         st.status = { text: 'The full view is cut at 64 KB: the rest cannot be read here, so it can only be denied.', tone: 'warn' }
         bump()
       } else st.readAll = true
@@ -385,6 +386,7 @@ export function DecisionTray(props: DecisionTrayProps & { compact?: boolean }) {
   const detailView = top ? cardDetail(top, width - (top.kind === 'question' ? 8 : 2)) : undefined
   const preview = props.compact && top ? proposalPreview(top, width - 2) : undefined
   const detail = preview ?? detailView?.lines ?? []
+  const liveTeamChange = !!top && appliesToLiveRun(top)
   const statusRows = st.status ? 1 : 0
   const modeRows = st.mode.t !== 'idle' || st.pending ? 1 : 0
   const phrases = top ? hintPhrases(top, env.dumbTerminal, props.compact, focused && st.mode.t === 'idle' ? selectedChoice?.key : undefined) : []
@@ -536,6 +538,16 @@ export function DecisionTray(props: DecisionTrayProps & { compact?: boolean }) {
       )
       return true
     }
+    if (liveTeamChange && b.act === 'approve' && !st.readAll) {
+      notice(
+        detailView?.capped
+          ? 'This team change is too long to read here (cut at 64 KB): it can only be declined.'
+          : props.variant === 'footer'
+            ? 'Read the whole team change first: v shows it all.'
+            : 'Read the whole team change first: Down scrolls to its end, v shows it all.'
+      )
+      return true
+    }
     const gated = env.dumbTerminal && !committed && b.act !== 'pick' && b.act !== 'toggle' && b.act !== 'submit'
     if (gated) {
       st.pending = { key: card.key, event: ev }
@@ -563,7 +575,9 @@ export function DecisionTray(props: DecisionTrayProps & { compact?: boolean }) {
     const m = st.mode
     if (m.t === 'confirm' && top) {
       const keys = m.binding.key === 'y' ? 'y' : `${m.binding.key}/y`
-      return `${confirmQuestion(top, m.binding)} ${keys} to confirm${env.dumbTerminal ? ' (then Enter)' : ''}${sep}Esc cancels`
+      const tail = ` ${keys} to confirm${env.dumbTerminal ? ' (then Enter)' : ''}${sep}Esc cancels`
+      // A long question (a rule sentence) gives way, so the keys that answer it stay on the one row.
+      return `${truncateEnd(confirmQuestion(top, m.binding), Math.max(12, width - textWidth(tail) - 2), ell)}${tail}`
     }
     if (m.t === 'text') {
       const note = m.binding.act !== 'revise' && m.binding.act !== 'custom'

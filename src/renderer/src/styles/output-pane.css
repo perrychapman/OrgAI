@@ -1,0 +1,257 @@
+/* The output pane beside the chat (docs/design/outputs-viewer.md 1, 3, 6.1, 8). Tokens only. The pane is an overlay in
+   the stage: nothing outside it moves or resizes when it opens, and it animates transform and opacity only. */
+
+.frame-stage-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-canvas-overlay);
+  overflow: hidden;
+}
+.output-pane-anchor {
+  display: none;
+}
+
+.output-pane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-2);
+  background: var(--glass-strong, var(--bg-elev));
+  border-left: 1px solid var(--glass-line, var(--border-default));
+  box-shadow: var(--elev-1);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  contain: layout paint;
+  /* The pane's own height drives the compact rules below (@container output-pane): a short pane drops secondary lines. */
+  container: output-pane / size;
+  transform: none;
+  opacity: 1;
+  transition:
+    transform var(--dur-slow) var(--ease-out),
+    opacity var(--dur-slow) var(--ease-out);
+}
+.output-pane[data-mode='takeover'] {
+  left: 0;
+  border-left: 0;
+}
+/* Opening starts 24 px to the right and transparent; data-entered (two frames later) lets it travel to rest. */
+.output-pane[data-state='opening']:not([data-entered]) {
+  transform: translateX(24px);
+  opacity: 0;
+}
+.output-pane[data-state='opening'],
+.output-pane[data-state='closing'] {
+  will-change: transform, opacity;
+}
+.output-pane[data-state='closing'] {
+  transform: translateX(16px);
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-in);
+}
+
+/* Reduced motion and the app's no-motion switch: appear and disappear at once, at the end state. */
+@media (prefers-reduced-motion: reduce) {
+  .output-pane,
+  .output-pane[data-state] {
+    transition: none;
+    animation: none;
+    transform: none;
+    opacity: 1;
+  }
+  .output-pane-body[data-switched] .output-detail-body {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .output-pane,
+:root[data-reduce-motion='on'] .output-pane[data-state] {
+  transition: none;
+  animation: none;
+  transform: none;
+  opacity: 1;
+}
+:root[data-reduce-motion='on'] .output-pane-body[data-switched] .output-detail-body {
+  animation: none;
+}
+
+/* The resize handle sits on the pane's left edge (beside mode only). */
+.output-pane > .resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+}
+
+/* Layout contract (docs/design/ux-review-outputs-pane.md, H1 and H2). The pane is laid out inside the stage, above the
+   tray, never under it. Inside it the detail (head, banners, toolbar, preview, marks bar) is the ONE scroller. The preview
+   keeps a floor (120 px, 160 px while a mark card is open), the marks bar is the last child and sticks to the scroller's
+   bottom, so the card's actions and Ask the team are inside the pane at every stage height. Nothing in the pane overlaps
+   another part: when a short stage cannot show everything, the column scrolls instead of squeezing a part to nothing. */
+.output-pane-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.output-pane .output-detail {
+  flex: 1 1 0;
+  min-height: 0;
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* The preview takes the room that is left, down to its floor. Its own scrolling (a long document, a zoomed drawing) stays. */
+.output-pane .output-detail-body {
+  flex: 1 1 0;
+  min-height: var(--pane-preview-floor, 120px);
+  overflow: auto;
+}
+.output-pane .output-detail[data-draft='true'] {
+  --pane-preview-floor: 160px;
+}
+/* The marks bar sticks to the bottom of the scroller. It is opaque (rows scroll under it), keeps its own height up to
+   60% of the pane (but never less than the card plus the request row), and only the Marks list inside it gives way. */
+.output-pane .output-detail > .pane-marks-bar {
+  flex: none;
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-sticky);
+  max-height: min(100%, max(132px, 60%));
+  /* Never taller than the pane's scroller: on a stage squeezed to its floor by a tall decision card the bar scrolls inside
+     itself (the card's actions come first), so it is never cut off by the pane's edge. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--space-1h) 2px 2px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-elev);
+}
+.output-pane .output-detail-head {
+  align-items: center;
+}
+.output-pane .output-detail-head > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.output-pane .output-detail-heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.output-pane .output-detail-bar {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+.output-pane .output-detail-toolbar {
+  flex-wrap: wrap;
+}
+/* Output to output: the incoming body fades in from 4 px below; the header text swaps at once. */
+.output-pane-body[data-switched] .output-detail-body {
+  animation: output-pane-body-in var(--dur-base) var(--ease-out);
+}
+@keyframes output-pane-body-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* A short pane (a decision card open at 1024x640) drops the provenance line and keeps the status to one line, so the preview
+   and the marks bar get the room. The provenance is still the line's title in a taller pane and in the Files tab. */
+@container output-pane (max-height: 460px) {
+  .output-pane .output-detail-line {
+    display: none;
+  }
+  .output-pane .output-pane-status {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+}
+
+.output-pane-status {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  /* At most two lines; the full sentence is also spoken through output-pane-live. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.output-pane-strips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.output-pane-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.output-pane-strip p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.output-pane-strip-actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.output-pane-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.output-pane-empty-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.output-pane-empty p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+/* The toolbar toggle and its count (no animation on the count). */
+.output-pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.output-pane-toggle-count {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+@media (forced-colors: active) {
+  .output-pane {
+    border-left: 1px solid CanvasText;
+  }
+  .output-pane-strip {
+    border-color: CanvasText;
+  }
+}

@@ -5,6 +5,7 @@ import { CircleAlert, CircleDot, Equal, KeyRound, TriangleAlert } from 'lucide-r
 import { cleanIpcError } from '../../lib/ipcError'
 import { clampLabel } from '../../lib/clampLabel'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
+import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 import { kitApi, type KitAction, type KitApplyResult, type KitImportPreview, type KitPreviewItem, type KitRoleElevatedTool } from '../../lib/kitApi'
 import {
   choicesFromRows,
@@ -25,6 +26,7 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { ClampText } from '../proposals/ClampText'
+import '../../styles/kit.css'
 
 const ELEVATED_LABEL: Record<KitRoleElevatedTool, string> = {
   Bash: 'Runs commands',
@@ -41,7 +43,7 @@ function isStale(message: string): boolean {
 }
 
 function focusLater(selector: string): void {
-  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus()))
+  focusLaterUnlessMoved(() => document.querySelector<HTMLElement>(selector), 2)
 }
 
 /** The kit preview: one row per item with a choice, then the apply (engagement-2 section 8). */
@@ -124,7 +126,7 @@ export default function KitImportDialog({
         onClose={onClose}
         size="lg"
         title={`Import ${fileName}`}
-        description="Kits from other people can run programs on this computer. Check each custom server and preset before you import it."
+        description="Kits from others can run programs on this computer. Check each custom server and preset first."
         testId="kit-import-dialog"
         footer={
           <>
