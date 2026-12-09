@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { scrubControlEnv } from './childEnv'
 import { type Stats, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { devNull, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { gitPath, gitPathSync, pathKey, repoLockRecovery, withRepoLock as repoLock } from './repoLock'
@@ -772,12 +773,50 @@ export function leftoverDeletionRefusal(path: string, o: { main?: string; anchor
   return { target }
 }
 
-/** Delete a folder fs-wise (what git could not): retries for the Windows file locks that antivirus and indexers hold briefly. */
-async function deleteTree(target: string): Promise<string | null> {
+type RmTree = (target: string, options: { recursive: true; force: true; maxRetries: number; retryDelay: number }) => Promise<void>
+
+/**
+ * The recursive delete to use. Inside Electron, `node:fs` is patched to read `.asar` archives as folders, and a recursive
+ * `fs.promises.rm` over a tree holding one (any copy with node_modules/electron/dist/resources/default_app.asar) never
+ * settles: it opens the archive and then cannot unlink it (reproduced on Electron 45.5.0, Windows, ELECTRON_RUN_AS_NODE).
+ * Electron's `original-fs` is the unpatched module and deletes the file like any other. Plain Node (the CLI, vitest) has
+ * no `original-fs` and no patch.
+ */
+export function unpatchedRm(versions: { electron?: string } = process.versions, load: (id: string) => unknown = createRequire(import.meta.url)): RmTree {
+  if (!versions.electron) return rm
   try {
-    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    const original = load('original-fs') as { promises?: { rm?: RmTree } } | undefined
+    if (typeof original?.promises?.rm === 'function') return original.promises.rm
+  } catch {
+    /* not there: fall through */
+  }
+  return rm
+}
+
+/** The longest deleteTree waits for one folder. Its callers hold the repository lock, which every starting run needs. */
+export const DELETE_TREE_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * Delete a folder fs-wise (what git could not): retries for the Windows file locks that antivirus and indexers hold briefly.
+ * Bounded: a delete that has not settled after `timeoutMs` is reported as a failure and left to finish (or not) on its own,
+ * so the caller's repository lock is released either way.
+ */
+export async function deleteTree(target: string, deps: { rm?: RmTree; timeoutMs?: number } = {}): Promise<string | null> {
+  const remove = deps.rm ?? unpatchedRm()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timedOut = await Promise.race([
+      remove(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).then(() => false),
+      new Promise<boolean>((done) => {
+        timer = setTimeout(() => done(true), deps.timeoutMs ?? DELETE_TREE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+    ])
+    if (timedOut) return 'the folder could not be deleted (the delete did not finish in time)'
   } catch (e) {
     return `the folder could not be deleted (${errnoCode(e)})`
+  } finally {
+    if (timer) clearTimeout(timer)
   }
   return existsSync(target) ? 'the folder is still there after deleting it' : null
 }

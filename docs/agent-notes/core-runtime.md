@@ -1153,6 +1153,12 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
   errored copies of stored runs, never while a run of the project is live and never one with uncommitted work.
 - **Copies left behind after a merge or discard** (`runtime/worktrees.ts` `removeWorktree`, `leftoverDeletionRefusal`,
   `sweepMergedAgentCopies`; `MaintenanceService.sweepMergedCopies`; bootstrap `startFinishedCopiesSweep`):
+  - `deleteTree` deletes through Electron's `original-fs` (`unpatchedRm`) and gives up after `DELETE_TREE_TIMEOUT_MS`
+    (5 min). Observed 2026-12-08 (packaged 0.1.9-dev1, Windows): the boot sweep's recursive `fs.promises.rm` reached
+    `node_modules/electron/dist/resources/default_app.asar` in an orphan `agent-*` folder and never settled, holding the
+    repository lock, so every work run of the project stayed at "Reading your request…". Reproduced on Electron 45.5.0
+    with ELECTRON_RUN_AS_NODE (patched rm never settles; `original-fs` rm takes 3 ms). Unit tests cover the choice of
+    module, the timeout and a tree with a `.asar` under plain Node; the fixed build's sweep was not observed live.
   - Observed in this repository (Windows, git 2.47, SDK 0.3.331): 45 registered `worktree-agent-*` worktrees, 42 of them
     fully merged and clean, each with a `.git/worktrees/<id>/locked` file reading `claude agent agent-<id> (pid <n>)`. Reproduced
     with plain git in a temp repo: `git worktree remove --force` on a locked worktree exits 128 ("cannot remove a locked working

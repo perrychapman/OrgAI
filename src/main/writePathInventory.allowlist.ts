@@ -299,7 +299,9 @@ export const WRITE_SITES: Record<string, string> = {
   // deleteTree deletes only a path that passed leftoverDeletionRefusal (an agent-* folder in a real .claude/worktrees of an
   // anchor checkout or listed parent copy, never a link); unlinkCollectedLinks unlinks only links found inside a copy that
   // passed agentCopyLocationRefusal and the lstat / realpath checks of removeWorktree.
-  'src/main/runtime/worktrees.ts:deleteTree:rm': REPO_LOCK,
+  // The delete itself, through Electron's unpatched original-fs when there is one (unpatchedRm picks it; deleteTree runs it).
+  'src/main/runtime/worktrees.ts:deleteTree:rm#ref': REPO_LOCK,
+  'src/main/runtime/worktrees.ts:unpatchedRm:rm#ref': REPO_LOCK,
   'src/main/runtime/worktrees.ts:unlinkCollectedLinks:rmdirSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:unlinkCollectedLinks:unlinkSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:prepareRepoUnlocked:appendFileSync': REPO_LOCK,

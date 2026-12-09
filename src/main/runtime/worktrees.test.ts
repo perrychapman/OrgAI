@@ -16,6 +16,8 @@ import {
   integrateWorktree,
   isGitRepo,
   leftoverDeletionRefusal,
+  deleteTree,
+  unpatchedRm,
   pathKey,
   pendingWorktrees,
   prepareRepo,
@@ -1201,6 +1203,49 @@ describe('deleting what git left of a copy (fallback)', () => {
     const out = await removeWorktree(root, root)
     expect(out.removed).toBe(false)
     expect(existsSync(join(root, 'package.json'))).toBe(true)
+  })
+
+  describe('deleteTree', () => {
+    it('deletes a tree that holds a .asar file', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'orgai-deltree-'))
+      mkdirSync(join(dir, 'node_modules/electron/dist/resources'), { recursive: true })
+      writeFileSync(join(dir, 'node_modules/electron/dist/resources/default_app.asar'), 'x')
+      expect(await deleteTree(dir)).toBeNull()
+      expect(existsSync(dir)).toBe(false)
+    })
+
+    it('gives up on a delete that never settles, so the repository lock is released', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'orgai-deltree-'))
+      try {
+        const started = Date.now()
+        const failed = await deleteTree(dir, { rm: () => new Promise<void>(() => {}), timeoutMs: 50 })
+        expect(failed).toBe('the folder could not be deleted (the delete did not finish in time)')
+        expect(Date.now() - started).toBeLessThan(5000)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('reports a rejected delete by its error code', async () => {
+      const failed = await deleteTree(join(tmpdir(), 'orgai-deltree-none'), { rm: () => Promise.reject(Object.assign(new Error('no'), { code: 'EBUSY' })) })
+      expect(failed).toBe('the folder could not be deleted (EBUSY)')
+    })
+
+    it('uses original-fs inside Electron and node:fs elsewhere', async () => {
+      const originalRm = async (): Promise<void> => {}
+      const asked: string[] = []
+      const load = (id: string): unknown => {
+        asked.push(id)
+        return { promises: { rm: originalRm } }
+      }
+      expect(unpatchedRm({ electron: '45.5.0' }, load)).toBe(originalRm)
+      expect(asked).toEqual(['original-fs'])
+      const nodeRm = unpatchedRm({}, load)
+      expect(nodeRm).not.toBe(originalRm)
+      expect(asked).toEqual(['original-fs'])
+      // A module that cannot be loaded falls back to node:fs instead of failing the delete.
+      expect(unpatchedRm({ electron: '45.5.0' }, () => { throw new Error('missing') })).toBe(nodeRm)
+    })
   })
 
   describe('leftoverDeletionRefusal', () => {
