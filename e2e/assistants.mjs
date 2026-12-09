@@ -2,7 +2,7 @@
 // Ctrl+Shift+N, the Projects view entry points, App settings > General > Advanced rows, and (when the main-process handlers for
 // runs.startQuick / skills.startAssist are merged) the Chat, MCP assistant and Skill assistant runs end to end.
 import path from 'node:path'
-import { TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, teamPanelTab, windowShift } from './lib.mjs'
+import { TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, t, teamPanelTab, windowShift } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E assistants (orgai test)'
@@ -110,9 +110,9 @@ async function checkStageTabs(label, must) {
 async function openAssistant(id) {
   await row(id).click()
   const start = page.locator(`[data-testid=assistant-start-${id}]`)
-  await page.waitForFunction((sel) => !!document.querySelector(sel) || !!document.querySelector('.run-tablist .run-tab-wrap.selected:not([data-run="new"])'), `[data-testid=assistant-start-${id}]`, { timeout: 10_000 }).catch(() => {})
+  await page.waitForFunction((sel) => !!document.querySelector(sel) || !!document.querySelector('.run-tablist .run-tab-wrap.selected:not([data-run="new"])'), `[data-testid=assistant-start-${id}]`, { timeout: t(10_000) }).catch(() => {})
   if (!(await start.count()) && (await page.locator('.run-tab-new').count())) await page.locator('.run-tab-new').click()
-  await start.waitFor({ timeout: 10_000 }).catch(() => {})
+  await start.waitFor({ timeout: t(10_000) }).catch(() => {})
   await sleep(300)
 }
 
@@ -125,13 +125,13 @@ try {
   await shot('projects-empty-1600x1000')
   await page.locator('[data-testid=dash-start-choice]').getByRole('radio', { name: 'Chat now' }).check({ force: true })
   check(await visible('[data-testid=empty-chat-now]'), 'choosing Chat now shows the Chat now button')
-  await page.locator('[data-testid=empty-chat-now]').click({ timeout: 3000 }).catch(() => {})
+  await page.locator('[data-testid=empty-chat-now]').click({ timeout: t(3000) }).catch(() => {})
   check(await visible('[data-testid=assistant-start-quick]'), 'Chat now opens the Chat start page')
 
   await createProject(page, { path: repo, name: NAME })
   await gotoProjects(page)
   check(await visible('[data-testid=projects-new-chat]'), 'the Dashboard header has "New chat"')
-  await page.locator('[data-testid=projects-new-chat]').click({ timeout: 3000 }).catch(() => {})
+  await page.locator('[data-testid=projects-new-chat]').click({ timeout: t(3000) }).catch(() => {})
   check(await visible('[data-testid=assistant-start-quick]'), 'New chat opens the Chat start page')
   await gotoProjects(page)
   await page.keyboard.press('Control+Shift+N')
@@ -299,7 +299,7 @@ try {
   check(!!proxyId, 'a mock proxy was created and connected through IPC', String(proxyId))
   try {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('.sidebar', { timeout: t(30_000) })
     for (const [w, h] of [[1024, 640], [1600, 1000]]) {
       await setSize(w, h)
       for (const theme of ['dark', 'light']) {
@@ -381,9 +381,9 @@ try {
     const ta = page.locator('[data-testid=assistant-start-quick] .composer textarea')
     await ta.fill('Say hello in one short sentence.')
     await ta.press('Enter')
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, 'Chat run starts and a run tab appears')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await page.getByText('Your turn. Reply or ask a follow-up.').count()) > 0, 'Chat run reaches Idle with the follow-up label')
     await shot('chat-idle-1600x1000')
     const idleChip = page.locator('[data-testid=run-meta-access]')
@@ -442,7 +442,7 @@ try {
     await page.locator('.run-body .composer textarea').press('Enter')
     await sleep(600)
     check((await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').getAttribute('aria-selected')) === 'true' && (await visible('[data-testid=conversation-transcript]')), 'a send from the Usage tab returns the stage to Conversation')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     // New-reply cue: send, move to Usage before the reply lands; Conversation is marked and named, one cue, cleared on selecting it.
     const convTab = page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]')
     await page.locator('.run-body .composer textarea').fill('And one more, briefly.')
@@ -458,7 +458,7 @@ try {
       await sleep(300)
       check((await convTab.getAttribute('aria-label')) === null && (await page.locator('[data-testid=run-tab-conversation-dot]').count()) === 0, 'selecting Conversation clears the new-reply cue')
     }
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     await toggle.click()
     await sleep(500)
     check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.react-flow').count()) > 0 && !(await visible('[data-testid=run-conversation]')), '"Show agents" switches to the canvas')
@@ -488,7 +488,7 @@ try {
     check((await page.getByRole('radio', { name: 'Run', exact: true }).count()) === 0, 'Chat History has no kind filter chips')
     await page.locator('[data-testid=history-more]').first().click()
     const histSave = page.locator('[data-testid=history-save-as-project]').first()
-    await histSave.waitFor({ timeout: 5000 }).catch(() => {})
+    await histSave.waitFor({ timeout: t(5000) }).catch(() => {})
     check((await histSave.count()) === 1 && (await histSave.getAttribute('aria-disabled')) === 'true', 'the scratch chat row in History has a disabled Save as project in its More menu')
     await page.keyboard.press('Escape')
     await shot('chat-history-1600x1000')
@@ -539,14 +539,14 @@ try {
     await setSize(1600, 1000)
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').fill('Say hello in one short sentence.')
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').press('Enter')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     await endSession(page)
     const promote = page.locator('[data-testid=run-save-as-project]')
     check((await promote.count()) === 1 && !(await promote.isDisabled()), 'Save as project is enabled for a chat in a folder')
     await promote.click()
     check((await page.locator('[data-testid=save-as-project-permissions-note]').innerText().catch(() => '')).trim() === 'Permissions you gave this chat do not carry over.', 'Save as project says permissions do not carry over')
     await page.locator('[data-testid=save-as-project-confirm]').click()
-    await page.locator('[data-testid=save-as-project-dialog]').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+    await page.locator('[data-testid=save-as-project-dialog]').waitFor({ state: 'detached', timeout: t(15_000) }).catch(() => {})
     await sleep(800)
     check((await page.locator('main .topbar h1').first().innerText().catch(() => '')).trim() === chatProject, 'the new project is selected after Save as project', await page.locator('main .topbar h1').first().innerText().catch(() => ''))
     check((await page.locator('[data-testid=run-save-as-project]').count()) === 0, 'Save as project is gone from the run strip once the run moved')
@@ -566,7 +566,7 @@ try {
       const box = page.locator('[data-testid=assistant-start-quick] .composer textarea')
       await box.fill(prompt)
       await box.press('Enter')
-      await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+      await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     }
     const pageScroll = () => page.evaluate(() => { const d = document.scrollingElement; return d ? d.scrollHeight - d.clientHeight : 0 })
     const cardGeometry = async (selector, tag) => {
@@ -587,7 +587,7 @@ try {
       return false
     }
     // Any open decision card; the Chat-specific copy is checked separately (it needs the card branch).
-    const waitCard = () => page.locator('article.decision-card').first().waitFor({ timeout: 30_000 }).then(() => true, () => false)
+    const waitCard = () => page.locator('article.decision-card').first().waitFor({ timeout: t(30_000) }).then(() => true, () => false)
     const dismissLabel = (re) => page.getByRole('button', { name: re })
 
     // A. Allow for session by keyboard, then the command card.
@@ -618,16 +618,16 @@ try {
     await sleep(300)
     check(await tabTo('Allow for session'), 'Allow for session is reachable with Tab')
     await page.keyboard.press('Enter')
-    await page.locator('[data-testid=run-meta-access][data-state=session]').waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.locator('[data-testid=run-meta-access][data-state=session]').waitFor({ timeout: t(10_000) }).catch(() => {})
     check((await chip.getAttribute('data-state').catch(() => null)) === 'session' && ((await chip.innerText().catch(() => '')) || '').trim().startsWith('changes allowed this session'), 'the chip turns to "changes allowed this session"')
-    const said = await page.locator('[data-testid=tray-announce]').filter({ hasText: 'Changes allowed for the rest of this chat.' }).first().waitFor({ timeout: 3000 }).then(() => true, () => false)
+    const said = await page.locator('[data-testid=tray-announce]').filter({ hasText: 'Changes allowed for the rest of this chat.' }).first().waitFor({ timeout: t(3000) }).then(() => true, () => false)
     check(said, 'the chip change is announced through tray-announce')
-    await page.getByText('I wrote notes.md.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('I wrote notes.md.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText(/You allowed/).count()) > 0, 'a transcript row says "You allowed ..."')
     check((await page.getByText('I wrote notes.md.').count()) > 0, 'after Allow the mock says "I wrote notes.md."')
     check(await waitCard(), 'the npm test command card follows')
     await dismissLabel(/^Allow once$/).first().click()
-    await page.getByText(/npm test passed\./).first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText(/npm test passed\./).first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText(/npm test passed\./).count()) > 0, 'after Allow once the mock reports "npm test passed."')
     await endSession(page)
 
@@ -637,7 +637,7 @@ try {
     await startChat('[mock:chat-edit] create notes')
     check(await waitCard(), 'a second Chat raises the edit card')
     await dismissLabel(/^Deny$/).first().click()
-    await page.getByText('I did not change anything.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('I did not change anything.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText('I did not change anything.').count()) > 0, 'after Deny the mock says "I did not change anything."')
     await sleep(1500)
     check((await page.locator('[data-testid=perm-location]').count()) === 0, 'no second card appears after Deny')
@@ -648,7 +648,7 @@ try {
     await setTheme('light')
     await setSize(1024, 640)
     await startChat('[mock:chat-mcp] add a server')
-    await page.locator('[data-testid=mcp-install-card]').first().waitFor({ timeout: 30_000 }).catch(() => {})
+    await page.locator('[data-testid=mcp-install-card]').first().waitFor({ timeout: t(30_000) }).catch(() => {})
     check((await page.locator('[data-testid=mcp-install-card]').count()) === 1, 'a Chat install request raises mcp-install-card')
     check(/^Add a server:/.test((await page.locator('[data-testid=mcp-install-card] h3, [data-testid=mcp-install-card] [data-testid=decision-title]').first().innerText().catch(() => '')).trim()) || (await page.locator('[data-testid=mcp-install-card]').first().innerText().catch(() => '')).includes('Add a server:'), 'the install card title starts "Add a server:"')
     check((await page.locator('[data-testid=mcp-install-run-only]').innerText().catch(() => '')).trim() === 'For this chat only. It is not added to your library.', 'the install card says it is for this chat only')
@@ -672,7 +672,7 @@ try {
     // Falls back to the current card's button until the card branch lands (its testid is checked above).
     const approve = (await page.locator('[data-testid=mcp-install-approve]').count()) ? page.locator('[data-testid=mcp-install-approve]') : page.locator('article.decision-card').getByRole('button', { name: /^(Approve|Add)/ }).first()
     await approve.click()
-    await page.getByText('The server was added for this chat.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('The server was added for this chat.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText('The server was added for this chat.').count()) > 0, 'after "Add for this chat" the mock says "The server was added for this chat."')
     await endSession(page)
     await setTheme('dark')
@@ -685,8 +685,8 @@ try {
     const dta = page.locator('[data-testid=assistant-start-quick] .composer textarea')
     await dta.fill('Say hello in one short sentence.')
     await dta.press('Enter')
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
-    await page.locator('.run-body').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
+    await page.locator('.run-body').first().waitFor({ timeout: t(10_000) }).catch(() => {})
     await sleep(800)
     await shot('default-team-chat')
     check((await page.locator('.run-body').first().getAttribute('data-layout').catch(() => null)) === 'canvas', 'a default-team chat opens in the canvas layout', await page.locator('.run-tab').allInnerTexts().then((t) => t.join(' | ')).catch(() => ''))
@@ -702,10 +702,10 @@ try {
     await openProject(page, NAME)
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')
-    await page.locator('.new-run').waitFor({ timeout: 10_000 })
+    await page.locator('.new-run').waitFor({ timeout: t(10_000) })
     await page.locator('.composer textarea').fill('Say hello in one short sentence.')
     await page.locator('.composer .btn.primary').click()
-    await page.locator('.run-body').first().waitFor({ timeout: 20_000 })
+    await page.locator('.run-body').first().waitFor({ timeout: t(20_000) })
     await sleep(800)
     check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
     check((await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
@@ -747,7 +747,7 @@ try {
     await teamPanelTab(page, 'Catalog').click()
     await page.locator('[data-testid=skill-ask-assistant]').click()
     const pitem = page.locator('[data-testid=proposal-skill-item]').first()
-    await pitem.waitFor({ timeout: 60_000 }).catch(() => {})
+    await pitem.waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await page.locator('main .topbar h1').first().innerText().catch(() => '')).trim() === NAME, 'the project Skill assistant opens in the project it was asked from')
     check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true', 'the project Skill assistant opens on the Live tab')
     check((await pitem.count()) > 0, 'the project Skill assistant raises a proposal')
@@ -761,7 +761,7 @@ try {
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Make my agents better at writing release notes.')
     await page.locator('[data-testid=assistant-start]').click()
     const item = page.locator('[data-testid=proposal-skill-item]').first()
-    await item.waitFor({ timeout: 60_000 }).catch(() => {})
+    await item.waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await item.count()) > 0, 'Skill assistant raises a proposal with proposal-skill-item')
     if (await item.count()) {
       await shot('skill-proposal-1600x1000')
@@ -771,8 +771,8 @@ try {
       const card = page.locator('article.decision-card', { has: page.locator('[data-testid=proposal-skill-item]') }).first()
       await card.getByRole('button', { name: 'Approve' }).click()
       // Wait for the card to resolve and the link to appear (a fixed 2 s was too short on the loaded macOS runner).
-      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {})
-      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
+      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: t(30_000) }).catch(() => {})
+      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: t(30_000) }).catch(() => {})
       check((await page.locator('[data-testid=proposal-skill-item]').count()) === 0, 'approving the skills proposal resolves the card')
       check(await visible('[data-testid=proposal-next-skills]'), 'an approved library skills proposal leaves a link to the Skill library')
     }
@@ -784,13 +784,13 @@ try {
     await openAssistant('harness')
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Connect a docs search server.')
     await page.locator('[data-testid=assistant-start]').click()
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.locator('[data-testid=run-meta-workspace]').count()) === 0, 'an MCP assistant run without the build switch shows no workspace chip')
     check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, 'MCP assistant run opens a tab in the main window')
     check(app.windows().length === 1, 'the MCP assistant opens no new window', String(app.windows().length))
     check((await page.locator('.run-tab-new').getAttribute('aria-label')) === 'New session', 'the "+" tab reads "New session" on the MCP assistant')
     check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'MCP assistant run metadata has no "unattended"')
-    await page.locator('[data-testid=run-conversation]').waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.locator('[data-testid=run-conversation]').waitFor({ timeout: t(10_000) }).catch(() => {})
     await checkStageTabs('MCP assistant', ['side-tab-usage', 'side-tab-logs'])
     await endSession(page)
     // Build switch on: the run strip names the workspace.
@@ -799,7 +799,7 @@ try {
     check((await switchState('[data-testid=mcp-allow-build]'))?.checked === true, 'the MCP build switch turns on')
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Build a tiny docs server.')
     await page.locator('[data-testid=assistant-start]').click()
-    await page.locator('[data-testid=run-meta-workspace]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.locator('[data-testid=run-meta-workspace]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check(await visible('[data-testid=run-meta-workspace]'), 'an MCP assistant run with the build switch on shows run-meta-workspace')
     await endSession(page)
     // An ended MCP run: the sidebar row returns to its tab (sessions never have to be ended, tabs never close on their
