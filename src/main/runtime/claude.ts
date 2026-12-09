@@ -95,7 +95,7 @@ import { LIST_AGENTS_TOOL, MESSAGE_TOOL, buildRolePrompt, peerMessageText, canWr
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
-import { PROVIDER_ERROR_ACTIVITY, PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, isAuthFailure, scrubAuthDetail } from './activity'
+import { PROVIDER_ERROR_ACTIVITY, PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, isAuthFailure, isProviderConnectionError, providerConnectionErrorMessage, scrubAuthDetail } from './activity'
 import { isolateClaudeEnv, scrubControlEnv } from './childEnv'
 import { StreamingSecretRedactor } from './streamRedactor'
 import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
@@ -5931,6 +5931,18 @@ export class ClaudeSession implements RuntimeSession {
   }
 
   /** An agent's turn was an auth failure: say so once, mark the root and end the session. */
+  /**
+   * Proxy sessions: OrgAI's wording for the CLI's connection-error text in a message the SDK flagged as an error, or
+   * null when it is not one. The CLI's own text (it names ANTHROPIC_BASE_URL, which on a proxy connection is OrgAI's
+   * gateway) goes to the log only, redacted. The SDK message itself is untouched, so retry classification
+   * (apiErrorFrom, lastRootAssistantError) sees what it always saw.
+   */
+  private proxyConnectionCopy(agentId: string, text: string): string | null {
+    if (!usesProxy(this.ctx) || !isProviderConnectionError({ text, isError: true })) return null
+    this.log('warn', `Provider connection error${agentId === ROOT_ID ? '' : ` for ${agentId}`}: ${authFailureDetail(text, this.secrets)}`)
+    return providerConnectionErrorMessage(this.ctx.connection?.name)
+  }
+
   private failAuth(raw: string): void {
     if (this.authFailed) return
     this.authFailed = true
@@ -6140,6 +6152,8 @@ export class ClaudeSession implements RuntimeSession {
             const captured = this.handbacks.get(a.id)
             this.handbacks.delete(a.id)
             a.result = captured ?? notified ?? a.result ?? (hb.handback === undefined ? msg.summary : undefined)
+            // A failed report whose summary is the CLI's connection-error text reads in OrgAI's words (proxy sessions).
+            if (msg.status !== 'completed' && a.result) a.result = this.proxyConnectionCopy(a.id, a.result) ?? a.result
             a.endedAt = Date.now()
             this.readTexts.forget(a.id)
             this.staffingBook.ended(a.id, { failed: msg.status === 'failed' })
@@ -6218,8 +6232,11 @@ export class ClaudeSession implements RuntimeSession {
           if (this.seenBlocks.has(blockKey)) continue
           if (block.type === 'text' && block.text.trim()) {
             this.seenBlocks.add(blockKey)
-            a.lastText = block.text.trim().slice(0, 200)
-            this.transcript(agentId, { kind: 'text', text: block.text })
+            // Only an errored message (msg.error) is checked, so a reply quoting the CLI's wording is shown as written.
+            const copy = msg.error ? this.proxyConnectionCopy(agentId, block.text) : null
+            a.lastText = (copy ?? block.text.trim()).slice(0, 200)
+            if (copy) this.transcript(agentId, { kind: 'system', text: copy }, { source: 'harness' })
+            else this.transcript(agentId, { kind: 'text', text: block.text })
           } else if ((block as { type: string }).type === 'image') {
             this.seenBlocks.add(blockKey)
             this.transcript(agentId, { kind: 'media', media: normalizeTranscriptMedia(block) })

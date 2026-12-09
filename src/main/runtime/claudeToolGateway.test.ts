@@ -3,7 +3,7 @@ import { connect } from 'node:net'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
-import { canonicalToolResponse, gatewayFailureLogger, ProviderToolNames, startClaudeToolGateway, type ClaudeToolGateway, type GatewayFailure, type GatewayLimits } from './claudeToolGateway'
+import { canonicalToolResponse, gatewayErrorCode, gatewayFailureLogger, preHeaderAnswer, ProviderToolNames, startClaudeToolGateway, type ClaudeToolGateway, type GatewayFailure, type GatewayLimits } from './claudeToolGateway'
 
 const long = 'mcp__server_' + 's'.repeat(40) + '__' + 'tool'.repeat(15)
 const gateways: ClaudeToolGateway[] = []
@@ -45,6 +45,14 @@ function raw(base: string, body: unknown = {}, agent?: Agent): Promise<{ status:
   })
 }
 const sse = (response: ServerResponse, text: string): void => { response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(text) }
+/** Failures without their timing (checked to be a non-negative whole number of ms), so the rest compares exactly. */
+function fixed(failures: GatewayFailure[]): Omit<GatewayFailure, 'elapsedMs'>[] {
+  return failures.map(({ elapsedMs, ...rest }) => {
+    expect(Number.isFinite(elapsedMs) && elapsedMs >= 0).toBe(true)
+    return rest
+  })
+}
+const M = { route: 'messages' } as const
 const STREAM_ERROR = /^event: error\ndata: \{"type":"error","error":\{"type":"api_error","message":"OrgAI provider gateway: the provider stream failed \([a-z-]+\)\."\}\}\n\n$/m
 
 describe('provider tool names', () => {
@@ -154,7 +162,9 @@ describe('Claude proxy HTTP tool gateway', () => {
     expect((await post(g.baseUrl, { tools: [tool(long)] })).status).toBe(502)
     mode = 'large'
     expect((await post(g.baseUrl, {})).status).toBe(502)
-    expect((await post(g.baseUrl, { text: 'x'.repeat(32 * 1024 * 1024) })).status).toBe(502)
+    const tooLarge = await post(g.baseUrl, { text: 'x'.repeat(32 * 1024 * 1024) })
+    expect(tooLarge.status).toBe(413)
+    expect(((await tooLarge.json()) as { error: { type: string } }).error.type).toBe('request_too_large')
   })
 
   it('aborts upstream streaming when the downstream disconnects or the session closes', async () => {
@@ -351,7 +361,7 @@ describe('provider gateway connection resets', () => {
     expect(result.error).toBeUndefined()
     expect(result.body).toMatch(STREAM_ERROR)
     expect(result.body).toContain('(upstream-timeout)')
-    expect(failures).toEqual([{ phase: 'stream', reason: 'upstream-timeout' }])
+    expect(fixed(failures)).toEqual([{ phase: 'stream', reason: 'upstream-timeout', ...M }])
   })
 
   it('server headers/request timeouts cut neither a long response nor an idle kept-alive client socket', async () => {
@@ -417,7 +427,7 @@ describe('provider gateway connection resets', () => {
     const g = await timed(up.base, {}, failures)
     expect((await raw(g.baseUrl)).status).toBe(502)
     expect(up.count()).toBe(1)
-    expect(failures).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable' }])
+    expect(fixed(failures)).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable', code: 'ECONNRESET', ...M }])
   })
 
   it('does not retry a reset after the response headers or mid-stream on a reused socket', async () => {
@@ -450,7 +460,7 @@ describe('provider gateway connection resets', () => {
     expect((await raw(g.baseUrl)).status).toBe(200)
     expect((await raw(g.baseUrl)).status).toBe(502)
     expect(up.count()).toBe(2)
-    expect(failures).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable' }])
+    expect(fixed(failures)).toEqual([{ phase: 'upstream-connect', reason: 'upstream-unreachable', code: 'ECONNRESET', ...M }])
   })
 
   it('makes exactly two attempts when the retry is reset too, the second on a one-shot connection, then answers 502', async () => {
@@ -524,9 +534,9 @@ describe('provider gateway connection resets', () => {
       mode = next
       expect((await raw(g.baseUrl)).body, next).toMatch(STREAM_ERROR)
     }
-    expect(failures).toEqual([
-      { phase: 'stream', reason: 'response-too-large' }, { phase: 'stream', reason: 'response-too-large' },
-      { phase: 'stream', reason: 'event-too-large' }, { phase: 'stream', reason: 'event-too-large' }
+    expect(fixed(failures)).toEqual([
+      { phase: 'stream', reason: 'response-too-large', ...M }, { phase: 'stream', reason: 'response-too-large', ...M },
+      { phase: 'stream', reason: 'event-too-large', ...M }, { phase: 'stream', reason: 'event-too-large', ...M }
     ])
   })
 
@@ -535,7 +545,7 @@ describe('provider gateway connection resets', () => {
     const base = await upstream((_request, response) => { response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'compress' }).end('{}') })
     const g = await timed(base, {}, failures)
     expect((await raw(g.baseUrl)).status).toBe(502)
-    expect(failures).toEqual([{ phase: 'stream', reason: 'response-invalid' }])
+    expect(fixed(failures)).toEqual([{ phase: 'stream', reason: 'response-invalid', ...M }])
   })
 
   it('closes a connection that got 403 or 404 instead of keeping it open', async () => {
@@ -568,7 +578,7 @@ describe('provider gateway connection resets', () => {
     expect(result.error).toBeUndefined()
     expect(result.body).toContain('message_stop')
     expect(result.body).not.toContain('event: error')
-    expect(failures).toEqual([{ phase: 'stream', reason: 'upstream-dropped' }])
+    expect(fixed(failures)).toEqual([{ phase: 'stream', reason: 'upstream-dropped', code: 'ECONNRESET', ...M }])
   })
 
   it('cuts a stream that keeps sending at the total ceiling with an API error event', async () => {
@@ -580,7 +590,7 @@ describe('provider gateway connection resets', () => {
     expect(result.body).toContain('event: ping')
     expect(result.body).toContain('(upstream-timeout)')
     expect(result.body).not.toContain('message_stop')
-    expect(failures).toEqual([{ phase: 'stream', reason: 'upstream-timeout' }])
+    expect(fixed(failures)).toEqual([{ phase: 'stream', reason: 'upstream-timeout', ...M }])
   })
 
   it('still refuses redirects and decodes a gzip response the proxy sent despite identity', async () => {
@@ -597,7 +607,7 @@ describe('provider gateway connection resets', () => {
     expect(redirected.body).not.toContain('elsewhere')
     mode = 'gzip'
     expect(JSON.parse((await raw(g.baseUrl)).body)).toEqual({ content: [{ type: 'text', text: 'hi' }] })
-    expect(failures).toEqual([{ phase: 'upstream-status', reason: 'upstream-redirect' }])
+    expect(fixed(failures)).toEqual([{ phase: 'upstream-status', reason: 'upstream-redirect', ...M }])
   })
 
   it('reports each failure with fixed values only and never upstream text, addresses or credentials', async () => {
@@ -616,16 +626,16 @@ describe('provider gateway connection resets', () => {
     expect((await raw(g.baseUrl)).status).toBe(502)
     mode = 'frame'
     expect((await raw(g.baseUrl)).body).toMatch(STREAM_ERROR)
-    expect((await raw(g.baseUrl, 'not an object')).status).toBe(502)
+    expect((await raw(g.baseUrl, 'not an object')).status).toBe(400)
     const closed = await startClaudeToolGateway('http://127.0.0.1:1', {}, { onFailure: info => failures.push(info) })
     gateways.push(closed)
     expect((await raw(closed.baseUrl)).status).toBe(502)
-    expect(failures).toEqual([
-      { phase: 'upstream-status', reason: 'upstream-http-error', status: 529 },
-      { phase: 'stream', reason: 'unknown-tool-alias' },
-      { phase: 'stream', reason: 'event-too-large' },
-      { phase: 'request', reason: 'request-invalid' },
-      { phase: 'upstream-connect', reason: 'upstream-unreachable' }
+    expect(fixed(failures)).toEqual([
+      { phase: 'upstream-status', reason: 'upstream-http-error', status: 529, ...M },
+      { phase: 'stream', reason: 'unknown-tool-alias', ...M },
+      { phase: 'stream', reason: 'event-too-large', ...M },
+      { phase: 'request', reason: 'request-invalid', ...M },
+      { phase: 'upstream-connect', reason: 'upstream-unreachable', code: 'ECONNREFUSED', ...M }
     ])
   })
 
@@ -647,19 +657,127 @@ describe('gateway failure log', () => {
     const lines: string[] = []
     let now = 0
     const log = gatewayFailureLogger(line => lines.push(line), { now: () => now })
-    log({ phase: 'stream', reason: 'upstream-dropped' })
-    log({ phase: 'upstream-status', reason: 'upstream-http-error', status: 503 })
-    log({ phase: 'upstream-connect', reason: 'upstream-unreachable' })
-    log({ phase: 'stream', reason: 'event-invalid' })
-    log({ phase: 'stream', reason: 'event-invalid' })
+    log({ phase: 'stream', reason: 'upstream-dropped', code: 'ECONNRESET', elapsedMs: 61234.6, route: 'messages' })
+    log({ phase: 'upstream-status', reason: 'upstream-http-error', status: 503, elapsedMs: 120, route: 'count_tokens' })
+    log({ phase: 'upstream-connect', reason: 'upstream-unreachable', code: 'tls', elapsedMs: 8, route: 'messages' })
+    log({ phase: 'stream', reason: 'event-invalid', elapsedMs: 1, route: 'messages' })
+    log({ phase: 'stream', reason: 'event-invalid', elapsedMs: 1, route: 'messages' })
     now = 60_000
-    log({ phase: 'request', reason: 'request-too-large' })
+    log({ phase: 'request', reason: 'request-too-large', elapsedMs: 3, route: 'responses' })
     expect(lines).toEqual([
-      'Proxy gateway failure in relaying the proxy\'s response (upstream-dropped). The agent sees this request fail with a provider error.',
-      'Proxy gateway failure in the proxy\'s reply (upstream-http-error, HTTP 503). The agent sees this request fail with a provider error.',
-      'Proxy gateway failure in reaching the proxy (upstream-unreachable). The agent sees this request fail with a provider error.',
+      'Proxy gateway failure in relaying the proxy\'s response (upstream-dropped, ECONNRESET) on messages after 61235 ms. The agent sees this request fail with a provider error.',
+      'Proxy gateway failure in the proxy\'s reply (upstream-http-error, HTTP 503) on count_tokens after 120 ms. The agent sees this request fail with a provider error.',
+      'Proxy gateway failure in reaching the proxy (upstream-unreachable, tls) on messages after 8 ms. The agent sees this request fail with a provider error.',
       'Proxy gateway: 2 more failures in the minute before were not logged.',
-      'Proxy gateway failure in reading the agent\'s request (request-too-large). The agent sees this request fail with a provider error.'
+      'Proxy gateway failure in reading the agent\'s request (request-too-large) on responses after 3 ms. The agent sees this request fail with a provider error.'
     ])
+  })
+
+  it('classifies Node error codes from a fixed allowlist: TLS codes as tls, anything else other, none when absent', () => {
+    for (const code of ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN']) expect(gatewayErrorCode({ code })).toBe(code)
+    for (const code of ['CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SSL_WRONG_VERSION_NUMBER', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'EPROTO']) expect(gatewayErrorCode({ code })).toBe('tls')
+    expect(gatewayErrorCode({ code: 'configured-token https://proxy.internal' })).toBe('other')
+    expect(gatewayErrorCode({ code: 'Z_DATA_ERROR' })).toBe('other')
+    expect(gatewayErrorCode(new Error('no code'))).toBeUndefined()
+    expect(gatewayErrorCode(undefined)).toBeUndefined()
+  })
+
+  it('logs a real failure with route, code and elapsed time and nothing from the upstream', async () => {
+    const lines: string[] = []
+    const base = await upstream((request, response) => {
+      response.writeHead(503, { 'content-type': 'application/json', 'x-upstream-secret': 'configured-token' })
+      response.end(JSON.stringify({ error: { type: 'overloaded_error', message: `configured-token at ${request.headers.host}` } }))
+    })
+    const g = await startClaudeToolGateway(base, { token: 'configured-token' }, { onFailure: gatewayFailureLogger(line => lines.push(line)) })
+    gateways.push(g)
+    const result = await fetch(g.baseUrl + '/v1/messages/count_tokens', { method: 'POST', body: '{}' })
+    expect(result.status).toBe(503)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^Proxy gateway failure in the proxy's reply \(upstream-http-error, HTTP 503\) on count_tokens after \d+ ms\. The agent sees this request fail with a provider error\.$/)
+    const host = new URL(base).host
+    for (const line of lines) for (const secret of ['configured-token', host, '127.0.0.1', 'overloaded', 'x-upstream']) expect(line).not.toContain(secret)
+  })
+})
+
+describe('upstream error types and pre-header statuses', () => {
+  const failing = async (failures: GatewayFailure[] = []): Promise<{ g: ClaudeToolGateway; set: (next: (response: ServerResponse) => void) => void }> => {
+    let handler: (response: ServerResponse) => void = response => response.end()
+    const base = await upstream((_request, response) => handler(response))
+    const g = await startClaudeToolGateway(base, { token: 'configured-token' }, { onFailure: info => failures.push(info) })
+    gateways.push(g)
+    return { g, set: next => { handler = next } }
+  }
+
+  it('relays an allowlisted in-stream error type, flattens any other to api_error and never relays the upstream text', async () => {
+    const { g, set } = await failing()
+    const types = ['overloaded_error', 'rate_limit_error', 'authentication_error', 'permission_error', 'invalid_request_error', 'not_found_error', 'request_too_large', 'timeout_error', 'api_error']
+    for (const type of [...types, 'billing_error', 'secret_configured-token', 42, undefined]) {
+      set(response => sse(response, `event: message_start\ndata: {"type":"message_start"}\n\nevent: error\ndata: ${JSON.stringify({ type: 'error', error: { type, message: 'configured-token at https://proxy.internal' } })}\n\n`))
+      const result = await raw(g.baseUrl)
+      const frame = result.body.split('\n\n').find(f => f.startsWith('event: error'))!
+      const data = JSON.parse(frame.split('\n').find(l => l.startsWith('data: '))!.slice(6))
+      expect(data, String(type)).toEqual({ type: 'error', error: { type: typeof type === 'string' && types.includes(type) ? type : 'api_error', message: 'Provider request failed.' } })
+      expect(result.body).not.toContain('configured-token')
+      expect(result.body).not.toContain('proxy.internal')
+    }
+  })
+
+  it('relays the error type of a non-2xx JSON body with its status and retry-after, and api_error for HTML or oversized bodies', async () => {
+    const failures: GatewayFailure[] = []
+    const { g, set } = await failing(failures)
+    const cases: { status: number; body: string; type: string; headers?: Record<string, string> }[] = [
+      { status: 529, body: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'configured-token' } }), type: 'overloaded_error' },
+      { status: 429, body: JSON.stringify({ error: { type: 'rate_limit_error', message: 'slow down configured-token' } }), type: 'rate_limit_error', headers: { 'retry-after': '17' } },
+      { status: 401, body: JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'bad key configured-token' } }), type: 'authentication_error' },
+      { status: 503, body: JSON.stringify({ error: { type: 'service_unavailable_configured-token' } }), type: 'api_error', headers: { 'retry-after': '5' } },
+      { status: 524, body: '<!DOCTYPE html><html><title>proxy.internal | 524: A timeout occurred</title><body>configured-token</body></html>', type: 'api_error' },
+      { status: 500, body: JSON.stringify({ error: { type: 'overloaded_error' }, pad: 'x'.repeat(70 * 1024) }), type: 'api_error' }
+    ]
+    for (const c of cases) {
+      set(response => response.writeHead(c.status, { 'content-type': c.body.startsWith('<') ? 'text/html' : 'application/json', ...c.headers }).end(c.body))
+      const result = await fetch(g.baseUrl + '/v1/messages', { method: 'POST', body: '{}' })
+      expect(result.status, String(c.status)).toBe(c.status)
+      expect(result.headers.get('retry-after'), String(c.status)).toBe(c.headers?.['retry-after'] ?? null)
+      expect(result.headers.get('content-type')).toBe('application/json')
+      const text = await result.text()
+      expect(JSON.parse(text), String(c.status)).toEqual({ type: 'error', error: { type: c.type, message: `Provider request failed (HTTP ${c.status}).` } })
+      expect(text).not.toContain('configured-token')
+      expect(text).not.toContain('proxy.internal')
+    }
+    expect(fixed(failures).map(f => f.status)).toEqual([529, 429, 401, 503, 524, 500])
+  })
+
+  it('maps each pre-header failure to its own status, type and fixed message', async () => {
+    const failures: GatewayFailure[] = []
+    // Timeout before headers: an upstream that never answers.
+    const silent = await upstream(() => {})
+    const slow = await startClaudeToolGateway(silent, {}, { limits: { upstreamIdleMs: 150 }, onFailure: info => failures.push(info) })
+    gateways.push(slow)
+    const answers: Record<string, { status: number; body: any }> = {}
+    const take = async (key: string, base: string, body: unknown): Promise<void> => {
+      const result = await raw(base, body)
+      answers[key] = { status: result.status, body: JSON.parse(result.body) }
+    }
+    await take('timeout', slow.baseUrl, {})
+    const closed = await startClaudeToolGateway('http://127.0.0.1:1', {}, { onFailure: info => failures.push(info) })
+    gateways.push(closed)
+    await take('unreachable', closed.baseUrl, {})
+    const { g } = await failing(failures)
+    await take('invalid', g.baseUrl, 'not an object')
+    await take('large', g.baseUrl, { text: 'x'.repeat(32 * 1024 * 1024) })
+    expect(answers.timeout).toEqual({ status: 504, body: { type: 'error', error: { type: 'timeout_error', message: 'OrgAI provider gateway: the proxy did not answer in time.' } } })
+    expect(answers.unreachable).toEqual({ status: 502, body: { type: 'error', error: { type: 'api_error', message: 'OrgAI provider gateway: the proxy could not be reached or closed the connection.' } } })
+    expect(answers.invalid).toEqual({ status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'OrgAI provider gateway: the request is not valid JSON or has invalid tools.' } } })
+    expect(answers.large).toEqual({ status: 413, body: { type: 'error', error: { type: 'request_too_large', message: 'OrgAI provider gateway: the request is larger than the 32 MB limit.' } } })
+    expect(fixed(failures)).toEqual([
+      { phase: 'upstream-connect', reason: 'upstream-timeout', ...M },
+      { phase: 'upstream-connect', reason: 'upstream-unreachable', code: 'ECONNREFUSED', ...M },
+      { phase: 'request', reason: 'request-invalid', ...M },
+      { phase: 'request', reason: 'request-too-large', ...M }
+    ])
+    // Every other pre-header cause is a 502 api_error naming its reason, and every message is distinct.
+    expect(preHeaderAnswer('upstream-redirect')).toEqual({ status: 502, type: 'api_error', message: 'OrgAI provider gateway: the proxy\'s response could not be relayed (upstream-redirect).' })
+    const reasons = ['upstream-timeout', 'upstream-unreachable', 'request-too-large', 'request-invalid', 'upstream-redirect', 'response-invalid'] as const
+    expect(new Set(reasons.map(r => preHeaderAnswer(r).message)).size).toBe(reasons.length)
   })
 })
