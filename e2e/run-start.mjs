@@ -256,11 +256,31 @@ try {
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'visible' })
     check(true, '4 choosing Bypass opens the confirmation')
     await shot('widen-confirm')
-    await page.getByRole('button', { name: 'Keep current mode', exact: true }).click()
+    const fitsDialog = () =>
+      page.evaluate(() => {
+        const d = document.querySelector('dialog[open]')
+        const foot = d?.querySelector('.dialog-foot')
+        if (!d || !foot) return 'no dialog'
+        const dr = d.getBoundingClientRect()
+        const inside = (r, o) => r.left >= o.left - 1 && r.right <= o.right + 1 && r.top >= o.top - 1 && r.bottom <= o.bottom + 1
+        const win = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+        const bad = [d, ...foot.querySelectorAll('button')].filter((el) => {
+          const r = el.getBoundingClientRect()
+          return !inside(r, win) || (el !== d && !inside(r, dr))
+        })
+        return bad.length || foot.scrollWidth > foot.clientWidth ? `overflow: ${bad.length} boxes, foot ${foot.scrollWidth}/${foot.clientWidth}` : 'ok'
+      })
+    check((await fitsDialog()) === 'ok', '4 the Bypass confirmation and its buttons stay inside the dialog and window', await fitsDialog())
+    await page.getByRole('button', { name: 'Keep current', exact: true }).click()
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
-    check((await text(page, T('run-permission-current'))) === MODE_NAME.default, '4 "Keep current mode" keeps the old mode', await text(page, T('run-permission-current')))
+    await chooseMode(page, 'auto')
+    await page.locator(T('run-permission-confirm')).waitFor({ state: 'visible' })
+    check((await fitsDialog()) === 'ok', '4 the Auto confirmation and its buttons stay inside the dialog and window', await fitsDialog())
+    await page.getByRole('button', { name: 'Keep current', exact: true }).click()
+    await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
+    check((await text(page, T('run-permission-current'))) === MODE_NAME.default, '4 "Keep current" keeps the old mode', await text(page, T('run-permission-current')))
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'run-permission-change', null, { timeout: t(3000) }).catch(() => {})
-    check((await activeTestId(page)) === 'run-permission-change', '4 focus returns to the permission chip after Keep current mode', await activeTestId(page))
+    check((await activeTestId(page)) === 'run-permission-change', '4 focus returns to the permission chip after Keep current', await activeTestId(page))
     await chooseMode(page, 'bypassPermissions')
     await page.locator(T('run-permission-confirm')).click()
     await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-current]')?.textContent === 'Bypass', null, { timeout: t(5000) }).catch(() => {})
@@ -875,7 +895,7 @@ try {
     await sleep(300)
     check((await v.locator(T('run-permission-confirm')).count()) === 1, '6 (d) a widening click opens exactly one confirmation', String(await v.locator(T('run-permission-confirm')).count()))
     check(true, '6 (live row) widening a live run asks for confirmation')
-    await v.getByRole('button', { name: 'Keep current mode', exact: true }).click()
+    await v.getByRole('button', { name: 'Keep current', exact: true }).click()
     await v.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
     await sleep(500)
     check((await text(v, T('run-permission-current'))) === MODE_NAME.default, '6 (live row) cancel keeps the chip mode', await text(v, T('run-permission-current')))
@@ -956,7 +976,7 @@ try {
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'visible', timeout: t(5000) })
     await sleep(300)
     check((await page.locator(T('run-permission-confirm')).count()) === 1 && (await page.locator('dialog[open], [role=dialog][aria-modal=true]').count()) <= 1, '10 a double click on a widening option opens one confirmation', String(await page.locator(T('run-permission-confirm')).count()))
-    await page.getByRole('button', { name: 'Keep current mode', exact: true }).click()
+    await page.getByRole('button', { name: 'Keep current', exact: true }).click()
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
 
     // An ended run's RunMeta says what the chip says: "Next message: <mode>".

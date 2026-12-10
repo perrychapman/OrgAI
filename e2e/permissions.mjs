@@ -581,7 +581,7 @@ try {
     await card(before ?? 'auto').click()
     await sleep(700)
     check((await findProject(page, NAME))?.permissionMode === (before ?? 'auto'), 'the mode is restored')
-    // Arrowing through the cards previews a mode without saving it; Enter saves, "Keep" drops the preview.
+    // Arrowing through the cards previews a mode without saving it; Enter saves, Escape drops it.
     const saved = (await findProject(page, NAME))?.permissionMode
     await card(saved).locator('input').focus()
     await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
@@ -589,9 +589,16 @@ try {
     const arrowed = await page.evaluate(() => document.activeElement?.getAttribute('value'))
     check((await findProject(page, NAME))?.permissionMode === saved && arrowed !== saved, 'arrowing to another mode card does not save it', `${saved} -> ${arrowed}`)
     check(await page.locator('[data-testid=permission-mode-pending]').isVisible(), 'the arrowed-to mode says it is not saved yet')
-    await page.locator('[data-testid=permission-mode-keep]').click()
+    check((await page.locator('[data-testid=permission-mode-use], [data-testid=permission-mode-keep]').count()) === 0, 'the preview has no Use or Keep button')
+    await page.keyboard.press('Escape')
     await sleep(300)
-    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'Keep drops the preview')
+    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'Escape drops the preview')
+    await card(saved).locator('input').focus()
+    await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await sleep(300)
+    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'moving focus out of the cards drops the preview')
     await card(saved).locator('input').focus()
     await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
     await page.keyboard.press('Enter')

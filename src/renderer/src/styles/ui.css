@@ -348,6 +348,14 @@
   gap: var(--space-3);
   padding: var(--space-4) var(--space-4) var(--space-3);
 }
+.dialog-head > div {
+  min-width: 0;
+}
+.dialog-head h2,
+.dialog-head p,
+.dialog-body {
+  overflow-wrap: anywhere;
+}
 .dialog-head h2 {
   margin: 0;
   font-family: var(--font-display);
@@ -373,11 +381,20 @@
 }
 .dialog-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border-subtle);
   background: color-mix(in oklab, var(--surface-1) 55%, transparent);
+}
+/* A long label wraps inside its button instead of pushing it past the dialog. */
+.dialog-foot > .btn,
+.dialog-foot > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
 }
 
 /* Fields */
