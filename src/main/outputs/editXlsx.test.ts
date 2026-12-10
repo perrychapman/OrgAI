@@ -3,7 +3,7 @@ import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 import { EDIT_DOCUMENT_CELLS_MAX, OUTPUT_XLSX_CELL_MAX_CHARS, type DocumentEditCell } from '@shared/types'
 import { EditRefusal, type XlsxEditOperation } from './editCommon'
-import { editXlsx, sheetNameProblem } from './editXlsx'
+import { colLetters, editXlsx, sheetNameProblem } from './editXlsx'
 import { loadXlsxWorkbook } from './preview'
 import { documentText, type DocumentText } from './readDocument'
 import { DOCUMENT_HEAD_BYTES, documentReadPlan } from './sniff'
@@ -847,6 +847,90 @@ describe('copy_format', () => {
     expect((await refusal(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A', to: 'B1' }))).message).toMatch(/"from"/)
     expect((await refusal(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A1', to: '' }))).message).toMatch(/"to"/)
     expect((await refusal(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A1', to: 'A1:XFD1048576' }))).message).toMatch(/cells/)
+  })
+
+  // Security review H2: "from" was never bounded, so A1:XFD1048576 allocated 17 billion cells on the main thread.
+  it('refuses a huge "from" before reading or allocating anything', async () => {
+    const buf = await makeBook()
+    const t0 = Date.now()
+    for (const from of ['A1:XFD1048576', 'A1:XFD7', 'A1:C100000']) {
+      const e = await refusal(buf, one({ op: 'copy_format', sheet: 'Data', from, to: 'A1' }))
+      expect(e.message).toMatch(/"from" covers more than 100,000 cells; copy the format from a smaller range/)
+    }
+    expect(Date.now() - t0).toBeLessThan(2000)
+  })
+
+  it('counts the part of the source that is read in the call budget, next to the target', async () => {
+    const buf = await makeBook()
+    // 60,000 source cells tile 60,000 target cells: 120,000 cells of work in one call
+    const e = await refusal(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A1:A60000', to: 'B1:B60000' }))
+    expect(e.message).toMatch(/would take this call past 100,000 cells/)
+    // a source larger than the target is read only where it tiles the target: one cell here
+    const r = await editXlsx(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A1:A60000', to: 'B2' }))
+    expect(cellXml(await textOf(r.buffer, SHEET_XML), 'B2')).toBe('<c r="B2" s="1"><v>3</v></c>')
+    // and the tiling is unchanged when the target is taller than the source it tiles
+    const t = await editXlsx(buf, one({ op: 'copy_format', sheet: 'Data', from: 'A1:A2', to: 'E1:E5' }))
+    const xml = await textOf(t.buffer, SHEET_XML)
+    expect(['E1', 'E2', 'E3', 'E4', 'E5'].map((c) => /s="(\d+)"/.exec(cellXml(xml, c))?.[1])).toEqual(['1', undefined, '1', undefined, '1'])
+  })
+
+  it('bounds set_style and set_number_format ranges the same way', async () => {
+    const buf = await makeBook()
+    for (const op of [
+      { op: 'set_style', sheet: 'Data', range: 'A1:XFD1048576', style: { bold: true } },
+      { op: 'set_number_format', sheet: 'Data', range: 'A1:XFD1048576', format: '0.00' },
+      { op: 'set_style', sheet: 'Data', range: 'A1:A100001', style: { bold: true } }
+    ] as Op[]) {
+      expect((await refusal(buf, one(op))).message).toMatch(/would take this call past 100,000 cells/)
+    }
+  })
+})
+
+// Security review M4: per-cell checks scanned whole lists from the file.
+describe('large sheets: per-cell checks do not scan every merge, array formula or column span', () => {
+  const NS_COUNT = 50_000
+  const wide = (n: number, rows: number): DocumentEditCell[][] => Array.from({ length: rows }, (_, r) => Array.from({ length: n }, (_, c) => r * n + c))
+
+  it('writes 100,000 cells on a sheet with 50,000 merged ranges in well under a few seconds', async () => {
+    const merges = Array.from({ length: NS_COUNT }, (_, i) => `<mergeCell ref="AD${i + 1}:AE${i + 1}"/>`).join('')
+    const book = await miniBook('', `<mergeCells count="${NS_COUNT}">${merges}</mergeCells>`)
+    const t0 = Date.now()
+    const r = await editXlsx(book, one(cells('S', 'A1', wide(20, 5000))))
+    expect(Date.now() - t0).toBeLessThan(4000)
+    expect(r.summary[0]).toMatch(/Set 100000 cells/)
+    // the lookup still finds the merged non-anchor cell, and still lets the anchor through
+    expect((await refusal(book, one(cells('S', 'AE40000', [[1]])))).message).toMatch(/inside a merged range.*Write to AD40000/)
+    expect((await editXlsx(book, one(cells('S', 'AD40000', [[1]])))).summary[0]).toMatch(/Set 1 cell/)
+  })
+
+  it('writes 100,000 cells on a sheet with 50,000 single-cell array formulas in well under a few seconds', async () => {
+    const rows = Array.from({ length: NS_COUNT }, (_, i) => `<row r="${i + 1}"><c r="AD${i + 1}"><f t="array" ref="AD${i + 1}">1+1</f><v>2</v></c></row>`).join('')
+    const book = await miniBook(rows)
+    const t0 = Date.now()
+    await editXlsx(book, one(cells('S', 'A1', wide(20, 5000))))
+    expect(Date.now() - t0).toBeLessThan(4000)
+    expect((await refusal(book, one(cells('S', 'AD777', [[1]])))).message).toMatch(/part of an array formula/)
+  })
+
+  it('looks the column style up in a binary search, in any file order', async () => {
+    const cols = Array.from({ length: 8000 }, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="9" customWidth="1"${i === 4999 ? ' style="2"' : ''}/>`)
+    const shuffled = [...cols.slice(4000), ...cols.slice(0, 4000)].join('')
+    const book = await miniBook('<row r="1"><c r="A1"><v>1</v></c></row>', '', {}, `<cols>${shuffled}</cols>`)
+    const r = await editXlsx(book, one(cells('S', `${colLetters(5000)}1`, [[7]])))
+    expect(cellXml(await textOf(r.buffer, SHEET_XML), `${colLetters(5000)}1`)).toMatch(/^<c r="[A-Z]+1" s="2"><v>7<\/v><\/c>$/)
+    const other = await editXlsx(book, one(cells('S', `${colLetters(4999)}1`, [[7]])))
+    expect(cellXml(await textOf(other.buffer, SHEET_XML), `${colLetters(4999)}1`)).not.toContain('s="')
+  })
+
+  it('refuses a sheet whose merges or column spans overlap, and one with too many tall ranges, with a sentence', async () => {
+    const overlap = await miniBook('', '<mergeCells count="2"><mergeCell ref="B1:D2"/><mergeCell ref="C2:E3"/></mergeCells>')
+    expect((await refusal(overlap, one(cells('S', 'A1', [[1]])))).message).toMatch(/overlap, which Excel does not allow/)
+    const cols = await miniBook('', '', {}, '<cols><col min="1" max="3" width="9"/><col min="3" max="4" width="9"/></cols>')
+    expect((await refusal(cols, one({ op: 'set_column_width', sheet: 'S', column: 'F', width: 5 }))).message).toMatch(/overlap, which Excel does not allow/)
+    const tall = Array.from({ length: 2001 }, (_, i) => `<mergeCell ref="${i < 1000 ? 'B' : 'D'}1:${i < 1000 ? 'B' : 'D'}1048576"/>`)
+    // 2,001 full-height merges (duplicates are the point: they are all "tall") are over the scanned-list bound
+    const many = await miniBook('', `<mergeCells count="2001">${tall.join('')}</mergeCells>`)
+    expect((await refusal(many, one(cells('S', 'A1', [[1]])))).message).toMatch(/more merged cells, array formulas or data tables than OrgAI can check quickly/)
   })
 })
 

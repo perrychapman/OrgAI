@@ -313,6 +313,18 @@ export class Book {
     }
   }
 
+  /**
+   * Remove a part from the package together with its content-type override (template mode: a comments part whose every
+   * comment sat in the cleared area). Its relationship is the caller's business. The part's own `_rels` part goes too.
+   */
+  async dropPart(part: string): Promise<void> {
+    this.ctText = removeOverride(await this.ct(), part)
+    this.ctChanged = true
+    this.pkg.remove(part)
+    const r = relsOf(part)
+    if (this.pkg.has(r)) this.pkg.remove(r)
+  }
+
   /** True when the calculation chain part is still in the package (so a note can say it was dropped). */
   hasCalcChain(): boolean {
     return this.rels().some((r) => r.kind === 'calcChain')

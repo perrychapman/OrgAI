@@ -57,6 +57,14 @@ const DRAWING = `${HEAD}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/d
 
 const SST = `${HEAD}<sst xmlns="${NS}" count="9" uniqueCount="7"><si><t>Name</t></si><si><t>Qty</t></si><si><t>Price</t></si><si><t>Total</t></si><si><t>bolt</t></si><si><t>nut</t></si><si><t>Merged note</t></si></sst>`
 
+/** A legacy VML drawing the way Excel writes one: a shape type and one note shape per [row, column] (0-based). */
+export function vmlNotes(id: string, cells: Array<[number, number]>): string {
+  const shapes = cells
+    .map(([row, col], i) => `<v:shape id="${id}_${i}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;visibility:hidden"><v:textbox/><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:Row>${row}</x:Row><x:Column>${col}</x:Column></x:ClientData></v:shape>`)
+    .join('')
+  return `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202"><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>${shapes}</xml>`
+}
+
 /** Every part of the fixture by name (text, or a Buffer for binary ones). */
 export function fixtureParts(): Record<string, string | Buffer> {
   return {
@@ -103,8 +111,8 @@ export function fixtureParts(): Record<string, string | Buffer> {
     'xl/charts/chart1.xml': CHART,
     'xl/comments1.xml': COMMENTS('B2'),
     'xl/comments2.xml': COMMENTS('A1'),
-    'xl/drawings/vmlDrawing1.vml': '<xml xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="s1"/></xml>',
-    'xl/drawings/vmlDrawing2.vml': '<xml xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="s2"/></xml>',
+    'xl/drawings/vmlDrawing1.vml': vmlNotes('s1', [[1, 1]]),
+    'xl/drawings/vmlDrawing2.vml': vmlNotes('s2', [[0, 0]]),
     'xl/printerSettings/printerSettings1.bin': Buffer.from([1, 2, 3, 4, 5]),
     'xl/unknown/blob.dat': Buffer.from('unknown part that nobody here models', 'utf8'),
     'customXml/item1.xml': `${HEAD}<note>custom xml</note>`

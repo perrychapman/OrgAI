@@ -45,7 +45,10 @@
  *   cell, `none` clears every edge of each cell. `fill: null` removes the fill. Colours are `#rrggbb`. Merged and
  *   array cells may be styled.
  * - copy_format: the `s` of each source cell onto the target cells (a smaller source tiles the target; a source cell that
- *   does not exist gives its row / column default); values, merges, row heights and column widths are not copied.
+ *   does not exist gives its row / column default); values, merges, row heights and column widths are not copied. "from" is
+ *   bounded like every range: more than EDIT_DOCUMENT_CELLS_MAX source cells refuse before anything is read, only the
+ *   top-left min(source, target) cells that tile the target are read, and those are counted in the call's cell budget
+ *   next to the target.
  * - set_column_width: splices `cols` (a `col` span is split when it covers more columns, its `style` is kept; width 0
  *   also sets `hidden`; a hidden column is not unhidden by a width above 0).
  * - add_sheet: a minimal worksheet part, rel, content-type override and `<sheet>` with a fresh `sheetId` and `r:id`;
@@ -167,6 +170,13 @@ function checkRows(rows: unknown, label: string, budget: Budget): asserts rows i
 
 const widest = (rows: Rows): number => rows.reduce((m, r) => Math.max(m, r.length), 0)
 
+/** The part of a copy_format source that is read: only its top-left min(source, target) cells tile the target. */
+function tiledSource(from: { tl: Pos; br: Pos }, to: { tl: Pos; br: Pos }): number {
+  const rows = Math.min(from.br.row - from.tl.row + 1, to.br.row - to.tl.row + 1)
+  const cols = Math.min(from.br.col - from.tl.col + 1, to.br.col - to.tl.col + 1)
+  return rows * cols
+}
+
 const STYLE_KEYS = ['bold', 'italic', 'color', 'fill', 'align', 'wrap', 'border'] as const
 
 function checkStyle(style: unknown, label: string): DocumentCellStyle {
@@ -259,9 +269,14 @@ function validateOps(ops: unknown): asserts ops is Op[] {
       }
       case 'copy_format': {
         needText('sheet')
-        needRange('from')
+        const from = needRange('from')
         const to = needRange('to')
+        // The source is read before anything is written, so it is bounded like every other range: the whole source must fit
+        // the cap (a range such as A1:XFD1048576 is refused before anything is read), and the part of it that tiles the
+        // target is counted again in this call's cell budget besides the target itself.
+        if (cellsIn(from) > EDIT_DOCUMENT_CELLS_MAX) refuse(`${label}: "from" covers more than ${EDIT_DOCUMENT_CELLS_MAX.toLocaleString('en-US')} cells; copy the format from a smaller range.`)
         spendCells(budget, cellsIn(to), label)
+        spendCells(budget, tiledSource(from, to), label)
         return
       }
       default:
@@ -308,9 +323,27 @@ function problemText(p: WriteProblem, at: string, cell: string): string {
   }
 }
 
+/** The tables by the row of their header, so a write checks only the tables whose header it can touch (not every table per cell). */
+const headerIndexes = new WeakMap<readonly TableInfo[], Map<number, TableInfo[]>>()
+
+function headerIndex(tables: readonly TableInfo[]): Map<number, TableInfo[]> {
+  let idx = headerIndexes.get(tables)
+  if (!idx) {
+    idx = new Map()
+    for (const t of tables) {
+      if (t.headerRows < 1) continue
+      const list = idx.get(t.ref.tl.row)
+      if (list) list.push(t)
+      else idx.set(t.ref.tl.row, [t])
+    }
+    headerIndexes.set(tables, idx)
+  }
+  return idx
+}
+
 function checkTableHeader(tables: readonly TableInfo[], row: number, col: number, v: Cell, at: string): void {
-  for (const t of tables) {
-    if (t.headerRows < 1 || row !== t.ref.tl.row || col < t.ref.tl.col || col > t.ref.br.col) continue
+  for (const t of headerIndex(tables).get(row) ?? []) {
+    if (col < t.ref.tl.col || col > t.ref.br.col) continue
     const want = t.columns[col - t.ref.tl.col]
     if (typeof v === 'string' && v === want) continue
     refuse(`${at} would change ${addr({ row, col })}, a header cell of an Excel table, to something other than its column name (a table's column names must match its header cells). Rename the column in Excel, or write below the header. The table is listed below.`, [t.name])
@@ -473,14 +506,18 @@ async function apply(op: Op, i: number, st: RunState): Promise<string> {
       const to = parseRange(op.to) as NonNullable<ReturnType<typeof parseRange>>
       const h = from.br.row - from.tl.row + 1
       const w = from.br.col - from.tl.col + 1
+      // Only the top-left min(source, target) cells of the source tile the target; the rest is never read (and never allocated).
+      const th = Math.min(h, to.br.row - to.tl.row + 1)
+      const tw = Math.min(w, to.br.col - to.tl.col + 1)
+      if (th * tw > EDIT_DOCUMENT_CELLS_MAX) refuse(`${label}: the part of "from" that is read covers more than ${EDIT_DOCUMENT_CELLS_MAX.toLocaleString('en-US')} cells; copy the format from a smaller range.`)
       // Read every source format before writing, so overlapping ranges copy what was there.
       const src: number[][] = []
-      for (let r = 0; r < h; r++) {
+      for (let r = 0; r < th; r++) {
         src.push([])
-        for (let c = 0; c < w; c++) src[r].push(doc.styleAt(from.tl.row + r, from.tl.col + c) ?? doc.newCellStyle(from.tl.row + r, from.tl.col + c) ?? 0)
+        for (let c = 0; c < tw; c++) src[r].push(doc.styleAt(from.tl.row + r, from.tl.col + c) ?? doc.newCellStyle(from.tl.row + r, from.tl.col + c) ?? 0)
       }
       for (let r = to.tl.row; r <= to.br.row; r++) {
-        for (let c = to.tl.col; c <= to.br.col; c++) doc.setStyle(r, c, src[(r - to.tl.row) % h][(c - to.tl.col) % w])
+        for (let c = to.tl.col; c <= to.br.col; c++) doc.setStyle(r, c, src[(r - to.tl.row) % h % th][(c - to.tl.col) % w % tw])
       }
       const n = cellsIn(to)
       return `Copied the format of ${rangeText(from)} onto ${plural(n, 'cell')} on "${info.name}" (${rangeText(to)}).`
