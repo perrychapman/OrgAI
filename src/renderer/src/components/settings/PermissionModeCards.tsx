@@ -6,7 +6,6 @@ import { PERMISSION_MODE_SHORT } from '../../lib/settingsCopy'
 import { PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE } from '../../lib/permissionWords'
 import { PERMISSION_MODE_TRADEOFF } from '../../lib/permissionCopy'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { Button } from '../ui/Button'
 
 /** The three modes shown as cards; the rest sit under "More options". Order: most prompts first, like the board. */
 export const PRIMARY_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'auto']
@@ -89,7 +88,7 @@ function ModeCard({
         aria-labelledby={`${id}-t ${id}-m`}
         aria-describedby={`${id}-d`}
         // Arrow keys move the checked radio (native radio group behaviour) without saving: the pick waits for Enter,
-        // Space or "Use this mode". A pointer click (detail > 0) saves at once, as before.
+        // Space; Escape or leaving the group drops the preview. A pointer click (detail > 0) saves at once, as before.
         onChange={() => onFocusMode(mode)}
         onClick={(e) => {
           if (e.detail > 0) onPick(mode)
@@ -161,7 +160,7 @@ export function PermissionModeCards({ mode, onChange, label, projectName }: { mo
         title: 'Skip all checks for this project?',
         body: `New runs in ${projectName} will edit files and run commands with no prompts and no checks. Use this only for a throwaway folder.`,
         confirmLabel: 'Skip all checks',
-        cancelLabel: 'Keep the current mode',
+        cancelLabel: 'Keep current',
         danger: true,
         confirmTestId: 'permission-bypass-confirm'
       })
@@ -176,7 +175,20 @@ export function PermissionModeCards({ mode, onChange, label, projectName }: { mo
   const onFocusMode = (m: PermissionMode): void => setPending(m === mode ? null : m)
   return (
     <div className="perm-cards-block">
-      <div id={groupId} className="perm-cards" role="radiogroup" aria-label={label} data-testid="permission-mode-cards">
+      <div
+        id={groupId}
+        className="perm-cards"
+        role="radiogroup"
+        aria-label={label}
+        data-testid="permission-mode-cards"
+        // Escape, or focus leaving the group, drops a mode arrowed to but not saved: arrowing never lands on a wider mode.
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && pending) setPending(null)
+        }}
+        onBlur={(e) => {
+          if (pending && !e.currentTarget.contains(e.relatedTarget as Node | null)) setPending(null)
+        }}
+      >
         {PRIMARY_MODES.map((m) => (
           <ModeCard key={m} mode={m} current={mode} chosen={chosen} name={name} recommended={m === RECOMMENDED_PERMISSION_MODE} onPick={(x) => void pick(x)} onFocusMode={onFocusMode} />
         ))}
@@ -184,15 +196,7 @@ export function PermissionModeCards({ mode, onChange, label, projectName }: { mo
       </div>
       {pending && (
         <div className="perm-pending" data-testid="permission-mode-pending">
-          <span className="perm-pending-text">
-            {MODE_TITLE[pending]} is not saved yet. Press Enter, or:
-          </span>
-          <Button variant="primary" size="sm" testId="permission-mode-use" onClick={() => void pick(pending)}>
-            Use {PERMISSION_TITLE[pending]}
-          </Button>
-          <Button variant="ghost" size="sm" testId="permission-mode-keep" onClick={() => setPending(null)}>
-            Keep {PERMISSION_TITLE[mode]}
-          </Button>
+          <span className="perm-pending-text">{MODE_TITLE[pending]} is not saved. Press Enter to use it, Escape to drop it.</span>
         </div>
       )}
       {!inMore && (

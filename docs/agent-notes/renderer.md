@@ -1039,8 +1039,11 @@ Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartR
   `ui/Popover` focuses the current one first. A click, Enter or Space applies and closes (focus back on the chip); arrows,
   Home and End only move focus (so no confirmation per step); Escape closes unchanged; the current mode just closes
   (except re-applying the run's own mode to end a session grant). There is no "Use this mode" or Cancel. A widening
-  (`isWideningMode`) goes through `ConfirmDialog` (`run-permission-confirm`, danger for bypass, cancel "Keep current mode")
-  exactly once (`inflight` ref guards double click and key repeat); narrowing applies at once. Live outcomes: a success
+  (`isWideningMode`) goes through `ConfirmDialog` (`run-permission-confirm`, danger for bypass, cancel "Keep current"; confirm "Switch mode" or
+  "Use bypass", the title already names the mode; schedules: "Use for schedule" / "Keep current")
+  exactly once. Every `Dialog` footer now wraps and its buttons may shrink and wrap text (`ui.css` `.dialog-foot`;
+  `.dialog-head > div { min-width: 0 }`, `overflow-wrap: anywhere`), so no confirmation clips (`run-start.mjs` checks the
+  Bypass and Auto dialogs' rects against the dialog and window). (`inflight` ref guards double click and key repeat); narrowing applies at once. Live outcomes: a success
   (applied or saved for the next message) is said only in the sr-only `run-permission-status` (no persistent line); a
   refusal stays as `run-permission-note` (`data-tone=refused`); thrown refusals in `run-permission-error`. The live row's
   notes, status regions and dialogs render through `NoteSlot` into `.run-settings-notes`, a sibling after the row
@@ -1362,9 +1365,11 @@ One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-set
   plain-text preview of the first 1,200 characters, bidi controls shown as a mark; Edit, Duplicate, Export, Remove);
   Templates (`template-gallery`, `template-row`, `template-detail`; "Comes with OrgAI" built-ins `template-builtin` read
   only, "Used N times", Duplicate on every template).
-- **Permissions.** `PermissionModeCards`: arrows preview a mode (`permission-mode-pending`, `-use`, `-keep`, effects table
-  captioned "(not saved)"); Enter, Space, click or "Use <mode>" saves; Bypass asks first on every save path
-  (`permission-bypass-confirm`). Unattended is the "Recommended" card (the app's own default), not the board's middle one.
+- **Permissions.** `PermissionModeCards`: arrows preview a mode (`permission-mode-pending` is a plain hint line, not buttons; effects table
+  captioned "(not saved)"); Enter, Space or a click saves; Escape or focus leaving the radio group drops the preview;
+  there is no Use / Keep button (removed with the owner's "select and go" report, 2026-12). Bypass asks first on every
+  save path (`permission-bypass-confirm`, cancel "Keep current"). Checked by `e2e/permissions.mjs` (no `-use` / `-keep`
+  button, Escape and blur drop the preview); not run by a screen reader. Unattended is the "Recommended" card (the app's own default), not the board's middle one.
   Worktree isolation and merge review moved to Branches (`work-copies-section`).
 - **Runtime-backed rows (all live).** General: Notifications with seven type switches under the master switch (approval, team question, turn ended (titled "When the team replies and waits for me"), usage
   limit, run finished, run failed, schedule finding; keys `notifyApprovals` ... `notifyScheduleFindings`, missing = on;
