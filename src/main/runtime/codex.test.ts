@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, RunEvent } from '@shared/types'
-import { EDIT_DOCUMENT_TOOL, READ_DOCUMENT_TOOL } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
 import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, offerableByRealPath, type CodexServerLike } from './codex'
 import { CodexRpcError } from './codexAppServer'
 import { folderTrustEntry } from './codexProtocol'
@@ -1048,6 +1048,37 @@ describe('CodexAdapter session', () => {
     expect(seen).toEqual([
       { args: { path: 'a.docx', operations: ops }, caller: { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir } },
       { args: { path: 'a.docx', operations: ops }, caller: { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir } }
+    ])
+  })
+
+  it('produce_output callers carry the working folder only when the call has a template', async () => {
+    const seen: { args: unknown; caller: unknown }[] = []
+    vi.mocked(harnessToolsFor).mockImplementationOnce((c, h) => [
+      ...harnessToolsActual.harnessToolsFor(c, h).filter((t) => t.name !== OUTPUT_TOOLS.produce),
+      {
+        name: OUTPUT_TOOLS.produce,
+        description: 'stub',
+        audience: 'all',
+        inputSchema: z.object({ template: z.string().optional() }),
+        call: async (a: unknown, caller?: unknown) => (seen.push({ args: a, caller }), 'made')
+      }
+    ])
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Look' } })
+    const produce = (thread: string, callId: string, args: Record<string, unknown>) =>
+      s.ask('item/tool/call', { threadId: thread, turnId: 'tu', callId, namespace: null, tool: OUTPUT_TOOLS.produce, arguments: args })
+    await produce('th-1', 'c-1', { template: 't.docx' })
+    await produce('th-2', 'c-2', { template: 't.docx' })
+    await produce('th-1', 'c-3', {})
+    await produce('th-1', 'c-4', { template: '' })
+    expect(seen.map((x) => x.caller)).toEqual([
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir },
+      { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir },
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead' },
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead' }
     ])
   })
 
