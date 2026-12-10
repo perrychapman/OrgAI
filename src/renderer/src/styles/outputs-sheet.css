@@ -4,10 +4,11 @@
 
 .output-preview[data-look='sheet'] {
   background: var(--surface-0);
+  /* On the preview, not .output-sheets, so a CSV (rendered under .output-text) gets the compact rows too. */
+  --sheet-row-h: calc(var(--text-small-lh) + var(--space-1h));
 }
 .output-preview[data-look='sheet'] .output-sheets {
   gap: 0;
-  --sheet-row-h: calc(var(--text-small-lh) + var(--space-1h));
 }
 .output-preview[data-look='sheet'] .output-sheet-panel {
   gap: 0;
@@ -194,8 +195,12 @@
   .output-preview[data-look='sheet'] .output-sheet-footer {
     padding: 0 var(--space-1);
   }
+  /* The "more sheets" note drops to its own line rather than disappearing. */
+  .output-preview[data-look='sheet'] .output-sheet-footer {
+    flex-wrap: wrap;
+  }
   .output-preview[data-look='sheet'] .output-sheet-footer .output-preview-note {
-    display: none;
+    flex-basis: 100%;
   }
 }
 

@@ -110,7 +110,8 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
             <tr>
               <td className="output-sheet-corner" aria-hidden="true" />
               {Array.from({ length: cols }, (_, c) => (
-                <th key={c} scope="col" data-active-col={grid.range && c >= grid.range.c1 && c <= grid.range.c2 ? '' : undefined}>
+                // The band shows the letters; its name carries the file's own column name (row 1) for screen readers.
+                <th key={c} scope="col" aria-label={rows[0]?.[c]?.trim() ? `${columnLetter(c)}, ${rows[0][c].trim()}` : columnLetter(c)} data-active-col={grid.range && c >= grid.range.c1 && c <= grid.range.c2 ? '' : undefined}>
                   {columnLetter(c)}
                 </th>
               ))}

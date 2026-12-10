@@ -313,7 +313,7 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved, toolsStar
     <div className="output-detail-toolbar" role="group" aria-label="Output actions">
       {toolsStart}
       {primary === 'edit' && (
-        <Button variant="secondary" size="sm" icon={Pencil} testId="output-edit" onClick={() => void ctx.setMode('edit')}>
+        <Button variant="secondary" size="sm" icon={Pencil} testId="output-edit" title="Edit" onClick={() => void ctx.setMode('edit')}>
           <span className="output-primary-label">Edit</span>
         </Button>
       )}

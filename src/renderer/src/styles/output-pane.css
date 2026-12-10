@@ -89,7 +89,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -4px;
+  /* Inside the pane's box: the pane has `contain: paint`, which clips anything outside it (Reviewer M2, 2026-12-10). */
+  left: 0;
   width: 8px;
 }
 .output-pane > .resize-handle::before,
@@ -114,7 +115,7 @@ html[data-resizing] .outputs > .side-panel > .resize-handle::before {
 .output-pane > .resize-handle:focus-visible,
 .outputs > .side-panel > .resize-handle:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 /* A drag never selects preview text or lands in a drawing layer. */
 html[data-resizing] :is(.output-pane, .outputs) .output-preview {
@@ -128,8 +129,10 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
   }
   .output-pane > .resize-handle:hover::before,
   .output-pane > .resize-handle:focus-visible::before,
+  html[data-resizing] .output-pane > .resize-handle::before,
   .outputs > .side-panel > .resize-handle:hover::before,
-  .outputs > .side-panel > .resize-handle:focus-visible::before {
+  .outputs > .side-panel > .resize-handle:focus-visible::before,
+  html[data-resizing] .outputs > .side-panel > .resize-handle::before {
     background: Highlight;
   }
 }
