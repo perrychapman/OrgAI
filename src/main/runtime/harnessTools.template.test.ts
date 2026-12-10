@@ -92,6 +92,22 @@ describe('produce_output template', () => {
     expect(produce).not.toHaveBeenCalled()
   })
 
+  // The caller shapes the adapters pass for produce_output with a template (claude.ts resolveKnown + roleOf / cwdOf,
+  // codex.ts agentId / roleId / cwd): a report with Read reads from its own worktree, one without Read or with no role is refused.
+  it('takes the adapters\' caller shapes: a report with Read (relative to its cwd), without Read, and with no role', async () => {
+    const wt = join(proj, '.wt', 'a-sub')
+    mkdirSync(wt, { recursive: true })
+    writeFileSync(join(wt, 'house.docx'), await docxBytes())
+    const produce = vi.fn(async () => wrote())
+    const roles = [role({ id: 'r-root', slug: 'lead', tools: ['Read', 'Write'] }), role({ id: 'r-reader', slug: 'reader', reportsTo: 'r-root', tools: ['Read'] }), role({ id: 'r-writer', slug: 'writer', reportsTo: 'r-root', tools: ['Write'] })]
+    const t = tool(ctxWith(produce, { roles }), OUTPUT_TOOLS.produce)
+    const args = { kind: 'docx', title: 'T', content: 'x', template: 'house.docx' }
+    expect(await t.call(args, { agentId: 'a-sub', roleId: 'r-reader', cwd: wt })).toContain('Produced')
+    expect(await t.call(args, { agentId: 'a-sub', roleId: 'r-writer', cwd: wt })).toContain('Your role has no Read tool')
+    expect(await t.call(args, { agentId: 'a-sub', cwd: wt })).toContain('could not tell which agent')
+    expect(produce).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the fenced details of a template refusal (up to 1500 characters) while other refusals stay at 300', async () => {
     writeFileSync(join(proj, 'house.docx'), await docxBytes())
     const sentence = `The template points outside itself with a link that is not an ordinary hyperlink, so OrgAI does not copy it. Details from the file, as data: "Part: word/_rels/document.xml.rels"; "Relationship type: http://x/hyperlink"; "Target: file:///C:/${'a'.repeat(100)}/evil.exe".`
