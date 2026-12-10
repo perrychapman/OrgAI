@@ -270,3 +270,221 @@ describe('finalizeTemplateOutput: no template identity reaches the output', () =
     expect(await out.file('word/document.xml')!.async('string')).toContain('template body docx')
   })
 })
+
+// ---------- security review fixes (M2, M3, L3, L4) ----------
+
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+const hdr = (inner: string): string => `${XML}<w:hdr ${W}><w:p>${inner}</w:p></w:hdr>`
+const run = (inner: string): string => `<w:r>${inner}</w:r>`
+const instr = (t: string): string => run(`<w:instrText xml:space="preserve">${t}</w:instrText>`)
+const complexField = (code: string): string => `${run('<w:fldChar w:fldCharType="begin"/>')}${instr(code)}${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:t>shown</w:t>')}${run('<w:fldChar w:fldCharType="end"/>')}`
+
+/** Every attribute in the relationships namespace of every part that names a relationship id its own rels part does not have. */
+async function danglingRefs(buf: Buffer): Promise<string[]> {
+  const z = await JSZip.loadAsync(buf)
+  const out: string[] = []
+  for (const [name, f] of Object.entries(z.files)) {
+    if (f.dir || /\.rels$/i.test(name) || !/\.xml$/i.test(name) || name === '[Content_Types].xml') continue
+    const text = await f.async('string')
+    const prefixes = [...text.matchAll(/xmlns:([\w.-]+)\s*=\s*"([^"]*)"/g)].filter((m) => m[2] === REL).map((m) => m[1] as string)
+    if (!prefixes.length) continue
+    const slash = name.lastIndexOf('/')
+    const relsName = `${slash < 0 ? '' : name.slice(0, slash + 1)}_rels/${name.slice(slash + 1)}.rels`
+    const rels = z.file(relsName)
+    const ids = new Set(rels ? [...(await rels.async('string')).matchAll(/\bId="([^"]*)"/g)].map((m) => m[1] as string) : [])
+    for (const p of prefixes) for (const m of text.matchAll(new RegExp(`\\s${p}:[\\w.-]+\\s*=\\s*"([^"]*)"`, 'g'))) if (!ids.has(m[1] as string)) out.push(`${name} -> ${m[1]}`)
+  }
+  return out
+}
+
+describe('checkTemplatePackage: content that runs or fetches on open (M2)', () => {
+  it('refuses altChunk, web extension and task pane relationships, web extension parts and content types', async () => {
+    for (const [type, f] of [['aFChunk', 'docx'], ['webextension', 'xlsx'], ['webextensiontaskpanes', 'pptx']] as const) {
+      const buf = await make(f, { rootRels: `<Relationship Id="rId70" Type="http://schemas.microsoft.com/office/2011/relationships/${type}" Target="x.xml"/>` })
+      expect((await refusal(buf, f)).message, type).toBe(TEMPLATE_REFUSALS.activeRel)
+    }
+    expect((await refusal(await make('docx', { mainRels: `<Relationship Id="rId71" Type="${REL}/aFChunk" Target="chunk.html"/>` }), 'docx')).message).toBe(TEMPLATE_REFUSALS.activeRel)
+    for (const [name, f] of [['word/webextensions/webextension1.xml', 'docx'], ['xl/webextensions/taskpanes.xml', 'xlsx'], ['webextensions/taskpanes.xml', 'pptx']] as const) {
+      const r = await refusal(await make(f, { files: { [name]: '<we:webextension xmlns:we="x"/>' } }), f)
+      expect(r.message, name).toBe(TEMPLATE_REFUSALS.webExtension)
+      expect(r.data).toEqual([`Part: ${name}`])
+    }
+    const ct = await refusal(await make('pptx', { types: '<Override PartName="/x/y.xml" ContentType="application/vnd.ms-office.webextension+xml"/>' }), 'pptx')
+    expect(ct.message).toBe(TEMPLATE_REFUSALS.webExtension)
+  })
+
+  it('refuses a DDE, DDEAUTO, INCLUDEPICTURE, INCLUDETEXT, LINK or IMPORT field in a kept header, footer or settings part', async () => {
+    const cases: Array<[string, string, string]> = [
+      ['word/header1.xml', hdr(`<w:fldSimple w:instr=" DDEAUTO c:\\windows\\system32\\cmd.exe &quot;/k calc&quot; "><w:r><w:t>x</w:t></w:r></w:fldSimple>`), 'DDEAUTO'],
+      ['word/footer1.xml', hdr(complexField(' INCLUDEPICTURE "http://example.com/a.png" \\d ')), 'INCLUDEPICTURE'],
+      ['word/header2.xml', hdr(complexField(' includetext "a.docx" ')), 'includetext'],
+      ['word/settings.xml', `${XML}<w:settings ${W}><w:p>${complexField(' LINK Excel.Sheet.12 "book.xlsx" ')}</w:p></w:settings>`, 'LINK'],
+      ['word/footer2.xml', hdr(complexField(' IMPORT c:\\a.gif ')), 'IMPORT']
+    ]
+    for (const [name, xml, word] of cases) {
+      const r = await refusal(await make('docx', { files: { [name]: xml } }), 'docx')
+      expect(r.message, name).toBe(TEMPLATE_REFUSALS.activeField)
+      expect(r.data[0], name).toBe(`Part: ${name}`)
+      expect(r.data[1]?.toLowerCase(), name).toContain(word.toLowerCase())
+      expect(r.message).not.toContain('calc')
+    }
+  })
+
+  it('reads a field code split over several runs as one instruction, and a field nested in another', async () => {
+    const split = hdr(`${run('<w:fldChar w:fldCharType="begin"/>')}${instr(' DD')}${instr('EAUTO c:\\x ')}${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:fldChar w:fldCharType="end"/>')}`)
+    expect((await refusal(await make('docx', { files: { 'word/header1.xml': split } }), 'docx')).message).toBe(TEMPLATE_REFUSALS.activeField)
+    const nested = hdr(`${run('<w:fldChar w:fldCharType="begin"/>')}${instr(' IF 1 = 1 ')}${complexField(' DDE x y ')}${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:fldChar w:fldCharType="end"/>')}`)
+    expect((await refusal(await make('docx', { files: { 'word/footer1.xml': nested } }), 'docx')).message).toBe(TEMPLATE_REFUSALS.activeField)
+    // Harmless fields side by side do not join into a name.
+    const apart = hdr(`${complexField(' PAGE')}${complexField('IMPOR ')}${complexField('T')}`)
+    await expect(checkTemplatePackage(await make('docx', { files: { 'word/header1.xml': apart } }), 'docx')).resolves.toBeUndefined()
+  })
+
+  it('accepts ordinary fields in kept parts, and leaves the main part (rebuilt from Markdown) alone', async () => {
+    const plain = hdr(`${complexField(' PAGE \\* MERGEFORMAT ')}${complexField(' NUMPAGES ')}<w:fldSimple w:instr=" DATE \\@ &quot;d MMMM yyyy&quot; "><w:r><w:t>d</w:t></w:r></w:fldSimple>`)
+    const z = await JSZip.loadAsync(await make('docx', { files: { 'word/footer1.xml': plain } }))
+    z.file('word/document.xml', `${XML}<w:document ${W}><w:body><w:p>${complexField(' DDE a b ')}</w:p></w:body></w:document>`)
+    await expect(checkTemplatePackage(await z.generateAsync({ type: 'nodebuffer' }), 'docx')).resolves.toBeUndefined()
+  })
+
+  it('refuses a kept Word part that is not well formed or too large to read, with the part as data', async () => {
+    const bad = await refusal(await make('docx', { files: { 'word/header1.xml': '<w:hdr><w:p></w:hdr>' } }), 'docx')
+    expect(bad.message).toBe(TEMPLATE_REFUSALS.keptPartUnreadable)
+    expect(bad.data).toEqual(['Part: word/header1.xml'])
+    const big = await refusal(await make('docx', { files: { 'word/footer1.xml': `<w:ftr>${randomBytes(6.5 * 1024 * 1024).toString('base64')}</w:ftr>` } }), 'docx')
+    expect(big.message).toBe(TEMPLATE_REFUSALS.keptPartUnreadable)
+  })
+
+  it('does not scan xlsx or pptx parts for Word fields', async () => {
+    await expect(checkTemplatePackage(await make('xlsx', { files: { 'word/header1.xml': hdr(complexField(' DDE x ')) } }), 'xlsx')).resolves.toBeUndefined()
+  })
+
+  it('removes the mail merge settings (query, connection string, data source id) and says so', async () => {
+    const template = await make('docx', {
+      files: {
+        'word/settings.xml': `${XML}<w:settings ${W} xmlns:r="${REL}"><w:zoom w:percent="100"/><w:mailMerge><w:mainDocumentType w:val="formLetters"/><w:query w:val="SELECT * FROM customers_secret"/><w:dataSource r:id="rId2"/><w:odso><w:udl w:val="Provider=SQLOLEDB;Server=db_secret"/></w:odso></w:mailMerge><w:defaultTabStop w:val="720"/></w:settings>`,
+        'word/_rels/settings.xml.rels': `${XML}<Relationships xmlns="${PKG_REL}"><Relationship Id="rId2" Type="${REL}/mailMergeSource" Target="file:///C:/data/customers.csv" TargetMode="External"/></Relationships>`
+      }
+    })
+    const r = await finalizeTemplateOutput(template, 'docx', 'T')
+    const out = await entries(r.buffer)
+    expect(out['word/settings.xml']).toBe(`${XML}<w:settings ${W} xmlns:r="${REL}"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/></w:settings>`)
+    expect(JSON.stringify(out)).not.toMatch(/customers|db_secret|mailMerge/)
+    expect(r.notes.join(' ')).toContain('the mail merge settings')
+    expect(await danglingRefs(r.buffer)).toEqual([])
+  })
+
+  it('refuses the mail merge header source relationship too', async () => {
+    expect((await refusal(await make('docx', { mainRels: `<Relationship Id="rId72" Type="${REL}/mailMergeHeaderSource" Target="h.csv"/>` }), 'docx')).message).toBe(TEMPLATE_REFUSALS.activeRel)
+  })
+})
+
+describe('finalizeTemplateOutput: no part points at a relationship that was removed (M3)', () => {
+  const SHEET_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+  const rels = (inner: string): string => `${XML}<Relationships xmlns="${PKG_REL}">${inner}</Relationships>`
+
+  it('xlsx: removes pageSetup r:id with the printer settings, and threaded comments with their persons', async () => {
+    const template = await make('xlsx', {
+      files: {
+        'xl/worksheets/sheet1.xml': `${XML}<worksheet ${SHEET_NS} xmlns:r="${REL}"><sheetData/><pageSetup orientation="landscape" r:id="rId1"/><drawing r:id="rId3"/></worksheet>`,
+        'xl/worksheets/_rels/sheet1.xml.rels': rels(`<Relationship Id="rId1" Type="${REL}/printerSettings" Target="../printerSettings/printerSettings1.bin"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/><Relationship Id="rId3" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/>`),
+        'xl/printerSettings/printerSettings1.bin': Buffer.from('\\\\printserver\\floor2'),
+        'xl/threadedComments/threadedComment1.xml': '<ThreadedComments><threadedComment personId="{P1}"><text>secret remark</text></threadedComment></ThreadedComments>',
+        'xl/persons/person.xml': '<personList><person id="{P1}" displayName="Jane Template"/></personList>',
+        'xl/drawings/drawing1.xml': '<xdr:wsDr xmlns:xdr="x"/>'
+      },
+      mainRels: `<Relationship Id="rId70" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/>`,
+      types: '<Override PartName="/xl/threadedComments/threadedComment1.xml" ContentType="application/vnd.ms-excel.threadedcomments+xml"/><Override PartName="/xl/persons/person.xml" ContentType="application/vnd.ms-excel.person+xml"/>'
+    })
+    const r = await finalizeTemplateOutput(template, 'xlsx', 'T')
+    const out = await entries(r.buffer)
+    expect(Object.keys(out).filter((n) => /persons|threadedComments|printerSettings/.test(n))).toEqual([])
+    expect(out['xl/worksheets/sheet1.xml']).toBe(`${XML}<worksheet ${SHEET_NS} xmlns:r="${REL}"><sheetData/><pageSetup orientation="landscape"/><drawing r:id="rId3"/></worksheet>`)
+    expect(out['xl/worksheets/_rels/sheet1.xml.rels']).toContain('rId3')
+    expect(out['xl/worksheets/_rels/sheet1.xml.rels']).not.toMatch(/rId1"|rId2"/)
+    expect(out['xl/_rels/workbook.xml.rels']).not.toContain('person')
+    expect(out['[Content_Types].xml']).not.toMatch(/threadedcomments|person/)
+    expect(JSON.stringify(out)).not.toMatch(/secret remark|Jane Template|printserver/)
+    expect(r.notes.join(' ')).toContain('threaded comments')
+    expect(await danglingRefs(r.buffer)).toEqual([])
+    // The scan itself is not blind: a part that names an id its rels part lacks is reported.
+    expect(await danglingRefs(await make('xlsx', { files: { 'xl/worksheets/sheet1.xml': `<worksheet xmlns:r="${REL}"><pageSetup r:id="rId1"/></worksheet>` } }))).toEqual(['xl/worksheets/sheet1.xml -> rId1'])
+  })
+
+  it('pptx: a pointer-only custData element goes whole with the custom XML part it named; other references stay', async () => {
+    const template = await make('pptx', {
+      files: {
+        'ppt/slides/slide1.xml': `${XML}<p:sld xmlns:p="p" xmlns:r="${REL}"><p:custDataLst><p:custData r:id="rId1"/></p:custDataLst><p:pic><p:blipFill r:embed="rId2"/></p:pic></p:sld>`,
+        'ppt/slides/_rels/slide1.xml.rels': rels(`<Relationship Id="rId1" Type="${REL}/customXml" Target="../../customXml/item1.xml"/><Relationship Id="rId2" Type="${REL}/image" Target="../media/i.jpeg"/>`),
+        'customXml/item1.xml': '<x>customer list</x>',
+        'ppt/media/i.jpeg': Buffer.from([1, 2, 3])
+      }
+    })
+    const r = await finalizeTemplateOutput(template, 'pptx', 'T')
+    const out = await entries(r.buffer)
+    expect(out['ppt/slides/slide1.xml']).toBe(`${XML}<p:sld xmlns:p="p" xmlns:r="${REL}"><p:custDataLst></p:custDataLst><p:pic><p:blipFill r:embed="rId2"/></p:pic></p:sld>`)
+    expect(out['customXml/item1.xml']).toBeUndefined()
+    expect(await danglingRefs(r.buffer)).toEqual([])
+  })
+
+  it('docx: a non self-closing attachedTemplate element loses its r:id with its relationship', async () => {
+    const template = await make('docx', {
+      files: {
+        'word/settings.xml': `${XML}<w:settings ${W} xmlns:r="${REL}"><w:attachedTemplate r:id="rId1"></w:attachedTemplate></w:settings>`,
+        'word/_rels/settings.xml.rels': rels(`<Relationship Id="rId1" Type="${REL}/attachedTemplate" Target="file:///C:/Normal.dotm" TargetMode="External"/>`)
+      }
+    })
+    const out = await entries((await finalizeTemplateOutput(template, 'docx', 'T')).buffer)
+    expect(out['word/settings.xml']).toContain('<w:attachedTemplate></w:attachedTemplate>')
+    expect(out['word/settings.xml']).not.toContain('rId1')
+  })
+
+  it('leaves a part alone when it names the removed id only in another namespace', async () => {
+    const sheet = `${XML}<worksheet ${SHEET_NS} xmlns:r="${REL}" xmlns:x="urn:other"><sheetData/><x:ext x:id="rId1"/></worksheet>`
+    const template = await make('xlsx', {
+      files: {
+        'xl/worksheets/sheet1.xml': sheet,
+        'xl/worksheets/_rels/sheet1.xml.rels': rels(`<Relationship Id="rId1" Type="${REL}/printerSettings" Target="../printerSettings/printerSettings1.bin"/>`),
+        'xl/printerSettings/printerSettings1.bin': Buffer.from('x')
+      }
+    })
+    expect((await entries((await finalizeTemplateOutput(template, 'xlsx', 'T')).buffer))['xl/worksheets/sheet1.xml']).toBe(sheet)
+  })
+})
+
+describe('checkTemplatePackage: hyperlink targets (L4)', () => {
+  const link = (id: string, target: string, type = 'hyperlink'): string => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}" TargetMode="External"/>`
+
+  it('accepts external hyperlinks to http, https and mailto only', async () => {
+    for (const t of ['http://example.com/a', 'https://example.com/b?c=1', 'mailto:team@example.com', 'HTTPS://EXAMPLE.COM']) {
+      await expect(checkTemplatePackage(await make('docx', { mainRels: link('rId80', t) }), 'docx'), t).resolves.toBeUndefined()
+    }
+  })
+
+  it('refuses a file, share, script or other external hyperlink, in every format (pptx click and hover links are hyperlink relationships)', async () => {
+    for (const t of ['file:///C:/Windows/System32/calc.exe', '\\\\evil\\share\\a.exe', 'javascript:alert(1)', 'ftp://example.com/x', ' https://example.com', 'C:\\a.exe', 'search-ms:query=x', 'ms-word:ofe|u|https://x']) {
+      for (const f of ['docx', 'xlsx', 'pptx'] as const) {
+        const r = await refusal(await make(f, { mainRels: link('rId81', t) }), f)
+        expect(r.message, `${f} ${t}`).toBe(TEMPLATE_REFUSALS.linkTarget)
+        expect(r.data.some((d) => d.startsWith('Target: '))).toBe(true)
+        expect(r.message).not.toContain('evil')
+      }
+    }
+    const slide = await make('pptx', { files: { 'ppt/slides/_rels/slide1.xml.rels': `${XML}<Relationships xmlns="${PKG_REL}">${link('rId1', 'file:///C:/x.exe')}</Relationships>` } })
+    expect((await refusal(slide, 'pptx')).data[0]).toBe('Part: ppt/slides/_rels/slide1.xml.rels')
+  })
+})
+
+describe('finalizeTemplateOutput notes say only what was removed (L3)', () => {
+  it('names the document properties, not authors in general, and the names it left in kept content', async () => {
+    const plain = await finalizeTemplateOutput(await make('docx'), 'docx', 'T')
+    expect(plain.notes[0]).toContain('document properties')
+    expect(plain.notes[0]).not.toMatch(/\bauthor\b/i)
+    expect(plain.notes.join(' ')).not.toContain('remain in the copy')
+    const x = await finalizeTemplateOutput(await make('xlsx', { files: { 'xl/comments1.xml': '<comments><authors><author>Jane Template</author></authors></comments>' } }), 'xlsx', 'T')
+    expect(x.notes.join(' ')).toContain('Names that remain in the copy and were not removed: the author names of legacy comments in the workbook.')
+    const d = await finalizeTemplateOutput(await make('docx', { files: { 'word/header1.xml': hdr('<w:ins w:id="1" w:author="Bob Reviewer"><w:r><w:t>t</w:t></w:r></w:ins>') } }), 'docx', 'T')
+    expect(d.notes.join(' ')).toContain('the author names of tracked changes in kept Word parts')
+    expect(d.notes.join(' ')).not.toContain('Bob Reviewer')
+  })
+})

@@ -2714,7 +2714,7 @@ export const produceOutputTool = defineTool({
       const r = await ctx.outputs.produce(input, { agentId: caller.agentId, roleId: caller.roleId })
       return outputWriteText('Produced', r)
     } catch (e) {
-      return refused(e)
+      return refused(e, template ? TEMPLATE_REFUSAL_MAX : 300)
     }
   }
 })
@@ -2889,10 +2889,13 @@ export const SKILL_ASSIST_TOOL_DEFS: HarnessToolDef[] = [listSkillLibrary, readL
 /** A label line, then the lines between <<< and >>> fences, every line unfenced (shared/knowledgeIndex.ts fencedBlock). */
 const fenced = fencedBlock
 
-/** "REFUSED: <message>" from a store or validation throw; the message is data (one line, at most 300 characters). */
-function refused(e: unknown): string {
-  return `REFUSED: ${datum(e instanceof Error ? e.message : String(e), 300)}`
+/** "REFUSED: <message>" from a store or validation throw; the message is data (one line, at most `max` characters, 300 unless given). */
+function refused(e: unknown, max = 300): string {
+  return `REFUSED: ${datum(e instanceof Error ? e.message : String(e), max)}`
 }
+
+/** A template refusal is OrgAI's sentence plus up to four fenced details from the file (outputs/writers.ts refusalSentence). */
+const TEMPLATE_REFUSAL_MAX = 1500
 
 /** The note's writer for a list row: ` | by agent (<role>)` for agent notes, nothing for user notes. */
 function noteWriterSuffix(n: EngagementNote): string {

@@ -100,6 +100,16 @@ describe('docxFromTemplate', () => {
     for (const [n, data] of (await entries(res.buffer)).bytes) if (/\.(xml|rels)$/.test(n)) parseXml(data.toString('utf8'))
   })
 
+  it('validates a relationship part with xmlLite before pruning it (a DOCTYPE or entity in one refuses, nothing is spliced)', async () => {
+    const rels = (head: string): string =>
+      `${HEAD}${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/hyperlink" Target="https://old.example/n" TargetMode="External"/></Relationships>`
+    const ok = await docxFromTemplate(await wordDocx({ extra: { 'word/_rels/footnotes.xml.rels': rels('') } }), 'Plain text.')
+    expect(ok.buffer.length).toBeGreaterThan(0)
+    const bad = await refused(await wordDocx({ extra: { 'word/_rels/footnotes.xml.rels': rels('<!DOCTYPE r [<!ENTITY x "y">]>') } }), 'Plain text.')
+    expect(bad.message).toMatch(/could not be read safely/)
+    expect(bad.message).not.toContain('old.example')
+  })
+
   it('says what was kept, which styles were used and what was removed', async () => {
     const res = await docxFromTemplate(await wordDocx(), MD)
     const notes = res.notes.join('\n')

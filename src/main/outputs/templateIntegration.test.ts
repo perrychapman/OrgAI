@@ -35,7 +35,43 @@ async function withAuthor(buf: Buffer): Promise<Buffer> {
   return zip.generateAsync({ type: 'nodebuffer' })
 }
 
+/** Parts of the package that name a relationship id (an attribute in the relationships namespace) their own rels part does not have. */
+async function danglingRefs(buf: Buffer): Promise<string[]> {
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const z = await JSZip.loadAsync(buf)
+  const out: string[] = []
+  for (const [name, f] of Object.entries(z.files)) {
+    if (f.dir || /\.rels$/i.test(name) || !/\.xml$/i.test(name) || name === '[Content_Types].xml') continue
+    const text = await f.async('string')
+    const prefixes = [...text.matchAll(/xmlns:([\w.-]+)\s*=\s*"([^"]*)"/g)].filter((m) => m[2] === REL).map((m) => m[1] as string)
+    if (!prefixes.length) continue
+    const slash = name.lastIndexOf('/')
+    const rels = z.file(`${slash < 0 ? '' : name.slice(0, slash + 1)}_rels/${name.slice(slash + 1)}.rels`)
+    const ids = new Set(rels ? [...(await rels.async('string')).matchAll(/\bId="([^"]*)"/g)].map((m) => m[1] as string) : [])
+    for (const p of prefixes) for (const m of text.matchAll(new RegExp(`\\s${p}:[\\w.-]+\\s*=\\s*"([^"]*)"`, 'g'))) if (!ids.has(m[1] as string)) out.push(`${name} -> ${m[1]}`)
+  }
+  return out
+}
+
 describe('produce_output from a template, end to end', () => {
+  it('no output names a relationship id that its part no longer has (docx, xlsx, pptx), and the notes do not claim authors were removed', async () => {
+    const docx = await renderProducedWithNotes({ kind: 'docx', title: 'D', content: '# H\n\nBody', template: { bytes: await withAuthor(await wordDocx()), name: 't.docx' } }, noImages, 'D')
+    const pptx = await renderProducedWithNotes(
+      { kind: 'pptx', title: 'P', content: { slides: [{ layout: 'title', title: 'Deck' }] }, template: { bytes: await withAuthor(await buildRealDeck()), name: 't.pptx' } },
+      noImages,
+      'P'
+    )
+    const xlsx = await renderProducedWithNotes(
+      { kind: 'xlsx', title: 'B', content: { sheets: [{ name: 'Data', rows: [['x']] }] }, template: { bytes: await withAuthor(await makeBook({ 'docProps/custom.xml': '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>' })), name: 't.xlsx' } },
+      noImages,
+      'B'
+    )
+    for (const [kind, r] of [['docx', docx], ['pptx', pptx], ['xlsx', xlsx]] as const) {
+      expect(await danglingRefs(r.bytes), kind).toEqual([])
+      expect(r.notes.join(' '), kind).not.toMatch(/template's author/i)
+    }
+  })
+
   it('docx: template styles kept, body replaced, properties rewritten, template unchanged', async () => {
     const template = await withAuthor(await wordDocx())
     const before = sha(template)

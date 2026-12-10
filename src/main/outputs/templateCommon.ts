@@ -16,23 +16,33 @@
  * 3. Content types: the same families by content type (so a part under another name still refuses).
  * 4. Every `.rels` part, parsed with xmlLite under caps: a relationship of an active or linking type (OLE, package, control,
  *    external link, connection, query table, pivot, sub document, frame, VBA, slicer, mail merge, ...) refuses, and so does
- *    any `TargetMode="External"` relationship except an ordinary hyperlink and Word's attached template (stripped by
- *    finalizeTemplateOutput). A relationship part that is too large or not well formed refuses.
+ *    any `TargetMode="External"` relationship except a hyperlink to `http://`, `https://` or `mailto:` (any other hyperlink
+ *    target refuses: file:, a share, ...) and Word's attached template (stripped by finalizeTemplateOutput). Content that runs
+ *    or fetches on open refuses too: Word altChunk (`aFChunk`) relationships and web extensions / task panes (relationship
+ *    types and `webextensions/` parts). A relationship part that is too large or not well formed refuses.
  * 5. Sensitivity labels: `docMetadata/LabelInfo.xml`, or `MSIP_Label` in `docProps/custom.xml` or any `customXml/` item,
  *    refuse (OrgAI neither copies nor drops labels); a custom part too large to check refuses.
+ * 6. docx only: every `word/*.xml` part the builder keeps besides the main part (headers, footers, settings, styles,
+ *    numbering, notes) is read with xmlLite and a field code (`w:fldSimple@w:instr`, or `w:instrText` runs joined per
+ *    field) naming DDE, DDEAUTO, INCLUDEPICTURE, INCLUDETEXT, LINK or IMPORT refuses: the new file has no Mark of the Web, so
+ *    the field would run or fetch on open. A part too large or not well formed refuses.
  *
  * finalizeTemplateOutput (after the builder, which leaves docProps alone): rewrites `docProps/core.xml` (title = the
  * produce title, creator and lastModifiedBy "OrgAI", created and modified now, nothing else) and `docProps/app.xml`
  * (Application only: the counts, Company, Manager, HyperlinkBase and TitlesOfParts are not kept because they would not
  * be exact); removes custom properties, the thumbnail, custom XML items, digital signatures, comment authors and people
- * parts, printer settings and Word's `attachedTemplate` link, each with its relationships and content types; and says
- * what it removed. The template input buffer is never modified.
+ * parts, printer settings, threaded comments (with the person parts they name), Word's `attachedTemplate` link and the
+ * `w:mailMerge` settings, each with its relationships and content types; removes every attribute in a kept part
+ * (`r:id`, `r:embed`, ...) that pointed at a removed relationship (a pointer-only `p:custData` element goes whole); and
+ * says what it removed. Author names inside kept content (legacy workbook comment authors, tracked-change authors in
+ * kept Word parts) are not removed, and the notes say so when present. The template input buffer is never modified.
  */
 import JSZip from 'jszip'
 import { OUTPUT_FILE_MAX_BYTES } from '@shared/types'
 import { checkEditablePackage, type EditFormat } from './editDocument'
 import { EditRefusal, type TemplateResult } from './editCommon'
-import { parseXml } from './xmlLite'
+import { scanXml, type Node } from './editDocx'
+import { parseXml, type XmlEl } from './xmlLite'
 import { zipEntrySize } from './zipGuard'
 
 export const TEMPLATE_REFUSALS = {
@@ -45,8 +55,18 @@ export const TEMPLATE_REFUSALS = {
   relsUnreadable: 'A relationship part of the template is too large or could not be read, so OrgAI did not use the template.',
   label: 'The template carries a sensitivity label; OrgAI does not copy or drop labels, so it did not use this template. Ask the user for a copy without the label.',
   customTooLarge: 'The template has a custom property or custom XML part that is too large for OrgAI to check for a sensitivity label, so it did not use the template.',
-  tooManyParts: 'The template has too many relationship parts, so OrgAI did not use it.'
+  tooManyParts: 'The template has too many relationship parts, so OrgAI did not use it.',
+  webExtension: 'The template contains a web add-in (a web extension or task pane) that runs when the file is opened, so OrgAI does not copy it. Ask the user for a copy without it.',
+  linkTarget: 'The template has a hyperlink that does not point to a web or email address (http, https or mailto), so OrgAI does not copy it. Ask the user for a copy without that link.',
+  activeField: 'A part of the template that OrgAI keeps (a header, footer or setting) has a field that runs or fetches something when the file is opened (DDE, LINK, INCLUDEPICTURE, INCLUDETEXT or IMPORT), so OrgAI does not copy it. Ask the user for a copy without that field.',
+  keptPartUnreadable: 'A part of the template that OrgAI keeps (a header, footer or setting) is too large or could not be read to check for fields that run when the file is opened, so OrgAI did not use the template.'
 } as const
+
+const SAFE_LINK = /^(https?:\/\/|mailto:)/i
+/** Word field names that run a program or fetch another file when the document is opened. */
+const ACTIVE_FIELD = /\b(DDE|DDEAUTO|INCLUDEPICTURE|INCLUDETEXT|LINK|IMPORT)\b/i
+const KEPT_PART_MAX_BYTES = 8 * 1024 * 1024
+const KEPT_PARTS_MAX = 300
 
 const RELS_MAX_BYTES = 1024 * 1024
 const RELS_PARTS_MAX = 2000
@@ -60,18 +80,20 @@ const REFUSED_PARTS: Array<[RegExp, keyof typeof TEMPLATE_REFUSALS]> = [
   [/(^|\/)(embeddings|activeX|ctrlProps)\//i, 'embedded'],
   [/(^|\/)oleObject[^/]*$/i, 'embedded'],
   [/^xl\/(connections\.xml$|queryTables\/|pivotCache\/|pivotTables\/|macrosheets\/|dialogsheets\/)/i, 'connections'],
-  [/^customUI\//i, 'customUi']
+  [/^customUI\//i, 'customUi'],
+  [/(^|\/)webextensions\//i, 'webExtension']
 ]
 
 /** Content types of the same families (a part under another name still refuses). */
 const REFUSED_CONTENT_TYPE = /oleObject|activeX|externalLink|spreadsheetml\.connections|queryTable|pivotCache|pivotTable|macrosheet|dialogsheet|ms-office\.vbaProject/i
+const WEB_EXTENSION_CONTENT_TYPE = /webextension/i
 
 /** Relationship types (last segment) that refuse whatever their target. */
 const REFUSED_REL_TYPES = new Set(
   [
     'oleObject', 'package', 'control', 'activeXControlBinary', 'activeXControl', 'ctrlProp', 'externalLink', 'externalLinkPath', 'connections', 'queryTable',
     'pivotCacheDefinition', 'pivotCacheRecords', 'pivotTable', 'subDocument', 'frame', 'vbaProject', 'vbaProjectSignature', 'macrosheet', 'dialogsheet',
-    'slicer', 'slicerCache', 'timeline', 'timelineCache', 'mailMergeSource', 'customUI', 'extensibility'
+    'slicer', 'slicerCache', 'timeline', 'timelineCache', 'mailMergeSource', 'mailMergeHeaderSource', 'customUI', 'extensibility', 'aFChunk', 'webextension', 'webextensiontaskpanes'
   ].map((s) => s.toLowerCase())
 )
 
@@ -122,6 +144,71 @@ async function textOf(zip: JSZip, name: string): Promise<string> {
   return f.async('string')
 }
 
+/** The first field instruction in `el` (document order) that names an active field, or null. Complex fields are rebuilt from their instrText runs. */
+function activeFieldIn(root: XmlEl): string | null {
+  const open: Array<{ code: string; done: boolean }> = []
+  const test = (code: string): string | null => (ACTIVE_FIELD.test(code) ? code.trim() : null)
+  const stack: XmlEl[] = [root]
+  while (stack.length) {
+    const el = stack.pop() as XmlEl
+    let hit: string | null = null
+    if (el.name === 'fldSimple') {
+      const key = Object.keys(el.attrs).find((k) => k === 'instr' || k.endsWith(':instr'))
+      if (key) hit = test(el.attrs[key] ?? '')
+    } else if (el.name === 'fldChar') {
+      const key = Object.keys(el.attrs).find((k) => k === 'fldCharType' || k.endsWith(':fldCharType'))
+      const kind = key ? el.attrs[key] : ''
+      if (kind === 'begin') open.push({ code: '', done: false })
+      else if (kind === 'separate') {
+        const top = open[open.length - 1]
+        if (top && !top.done) {
+          top.done = true
+          hit = test(top.code)
+        }
+      } else if (kind === 'end') {
+        const top = open.pop()
+        if (top && !top.done) hit = test(top.code)
+      }
+    } else if (el.name === 'instrText') {
+      const top = open[open.length - 1]
+      if (top && !top.done) top.code += el.text
+      else hit = test(el.text)
+    }
+    if (hit !== null) return hit
+    for (let i = el.children.length - 1; i >= 0; i--) stack.push(el.children[i] as XmlEl)
+  }
+  for (const f of open) {
+    const hit = f.done ? null : test(f.code)
+    if (hit !== null) return hit
+  }
+  return null
+}
+
+/**
+ * The docx parts the template keeps besides document.xml (headers, footers, settings, styles, numbering, notes) are read
+ * for field codes that run or fetch when the file is opened. The new file has no Mark of the Web, so such a field must not
+ * be copied. Over the size cap, not well formed, or too many parts: refuse.
+ */
+async function checkKeptWordParts(zip: JSZip, buf: Buffer, names: string[]): Promise<void> {
+  const rootText = zip.file('_rels/.rels') ? await textOf(zip, '_rels/.rels') : ''
+  const mainRel = relItems(rootText).find((r) => !r.external && /\/officeDocument$/i.test(r.type))
+  const main = ((mainRel && resolveTarget('', mainRel.target)) || 'word/document.xml').toLowerCase()
+  // Dropped by the docx builder anyway (comments, people): not kept, so not read here.
+  const parts = names.filter((n) => /^word\/[^/]+\.xml$/i.test(n) && n.toLowerCase() !== main && !/^word\/(comments[^/]*|people)\.xml$/i.test(n))
+  if (parts.length > KEPT_PARTS_MAX) throw new EditRefusal(TEMPLATE_REFUSALS.keptPartUnreadable)
+  for (const name of parts) {
+    const size = zipEntrySize(buf, name)
+    if (size === null || size > KEPT_PART_MAX_BYTES) throw new EditRefusal(TEMPLATE_REFUSALS.keptPartUnreadable, [`Part: ${name.slice(0, DATUM_MAX)}`])
+    let hit: string | null
+    try {
+      hit = activeFieldIn(parseXml(await textOf(zip, name), { maxElements: 200_000 }))
+    } catch {
+      throw new EditRefusal(TEMPLATE_REFUSALS.keptPartUnreadable, [`Part: ${name.slice(0, DATUM_MAX)}`])
+    }
+    if (hit !== null) throw new EditRefusal(TEMPLATE_REFUSALS.activeField, [`Part: ${name.slice(0, DATUM_MAX)}`, `Field: ${hit.slice(0, DATUM_MAX)}`])
+  }
+}
+
 /** Throws EditRefusal when the template package is one OrgAI will not copy. */
 export async function checkTemplatePackage(buf: Buffer, format: EditFormat): Promise<void> {
   await checkEditablePackage(buf, format)
@@ -142,6 +229,7 @@ export async function checkTemplatePackage(buf: Buffer, format: EditFormat): Pro
   for (const c of ct.children) {
     const type = c.attrs.ContentType ?? ''
     if (REFUSED_CONTENT_TYPE.test(type)) throw new EditRefusal(TEMPLATE_REFUSALS.embedded, [`Content type: ${type.slice(0, DATUM_MAX)}`])
+    if (WEB_EXTENSION_CONTENT_TYPE.test(type)) throw new EditRefusal(TEMPLATE_REFUSALS.webExtension, [`Content type: ${type.slice(0, DATUM_MAX)}`])
   }
 
   // Every relationships part.
@@ -165,8 +253,12 @@ export async function checkTemplatePackage(buf: Buffer, format: EditFormat): Pro
       const shown = [`Part: ${name.slice(0, DATUM_MAX)}`, `Relationship type: ${r.type.slice(0, DATUM_MAX)}`]
       if (REFUSED_REL_TYPES.has(tail)) throw new EditRefusal(TEMPLATE_REFUSALS.activeRel, shown)
       if (r.external && tail !== 'hyperlink' && tail !== 'attachedtemplate') throw new EditRefusal(TEMPLATE_REFUSALS.externalRel, [...shown, `Target: ${r.target.slice(0, DATUM_MAX)}`])
+      // An external hyperlink (pptx hlinkClick / hlinkHover included) goes to the web or a mail address, never to a file or share.
+      if (r.external && tail === 'hyperlink' && !SAFE_LINK.test(r.target)) throw new EditRefusal(TEMPLATE_REFUSALS.linkTarget, [...shown, `Target: ${r.target.slice(0, DATUM_MAX)}`])
     }
   }
+
+  if (format === 'docx') await checkKeptWordParts(zip, buf, names)
 
   // Sensitivity labels.
   if (names.some((n) => /^docMetadata\/LabelInfo\.xml$/i.test(n))) throw new EditRefusal(TEMPLATE_REFUSALS.label)
@@ -200,6 +292,8 @@ const STRIPPED_PARTS: Array<[RegExp, string]> = [
   [/^ppt\/(commentAuthors|authors)\.xml$/i, 'comment authors'],
   [/^ppt\/(comments|authors)\//i, 'comment authors'],
   [/^xl\/persons\//i, 'comment authors'],
+  // Threaded comments name their authors by person id, so they go with the persons (and their text is the template's).
+  [/^xl\/threadedComments\//i, 'threaded comments'],
   [/(^|\/)printerSettings\/[^/]+$/i, 'printer settings']
 ]
 
@@ -215,7 +309,10 @@ const STRIPPED_REL_TYPES: Record<string, string> = {
   commentauthors: 'comment authors',
   authors: 'comment authors',
   printersettings: 'printer settings',
-  person: 'comment authors'
+  person: 'comment authors',
+  threadedcomment: 'threaded comments',
+  mailmergesource: 'the mail merge data source',
+  mailmergeheadersource: 'the mail merge data source'
 }
 
 /** What a relationship type strips as, or undefined ('origin' and 'signature' count only under digital-signature/). */
@@ -225,7 +322,47 @@ function strippedRelLabel(type: string): string | undefined {
   return STRIPPED_REL_TYPES[tail]
 }
 
-const isoNoMillis = (d: Date): string => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
+/** The part a `.rels` part belongs to (null for the package's own `_rels/.rels`). */
+function ownerOfRels(relsName: string): string | null {
+  const at = relsName.lastIndexOf('/_rels/')
+  if (at < 0 || !relsName.toLowerCase().endsWith('.rels')) return null
+  return `${relsName.slice(0, at)}/${relsName.slice(at + 7, -5)}`
+}
+
+const REL_NAMESPACE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const ATTRIBUTE = /(\s+)([^\s=/<>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+/** Elements that are only a pointer to a removed part, so they go whole (the pointer is a required attribute). */
+const POINTER_ELEMENTS = new Set(['custData'])
+
+/** `text` without the attributes in the relationships namespace (r:id, r:embed, r:link, ...) whose value is one of `ids`. */
+function dropDanglingRefs(text: string, ids: Set<string>): string {
+  const prefixes = new Set<string>()
+  for (const m of text.matchAll(/xmlns:([A-Za-z_][\w.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if ((m[2] ?? m[3]) === REL_NAMESPACE) prefixes.add(m[1] as string)
+  if (!prefixes.size) return text
+  const edits: Array<[number, number, string]> = []
+  const stack = [scanXml(text)]
+  while (stack.length) {
+    const n = stack.pop() as Node
+    for (const k of n.kids) stack.push(k)
+    const tag = text.slice(n.start, n.openEnd)
+    let hit = false
+    const next = tag.replace(ATTRIBUTE, (all: string, _sp: string, name: string, dq?: string, sq?: string) => {
+      const colon = name.indexOf(':')
+      if (colon > 0 && prefixes.has(name.slice(0, colon)) && ids.has(dq ?? sq ?? '')) {
+        hit = true
+        return ''
+      }
+      return all
+    })
+    if (!hit) continue
+    edits.push(n.selfClose && POINTER_ELEMENTS.has(n.name) ? [n.start, n.end, ''] : [n.start, n.openEnd, next])
+  }
+  let out = text
+  for (const [a, b, s] of edits.sort((x, y) => y[0] - x[0])) out = out.slice(0, a) + s + out.slice(b)
+  return out
+}
+
+const isoNoMillis =(d: Date): string => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /**
  * The template-built file with the template's identity removed. `title` is the produce_output title. Never changes `buf`.
@@ -236,6 +373,8 @@ export async function finalizeTemplateOutput(buf: Buffer, format: EditFormat, ti
   const zip = await JSZip.loadAsync(buf)
   const removed = new Set<string>()
   const dropped = new Set<string>()
+  /** Owner part -> ids of the relationships removed from its rels part (references to them are removed from the part). */
+  const goneIds = new Map<string, Set<string>>()
   const all = Object.keys(zip.files).filter((n) => !zip.files[n]!.dir)
 
   // 1. Which parts go: by name, and by the root relationships that name them.
@@ -263,12 +402,14 @@ export async function finalizeTemplateOutput(buf: Buffer, format: EditFormat, ti
     const text = await textOf(zip, name)
     const dir = relsDir(name)
     let next = text
+    const owner = ownerOfRels(name)
     for (const r of relItems(text)) {
       const target = r.external ? null : resolveTarget(dir, r.target)
       const byType = strippedRelLabel(r.type)
       if ((target !== null && dropped.has(target)) || byType !== undefined) {
         next = next.replace(r.raw, '')
         removed.add(byType ?? labelForPart(target ?? ''))
+        if (owner && r.id) goneIds.set(owner, (goneIds.get(owner) ?? new Set<string>()).add(r.id))
       }
     }
     if (next !== text) zip.file(name, next)
@@ -293,6 +434,24 @@ export async function finalizeTemplateOutput(buf: Buffer, format: EditFormat, ti
       zip.file(name, t)
       removed.add("Word's attached template link")
     }
+  }
+  // Word's mail merge settings (data source, query, header source): a merge that runs when the file is opened. The relationships
+  // of its data source go by type above.
+  for (const name of all) {
+    if (!/^word\/settings\.xml$/i.test(name) || dropped.has(name)) continue
+    const s = await textOf(zip, name)
+    const hit = scanXml(s).kids.find((k) => k.name === 'mailMerge')
+    if (hit) {
+      zip.file(name, s.slice(0, hit.start) + s.slice(hit.end))
+      removed.add('the mail merge settings')
+    }
+  }
+  // 3b. What stays must not point at a relationship that is gone (printer settings in a sheet's pageSetup, a custom data list).
+  for (const [owner, ids] of goneIds) {
+    if (dropped.has(owner) || !zip.file(owner) || !/\.xml$/i.test(owner)) continue
+    const text = await textOf(zip, owner)
+    const next = dropDanglingRefs(text, ids)
+    if (next !== text) zip.file(owner, next)
   }
   for (const name of dropped) zip.remove(name)
 
@@ -319,9 +478,30 @@ export async function finalizeTemplateOutput(buf: Buffer, format: EditFormat, ti
 
   const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   if (out.length > OUTPUT_FILE_MAX_BYTES) throw new EditRefusal('The file built from the template would be larger than 50 MB, so nothing was written.')
-  const notes = ["The template's author, company, custom properties and other document properties were not copied; the file's properties are OrgAI's."]
+  const notes = ["The template's document properties (title, subject, keywords, creator, last modified by, company, manager and custom properties) were not copied; the file's properties are OrgAI's."]
   if (removed.size) notes.push(`Removed from the template copy: ${[...removed].sort().join(', ')}.`)
+  const left = await namesLeftBehind(zip)
+  if (left.length) notes.push(`Names that remain in the copy and were not removed: ${left.join(', ')}.`)
   return { buffer: out, notes }
+}
+
+/** Author names that stay in kept parts (OrgAI does not edit these): legacy workbook comments and tracked changes in Word parts. */
+async function namesLeftBehind(zip: JSZip): Promise<string[]> {
+  const out: string[] = []
+  let legacy = false
+  let tracked = false
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name]!.dir) continue
+    const isComments = /^xl\/comments[^/]*\.xml$/i.test(name)
+    const isWord = /^word\/[^/]+\.xml$/i.test(name)
+    if (!isComments && !isWord) continue
+    const text = await zip.file(name)!.async('string')
+    if (isComments && /<(?:[A-Za-z0-9]+:)?author\b/.test(text)) legacy = true
+    if (isWord && /\s[A-Za-z0-9]+:author\s*=/.test(text)) tracked = true
+  }
+  if (legacy) out.push('the author names of legacy comments in the workbook')
+  if (tracked) out.push('the author names of tracked changes in kept Word parts (headers, footers, notes)')
+  return out
 }
 
 function labelForPart(part: string): string {
