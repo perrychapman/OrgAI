@@ -277,8 +277,9 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await waits('the sender shows a talk mark (office-mark data-mark=talk)', () => !!document.querySelector('[data-testid=office-mark][data-mark=talk][data-agent-id=root]'), undefined, 40_000)
   const endpoints = await scene().evaluate(el => ['root', 'office-a'].map(id => el.querySelector(`button[data-office-agent-id="${id}"]`)?.dataset.officeRoom ?? null))
   check(!!endpoints[0] && !!endpoints[1] && endpoints[0] !== endpoints[1], 'the message crosses rooms (the lobby and a department)', JSON.stringify(endpoints))
-  await waits('the recipient shows a bubble (data-office-bubble-for)', () => !!document.querySelector('[data-testid=office-bubble][data-office-bubble-for=office-a]'), undefined, 20_000)
-  const geometry = await page.evaluate(() => {
+  // Measured in the same page function that first sees the bubble: a separate wait then evaluate can lose the bubble in between on a
+  // starved runner (windows-latest saw it for one frame). The readable-time check below still reads the recorder, so it can still fail.
+  const measureBubble = () => {
     const bubble = document.querySelector('[data-testid=office-bubble][data-office-bubble-for=office-a]')
     const person = document.querySelector('button[data-office-worker-id=office-a]')
     if (!bubble || !person) return null
@@ -289,7 +290,9 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
       width: b.width, above: b.bottom <= p.top + 1, below: b.top >= p.bottom - 1, covers: b.left <= centre + 1 && b.right >= centre - 1,
       exchange: [...document.querySelectorAll('[data-office-exchange=true]')].map(el => el.dataset.officeWorkerId), sameRoom: !!person.closest('.office-world')
     }
-  })
+  }
+  let geometry = null
+  try { geometry = await (await page.waitForFunction(measureBubble, undefined, { timeout: 20_000, polling: 'raf' })).jsonValue(); check(true, 'the recipient shows a bubble (data-office-bubble-for)') } catch (error) { check(false, 'the recipient shows a bubble (data-office-bubble-for)', String(error.message).split('\n')[0]) }
   check(!!geometry && geometry.text === `Orchestrator: ${FIRST}` && geometry.from === 'root', 'the bubble reads `{Sender}: {text}`', JSON.stringify(geometry))
   check(!!geometry && geometry.aria === 'true' && geometry.events === 'none' && geometry.width <= 202, 'the bubble is aria-hidden, ignores the pointer and is at most 200 px wide', JSON.stringify(geometry))
   check(!!geometry && geometry.covers && (geometry.placement === 'above' ? geometry.above : geometry.below), 'the bubble sits at the recipient (above, or below when there is no room) and its tail covers the person', JSON.stringify(geometry))
