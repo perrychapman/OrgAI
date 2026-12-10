@@ -9,6 +9,12 @@
  * Cells written by OrgAI: numbers as `<v>`, booleans as `t="b"`, text as inline strings (`t="inlineStr"`, so the shared
  * string table stays byte for byte; Excel turns them into shared strings the next time it saves), formulas as `<f>` with
  * no cached `<v>`. An overwritten cell keeps its `s` and loses its other attributes and children. A string is ALWAYS text.
+ *
+ * Per-cell checks do not scan the sheet's lists: merges, array formulas and data tables sit in a RangeIndex (one sorted
+ * list per row, a binary search per lookup; tall ranges in a short scanned list), `cols` is sorted once and bisected. A sheet
+ * whose merges (or arrays, data tables, `col` spans) overlap, or that has more of them than the index bounds, refuses with a
+ * sentence the first time it is checked (security review M4). Template mode (xlsxTemplate.ts) can also remove hyperlinks
+ * and top-level elements by splice (`removeHyperlinksIn`, `removeTop`).
  */
 import type { DocumentEditCell } from '@shared/types'
 import { EditRefusal } from './editCommon'
@@ -112,6 +118,70 @@ function posOf(ref: string | undefined): Pos | null {
 
 const keyOf = (row: number, col: number): number => row * (MAX_COL + 1) + col
 
+const OVERLAP = 'A sheet of this workbook has merged cells, array formulas, data tables or column settings that overlap, which Excel does not allow, so OrgAI cannot check a change against them; nothing was changed.'
+const TOO_MANY = 'A sheet of this workbook has more merged cells, array formulas or data tables than OrgAI can check quickly; nothing was changed.'
+/** A range taller than this is kept in a short list scanned in full; every other range is indexed row by row. */
+const TALL_ROWS = 256
+/** At most this many tall ranges per index (each is scanned per write). */
+const TALL_MAX = 2_000
+/** At most this many (row, range) entries per index (a sheet of 50,000 two-row merges uses 100,000). */
+const INDEX_ENTRIES_MAX = 2_000_000
+
+/**
+ * Point lookup over the ranges of one kind (merges, array formulas, data tables) without scanning them per cell: each
+ * short range is listed under every row it covers, sorted by its first column, so a lookup is a binary search over one
+ * row's list. Ranges of one kind do not overlap in a valid file (Excel repairs one that does), so an overlap inside the
+ * index refuses the sheet instead of giving a wrong answer; tall ranges (rare) are scanned in full, at most TALL_MAX.
+ */
+class RangeIndex {
+  private readonly byRow = new Map<number, Rng[]>()
+  private readonly tall: Rng[] = []
+
+  constructor(ranges: readonly Rng[]) {
+    let entries = 0
+    for (const r of ranges) {
+      const h = r.br.row - r.tl.row + 1
+      if (h > TALL_ROWS) {
+        this.tall.push(r)
+        if (this.tall.length > TALL_MAX) throw new EditRefusal(TOO_MANY)
+        continue
+      }
+      entries += h
+      if (entries > INDEX_ENTRIES_MAX) throw new EditRefusal(TOO_MANY)
+      for (let row = r.tl.row; row <= r.br.row; row++) {
+        const list = this.byRow.get(row)
+        if (list) list.push(r)
+        else this.byRow.set(row, [r])
+      }
+    }
+    for (const list of this.byRow.values()) {
+      if (list.length < 2) continue
+      list.sort((a, b) => a.tl.col - b.tl.col)
+      for (let i = 1; i < list.length; i++) if (list[i - 1].br.col >= list[i].tl.col) throw new EditRefusal(OVERLAP)
+    }
+  }
+
+  /** The first range holding (row, col) that `accept` takes, or undefined. */
+  find(row: number, col: number, accept: (r: Rng) => boolean = () => true): Rng | undefined {
+    const list = this.byRow.get(row)
+    if (list) {
+      let lo = 0
+      let hi = list.length - 1
+      let at = -1
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1
+        if (list[mid].tl.col <= col) {
+          at = mid
+          lo = mid + 1
+        } else hi = mid - 1
+      }
+      if (at >= 0 && list[at].br.col >= col && accept(list[at])) return list[at]
+    }
+    for (const r of this.tall) if (inRange(r, row, col) && accept(r)) return r
+    return undefined
+  }
+}
+
 /** `s` without characters XML cannot hold (counted in `stripped`). */
 export function stripBad(s: string, stripped: { n: number }): string {
   const t = s.replace(XML_BAD, '').replace(LONE_SURROGATE, '�')
@@ -134,12 +204,14 @@ export class SheetDoc {
   private readonly sheetData: Node
   private readonly tops: Node[]
   private implicit = false
-  private arrays: Rng[] | null = null
-  private dataTables: Rng[] = []
+  private arrays: RangeIndex | null = null
+  private dataTables: RangeIndex | null = null
+  private mergeIndex: RangeIndex | null = null
   private sharedAnchors: Map<number, Rng> | null = null
   private cols: ColState[] | null = null
   private colsNode: Node | undefined
   private colsDirty = false
+  private readonly topEdits: Splice[] = []
   private box: { r1: number; r2: number; c1: number; c2: number } | null = null
 
   private constructor(readonly text: string) {
@@ -284,14 +356,33 @@ export class SheetDoc {
         if (Number.isInteger(s) && s > 0) return s
       }
     }
-    for (const c of this.colStates()) {
-      if (col >= c.min && col <= c.max) {
-        const s = Number(attrVal(c.attrs, 'style'))
-        if (Number.isInteger(s) && s > 0) return s
-        break
-      }
+    const c = this.colAt(col)
+    if (c) {
+      const s = Number(attrVal(c.attrs, 'style'))
+      if (Number.isInteger(s) && s > 0) return s
     }
     return undefined
+  }
+
+  /** Index of the `col` span covering `col` (the spans are sorted and do not overlap), or -1; a binary search, not a scan per cell. */
+  private colIndex(col: number): number {
+    const cols = this.colStates()
+    let lo = 0
+    let hi = cols.length - 1
+    let at = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (cols[mid].min <= col) {
+        at = mid
+        lo = mid + 1
+      } else hi = mid - 1
+    }
+    return at >= 0 && cols[at].max >= col ? at : -1
+  }
+
+  private colAt(col: number): ColState | undefined {
+    const i = this.colIndex(col)
+    return i < 0 ? undefined : this.cols![i]
   }
 
   /** True when the worksheet has this top-level element (`autoFilter`, `hyperlinks`, `conditionalFormatting`...). */
@@ -301,13 +392,10 @@ export class SheetDoc {
 
   /** The width of the column (from the `col` span covering it) and whether it was set by hand, or undefined. */
   columnWidth(col: number): number | undefined {
-    for (const c of this.colStates()) {
-      if (col >= c.min && col <= c.max) {
-        const w = Number(attrVal(c.attrs, 'width'))
-        return Number.isFinite(w) && attrVal(c.attrs, 'width') !== undefined ? w : undefined
-      }
-    }
-    return undefined
+    const c = this.colAt(col)
+    if (!c) return undefined
+    const w = Number(attrVal(c.attrs, 'width'))
+    return Number.isFinite(w) && attrVal(c.attrs, 'width') !== undefined ? w : undefined
   }
 
   private colStates(): ColState[] {
@@ -323,6 +411,9 @@ export class SheetDoc {
         if (Number.isInteger(min) && Number.isInteger(max) && min >= 1 && max >= min) out.push({ min, max, attrs, raw: this.text.slice(k.start, k.end) })
       }
     }
+    // Excel writes the spans in column order without overlap; sort so a lookup can bisect (a stable sort keeps a sorted file as it is).
+    out.sort((a, b) => a.min - b.min)
+    for (let i = 1; i < out.length; i++) if (out[i - 1].max >= out[i].min) throw new EditRefusal(OVERLAP)
     this.cols = out
     return out
   }
@@ -331,8 +422,9 @@ export class SheetDoc {
 
   private ensureGuards(): void {
     if (this.arrays) return
-    this.arrays = []
-    this.sharedAnchors = new Map()
+    const arrays: Rng[] = []
+    const dataTables: Rng[] = []
+    const shared = new Map<number, Rng>()
     for (const rs of this.rows.values()) {
       for (const c of rs.cells) {
         if (!F_SPECIAL_RE.test(c.raw)) continue
@@ -340,22 +432,25 @@ export class SheetDoc {
         if (!f) continue
         const t = attrVal(f.attrs, 't')
         const ref = parseFileRange(attrVal(f.attrs, 'ref'))
-        if (t === 'array' && ref) this.arrays.push(ref)
-        else if (t === 'dataTable' && ref) this.dataTables.push(ref)
-        else if (t === 'shared' && f.hasText) this.sharedAnchors.set(keyOf(rs.r, c.col), ref ?? { tl: { row: rs.r, col: c.col }, br: { row: rs.r, col: c.col } })
+        if (t === 'array' && ref) arrays.push(ref)
+        else if (t === 'dataTable' && ref) dataTables.push(ref)
+        else if (t === 'shared' && f.hasText) shared.set(keyOf(rs.r, c.col), ref ?? { tl: { row: rs.r, col: c.col }, br: { row: rs.r, col: c.col } })
       }
     }
+    this.sharedAnchors = shared
+    this.dataTables = new RangeIndex(dataTables)
+    this.arrays = new RangeIndex(arrays)
   }
 
   /** Why a value may not be written at row, col (merged non-anchor, array formula, data table, shared formula anchor, dynamic array), or null. */
   writeProblem(row: number, col: number): WriteProblem | null {
-    for (const m of this.merges) {
-      if (inRange(m, row, col) && !(m.tl.row === row && m.tl.col === col)) return { kind: 'merged', anchor: addr(m.tl) }
-    }
+    if (!this.mergeIndex) this.mergeIndex = new RangeIndex(this.merges)
+    const m = this.mergeIndex.find(row, col, (r) => !(r.tl.row === row && r.tl.col === col))
+    if (m) return { kind: 'merged', anchor: addr(m.tl) }
     this.ensureGuards()
-    const arr = this.arrays!.find((a) => inRange(a, row, col))
+    const arr = this.arrays!.find(row, col)
     if (arr) return { kind: 'array', ref: arr }
-    const dt = this.dataTables.find((a) => inRange(a, row, col))
+    const dt = this.dataTables!.find(row, col)
     if (dt) return { kind: 'dataTable', ref: dt }
     const sh = this.sharedAnchors!.get(keyOf(row, col))
     if (sh) return { kind: 'shared', ref: sh }
@@ -480,6 +575,50 @@ export class SheetDoc {
     this.touch(row, col)
   }
 
+  // ---------- template mode: removing what is attached to cells that were cleared ----------
+
+  /** The relationship id (`r:id`) a top-level element such as `legacyDrawing` names, or undefined. */
+  topRid(name: string): string | undefined {
+    const n = this.tops.find((k) => k.name === name)
+    if (!n) return undefined
+    for (const a of attrsOf(this.text, n)) if (a.name === 'r:id' || a.name.endsWith(':id')) return attrVal([a], a.name)
+    return undefined
+  }
+
+  /** Remove a top-level element (its text goes at `render`); false when there is none. */
+  removeTop(name: string): boolean {
+    const n = this.tops.find((k) => k.name === name)
+    if (!n) return false
+    this.topEdits.push({ start: n.start, end: n.end, text: '' })
+    this.dirty = true
+    return true
+  }
+
+  /**
+   * Remove every `hyperlink` whose `ref` touches `region` (and the whole `hyperlinks` element when none is left). Returns
+   * the relationship ids of the removed ones (external targets live in the sheet's rels; the caller drops those that
+   * nothing uses any more) and how many went.
+   */
+  removeHyperlinksIn(region: Rng): { removed: number; rids: string[] } {
+    const hl = this.tops.find((k) => k.name === 'hyperlinks')
+    if (!hl || hl.selfClose) return { removed: 0, rids: [] }
+    const kids = kidsOf(this.text, hl).filter((k) => k.name === 'hyperlink')
+    const gone: Node[] = []
+    const rids: string[] = []
+    for (const k of kids) {
+      const a = attrsOf(this.text, k)
+      const ref = parseFileRange(attrVal(a, 'ref'))
+      if (!ref || ref.br.row < region.tl.row || ref.tl.row > region.br.row || ref.br.col < region.tl.col || ref.tl.col > region.br.col) continue
+      gone.push(k)
+      for (const x of a) if (x.name === 'r:id' || x.name.endsWith(':id')) rids.push(attrVal([x], x.name) ?? '')
+    }
+    if (!gone.length) return { removed: 0, rids: [] }
+    if (gone.length === kids.length && kidsOf(this.text, hl).length === kids.length) this.topEdits.push({ start: hl.start, end: hl.end, text: '' })
+    else for (const k of gone) this.topEdits.push({ start: k.start, end: k.end, text: '' })
+    this.dirty = true
+    return { removed: gone.length, rids: rids.filter(Boolean) }
+  }
+
   /** Set a column's width: a `col` span is split when it covers more than this column; its style is kept. */
   setColumnWidth(col: number, width: number): void {
     const cols = this.colStates()
@@ -492,7 +631,7 @@ export class SheetDoc {
       }
       return { min, max, attrs: a, raw: null }
     }
-    const i = cols.findIndex((c) => col >= c.min && col <= c.max)
+    const i = this.colIndex(col)
     if (i >= 0) {
       const c = cols[i]
       const pieces: ColState[] = []
@@ -523,7 +662,7 @@ export class SheetDoc {
   render(): string {
     if (!this.dirty) return this.text
     const { text, sheetData } = this
-    const out: Splice[] = []
+    const out: Splice[] = [...this.topEdits]
     const rowsText = this.rowNumbers().map((r) => this.rowText(this.rows.get(r)!)).join('')
     const sdq = qname(sheetData)
     const open = sheetData.selfClose ? text.slice(sheetData.start, sheetData.openEnd - 2).replace(/\s+$/, '') + '>' : text.slice(sheetData.start, sheetData.openEnd)

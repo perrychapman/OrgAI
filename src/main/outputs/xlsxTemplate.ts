@@ -36,6 +36,29 @@
  * Notes list what was kept, filled, added and cleared. A chart sheet cannot be filled. Full recalculation on open is
  * requested and the calculation chain dropped (values changed).
  *
+ * ## Old data must not travel with the result (security review M1)
+ * Clearing a cell leaves copies of its old content elsewhere in the package. In template mode only (edit_document keeps
+ * `xl/sharedStrings.xml` and every other untouched part byte for byte) the filled result is therefore cleaned after the fill:
+ * - shared strings: every `<si>` that no cell of any worksheet part refers to becomes `<si><t/></si>` (the indexes stay, so
+ *   no cell changes; nothing else in the part changes);
+ * - charts with a series that reads a filled sheet (or a name, which cannot be resolved here) lose their stored values
+ *   (`numCache`, `strCache`, `multiLvlStrCache`, and the `lvl` of a chartEx data dimension); Excel rebuilds them;
+ * - legacy comments in the data area (every cell below the header in the data columns, the area the fill owns) are removed
+ *   with their VML note shape when exactly one shape names the cell; a comment whose shape cannot be found exactly keeps its
+ *   place but loses its text; a comments part left empty, its relationship and the legacy drawing go with it. A threaded
+ *   comment in that area refuses (OrgAI cannot remove it exactly);
+ * - hyperlinks in the data area are removed, with the sheet relationships only they used (external URLs);
+ * - a pivot cache built on a filled sheet refuses (its stored records are a copy of the old rows).
+ * Not cleaned, and said in the notes: the other sheets of the template (hidden and very hidden too), the formulas and stored
+ * results on them, defined names, conditional formats, validations and filter criteria, and anything outside the data area.
+ *
+ * ## Formulas that fetch or run code (security review M2)
+ * Full recalculation is forced, so a kept formula runs when the file opens. After the fill, a template whose remaining
+ * formulas (cells, defined names, validations, conditional formats, table formulas, on any sheet) call WEBSERVICE,
+ * FILTERXML, RTD, CALL, REGISTER, REGISTER.ID, IMPORT*, CUBE* and the other functions below, name an add-in function
+ * (`_xll.`), or use the DDE operator `|` refuses. A case-insensitive scan outside string literals and quoted names; editFormula.ts's
+ * allowlist is for formulas an agent writes, this is the same idea for formulas a template already has.
+ *
  * Not verified: real Excel templates and Excel or LibreOffice opening the result; all fixtures are hand built with jszip.
  */
 import JSZip from 'jszip'
@@ -50,11 +73,13 @@ import {
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { EditRefusal, type TemplateResult } from './editCommon'
 import { PREVIEW_MAX_ENTRY_BYTES, XLSX_PREVIEW_MAX_XML_BYTES } from './preview'
-import { Book, type SheetInfo, type TableInfo } from './xlsxBook'
-import { Pkg } from './xlsxPkg'
-import { MAX_ROW, colLetters, rangeText, type Rng } from './xlsxRef'
+import { Book, mentionPatterns, type SheetInfo, type TableInfo } from './xlsxBook'
+import { Pkg, XML_LIMITS, dirOf, parseRels, relsOf, removeRelationship } from './xlsxPkg'
+import { MAX_ROW, colLetters, inRange, parseCellRef, rangeText, type Rng } from './xlsxRef'
 import { stripBad, type SheetDoc, type WriteProblem } from './xlsxSheet'
 import type { StyleBook } from './xlsxStyles'
+import { attrVal, attrsOf, applySplices, kidsOf, rootOf, type Node, type Splice } from './xlsxXml'
+import { parseXml, type XmlEl } from './xmlLite'
 import { sanitizeSheetNames } from './writers'
 import { zipInfo, zipMaxSize, zipSumSizes, zipVerifyEntries } from './zipGuard'
 
@@ -172,6 +197,311 @@ interface Totals {
   stripped: { n: number }
 }
 
+// ---------- old data must not travel with the result (M1) ----------
+
+const sentence = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
+
+/** A shape of a legacy VML drawing that holds a cell note: its span in the text and the 0-based row and column it sits on. */
+interface NoteShape {
+  start: number
+  end: number
+  row: number
+  col: number
+}
+
+/** The cell-note shapes of a VML part, found with two linear passes (no backtracking over a hostile file). */
+function noteShapes(text: string): { shapes: NoteShape[]; total: number } {
+  const events: Array<{ at: number; end: number; close: boolean; selfClose: boolean }> = []
+  for (const m of text.matchAll(/<(?:[\w.-]+:)?shape\b[^>]*>/g)) events.push({ at: m.index, end: m.index + m[0].length, close: false, selfClose: m[0].endsWith('/>') })
+  for (const m of text.matchAll(/<\/(?:[\w.-]+:)?shape\s*>/g)) events.push({ at: m.index, end: m.index + m[0].length, close: true, selfClose: false })
+  events.sort((a, b) => a.at - b.at)
+  const shapes: NoteShape[] = []
+  let total = 0
+  let open: { at: number; end: number } | null = null
+  for (const e of events) {
+    if (!e.close) {
+      total++
+      open = e.selfClose ? null : { at: e.at, end: e.end }
+      continue
+    }
+    if (!open) continue
+    const body = text.slice(open.end, e.at)
+    if (/ObjectType\s*=\s*["']Note["']/i.test(body)) {
+      const row = /<(?:[\w.-]+:)?Row>\s*(\d{1,7})\s*<\/(?:[\w.-]+:)?Row>/i.exec(body)
+      const col = /<(?:[\w.-]+:)?Column>\s*(\d{1,5})\s*<\/(?:[\w.-]+:)?Column>/i.exec(body)
+      if (row && col) shapes.push({ start: open.at, end: e.end, row: Number(row[1]), col: Number(col[1]) })
+    }
+    open = null
+  }
+  return { shapes, total }
+}
+
+/** Part names (other than `except`'s own rels) whose relationships point at `part`. */
+async function referrersOf(pkg: Pkg, part: string, exceptRels: string): Promise<string[]> {
+  const out: string[] = []
+  for (const name of pkg.names()) {
+    if (!name.endsWith('.rels') || name === exceptRels) continue
+    const owner = name === '_rels/.rels' ? '' : name.replace(/_rels\/([^/]+)\.rels$/, '$1')
+    if (parseRels(await pkg.need(name), dirOf(owner)).some((r) => r.part === part)) out.push(owner)
+  }
+  return out
+}
+
+/**
+ * After a template sheet was filled: remove the comments and hyperlinks attached to cells of its data area (`region`), which
+ * describe the old data. Exact or not at all: a part another part also uses refuses, a threaded comment there refuses.
+ */
+async function scrubSheet(book: Book, info: SheetInfo, doc: SheetDoc, region: Rng, at: string, notes: string[]): Promise<number> {
+  const pkg = book.pkg
+  const sheetPart = info.part as string
+  const relsPart = relsOf(sheetPart)
+  const relsText0 = pkg.has(relsPart) ? await pkg.need(relsPart) : null
+  let relsText = relsText0
+  const rels = relsText0 ? parseRels(relsText0, dirOf(sheetPart)) : []
+  const dropRel = (id: string): void => {
+    if (relsText !== null) relsText = removeRelationship(relsText, id)
+  }
+
+  // Threaded comments keep their text in a part of their own: OrgAI cannot take one out exactly.
+  for (const r of rels.filter((x) => x.kind === 'threadedComment' && x.part && pkg.has(x.part))) {
+    const text = await pkg.need(r.part as string)
+    for (const k of kidsOf(text, rootOf(text))) {
+      if (k.name !== 'threadedComment') continue
+      const p = parseCellRef(attrVal(attrsOf(text, k), 'ref'))
+      if (p && inRange(region, p.row, p.col)) refuse(`${at}: the template sheet "${info.name}" has a threaded comment in its data area, which OrgAI cannot remove exactly and which would carry the old data into the result. Use a template without it.`)
+    }
+  }
+
+  // Legacy comments and their note shapes.
+  const lrid = doc.topRid('legacyDrawing')
+  const vmlRel = lrid ? rels.find((r) => r.id === lrid && r.part && pkg.has(r.part)) : undefined
+  const vmlText = vmlRel ? await pkg.read(vmlRel.part as string) : null
+  const vml = vmlText !== null ? noteShapes(vmlText) : { shapes: [], total: 0 }
+  const goneShapes: NoteShape[] = []
+  let removed = 0
+  let emptied = 0
+  for (const cr of rels.filter((x) => x.kind === 'comments' && x.part && pkg.has(x.part))) {
+    const part = cr.part as string
+    const text = await pkg.need(part)
+    const list = kidsOf(text, rootOf(text)).find((k) => k.name === 'commentList')
+    const items = list && !list.selfClose ? kidsOf(text, list).filter((k) => k.name === 'comment') : []
+    const edits: Splice[] = []
+    let removedHere = 0
+    for (const k of items) {
+      const p = parseCellRef(attrVal(attrsOf(text, k), 'ref'))
+      if (!p || !inRange(region, p.row, p.col)) continue
+      const shape = vml.shapes.filter((s) => s.row === p.row - 1 && s.col === p.col - 1)
+      if (vmlRel && shape.length !== 1) {
+        // Its note shape cannot be named exactly: keep the comment where it is, without its text.
+        const px = k.prefix ? `${k.prefix}:` : ''
+        if (!k.selfClose) edits.push({ start: k.openEnd, end: k.closeStart, text: `<${px}text><${px}t/></${px}text>` })
+        emptied++
+        continue
+      }
+      edits.push({ start: k.start, end: k.end, text: '' })
+      if (shape.length === 1) goneShapes.push(shape[0])
+      removedHere++
+      removed++
+    }
+    if (!edits.length) continue
+    if (removedHere === items.length) {
+      if ((await referrersOf(pkg, part, relsPart)).length) refuse(`${at}: the comments of the template sheet "${info.name}" are also used by another part, so OrgAI cannot remove them. Use a template without it.`)
+      await book.dropPart(part)
+      dropRel(cr.id)
+    } else pkg.set(part, applySplices(text, edits))
+  }
+  if (vmlRel && vmlText !== null && goneShapes.length) {
+    const part = vmlRel.part as string
+    const next = applySplices(vmlText, goneShapes.map((s) => ({ start: s.start, end: s.end, text: '' })))
+    if (noteShapes(next).total === 0) {
+      if ((await referrersOf(pkg, part, relsPart)).length) refuse(`${at}: the comment drawing of the template sheet "${info.name}" is also used by another part, so OrgAI cannot remove it. Use a template without it.`)
+      await book.dropPart(part)
+      dropRel(vmlRel.id)
+      doc.removeTop('legacyDrawing')
+    } else pkg.set(part, next)
+  }
+  if (removed) notes.push(`Removed ${sentence(removed, 'comment', 'comments')} from the data area of "${info.name}" (they described the old data).`)
+  if (emptied) notes.push(`${sentence(emptied, 'comment', 'comments')} in the data area of "${info.name}" could not be removed exactly and ${emptied === 1 ? 'was' : 'were'} emptied of text; the empty note${emptied === 1 ? ' stays' : 's stay'}.`)
+
+  // Hyperlinks, and the relationships only they used.
+  const links = doc.removeHyperlinksIn(region)
+  if (links.removed) {
+    notes.push(`Removed ${sentence(links.removed, 'hyperlink', 'hyperlinks')} from the data area of "${info.name}" (they pointed from the old data).`)
+    const after = doc.render()
+    for (const id of new Set(links.rids)) if (!after.includes(`"${id}"`) && rels.some((r) => r.id === id)) dropRel(id)
+  }
+  if (relsText !== null && relsText !== relsText0) pkg.set(relsPart, relsText)
+  return links.removed
+}
+
+/** A pivot cache that stores a copy of a filled sheet's rows would carry them into the result. */
+async function refuseStoredCopies(book: Book, filled: SheetInfo[]): Promise<void> {
+  const pkg = book.pkg
+  const parts = pkg.names().filter((n) => /^xl\/pivotCache\/pivotCacheDefinition[^/]*\.xml$/i.test(n))
+  if (!parts.length) return
+  const sheets = new Set(filled.map((s) => s.name.toLowerCase()))
+  const tables = new Set<string>()
+  for (const s of filled) for (const t of await book.tables(s)) tables.add(t.name.toLowerCase())
+  for (const part of parts) {
+    const stack: XmlEl[] = [parseXml(await pkg.need(part), XML_LIMITS)]
+    while (stack.length) {
+      const el = stack.pop() as XmlEl
+      if (el.name === 'worksheetSource') {
+        const sheet = (el.attrs['sheet'] ?? '').toLowerCase()
+        const name = (el.attrs['name'] ?? '').toLowerCase()
+        if ((sheet && sheets.has(sheet)) || (name && tables.has(name))) refuse('The template has a pivot table built on a sheet OrgAI is filling. The pivot cache stores a copy of the old rows, which OrgAI cannot clear, so the old data would stay in the file. Use a template without a pivot table on that sheet.', [part])
+      }
+      for (const c of el.children) stack.push(c)
+    }
+  }
+}
+
+const SHEET_PART = /^xl\/(?:worksheets|macrosheets|dialogsheets)\/[^/]+\.xml$/i
+
+/** Every worksheet part of the package (the listed ones and any other under the sheet folders), as part names. */
+function sheetParts(book: Book): string[] {
+  const out = new Set<string>(book.sheets().flatMap((s) => (s.part ? [s.part] : [])))
+  for (const n of book.pkg.names()) if (SHEET_PART.test(n)) out.add(n)
+  return [...out]
+}
+
+/** Blank every shared string no cell refers to. Returns how many were blanked. */
+async function blankUnusedStrings(book: Book): Promise<number> {
+  const pkg = book.pkg
+  const rel = parseRels(await pkg.need(relsOf(book.wbPart)), dirOf(book.wbPart)).find((r) => r.kind === 'sharedStrings' && r.part && pkg.has(r.part))
+  if (!rel?.part) return 0
+  const used = new Set<number>()
+  for (const part of sheetParts(book)) {
+    const stack: XmlEl[] = [parseXml(await pkg.need(part), XML_LIMITS)]
+    while (stack.length) {
+      const el = stack.pop() as XmlEl
+      if (el.name === 'c' && (el.attrs['t'] ?? '') === 's') {
+        const v = el.children.find((k) => k.name === 'v')
+        const n = v ? Number(v.text.trim()) : Number.NaN
+        if (Number.isInteger(n) && n >= 0) used.add(n)
+        continue
+      }
+      for (const c of el.children) stack.push(c)
+    }
+  }
+  const text = await pkg.need(rel.part)
+  const root = rootOf(text)
+  const edits: Splice[] = []
+  kidsOf(text, root)
+    .filter((k) => k.name === 'si')
+    .forEach((k, i) => {
+      if (used.has(i)) return
+      const p = k.prefix ? `${k.prefix}:` : ''
+      const blank = `<${p}si><${p}t/></${p}si>`
+      if (text.slice(k.start, k.end) !== blank) edits.push({ start: k.start, end: k.end, text: blank })
+    })
+  if (!edits.length) return 0
+  pkg.set(rel.part, applySplices(text, edits))
+  return edits.length
+}
+
+const CHART_CACHES = new Set(['numCache', 'strCache', 'multiLvlStrCache'])
+
+function cacheEdits(text: string, node: Node, out: Splice[]): void {
+  for (const k of kidsOf(text, node)) {
+    if (CHART_CACHES.has(k.name) || (k.name === 'lvl' && (node.name === 'strDim' || node.name === 'numDim'))) out.push({ start: k.start, end: k.end, text: '' })
+    else if (!k.selfClose) cacheEdits(text, k, out)
+  }
+}
+
+/** Drop the stored values of every chart that reads a filled sheet (or a name). Returns how many chart parts changed. */
+async function dropChartCaches(book: Book, filled: SheetInfo[]): Promise<number> {
+  const pkg = book.pkg
+  const pats = filled.map((s) => mentionPatterns(s.name)[0])
+  let changed = 0
+  for (const part of pkg.names()) {
+    if (!/^xl\/charts\/[^/]+\.xml$/i.test(part)) continue
+    const text = await pkg.need(part)
+    if (!/Cache|<(?:[\w.-]+:)?lvl[\s>/]/.test(text)) continue
+    let reads = false
+    const stack: XmlEl[] = [parseXml(text, XML_LIMITS)]
+    while (stack.length && !reads) {
+      const el = stack.pop() as XmlEl
+      if (el.name === 'f') reads = !el.text.includes('!') || pats.some((re) => re.test(el.text))
+      for (const c of el.children) stack.push(c)
+    }
+    if (!reads) continue
+    const edits: Splice[] = []
+    cacheEdits(text, rootOf(text), edits)
+    if (!edits.length) continue
+    pkg.set(part, applySplices(text, edits))
+    changed++
+  }
+  return changed
+}
+
+// ---------- formulas that fetch data or run code (M2) ----------
+
+/** Names that are never plain worksheet math: refused as a call and as a bare name (`MAP(A1,WEBSERVICE)`). */
+const FETCH_ALWAYS = new Set(['WEBSERVICE', 'FILTERXML', 'REGISTER.ID', 'SQL.REQUEST', 'EUROCONVERT'])
+/** Names refused when called (a bare one may be a defined name or a sheet name). */
+const FETCH_CALLS = new Set([
+  'RTD', 'CALL', 'REGISTER', 'EXEC', 'RUN', 'EVALUATE', 'IMAGE', 'FOPEN', 'FREAD', 'FREADLN', 'FWRITE', 'FWRITELN', 'FCLOSE', 'FILES', 'DIRECTORY',
+  'STOCKHISTORY', 'STOCKSERIES', 'FIELDVALUE', 'TRANSLATE', 'DETECTLANGUAGE', 'COPILOT', 'PY', 'DDE'
+])
+const FETCH_PREFIXES = ['IMPORT', 'CUBE']
+
+/** `f` with string literals and quoted sheet names blanked (so text inside them never counts). Linear. */
+function withoutQuoted(f: string): string {
+  let out = ''
+  let q = ''
+  for (let i = 0; i < f.length; i++) {
+    const c = f[i]
+    if (q) {
+      if (c === q) {
+        if (f[i + 1] === q) i++
+        else {
+          q = ''
+          out += c
+        }
+      }
+      continue
+    }
+    if (c === '"' || c === "'") q = c
+    out += c
+  }
+  return out
+}
+
+/** The name of a function a formula calls that fetches data or runs code, or null. */
+export function riskyFormulaCall(formula: string): string | null {
+  const f = withoutQuoted(formula)
+  if (/_xll\./i.test(f)) return '_xll (an add-in function)'
+  if (f.includes('|')) return 'a DDE reference ("|")'
+  for (const m of f.matchAll(/(?<![\w.])((?:_xl[a-z]+\.)*)([A-Za-z_][\w.]*)(\s*\()?/gi)) {
+    const name = m[2].toUpperCase()
+    const called = m[3] !== undefined
+    const listed = FETCH_ALWAYS.has(name) || (called && (FETCH_CALLS.has(name) || FETCH_PREFIXES.some((p) => name.startsWith(p))))
+    if (listed || (/_xleta\./i.test(m[1]) && (FETCH_CALLS.has(name) || FETCH_PREFIXES.some((p) => name.startsWith(p))))) return name
+  }
+  return null
+}
+
+const FORMULA_ELEMENTS = new Set(['f', 'formula', 'formula1', 'formula2', 'definedName', 'calculatedColumnFormula', 'totalsRowFormula'])
+
+/** Refuses when a formula that stays in the workbook calls a function that fetches data or runs code. */
+async function refuseCodeFormulas(book: Book): Promise<void> {
+  const pkg = book.pkg
+  const names = new Map<string, string>(book.sheets().flatMap((s) => (s.part ? [[s.part, s.name] as [string, string]] : [])))
+  const parts = [book.wbPart, ...sheetParts(book), ...pkg.names().filter((n) => /^xl\/tables\/[^/]+\.xml$/i.test(n))]
+  for (const part of new Set(parts)) {
+    const stack: XmlEl[] = [parseXml(await pkg.need(part), XML_LIMITS)]
+    while (stack.length) {
+      const el = stack.pop() as XmlEl
+      if (FORMULA_ELEMENTS.has(el.name) && el.text) {
+        const hit = riskyFormulaCall(el.text)
+        if (hit) refuse(`The template has a formula that uses ${hit}, which can fetch data from outside the workbook or run code, and the workbook is set to recalculate when it opens. Use a template without it.`, [names.get(part) ?? part])
+      }
+      for (const c of el.children) stack.push(c)
+    }
+  }
+}
+
 async function fillSheet(book: Book, styles: StyleBook, info: SheetInfo, sheet: OutputSheetInput, at: string, tot: Totals, notes: string[]): Promise<void> {
   const doc = await book.doc(info)
   if (doc.isProtected) refuse(`${at}: the template sheet "${info.name}" is protected in Excel. OrgAI does not override a protected sheet; use an unprotected template.`)
@@ -271,9 +601,12 @@ async function fillSheet(book: Book, styles: StyleBook, info: SheetInfo, sheet: 
   sheet.columns?.forEach((c, i) => {
     if (c.width !== undefined) doc.setColumnWidth(col0 + i, clampWidth(c.width))
   })
+  // Comments and hyperlinks that sit in the data area describe the old data: they go (M1).
+  const links = await scrubSheet(book, info, doc, region, at, notes)
   for (const part of ['conditionalFormatting', 'dataValidations', 'hyperlinks', 'mergeCells', 'autoFilter']) {
+    if (part === 'hyperlinks' && links) continue
     if (doc.hasTop(part)) {
-      notes.push(`On "${info.name}" the template's ${part === 'conditionalFormatting' ? 'conditional formats' : part === 'dataValidations' ? 'data validations' : part === 'mergeCells' ? 'merged cells' : part === 'autoFilter' ? 'sheet filter' : 'hyperlinks'} keep their old cell ranges.`)
+      notes.push(`On "${info.name}" the template's ${part === 'conditionalFormatting' ? 'conditional formats' : part === 'dataValidations' ? 'data validations' : part === 'mergeCells' ? 'merged cells' : part === 'autoFilter' ? 'sheet filter (with any values it filters on)' : 'hyperlinks'} keep their old cell ranges.`)
     }
   }
   notes.push(`Filled the template sheet "${info.name}": header row ${headerRow}, ${nrows} data row${nrows === 1 ? '' : 's'} from row ${dataStart}, starting at column ${colLetters(col0)}; the template's cell styles were kept.`)
@@ -322,6 +655,7 @@ export async function xlsxFromTemplate(template: Buffer, workbook: OutputWorkboo
   const tot: Totals = { clearedValues: 0, clearedFormulas: 0, stripped: { n: 0 } }
   const notes: string[] = []
   const kept = new Set(templateSheets.map((s) => s.name))
+  const filled: SheetInfo[] = []
   for (let i = 0; i < input.sheets.length; i++) {
     const at = `Sheet ${i + 1}`
     const name = names[i]
@@ -330,13 +664,24 @@ export async function xlsxFromTemplate(template: Buffer, workbook: OutputWorkboo
       if (!hit.part) refuse(`${at}: the template's sheet "${hit.name}" is not an ordinary worksheet (a chart sheet), so OrgAI cannot fill it.`)
       await fillSheet(book, styles, hit, input.sheets[i], at, tot, notes)
       kept.delete(hit.name)
+      filled.push(hit)
     } else {
       if (book.sheets().length >= SHEETS_MAX) refuse(`${at}: the workbook would have more than ${SHEETS_MAX} sheets.`)
       await addSheet(book, styles, name, input.sheets[i], lay, tot, notes)
     }
   }
+  if (filled.length) await refuseStoredCopies(book, filled)
   book.markCalcChanged()
   await book.finish()
+
+  // Clean what the cleared cells left in other parts, then look at the formulas that stay (M1, M2).
+  let blanked = 0
+  let charts = 0
+  if (filled.length) {
+    blanked = await blankUnusedStrings(book)
+    charts = await dropChartCaches(book, filled)
+  }
+  await refuseCodeFormulas(book)
 
   const parts = pkg.names()
   const keptBits: string[] = []
@@ -350,6 +695,13 @@ export async function xlsxFromTemplate(template: Buffer, workbook: OutputWorkboo
       `Cleared ${tot.clearedValues} old value${tot.clearedValues === 1 ? '' : 's'}${tot.clearedFormulas ? ` and ${tot.clearedFormulas} formula${tot.clearedFormulas === 1 ? '' : 's'}` : ''} the template held below the new data (cell styles kept; formulas in the data area are cleared, not moved).`
     )
   }
+  if (blanked) notes.push(`Blanked ${blanked} shared string${blanked === 1 ? '' : 's'} that no cell uses any more (the text of cleared cells); the entries stay, empty, so every cell keeps its place.`)
+  if (charts) notes.push(`${charts} chart${charts === 1 ? '' : 's'} that read${charts === 1 ? 's' : ''} a filled sheet lost the values stored in ${charts === 1 ? 'it' : 'them'}; Excel redraws from the new cells when the file is opened.`)
+  else if (filled.length && parts.some((p) => p.startsWith('xl/charts/'))) notes.push('A chart in the template may still hold stored values of the old data until Excel redraws it.')
+  const states = templateSheets.filter((s) => s.state !== 'visible' && !filled.some((f) => f.index === s.index)).map((s) => `"${s.name}"`)
+  notes.push(
+    `Old content that stays: the other template sheets${states.length ? ` (including the hidden ones ${states.join(', ')})` : ''}, the formulas and stored results on them, the defined names, conditional formats, data validations and filter values are exactly as in the template, so anything they hold about the old data is still in the file.`
+  )
   notes.push('Excel recalculates all formulas when the file is opened.')
   if (tot.stripped.n) notes.push(`${tot.stripped.n} character${tot.stripped.n === 1 ? '' : 's'} that XML cannot hold were removed from cell text.`)
 
