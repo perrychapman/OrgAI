@@ -472,7 +472,7 @@ Highlighter and pen contrast on real drawings in both themes (`--mark-highlight`
 
 ## Per-kind looks, structure and resizing (2026-12-10)
 
-Request: the pane beside the chat and the Outputs tab detail look like one cluster; they must be better structured, responsive, resizable, and each document type must look like its application (markdown as markdown, Word as a page, Excel as a grid). Spec only; nothing built. Tokens below are real names from `styles/tokens.css`; a missing one is marked NEW and goes in every theme block (dark, light, system) with a `tokens.test.ts` entry.
+Request: the pane beside the chat and the Outputs tab detail look like one cluster; they must be better structured, responsive, resizable, and each document type must look like its application (markdown as markdown, Word as a page, Excel as a grid). Built 2026-12-10; what differs from this text is in "Implementation notes (2026-12-10)" at the end. Tokens below are real names from `styles/tokens.css`; a missing one is marked NEW and goes in every theme block (dark, light, system) with a `tokens.test.ts` entry.
 
 ### 0. Decisions fixed by the UI Lead (not reopened)
 
