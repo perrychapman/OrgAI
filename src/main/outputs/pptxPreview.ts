@@ -9,7 +9,8 @@
  * mailto text may be shown). Media: only png / jpeg / gif / webp by magic bytes, each <= OUTPUT_PREVIEW_DOC_IMAGE_MAX_BYTES,
  * all together <= OUTPUT_PREVIEW_DECK_IMAGES_TOTAL_BYTES, as data URLs; everything else (EMF, WMF, SVG, OLE, ActiveX, charts,
  * SmartArt, video) is a placeholder and its part is never read. Colours are validated `#rrggbb` or dropped.
- * Geometry is inherited one level (layout, then master) by placeholder; text defaults come from the same chain.
+ * Geometry is inherited one level (layout, then master) by placeholder, for text and picture placeholders; text defaults
+ * come from the same chain. A picture's crop (`a:srcRect`) is not drawn.
  */
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import JSZip from 'jszip'
@@ -589,7 +590,9 @@ function hasTextBody(txBody: XmlEl | undefined): boolean {
 }
 
 async function processPic(s: Scope, pic: XmlEl, tf: Tf): Promise<void> {
-  const g = readXfrm(descend(pic, 'spPr', 'xfrm'))
+  // a picture placeholder without a position of its own takes the layout's (then the master's) box, as a text placeholder does
+  const ph = phOf(pic)
+  const g = readXfrm(descend(pic, 'spPr', 'xfrm')) ?? (ph ? (readXfrm(descend(findPh(s.layoutTree, ph, true), 'spPr', 'xfrm')) ?? readXfrm(descend(findPh(s.masterTree, ph, false), 'spPr', 'xfrm'))) : undefined)
   if (!g) return
   const box = toBox(s, g, tf)
   const nv = child(pic, 'nvPicPr')
