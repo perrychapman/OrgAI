@@ -3,7 +3,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputKind } from '@shared/types'
 import { Markdown } from '../Markdown'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { parseCsv, prettyJson } from '../../lib/outputPreview'
+import '../../styles/outputs-text.css'
+import { columnLetter, looksNumeric, parseCsv, prettyJson } from '../../lib/outputPreview'
 import {
   anchorDescription,
   findQuote,
@@ -68,7 +69,7 @@ function Pre({ display, raw, title, testId, what }: { display: string; raw: stri
   })
   useScrollToShown(ref, findNoted, ranges)
   return (
-    <pre ref={ref} className="output-scroll output-pre" data-testid={testId} role="group" aria-label={`${title} ${what}`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
+    <pre ref={ref} className="output-scroll output-pre" data-digits={String(String(lines.length).length)} data-testid={testId} role="group" aria-label={`${title} ${what}`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
       {lines.map((line, i) => <span data-line="" key={i}><MarkedText text={display.slice(line.start, line.end)} ranges={ranges.filter((r) => r.start < line.end && r.end > line.start).map((r) => ({ ...r, start: Math.max(0, r.start - line.start), end: Math.min(line.end - line.start, r.end - line.start) }))} />{i < lines.length - 1 ? '\n' : ''}</span>)}
     </pre>
   )
@@ -76,7 +77,6 @@ function Pre({ display, raw, title, testId, what }: { display: string; raw: stri
 
 function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; title: string }): ReactElement {
   const cols = rows.reduce((n, r) => Math.max(n, r.length), 0)
-  const [head, ...body] = rows
   const grid = useGridNotes('', rows.length, cols, (r, c) => rows[r]?.[c] ?? '')
   const scroller = useRef<HTMLDivElement>(null)
   useScrollToShown(scroller, findNoted, grid.noted)
@@ -108,18 +108,20 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
           <caption className="sr-only">{title}</caption>
           <thead>
             <tr>
+              <td className="output-sheet-corner" aria-hidden="true" />
               {Array.from({ length: cols }, (_, c) => (
-                <th key={c} scope="col" {...cell(0, c)}>
-                  {head[c] ?? ''}
+                <th key={c} scope="col">
+                  {columnLetter(c)}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {body.map((r, i) => (
-              <tr key={i}>
+            {rows.map((r, i) => (
+              <tr key={i} data-row-head={i === 0 ? '' : undefined}>
+                <th scope="row">{i + 1}</th>
                 {Array.from({ length: cols }, (_, c) => (
-                  <td key={c} {...cell(i + 1, c)}>
+                  <td key={c} data-num={looksNumeric(r[c] ?? '') ? '' : undefined} {...cell(i, c)}>
                     {r[c] ?? ''}
                   </td>
                 ))}

@@ -38,6 +38,23 @@ export function isNumericCell(cell: SheetCell | null | undefined): boolean {
   return !!cell && typeof cell.v === 'number' && Number.isFinite(cell.v)
 }
 
+const NUMBER_BODY = '(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?|\\.\\d+'
+const NUMERIC = new RegExp(`^(?:[+-]?\\s?(?:${NUMBER_BODY})(?:[eE][+-]?\\d+)?%?)$`)
+const NUMERIC_CURRENCY = new RegExp(`^[+-]?(?:[$€£¥]|USD|EUR|GBP|JPY)\\s?(?:${NUMBER_BODY})%?$|^[+-]?(?:${NUMBER_BODY})%?\\s?(?:[$€£¥]|USD|EUR|GBP|JPY)$`)
+
+/**
+ * True when a CSV cell reads as a number and so aligns right, as Excel does: an optional sign, one leading or trailing
+ * currency symbol, thousands commas, one decimal point, a trailing percent sign, an exponent, or a parenthesised negative.
+ * Not dates, not an empty string, not "NaN" or "Infinity".
+ */
+export function looksNumeric(text: string): boolean {
+  const t = text.trim()
+  if (t === '') return false
+  const paren = /^\((.+)\)$/.exec(t)
+  const s = paren ? paren[1].trim() : t
+  return NUMERIC.test(s) || NUMERIC_CURRENCY.test(s)
+}
+
 /** 0 -> A, 25 -> Z, 26 -> AA, 701 -> ZZ, 702 -> AAA. */
 export function columnLetter(i: number): string {
   let n = Math.max(0, Math.floor(i)) + 1
