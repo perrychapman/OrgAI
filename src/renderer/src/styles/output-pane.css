@@ -83,12 +83,55 @@
   animation: none;
 }
 
-/* The resize handle sits on the pane's left edge (beside mode only). */
+/* The resize handle sits on the pane's left edge (every beside mode, not takeover). Its grip pill shows at rest so the edge
+   reads as draggable (docs/design/outputs-viewer.md "Per-kind looks" 5); accent on hover, focus and drag; no motion. */
 .output-pane > .resize-handle {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -3px;
+  left: -4px;
+  width: 8px;
+}
+.output-pane > .resize-handle::before,
+.outputs > .side-panel > .resize-handle::before {
+  opacity: 1;
+  width: 4px;
+  height: 32px;
+  margin-top: -16px;
+  left: 2px;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  transition: none;
+}
+.output-pane > .resize-handle:hover::before,
+.output-pane > .resize-handle:focus-visible::before,
+html[data-resizing] .output-pane > .resize-handle::before,
+.outputs > .side-panel > .resize-handle:hover::before,
+.outputs > .side-panel > .resize-handle:focus-visible::before,
+html[data-resizing] .outputs > .side-panel > .resize-handle::before {
+  background: var(--accent);
+}
+.output-pane > .resize-handle:focus-visible,
+.outputs > .side-panel > .resize-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+/* A drag never selects preview text or lands in a drawing layer. */
+html[data-resizing] :is(.output-pane, .outputs) .output-preview {
+  pointer-events: none;
+  user-select: none;
+}
+@media (forced-colors: active) {
+  .output-pane > .resize-handle::before,
+  .outputs > .side-panel > .resize-handle::before {
+    background: ButtonText;
+  }
+  .output-pane > .resize-handle:hover::before,
+  .output-pane > .resize-handle:focus-visible::before,
+  .outputs > .side-panel > .resize-handle:hover::before,
+  .outputs > .side-panel > .resize-handle:focus-visible::before {
+    background: Highlight;
+  }
 }
 
 /* Layout contract (docs/design/ux-review-outputs-pane.md, H1 and H2). The pane is laid out inside the stage, above the
