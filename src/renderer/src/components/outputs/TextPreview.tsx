@@ -110,7 +110,7 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
             <tr>
               <td className="output-sheet-corner" aria-hidden="true" />
               {Array.from({ length: cols }, (_, c) => (
-                <th key={c} scope="col">
+                <th key={c} scope="col" data-active-col={grid.range && c >= grid.range.c1 && c <= grid.range.c2 ? '' : undefined}>
                   {columnLetter(c)}
                 </th>
               ))}
@@ -121,7 +121,7 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
               <tr key={i} data-row-head={i === 0 ? '' : undefined}>
                 <th scope="row">{i + 1}</th>
                 {Array.from({ length: cols }, (_, c) => (
-                  <td key={c} data-num={looksNumeric(r[c] ?? '') ? '' : undefined} {...cell(i, c)}>
+                  <td key={c} data-num={looksNumeric(r[c] ?? '') ? '' : undefined} data-active={grid.cur && grid.cur.r === i && grid.cur.c === c ? '' : undefined} {...cell(i, c)}>
                     {r[c] ?? ''}
                   </td>
                 ))}
