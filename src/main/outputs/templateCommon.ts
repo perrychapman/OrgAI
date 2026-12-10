@@ -2,9 +2,10 @@
  * The template policy of produce_output `template` (pure: bytes in, bytes out; no file system). The template's bytes come
  * from runtime/documentAccess.ts readTemplateForAgent (read_document's access rules) and are never written back; this
  * module judges the package before a builder (docxTemplate.ts, xlsxTemplate.ts, pptxTemplate.ts) copies from it and
- * cleans the result afterwards. Default is refuse: anything this module does not recognise as ordinary styling content
- * is a refusal with its own sentence, and file text (part names, relationship types and targets) travels only as
- * EditRefusal `data`, which the caller fences.
+ * cleans the result afterwards. EXTERNAL relationships are an allowlist (default refuse: only http, https and mailto
+ * hyperlinks pass, and Word's attachedTemplate, which is stripped). INTERNAL relationship types and content types are
+ * denylists of active families, so an unknown internal part type passes. Each refusal has its own sentence, and file text
+ * (part names, relationship types and targets) travels only as EditRefusal `data`, which the caller fences.
  *
  * checkTemplatePackage (throws EditRefusal), in order:
  * 1. editDocument.ts checkEditablePackage: size, OLE, zip, zipGuard (zipProblem, zipVerifyEntries), macros (VBA parts and
@@ -22,8 +23,8 @@
  *    types and `webextensions/` parts). A relationship part that is too large or not well formed refuses.
  * 5. Sensitivity labels: `docMetadata/LabelInfo.xml`, or `MSIP_Label` in `docProps/custom.xml` or any `customXml/` item,
  *    refuse (OrgAI neither copies nor drops labels); a custom part too large to check refuses.
- * 6. docx only: every `word/*.xml` part the builder keeps besides the main part (headers, footers, settings, styles,
- *    numbering, notes) is read with xmlLite and a field code (`w:fldSimple@w:instr`, or `w:instrText` runs joined per
+ * 6. docx only: every `.xml` part of the package besides the main part, in any folder (headers, footers, settings, styles,
+ *    numbering, notes), except parts removed anyway (comments, people, glossary, docProps, customXml, signatures), is read with xmlLite and a field code (`w:fldSimple@w:instr`, or `w:instrText` runs joined per
  *    field) naming DDE, DDEAUTO, INCLUDEPICTURE, INCLUDETEXT, LINK or IMPORT refuses: the new file has no Mark of the Web, so
  *    the field would run or fetch on open. A part too large or not well formed refuses.
  *
@@ -193,8 +194,19 @@ async function checkKeptWordParts(zip: JSZip, buf: Buffer, names: string[]): Pro
   const rootText = zip.file('_rels/.rels') ? await textOf(zip, '_rels/.rels') : ''
   const mainRel = relItems(rootText).find((r) => !r.external && /\/officeDocument$/i.test(r.type))
   const main = ((mainRel && resolveTarget('', mainRel.target)) || 'word/document.xml').toLowerCase()
-  // Dropped by the docx builder anyway (comments, people): not kept, so not read here.
-  const parts = names.filter((n) => /^word\/[^/]+\.xml$/i.test(n) && n.toLowerCase() !== main && !/^word\/(comments[^/]*|people)\.xml$/i.test(n))
+  // Every XML part wherever it lives (a header at word/h/header1.xml, a part outside word/ a relationship points at), except
+  // the main part (rebuilt) and what the builder or finalizeTemplateOutput removes anyway: comments and people parts, the
+  // glossary, custom XML items, document properties and signatures. Not scanning a kept part would be a bypass, so the rule
+  // is an exclusion list, not a folder.
+  const parts = names.filter(
+    (n) =>
+      /\.xml$/i.test(n) &&
+      n.toLowerCase() !== main &&
+      n.toLowerCase() !== '[content_types].xml' &&
+      !/^(docProps|customXml|_xmlsignatures)\//i.test(n) &&
+      !/^word\/glossary\//i.test(n) &&
+      !/^word\/(comments[^/]*|people)\.xml$/i.test(n)
+  )
   if (parts.length > KEPT_PARTS_MAX) throw new EditRefusal(TEMPLATE_REFUSALS.keptPartUnreadable)
   for (const name of parts) {
     const size = zipEntrySize(buf, name)

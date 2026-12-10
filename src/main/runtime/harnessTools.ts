@@ -2693,6 +2693,7 @@ export const produceOutputTool = defineTool({
     // and base name go on, never its path.
     let template: OutputTemplateInput | undefined
     if (args.template !== undefined) {
+      if (!args.template.trim()) return "REFUSED: template must be the path of an existing .docx, .xlsx or .pptx file; leave it out to use OrgAI's own look."
       if (!(OUTPUT_TEMPLATE_KINDS as readonly string[]).includes(kind)) return `REFUSED: \`template\` is only for kinds docx, xlsx and pptx, not ${kind}.`
       const t = readTemplateForAgent(ctx, caller, args.template)
       if ('refused' in t) return `REFUSED: ${datum(t.refused, 700)}`
