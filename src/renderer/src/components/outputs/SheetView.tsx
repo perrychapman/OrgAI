@@ -6,6 +6,7 @@ import { columnLetter, formulaText, isNumericCell, sheetCellText } from '../../l
 import { cellsAnchor, cellsDescription, inRange, normalizeRange, type CellRange } from '../../lib/outputNotes'
 import { useOutputDetail } from './outputDetailContext'
 import { findNoted, useScrollToShown, useViewedNotes } from './NoteMarks'
+import '../../styles/outputs-sheet.css'
 
 const CELLS_PER_NOTE_MAX = 4000
 /** Text longer than this may be cut by the column's width, so the cell carries it whole as its title. */
@@ -165,11 +166,6 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
   useScrollToShown(scroller, findNoted, grid.noted)
   return (
     <>
-      {hasFormulaText ? (
-        <p className="output-preview-note" data-testid="output-sheet-formula-note">
-          Formulas show as text, not calculated.
-        </p>
-      ) : null}
       <div ref={scroller} className="output-scroll output-sheet-region" role="group" aria-label={`${sheet.name} cells`} tabIndex={0} data-testid="output-sheet-region" onKeyDown={grid.onKeyDown} aria-activedescendant={grid.cur ? grid.cellId(grid.cur.r, grid.cur.c) : undefined}>
         <table className="output-sheet-table" data-testid="output-sheet-table" role="grid" aria-readonly="true" aria-multiselectable="true">
           <caption className="sr-only">{sheet.name}</caption>
@@ -177,7 +173,7 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
             <tr>
               <td className="output-sheet-corner" aria-hidden="true" />
               {Array.from({ length: cols }, (_, c) => (
-                <th key={c} scope="col">
+                <th key={c} scope="col" data-active-col={grid.range && c >= grid.range.c1 && c <= grid.range.c2 ? '' : undefined}>
                   {columnLetter(c)}
                 </th>
               ))}
@@ -198,6 +194,7 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
                       data-num={isNumericCell(cell) ? '' : undefined}
                       title={cell?.f ? formulaText(cell.f) : text.length > CUT_TITLE_CHARS ? text : undefined}
                       aria-selected={grid.range ? inRange(grid.range, r, c) : false}
+                      data-active={grid.cur && grid.cur.r === r && grid.cur.c === c ? '' : undefined}
                       data-note-state={nc?.state}
                       data-notes={nc?.ids.join(' ')}
                       aria-description={nc ? `Note: ${nc.text}` : undefined}
@@ -222,6 +219,11 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
           </tbody>
         </table>
       </div>
+      {hasFormulaText ? (
+        <p className="output-preview-note" data-testid="output-sheet-formula-note">
+          Formulas show as text, not calculated.
+        </p>
+      ) : null}
       {sheet.truncatedRows ? (
         <p className="output-preview-note" data-testid="output-sheet-more-rows">
           More rows not shown.
@@ -243,18 +245,9 @@ export default function SheetView({ sheets, truncatedSheets }: { sheets: SheetPr
   const index = Math.min(picked, Math.max(0, sheets.length - 1))
   const sheet = sheets[index]
   const tabIds = sheets.map((_, i) => String(i))
+  const multi = sheets.length > 1
   return (
-    <div className="output-sheets" data-testid="output-sheets">
-      {sheets.length > 1 && (
-        <Tabs
-          tabs={sheets.map((s, i) => ({ id: tabIds[i], label: s.name || `Sheet ${i + 1}`, testId: 'output-sheet-tab' }))}
-          value={tabIds[index]}
-          onChange={(id) => setPicked(Number(id))}
-          label="Sheets"
-          idPrefix={prefix}
-          compact
-        />
-      )}
+    <div className="output-sheets" data-testid="output-sheets" data-tabs={multi ? '' : undefined}>
       {sheet ? (
         sheets.length > 1 ? (
           <div role="tabpanel" id={panelDomId(prefix, tabIds[index])} aria-labelledby={tabDomId(prefix, tabIds[index])} className="output-sheet-panel">
@@ -268,7 +261,23 @@ export default function SheetView({ sheets, truncatedSheets }: { sheets: SheetPr
       ) : (
         <p className="output-preview-note">This workbook has no sheets.</p>
       )}
-      {truncatedSheets ? (
+      {multi ? (
+        <div className="output-sheet-footer">
+          <Tabs
+            tabs={sheets.map((s, i) => ({ id: tabIds[i], label: s.name || `Sheet ${i + 1}`, testId: 'output-sheet-tab' }))}
+            value={tabIds[index]}
+            onChange={(id) => setPicked(Number(id))}
+            label="Sheets"
+            idPrefix={prefix}
+            compact
+          />
+          {truncatedSheets ? (
+            <p className="output-preview-note" data-testid="output-sheets-more">
+              {truncatedSheets} more {truncatedSheets === 1 ? 'sheet' : 'sheets'} not shown.
+            </p>
+          ) : null}
+        </div>
+      ) : truncatedSheets ? (
         <p className="output-preview-note" data-testid="output-sheets-more">
           {truncatedSheets} more {truncatedSheets === 1 ? 'sheet' : 'sheets'} not shown.
         </p>

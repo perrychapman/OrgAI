@@ -422,8 +422,10 @@ Agent import, run outputs, team files, practice kit, repository clone, folder co
     (`.frame-stage-overlay`) over the right of the stage, never covering the toolbar, tray, dock or composer. Width
     (`lib/outputPane.ts`): under 560 px of stage it takes the whole stage (`data-mode=takeover`, the stage's other
     children get `inert` + `aria-hidden` + `data-output-pane-covered`), else `clamp(380, 45% S, 680)` and at most S-200
-    (`beside`), a dragged width (`output-pane-resize`, `orgai.outputPane.width`) within [320, S-200], handle only when the
-    run body is at least 900 px. Opening: `useOutputPaneAutoOpen` snapshots the chain's first loaded list; later new
+    (`beside`), a dragged width (`output-pane-resize`, `orgai.outputPane.width`) within [320, S-120] (2026-12-10; was
+    S-200 with the handle only from 900 px of run body), handle with a visible grip in every beside mode, none in
+    takeover. Per-kind looks (2026-12-10, `.output-preview[data-look]`, `lib/previewLook.ts`): see `docs/design/outputs-viewer.md`
+    "Implementation notes (2026-12-10)". Opening: `useOutputPaneAutoOpen` snapshots the chain's first loaded list; later new
     outputs and agent versions (updatedAt within 60 s) go through the pure `decideAutoOpen` (setting
     `AppearanceSettings.openOutputsBesideChat`, row `setting-open-outputs-beside-chat`; closed by the user until an
     explicit open; previewable kinds only; bursts of 4 s quiet / 20 s cap keep the first and fill the strip

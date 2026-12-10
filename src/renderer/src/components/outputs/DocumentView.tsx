@@ -6,6 +6,7 @@ import { isSafeImageDataUrl, safeDocHref } from '../../lib/outputPreview'
 import { anchorDescription, blockPartOffsets, blockText, docItems, docItemsRange, quoteOf, segmentsOf, type TextRange } from '../../lib/outputNotes'
 import { NoteMark, findNoted, useScrollToShown, useTextSelection, useViewedNotes } from './NoteMarks'
 import { useBlockCursor } from './useBlockCursor'
+import '../../styles/outputs-document.css'
 
 /** A heading's level shifted down so the document never competes with the detail's own headings: h1 -> h4, capped at h6. */
 export function docHeadingTag(level: number): 'h4' | 'h5' | 'h6' {
@@ -61,7 +62,7 @@ function Block({ block, ranges }: { block: DocumentBlock; ranges: readonly TextR
     case 'heading': {
       const Tag = docHeadingTag(block.level)
       return (
-        <Tag className="output-doc-heading">
+        <Tag className="output-doc-heading" data-level={block.level}>
           <Runs runs={block.runs} ranges={ranges} />
         </Tag>
       )
@@ -238,17 +239,19 @@ export default function DocumentView({ blocks, truncated, title }: { blocks: Doc
   return (
     <div className="output-doc" data-testid="output-doc">
       <p className="output-preview-lead">Simplified preview. Open the file for the exact layout.</p>
-      <div ref={ref} className="output-scroll output-doc-body" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
-        {blocks.map((b, i) => (
-          <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>
-            <Block block={b} ranges={byBlock.get(i) ?? []} />
-          </div>
-        ))}
-        {truncated && (
-          <p className="output-preview-note" data-testid="output-doc-truncated">
-            The preview stops here. Open the file to read the rest.
-          </p>
-        )}
+      <div className="output-scroll output-doc-scroll">
+        <div ref={ref} className="output-doc-body" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
+          {blocks.map((b, i) => (
+            <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>
+              <Block block={b} ranges={byBlock.get(i) ?? []} />
+            </div>
+          ))}
+          {truncated && (
+            <p className="output-preview-note" data-testid="output-doc-truncated">
+              The preview stops here. Open the file to read the rest.
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )

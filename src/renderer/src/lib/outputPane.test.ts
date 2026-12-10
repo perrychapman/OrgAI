@@ -16,12 +16,18 @@ describe('paneMode / paneWidth', () => {
     expect(paneWidth(560)).toBe(360)
     for (const s of [560, 600, 700, 900, 1400, 3000]) expect(paneWidth(s)).toBeLessThanOrEqual(s - 200)
   })
-  it('a dragged width is clamped to [320, S - 200]', () => {
+  it('a dragged width is clamped to [320, S - 120]', () => {
     expect(paneWidth(1000, 100)).toBe(320)
     expect(paneWidth(1000, 500)).toBe(500)
-    expect(paneWidth(1000, 950)).toBe(800)
+    expect(paneWidth(1000, 950)).toBe(880)
     expect(paneWidth(1000, Number.NaN)).toBe(450)
-    expect(paneWidthBounds(1000)).toEqual({ min: 320, max: 800 })
+    expect(paneWidthBounds(1000)).toEqual({ min: 320, max: 880 })
+    // The 1100x720 stage (about 600 px) still gives the handle room to travel.
+    expect(paneWidthBounds(600)).toEqual({ min: 320, max: 480 })
+    expect(paneWidth(600, 900)).toBe(480)
+    // A window that shrinks clamps a saved width to the new bounds.
+    expect(paneWidth(560, 700)).toBe(440)
+    expect(paneWidthBounds(Number.NaN)).toEqual({ min: 0, max: 0 })
   })
   it('reads the saved width defensively', () => {
     expect(readSavedWidth({ getItem: () => '420' })).toBe(420)

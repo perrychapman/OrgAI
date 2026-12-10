@@ -141,8 +141,9 @@
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  background: var(--surface-1);
-  border-radius: var(--radius-sm);
+  background: var(--surface-0);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
   min-width: 0;
 }
 .slide-stage:focus-visible,

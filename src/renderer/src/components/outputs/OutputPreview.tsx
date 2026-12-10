@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
+import { previewLook } from '../../lib/previewLook'
 import { Button } from '../ui/Button'
 import { OutputViewContext, PreviewStatusContext, noPreviewSentence, type OutputViewValue } from './previewStatus'
 import DocumentView from './DocumentView'
@@ -120,6 +121,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   }
 
   const p = state.preview
+  const look = previewLook(p.kind, output.kind)
   let body: ReactElement
   switch (p.kind) {
     case 'document':
@@ -153,7 +155,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     <PreviewStatusContext.Provider value={setBodyStatus}>
       <OutputViewContext.Provider value={view}>
         {statusRegion}
-        <div className="output-preview" data-testid="output-preview" data-state="ready" data-kind={p.kind} data-context={context}>
+        <div className="output-preview" data-testid="output-preview" data-state="ready" data-kind={p.kind} data-look={look} data-context={context}>
           {body}
         </div>
       </OutputViewContext.Provider>

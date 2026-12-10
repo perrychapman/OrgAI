@@ -106,7 +106,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   // by itself; later arrivals only go to the "more files" strip.
   const touched = useRef(false)
   const opener = useRef<HTMLElement | null>(null)
-  const { stage, body, el: stageEl } = useStageSize(anchor)
+  const { stage, el: stageEl } = useStageSize(anchor)
   const stageRef = useRef<HTMLElement | null>(null)
   stageRef.current = stageEl
 
@@ -331,7 +331,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   modeRef.current = mode
   const width = stage > 0 ? paneWidth(stage, saved) : 0
   const bounds = paneWidthBounds(stage)
-  const showHandle = mode === 'beside' && body >= 900
+  // Every beside pane can be resized (2026-12-10; it used to hide under 900 px of run body, which hid it at 1100x720).
+  const showHandle = mode === 'beside'
   const saveWidth = (w: number | null): void => {
     setSaved(w)
     try {
