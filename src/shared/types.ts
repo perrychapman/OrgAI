@@ -9108,7 +9108,24 @@ export interface OutputProduceInput {
   overwrite?: boolean
   separate?: boolean
   content: string | OutputWorkbookInput | SlideDeckInput
+  /**
+   * docx / xlsx / pptx only: an existing file of the same format whose styling the new file starts from. Filled by the
+   * produce_output tool after reading the agent's `template` path through read_document's access rules
+   * (runtime/documentAccess.ts readTemplateForAgent); never taken from the renderer or the socket. The template file is
+   * never modified; its document properties never reach the new file (outputs/templateCommon.ts).
+   */
+  template?: OutputTemplateInput
 }
+
+/** A template's bytes for produce_output (main only; structured-clone safe). */
+export interface OutputTemplateInput {
+  bytes: Uint8Array
+  /** The template's base name, for notes only (data from the agent). */
+  name: string
+}
+
+/** produce_output kinds that take a `template`. Template file names (.dotx, .xltx, .potx) are refused: save a normal copy. */
+export const OUTPUT_TEMPLATE_KINDS = ['docx', 'xlsx', 'pptx'] as const
 
 /** A colour in deck input and slide previews: lowercase or uppercase `#rrggbb` only. */
 export const OUTPUT_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -9137,6 +9154,11 @@ export interface SlideInput {
   table?: { rows: string[][]; header?: boolean }
   /** Speaker notes. */
   notes?: string
+  /**
+   * The name of one of the deck's own slide layouts (edit_document append_slides and produce_output with a template; see
+   * read_document view 'styles'). Missing = picked by `layout` kind. A name the deck lacks refuses the call.
+   */
+  layoutName?: string
 }
 
 /** produce_output pptx content. Fonts are names only (printable, at most OUTPUT_PPTX_FONT_MAX_CHARS). */
@@ -9526,6 +9548,16 @@ export const READ_DOCUMENT_ROWS_MAX = 1000
 export const READ_DOCUMENT_COLUMNS_MAX = 128
 /** Longest `path` argument read_document accepts, in characters. */
 export const READ_DOCUMENT_PATH_MAX_CHARS = 1024
+/**
+ * read_document `view`: 'text' (default) or 'styles', a bounded summary of the file's formatting (docx style names in
+ * use with counts, page size and margins, headers / footers; pptx slide size, layouts with placeholder kinds, theme
+ * fonts and colours; xlsx per sheet column widths, frozen panes, number formats, tables, defined names and, for the
+ * sheet window, each cell's bold / fill / number format). Same cap and fencing as text; every name is data.
+ */
+export const READ_DOCUMENT_VIEWS = ['text', 'styles'] as const
+export type ReadDocumentView = (typeof READ_DOCUMENT_VIEWS)[number]
+/** Cells whose formatting one 'styles' view lists at most (the sheet window is cut to this). */
+export const READ_DOCUMENT_STYLE_CELLS_MAX = 2000
 
 /**
  * edit_document (harness tool; main process only, never IPC): change an existing .xlsx, .docx or .pptx file in place.
@@ -9557,28 +9589,48 @@ export type DocumentEditCell = string | number | boolean | null | { formula: str
  * letter ("C") or a 1-based number. Sheets are named exactly.
  */
 export type DocumentEditOperation =
-  // xlsx
+  // xlsx (an overwritten cell keeps its style; appended rows copy the style of the row above unless `plain`)
   | { op: 'set_cells'; sheet: string; start: string; values: DocumentEditCell[][] }
-  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][] }
+  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][]; plain?: boolean }
   | { op: 'add_sheet'; name: string; index?: number }
   | { op: 'rename_sheet'; sheet: string; name: string }
   | { op: 'delete_sheet'; sheet: string }
   | { op: 'set_number_format'; sheet: string; range: string; format: string }
   | { op: 'set_column_width'; sheet: string; column: string | number; width: number }
-  // docx and pptx
-  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number }
+  | { op: 'set_style'; sheet: string; range: string; style: DocumentCellStyle }
+  /** Copies the cell formats of `from` onto `to` on one sheet; a smaller `from` repeats across `to` (Format Painter). Values stay. */
+  | { op: 'copy_format'; sheet: string; from: string; to: string }
+  // docx and pptx (docx `scope`: 'all' (default) also searches headers, footers, footnotes and endnotes; 'body' only the body)
+  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number; scope?: 'body' | 'all' }
   // docx
   | { op: 'append_markdown'; markdown: string }
   | { op: 'insert_markdown_after_heading'; heading: string; markdown: string; occurrence?: number }
+  /** An existing paragraph style (name or id) on every body paragraph containing `find`, or on one heading (`heading`, `occurrence`). */
+  | { op: 'set_paragraph_style'; style: string; find?: string; heading?: string; occurrence?: number; expectCount?: number }
   // pptx
   | { op: 'append_slides'; slides: SlideInput[] }
   | { op: 'delete_slide'; slide: number }
   | { op: 'set_notes'; slide: number; notes: string }
 
+/**
+ * edit_document set_style: a small closed set; a field left out is unchanged. Colours are `#rrggbb` (OUTPUT_COLOR_RE);
+ * `fill: null` removes the fill. Border presets: none, all (thin on every edge of every cell), outline (thin around the
+ * range), bottom (thin under each cell).
+ */
+export interface DocumentCellStyle {
+  bold?: boolean
+  italic?: boolean
+  color?: string
+  fill?: string | null
+  align?: 'left' | 'center' | 'right'
+  wrap?: boolean
+  border?: 'none' | 'all' | 'outline' | 'bottom'
+}
+
 export type DocumentEditOpName = DocumentEditOperation['op']
 export const DOCUMENT_EDIT_OPS: Record<'xlsx' | 'docx' | 'pptx', readonly DocumentEditOpName[]> = {
-  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width'],
-  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading'],
+  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width', 'set_style', 'copy_format'],
+  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading', 'set_paragraph_style'],
   pptx: ['replace_text', 'append_slides', 'delete_slide', 'set_notes']
 }
 

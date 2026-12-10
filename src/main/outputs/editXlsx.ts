@@ -928,6 +928,8 @@ function apply(wb: ExcelJS.Workbook, op: Op, i: number, st: RunState): string {
       ws.getColumn(col).width = op.width
       return `Set the width of column ${colLetters(col)} on "${ws.name}" to ${op.width}.`
     }
+    default:
+      return refuse(`${label} is not supported yet.`)
   }
 }
 
