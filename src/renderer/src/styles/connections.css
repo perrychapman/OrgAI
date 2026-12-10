@@ -42,7 +42,7 @@
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: var(--space-3);
 }
 .providers-tier {
@@ -271,13 +271,23 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
-/* In the detail panel (about 300 to 400 px wide) the fields always stack: two columns cut the second one off at the
-   panel's edge, because the container query above measures the settings column, not the panel. */
+/* In the providers detail panel the layout answers to the panel's own width (named container `provider-aside`, set in
+   settings.css), not the settings column's: the query above measures the column, which is wide while the panel is not.
+   One column by default (the fields hold long URLs), two once the panel's content box is wide enough for two of them. */
 .settings-gallery-aside .conn-fields {
   grid-template-columns: minmax(0, 1fr);
 }
+@container provider-aside (min-width: 560px) {
+  .settings-gallery-aside .conn-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
 .conn-fields > * {
   min-width: 0;
+}
+/* Long URLs in a hint (the "Left empty: ..." defaults) wrap instead of running past the field. */
+.conn-fields .hint {
+  overflow-wrap: anywhere;
 }
 .radio-list {
   display: flex;
@@ -498,6 +508,17 @@
   .tier-row {
     grid-template-columns: 1fr minmax(240px, 1fr);
     gap: var(--space-4);
+  }
+}
+/* In the providers panel the row follows the panel's width: the label above the picker until two columns fit. */
+.settings-gallery-aside .tier-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+@container provider-aside (min-width: 440px) {
+  .settings-gallery-aside .tier-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: var(--space-3);
   }
 }
 

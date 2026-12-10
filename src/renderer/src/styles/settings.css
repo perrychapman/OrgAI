@@ -1825,6 +1825,29 @@
     max-width: none;
   }
 }
+
+/* AI providers board only (the other boards keep the shared sizes above). The card is long and dense (fields, the model
+   list, the tier editor), so the panel takes a real share of a wide column instead of staying at its 300 px basis next to
+   a main column that grows 999 times faster, and it is a named size container: the card's inner layout (connections.css)
+   answers to the panel's own width, not to the settings column's. Tiles use auto-fit so two tiles fill the row rather
+   than sitting beside an empty third track. Stacked (column 780 px or less) the panel is full width, as above. */
+.settings-gallery[data-testid='providers-gallery'] > .settings-gallery-main {
+  flex: 3 1 460px;
+}
+.settings-gallery[data-testid='providers-gallery'] > .settings-gallery-aside {
+  flex: 2 1 300px;
+  max-width: 540px;
+  container-type: inline-size;
+  container-name: provider-aside;
+}
+.settings-gallery[data-testid='providers-gallery'] .settings-gallery-grid {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+}
+@container settings-col (max-width: 780px) {
+  .settings-gallery[data-testid='providers-gallery'] > .settings-gallery-aside {
+    max-width: none;
+  }
+}
 /* "Back to the list": only where the panel is stacked below the grid (see DetailBack). The base rule must come before the
    container rule that shows it, or the later `display: none` wins. */
 .settings-detail-back {
