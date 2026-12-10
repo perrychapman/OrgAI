@@ -330,6 +330,21 @@ describe('checkTemplatePackage: content that runs or fetches on open (M2)', () =
     }
   })
 
+  it('scans kept parts in subfolders and outside word/ too', async () => {
+    const dde = hdr(`<w:fldSimple w:instr=" DDEAUTO c:\\windows\\system32\\cmd.exe "><w:r><w:t>x</w:t></w:r></w:fldSimple>`)
+    const unc = hdr(complexField(' INCLUDEPICTURE "\\\\\\\\host\\\\x" \\d '))
+    for (const [name, xml] of [['word/h/header1.xml', dde], ['word/h/footer1.xml', unc], ['extra/hdr/header9.xml', dde]] as const) {
+      const rel = `<Relationship Id="rId40" Type="${REL}/header" Target="${name.replace(/^word\//, '')}"/>`
+      const r = await refusal(await make('docx', { files: { [name]: xml }, mainRels: rel }), 'docx')
+      expect(r.message, name).toBe(TEMPLATE_REFUSALS.activeField)
+      expect(r.data[0], name).toBe(`Part: ${name}`)
+    }
+    const clean = hdr(complexField(' PAGE '))
+    await expect(checkTemplatePackage(await make('docx', { files: { 'word/h/header1.xml': clean, 'extra/hdr/header9.xml': clean } }), 'docx')).resolves.toBeUndefined()
+    const bad = await refusal(await make('docx', { files: { 'word/h/header1.xml': '<w:hdr><w:p></w:hdr>' } }), 'docx')
+    expect(bad.message).toBe(TEMPLATE_REFUSALS.keptPartUnreadable)
+  })
+
   it('reads a field code split over several runs as one instruction, and a field nested in another', async () => {
     const split = hdr(`${run('<w:fldChar w:fldCharType="begin"/>')}${instr(' DD')}${instr('EAUTO c:\\x ')}${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:fldChar w:fldCharType="end"/>')}`)
     expect((await refusal(await make('docx', { files: { 'word/header1.xml': split } }), 'docx')).message).toBe(TEMPLATE_REFUSALS.activeField)

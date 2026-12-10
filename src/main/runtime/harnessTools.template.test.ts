@@ -65,6 +65,15 @@ describe('produce_output template', () => {
     expect(Object.keys(input).sort()).toEqual(['content', 'kind', 'template', 'title'])
   })
 
+  it('refuses an empty or whitespace-only template before reading anything', async () => {
+    const produce = vi.fn(async () => wrote())
+    const t = tool(ctxWith(produce), OUTPUT_TOOLS.produce)
+    for (const template of ['', '   ', '\n\t']) {
+      expect(await t.call({ kind: 'docx', title: 'T', content: 'x', template }, { agentId: ROOT_AGENT_ID })).toBe("REFUSED: template must be the path of an existing .docx, .xlsx or .pptx file; leave it out to use OrgAI's own look.")
+    }
+    expect(produce).not.toHaveBeenCalled()
+  })
+
   it('takes no template for other kinds, a template of another format, and refuses where read_document would', async () => {
     writeFileSync(join(proj, 'house.docx'), await docxBytes())
     writeFileSync(join(proj, 'house.dotx'), await docxBytes())
