@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { READ_DOCUMENT_PATH_MAX_CHARS, type Role } from '@shared/types'
+import { OUTPUT_PPTX_TOTAL_MAX_BYTES, READ_DOCUMENT_PATH_MAX_CHARS, type Role } from '@shared/types'
 import { fenceDatum, fencedBlock } from '@shared/knowledgeIndex'
 import { documentTextQueued } from '../outputs/heavyQueue'
 import type { DocumentText, DocumentWindow } from '../outputs/readDocument'
@@ -41,6 +41,18 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type RuntimeContext } from './types'
  *    the plan's bytes; parsing runs on the buffer through the outputs heavy queue (outputs/heavyQueue.ts).
  * The text is fenced data (fencedBlock, neutraliseUserMarker), worded like read_output. A refusal is OrgAI's own sentence;
  * names and messages that come from the file follow it in a fenced block (refusalText).
+ * `view: "styles"` (DocumentWindow.view) swaps the text for a bounded formatting summary (outputs/documentStyles.ts); it
+ * reads the same bytes under the same rules.
+ *
+ * The template read (readTemplateForAgent, produce_output `template`): rules 1 to 6 are the same code (openForAgent), so a
+ * template is readable exactly where read_document reads: the project folder and its allowed and reference folders, the
+ * caller's role with Read, no Claude Read deny / ask rule on the path as written or its real path, never a network path,
+ * a control file or a link that leaves the roots. Then, from the one handle (no rule 7 parsing):
+ * 8. The extension: .docx, .xlsx or .pptx only. Office template names (.dotx, .xltx, .potx), macro-enabled and legacy
+ *    names refuse with their own sentence (TEMPLATE_SENTENCES).
+ * 9. The bytes: not empty, at most OUTPUT_PPTX_TOTAL_MAX_BYTES, and a zip by its first bytes (documentReadPlan; an OLE
+ *    compound file refuses as password-protected or legacy). The package itself is checked later by the writer
+ *    (outputs/templateCommon.ts checkTemplatePackage). The template file is only read, never written.
  */
 
 export interface ReadDocumentArgs extends DocumentWindow {
@@ -59,8 +71,8 @@ const WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|co
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 
 /** Why the path as written is refused (rule 3), or null. */
-export function pathProblem(raw: unknown, platform: NodeJS.Platform = process.platform): string | null {
-  if (typeof raw !== 'string' || !raw.trim()) return 'read_document needs a file path.'
+export function pathProblem(raw: unknown, platform: NodeJS.Platform = process.platform, needsPath = 'read_document needs a file path.'): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return needsPath
   if (raw.length > READ_DOCUMENT_PATH_MAX_CHARS) return `The path is longer than ${READ_DOCUMENT_PATH_MAX_CHARS} characters.`
   if (CONTROL_CHARS.test(raw)) return 'The path contains a control or hidden character.'
   if (platform !== 'win32') return null
@@ -311,13 +323,16 @@ export function canonicalPath(p: string): string | null {
   return null
 }
 
+/** read_document's sentences for its Read rule check. */
+const READ_RULE_SENTENCES = {
+  unreadable: 'OrgAI could not read a Claude settings file to check its Read rules, so read_document reads nothing in this project. Use your own Read tool, or ask the user to fix the settings file.',
+  unknownPattern: 'A Read rule in the Claude settings uses a pattern OrgAI cannot check, so read_document reads nothing in this project. Use your own Read tool.',
+  covered: 'A Read deny or ask rule in the Claude settings covers this file, so read_document does not read it. Use your own Read tool, which asks the user where allowed.'
+} as const
+
 /** Why the project's or the user's Claude Read rules refuse these paths (rule 5), or null. */
 export function readRuleDenial(targets: readonly string[], src: ReadRuleSources): string | null {
-  return toolRuleDenial(targets, src, ['Read'], {
-    unreadable: 'OrgAI could not read a Claude settings file to check its Read rules, so read_document reads nothing in this project. Use your own Read tool, or ask the user to fix the settings file.',
-    unknownPattern: 'A Read rule in the Claude settings uses a pattern OrgAI cannot check, so read_document reads nothing in this project. Use your own Read tool.',
-    covered: 'A Read deny or ask rule in the Claude settings covers this file, so read_document does not read it. Use your own Read tool, which asks the user where allowed.'
-  })
+  return toolRuleDenial(targets, src, ['Read'], READ_RULE_SENTENCES)
 }
 
 /** edit_document's sentences for its Edit / Write rule check (documentEdit.ts). */
@@ -388,36 +403,93 @@ export interface ReadDocumentDeps {
 
 type ReadCtx = Pick<RuntimeContext, 'run' | 'project' | 'roles' | 'allowedDirectories' | 'referenceDirectories' | 'controlProtectedPaths'>
 
-/** The read_document tool text for one call. Never throws. */
-export async function readDocumentForAgent(ctx: ReadCtx, caller: ReadDocumentCaller, args: ReadDocumentArgs, deps: ReadDocumentDeps = {}): Promise<string> {
+/** The sentences that name the tool in rules 1, 2 and 5; read_document and the produce_output template read have their own. */
+interface AccessWords {
+  notAvailable: string
+  unknownCaller: string
+  noRead: string
+  needsPath: string
+  rules: { unreadable: string; unknownPattern: string; covered: string }
+}
+
+const READ_WORDS: AccessWords = {
+  notAvailable: 'read_document is not available in this run.',
+  unknownCaller: 'OrgAI could not tell which agent called read_document, so it read nothing. Use your own Read tool.',
+  noRead: 'Your role has no Read tool, so read_document is not available to you.',
+  needsPath: 'read_document needs a file path.',
+  rules: READ_RULE_SENTENCES
+}
+
+const TEMPLATE_WORDS: AccessWords = {
+  notAvailable: 'A template file cannot be used in this run.',
+  unknownCaller: 'OrgAI could not tell which agent asked for a template, so it read nothing. Leave the template out or use your own Read tool.',
+  noRead: 'Your role has no Read tool, so it cannot use a template file.',
+  needsPath: 'The template needs a file path.',
+  rules: {
+    unreadable: 'OrgAI could not read a Claude settings file to check its Read rules, so it reads no template in this project. Ask the user to fix the settings file, or leave the template out.',
+    unknownPattern: 'A Read rule in the Claude settings uses a pattern OrgAI cannot check, so it reads no template in this project. Leave the template out.',
+    covered: 'A Read deny or ask rule in the Claude settings covers this template file, so OrgAI does not read it. Leave the template out or ask the user to allow it.'
+  }
+}
+
+/** The open handle of one file the caller may read, after rules 1 to 6; the caller reads from `fd` and closes it. */
+interface OpenedForAgent {
+  fd: number
+  size: number
+  /** The path as resolved (absolute), for its extension and base name. */
+  abs: string
+  /** `"<path as written>"`, fenced, for sentences. */
+  shown: string
+}
+
+/**
+ * Rules 1 to 6 of the header, shared by read_document and the produce_output template read (readTemplateForAgent) so
+ * both use identical code: a refusal sentence (no prefix) or one open, checked handle.
+ */
+function openForAgent(ctx: ReadCtx, caller: ReadDocumentCaller, rawPath: unknown, deps: ReadDocumentDeps, w: AccessWords): OpenedForAgent | { refused: string } {
   const platform = deps.platform ?? process.platform
-  if (isSetupLikeRun(ctx.run.kind) || typeof ctx.run.buildWorkspace === 'string') return 'REFUSED: read_document is not available in this run.'
+  if (isSetupLikeRun(ctx.run.kind) || typeof ctx.run.buildWorkspace === 'string') return { refused: w.notAvailable }
   const role = callerRole(ctx.roles, caller)
-  if (!role) return 'REFUSED: OrgAI could not tell which agent called read_document, so it read nothing. Use your own Read tool.'
-  if (!role.tools.includes('Read')) return 'REFUSED: Your role has no Read tool, so read_document is not available to you.'
-  const problem = pathProblem(args.path, platform)
-  if (problem) return `REFUSED: ${problem}`
-  const raw = args.path.trim()
+  if (!role) return { refused: w.unknownCaller }
+  if (!role.tools.includes('Read')) return { refused: w.noRead }
+  const problem = pathProblem(rawPath, platform, w.needsPath)
+  if (problem) return { refused: problem }
+  const raw = (rawPath as string).trim()
   const shown = `"${fenceDatum(raw, 200)}"`
   const roots = contextPackRoots(ctx, [])
   const { paths: protectedPaths, unavailable } = readControlProtectedPaths(ctx.controlProtectedPaths?.bind(ctx))
-  if (unavailable) return 'REFUSED: OrgAI could not check the file against its control files, so it read nothing.'
+  if (unavailable) return { refused: 'OrgAI could not check the file against its control files, so it read nothing.' }
   const deepCache = deepCaches.get(ctx) ?? {}
   deepCaches.set(ctx, deepCache)
   const state = guardedReadState({ callerCwd: ctx.project.path, readRoots: roots, protectedPaths, deepCache, platform })
   const cwd = typeof caller.cwd === 'string' && path.isAbsolute(caller.cwd) && state.lexicallyInside(path.resolve(caller.cwd)) ? caller.cwd : ctx.project.path
   const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(cwd, raw)
-  if (/^[\\/]{2}/.test(abs) || isNetworkPath(abs)) return 'REFUSED: Network and device paths are never read.'
-  if (!state.lexicallyInside(abs)) return `REFUSED: ${reasonText(GUARDED_REASONS.outside, shown)}`
-  const rules = { projectPath: ctx.project.path, ...(deps.settingsFiles ? { files: deps.settingsFiles } : {}), ...(deps.managedSettings ? { managedFile: deps.managedSettings } : {}),...(deps.home ? { home: deps.home } : {}), platform }
-  const lexicalDenial = readRuleDenial([abs], rules)
-  if (lexicalDenial) return `REFUSED: ${lexicalDenial}`
+  if (/^[\\/]{2}/.test(abs) || isNetworkPath(abs)) return { refused: 'Network and device paths are never read.' }
+  if (!state.lexicallyInside(abs)) return { refused: reasonText(GUARDED_REASONS.outside, shown) }
+  const rules = { projectPath: ctx.project.path, ...(deps.settingsFiles ? { files: deps.settingsFiles } : {}), ...(deps.managedSettings ? { managedFile: deps.managedSettings } : {}), ...(deps.home ? { home: deps.home } : {}), platform }
+  const lexicalDenial = toolRuleDenial([abs], rules, ['Read'], w.rules)
+  if (lexicalDenial) return { refused: lexicalDenial }
   const denied: { text: string | null } = { text: null }
-  const opened = openGuardedFile(abs, state, (real) => (denied.text = readRuleDenial([real], rules)) ?? undefined)
-  if ('reason' in opened) return `REFUSED: ${denied.text ?? reasonText(opened.reason, shown)}`
+  const opened = openGuardedFile(abs, state, (real) => (denied.text = toolRuleDenial([real], rules, ['Read'], w.rules)) ?? undefined)
+  if ('reason' in opened) return { refused: denied.text ?? reasonText(opened.reason, shown) }
+  return { fd: opened.fd, size: Number(opened.size), abs, shown }
+}
+
+function closeQuietly(fd: number): void {
+  try {
+    closeSync(fd)
+  } catch {
+    /* already closed */
+  }
+}
+
+/** The read_document tool text for one call. Never throws. */
+export async function readDocumentForAgent(ctx: ReadCtx, caller: ReadDocumentCaller, args: ReadDocumentArgs, deps: ReadDocumentDeps = {}): Promise<string> {
+  const opened = openForAgent(ctx, caller, args.path, deps, READ_WORDS)
+  if ('refused' in opened) return `REFUSED: ${opened.refused}`
+  const { shown, size } = opened
   let buf: Buffer
   let plan: ReturnType<typeof documentReadPlan>
-  const size = Number(opened.size)
   try {
     const head = readHandleFrom(opened.fd, Math.min(size, DOCUMENT_HEAD_BYTES))
     plan = documentReadPlan(head, size)
@@ -425,15 +497,12 @@ export async function readDocumentForAgent(ctx: ReadCtx, caller: ReadDocumentCal
   } catch {
     return `REFUSED: ${reasonText(GUARDED_REASONS.unreadable, shown)}`
   } finally {
-    try {
-      closeSync(opened.fd)
-    } catch {
-      /* already closed */
-    }
+    closeQuietly(opened.fd)
   }
   if ('refused' in plan) return `REFUSED: ${fenceDatum(plan.refused, 600)}`
   const window: DocumentWindow = {}
   for (const k of ['sheet', 'startRow', 'rows', 'startColumn', 'columns', 'part'] as const) if (args[k] !== undefined) (window as Record<string, unknown>)[k] = args[k]
+  if (args.view === 'styles') window.view = 'styles'
   let r: DocumentText
   try {
     r = await (deps.parse ?? documentTextQueued)(buf, plan, window, size)
@@ -442,6 +511,71 @@ export async function readDocumentForAgent(ctx: ReadCtx, caller: ReadDocumentCal
   }
   if ('refused' in r) return refusalText(r)
   return documentResultText(shown, r)
+}
+
+// ---------- the template read (produce_output `template`) ----------
+
+export type TemplateFormat = 'docx' | 'xlsx' | 'pptx'
+
+/** A template file as the agent's `template` path names it: its bytes (read from one handle), its format and its base name. */
+export interface TemplateFile {
+  bytes: Buffer
+  format: TemplateFormat
+  /** The base name as written (data from the agent: fence it before showing). */
+  name: string
+}
+
+/** The sentences of readTemplateForAgent beyond rules 1 to 6 (OrgAI's words; the path is quoted only through `shown`). */
+export const TEMPLATE_SENTENCES = {
+  templateName: 'Office template files (.dotx, .xltx, .potx) are not supported; ask the user to save the template as a normal .docx, .xlsx or .pptx and use that.',
+  macroName: 'A macro-enabled Office file (.xlsm, .docm, .pptm and their templates) cannot be a template. Ask the user to save a copy without macros (.xlsx, .docx or .pptx).',
+  legacyName: 'A legacy binary Office file (.xls, .doc, .ppt) cannot be a template. Ask the user to save it as .xlsx, .docx or .pptx first.',
+  otherName: 'A template must be a .docx, .xlsx or .pptx file.',
+  tooLarge: 'The template is larger than 40 MB, so OrgAI does not use it. Ask the user for a smaller copy.',
+  empty: 'The template file is empty.',
+  ole: 'The template is password-protected or a legacy binary Office file, so OrgAI cannot use it. Ask the user for an unprotected .docx, .xlsx or .pptx copy.',
+  notZip: 'The template is not a Word, Excel or PowerPoint file inside, so OrgAI did not use it.'
+} as const
+
+/** The format for a template path by its extension, or the refusal sentence. */
+export function templateFormatOf(file: string): TemplateFormat | { refused: string } {
+  const m = /\.([A-Za-z0-9]+)$/.exec(file)
+  const ext = m ? m[1]!.toLowerCase() : ''
+  if (ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext
+  if (['dotx', 'xltx', 'potx'].includes(ext)) return { refused: TEMPLATE_SENTENCES.templateName }
+  if (['xlsm', 'xltm', 'xlam', 'docm', 'dotm', 'pptm', 'potm', 'ppsm', 'ppam', 'xlsb'].includes(ext)) return { refused: TEMPLATE_SENTENCES.macroName }
+  if (['xls', 'doc', 'ppt', 'pps', 'xlt', 'dot', 'pot'].includes(ext)) return { refused: TEMPLATE_SENTENCES.legacyName }
+  return { refused: TEMPLATE_SENTENCES.otherName }
+}
+
+/**
+ * The bytes of a template file for produce_output: exactly read_document's rules 1 to 6 (openForAgent), then the
+ * extension (.docx / .xlsx / .pptx only), the size (OUTPUT_PPTX_TOTAL_MAX_BYTES) and the first bytes (a zip) before the
+ * whole file is read from the one handle. The package itself is checked later (outputs/templateCommon.ts). Never throws;
+ * a refusal is one sentence without prefix (the caller adds "REFUSED: ").
+ */
+export function readTemplateForAgent(ctx: ReadCtx, caller: ReadDocumentCaller, rawPath: unknown, deps: ReadDocumentDeps = {}): TemplateFile | { refused: string } {
+  const opened = openForAgent(ctx, caller, rawPath, deps, TEMPLATE_WORDS)
+  if ('refused' in opened) return opened
+  try {
+    const format = templateFormatOf(opened.abs)
+    if (typeof format !== 'string') return format
+    const { size } = opened
+    if (size <= 0) return { refused: TEMPLATE_SENTENCES.empty }
+    if (size > OUTPUT_PPTX_TOTAL_MAX_BYTES) return { refused: TEMPLATE_SENTENCES.tooLarge }
+    const head = readHandleFrom(opened.fd, Math.min(size, DOCUMENT_HEAD_BYTES))
+    const plan = documentReadPlan(head, size)
+    if ('refused' in plan) return { refused: TEMPLATE_SENTENCES.notZip }
+    if (plan.read === 'cfb') return { refused: TEMPLATE_SENTENCES.ole }
+    if (plan.read !== 'zip') return { refused: TEMPLATE_SENTENCES.notZip }
+    const bytes = readHandleFrom(opened.fd, size)
+    if (bytes.length !== size) return { refused: reasonText(GUARDED_REASONS.unreadable, opened.shown) }
+    return { bytes, format, name: path.basename(opened.abs) }
+  } catch {
+    return { refused: reasonText(GUARDED_REASONS.unreadable, opened.shown) }
+  } finally {
+    closeQuietly(opened.fd)
+  }
 }
 
 /**

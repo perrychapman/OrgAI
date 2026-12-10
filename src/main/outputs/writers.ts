@@ -3,7 +3,9 @@
 // path (docs/design/perf-benchmark-main.md, finding 2).
 import type { OutputProduceInput, OutputSheetInput, OutputWorkbookInput } from '@shared/types'
 import {
+  OUTPUT_FILE_MAX_BYTES,
   OUTPUT_PRODUCE_KINDS,
+  OUTPUT_TEMPLATE_KINDS,
   OUTPUT_TEXT_MAX_BYTES,
   OUTPUT_XLSX_CELL_MAX_CHARS,
   OUTPUT_XLSX_MAX_COLUMNS,
@@ -11,7 +13,9 @@ import {
   OUTPUT_XLSX_MAX_SHEETS,
   OUTPUT_XLSX_SHEET_NAME_MAX_CHARS
 } from '@shared/types'
+import { fenceDatum } from '@shared/knowledgeIndex'
 import { hiddenCharIn } from '../capabilities/sanitize'
+import { EditRefusal, type TemplateResult } from './editCommon'
 import type { DeckImageReader } from './formats'
 import type { SlideDeckInput } from '@shared/types'
 
@@ -402,6 +406,86 @@ async function renderWorkbook(c: unknown): Promise<Buffer> {
 }
 
 // ---------- entry ----------
+
+/** A rendered file and OrgAI's notes about it (what a template kept, stripped or left out; empty without a template). */
+export interface RenderedOutput {
+  bytes: Buffer
+  notes: string[]
+}
+
+/** Test seam: the template builders and the read-back (default the real modules, loaded on first use). */
+export interface TemplateRenderDeps {
+  docx?: (template: Buffer, markdown: string) => Promise<TemplateResult>
+  xlsx?: (template: Buffer, workbook: OutputWorkbookInput) => Promise<TemplateResult>
+  pptx?: (template: Buffer, deck: SlideDeckInput, images: DeckImageReader) => Promise<TemplateResult>
+  readsBack?: (buf: Buffer, format: 'docx' | 'xlsx' | 'pptx') => Promise<boolean>
+}
+
+const TEMPLATE_SENTENCES = {
+  kind: 'A template is only for docx, xlsx and pptx files.',
+  bytes: 'The template is not valid.',
+  busy: 'Too many documents are being processed. Try again in a moment.',
+  failed: 'OrgAI could not build the file from the template. Try again without the template, or tell the user.',
+  tooLarge: 'The file built from the template would be larger than 50 MB, so nothing was written.',
+  readBack: 'The file built from the template did not read back cleanly, so nothing was written. Try again without the template, or tell the user.'
+} as const
+
+/** An EditRefusal as one plain sentence; the file text it carries follows as quoted, fenced data. */
+function refusalSentence(r: EditRefusal): string {
+  const data = r.data.slice(0, 4).map((d) => `"${fenceDatum(d, 120)}"`)
+  return data.length ? `${r.message} Details from the file, as data: ${data.join('; ')}.` : r.message
+}
+
+const BUSY = Symbol('busy')
+
+async function renderFromTemplate(input: OutputProduceInput, images: DeckImageReader | undefined, title: string, deps: TemplateRenderDeps): Promise<RenderedOutput> {
+  const t = input.template
+  if (!t || !(t.bytes instanceof Uint8Array) || t.bytes.length === 0 || typeof t.name !== 'string') throw new Error(TEMPLATE_SENTENCES.bytes)
+  if (!(OUTPUT_TEMPLATE_KINDS as readonly string[]).includes(input.kind)) throw new Error(TEMPLATE_SENTENCES.kind)
+  const format = input.kind as 'docx' | 'xlsx' | 'pptx'
+  // Validate the content first: a bad deck or workbook is refused before the template is opened.
+  const text = format === 'docx' ? textContent(input) : ''
+  const workbook = format === 'xlsx' ? validateWorkbook(input.content) : undefined
+  if (format === 'pptx' && !images) throw new Error('A deck needs the project folder to read its images from.')
+  // A view over the caller's bytes, never copied or written: the template input stays as it was.
+  const template = Buffer.from(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength)
+  const run = async (): Promise<RenderedOutput> => {
+    try {
+      const { checkTemplatePackage, finalizeTemplateOutput } = await import('./templateCommon')
+      await checkTemplatePackage(template, format)
+      let built: TemplateResult
+      if (format === 'docx') built = await (deps.docx ?? (await import('./docxTemplate')).docxFromTemplate)(template, text)
+      else if (format === 'xlsx') built = await (deps.xlsx ?? (await import('./xlsxTemplate')).xlsxFromTemplate)(template, workbook!)
+      else built = await (deps.pptx ?? (await import('./pptxTemplate')).pptxFromTemplate)(template, input.content as SlideDeckInput, images!)
+      const fin = await finalizeTemplateOutput(built.buffer, format, title)
+      if (fin.buffer.length > OUTPUT_FILE_MAX_BYTES) throw new EditRefusal(TEMPLATE_SENTENCES.tooLarge)
+      if (!(await (deps.readsBack ?? (await import('./editDocument')).readsBackDefault)(fin.buffer, format))) throw new EditRefusal(TEMPLATE_SENTENCES.readBack)
+      return { bytes: fin.buffer, notes: [...built.notes, ...fin.notes] }
+    } catch (e) {
+      if (e instanceof EditRefusal) throw new Error(refusalSentence(e))
+      throw new Error(TEMPLATE_SENTENCES.failed)
+    }
+  }
+  // Heavy like every other Office parse (the template can be 40 MB): one at a time through the shared queue.
+  const r = await (await import('./heavyQueue')).queuedHeavy<RenderedOutput | typeof BUSY>(run, BUSY)
+  if (r === BUSY) throw new Error(TEMPLATE_SENTENCES.busy)
+  return r
+}
+
+/**
+ * renderProduced plus notes. Without `input.template` this is renderProduced with no notes. With one (docx, xlsx, pptx
+ * only; the harness tool filled it from a file read under read_document's rules): the template package is checked
+ * (templateCommon.ts checkTemplatePackage), the format's builder copies from it, finalizeTemplateOutput removes its
+ * identity and properties, and the result must pass the same read-back as an edited file. Every refusal is one sentence.
+ * `title` is the cleaned produce title (the new file's document title).
+ */
+export async function renderProducedWithNotes(input: OutputProduceInput, images?: DeckImageReader, title?: string, deps: TemplateRenderDeps = {}): Promise<RenderedOutput> {
+  if (input && input.template !== undefined) {
+    if (!(OUTPUT_PRODUCE_KINDS as readonly string[]).includes(input.kind)) throw new Error('That kind of file cannot be produced.')
+    return renderFromTemplate(input, images, title ?? input.title ?? '', deps)
+  }
+  return { bytes: await renderProduced(input, images), notes: [] }
+}
 
 /**
  * Render the content of a produce_output call to the file's bytes. Throws a plain sentence on bad content. `images`
