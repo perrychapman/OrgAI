@@ -80,7 +80,7 @@ import QuestionCard from '../components/QuestionCard'
 import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
 import { SidePanel } from '../components/layout/SidePanel'
-import { CanvasFrame, FrameFooter, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
+import { CanvasFrame, FrameFloat, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
 import RunTabs from '../components/RunTabs'
 import NewRunPage from '../components/NewRunPage'
 import Composer from '../components/Composer'
@@ -1559,9 +1559,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             )}
           </FrameStage>
           {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (
-            <FrameFooter>
+            <FrameFloat float={drawerPlace}>
               <PlanStrip plan={run.plan} onOpenPlan={() => showTab('plan')} />
-            </FrameFooter>
+            </FrameFloat>
           )}
           <FrameTray label="Decisions" shortcutHint="Ctrl+. or Alt+D jumps to the first decision button" shortcutKeys="Control+Period Alt+D">
           <RunHoldCard

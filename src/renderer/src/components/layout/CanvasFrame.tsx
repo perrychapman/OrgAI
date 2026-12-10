@@ -275,6 +275,36 @@ export function FrameTray({
   )
 }
 
+/**
+ * The run view's plan strip slot: a glass bar floating over the stage's bottom edge (canvas-drawer.css "Plan strip"), the
+ * counterpart of the drawer at the top. 'over' lets the org chart run under it; 'above' ends the stage above it (a scene,
+ * whose own controls run along the bottom edge). Its height is measured into `--plan-strip-clear` on the grid.
+ */
+export function FrameFloat({ children, float }: { children?: ReactNode; float: 'over' | 'above' }): ReactElement | null {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const present = hasContent(children)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const grid = el?.parentElement
+    if (!el || !grid) return undefined
+    const read = (): void => grid.style.setProperty('--plan-strip-h', `${Math.ceil(el.getBoundingClientRect().height)}px`)
+    read()
+    if (typeof ResizeObserver === 'undefined') return () => grid.style.removeProperty('--plan-strip-h')
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      grid.style.removeProperty('--plan-strip-h')
+    }
+  }, [present])
+  if (!present) return null
+  return (
+    <div className="frame-plan-float" data-float={float} ref={ref}>
+      {children}
+    </div>
+  )
+}
+
 export function FrameFooter({ children }: { children?: ReactNode }): ReactElement | null {
   if (!hasContent(children)) return null
   return <div className="frame-footer">{children}</div>

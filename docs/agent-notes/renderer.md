@@ -243,7 +243,7 @@ macOS, live providers.
   answer, History's Continue, the plan strip and Find an agent show a hidden dock first. Unread dot and "(new)" for a root
   reply or decision that arrived while hidden. Chat, setup, Tools helper and Skills helper keep the conversation-first layout.
 - **Stage.** What stays on the stage under the canvas: the decision tray and `RunHoldCard` (dock shown or not) and the
-  `PlanStrip` in the frame footer; compact tray threshold 570 px. The decision tray stays so a hidden dock never hides a card.
+  `PlanStrip` floating over the stage's bottom edge (`FrameFloat`, `canvas-drawer.css`; 'over' the chart, 'above' a scene); compact tray threshold 570 px. The decision tray stays so a hidden dock never hides a card.
 - **CanvasThemeMenu.** Replaces the presentation radios (same `saveCanvas` setting), Live only. It is the scene switch of
   the canvas toolbar: swatch and the scene's name (the trigger's name is "Canvas theme: Org chart"), name dropped when the
   plan says compact, the whole group hidden under 320 (then App settings > Canvas).

@@ -70,6 +70,18 @@ try {
   check(await page.locator(`${T('canvas-drawer')} [data-testid=run-layout-toggle]`).isVisible(), 'the chat/canvas toggle is in the drawer')
   check((await page.locator(`${T('canvas-drawer')} .canvas-view-trigger`).count()) === 1, 'the View menu (styling options) is in the drawer')
 
+  // ---- The plan strip floats over the stage's bottom edge like the drawer over its top: in the stage's box, with a shadow, no band.
+  await page.locator(T('plan-strip')).waitFor({ timeout: t(15_000) })
+  const stageBox = await box('.run-body .frame-stage')
+  const stripBox = await box(T('plan-strip'))
+  const stripCss = await page.evaluate(() => {
+    const s = getComputedStyle(document.querySelector('[data-testid=plan-strip]'))
+    return { shadow: s.boxShadow, radius: parseFloat(s.borderTopLeftRadius), footer: document.querySelectorAll('.run-body .frame-footer').length }
+  })
+  check(overlaps(stageBox, stripBox) && stripBox.b <= stageBox.b && stripBox.l > stageBox.l, 'the plan strip floats inside the stage box, inset from its edges', JSON.stringify({ stageBox, stripBox }))
+  check(stripCss.shadow !== 'none' && stripCss.radius > 0 && stripCss.footer === 0, 'the plan strip carries a shadow and rounding with no footer band', JSON.stringify(stripCss))
+  await shot('1600-plan-strip-light')
+
   // ---- The run's facts in the dock header, plain words.
   const details = page.locator(`.side-run-details ${T('run-meta')}`)
   await details.waitFor({ timeout: t(10_000) })
@@ -179,6 +191,13 @@ try {
     const c = await box(ctrl)
     check(!!d && (!c || !overlaps(d, c)), `the drawer does not cover the ${presentation} controls`, JSON.stringify({ d, c }))
     check((await page.locator(T('canvas-drawer')).getAttribute('data-float')) === 'above', `${presentation}: the stage starts under the drawer`)
+    // The plan strip floats over the stage's bottom edge; a scene ends above it, so its bottom controls stay clear.
+    const sceneEnd = await page.evaluate(() => {
+      const strip = document.querySelector('[data-testid=plan-strip]')?.getBoundingClientRect()
+      const kids = [...document.querySelectorAll('.frame-stage > :not(.frame-stage-overlay)')].map((e) => e.getBoundingClientRect().bottom)
+      return strip ? { strip: Math.round(strip.top), lowest: Math.round(Math.max(0, ...kids)) } : null
+    })
+    check(!!sceneEnd && sceneEnd.lowest <= sceneEnd.strip + 1, `${presentation}: the plan strip does not cover the scene`, JSON.stringify(sceneEnd))
     await shot(`1600-${presentation}`)
   }
   await setCanvas({ presentation: 'graph' })

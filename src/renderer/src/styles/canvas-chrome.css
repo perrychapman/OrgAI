@@ -333,6 +333,7 @@
   background: var(--glass, var(--surface-1));
   -webkit-backdrop-filter: var(--glass-blur, none);
   backdrop-filter: var(--glass-blur, none);
+  box-shadow: var(--elev-1);
   color: var(--text-secondary);
   text-align: left;
   font: inherit;
