@@ -484,6 +484,104 @@ async function projectTabChecks(label) {
   await snap(`${label}-list`)
 }
 
+/**
+ * Files tab detail (docs/design/outputs-viewer.md "Per-kind looks, structure and resizing", 7): data-look per kind in the tab's
+ * detail, and the split between the list and the detail (`side-panel-resize`): keyboard, pointer, saved width, the 280 px floor.
+ */
+async function filesLookChecks(label) {
+  await page.locator('[data-testid=tab-outputs]').click()
+  await page.locator('[data-testid=outputs-list]').waitFor({ timeout: t(10_000) })
+  const aside = page.locator('aside[data-testid=outputs-detail]')
+  if ((await aside.getAttribute('data-collapsed')) === 'true') {
+    await aside.locator('.side-rail button').first().click().catch(() => {})
+    await sleep(500)
+  }
+  if ((await aside.getAttribute('data-collapsed')) === 'true') {
+    console.log(`SKIP ${label}: Files tab looks and split: the detail panel stays a rail at this window size`)
+    return
+  }
+  const looks = { image: 'image', markdown: 'markdown', mermaid: 'diagram', xlsx: 'sheet', docx: 'page' }
+  const rows = page.locator('[data-testid=output-row]')
+  const ids = {}
+  for (const [kind, look] of Object.entries(looks)) {
+    const row = page.locator(`[data-testid=output-row][data-kind=${kind}]`)
+    ids[kind] = await row.getAttribute('data-id')
+    await row.click()
+    await page.locator(`[data-testid=outputs-detail] [data-testid=output-detail][data-id="${ids[kind]}"]`).waitFor({ timeout: t(8000) })
+    const ok = await until(async () => (await page.locator('[data-testid=outputs-detail] [data-testid=output-preview]').getAttribute('data-look')) === look, 8000)
+    check(ok, `${label}: a ${kind} file in the Files tab detail has data-look="${look}"`, String(await page.locator('[data-testid=outputs-detail] [data-testid=output-preview]').getAttribute('data-look').catch(() => null)))
+  }
+  const regions = await page.evaluate(() => ['output-detail-top', 'output-detail-controls'].map((id) => [id, document.querySelectorAll(`[data-testid=outputs-detail] [data-testid=${id}]`).length]))
+  check(regions.every(([, n]) => n === 1), `${label}: the Files tab detail has its header and toolbar regions (${regions.map(([i, n]) => `${i}=${n}`).join(', ')})`)
+  // The split.
+  await rows.first().focus().catch(() => {})
+  const handle = page.locator('[data-testid=outputs-detail] [data-testid=side-panel-resize]')
+  if (!(await handle.count())) {
+    console.log(`SKIP ${label}: Files tab split: no resize handle on the detail panel`)
+    return
+  }
+  const asideW = () => aside.evaluate((el) => el.getBoundingClientRect().width)
+  const KEY = 'orgai.sidePanelW.outputs'
+  const stored = () => page.evaluate((k) => localStorage.getItem(k), KEY)
+  await handle.focus()
+  await page.keyboard.press('Enter')
+  await sleep(300)
+  const auto = await asideW()
+  const attrs = await handle.evaluate((el) => ({ role: el.getAttribute('role'), orient: el.getAttribute('aria-orientation'), min: Number(el.getAttribute('aria-valuemin')), max: Number(el.getAttribute('aria-valuemax')), now: Number(el.getAttribute('aria-valuenow')), w: el.getBoundingClientRect().width }))
+  check(attrs.role === 'separator' && attrs.orient === 'vertical' && attrs.min === 280 && attrs.max >= attrs.min && attrs.w >= 6, `${label}: the Files split is a vertical separator (min ${attrs.min}, max ${attrs.max}, ${attrs.w} px wide)`, JSON.stringify(attrs))
+  check((await stored()) === null, `${label}: reset leaves no saved Files split width`, String(await stored()))
+  const hb = await handle.boundingBox()
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2)
+  check(await until(async () => (await handle.evaluate((el) => getComputedStyle(el, '::before').opacity)) === '1', 2500), `${label}: hovering the Files split shows its grip (::before opacity 1)`)
+  await page.mouse.move(5, 5)
+  await handle.focus()
+  const grow = auto + 16 <= attrs.max
+  await page.keyboard.press('ArrowLeft')
+  await sleep(250)
+  if (grow) check(Math.abs((await asideW()) - auto - 16) <= 1.5 && (await stored()) !== null, `${label}: ArrowLeft grows the Files detail 16 px (${Math.round(auto)} -> ${Math.round(await asideW())}) and saves it (${await stored()})`)
+  else console.log(`SKIP ${label}: Files split ArrowLeft: no room to grow`)
+  await page.keyboard.press('Home')
+  await sleep(250)
+  const atMin = await asideW()
+  check(Math.abs(atMin - 280) <= 1.5, `${label}: Home takes the Files detail to its 280 px floor (${Math.round(atMin)})`)
+  // At 280 px each kind has no horizontal scroll on .output-detail.
+  for (const kind of Object.keys(looks)) {
+    await page.locator(`[data-testid=output-row][data-kind=${kind}]`).click()
+    await page.locator(`[data-testid=outputs-detail] [data-testid=output-detail][data-id="${ids[kind]}"] [data-testid=output-preview][data-state=ready]`).waitFor({ timeout: t(8000) })
+    await sleep(250)
+    const f = await page.evaluate(() => {
+      const d = document.querySelector('[data-testid=outputs-detail] .output-detail')
+      return d ? { sw: d.scrollWidth, cw: d.clientWidth } : null
+    })
+    check(!!f && f.sw <= f.cw + 1, `${label}: a ${kind} file in a ${Math.round(atMin)} px Files detail: .output-detail has no horizontal scroll (scrollWidth ${f?.sw}, clientWidth ${f?.cw})`, JSON.stringify(f))
+  }
+  await handle.focus()
+  await page.keyboard.press('Enter')
+  await sleep(250)
+  // Pointer drag about 80 px left grows the detail; the preview is not remounted.
+  await page.evaluate(() => {
+    window.__heldFiles = document.querySelector('[data-testid=outputs-detail] [data-testid=output-preview]')
+  })
+  const w0 = await asideW()
+  const box = await handle.boundingBox()
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - 80, y, { steps: 10 })
+  await page.mouse.up()
+  await sleep(300)
+  const w1 = await asideW()
+  const room = attrs.max - w0
+  check(room < 20 ? true : Math.abs(w1 - w0 - Math.min(80, room)) <= 2.5, `${label}: dragging the Files split 80 px left grows the detail ${Math.round(w0)} -> ${Math.round(w1)}${room < 80 ? ` (only ${Math.round(room)} px of room)` : ''}`)
+  check(await page.evaluate(() => !!window.__heldFiles?.isConnected && window.__heldFiles === document.querySelector('[data-testid=outputs-detail] [data-testid=output-preview]')), `${label}: the Files preview element is the same and connected after the drag (no remount)`)
+  check(Math.abs(Number(await stored()) - w1) <= 1.5, `${label}: the dragged Files split is saved (${KEY}=${await stored()}, detail ${Math.round(w1)})`)
+  await handle.dblclick()
+  await sleep(300)
+  check((await stored()) === null, `${label}: double-click resets the Files split (saved width removed)`, String(await stored()))
+  await noScroll(`${label}: Files split`)
+}
+
 async function filterChecks(label) {
   const rows = page.locator('[data-testid=output-row]')
   await page.locator('[data-testid=outputs-kind-all]').waitFor()
@@ -1150,6 +1248,7 @@ try {
     }
     try {
       await projectTabChecks(label)
+      await filesLookChecks(label)
       await gridChecks(label)
       await selectChecks(label, i % 2 === 1)
       if (i === 0 || i === 3) {
