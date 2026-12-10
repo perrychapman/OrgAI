@@ -1,7 +1,8 @@
 /**
  * documentText: the text of an Office file or a text file for the read_document tool. The caller has already read the
  * bytes from an open handle (this touches no file system) and chose `plan` with documentReadPlan. Everything goes through
- * the existing preview guards: zipGuard, loadXlsxWorkbook, previewDocxBuffer and previewPptxBuffer; there is no second
+ * the existing preview guards: zipGuard, loadXlsxWorkbook, previewDocxBuffer and previewPptxBuffer (window.view 'styles'
+ * returns documentStyles.ts's bounded formatting summary of the same package instead of the text); there is no second
  * parser. Never throws; every problem is { refused: <one plain sentence> }.
  */
 import type ExcelJS from 'exceljs'
@@ -9,7 +10,8 @@ import {
   READ_DOCUMENT_COLUMNS_MAX,
   READ_DOCUMENT_MAX_BYTES,
   READ_DOCUMENT_ROWS_DEFAULT,
-  READ_DOCUMENT_ROWS_MAX
+  READ_DOCUMENT_ROWS_MAX,
+  type ReadDocumentView
 } from '@shared/types'
 import { loadXlsxWorkbook, plainValue, previewDocxBuffer } from './preview'
 import { previewPptxBuffer } from './pptxPreview'
@@ -24,6 +26,8 @@ export interface DocumentWindow {
   startColumn?: number
   columns?: number
   part?: number
+  /** 'styles': the formatting summary (documentStyles.ts) instead of the text; missing or 'text' = the text. */
+  view?: ReadDocumentView
 }
 
 export interface DocumentSheetInfo {
@@ -123,13 +127,19 @@ async function zipText(buf: Buffer, window: DocumentWindow): Promise<DocumentTex
   }
   if (!names.length) return refused('This is an empty zip archive, so there is nothing to read.')
   const has = (n: string): boolean => names.includes(n)
-  if (has('xl/workbook.xml')) return await xlsxText(buf, window)
-  if (has('word/document.xml')) return await docxText(buf, window)
-  if (has('ppt/presentation.xml')) return await pptxText(buf, window)
+  const styles = window.view === 'styles'
+  if (has('xl/workbook.xml')) return styles ? await stylesView('xlsx', buf, window) : await xlsxText(buf, window)
+  if (has('word/document.xml')) return styles ? await stylesView('docx', buf, window) : await docxText(buf, window)
+  if (has('ppt/presentation.xml')) return styles ? await stylesView('pptx', buf, window) : await pptxText(buf, window)
   if (has('mimetype') || (has('content.xml') && has('META-INF/manifest.xml'))) {
     return refused('This is an OpenDocument file (.ods, .odt or .odp). OrgAI reads only .xlsx, .docx and .pptx; ask the user to save it in one of those formats or export a CSV.')
   }
   return refused('This is a zip archive, which holds other files and has no text of its own. Ask the user to extract it and name the file inside that you need.')
+}
+
+/** view 'styles': loaded on first use, like the other document libraries. */
+async function stylesView(pkg: Package, buf: Buffer, window: DocumentWindow): Promise<DocumentText> {
+  return (await import('./documentStyles')).documentStyles(buf, pkg, window)
 }
 
 // ---------- xlsx ----------

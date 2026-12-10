@@ -458,7 +458,10 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const description = cleanDescription(input.description)
       if (input.fileName !== undefined && typeof input.fileName !== 'string') throw new Error('The file name must be text.')
       const images = deckImagesFor(scope)
-      const bytes = await (await writersModule()).renderProduced(input, images)
+      const rendered = await (await writersModule()).renderProducedWithNotes(input, images, title)
+      const bytes = rendered.bytes
+      // Template notes ride on every success below (a template's path never reaches this module, only its bytes).
+      const withNotes = (r: OutputWriteResult): OutputWriteResult => (rendered.notes.length ? { ...r, notes: rendered.notes } : r)
       const separate = input.separate === true
       const realOf = (abs: string): string | undefined => {
         try {
@@ -490,7 +493,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
           const patch: Partial<StoredOutput> = { title }
           if (description !== undefined) patch.description = description
           const updated = store.update(projectId, e.id, patch) ?? e
-          return { output: publicEntry(updated), created: false, versioned: false }
+          return withNotes({ output: publicEntry(updated), created: false, versioned: false })
         }
         assertRoom(projectId, bytes.length, e.id)
         const written = writeProduced({ ...target, overwrite: fileThere }, bytes)
@@ -501,7 +504,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
         const patch: Partial<StoredOutput> = { path: real, relPath: relPathFor(scope.projectPath, real), fileName: basename(real) }
         if (description !== undefined) patch.description = description
         try {
-          return agentVersion(projectId, e, bytes, snapshotExt(real), title, source, statOf(target.file), patch)
+          return withNotes(agentVersion(projectId, e, bytes, snapshotExt(real), title, source, statOf(target.file), patch))
         } catch (err) {
           throw new Error(`The file was written to ${relPathFor(scope.projectPath, real)} but could not be added to the outputs list: ${(err as Error).message}`)
         }
@@ -534,7 +537,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
           stat: statOf(real)
         }
         if (description) entry.description = description
-        return { output: publicEntry(store.add(projectId, entry)), created: true }
+        return withNotes({ output: publicEntry(store.add(projectId, entry)), created: true })
       } catch (e) {
         throw new Error(`The file was written to ${relPath} but could not be added to the outputs list: ${(e as Error).message}`)
       }

@@ -429,10 +429,13 @@ describe('editPptx append_slides', () => {
     const before = await parts(buf)
     const after = await parts(r.buffer)
     for (const n of before.names) {
-      if (['ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels', '[Content_Types].xml'].includes(n)) continue
+      if (['ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels', '[Content_Types].xml', 'docProps/app.xml'].includes(n)) continue
       expect(after.data.get(n)!.equals(before.data.get(n)!), n).toBe(true)
     }
     expect(after.names.slice(0, before.names.length)).toEqual(before.names)
+    // the slide count in the extended properties follows the deck
+    expect(after.data.get('docProps/app.xml')!.toString('utf8')).toContain('<Slides>4</Slides>')
+    expect(before.data.get('docProps/app.xml')!.toString('utf8')).toContain('<Slides>2</Slides>')
   })
 
   it('uses fresh names and ids that never collide, and a blank layout when the deck has one', async () => {

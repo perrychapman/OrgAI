@@ -247,6 +247,10 @@ describe('buildRolePrompt', () => {
     expect(sentence).toContain('produce_output')
     expect(sentence).toContain('edit_document')
     expect(sentence).toContain('No skill, library or script is needed')
+    // Formatting is kept by edits; matching a file's look is read_document view "styles" plus produce_output template.
+    expect(sentence).toContain('Edits keep a file\'s formatting')
+    expect(sentence).toContain('view "styles"')
+    expect(sentence).toContain('produce_output template')
     const base = lead.tools.filter((t) => t !== 'Edit' && t !== 'Write')
     expect(buildRolePrompt({ ...lead, tools: [...base, 'Edit'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)
     expect(buildRolePrompt({ ...lead, tools: [...base, 'Write'] }, roles, withArch, { isSetup: false, isolation: true })).toContain(sentence)

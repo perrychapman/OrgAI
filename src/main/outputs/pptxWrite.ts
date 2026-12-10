@@ -1,8 +1,13 @@
 /**
  * produce_output pptx: validate a SlideDeckInput (unknown, from an agent) and write a minimal PresentationML package
- * with jszip. Also exports the pieces edit_document's append_slides reuses (editPptx.ts): `validateSlideList`,
- * `renderSlideXml` (a slide sized to an existing deck), `notesSlideXml`, `rels` and `esc`; renderDeck's output is unchanged. No pptxgenjs, no network, no URL images, nothing fetched. Every string is plain text and XML-escaped
- * (never markup). Output is deterministic for one input (fixed zip dates, fixed part order).
+ * with jszip. Also exports the pieces edit_document's append_slides and produce_output's `template` reuse (editPptx.ts,
+ * pptxTemplate.ts, pptxLayoutSlide.ts): `validateSlideList`, `renderSlideXml` (a slide of positioned shapes sized to an
+ * existing deck; the fallback when no layout of that deck fits), `notesSlideXml`, `rels`, `esc` and the drawing helpers
+ * (`para`, `textBox`, `stack`, `region` ...) the placeholder renderer draws positioned leftovers with. renderDeck's
+ * output (no template) is unchanged. No pptxgenjs, no network, no URL images, nothing fetched. Every string is plain text
+ * and XML-escaped (never markup). Output is deterministic for one input (fixed zip dates, fixed part order).
+ * `layoutName` (one line, at most LAYOUT_NAME_MAX chars) is validated here but only means something against an existing
+ * deck's own layouts: renderDeck refuses it, because the layouts it writes are its own.
  *
  * Counting rule (OUTPUT_PPTX_ELEMENTS_PER_SLIDE): title 1, subtitle 1, body 1, each bullet 1, each table ROW 1 (not each
  * cell; a table also has at most TABLE_MAX_COLUMNS columns), each image 1 (+1 for its caption). Two-content slides count
@@ -33,6 +38,7 @@ export interface DeckImageReader {
 }
 
 export const TABLE_MAX_COLUMNS = 12
+export const LAYOUT_NAME_MAX = 200
 const ALT_MAX = 500
 const LAYOUTS = ['title', 'section', 'content', 'two-content', 'image', 'blank'] as const
 type LayoutName = (typeof LAYOUTS)[number]
@@ -52,9 +58,12 @@ interface NImage {
   alt: string
   caption?: string
 }
-type NBlock = { type: 'bullets'; items: Bullet[] } | { type: 'body'; lines: string[] } | { type: 'table'; rows: string[][]; header: boolean } | NImage
+export type NBlock = { type: 'bullets'; items: Bullet[] } | { type: 'body'; lines: string[] } | { type: 'table'; rows: string[][]; header: boolean } | NImage
+export type { NImage, Bullet }
 export interface NSlide {
   layout: LayoutName
+  /** One of the target deck's own layouts by name (never set for renderDeck). */
+  layoutName?: string
   title?: string
   subtitle?: string
   notes?: string[]
@@ -208,6 +217,8 @@ function validate(input: unknown, images: DeckImageReader): NDeck {
   const rawSlides = input.slides as unknown[]
   if (rawSlides.length > OUTPUT_PPTX_MAX_SLIDES) bad(`A deck can have at most ${OUTPUT_PPTX_MAX_SLIDES} slides.`)
   const slides = validateSlideList(rawSlides, images)
+  const named = slides.findIndex((s) => s.layoutName !== undefined)
+  if (named >= 0) bad(`Slide ${named + 1} names a layout, but a deck made without a template has only OrgAI's own layouts. Leave layoutName out, or make the deck from a template.`)
   return { wide: size === '16:9', accent, fontHeading, fontBody, slides }
 }
 
@@ -224,6 +235,12 @@ export function validateSlideList(rawSlides: unknown[], images: DeckImageReader)
     const s = raw as unknown as SlideInput & Record<string, unknown>
     if (!LAYOUTS.includes(s.layout as LayoutName)) bad(`${L} has an unknown layout (use ${LAYOUTS.join(', ')}).`)
     const out: NSlide = { layout: s.layout, main: [], left: [], right: [] }
+    if (s.layoutName !== undefined) {
+      const name = oneLine(s.layoutName, `${L} layoutName`).trim()
+      if (!name) bad(`${L} layoutName is empty; give a layout name or leave it out.`)
+      if (name.length > LAYOUT_NAME_MAX) bad(`${L} layoutName is longer than ${LAYOUT_NAME_MAX} characters.`)
+      out.layoutName = name
+    }
     if (s.title !== undefined) out.title = oneLine(s.title, `${L} title`)
     if (s.subtitle !== undefined) out.subtitle = oneLine(s.subtitle, `${L} subtitle`)
     if (s.notes !== undefined) out.notes = prose(s.notes, `${L} notes`)
@@ -251,8 +268,8 @@ export function validateSlideList(rawSlides: unknown[], images: DeckImageReader)
 
 // ---------- XML helpers ----------
 
-const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+export const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
 export function esc(s: string): string {
@@ -266,20 +283,20 @@ export function esc(s: string): string {
     .replace(/"/g, '&quot;')
 }
 
-const GRP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+export const GRP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
 
-interface Box {
+export interface Box {
   x: number
   y: number
   w: number
   h: number
 }
 
-function xfrm(b: Box, tag = 'a:xfrm'): string {
+export function xfrm(b: Box, tag = 'a:xfrm'): string {
   return `<${tag}><a:off x="${Math.round(b.x)}" y="${Math.round(b.y)}"/><a:ext cx="${Math.max(1, Math.round(b.w))}" cy="${Math.max(1, Math.round(b.h))}"/></${tag}>`
 }
 
-interface Ctx {
+export interface Ctx {
   W: number
   H: number
   nextId: number
@@ -301,13 +318,13 @@ function phFor(c: Ctx, ph: string | undefined): string | undefined {
   return undefined
 }
 
-const region = (c: Ctx, fx: number, fy: number, fw: number, fh: number): Box => ({ x: c.W * fx, y: c.H * fy, w: c.W * fw, h: c.H * fh })
+export const region = (c: Ctx, fx: number, fy: number, fw: number, fh: number): Box => ({ x: c.W * fx, y: c.H * fy, w: c.W * fw, h: c.H * fh })
 
 function run(text: string, sizePt: number, extra = '', fill = ''): string {
   return `<a:r><a:rPr lang="en-US" sz="${Math.round(sizePt * 100)}"${extra} dirty="0">${fill}</a:rPr><a:t>${esc(text)}</a:t></a:r>`
 }
 
-function para(text: string, sizePt: number, opts: { level?: number; bullet?: boolean; algn?: 'l' | 'ctr' | 'r'; bold?: boolean; italic?: boolean; fill?: string; spcBefore?: number } = {}): string {
+export function para(text: string, sizePt: number, opts: { level?: number; bullet?: boolean; algn?: 'l' | 'ctr' | 'r'; bold?: boolean; italic?: boolean; fill?: string; spcBefore?: number } = {}): string {
   const level = opts.level ?? 0
   const attrs = opts.bullet ? ` marL="${342900 + level * 342900}" indent="-285750" lvl="${level}"` : ` marL="0" indent="0"${opts.algn ? ` algn="${opts.algn}"` : ''}`
   const spc = opts.spcBefore ? `<a:spcBef><a:spcPts val="${Math.round(opts.spcBefore * 100)}"/></a:spcBef>` : ''
@@ -317,7 +334,7 @@ function para(text: string, sizePt: number, opts: { level?: number; bullet?: boo
   return `<a:p>${pPr}${run(text, sizePt, `${opts.bold ? ' b="1"' : ''}${opts.italic ? ' i="1"' : ''}`, opts.fill ?? '')}</a:p>`
 }
 
-function textBox(c: Ctx, name: string, b: Box, paras: string, o: { ph?: string; anchor?: 't' | 'ctr' | 'b' } = {}): string {
+export function textBox(c: Ctx, name: string, b: Box, paras: string, o: { ph?: string; anchor?: 't' | 'ctr' | 'b' } = {}): string {
   const id = c.nextId++
   const ph = phFor(c, o.ph)
   const nv = ph
@@ -408,7 +425,7 @@ function imageXml(c: Ctx, im: NImage, b: Box): string {
   return out
 }
 
-function weightOf(b: NBlock): number {
+export function weightOf(b: NBlock): number {
   if (b.type === 'bullets') return Math.max(2, Math.min(6, b.items.length * 0.6))
   if (b.type === 'body') return Math.max(1.5, Math.min(5, b.lines.length * 0.8))
   if (b.type === 'table') return Math.max(1.5, Math.min(6, b.rows.length * 0.5))
@@ -416,7 +433,7 @@ function weightOf(b: NBlock): number {
 }
 
 /** Stack blocks in a region, vertical shares by weight. */
-function stack(c: Ctx, blocks: NBlock[], r: Box, accent: string): string {
+export function stack(c: Ctx, blocks: NBlock[], r: Box, accent: string): string {
   if (!blocks.length) return ''
   const gap = c.H * 0.02
   const total = blocks.reduce((s, b) => s + weightOf(b), 0)
@@ -437,7 +454,7 @@ function stack(c: Ctx, blocks: NBlock[], r: Box, accent: string): string {
 
 // ---------- slides ----------
 
-const MX = 0.0625
+export const MX = 0.0625
 
 function slideXml(deck: { accent: string }, s: NSlide, c: Ctx): string {
   let shapes = ''
