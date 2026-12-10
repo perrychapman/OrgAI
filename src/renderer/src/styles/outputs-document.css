@@ -1,0 +1,163 @@
+/* Word look: a page on a backdrop (docs/design/outputs-viewer.md "Per-kind looks", section 2 "page").
+   Scoped under .output-preview[data-look='page'] so it wins over the older .output-doc* rules. Tokens only; the page is
+   opaque in every glass setting and dark in the dark theme (--surface-2). `output-detail` is the width container (cqw);
+   without it the clamps fall back to their upper bound. */
+
+/* Backdrop: the one vertical scroller. */
+.output-preview[data-look='page'] .output-doc-scroll {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface-0);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+/* The sheet. Also the focus stop (role group) for the block cursor and text selection. */
+.output-preview[data-look='page'] .output-doc-body {
+  box-sizing: border-box;
+  flex: 1 0 auto;
+  align-self: center;
+  width: 100%;
+  max-width: 816px;
+  min-width: 0;
+  min-height: 40%;
+  padding: clamp(var(--space-4), 6cqw, 64px) clamp(var(--space-4), 8cqw, 72px);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--elev-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.output-preview[data-look='page'] .output-doc-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@container output-detail (max-width: 319px) {
+  .output-preview[data-look='page'] .output-doc-body {
+    padding-inline: var(--space-3);
+  }
+}
+
+/* Type scale. Tags are shifted (h1 -> h4) for the outline; data-level is the document's own level. */
+.output-preview[data-look='page'] .output-doc-body p,
+.output-preview[data-look='page'] .output-doc-body ul,
+.output-preview[data-look='page'] .output-doc-body ol {
+  max-width: none;
+  margin: 0 0 var(--space-3);
+}
+.output-preview[data-look='page'] .output-doc-body ul,
+.output-preview[data-look='page'] .output-doc-body ol {
+  padding-left: var(--space-6);
+}
+.output-preview[data-look='page'] .output-doc-body li + li {
+  margin-top: var(--space-1);
+}
+.output-preview[data-look='page'] .output-doc-heading {
+  margin: var(--space-6) 0 var(--space-2);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.output-preview[data-look='page'] .output-doc-heading[data-level='1'] {
+  font-size: var(--text-title-lg);
+  line-height: var(--text-title-lg-lh);
+}
+.output-preview[data-look='page'] .output-doc-heading[data-level='2'] {
+  font-size: var(--text-title);
+  line-height: var(--text-title-lh);
+}
+.output-preview[data-look='page'] .output-doc-heading[data-level='3'] {
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+}
+.output-preview[data-look='page'] .output-doc-body > .output-doc-block:first-child > :first-child {
+  margin-top: 0;
+}
+
+/* Links and code. */
+.output-preview[data-look='page'] .output-doc-body a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.output-preview[data-look='page'] .output-doc-body code {
+  padding: 0 var(--space-1h);
+}
+.output-preview[data-look='page'] .output-doc-code {
+  margin: 0 0 var(--space-3);
+  max-width: 100%;
+  overflow-x: auto;
+}
+.output-preview[data-look='page'] .output-doc-code code {
+  padding: 0;
+  white-space: pre;
+}
+.output-preview[data-look='page'] .output-doc-body hr {
+  margin: var(--space-6) 0;
+}
+.output-preview[data-look='page'] .output-doc-image {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Page break: dashed rule with its label. */
+.output-preview[data-look='page'] .output-doc-pagebreak {
+  margin: var(--space-6) 0;
+  color: var(--text-secondary);
+}
+
+/* Tables: plain Word grid, full width, header band, no zebra. */
+.output-preview[data-look='page'] .output-doc-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0 0 var(--space-3);
+}
+.output-preview[data-look='page'] .output-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-primary);
+}
+.output-preview[data-look='page'] .output-doc-table th,
+.output-preview[data-look='page'] .output-doc-table td {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-default);
+  background: none;
+  text-align: left;
+  vertical-align: top;
+}
+.output-preview[data-look='page'] .output-doc-table th {
+  background: var(--surface-3);
+  font-weight: var(--weight-semibold);
+}
+.output-preview[data-look='page'] .output-doc-table tbody tr:nth-child(even) td {
+  background: none;
+}
+@container output-detail (max-width: 559px) {
+  .output-preview[data-look='page'] .output-doc-table {
+    table-layout: fixed;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Forced colours: system colours, no shadow. */
+@media (forced-colors: active) {
+  .output-preview[data-look='page'] .output-doc-body {
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .output-preview[data-look='page'] .output-doc-table th,
+  .output-preview[data-look='page'] .output-doc-table td {
+    border-color: CanvasText;
+  }
+  .output-preview[data-look='page'] .output-doc-pagebreak::before,
+  .output-preview[data-look='page'] .output-doc-pagebreak::after {
+    border-top-color: GrayText;
+  }
+}
