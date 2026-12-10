@@ -154,7 +154,7 @@ describe('replace_text', () => {
     const src = await markdownToDocx('# Title\n\nHello world, hello again.\n\n- one\n- two\n')
     const res = await editDocx(src, [rep('world', 'planet')])
     expect(res.summary).toEqual(['Replaced 1 match.'])
-    expect(res.notes.join(' ')).toMatch(/Headers, footers, footnotes, endnotes and comments were not changed/)
+    expect(res.notes.join(' ')).toMatch(/searched the document body, its tables and text boxes, headers, footers, footnotes and endnotes\. Comments and document properties were not changed/)
     await expectOnlyChanged(src, res.buffer, ['word/document.xml'])
     const before = await part(src, 'word/document.xml')
     expect(await part(res.buffer, 'word/document.xml')).toBe(before.replace('Hello world', 'Hello planet'))
