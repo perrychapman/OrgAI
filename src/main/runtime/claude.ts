@@ -50,7 +50,7 @@ import {
 } from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
 import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
 
@@ -1470,7 +1470,9 @@ export function buildHarnessServer(
         const meta = (extra as { _meta?: unknown } | undefined)?._meta
         // knowledge_recall dedupes per agent, so a guessed caller must read as unknown (no agentId), never as the root.
         // read_document and edit_document gate on the caller's role, so they too must never see a guessed caller as the root.
-        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL
+        // produce_output with a template reads an existing file the way read_document does, so it is resolved the same way;
+        // without a template it is resolved as before.
+        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL || (t.name === OUTPUT_TOOLS.produce && hasTemplateArg(args))
         const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
         // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
@@ -1487,6 +1489,15 @@ export function buildHarnessServer(
     )
   })
 }
+
+/** True when a tool's arguments carry a non-empty string `template` (read as unknown input). */
+function hasTemplateArg(args: unknown): boolean {
+  const t = (args as { template?: unknown } | null | undefined)?.template
+  return typeof t === 'string' && t.length > 0
+}
+
+/** The deny text for produce_output with a template from a role whose tools do not include Read. */
+export const PRODUCE_TEMPLATE_NO_READ_DENIAL = 'Your role has no Read tool, so produce_output cannot read a template for you. Call it without template.'
 
 /** The deny text for read_document from a role whose tools do not include Read. */
 export const READ_DOCUMENT_NO_READ_DENIAL = 'Your role has no Read tool, so read_document is not available to you.'
@@ -3743,6 +3754,15 @@ export class ClaudeSession implements RuntimeSession {
         if (!role || !role.tools.includes('Read')) {
           this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: READ_DOCUMENT_NO_READ_DENIAL } }
+        }
+      }
+      // produce_output with a template reads that file like read_document, so the same Read gate applies; without a
+      // template it is untouched.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${OUTPUT_TOOLS.produce}` && hasTemplateArg(input.tool_input)) {
+        const role = this.callerRole(input)
+        if (!role || !role.tools.includes('Read')) {
+          this.log('warn', `Blocked ${input.tool_name} with a template by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PRODUCE_TEMPLATE_NO_READ_DENIAL } }
         }
       }
       // edit_document changes files like Edit / Write do, so a role with neither (and an unresolved report) is refused

@@ -1,7 +1,7 @@
 import { ordinal } from '@shared/view/compactionText'
 import type { AgentInstance, AgentMessage, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
-import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
@@ -2117,7 +2117,9 @@ class CodexSession implements RuntimeSession {
       const unknownCaller = tool.name === KNOWLEDGE_RECALL_TOOL && !this.threads.has(call.threadId)
       // read_document and edit_document also get the folder the thread runs in (its worktree when isolated, else the
       // project folder; the same value the thread was started with), only to resolve a relative path.
-      const cwd = tool.name === READ_DOCUMENT_TOOL || tool.name === EDIT_DOCUMENT_TOOL ? { cwd: this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path } : {}
+      // produce_output gets it only when it carries a template (read like read_document).
+      const hasTemplate = tool.name === OUTPUT_TOOLS.produce && typeof (call.arguments as { template?: unknown } | null)?.template === 'string' && !!(call.arguments as { template: string }).template
+      const cwd = tool.name === READ_DOCUMENT_TOOL || tool.name === EDIT_DOCUMENT_TOOL || hasTemplate ? { cwd: this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path } : {}
       const text = await tool.call(call.arguments, unknownCaller ? {} : resolved ? { agentId, roleId: resolved.id, ...cwd } : { agentId, ...cwd })
       return toolResponse(text, true)
     } catch (e) {
