@@ -25,7 +25,8 @@
  *   data parts (bound document data, bibliography sources) and the `w:docVars` of settings.xml;
  * - tracked changes and altChunk parts in the old body (they were in the body; the track-changes setting itself stays).
  * Not touched: printer settings, embedded fonts, other settings, `w:attachedTemplate` and mail-merge settings (templateCommon.ts
- * decides on external links). Real Word opening the result was not available to the author; the tests read the output
+ * decides on external links, refuses web extensions, altChunk parts and active field codes in the kept parts, and removes
+ * `w:attachedTemplate` and `w:mailMerge` when it finalizes). Real Word opening the result was not available to the author; the tests read the output
  * back through OrgAI's own readers.
  */
 import { EDIT_DOCUMENT_MARKDOWN_MAX_BYTES } from '@shared/types'
@@ -104,6 +105,7 @@ function attributeValues(text: string): Set<string> {
 function pruneRels(pkg: Pkg, relsName: string, drop: (r: Rel) => boolean): Rel[] {
   const text = pkg.get(relsName) || ''
   if (!text) return []
+  parseXml(text) // well formed under xmlLite's rules and caps before the splice scanner sees it
   const root = scanXml(text)
   const removed: Rel[] = []
   const spans: Array<[number, number]> = []
