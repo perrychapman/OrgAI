@@ -1410,3 +1410,18 @@ One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-set
 - `startRun` in `useAppStore.ts` dropped `planning`, so a Planning choice never reached main (the "(main)" checks in P failed on this tree). It is passed now.
 - Mock: `[mock:compact]` plans a goal and two steps, so a team run started with "Plan first, then ask me" shows the card. P drives "Ask for changes" with a note, then Approve, by keyboard (radio, Space, Tab, Ctrl+Enter) and checks `plan.approvedAt`.
 - run-start.mjs hang after the last section: not reproduced in three clean runs (all exited 0 on their own). P now stops every run it starts, and a 5 s unref'd watchdog ends the process if one is left.
+
+## AI providers detail panel responsive (2026-12-10)
+
+The providers gallery (`[data-testid=providers-gallery]`, scoped in `settings.css`; the other `SettingsGallery` boards keep the
+shared rules) now sizes its panel by share: main `flex: 3 1 460px`, aside `flex: 2 1 300px; max-width: 540px` (it stayed at its
+300 px basis before because main grew 999 times faster), the aside is a named size container `provider-aside`, and the tile
+grids (gallery and `providers-tier-grid`) use `auto-fit` so two tiles fill the row instead of leaving an empty third track.
+The card's inner layout (`connections.css`) answers to `provider-aside`, not `settings-col`: `.conn-fields` is one column and
+two from 560 px of panel content; `.tier-row` stacks label over picker and goes two-column from 440 px. Root causes found: the
+`settings-col` container query for `.tier-row` (min 240 px picker) fired inside a 300 px panel and pushed the tier selects 50 px
+past the edge; the hint "Left empty: <long URL>" had no wrap. Stacked mode (column 780 px or less) is unchanged: full width,
+"Back to the list", page scroll. Checked in the built app on the mock adapter with a long-named LiteLLM proxy and Models plus
+Model tiers expanded, at 2230x1270, 1440x900, 1280x800, 1100x720, 1024x640 and 900x600 in both themes: no element past the
+panel's right edge and no page overflow (a probe script measured every descendant), plus screenshots. Not checked: the other
+text sizes and compact density by eye (rules use tokens and wrap), screen readers.
