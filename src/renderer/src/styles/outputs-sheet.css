@@ -1,0 +1,222 @@
+/* Spreadsheet look for xlsx and CSV previews (docs/design/outputs-viewer.md "Per-kind looks", section 2 "sheet").
+   Every rule is scoped under .output-preview[data-look='sheet'] so it wins over the older .output-sheet* rules and the note
+   marks in outputs-notes.css. Tokens only; the grid is opaque in every glass setting. */
+
+.output-preview[data-look='sheet'] {
+  background: var(--surface-0);
+}
+.output-preview[data-look='sheet'] .output-sheets {
+  gap: 0;
+  --sheet-row-h: calc(var(--text-small-lh) + var(--space-1h));
+}
+.output-preview[data-look='sheet'] .output-sheet-panel {
+  gap: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The grid scroller: the only place the grid scrolls sideways. */
+.output-preview[data-look='sheet'] .output-sheet-region {
+  flex: 0 1 auto;
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+}
+.output-preview[data-look='sheet'] .output-sheets[data-tabs] .output-sheet-region {
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.output-preview[data-look='sheet'] .output-sheet-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-variant-numeric: tabular-nums;
+}
+.output-preview[data-look='sheet'] .output-sheet-table th,
+.output-preview[data-look='sheet'] .output-sheet-table td {
+  box-sizing: border-box;
+  height: var(--sheet-row-h);
+  min-width: 64px;
+  max-width: 320px;
+  padding: var(--space-0h) var(--space-2);
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  vertical-align: middle;
+}
+.output-preview[data-look='sheet'] .output-sheet-table tbody td {
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+.output-preview[data-look='sheet'] .output-sheet-table tbody td[data-num] {
+  text-align: right;
+}
+
+/* Header band (column letters): sticky top. */
+.output-preview[data-look='sheet'] .output-sheet-table thead > tr > * {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  height: var(--control-sm);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+  text-align: center;
+  border-bottom: 1px solid var(--border-strong);
+}
+/* Row gutter: sticky left, under the band so the band wins where they cross. */
+.output-preview[data-look='sheet'] .output-sheet-table tbody th[scope='row'] {
+  position: sticky;
+  left: 0;
+  z-index: calc(var(--z-sticky) - 1);
+  width: 1%;
+  min-width: 40px;
+  padding-inline: var(--space-2);
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-weight: var(--weight-regular);
+  text-align: right;
+  border-right: 1px solid var(--border-strong);
+}
+/* Corner: first cell of the band, sticky both ways, above everything. */
+.output-preview[data-look='sheet'] .output-sheet-table thead > tr > :first-child {
+  left: 0;
+  z-index: calc(var(--z-sticky) + 1);
+  width: 1%;
+  min-width: 40px;
+  border-right: 1px solid var(--border-strong);
+}
+
+/* The active column's letter and the active row's number are tinted over the band colour. */
+.output-preview[data-look='sheet'] .output-sheet-table thead th[data-active-col],
+.output-preview[data-look='sheet'] .output-sheet-table tbody tr:has(> td[aria-selected='true']) > th[scope='row'] {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-3);
+  color: var(--text-primary);
+}
+
+/* A CSV's first row (row 1) is bold with a strong line under it. */
+.output-preview[data-look='sheet'] .output-sheet-table tbody tr[data-row-head] > * {
+  font-weight: var(--weight-semibold);
+  border-bottom: 1px solid var(--border-strong);
+}
+.output-preview[data-look='sheet'] .output-sheet-table tbody tr[data-row-head] > th[scope='row'] {
+  font-weight: var(--weight-regular);
+}
+
+/* Range: fill plus a thin edge; the active cell: 2 px accent outline. */
+.output-preview[data-look='sheet'] .output-sheet-table tbody td[aria-selected='true'] {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-1);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.output-preview[data-look='sheet'] .output-sheet-table tbody td[data-active] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Notes and truncation lines sit in a slim strip hugging the grid (above the workbook tabs). */
+.output-preview[data-look='sheet'] .output-sheet-panel > .output-preview-note {
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-1);
+  border: 1px solid var(--border-default);
+  border-top: 0;
+}
+.output-preview[data-look='sheet'] .output-sheets:not([data-tabs]) .output-sheet-panel > .output-preview-note:last-child {
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+/* Workbook tabs: a footer strip under the grid, outside the scroller. */
+.output-preview[data-look='sheet'] .output-sheet-footer {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-md);
+  padding: 0 var(--space-2);
+  background: var(--surface-3);
+  border: 1px solid var(--border-default);
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-list {
+  flex: 1 1 auto;
+  height: auto;
+  gap: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-tab {
+  padding: 0 var(--space-3);
+  border-radius: 0;
+  border-top: 2px solid transparent;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-tab:hover:not(:disabled):not([aria-selected='true']) {
+  color: var(--text-primary);
+}
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-tab[aria-selected='true'] {
+  background: var(--surface-1);
+  border-top-color: var(--accent);
+  color: var(--text-primary);
+}
+/* The shared underline (static or sliding) is replaced by the 2 px top edge. */
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-tab[aria-selected='true']::after,
+.output-preview[data-look='sheet'] .output-sheet-footer .tabs-indicator {
+  content: none;
+  display: none;
+}
+.output-preview[data-look='sheet'] .output-sheet-footer .output-preview-note {
+  align-self: center;
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Narrow: the gutter and band shrink (spec section 3). */
+@container output-detail (max-width: 400px) {
+  .output-preview[data-look='sheet'] .output-sheet-table thead > tr > * {
+    height: var(--control-sm);
+    padding-inline: var(--space-1);
+  }
+  .output-preview[data-look='sheet'] .output-sheet-table tbody th[scope='row'],
+  .output-preview[data-look='sheet'] .output-sheet-table thead > tr > :first-child {
+    min-width: 32px;
+    padding-inline: var(--space-1);
+  }
+  .output-preview[data-look='sheet'] .output-sheet-footer {
+    padding: 0 var(--space-1);
+  }
+  .output-preview[data-look='sheet'] .output-sheet-footer .output-preview-note {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .output-preview[data-look='sheet'] .output-sheet-region,
+  .output-preview[data-look='sheet'] .output-sheet-footer {
+    border-color: CanvasText;
+  }
+  .output-preview[data-look='sheet'] .output-sheet-table th,
+  .output-preview[data-look='sheet'] .output-sheet-table td {
+    border-right-color: CanvasText;
+    border-bottom-color: CanvasText;
+  }
+  .output-preview[data-look='sheet'] .output-sheet-table td[aria-selected='true'] {
+    background: Canvas;
+    outline: 1px solid Highlight;
+  }
+  .output-preview[data-look='sheet'] .output-sheet-table td[data-active] {
+    outline: 2px solid Highlight;
+  }
+  .output-preview[data-look='sheet'] .output-sheet-footer .tabs-tab[aria-selected='true'] {
+    border-top-color: Highlight;
+  }
+}
