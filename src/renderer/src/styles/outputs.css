@@ -468,3 +468,122 @@
   flex: none;
   color: var(--text-secondary);
 }
+
+/* ---------- Regions (docs/design/outputs-viewer.md "Per-kind looks" 1 and 3) ----------
+   Header (icon, title, version, provenance), banners, toolbar band, then the document. One container, `output-detail`, drives
+   the width queries on the pane, the Files tab panel and the Larger view (inline size only: heights stay the pane's). */
+.output-detail,
+.output-dialog-body {
+  container: output-detail / inline-size;
+}
+.output-detail > .output-detail-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.output-detail .output-detail-head {
+  align-items: center;
+  gap: var(--space-2);
+}
+.output-detail .output-detail-head > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.output-detail .output-detail-head .output-detail-heading {
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+}
+.output-detail .output-detail-head .output-version-row-head {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* Banners and strips: nothing renders (no height, no gap) when none is showing. */
+.output-detail > .output-detail-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.output-detail > .output-detail-notices:empty {
+  display: none;
+}
+/* The toolbar row: its own quiet band under the header, wrapping rather than clipping. */
+.output-detail-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1h) var(--space-2);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.output-detail-controls > .output-detail-bar {
+  row-gap: var(--space-1);
+}
+
+/* Under 480 px: the title may take two lines (the version wraps below it only when it must), the primary action keeps only its icon
+   (its words stay as hidden text, so every button keeps its name). */
+@container output-detail (max-width: 479px) {
+  .output-detail .output-detail-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-0h);
+  }
+  .output-detail .output-detail-head .output-detail-heading {
+    flex: 1 1 6rem;
+    white-space: normal;
+    overflow: visible;
+  }
+  .output-detail-line {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .output-detail-toolbar .output-primary-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .output-detail-toolbar > .btn:has(> .output-primary-label) {
+    position: relative;
+    padding: 0;
+    width: var(--control-sm);
+    min-height: var(--control-sm);
+    justify-content: center;
+  }
+}
+/* Under 400 px: the toolbar never scrolls sideways, its groups wrap onto more rows. */
+@container output-detail (max-width: 399px) {
+  .output-detail-bar,
+  .output-detail-toolbar {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+  .output-stepper {
+    margin-left: 0;
+  }
+  .output-detail-controls {
+    padding-inline: var(--space-1h);
+  }
+}
+/* Under 320 px (the Files panel at its 280 px minimum): the kind icon steps aside. */
+@container output-detail (max-width: 319px) {
+  .output-detail .output-detail-head > svg:first-child {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .output-detail > .output-detail-top,
+  .output-detail-controls {
+    border-color: CanvasText;
+  }
+}

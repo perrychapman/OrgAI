@@ -62,6 +62,19 @@
   background: var(--glass-strong, var(--surface-1));
   color: var(--text-primary);
 }
+/* Document region frame: one radius for every look; markdown reads on the reading surface, the page and the grid sit on
+   the --surface-0 backdrop (their own files set it), code on --code-bg. Opaque in every glass setting where it matters. */
+.output-preview .output-scroll {
+  border-radius: var(--radius-md);
+}
+.output-preview[data-look='markdown'] .output-scroll {
+  background: var(--surface-1);
+}
+@media (forced-colors: active) {
+  .output-preview .output-scroll {
+    border-color: CanvasText;
+  }
+}
 .output-scroll:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
