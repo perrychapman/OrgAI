@@ -180,7 +180,7 @@ describe('produce_output', () => {
     const tool = byName(harnessToolsFor(ctxWith()), OUTPUT_TOOLS.produce)
     const schema = jsonSchemaOf(tool.inputSchema) as { properties: Record<string, unknown>; required?: string[] }
     expect(schema.required).toEqual(['kind', 'title'])
-    expect(Object.keys(schema.properties).sort()).toEqual(['content', 'deck', 'description', 'fileName', 'kind', 'overwrite', 'separate', 'title', 'workbook'])
+    expect(Object.keys(schema.properties).sort()).toEqual(['content', 'deck', 'description', 'fileName', 'kind', 'overwrite', 'separate', 'template', 'title', 'workbook'])
     const json = JSON.stringify(schema)
     // zod 4 folds a union of primitives into one type array: valid JSON Schema, no anyOf needed.
     expect(json).toContain('"type":["string","number","boolean","null"]')

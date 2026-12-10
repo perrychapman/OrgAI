@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { EDIT_DOCUMENT_OPERATIONS_MAX } from '@shared/types'
 import { EditRefusal } from './editCommon'
-import { EDIT_SENTENCES, checkEditablePackage, checkOperations, editFormatOf, editOfficeBuffer } from './editDocument'
+import { EDIT_SENTENCES, checkEditablePackage, checkOperations, editFormatOf, editOfficeBuffer, readsBackDefault } from './editDocument'
 import { renderProduced } from './writers'
 
 const noImages = { read: (): Buffer => { throw new Error('no images') } }
@@ -57,5 +57,16 @@ describe('editOfficeBuffer', () => {
     expect(ok.summary.length).toBeGreaterThan(0)
     const err = await editOfficeBuffer(buf, 'docx', [{ op: 'set_cells' }], noImages).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(EditRefusal)
+  })
+})
+
+// readsBackDefault is exported so produce_output's template path reads its result back through the same previews.
+describe('readsBackDefault', () => {
+  it('reads each real format back and refuses bytes that are not a package of the format', async () => {
+    expect(await readsBackDefault(await docx(), 'docx')).toBe(true)
+    const x = await renderProduced({ kind: 'xlsx', title: 't', content: { sheets: [{ name: 'S', rows: [['a']] }] } })
+    expect(await readsBackDefault(x, 'xlsx')).toBe(true)
+    expect(await readsBackDefault(Buffer.from('not a zip'), 'docx')).toBe(false)
+    expect(await readsBackDefault(x, 'docx')).toBe(false)
   })
 })

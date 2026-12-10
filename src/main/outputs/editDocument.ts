@@ -123,7 +123,7 @@ export interface EditDeps {
   readsBack?: (buf: Buffer, format: EditFormat) => Promise<boolean>
 }
 
-async function readsBackDefault(buf: Buffer, format: EditFormat): Promise<boolean> {
+export async function readsBackDefault(buf: Buffer, format: EditFormat): Promise<boolean> {
   if (zipProblem(buf) ?? zipVerifyEntries(buf)) return false
   if (format === 'xlsx') {
     const r = await (await import('./preview')).loadXlsxWorkbook(buf)

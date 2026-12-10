@@ -61,6 +61,8 @@ export interface OutputWriteResult {
   versioned?: boolean
   previous?: { n: number; source: OutputVersionSource; at: number }
   answered?: string
+  /** produce with a template: what was kept, stripped or left out (OrgAI's sentences; the harness fences them). */
+  notes?: string[]
 }
 
 /**
