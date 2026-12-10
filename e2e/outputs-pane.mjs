@@ -523,6 +523,7 @@ async function runD() {
     await showFile(ids[k.title])
     await previewReady()
     check((await pane().getAttribute('data-kind')) === k.kind, `${tag}: D: ${k.kind} shown`)
+    check(await until(async () => (await lookPrev().getAttribute('data-look')) === LOOK_OF[k.kind], 4000), `${tag}: D: a ${k.kind} file in the pane has data-look="${LOOK_OF[k.kind]}"`, String(await lookPrev().getAttribute('data-look')))
     const tools = await toolsState()
     const names = Object.keys(tools)
     check(names.join(',') === 'select,highlight,draw,erase,box,circle', `${tag}: D: ${k.kind}: six tools in strip order`, names.join(','))
@@ -1603,6 +1604,417 @@ async function runAskDraft() {
 }
 
 // =====================================================================================================================
+// Look. Per-kind looks, structure and resizing (docs/design/outputs-viewer.md "Per-kind looks, structure and resizing", 7).
+// A scripted run makes a Markdown file (h1 to h3, a long fenced line, a table), a text file, a JSON file, a Word file, a
+// workbook (two sheets, 40 rows) and a CSV (40 rows). The flow runs at 1100x720 in the 1024 combos and 1600x1000 in the 1600 ones.
+// =====================================================================================================================
+const LOOK_OF = { pptx: 'slides', image: 'image', svg: 'svg', mermaid: 'diagram', markdown: 'markdown', docx: 'page', xlsx: 'sheet', csv: 'sheet', json: 'code', text: 'code' }
+const RESIZE = tid('output-pane-resize')
+const lookPrev = () => page.locator(`${PANE} ${tid('output-preview')}`)
+const paneWidthNow = () => page.evaluate(() => document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0)
+const savedPaneWidth = () => page.evaluate(() => localStorage.getItem('orgai.outputPane.width'))
+const stageWidthNow = () => page.evaluate(() => document.querySelector('.frame-stage')?.clientWidth ?? 0)
+/** Drag the pane's edge with the real mouse until the pane is about `target` px wide; returns the width reached. */
+async function dragPaneTo(target) {
+  const box = await page.locator(RESIZE).boundingBox()
+  const w0 = await paneWidthNow()
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - (target - w0), y, { steps: 10 })
+  await page.mouse.up()
+  await until(async () => Math.abs((await paneWidthNow()) - target) < 3, 2500)
+  return paneWidthNow()
+}
+const lookTitles = () => ({ md: `Look markdown ${uniq}`, txt: `Look notes ${uniq}`, json: `Look data ${uniq}`, doc: `Look page ${uniq}`, xls: `Look sheet ${uniq}`, csv: `Look table ${uniq}` })
+
+async function lookMakeFiles() {
+  await forgetAll()
+  const T = lookTitles()
+  const para = 'The quick brown fox jumps over the lazy dog and keeps running across the open field. '.repeat(6)
+  const mdBody = ['# Look heading one', '', para, '', '## Second level heading', '', para, '', '### Third level heading', '', 'Short text.', '', '```', `const aVeryLongLine = '${'x'.repeat(220)}'`, '```', '', '| Name | Value | Notes |', '| --- | --- | --- |', '| One | 1 | first |', '| Two | 2 | second |', ''].join('\n')
+  const txtBody = Array.from({ length: 40 }, (_, i) => `alpha line ${i + 1}${i === 4 ? ' ' + 'long'.repeat(60) : ''}`).join('\n') + '\n'
+  const docBody = ['# Look page title', '', para, '', '| Phase | Owner | Weeks | Notes | Risk |', '| --- | --- | --- | --- | --- |', '| Design | Ana | 2 | Wide cell with several words in it | Low |', '| Build | Ben | 6 | Another wide cell with words | Medium |', '', `A token with no spaces: ${'Z'.repeat(90)}`, '', '- First point', '- Second point', ''].join('\n')
+  const head = ['Item', 'Owner', 'Cost', 'Qty', 'Region', 'Status', 'Note', 'Extra']
+  const xRows = Array.from({ length: 40 }, (_, i) => [`Item ${i + 1}`, `Owner ${i + 1}`, 100 * (i + 1), 3.5 * (i + 1), `Region ${i % 4}`, 'ok', `A longer note for row ${i + 1}`, i])
+  const csvBody = [head.join(','), ...xRows.map((r) => r.join(','))].join('\n') + '\n'
+  await useScript([
+    { type: 'text', text: 'Making the look files.' },
+    produce({ kind: 'markdown', title: T.md, fileName: `look-md-${uniq}`, content: mdBody }),
+    produce({ kind: 'text', title: T.txt, fileName: `look-notes-${uniq}`, content: txtBody }),
+    produce({ kind: 'json', title: T.json, fileName: `look-data-${uniq}`, content: JSON.stringify({ name: 'look', list: [1, 2, 3], nested: { a: true } }, null, 2) + '\n' }),
+    produce({ kind: 'docx', title: T.doc, fileName: `look-page-${uniq}`, content: docBody }),
+    produce({ kind: 'xlsx', title: T.xls, workbook: { sheets: [{ name: 'Numbers', columns: head.map((h) => ({ header: h })), rows: xRows }, { name: 'Notes', rows: [['Second sheet'], ['Costs are illustrative']] }] } }),
+    produce({ kind: 'csv', title: T.csv, fileName: `look-table-${uniq}`, content: csvBody }),
+    { type: 'text', text: 'Done.' }
+  ])
+  await startRun('Make the look files')
+  const ids = {}
+  for (const [k, title] of Object.entries(T)) ids[k] = (await waitOutput(title, 45_000))?.id
+  check(Object.values(ids).every(Boolean), `${tag}: Look: the scripted run made the six look files`, JSON.stringify(ids))
+  await sleep(800)
+  if (!(await pane().count())) await ensureOpen()
+  return ids
+}
+
+async function lookKinds(ids) {
+  // 1. data-look per kind (the kinds the scripted run makes; the default script's kinds are checked in flow D).
+  const want = [['md', 'markdown', 'markdown'], ['txt', 'text', 'code'], ['json', 'json', 'code'], ['doc', 'docx', 'page'], ['xls', 'xlsx', 'sheet'], ['csv', 'csv', 'sheet']]
+  for (const [key, kind, look] of want) {
+    await showFile(ids[key])
+    await previewReady()
+    check(await until(async () => (await lookPrev().getAttribute('data-look')) === look, 4000), `${tag}: Look: a ${kind} file in the pane has data-look="${look}"`, String(await lookPrev().getAttribute('data-look')))
+    check(LOOK_OF[kind] === look, `${tag}: Look: the expected look table maps ${kind} to ${look}`)
+  }
+}
+
+async function lookResize(ids) {
+  await showFile(ids.md)
+  await previewReady()
+  let stage = await stageWidthNow()
+  const mode0 = await pane().getAttribute('data-mode')
+  if (mode0 === 'takeover') {
+    await dockSet('hidden')
+    stage = await stageWidthNow()
+  }
+  const mode = await pane().getAttribute('data-mode')
+  if (mode !== 'beside') {
+    skip(`${tag}: Look resize`, `the pane stayed in takeover (stage ${stage} px)`)
+    return
+  }
+  const handle = page.locator(RESIZE)
+  check((await handle.count()) === 1, `${tag}: Look: in beside mode (stage ${stage} px) the pane has a resize handle`)
+  const aria = await handle.evaluate((el) => ({ role: el.getAttribute('role'), orient: el.getAttribute('aria-orientation'), now: Number(el.getAttribute('aria-valuenow')), min: Number(el.getAttribute('aria-valuemin')), max: Number(el.getAttribute('aria-valuemax')), label: el.getAttribute('aria-label'), w: el.getBoundingClientRect().width }))
+  // Start from the automatic width.
+  await handle.focus()
+  await page.keyboard.press('Enter')
+  await sleep(250)
+  const auto = await paneWidthNow()
+  check(aria.role === 'separator' && aria.orient === 'vertical' && !!aria.label && aria.w >= 6 && aria.min === 320 && Math.abs(aria.max - (stage - 120)) <= 1, `${tag}: Look: the handle is a vertical separator with a label, min 320 and max stage - 120 (${stage - 120})`, JSON.stringify(aria))
+  check(Math.abs(Number(await handle.getAttribute('aria-valuenow')) - auto) <= 1.5, `${tag}: Look: aria-valuenow is the pane width once reset`, `${await handle.getAttribute('aria-valuenow')} vs ${auto}`)
+  // Visible grip: the ::before pill appears on hover.
+  const hb = await handle.boundingBox()
+  const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid'), [hb.x + hb.width / 2, hb.y + hb.height / 2])
+  check(hit === 'output-pane-resize', `${tag}: Look: the handle is the topmost element at its centre (${hit})`)
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2)
+  check(await until(async () => (await handle.evaluate((el) => getComputedStyle(el, '::before').opacity)) === '1', 2500), `${tag}: Look: hovering the handle shows its grip (::before opacity 1)`, await handle.evaluate((el) => getComputedStyle(el, '::before').opacity))
+  await page.mouse.move(5, 5)
+  // Keyboard.
+  await handle.focus()
+  const bounds = { min: aria.min, max: aria.max }
+  const grows = auto + 16 <= bounds.max
+  await page.keyboard.press('ArrowLeft')
+  await sleep(200)
+  const afterArrow = await paneWidthNow()
+  if (grows) check(Math.abs(afterArrow - auto - 16) <= 1.5, `${tag}: Look: ArrowLeft grows the pane 16 px (${Math.round(auto)} -> ${Math.round(afterArrow)})`)
+  else skip(`${tag}: Look ArrowLeft`, `no room to grow ${auto} + 16 within ${bounds.max}`)
+  await page.keyboard.press('Home')
+  await sleep(200)
+  const atMin = await paneWidthNow()
+  check(Math.abs(atMin - bounds.min) <= 1.5, `${tag}: Look: Home goes to the minimum (${Math.round(atMin)} vs ${bounds.min})`)
+  await page.keyboard.press('End')
+  await sleep(200)
+  const atMax = await paneWidthNow()
+  check(Math.abs(atMax - bounds.max) <= 1.5 && (await savedPaneWidth()) === String(Math.round(atMax)), `${tag}: Look: End goes to the maximum (${Math.round(atMax)} vs ${bounds.max}) and saves it`, String(await savedPaneWidth()))
+  await page.keyboard.press('Enter')
+  await sleep(250)
+  check((await savedPaneWidth()) === null && Math.abs((await paneWidthNow()) - auto) <= 1.5, `${tag}: Look: Enter resets (the saved width is removed, the pane is back to ${Math.round(auto)})`, `${await savedPaneWidth()} ${await paneWidthNow()}`)
+  // Pointer drag by about 80 px left; the preview element survives it.
+  await page.evaluate(() => {
+    window.__heldPreview = document.querySelector('[data-testid=output-pane] [data-testid=output-preview]')
+  })
+  const w0 = await paneWidthNow()
+  const dragTarget = Math.min(w0 + 80, bounds.max)
+  const reached = await dragPaneTo(dragTarget)
+  check(Math.abs(reached - dragTarget) <= 2.5 && reached > w0 + 20, `${tag}: Look: dragging the edge ${Math.round(dragTarget - w0)} px left grows the pane ${Math.round(w0)} -> ${Math.round(reached)} (wanted ${Math.round(dragTarget)})`)
+  check(await page.evaluate(() => !!window.__heldPreview?.isConnected && window.__heldPreview === document.querySelector('[data-testid=output-pane] [data-testid=output-preview]')), `${tag}: Look: the preview element is the same, still connected, after the drag (no remount)`)
+  check(Math.abs(Number(await savedPaneWidth()) - reached) <= 1.5, `${tag}: Look: the dragged width is saved (orgai.outputPane.width ${await savedPaneWidth()})`)
+  // Drag past the bounds clamps.
+  const over = await dragPaneTo(bounds.max + 400)
+  check(over <= bounds.max + 1.5 && over >= bounds.max - 3, `${tag}: Look: dragging far past the edge stops at the maximum (${Math.round(over)} vs ${bounds.max})`)
+  // Persists when the pane is closed and reopened, and after leaving the Live tab.
+  const keep = await paneWidthNow()
+  await inPane('output-pane-close').click()
+  check(await paneAbsent(5000), `${tag}: Look: Close closes the pane`)
+  await ensureOpen()
+  await sleep(300)
+  check(Math.abs((await paneWidthNow()) - keep) <= 1.5, `${tag}: Look: the width is kept when the pane is closed and opened again (${Math.round(keep)} vs ${Math.round(await paneWidthNow())})`)
+  await projectTab(page, 'History').click()
+  await projectTab(page, 'Live').click()
+  await ensureOpen().catch(() => {})
+  await sleep(500)
+  check(Math.abs((await paneWidthNow()) - keep) <= 1.5, `${tag}: Look: the width is kept after leaving the Live tab and coming back`, `${await paneWidthNow()} vs ${keep}`)
+  // Double-click resets.
+  await page.locator(RESIZE).dblclick()
+  await sleep(300)
+  check((await savedPaneWidth()) === null && Math.abs((await paneWidthNow()) - auto) <= 1.5, `${tag}: Look: double-click resets (saved width removed, pane ${Math.round(await paneWidthNow())} vs ${Math.round(auto)})`)
+  // A saved width is clamped when the window gets smaller (1600 combos only).
+  if (sizeNow[0] >= 1500) {
+    await page.locator(RESIZE).focus()
+    await page.keyboard.press('End')
+    await sleep(200)
+    const big = await paneWidthNow()
+    await setWindowSize(app, page, 1100, 720, 600)
+    await sleep(500)
+    const small = await page.evaluate(() => ({ stage: document.querySelector('.frame-stage')?.clientWidth ?? 0, w: document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0, mode: document.querySelector('[data-testid=output-pane]')?.getAttribute('data-mode') }))
+    check(small.w <= small.stage - 120 + 1.5 && small.w <= big - 20 && (small.mode === 'takeover' || small.w >= 319), `${tag}: Look: a saved ${Math.round(big)} px width is clamped when the window shrinks (stage ${small.stage}, pane ${Math.round(small.w)}, ${small.mode})`, JSON.stringify(small))
+    await setSize(sizeNow[0], sizeNow[1])
+    await sleep(500)
+    if (!(await pane().count())) await ensureOpen()
+    await page.locator(RESIZE).focus().catch(() => {})
+    await page.keyboard.press('Enter')
+    await sleep(250)
+  } else {
+    await page.evaluate(() => localStorage.removeItem('orgai.outputPane.width'))
+  }
+  // Takeover has no handle.
+  await dockSet('open')
+  const narrow = await dockWiden(540)
+  if (narrow !== null && narrow < 560) {
+    await sleep(400)
+    check((await pane().getAttribute('data-mode')) === 'takeover' && (await page.locator(RESIZE).count()) === 0, `${tag}: Look: in takeover (stage ${narrow} px) there is no resize handle`)
+    await dockReset()
+  } else skip(`${tag}: Look takeover handle`, `could not widen the dock below 560 px of stage (stage ${narrow})`)
+  await page.evaluate(() => localStorage.removeItem('orgai.outputPane.width'))
+}
+
+async function lookStructure(ids) {
+  const paneOk = async () => (await pane().count()) === 1 && (await pane().getAttribute('data-mode')) === 'beside' && (await page.locator(RESIZE).count()) === 1
+  if (!(await paneOk())) {
+    await ensureOpen().catch(() => {})
+    if (!(await paneOk())) {
+      skip(`${tag}: Look structure`, 'the pane is not in beside mode here')
+      return
+    }
+  }
+  const stage = await stageWidthNow()
+  const maxW = stage - 120
+  const D = `${PANE} .output-detail`
+  const noHScroll = async (what, w) => {
+    const f = await page.evaluate((sel) => {
+      const d = document.querySelector(sel)
+      return d ? { sw: d.scrollWidth, cw: d.clientWidth } : null
+    }, D)
+    check(!!f && f.sw <= f.cw + 1, `${tag}: Look: ${what} at a ${Math.round(w)} px pane: .output-detail has no horizontal scroll (scrollWidth ${f?.sw}, clientWidth ${f?.cw})`, JSON.stringify(f))
+  }
+  // The structure of each kind, widest pane first.
+  await page.locator(RESIZE).focus()
+  await page.keyboard.press('End')
+  await sleep(300)
+  const wide = await paneWidthNow()
+  // ---- markdown ---- (at 1600 the dock is hidden for this block so the pane can pass 72ch + padding)
+  await showFile(ids.md)
+  await previewReady()
+  const hideDock = sizeNow[0] >= 1500 && (await dockSet('hidden'))
+  if (hideDock) {
+    await page.locator(RESIZE).focus()
+    await page.keyboard.press('End')
+    await sleep(400)
+  }
+  const wideMd = await paneWidthNow()
+  await page.locator(`${PANE} .output-md h1`).first().waitFor({ timeout: t(8000) })
+  const md = await page.evaluate(() => {
+    const fs = (sel) => parseFloat(getComputedStyle(document.querySelector(`[data-testid=output-pane] .output-md ${sel}`)).fontSize)
+    const p = document.querySelector('[data-testid=output-pane] .output-md p')
+    const probe = document.createElement('span')
+    probe.style.cssText = 'display:inline-block;width:72ch;visibility:hidden;position:absolute'
+    p.appendChild(probe)
+    const ch72 = probe.getBoundingClientRect().width
+    probe.remove()
+    const md = document.querySelector('[data-testid=output-pane] .output-md')
+    return { h1: fs('h1'), h2: fs('h2'), h3: fs('h3'), pw: p.getBoundingClientRect().width, ch72, mdW: md.clientWidth, preOverflow: getComputedStyle(document.querySelector('[data-testid=output-pane] .output-md pre')).overflowX }
+  })
+  check(md.h1 > md.h2 && md.h2 > md.h3 && md.h3 > 0, `${tag}: Look: markdown headings step down (h1 ${md.h1} px > h2 ${md.h2} px > h3 ${md.h3} px)`, JSON.stringify(md))
+  check(md.pw <= md.ch72 + 1, `${tag}: Look: a markdown paragraph is at most 72ch wide (${Math.round(md.pw)} px vs 72ch = ${Math.round(md.ch72)} px, text area ${md.mdW} px at a ${Math.round(wideMd)} px pane)`, JSON.stringify(md))
+  if (md.mdW > md.ch72 + 100) check(md.pw < md.mdW - 40, `${tag}: Look: the measure cap bites (paragraph ${Math.round(md.pw)} px in a ${md.mdW} px text area)`)
+  else skip(`${tag}: Look measure cap bites`, `a ${Math.round(wideMd)} px pane is not wider than 72ch + padding (${Math.round(md.ch72)} px of 72ch)`)
+  check(md.preOverflow === 'auto', `${tag}: Look: a fenced block scrolls inside itself (overflow-x ${md.preOverflow})`)
+  if (hideDock) {
+    await dockSet('open')
+    await sleep(300)
+    await page.locator(RESIZE).focus()
+    await page.keyboard.press('End')
+    await sleep(300)
+  }
+  // ---- page: padding at the widest pane ----
+  await showFile(ids.doc)
+  await previewReady()
+  await page.locator(`${PANE} .output-doc-body`).waitFor({ timeout: t(8000) })
+  const pg = await page.evaluate(() => {
+    const body = document.querySelector('[data-testid=output-pane] .output-doc-body')
+    const back = document.querySelector('[data-testid=output-pane] .output-doc-scroll') ?? body.parentElement
+    const cs = getComputedStyle(body)
+    return { w: body.getBoundingClientRect().width, pad: parseFloat(cs.paddingLeft), bg: cs.backgroundColor, backdrop: getComputedStyle(back).backgroundColor, sw: body.scrollWidth, cw: body.clientWidth }
+  })
+  check(pg.w <= 816.5 && pg.bg !== pg.backdrop, `${tag}: Look: the page is at most 816 px wide (${Math.round(pg.w)}) and differs from its backdrop (${pg.bg} on ${pg.backdrop})`, JSON.stringify(pg))
+  check(!(tag.endsWith('dark') && pg.bg === 'rgb(255, 255, 255)'), `${tag}: Look: in the dark theme the page is not white (${pg.bg})`)
+  if (wide >= 640) check(pg.pad > 40, `${tag}: Look: page padding at a ${Math.round(wide)} px pane is above 40 px (${pg.pad})`)
+  else skip(`${tag}: Look wide page padding`, `a ${Math.round(wide)} px pane is narrower than the 800 px the rule names; padding measured ${pg.pad}`)
+  // ---- code ----
+  await showFile(ids.txt)
+  await previewReady()
+  await page.locator(`${PANE} .output-pre [data-line]`).first().waitFor({ timeout: t(8000) })
+  const code = await page.evaluate(() => {
+    const line = document.querySelector('[data-testid=output-pane] .output-pre [data-line]')
+    const pre = document.querySelector('[data-testid=output-pane] .output-pre')
+    const cs = getComputedStyle(line, '::before')
+    const sel = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(pre)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    const copied = sel.toString()
+    sel.removeAllRanges()
+    return { content: cs.content, userSelect: cs.userSelect || cs.webkitUserSelect, copied, lines: pre.querySelectorAll('[data-line]').length }
+  })
+  check(code.content && code.content !== 'none' && code.content !== 'normal', `${tag}: Look: a code line has a gutter counter (::before content ${code.content})`)
+  check(code.userSelect === 'none', `${tag}: Look: the gutter is user-select:none (${code.userSelect})`)
+  const copiedLines = code.copied.split(/\r?\n/).filter((l) => l.trim() !== '')
+  check(code.lines >= 40 && copiedLines.length >= 40 && copiedLines.every((l) => /^alpha line \d+/.test(l)), `${tag}: Look: select-all copies ${copiedLines.length} text lines, none starting with a line number`, copiedLines.slice(0, 3).join(' | '))
+  // ---- sheets: sticky band and gutter, numeric alignment, tabs below, CSV band ----
+  for (const [key, table, scroller] of [['xls', 'output-sheet-table', '.output-sheet-region'], ['csv', 'output-csv-table', '.output-sheet-region']]) {
+    await showFile(ids[key])
+    await previewReady()
+    await page.locator(`${PANE} ${tid(table)} td`).first().waitFor({ timeout: t(8000) })
+    const f = await page.evaluate(async ([sel, tableId]) => {
+      const sc = document.querySelector(`[data-testid=output-pane] ${sel}`)
+      const table = sc.querySelector(`[data-testid=${tableId}]`)
+      sc.style.height = '150px'
+      sc.style.maxWidth = '260px'
+      sc.style.flex = '0 0 auto'
+      const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      await frame()
+      sc.scrollTop = 200
+      sc.scrollLeft = 120
+      await frame()
+      const sr = sc.getBoundingClientRect()
+      const band = table.querySelector('thead th')
+      const gutter = [...table.querySelectorAll('tbody th[scope=row]')].find((th) => th.getBoundingClientRect().bottom > sr.top + 60 && th.getBoundingClientRect().top < sr.bottom)
+      const corner = table.querySelector('thead td, thead th:first-child')
+      const bandCell = [...table.querySelectorAll('thead th[scope=col]')][0]
+      const z = (el) => Number(getComputedStyle(el).zIndex)
+      const out = {
+        scrollable: sc.scrollHeight > sc.clientHeight && sc.scrollWidth > sc.clientWidth,
+        top: sc.scrollTop,
+        left: sc.scrollLeft,
+        bandOffset: bandCell.getBoundingClientRect().top - (sr.top + sc.clientTop),
+        gutterOffset: gutter ? gutter.getBoundingClientRect().left - (sr.left + sc.clientLeft) : null,
+        bandPos: getComputedStyle(bandCell).position,
+        gutterPos: gutter ? getComputedStyle(gutter).position : null,
+        zCorner: z(table.querySelector('thead tr').firstElementChild),
+        zBand: z(bandCell),
+        zGutter: gutter ? z(gutter) : null,
+        letters: [...table.querySelectorAll('thead th[scope=col]')].slice(0, 3).map((th) => th.textContent.trim()),
+        numAlign: (() => {
+          const td = table.querySelector('tbody td[data-num]')
+          return td ? getComputedStyle(td).textAlign : null
+        })(),
+        textAlign: (() => {
+          const td = [...table.querySelectorAll('tbody td:not([data-num])')][0]
+          return td ? getComputedStyle(td).textAlign : null
+        })(),
+        row1Weight: (() => {
+          const td = table.querySelector('tbody tr[data-row-head] td')
+          return td ? Number(getComputedStyle(td).fontWeight) : null
+        })(),
+        row2Weight: (() => {
+          const td = table.querySelectorAll('tbody tr')[1]?.querySelector('td')
+          return td ? Number(getComputedStyle(td).fontWeight) : null
+        })(),
+        hasRowHead: !!table.querySelector('tbody tr[data-row-head]')
+      }
+      void band
+      sc.style.height = ''
+      sc.style.maxWidth = ''
+      sc.style.flex = ''
+      sc.scrollTop = 0
+      sc.scrollLeft = 0
+      return out
+    }, [scroller, table])
+    const name = key === 'xls' ? 'workbook' : 'CSV'
+    check(f.scrollable && f.top > 0 && f.left > 0, `${tag}: Look: the ${name} grid could be scrolled (down ${f.top}, right ${f.left})`, JSON.stringify(f))
+    check(f.bandPos === 'sticky' && Math.abs(f.bandOffset) <= 1.5, `${tag}: Look: the ${name} column band stays at the scroller top after scrolling ${f.top} px down (offset ${f.bandOffset?.toFixed(1)}, ${f.bandPos})`)
+    check(f.gutterPos === 'sticky' && f.gutterOffset !== null && Math.abs(f.gutterOffset) <= 1.5, `${tag}: Look: the ${name} row gutter stays at the left after scrolling ${f.left} px right (offset ${f.gutterOffset?.toFixed(1)}, ${f.gutterPos})`)
+    check(f.zCorner > f.zBand && f.zCorner > (f.zGutter ?? 0) && f.zBand > (f.zGutter ?? 0), `${tag}: Look: the ${name} corner (z ${f.zCorner}) is above the band (${f.zBand}) and gutter (${f.zGutter})`)
+    check(f.numAlign === 'right' && f.textAlign !== 'right', `${tag}: Look: ${name} numeric cells are right-aligned (${f.numAlign}), text cells are not (${f.textAlign})`)
+    if (key === 'csv') {
+      check(f.letters.join(',') === 'A,B,C', `${tag}: Look: the CSV band shows the letters ${f.letters.join(', ')}`)
+      check(f.hasRowHead && f.row1Weight >= 600 && f.row2Weight < 600, `${tag}: Look: CSV row 1 is bold (${f.row1Weight}) and row 2 is not (${f.row2Weight})`)
+    } else {
+      check(f.letters.join(',') === 'A,B,C', `${tag}: Look: the workbook band shows the letters ${f.letters.join(', ')}`)
+      const tabs = await page.evaluate(() => {
+        const g = document.querySelector('[data-testid=output-pane] .output-sheet-region')?.getBoundingClientRect()
+        const t = document.querySelector('[data-testid=output-pane] .output-sheet-footer')?.getBoundingClientRect()
+        return g && t ? { gridBottom: g.bottom, tabsTop: t.top } : null
+      })
+      check(!!tabs && tabs.tabsTop >= tabs.gridBottom - 1, `${tag}: Look: the sheet tabs sit below the grid (tabs top ${Math.round(tabs?.tabsTop ?? -1)}, grid bottom ${Math.round(tabs?.gridBottom ?? -1)})`, JSON.stringify(tabs))
+    }
+  }
+  // ---- no horizontal scroll on .output-detail at pane widths 320, 480, 640 ----
+  const kinds = [['md', 'markdown'], ['txt', 'code'], ['doc', 'page'], ['xls', 'workbook'], ['csv', 'CSV']]
+  for (const target of [320, 480, 640]) {
+    if (target > maxW + 1) {
+      skip(`${tag}: Look ${target} px pane`, `the widest pane here is ${maxW} px (stage ${stage})`)
+      continue
+    }
+    let reached = target
+    for (const [key, what] of kinds) {
+      await showFile(ids[key])
+      await previewReady()
+      await page.locator(`${PANE} ${tid('output-preview')}[data-state=ready]`).waitFor({ timeout: t(8000) })
+      if (Math.abs((await paneWidthNow()) - target) > 2.5) reached = await dragPaneTo(target)
+      else reached = await paneWidthNow()
+      await sleep(250)
+      if (Math.abs(reached - target) > 3) {
+        skip(`${tag}: Look ${what} at ${target}`, `the pane stopped at ${Math.round(reached)} px`)
+        continue
+      }
+      await noHScroll(what, reached)
+      if (target === 320 && key === 'md') {
+        const m = await page.evaluate(() => {
+          const s = document.querySelector('[data-testid=output-pane] .output-md')
+          return { sw: s.scrollWidth, cw: s.clientWidth }
+        })
+        check(m.sw <= m.cw + 1, `${tag}: Look: markdown with a 220 character code line at a 320 px pane: the text area does not scroll sideways (scrollWidth ${m.sw}, clientWidth ${m.cw})`)
+      }
+      if (target === 320 && key === 'doc') {
+        const d = await page.evaluate(() => {
+          const b = document.querySelector('[data-testid=output-pane] .output-doc-body')
+          return { sw: b.scrollWidth, cw: b.clientWidth, pad: parseFloat(getComputedStyle(b).paddingLeft) }
+        })
+        check(d.sw <= d.cw + 1, `${tag}: Look: the Word page at a 320 px pane does not scroll sideways (scrollWidth ${d.sw}, clientWidth ${d.cw})`)
+        check(d.pad <= 16.5,`${tag}: Look: the page margin at a 320 px pane is at most 16 px (padding ${d.pad} px)`)
+      }
+    }
+  }
+  await page.evaluate(() => localStorage.removeItem('orgai.outputPane.width'))
+  await page.locator(RESIZE).focus().catch(() => {})
+  await page.keyboard.press('Enter').catch(() => {})
+}
+
+async function runLook() {
+  const [w, h] = sizeNow[0] >= 1500 ? [1600, 1000] : [1100, 720]
+  await setSize(w, h)
+  const prev = sizeNow
+  sizeNow = [w, h]
+  try {
+    const ids = await lookMakeFiles()
+    await lookKinds(ids)
+    // The structure of the header regions: the three wrappers exist.
+    const regions = await page.evaluate(() => ['output-detail-top', 'output-detail-notices', 'output-detail-controls'].map((id) => [id, document.querySelectorAll(`[data-testid=output-pane] [data-testid=${id}]`).length]))
+    check(regions.filter(([id]) => id !== 'output-detail-notices').every(([, n]) => n === 1), `${tag}: Look: the pane's header and toolbar regions exist (${regions.map(([i, n]) => `${i}=${n}`).join(', ')})`)
+    await lookResize(ids)
+    await lookStructure(ids)
+    await snap(`look-${tag.replace(/ /g, '-')}`)
+  } finally {
+    sizeNow = prev
+    await useScript(null)
+    await setSize(prev[0], prev[1])
+  }
+}
+
+// =====================================================================================================================
 const COMBOS = [
   { w: 1600, h: 1000, theme: 'dark' },
   { w: 1600, h: 1000, theme: 'light' },
@@ -1626,7 +2038,7 @@ try {
     await setSize(c.w, c.h)
     await setTheme(c.theme)
     // Chat is its own context (its Live and History tabs are Chat's): come back to the project before every flow.
-    for (const [key, fn] of [['A', runA], ['D', runD], ['Dk', runDKeyboard], ['Dask', runDAsk], ['Da11y', runDA11y], ['E', runE], ['F', runF], ['G', runG], ['H', runH], ['S', runStale], ['L', runLimit], ['X', runLayout], ['X2', runArrival], ['X3', runAskDraft], ['B', n === 1 ? runBackground : null], ['Chat', runChat]]) {
+    for (const [key, fn] of [['A', runA], ['D', runD], ['Dk', runDKeyboard], ['Dask', runDAsk], ['Da11y', runDA11y], ['E', runE], ['F', runF], ['G', runG], ['H', runH], ['S', runStale], ['L', runLimit], ['X', runLayout], ['X2', runArrival], ['X3', runAskDraft], ['B', n === 1 ? runBackground : null], ['Chat', runChat], ['Look', runLook]]) {
       if (!fn || (!wants(key) && !(key.startsWith('D') && wants('D')))) continue
       try {
         if (key !== 'Chat') await openProject(page, NAME)
