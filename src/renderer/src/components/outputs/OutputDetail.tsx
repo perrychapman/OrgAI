@@ -368,13 +368,13 @@ function EditReason(): ReactElement | null {
 /** Tabs on the left, the action toolbar on the right: one row, wrapping only when it must. */
 function BarRow({ tabs, reason, children }: { tabs: ReactElement | false; reason: boolean; children: ReactElement }): ReactElement {
   return (
-    <>
+    <div className="output-detail-controls" data-testid="output-detail-controls">
       <div className="output-detail-bar">
         {tabs}
         {children}
       </div>
       {reason && <EditReason />}
-    </>
+    </div>
   )
 }
 
@@ -784,8 +784,9 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   return (
     <OutputDetailContext.Provider value={value}>
       <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} data-draft={surface === 'pane' && draft ? 'true' : undefined} aria-labelledby="output-detail-heading">
+        <header className="output-detail-top" data-testid="output-detail-top">
         <div className="output-detail-head">
-          {surface === 'pane' && <OutputKindIcon kind={output.kind} />}
+          <OutputKindIcon kind={output.kind} />
           <h3
             id="output-detail-heading"
             ref={heading}
@@ -838,12 +839,13 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             The file is gone from {output.relPath}. It was moved or deleted outside OrgAI.
           </p>
         )}
+        </header>
         {!larger && (
-          <>
+          <div className="output-detail-notices" data-testid="output-detail-notices">
             {status}
             <OldVersionBanner />
             {pane?.banners}
-          </>
+          </div>
         )}
         <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
           <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
