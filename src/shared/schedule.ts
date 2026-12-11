@@ -10,7 +10,8 @@
  *   gap; a wall-clock time that occurs twice (fall back) fires once, at the first occurrence.
  * - Every search is bounded (SEARCH_DAYS, about five years) and returns null when nothing is found.
  */
-import { hasHidden } from './view/hiddenChars'
+import { fenceDatum } from './knowledgeIndex'
+import { HIDDEN_CLASS, hasHidden } from './view/hiddenChars'
 import {
   SCHEDULE_BUDGET_MAX_USD,
   SCHEDULE_CRON_MAX_CHARS,
@@ -18,9 +19,10 @@ import {
   SCHEDULE_MIN_INTERVAL_MINUTES,
   SCHEDULE_NAME_MAX_CHARS,
   SCHEDULE_PERMISSION_MODES,
-  SCHEDULE_PROMPT_MAX_CHARS
+  SCHEDULE_PROMPT_MAX_CHARS,
+  SCHEDULE_USES_MAX
 } from './types'
-import type { PermissionMode, ScheduleMissedPolicy, ScheduleSaveInput, ScheduleTarget, ScheduleTiming } from './types'
+import type { PermissionMode, ScheduleMissedPolicy, ScheduleSaveInput, ScheduleTarget, ScheduleTiming, ScheduleUse } from './types'
 
 const MINUTE_MS = 60_000
 /** The search window for the next fire: five years of days. */
@@ -355,6 +357,77 @@ const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const SCHEDULE_FOLDER_MAX_CHARS = 1024
 const SCHEDULE_MODEL_MAX_CHARS = 200
 
+const LIBRARY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const HIDDEN_ALL = new RegExp(HIDDEN_CLASS, 'gu')
+// Every control character and line separator (U+2028, U+2029), built from code points so none appears literally in this file.
+const CONTROLS_AND_BREAKS = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f${String.fromCodePoint(0x2028, 0x2029)}]`, 'g')
+
+/** A library item as the schedule checks and the draft prompt see it. */
+export interface ScheduleLibraryItem {
+  id: string
+  name: string
+  description?: string
+}
+/** The app-wide library, for Schedule.uses: skills (SkillLibraryEntry) and tools (McpLibraryEntry). */
+export interface ScheduleLibrary {
+  skills: ScheduleLibraryItem[]
+  mcp: ScheduleLibraryItem[]
+}
+export const EMPTY_SCHEDULE_LIBRARY: ScheduleLibrary = { skills: [], mcp: [] }
+
+/** `s` as one plain line: controls and line breaks become a space, hidden characters go, runs of spaces collapse; cut to `max`. */
+export function cleanPlainLine(s: unknown, max: number): string {
+  if (typeof s !== 'string') return ''
+  const line = s.replace(CONTROLS_AND_BREAKS, ' ').replace(HIDDEN_ALL, '').replace(/\s+/g, ' ').trim()
+  const cut = [...line].slice(0, Math.max(0, max)).join('').trim()
+  return cut
+}
+
+/**
+ * A library item's name as data for a prompt or a main-written sentence: one plain line of at most `max` (80) characters,
+ * no hidden characters, angle brackets and double quotes turned into look-alikes so it cannot close a fence or its quotes.
+ */
+export function cleanLibraryLabel(s: unknown, max = 80): string {
+  return fenceDatum(cleanPlainLine(s, max), max).replace(/"/g, "'")
+}
+
+function cleanUse(raw: unknown): ScheduleUse | null {
+  if (!isRecord(raw)) return null
+  if (raw.kind !== 'skill' && raw.kind !== 'mcp') return null
+  if (typeof raw.libraryId !== 'string' || !LIBRARY_ID_RE.test(raw.libraryId)) return null
+  return { kind: raw.kind, libraryId: raw.libraryId }
+}
+
+/** A sentence, or the unique uses in the order given. */
+function cleanUsesStrict(raw: unknown): ScheduleUse[] | string {
+  if (!Array.isArray(raw)) return 'The skills and tools list is not valid.'
+  if (raw.length > SCHEDULE_USES_MAX) return `A schedule can use at most ${SCHEDULE_USES_MAX} skills and tools.`
+  const out: ScheduleUse[] = []
+  for (const item of raw) {
+    const use = cleanUse(item)
+    if (!use) return 'A skill or tool in the list is not valid. Remove it and try again.'
+    if (!out.some((u) => u.kind === use.kind && u.libraryId === use.libraryId)) out.push(use)
+  }
+  return out
+}
+
+/** The store's reader: valid uses kept, junk dropped, duplicates dropped, at most SCHEDULE_USES_MAX. Never throws. */
+export function sanitizeScheduleUses(raw: unknown): ScheduleUse[] {
+  if (!Array.isArray(raw)) return []
+  const out: ScheduleUse[] = []
+  for (const item of raw) {
+    const use = cleanUse(item)
+    if (use && !out.some((u) => u.kind === use.kind && u.libraryId === use.libraryId)) out.push(use)
+    if (out.length >= SCHEDULE_USES_MAX) break
+  }
+  return out
+}
+
+/** The same cleaning a schedules.save target gets, for a draft request: the target rebuilt from known fields, or one sentence. */
+export function cleanScheduleTarget(raw: unknown): ScheduleTarget | string {
+  return cleanTarget(raw)
+}
+
 function cleanTarget(raw: unknown): ScheduleTarget | string {
   if (!isRecord(raw)) return 'Choose what the schedule runs.'
   if (raw.kind === 'team') {
@@ -486,6 +559,15 @@ export function cleanScheduleInput(input: unknown): CleanScheduleResult {
     if (input.expiresAt === null) out.expiresAt = null
     else if (!isFiniteTime(input.expiresAt)) return fail('The end date is not valid.')
     else out.expiresAt = input.expiresAt
+  }
+
+  if (input.uses !== undefined) {
+    if (input.uses === null) out.uses = null
+    else {
+      const uses = cleanUsesStrict(input.uses)
+      if (typeof uses === 'string') return fail(uses)
+      out.uses = uses
+    }
   }
 
   if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== null) {
