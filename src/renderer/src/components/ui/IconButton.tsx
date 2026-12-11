@@ -2,6 +2,11 @@ import type { MouseEvent, ReactElement } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { Icon } from './Icon'
 
+/** Class list of an icon button: `sm` is 28 x 28, `md` 32 x 32; `primary` is the accent fill (Send). */
+export function iconButtonClass(size: 'sm' | 'md' = 'md', variant: 'ghost' | 'primary' = 'ghost', spin?: boolean): string {
+  return ['icon-btn', `size-${size}`, variant === 'primary' ? 'primary' : '', spin ? 'spin' : ''].filter(Boolean).join(' ')
+}
+
 /** Icon-only button. `label` is required: it becomes the accessible name and the tooltip. */
 export function IconButton({
   icon,
@@ -10,6 +15,7 @@ export function IconButton({
   disabled,
   inert,
   size = 'md',
+  variant = 'ghost',
   expanded,
   controls,
   spin,
@@ -23,6 +29,8 @@ export function IconButton({
   /** Stays focusable (aria-disabled) and swallows clicks, for a button that reaches its limit while focused. */
   inert?: boolean
   size?: 'sm' | 'md'
+  /** `ghost` (default) is transparent; `primary` is the accent fill, for the one main icon action (Send). */
+  variant?: 'ghost' | 'primary'
   /** Sets aria-expanded for disclosure toggles. */
   expanded?: boolean
   /** Ids (space separated) of what a disclosure toggle shows or hides: aria-controls. */
@@ -34,7 +42,7 @@ export function IconButton({
   return (
     <button
       type={type}
-      className={`icon-btn size-${size}${spin ? ' spin' : ''}`}
+      className={iconButtonClass(size, variant, spin)}
       aria-label={label}
       title={label}
       aria-expanded={expanded}

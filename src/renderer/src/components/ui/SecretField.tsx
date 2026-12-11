@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, Minus } from 'lucide-react'
-import { Badge } from './Badge'
+import { Chip } from './Chip'
 import { Button } from './Button'
 import { ConfirmDialog } from './Dialog'
 import { cleanIpcError } from '../../lib/ipcError'
@@ -94,13 +94,13 @@ export function SecretField({
           </div>
         )}
         {state === 'set' && !replacing ? (
-          <Badge tone="success" icon={Check}>
+          <Chip as="span" icon={Check}>
             Set
-          </Badge>
+          </Chip>
         ) : state === 'notSet' ? (
-          <Badge tone="neutral" icon={Minus}>
+          <Chip as="span" icon={Minus}>
             Not set
-          </Badge>
+          </Chip>
         ) : null}
         {editable && (
           <Button size="sm" variant="primary" disabled={!value || disabled} loading={busy} onClick={() => void save()}>
