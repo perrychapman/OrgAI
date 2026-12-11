@@ -101,6 +101,14 @@ export function selectorKeyAction(
   return i >= 0 ? { type: 'focus-option', index: i } : { type: 'none' }
 }
 
+/**
+ * The option that carries tabIndex 0: the one that last had focus, else the initial one. The stop follows focus so Tab from
+ * any option goes on to the footer (or closes the menu) instead of landing on the chosen option.
+ */
+export function rovingTabStop(focused: number | null, initial: number, count: number): number {
+  return focused !== null && focused >= 0 && focused < count ? focused : initial
+}
+
 /** The flat index that holds focus when the list opens without a search field: the chosen option, else the first enabled. */
 export function initialOptionIndex(options: readonly SelectorOption[], value: string): number {
   const chosen = options.findIndex((o) => o.value === value && !o.disabled)

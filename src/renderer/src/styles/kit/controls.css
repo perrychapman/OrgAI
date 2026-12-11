@@ -985,7 +985,8 @@ button.ui-chip.is-selected:hover:not(:disabled) {
     outline-offset: 2px;
   }
   .ui-choice[aria-checked='true'] {
-    border: 2px solid Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }
 .ui-swatch:disabled {
@@ -1148,7 +1149,8 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   .ui-stepper-value {
     line-height: 36px;
   }
-  .seg-item {
+  .seg-item,
+  .seg.size-sm .seg-item {
     height: 36px;
   }
   .btn.link {

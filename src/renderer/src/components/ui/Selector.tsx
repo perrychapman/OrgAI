@@ -8,7 +8,7 @@ import type { PopoverPlacement } from './Popover'
 import { SearchField } from './SearchField'
 import { useSettingsBar } from './SettingsBar'
 import { typeAheadIndex } from '../../lib/contextMenu'
-import { filterGroups, flattenGroups, initialOptionIndex, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
 import type { SelectorTabContext } from './selectorNav'
 import type { SelectorFocus, SelectorGroup, SelectorOption } from './selectorNav'
 
@@ -82,6 +82,9 @@ export function SelectorMenu({
   const flat = flattenGroups(shown)
   const disabled = flat.map((o) => !!o.disabled)
   const stop = initialOptionIndex(flat, value)
+  // The roving tab stop follows focus, so Tab from any option goes to the footer (or closes), never to the chosen option.
+  const [focused, setFocused] = useState<number | null>(null)
+  const tabStop = rovingTabStop(focused, stop, flat.length)
 
   const choose = (o: SelectorOption): void => {
     if (o.disabled) return
@@ -136,7 +139,10 @@ export function SelectorMenu({
     <div className="ui-pop-body" onKeyDown={onKeyDown}>
       {search && (
         <div className="ui-pop-search" ref={searchWrap}>
-          <SearchField value={query} onChange={setQuery} label={search.label} placeholder={search.placeholder} />
+          <SearchField value={query} onChange={(q) => {
+              setQuery(q)
+              setFocused(null)
+            }} label={search.label} placeholder={search.placeholder} />
         </div>
       )}
       <div className="ui-pop-list" role={plain ? undefined : 'listbox'} aria-label={plain ? undefined : `${label} options`}>
@@ -161,8 +167,9 @@ export function SelectorMenu({
                   className="ui-opt"
                   aria-selected={selected}
                   aria-disabled={o.disabled ? 'true' : undefined}
-                  tabIndex={idx === stop ? 0 : -1}
+                  tabIndex={idx === tabStop ? 0 : -1}
                   data-popover-focus={idx === stop ? 'true' : undefined}
+                  onFocus={() => setFocused(idx)}
                   data-value={o.value}
                   data-testid={o.testId}
                   onClick={() => choose(o)}

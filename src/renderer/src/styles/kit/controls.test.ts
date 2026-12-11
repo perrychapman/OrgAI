@@ -139,7 +139,8 @@ describe('kit overlays.css', () => {
     const composer = read('composer.css')
     expect(rule(composer, '.resize-handle')).toContain('width: 8px')
     expect(rule(composer, ".resize-handle[data-edge='end']")).toContain('right: -4px')
-    expect(rule(composer, ".resize-handle[data-edge='start']")).toContain('left: -4px')
+    // A start edge sits beside the canvas and never overlaps it.
+    expect(rule(composer, ".resize-handle[data-edge='start']")).toContain('left: 0')
     const seg = rule(controls, '.seg')
     expect(seg).toContain('flex-wrap: nowrap')
     expect(seg).toContain('max-width: 100%')

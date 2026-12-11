@@ -151,8 +151,9 @@
 /* ---------- Resizer (ResizeHandle.tsx): a 16 px column on a panel edge; a 4 x 36 grip, a hairline that draws in ----------
    The grip is ::before and grows with transform; the line is ::after and scales in over --dur-base. Outputs pane
    overrides ::before at its own selector (output-pane.css). */
-/* Until the run view's 16 px gutter exists (P12), the hit column is 8 px and straddles the panel edge (4 px each side):
-   a 16 px column inside the panel covered the sidebar's project-list scrollbar and the ends of its rows. */
+/* Until the run view's 16 px gutter exists (P12), the hit column is 8 px. On an end edge (the sidebar) it straddles the
+   edge, 4 px each side, so it no longer covers the project list's scrollbar; on a start edge (the side panel, beside the
+   canvas) it stays inside its own column, because a handle never overlaps the canvas. */
 .resize-handle {
   position: absolute;
   top: 0;
@@ -168,7 +169,7 @@
   right: -4px;
 }
 .resize-handle[data-edge='start'] {
-  left: -4px;
+  left: 0;
 }
 .resize-handle::before {
   content: '';

@@ -43,8 +43,9 @@ export type MenuEntry = MenuItem | MenuHeading | 'separator'
 /** A display shortcut ("Ctrl+K", "Shift+Del") as an aria-keyshortcuts value ("Control+K", "Shift+Delete"). Pure. */
 export function ariaKeyShortcuts(shortcut: string): string {
   const names: Record<string, string> = { ctrl: 'Control', cmd: 'Meta', command: 'Meta', del: 'Delete', esc: 'Escape', return: 'Enter', option: 'Alt' }
+  // Split on a "+" that joins two keys, so "Ctrl++" keeps "+" as its key.
   return shortcut
-    .split('+')
+    .split(/\+(?=.)/)
     .map((p) => p.trim())
     .filter(Boolean)
     .map((p) => names[p.toLocaleLowerCase()] ?? p)
@@ -453,7 +454,7 @@ function MenuPanel<T>({
   const flush = (): void => {
     if (!group) return
     nodes.push(
-      <div key={`grp-${group.id}`} role="group" aria-labelledby={group.id} className="ctx-menu-group" style={{ display: 'contents' }}>
+      <div key={`grp-${group.id}`} role="group" aria-labelledby={group.id} className="ctx-menu-group">
         {group.items}
       </div>
     )

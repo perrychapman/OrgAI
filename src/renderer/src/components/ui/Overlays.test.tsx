@@ -144,6 +144,8 @@ describe('ariaKeyShortcuts', () => {
     expect(ariaKeyShortcuts('Shift+Del')).toBe('Shift+Delete')
     expect(ariaKeyShortcuts('Cmd+Shift+P')).toBe('Meta+Shift+P')
     expect(ariaKeyShortcuts('Del')).toBe('Delete')
+    expect(ariaKeyShortcuts('Ctrl++')).toBe('Control++')
+    expect(ariaKeyShortcuts('+')).toBe('+')
   })
 })
 

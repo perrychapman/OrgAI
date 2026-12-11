@@ -353,6 +353,12 @@
 }
 
 /* ---------- Menu and context menu (.og-menu, ui/ContextMenu, docs/design/context-menus.md) ---------- */
+/* The items under a menu heading (role=group): the same column and gap as the menu itself. */
+.ctx-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
 .ctx-menu {
   /* [popover] resets: top layer, positioned inline from the pointer or the anchor. */
   position: fixed;

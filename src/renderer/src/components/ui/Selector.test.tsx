@@ -5,7 +5,7 @@ import { typeAheadIndex } from '../../lib/contextMenu'
 import { Selector, SelectorMenu, selectorPlacement, selectorTriggerClass, selectorTriggerName } from './Selector'
 import { SettingsBar, settingsBarClass } from './SettingsBar'
 import { Sentence, SentenceButton, sentenceButtonClass, sentenceButtonName } from './SentenceButton'
-import { filterGroups, flattenGroups, initialOptionIndex, labelFor, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, labelFor, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
 import type { SelectorGroup } from './selectorNav'
 
 const groups: SelectorGroup[] = [
@@ -85,6 +85,19 @@ describe('selectorNav: keys', () => {
     expect(selectorKeyAction('Tab', { in: 'search' }, d, true, { shift: true, hasTabbableBefore: false })).toEqual({ type: 'close' })
     expect(selectorKeyAction('Enter', { in: 'option', index: 0 }, d, false)).toEqual({ type: 'none' })
     expect(selectorKeyAction('Escape', { in: 'option', index: 0 }, d, false)).toEqual({ type: 'none' })
+  })
+})
+
+describe('selectorNav: the roving tab stop follows focus', () => {
+  it('after arrowing from the chosen option (3) to option 0, option 0 is the only stop, so Tab cannot land on option 3', () => {
+    expect(rovingTabStop(null, 3, 5)).toBe(3)
+    expect(rovingTabStop(0, 3, 5)).toBe(0)
+    // With option 0 the stop and no footer, nothing tabbable lies ahead in the body: Tab closes.
+    expect(selectorKeyAction('Tab', { in: 'option', index: 0 }, [false, false, false, false, false], false, { hasTabbableAfter: false })).toEqual({ type: 'close' })
+  })
+  it('a stale index after filtering falls back to the initial stop', () => {
+    expect(rovingTabStop(4, 0, 2)).toBe(0)
+    expect(rovingTabStop(-1, 1, 2)).toBe(1)
   })
 })
 
