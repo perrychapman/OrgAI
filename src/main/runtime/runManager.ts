@@ -95,7 +95,7 @@ import type {
   UserQuestion,
   LiveRunChange
 } from '@shared/types'
-import { LIVE_RUN_CHANGE_WAIT_MS, AGENT_MESSAGE_MAX_CHARS } from '@shared/types'
+import { LIVE_RUN_CHANGE_WAIT_MS, AGENT_MESSAGE_MAX_CHARS, PROJECT_ALLOWED_DIRECTORIES_MAX } from '@shared/types'
 import type { LiveChangeWhat, ProjectSpend } from '@shared/types'
 import {
   applyGrantEdits,
@@ -113,6 +113,8 @@ import {
   roleEditOf,
   SKILL_LINK_OWN,
   ungrantsOf,
+  folderEditOf,
+  type FolderEdit,
   type GrantEdit,
   type HostProjectChange
 } from './hostChange'
@@ -204,7 +206,8 @@ import { keepsHostBusy, runActivityState, type RunActivityState } from './runAct
 import { countsAsDenial, fullPolicy, policyAction, type PolicyDecisions } from './decisionPolicy'
 import { DecisionIndex } from './decisionIndex'
 import { cancelPending, cleanProposalDecision, emptyPending, listPending, proposalEffect, proposalOutcome, type PendingCardMaps } from './pendingCards'
-import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isUnsafeAllowRule, listRules, tooBroadRuleRefusal } from './permissionRules'
+import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isOfferableDirectory, isUnsafeAllowRule, isWithinDir, listRules, permissionTargetOf, suggestionLabels, tooBroadRuleRefusal } from './permissionRules'
+import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferState } from './folderOffer'
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
@@ -472,6 +475,19 @@ interface ActiveRun {
    * Set once ctx exists; undefined = the change applies from the next run. Undefined result = nothing in it for this run.
    */
   hostApply?: (saved: Project, change: HostProjectChange, source: 'user' | 'card') => Promise<LiveRunChange | undefined>
+  /**
+   * Folder offers (folderOffer.ts, PermissionRequest.folderOffer): bound in start() only on work runs of a stored project
+   * (code or engagement) that can save folders, never on exec, setup-like, Chat or trust-restricted runs. `grant`
+   * re-validates the folder on real paths and returns false (nothing granted) when it fails.
+   */
+  folderAccess?: {
+    projectPath: string
+    free(): string[]
+    offerable(dir: string): boolean
+    atCap(): boolean
+    grant(dir: string, scope: 'session' | 'project'): boolean
+  }
+  folderOffers?: FolderOfferState
   pending: PendingCardMaps['pending']
   pendingProposals: PendingCardMaps['pendingProposals']
   pendingQuestions: PendingCardMaps['pendingQuestions']
@@ -2734,6 +2750,8 @@ export class RunManager {
       const folderSave = this.options.saveProjectPermissions
       const foldersOn = !restricted && !isVirtualProjectId(project.id)
       let allowedDirs: string[] = []
+      /** Folders the user allowed for this run only on a folder offer card (canonical; part of allowedDirectories()). */
+      let sessionFolders: string[] = []
       const warnedMissing = new Set<string>()
       const resolveFolders = (): void => {
         const r = resolveAllowedDirectories(live.allowedDirectories, { projectPath: live.path, dataDir: this.options.dataDir })
@@ -2998,7 +3016,8 @@ export class RunManager {
           : {}),
         ...(foldersOn
           ? {
-              allowedDirectories: () => [...allowedDirs],
+              // Folders granted for this run on a folder offer card count like allowed folders until the run ends.
+              allowedDirectories: () => [...allowedDirs, ...sessionFolders.filter((d) => !allowedDirs.some((a) => samePath(a, d)))],
               referenceDirectories: () => [...refDirs],
               ...(folderSave
                 ? {
@@ -3010,8 +3029,12 @@ export class RunManager {
                         log.info(`Run ${summary.id}: ${d} is a reference folder; it stays read-only.`)
                         return false
                       })
+                      // A folder inside one already allowed for the project adds nothing (a folder offer saved its parent
+                      // just before the adapter applied its own, narrower suggestion): nothing more is saved.
+                      const covered = dirs.filter((d) => typeof d === 'string' && allowedDirs.some((a) => isWithinDir(a, d, process.platform)))
+                      if (covered.length === dirs.length && covered.length) return resolveAllowedDirectories(covered, { projectPath: live.path, dataDir: this.options.dataDir }).dirs
                       if (!dirs.length) return []
-                      const saved = folderSave(live.id, { addDirectories: dirs })
+                      const saved = folderSave(live.id, { addDirectories: dirs.filter((d) => !covered.includes(d)) })
                       setLive(saved, 'folders')
                       this.broadcast({ type: 'project.updated', runId: summary.id, project: saved })
                       resolveFolders()
@@ -3114,10 +3137,38 @@ export class RunManager {
         this.store.upsert(summary)
       }
       active.ctx = ctx
+      // Folder offers (folderOffer.ts): team and single work runs of a stored project (code or engagement) that can save
+      // folders. Never exec runs (nobody is there to answer), setup-like, Chat or trust-restricted runs.
+      if (foldersOn && folderSave && ctx.allowDirectories && kind === 'work' && !bare && !summary.overrides?.execMode) {
+        const offerOpts = () => ({ platform: process.platform, cwd: live.path, deniedDirs: this.options.dataDir ? [this.options.dataDir] : [], readOnlyDirs: [...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string')] })
+        /** Re-checked at answer time on real paths: the canonical spelling must be the folder shown, and still offerable. */
+        const valid = (dir: string): boolean => {
+          if (typeof dir !== 'string' || !isOfferableDirectory(dir, offerOpts())) return false
+          const r = resolveAllowedDirectories([dir], { projectPath: live.path, dataDir: this.options.dataDir })
+          return r.dirs.length === 1 && samePath(r.dirs[0], dir) && isOfferableDirectory(r.dirs[0], offerOpts())
+        }
+        active.folderAccess = {
+          projectPath: live.path,
+          free: () => [live.path, ...allowedDirs, ...sessionFolders],
+          offerable: (dir) => isOfferableDirectory(dir, offerOpts()),
+          atCap: () => ((this.options.resolveProject?.(project.id) ?? live).allowedDirectories?.length ?? 0) >= PROJECT_ALLOWED_DIRECTORIES_MAX,
+          grant: (dir, scope) => {
+            if (!valid(dir)) return false
+            if (scope === 'project') {
+              const inForce = ctx.allowDirectories!([dir])
+              return inForce.some((d) => samePath(d, dir))
+            }
+            if (!sessionFolders.some((d) => samePath(d, dir))) sessionFolders = [...sessionFolders, dir]
+            emit({ type: 'log', runId: summary.id, level: 'info', message: `Allowed folder for this run only: ${dir}` })
+            return true
+          }
+        }
+        active.folderOffers = newFolderOfferState()
+      }
       // Host changes in a live run (applyProjectChange, hostChange.ts): the setLive machinery approved cards use, fed
       // only what the user's own action changed. What it takes away moves at once (gates read it at their next call);
       // what it adds moves only when the session is told through hostConfigChanged, which never starts a turn for it.
-      active.hostApply = async (saved, change, source) => {
+      const applyHost = async (saved: Project, change: HostProjectChange, source: 'user' | 'card', foldersMoved: boolean): Promise<LiveRunChange | undefined> => {
         const session = active.session
         const takes = !!session?.hostConfigChanged && !bare
         const config: ConfigChange = {}
@@ -3126,6 +3177,7 @@ export class RunManager {
         const partly: string[] = []
         /** What this change touched, for the run.liveChange event. */
         const touched = new Set<LiveChangeWhat>()
+        if (foldersMoved) touched.add('folders')
         /** The grant pairs this change named for this run, for LiveRunChange.grants. */
         const grantShown: { roleId: string; field: GrantEdit['field']; id: string; granted: boolean }[] = []
         // Review M2 / L5: what the change takes away (a removal, a turn-off, an ungrant) moves onto the run's state whatever
@@ -3507,6 +3559,39 @@ export class RunManager {
           }
           throw e
         }
+      }
+      /**
+       * A projects:save (desktop window, or `orgai permissions folders add|remove` on the terminal's own host) that changed
+       * Project.allowedDirectories: the user's own save, so additions and removals both reach the run at once (hostChange.ts
+       * folderEditOf: only folders the request itself added or removed, confirmed by the saved project). A removed folder
+       * also leaves the folders granted for this run only. Returns what moved, or null.
+       */
+      const applyFolderSave = (saved: Project, change: HostProjectChange): FolderEdit | null => {
+        if (!foldersOn || change.kind !== 'projectSave') return null
+        const edit = folderEditOf(change.before.allowedDirectories, change.request.allowedDirectories, saved.allowedDirectories)
+        if (!edit.added.length && !edit.removed.length) return null
+        // Only the save's own edit moves onto the run's list (never a stored change the run did not take).
+        const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
+        const next = [...had.filter((d) => !edit.removed.some((r) => samePath(r, d))), ...edit.added.filter((a) => !had.some((d) => samePath(d, a)))]
+        setLive({ ...saved, allowedDirectories: next }, 'folders')
+        if (edit.removed.length) sessionFolders = sessionFolders.filter((d) => !edit.removed.some((r) => isWithinDir(r, d, process.platform)))
+        resolveFolders()
+        resolveReferences()
+        const parts = [edit.added.length ? `added ${edit.added.map((d) => logText(d)).join(', ')}` : '', edit.removed.length ? `removed ${edit.removed.map((d) => logText(d)).join(', ')}` : ''].filter(Boolean)
+        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}); this run uses them now.` })
+        return edit
+      }
+      active.hostApply = async (saved, change, source) => {
+        const folders = applyFolderSave(saved, change)
+        // A single-agent run takes only the folders (applyProjectChange lets it through for them alone).
+        const rest = summary.team === 'single' ? undefined : await applyHost(saved, change, source, !!folders)
+        if (rest || !folders) return rest
+        const title = logText(summary.title || excerpt(summary.prompt, 80) || summary.id)
+        const out: LiveRunChange = { runId: summary.id, title, availability: 'now' }
+        if (this.runs.get(summary.id) === active && active.outcome === undefined && !active.finalizing && !active.userStopped) {
+          this.broadcast({ type: 'run.liveChange', runId: summary.id, projectId: summary.projectId, source, what: ['folders'], change: structuredClone(out) })
+        }
+        return out
       }
       if (gate && active.ledger) {
         const problems = active.ledger.snapshot().problems
@@ -5315,6 +5400,9 @@ export class RunManager {
     if (quick && !quick.allowEdits && isQuickWriteTool(request.toolName)) request.quickReadOnly = true
     if (request.referenceFolder || request.autoModeDenial) request.maxScope = 'once'
     else if (this.isRestricted(active.summary)) request.maxScope = 'session'
+    // Folder offers are RunManager's alone: whatever an adapter sent is dropped, then this run's count decides.
+    delete request.folderOffer
+    this.offerFolder(active, request)
     if (quick) {
       request.workingFolder = quick.folder
       if (quick.scratch) request.workingFolderScratch = true
@@ -5332,6 +5420,57 @@ export class RunManager {
       this.broadcast({ type: 'permission.request', runId: active.summary.id, request })
       this.cardCreated(active, 'permission', request.id, request)
     })
+  }
+
+  /**
+   * PermissionRequest.folderOffer (folderOffer.ts): count this request's target when it lies outside the project, its
+   * allowed folders and the folders granted for this run, and once FOLDER_OFFER_THRESHOLD requests fall under one
+   * offerable folder, offer it: the card's addDirectories suggestions become exactly that folder (its other suggestions
+   * stay). Only where start() bound folderAccess (work runs of stored projects that can save folders, never exec); never
+   * with a reference folder, an auto mode denial or a maxScope, while the run is held or usage-limited, or when the
+   * project already lists PROJECT_ALLOWED_DIRECTORIES_MAX folders. Fails closed: any error means no offer.
+   */
+  private offerFolder(active: ActiveRun, request: PermissionRequest): void {
+    const access = active.folderAccess
+    const state = active.folderOffers
+    if (!access || !state || request.referenceFolder || request.autoModeDenial || request.maxScope) return
+    try {
+      const target = permissionTargetOf(request.toolName, request.input, { platform: process.platform, cwd: access.projectPath })
+      const offer = recordAndOffer(state, target, { free: access.free(), offerable: (d) => access.offerable(d), platform: process.platform })
+      if (!offer || active.held || active.limitHold || access.atCap()) return
+      request.folderOffer = offer
+      request.suggestions = [...(request.suggestions ?? []).filter((s) => s.type !== 'addDirectories'), { type: 'addDirectories', directories: [offer.folder], destination: 'session' }]
+      request.ruleLabels = suggestionLabels(request.suggestions)
+    } catch (e) {
+      delete request.folderOffer
+      log.warn(`Run ${active.summary.id}: no folder offer (${logText((e as Error)?.message ?? String(e))})`)
+    }
+  }
+
+  /**
+   * The grant or decline of a folder offer card's answer (decide()). An allow for the session or the project grants exactly
+   * the folder shown, re-validated on real paths now; when that fails the allow is narrowed to once (nothing saved, the
+   * adapter keeps nothing for the session) and the run log says so. Any other answer is a decline (folderOffer.ts fatigue).
+   */
+  private settleFolderOffer(active: ActiveRun, request: PermissionRequest, decision: PermissionDecision): PermissionDecision {
+    const offer = request.folderOffer
+    const access = active.folderAccess
+    if (!offer || !access || !active.folderOffers) return decision
+    const scope = decision?.behavior === 'allow' ? decision.scope : undefined
+    if (scope !== 'session' && scope !== 'project') {
+      recordDecline(active.folderOffers, offer.folder)
+      return decision
+    }
+    let granted = false
+    try {
+      granted = access.grant(offer.folder, scope)
+    } catch (e) {
+      log.warn(`Run ${active.summary.id}: folder grant failed (${logText((e as Error)?.message ?? String(e))})`)
+    }
+    if (granted) return decision
+    const message = `Could not allow ${logText(offer.folder)}: it is missing, moved, or no longer a folder agents may be given. This call was allowed once; nothing was saved.`
+    active.emit({ type: 'log', runId: active.summary.id, level: 'warn', message })
+    return { behavior: 'allow', scope: 'once' }
   }
 
   /**
@@ -5381,6 +5520,8 @@ export class RunManager {
       log.info(`Narrowed a ${narrowed.scope} grant to once: the call touches a reference folder`)
       narrowed = { ...narrowed, scope: 'once' }
     }
+    // A folder offer: the folder shown is granted (or the allow narrowed to once) before the adapter applies its answer.
+    narrowed = this.settleFolderOffer(active, pending.request, narrowed)
     if (isQuickSessionEditGrant(active.summary, pending.request, narrowed) && !active.quickSessionEdits) {
       active.quickSessionEdits = true
       log.info('Quick run: edits allowed for the session in its folder')
@@ -5660,12 +5801,15 @@ export class RunManager {
     const allowed = this.options.liveHostChanges === true || (this.options.liveUserSaves === true && typed)
     if (!allowed || typeof projectId !== 'string' || isVirtualProjectId(projectId) || saved?.id !== projectId) return []
     const out: Promise<LiveRunChange | undefined>[] = []
+    const folderEdit = change?.kind === 'projectSave' ? folderEditOf(change.before?.allowedDirectories, change.request?.allowedDirectories, saved.allowedDirectories) : null
+    const foldersEdited = !!folderEdit && folderEdit.added.length + folderEdit.removed.length > 0
     for (const a of this.runs.values()) {
       const s = a.summary
       // Team work runs of this stored project: the runs that take MCP / skill / org chart cards today. Setup-like,
       // assistant, Chat and single-agent runs keep what they started with. Ended or ending runs need nothing: a
       // continuation reads the saved project.
-      if (s.projectId !== projectId || s.kind !== 'work' || s.quick || s.team === 'single' || s.id === opts.exceptRunId) continue
+      // A single-agent run takes a save's allowed-folder edit only (hostApply skips everything else for it).
+      if (s.projectId !== projectId || s.kind !== 'work' || s.quick || (s.team === 'single' && !foldersEdited) || s.id === opts.exceptRunId) continue
       if (a.userStopped || a.finalizing || a.outcome !== undefined || s.status === 'stopping') continue
       if (!a.hostApply) {
         // Still starting: start() read the project before this save. Said, never dropped silently.

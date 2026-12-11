@@ -43,6 +43,63 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     permissions:add / remove inputs are rebuilt (`permissionRuleArgs`, rule <= 1,000 chars).
   - Mock: `[mock:fatigue]` (compound cd + npm test, a sibling-folder edit with setMode + addDirectories, a repeat
     pre-approved after the session grant); in-project edits are pre-approved in acceptEdits only.
+  - Folder offers (2026-12-10; `PermissionRequest.folderOffer`, `FOLDER_OFFER_THRESHOLD` 3, `runtime/folderOffer.ts`):
+    - Suggestions (permissionRules.ts `permissionTargetOf` / `folderSuggestionFor`): an outside Read / Glob / Grep now
+      derives only `addDirectories [its folder]` when offerable, else nothing (allow once only); before, it derived a bare
+      `Read` / `Glob` / `Grep` rule (every call of that tool anywhere). A Grep `path` whose last segment looks like a file
+      name (`.ext`, 1-8 chars) offers its folder; a Glob without `path` uses the fixed leading part of an absolute pattern.
+      A shell call whose leading `cd <dir>` (else the provider's effective cwd) is outside the free folders gets
+      `addDirectories` beside its rules (or alone when no rule can be offered). `isOfferableDirectory` is unchanged.
+      Checked by `folderOffer.test.ts` "folder suggestions".
+    - RunManager (`offerFolder` in requestPermission): counts each request whose target (`permissionTargetOf` with the
+      project as cwd; a shell call only through a leading absolute `cd`) is outside the project, the allowed folders and
+      this run's session folders, at most 500 targets. When one offerable ancestor (deepest first, the target's folder
+      included) holds 3 or more, the request gets `folderOffer { folder, access, asked }` and its addDirectories
+      suggestions are replaced by exactly that folder (other suggestions stay; `ruleLabels` rebuilt). Never with
+      `referenceFolder`, `autoModeDenial` or a `maxScope`, while `held` / `limitHold`, when the stored project lists 20
+      folders, and only where start() bound `folderAccess`: work runs (team or single) of a stored project, code or
+      engagement, with `saveProjectPermissions`, not exec (`overrides.execMode`), setup-like, Chat or trust-restricted.
+      An adapter's `folderOffer` is always deleted first.
+    - Answer (`settleFolderOffer` in decide, before the adapter's promise resolves): 'project' calls the run's
+      `allowDirectories([folder])`, 'session' adds the folder to a run-only list that `ctx.allowedDirectories()` returns
+      beside the project's folders (so every adapter's live free-folder checks, and Claude's `additionalDirectories` on a
+      restarted query, include it). Both first re-check the folder: `isOfferableDirectory` with home, project, data folder
+      and reference folders, then `resolveAllowedDirectories` must return exactly that folder by real path (a symlink, a
+      missing or moved folder fails). On failure the allow becomes `{ allow, once }` and the run log says nothing was
+      saved. `allowDirectories` now skips a folder inside one already allowed, so the adapter's own narrower
+      addDirectories (applied after) saves nothing more.
+    - Fatigue: an offer card answered with anything but a session or project allow (Allow once, Deny) is a decline;
+      after 2 declines that folder, folders inside it and folders containing it are not offered again in the run.
+    - Live saves: a `projects:save` (desktop) or `orgai permissions folders add|remove` (terminal's own host, through the
+      same projects:save) whose request added or removed allowed folders (`hostChange.ts folderEditOf`: request vs stored
+      before, confirmed by the saved list) moves every live work run of the project at once, single-agent runs included:
+      the run's list takes exactly that edit (`setLive(..., 'folders')`), a removal also ends session folders under it, a
+      log line "You changed the allowed folders (added ...; removed ...); this run uses them now." and `run.liveChange`
+      with `what` including 'folders'. Engagement projects behave the same (`foldersOn` is `!restricted && !virtual`).
+    - Mock `[mock:folder-offer]` (work runs, not quick): the root makes five calls in order, each awaiting its answer,
+      under S = `<dirname(project)>/<basename(project)>-shared`: Read `S/notes.md`, Read `S/plan.md`, Grep
+      `{ pattern: 'TODO', path: S }`, Edit `S/sub/todo.md`, Read `S/notes.md`, then says "Mock: the folder offer script is
+      done.". A call asks only when its target is outside the project, the live allowed folders and the mock's session
+      folders. Through RunManager: card 3 (Grep) carries `folderOffer { folder: S, access: 'read', asked: 3 }`; after a
+      session or project allow of it calls 4 and 5 raise no card; with Allow once everywhere cards 3 and 4 carry the offer
+      (card 4 `access: 'edit'`) and card 5 does not (two declines). Fake tool results; S must EXIST on disk for a grant to
+      take effect (e2e creates it), otherwise the grant fails closed to once.
+    - Adapters for a folder that joins `allowedDirectories()` mid-run (Adapter Engineer, `claudeLiveFolders.ts`): Claude's
+      PreToolUse hook (canUseTool as backstop) allows Read, Glob with a path and Grep with a path under such a folder in
+      every mode, and edits only when every mode the agent may run under maps to acceptEdits or an allowed bypass; only
+      folders not in the running query's `additionalDirectories` (those are the CLI's); real path, no link out, no
+      protected segment or file, never a reference or data folder. `cd` was already free (`matchOptionsFor` is live).
+      Codex: cds and accept-edits file approvals read the list live; `writable_roots` takes it at the next app-server
+      start; Codex has no read approvals. Mock: all free-folder checks read the list live.
+    - Checked by `folderOffer.test.ts` (targets, suggestions, count, fatigue, bound, `folderEditOf`),
+      `runManagerFolderOffer.test.ts` (offer on card 3 and 4, adapter value dropped, project and session grants, gone
+      folder narrowed to once, declines, cap, reference / auto-mode / Chat / exec, engagement, live saves for code,
+      engagement and single runs, the mock marker through the real MockAdapter), `claudeLiveFolders.test.ts`, the
+      "live allowed folders" tests in `claude.test.ts`, one `codex.test.ts` test and the folder-offer block in
+      `mock.test.ts`. UNVERIFIED live: whether the Claude CLI asks canUseTool / honours a hook allow for a Read outside
+      its working folders, a hook allow against settings deny rules, a CLI `cd` into a non-working folder after the hook
+      allows it, Codex `apply_patch` outside `writable_roots` and sandboxed shell writes there before the next app-server
+      start. No live provider was run.
   - Permission card, project button: `PermissionCard.tsx` renders "Always allow in this project" only when `scopeCopy(...).project`
     exists (`showProjectButton`); it is absent when the answer would save nothing (a mode-only suggestion outside
     "Ask before risky actions", or only deny / malformed suggestions), and then no "saves nothing" sentence exists anywhere

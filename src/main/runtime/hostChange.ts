@@ -547,6 +547,34 @@ export function itemGrantEditsOf<T extends { id: string; name: string; libraryId
   )
 }
 
+/** What a projects:save did to Project.allowedDirectories (folderEditOf). */
+export interface FolderEdit {
+  added: string[]
+  removed: string[]
+}
+
+/**
+ * The allowed folders a save itself added or removed: `before` (stored before the save) -> `request` (what the user
+ * sent), confirmed by `saved` (an addition the store kept, a removal it dropped). Compared as text, case-insensitively on
+ * win32 and darwin; non-strings ignored. Pure.
+ */
+export function folderEditOf(before: readonly unknown[] | undefined, request: readonly unknown[] | undefined, saved: readonly unknown[] | undefined, platform: NodeJS.Platform = process.platform): FolderEdit {
+  const fold = platform === 'win32' || platform === 'darwin'
+  const key = (d: string): string => {
+    const t = d.replace(/[\\/]+$/, '')
+    return fold ? t.toLowerCase() : t
+  }
+  const list = (xs: readonly unknown[] | undefined): string[] => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string' && x.length > 0) : [])
+  const has = (xs: string[], d: string): boolean => xs.some((x) => key(x) === key(d))
+  const b = list(before)
+  const r = list(request)
+  const s = list(saved)
+  return {
+    added: s.filter((d) => has(r, d) && !has(b, d)),
+    removed: b.filter((d) => !has(r, d) && !has(s, d))
+  }
+}
+
 /** Ungrant edits for every grant `roles` hold to `ids` in `field` (a removed item's grants leave with it). Pure. */
 export function ungrantsOf(roles: readonly Role[], field: GrantEdit['field'], ids: ReadonlySet<string>): GrantEdit[] {
   return roles.flatMap((r) => (r[field] ?? []).filter((id) => ids.has(id)).map((id) => ({ roleId: r.id, field, id, granted: false })))

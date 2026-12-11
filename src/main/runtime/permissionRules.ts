@@ -5,7 +5,7 @@ import { isWholeToolRule } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { posix, win32 } from 'node:path'
 import { homedir } from 'node:os'
-import { isFreeCd, isFreeCdTarget, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
+import { cdTarget, isFreeCd, isFreeCdTarget, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
 import { referenceTouchOf } from './referenceDirectories'
 import type { RuntimeContext } from './types'
 import { lockedForProcess } from '../store/shared/storeSync'
@@ -556,6 +556,95 @@ export function editSuggestions(input: unknown, opts?: SuggestOptions): Permissi
   return out
 }
 
+/** Read-only file tools whose target folder can be offered (addDirectories) when it lies outside the free folders. */
+export const READ_PATH_TOOLS: ReadonlySet<string> = new Set(['Read', 'Glob', 'Grep'])
+
+/** A last path segment that reads as a file name (`a.ts`, `notes.md`): a Grep `path` naming a file offers its folder. */
+const FILE_LIKE = /\.[A-Za-z0-9]{1,8}$/
+
+/**
+ * The folder a permission-asking call works in, for folder offers (addDirectories suggestions, RunManager's
+ * folderOffer): an edit tool's file folder ('edit'); a Read's file folder, a Glob's `path` (or the fixed leading part of
+ * an absolute pattern) and a Grep's `path` (its folder when the last segment looks like a file name) ('read'); a shell
+ * command's leading `cd <dir>` target, else opts.effectiveCwd ('edit': a command can write). Relative paths resolve
+ * against opts.effectiveCwd ?? opts.cwd only when that is absolute. Null when there is no concrete target, or for a UNC,
+ * device, drive-relative or NUL-bearing path. Pure and lexical (RunManager re-checks real paths before granting).
+ */
+export function permissionTargetOf(toolName: string, input: unknown, opts: MatchOptions = {}): { dir: string; access: 'read' | 'edit' } | null {
+  const platform = opts.platform ?? process.platform
+  const p = platform === 'win32' ? win32 : posix
+  const base = opts.effectiveCwd ?? opts.cwd
+  const absolute = (raw: unknown): string | null => {
+    if (typeof raw !== 'string' || !raw || raw.includes('\0') || /^[\\/]{2}/.test(raw)) return null
+    if (platform === 'win32' && (/^[a-zA-Z]:(?![\\/])/.test(raw) || raw.replace(/^[a-zA-Z]:(?=[\\/])/, '').includes(':'))) return null
+    if (platform !== 'win32' && raw.includes(':')) return null
+    if (p.isAbsolute(raw)) {
+      if (platform === 'win32' && !/^[a-zA-Z]:[\\/]/.test(raw)) return null
+      return p.resolve(raw)
+    }
+    if (!base || !p.isAbsolute(base)) return null
+    return p.resolve(base, raw)
+  }
+  const o = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  if (EDIT_TOOLS.has(toolName)) {
+    const abs = absolute(editTargetOf(input))
+    return abs ? { dir: p.dirname(abs), access: 'edit' } : null
+  }
+  if (toolName === 'Read') {
+    const abs = absolute(o.file_path)
+    return abs ? { dir: p.dirname(abs), access: 'read' } : null
+  }
+  if (toolName === 'Glob') {
+    if (typeof o.path === 'string' && o.path) {
+      const abs = absolute(o.path)
+      return abs ? { dir: abs, access: 'read' } : null
+    }
+    // An absolute pattern: its fixed leading folders (`/srv/x/**/*.md` -> /srv/x).
+    if (typeof o.pattern === 'string' && p.isAbsolute(o.pattern)) {
+      const parts = o.pattern.split(/[\\/]/)
+      const fixed: string[] = []
+      for (const part of parts) {
+        if (/[*?[\]{}]/.test(part)) break
+        fixed.push(part)
+      }
+      if (fixed.length === parts.length) fixed.pop()
+      const abs = absolute(fixed.join(p.sep) || p.sep)
+      return abs ? { dir: abs, access: 'read' } : null
+    }
+    return null
+  }
+  if (toolName === 'Grep') {
+    const abs = absolute(o.path)
+    if (!abs) return null
+    return { dir: FILE_LIKE.test(p.basename(abs)) ? p.dirname(abs) : abs, access: 'read' }
+  }
+  if (SHELL_TOOLS.has(toolName)) {
+    const command = commandOf(input)
+    if (command === undefined) return null
+    const first = splitCommand(unwrapShellCommand(command))[0]
+    const cd = first ? cdTarget(first, platform) : null
+    if (cd !== null) {
+      const abs = absolute(cd)
+      return abs ? { dir: abs, access: 'edit' } : null
+    }
+    const cwd = opts.effectiveCwd
+    return cwd && p.isAbsolute(cwd) ? { dir: p.resolve(cwd), access: 'edit' } : null
+  }
+  return null
+}
+
+/**
+ * The addDirectories suggestion for a call whose folder (permissionTargetOf) is outside the free folders
+ * (MatchOptions.freeDirs) and offerable (isOfferableDirectory); null otherwise.
+ */
+export function folderSuggestionFor(toolName: string, input: unknown, opts?: SuggestOptions): PermissionSuggestion | null {
+  const target = permissionTargetOf(toolName, input, opts ?? {})
+  if (!target || isFreeCdTarget(target.dir, opts ?? {}) || !isOfferableDirectory(target.dir, opts)) return null
+  // Inside the project (opts.cwd) is never "outside", whatever freeDirs says.
+  if (opts?.cwd && isFreeCdTarget(target.dir, { ...opts, freeDirs: [opts.cwd] })) return null
+  return { type: 'addDirectories', directories: [target.dir], destination: 'session' }
+}
+
 /** The server of an `mcp__<server>__<tool>` name when the user configured it (SuggestOptions.userMcpServers), else null. */
 function userServerOf(toolName: string, opts: SuggestOptions | undefined): string | null {
   if (!opts?.userMcpServers?.length) return null
@@ -580,10 +669,20 @@ export function deriveSuggestions(toolName: string, input: unknown, opts?: Sugge
   if (EDIT_TOOLS.has(toolName)) return editSuggestions(input, opts)
   if (SHELL_TOOLS.has(toolName)) {
     const command = commandOf(input)
-    // Without a usable rule, a bare tool-name rule would allow every command; offer nothing.
+    // Without a usable rule, a bare tool-name rule would allow every command; offer no rule (the folder may still be).
     const contents = command ? shellRuleContents(toolName, command, opts) : []
-    if (!contents.length) return []
-    return [{ type: 'addRules', rules: contents.map((ruleContent) => ({ toolName, ruleContent })), behavior: 'allow', destination: 'session' }]
+    const folder = folderSuggestionFor(toolName, input, withShell(toolName, opts))
+    const rules: PermissionSuggestion[] = contents.length ? [{ type: 'addRules', rules: contents.map((ruleContent) => ({ toolName, ruleContent })), behavior: 'allow', destination: 'session' }] : []
+    return folder ? [...rules, folder] : rules
+  }
+  // A Read / Glob / Grep outside the free folders: only its folder, when offerable; never a whole-tool rule (which would
+  // allow that tool anywhere on disk). Inside the free folders or with no concrete path: the tool rule, as before.
+  if (READ_PATH_TOOLS.has(toolName)) {
+    const target = permissionTargetOf(toolName, input, opts ?? {})
+    if (target && !isFreeCdTarget(target.dir, opts ?? {})) {
+      const folder = folderSuggestionFor(toolName, input, opts)
+      return folder ? [folder] : []
+    }
   }
   return [{ type: 'addRules', rules: [widenMcpRule({ toolName }, opts)], behavior: 'allow', destination: 'session' }]
 }
@@ -628,13 +727,15 @@ export function chooseSuggestions(
     const derived = deriveSuggestions(toolName, input, opts)
     const providedRules = allowRuleStrings(out).filter((r) => r.startsWith(`${toolName}(`))
     const providedCovers = providedRules.length > 0 && !!command && shellRulesFor(command, providedRules, withShell(toolName, opts)) !== null
-    const others = out.filter((s) => !isAllowRules(s))
+    // The derived folder (an outside cwd) replaces any provider addDirectories; it is offerable by construction.
+    const derivedFolder = derived.find((s) => s.type === 'addDirectories')
+    const others = out.filter((s) => !isAllowRules(s) && !(derivedFolder && s.type === 'addDirectories'))
     const template = out.find(isAllowRules)
-    if (derived.length) {
-      const rules = derived.flatMap((s) => (isAllowRules(s) ? s.rules : []))
+    const rules = derived.flatMap((s) => (isAllowRules(s) ? s.rules : []))
+    if (rules.length) {
       out = [...others, { ...(template ?? { type: 'addRules', behavior: 'allow', destination: 'session' }), rules } as PermissionSuggestion]
     } else if (!providedCovers) out = others
-    return out
+    return derivedFolder ? [...out.filter((s) => s.type !== 'addDirectories'), derivedFolder] : out
   }
   return out.map((s) => (isAllowRules(s) ? { ...s, rules: dedupeRules(s.rules.map((r) => widenMcpRule(r, opts))) } : s))
 }
