@@ -12,10 +12,19 @@ export interface ChoiceOption<T extends string = string> {
   note?: ReactNode
   /** 0 to 4 filled bars: the relative cost of a model tier. Unknown is simply left off, never 0. */
   costMarks?: 0 | 1 | 2 | 3 | 4
-  /** Swatch variant: the circle's colour (any CSS colour). */
+  /** Swatch variant: the circle's colour, a hex colour (#rgb, #rrggbb, #rrggbbaa) or `var(--token-name)`. Anything else draws no colour. */
   color?: string
   disabled?: boolean
   testId?: string
+}
+
+/** The swatch colour to apply: a hex colour or a `var(--token)` reference, else undefined (no custom colour). */
+export function swatchColor(color: string | undefined): string | undefined {
+  if (!color) return undefined
+  const c = color.trim()
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c)) return c
+  if (/^var\(--[a-z0-9_-]+\)$/i.test(c)) return c
+  return undefined
 }
 
 /** The cost marks as a sentence for assistive technology. */
@@ -77,7 +86,7 @@ export function ChoiceCards<T extends string>({
             tabIndex={i === stop ? 0 : -1}
             disabled={o.disabled}
             className="ui-swatch"
-            style={o.color ? ({ '--swatch': o.color } as CSSProperties) : undefined}
+            style={swatchColor(o.color) ? ({ '--swatch': swatchColor(o.color) } as CSSProperties) : undefined}
             data-testid={o.testId}
             onClick={() => onChange(o.value)}
             onKeyDown={(e) => onKeyDown(e, i)}

@@ -54,14 +54,37 @@ export type SelectorFocus = { in: 'search' } | { in: 'option'; index: number }
 
 export type SelectorKeyAction = { type: 'focus-option'; index: number } | { type: 'focus-search' } | { type: 'close' } | { type: 'none' }
 
+/** What the DOM says about Tab: the direction and whether a tabbable element lies after / before the focus inside the menu body. */
+export interface SelectorTabContext {
+  shift?: boolean
+  hasTabbableAfter?: boolean
+  hasTabbableBefore?: boolean
+}
+
+/** The option indices type-ahead may land on: disabled options never match (their label is blanked). Pure. */
+export function typeAheadLabels(options: readonly SelectorOption[]): string[] {
+  return options.map((o) => (o.disabled ? '' : o.label))
+}
+
 /**
  * The listbox keys. Arrows, Home and End move among enabled options (wrapping); from the search field ArrowDown enters the
  * list, and ArrowUp from the first enabled option goes back to the field. Home and End in the field stay caret keys. Tab
- * closes (the caller returns focus to the trigger). Enter and Space are not handled here: they click the focused option.
+ * and Shift+Tab close (the caller returns focus to the trigger) only when no tabbable element (a footer control) is left in
+ * that direction inside the body; otherwise they do nothing here and the browser moves focus. Enter and Space are not handled here: they click the focused option.
  * Escape closes through the platform's popover light dismiss.
  */
-export function selectorKeyAction(key: string, at: SelectorFocus, disabled: readonly boolean[], hasSearch: boolean): SelectorKeyAction {
-  if (key === 'Tab') return { type: 'close' }
+export function selectorKeyAction(
+  key: string,
+  at: SelectorFocus,
+  disabled: readonly boolean[],
+  hasSearch: boolean,
+  tab: SelectorTabContext = {}
+): SelectorKeyAction {
+  if (key === 'Tab') {
+    // Close only when the browser's next stop would leave the menu body; otherwise Tab moves natively (into the footer).
+    const staysInside = tab.shift ? !!tab.hasTabbableBefore : !!tab.hasTabbableAfter
+    return staysInside ? { type: 'none' } : { type: 'close' }
+  }
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return { type: 'none' }
   if (at.in === 'search') {
     if (key === 'ArrowDown') {

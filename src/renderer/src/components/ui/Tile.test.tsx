@@ -20,6 +20,15 @@ describe('Tile', () => {
     expect(html).toContain('href="#x"')
     expect(html).toContain('aria-current="true"')
   })
+  it('a link tile with a non-hash href falls back to a button or a div', () => {
+    const bad = 'javascript:alert(1)' as unknown as `#${string}`
+    const b = renderToStaticMarkup(<Tile as="a" href={bad} onClick={() => undefined}>x</Tile>)
+    expect(b).toContain('<button type="button"')
+    expect(b).not.toContain('href=')
+    const d = renderToStaticMarkup(<Tile as="a" href={bad}>x</Tile>)
+    expect(d).toContain('<div class="ui-tile"')
+    expect(d).not.toContain('href=')
+  })
   it('hero class', () => {
     expect(tileClass({ hero: true })).toBe('ui-tile is-hero')
   })

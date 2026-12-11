@@ -4,7 +4,7 @@ import { Switch } from './Switch'
 import { Checkbox } from './Checkbox'
 import { SegmentedControl } from './SegmentedControl'
 import { Stepper, stepValue, stepperBounds } from './Stepper'
-import { ChoiceCards, costMarksLabel } from './ChoiceCards'
+import { ChoiceCards, costMarksLabel, swatchColor } from './ChoiceCards'
 import { isRadioKey, nextRadioIndex, tabStopIndex } from './radioNav'
 import { SecretField } from './SecretField'
 
@@ -66,12 +66,21 @@ describe('Stepper', () => {
     expect(html).not.toContain('disabled')
   })
 
-  it('disables the bound that is reached', () => {
+  it('marks the bound that is reached aria-disabled (still focusable), and the value is a polite live region', () => {
+    const btn = (html: string, name: string): string => html.match(new RegExp(`<button[^>]*aria-label="${name}"[^>]*>`))?.[0] ?? ''
     const atMin = renderToStaticMarkup(<Stepper label="N" value={1} min={1} max={8} onChange={() => undefined} />)
-    expect(/aria-label="Decrease N"[^>]*disabled=""|disabled=""[^>]*aria-label="Decrease N"/.test(atMin)).toBe(true)
-    expect(/aria-label="Increase N"[^>]*disabled=""|disabled=""[^>]*aria-label="Increase N"/.test(atMin)).toBe(false)
+    expect(btn(atMin, 'Decrease N')).toContain('aria-disabled="true"')
+    expect(btn(atMin, 'Decrease N')).not.toContain(' disabled')
+    expect(btn(atMin, 'Increase N')).not.toContain('aria-disabled')
+    expect(atMin).toContain('aria-live="polite"')
     const atMax = renderToStaticMarkup(<Stepper label="N" value={8} min={1} max={8} onChange={() => undefined} />)
-    expect(/aria-label="Increase N"[^>]*disabled=""|disabled=""[^>]*aria-label="Increase N"/.test(atMax)).toBe(true)
+    expect(btn(atMax, 'Increase N')).toContain('aria-disabled="true"')
+  })
+
+  it('a disabled stepper uses the real attribute on both buttons', () => {
+    const html = renderToStaticMarkup(<Stepper label="N" value={4} min={1} max={8} disabled onChange={() => undefined} />)
+    expect((html.match(/disabled=""/g) ?? []).length).toBe(2)
+    expect(html).not.toContain('aria-disabled')
   })
 
   it('steps by `step` and clamps to min and max', () => {
@@ -174,6 +183,18 @@ describe('ChoiceCards', () => {
     expect(html).toContain('--swatch:#e5484d')
     expect(html).toContain('class="ui-swatch"')
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(1)
+  })
+
+  it('swatchColor accepts only hex colours and var(--token)', () => {
+    expect(swatchColor('#abc')).toBe('#abc')
+    expect(swatchColor('#aabbcc')).toBe('#aabbcc')
+    expect(swatchColor('#aabbccdd')).toBe('#aabbccdd')
+    expect(swatchColor('var(--accent)')).toBe('var(--accent)')
+    for (const bad of ['red', 'url(http://x)', 'rgb(1,2,3)', '#abcd', '#ggg', 'var(--a); x: y', 'var(--a, red)', '']) expect(swatchColor(bad)).toBeUndefined()
+    const html = renderToStaticMarkup(
+      <ChoiceCards label="C" variant="swatch" value="a" options={[{ value: 'a', label: 'A', color: 'url(http://evil)' }]} onChange={() => undefined} />
+    )
+    expect(html).not.toContain('--swatch')
   })
 
   it('option labels render as text', () => {

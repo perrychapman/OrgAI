@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
+import { isHashHref } from './Row'
 
 /** Class names of a tile. */
 export function tileClass({ selected, hero, className }: { selected?: boolean; hero?: boolean; className?: string }): string {
@@ -25,7 +26,8 @@ export function Tile({
   selected?: boolean
   hero?: boolean
   onClick?: () => void
-  href?: string
+  /** In-app hash link only (`#/path`). External links go through ExtLink; any other value renders a button or a plain tile. */
+  href?: `#${string}`
   /** Accessible name when the content alone is not a good one. */
   label?: string
   children: ReactNode
@@ -33,14 +35,16 @@ export function Tile({
   className?: string
 }): ReactElement {
   const cls = tileClass({ selected, hero, className })
-  if (as === 'button') {
+  const isLink = as === 'a' && isHashHref(href)
+  const asButton = as === 'button' || (as === 'a' && !isLink && !!onClick)
+  if (asButton) {
     return (
       <button type="button" className={cls} onClick={onClick} aria-pressed={selected === undefined ? undefined : selected} aria-label={label} data-testid={testId}>
         {children}
       </button>
     )
   }
-  if (as === 'a') {
+  if (isLink) {
     return (
       <a className={cls} href={href} onClick={onClick} aria-current={selected ? 'true' : undefined} aria-label={label} data-testid={testId}>
         {children}

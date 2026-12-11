@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Cpu } from 'lucide-react'
+import { typeAheadIndex } from '../../lib/contextMenu'
 import { Selector, SelectorMenu, selectorPlacement, selectorTriggerClass, selectorTriggerName } from './Selector'
 import { SettingsBar, settingsBarClass } from './SettingsBar'
 import { Sentence, SentenceButton, sentenceButtonClass, sentenceButtonName } from './SentenceButton'
-import { filterGroups, flattenGroups, initialOptionIndex, labelFor, selectorKeyAction, triggerValue } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, labelFor, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
 import type { SelectorGroup } from './selectorNav'
 
 const groups: SelectorGroup[] = [
@@ -78,11 +79,41 @@ describe('selectorNav: keys', () => {
     expect(selectorKeyAction('ArrowDown', { in: 'search' }, [], true)).toEqual({ type: 'none' })
     expect(selectorKeyAction('ArrowDown', { in: 'option', index: 0 }, [true], false)).toEqual({ type: 'none' })
   })
-  it('Tab closes; other keys are left to the platform (Enter and Space click the option, Escape light-dismisses)', () => {
+  it('Tab closes when nothing tabbable lies ahead; other keys are left to the platform (Enter and Space click the option, Escape light-dismisses)', () => {
     expect(selectorKeyAction('Tab', { in: 'option', index: 0 }, d, false)).toEqual({ type: 'close' })
-    expect(selectorKeyAction('Tab', { in: 'search' }, d, true)).toEqual({ type: 'close' })
+    expect(selectorKeyAction('Tab', { in: 'option', index: 2 }, d, true, { hasTabbableAfter: false })).toEqual({ type: 'close' })
+    expect(selectorKeyAction('Tab', { in: 'search' }, d, true, { shift: true, hasTabbableBefore: false })).toEqual({ type: 'close' })
     expect(selectorKeyAction('Enter', { in: 'option', index: 0 }, d, false)).toEqual({ type: 'none' })
     expect(selectorKeyAction('Escape', { in: 'option', index: 0 }, d, false)).toEqual({ type: 'none' })
+  })
+})
+
+describe('selectorNav: Tab into the footer', () => {
+  const d = [false, false]
+  it('Tab from the last option moves into the footer instead of closing when a footer control follows', () => {
+    expect(selectorKeyAction('Tab', { in: 'option', index: 1 }, d, false, { hasTabbableAfter: true })).toEqual({ type: 'none' })
+  })
+  it('Shift+Tab from the footer goes back into the menu; from the first stop it closes', () => {
+    expect(selectorKeyAction('Tab', { in: 'option', index: -1 }, d, false, { shift: true, hasTabbableBefore: true })).toEqual({ type: 'none' })
+    expect(selectorKeyAction('Tab', { in: 'option', index: 0 }, d, false, { shift: true, hasTabbableBefore: false })).toEqual({ type: 'close' })
+  })
+  it('a Tab ahead does not keep Shift+Tab open, and the reverse', () => {
+    expect(selectorKeyAction('Tab', { in: 'search' }, d, true, { shift: true, hasTabbableAfter: true })).toEqual({ type: 'close' })
+    expect(selectorKeyAction('Tab', { in: 'option', index: 0 }, d, true, { hasTabbableBefore: true })).toEqual({ type: 'close' })
+  })
+  it('type-ahead labels blank out disabled options', () => {
+    expect(typeAheadLabels(flattenGroups(groups))).toEqual(['Opus', 'Sonnet', ''])
+    expect(typeAheadIndex(-1, 'l', typeAheadLabels(flattenGroups(groups)))).toBe(-1)
+  })
+  it('a searchable menu names the group once and the inner listbox "<label> options"', () => {
+    const html = renderToStaticMarkup(<SelectorMenu label="Model" groups={groups} value="opus" search={{ label: 'Search' }} onChoose={() => undefined} onClose={() => undefined} />)
+    expect(html).toContain('role="listbox" aria-label="Model options"')
+    expect(html).not.toContain('aria-label="Model"')
+  })
+  it('the empty state sits outside the listbox', () => {
+    const html = renderToStaticMarkup(<SelectorMenu label="Model" groups={[]} value="" search={{ label: 'Search' }} onChoose={() => undefined} onClose={() => undefined} />)
+    expect(html.indexOf('role="status"')).toBeGreaterThan(html.indexOf('</div></div>') - 1)
+    expect(/role="listbox"[^>]*><\/div><div class="ui-pop-empty" role="status">/.test(html)).toBe(true)
   })
 })
 
@@ -169,7 +200,7 @@ describe('SelectorMenu', () => {
   it('renders a listbox of options with aria-selected on the chosen one and a tick', () => {
     const html = render()
     expect(html).toContain('role="listbox"')
-    expect(html).toContain('aria-label="Model"')
+    expect(html).toContain('aria-label="Model options"')
     expect((html.match(/role="option"/g) ?? []).length).toBe(3)
     expect((html.match(/aria-selected="true"/g) ?? []).length).toBe(1)
     expect(html).toContain('ui-opt-tick')
