@@ -37,4 +37,10 @@ describe('ArrivalMemory', () => {
     m.clear()
     expect(m.shouldStage('usage', 'b')).toBe(true)
   })
+  it('keeps a separate memory for each redesigned dashboard page', () => {
+    const m = new ArrivalMemory()
+    m.record('project', 'a')
+    expect(m.shouldStage('project', 'a')).toBe(false)
+    for (const page of ['engagement', 'trends', 'runUsage'] as const) expect(m.shouldStage(page, 'a')).toBe(true)
+  })
 })

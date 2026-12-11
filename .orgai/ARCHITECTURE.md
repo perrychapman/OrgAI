@@ -897,6 +897,7 @@ components/layout:
   defer refits while `lib/layoutMotion.ts` reports a glide. Nothing blocks input; JS reads `useReducedMotion()` /
   `reducedMotionNow()` from lib/canvas.ts. e2e never waits on an animation (wait for `[open]` or a state, not
   "visible", right after a close) and `setReduceMotion` / `motionOff` in e2e/lib.mjs set the switch.
+  App redesign F4 (docs/design/app-design-system/impl/F4.md) adds `.motion-draw-rise`, `.motion-enter-fast`, `.motion-signal`, `.motion-chevron` / `-flip`, `.motion-grip` and `.motion-reorder-item` / `-line` to motion.css, and `lib/lineDraw.ts`, `lib/zoomMotion.ts`.
 - Path containment checks between a user-chosen or stored path and the data dir compare the lexical and the real spelling of both sides (CI runners have short-name or symlinked temp dirs; local machines usually do not).
 - Unit tests are *.test.ts files beside the module they test. They run with vitest in the node environment and never spend tokens.
 - Smoke scripts and the e2e scripts setup, history and worktree spend real tokens. Run them only with explicit approval. e2e:free (layout, runs, proposals, maintenance, connections, connectors, import, skills, usage, team, assistants, permissions) is safe and must pass after UI changes, with selectors updated in the same change. e2e/runs.mjs also covers run titles on the mock adapter: a 6+ word prompt gives a 4-word tab, sidebar and run-window title with the full prompt in the tab tooltip, and `[mock:title-fail]` falls back to the prompt excerpt.
