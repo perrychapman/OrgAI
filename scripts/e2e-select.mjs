@@ -1,6 +1,7 @@
-// Picks the e2e:free scripts a change needs (owner decision 2026-11-10: pushes and pull requests to dev run the scripts of
-// the changed area plus a small smoke set; the full chain runs for pull requests into main, pushes to main, the nightly
-// run and manual dispatch).
+// Picks the e2e:free scripts a change needs. Since owner decision 2026-12-10 this is the LOCAL tool: CI runs no e2e for
+// dev (the area's scripts are run locally before each push) and runs the full chain (--full --run) for pull requests into
+// main, pushes to main, the nightly run and manual dispatch. `--ci` / ciPlan are no longer used by the check job; ci-jobs.mjs
+// (the plan job) still reads the same E2E_* variables through ciPlan.
 //
 //   node scripts/e2e-select.mjs --base <sha> --head <sha> [--print | --run]
 //   node scripts/e2e-select.mjs --full [--print | --run]

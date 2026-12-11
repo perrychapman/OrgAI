@@ -2,13 +2,13 @@
 # skipped: no test, build or e2e script reads the repository's .orgai folder) and every pull request into main or dev
 # (always runs). Free: no smoke scripts and no token-spending e2e (setup, history and worktree need the
 # user's consent and never run here).
-# e2e scope (owner decision 2026-11-10, scripts/e2e-select.mjs): the full e2e:free chain runs for pull requests into main,
-# pushes to main, the nightly schedule (against dev) and manual dispatch; pushes and pull requests to dev run only the
-# scripts of the changed area plus a smoke set. Any doubt (unmapped path, shared file, missing base commit) runs everything.
-# What a push to dev or a pull request into dev runs (owner decision 2026-12-10, unverified until the first push):
-#   - check: typecheck, unit tests, build and the CLI vault test on windows-latest and macos-15, but the e2e step (with the
-#     last-green lookup and the screenshot upload) only on windows-latest. The full chain (schedule, manual dispatch,
-#     pull request into main, push to main) runs e2e on both platforms as before.
+# e2e scope (owner decision 2026-12-10, replaces 2026-11-10): the full e2e:free chain runs for pull requests into main,
+# pushes to main, the nightly schedule (against dev) and manual dispatch, on windows-latest and macos-15. A push to dev or
+# a pull request into dev runs NO e2e in CI: the area's e2e is run locally (scripts/e2e-select.mjs, the local picker) as part
+# of the gate before each push. So a dev push gets no macOS e2e at all until the pull request into main.
+# What a push to dev or a pull request into dev runs (unverified until the first push):
+#   - check: checkout, npm ci, typecheck, unit tests, build and the CLI vault test on windows-latest and macos-15; the e2e
+#     step and the screenshot upload are skipped (they run only when E2E_FULL is true).
 #   - pack and npm: their steps run only when one of their inputs changed (scripts/ci-jobs.mjs holds the path lists and
 #     the reasoning; the `plan` job runs it on the same diff the e2e selector uses). Always for main, pull requests into
 #     main and manual dispatch. FAIL OPEN: a missing base, an empty diff, an unmapped path or a failed plan job runs them.
@@ -36,14 +36,14 @@ on:
 
 concurrency:
   # The nightly and manual runs get their own groups so they never cancel (or are cancelled by) a push run of the same ref.
-  # cancel-in-progress is harmless for the e2e scope: a push run is diffed against the last SUCCESSFUL push run of the
-  # branch, so a cancelled or red run never loses its area.
+  # cancel-in-progress is harmless for the pack / npm scope: a push run is diffed against the last SUCCESSFUL push run of
+  # the branch (plan job), so a cancelled or red run never loses its area.
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  # Only for `gh run list` (last green push run of dev, the e2e diff base).
+  # Only for `gh run list` (last green push run of dev, the plan job's diff base).
   actions: read
 
 env:
@@ -73,7 +73,7 @@ jobs:
 
   # Decides whether the pack and npm jobs have an input to check (pushes to dev and pull requests into dev only; every
   # other event skips this job and the two jobs run). New job name on purpose: no branch rule requires it. Cheap: no
-  # npm ci, no build, one `node` call on the diff. A failed or skipped plan job leaves the outputs empty, which pack and
+  # npm ci, no build, one `node` call on the diff (it reuses the e2e selector's diff helpers). A failed or skipped plan job leaves the outputs empty, which pack and
   # npm read as "run" (fail open).
   plan:
     name: ci plan
@@ -102,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-      # --ci reads the same E2E_* variables as the e2e selector (ciPlan): a push is diffed two-dot from the last green push
+      # --ci reads the E2E_* variables through ciPlan (the plan job is its only CI caller now): a push is diffed two-dot from the last green push
       # run, a pull request three-dot from its base. Event values reach the script only through env.
       - name: Decide pack and npm
         id: decide
@@ -118,7 +118,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The maintenance e2e shells out to git a lot; the whole free e2e suite took 30 min on macos-15 once the CLI scripts joined it.
     # 80: the full chain passed in 44 to 49 minutes on macos-15 before schedules and cli-org-evolve joined it, and the chain now
-    # runs every selected script after a failure (scripts/e2e-select.mjs --run) instead of stopping at the first red one.
+    # runs every script after a failure (scripts/e2e-select.mjs --run) instead of stopping at the first red one.
     # 110 (2026-11-24): after the UI overhaul the full chain takes about 65 minutes on macos-15 and about 70 on
     # windows-latest (run 45326760834: macOS passed in 65 min; Windows was cancelled by the 80 minute limit 68 minutes into
     # the e2e step, 12 minutes after the job started its unit tests). Windows passed the same chain on the three runs before.
@@ -136,9 +136,9 @@ jobs:
       GIT_COMMITTER_NAME: OrgAI CI
       GIT_COMMITTER_EMAIL: ci@orgai.local
       # True when the full e2e chain applies: schedule, workflow_dispatch, a pull request into main, a push to main. Then
-      # the e2e step runs on both platforms. Otherwise (push to dev, pull request into dev) only on windows-latest, and
-      # the macos-15 leg stops after the unit tests, the build and the CLI vault test (owner decision 2026-12-10). The
-      # steps are skipped, not the job, so `check (macos-15)` still exists and succeeds.
+      # the e2e step (and the screenshot upload) runs on both platforms. Otherwise (push to dev, pull request into dev) both
+      # legs stop after the unit tests, the build and the CLI vault test (owner decision 2026-12-10). The steps are skipped,
+      # not the job, so `check (windows-latest)` and `check (macos-15)` still exist and succeed.
       E2E_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -146,7 +146,7 @@ jobs:
           persist-credentials: false
           # Scheduled runs start on main's copy of the workflow but test dev. Empty ref: the event's own ref.
           ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
-          # The e2e selector diffs two commits; without history it falls back to the full chain.
+          # Full history kept as before (the e2e fixtures and some tests run git); the check job no longer diffs commits.
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
         with:
@@ -164,32 +164,14 @@ jobs:
           ORGAI_REQUIRE_NODE_HOST_INT: '1'
           # The CLI ignores ORGAI_DATA_DIR; this keeps a stray CLI run off the runner's profile.
           ORGAI_CLI_DATA_DIR: ${{ runner.temp }}/orgai-cli-data
-      # Full chain (job env E2E_FULL): schedule, workflow_dispatch, a pull request into main, a push to main, on both
-      # platforms. Anything else: the selected scripts (scripts/e2e-select.mjs prints the decision and the reason per
-      # changed file), on Windows only. Event values reach the script only through env.
-      # Push to dev: the diff base is the head of the most recent successful CI push run on dev (not `event.before`, so work
-      # from cancelled or red runs is still covered). No result, or a base that is not an ancestor of HEAD: the script
-      # runs the full chain.
-      - name: Last green push run on dev (e2e diff base)
-        id: lastgreen
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          sha=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      # Full e2e chain only (job env E2E_FULL): schedule, workflow_dispatch, a pull request into main, a push to main, on both
+      # platforms. A push to dev or a pull request into dev runs no e2e here (owner decision 2026-12-10): the area's e2e
+      # is run locally before each push.
       # Default shell on purpose (pwsh on Windows): under Git Bash GNU whoami shadows System32's and breaks the cli-* scripts.
-      # --ci reads the E2E_* variables below (see ciPlan in the script).
-      - name: e2e (free, selected or full)
-        if: env.E2E_FULL == 'true' || matrix.os == 'windows-latest'
-        run: node scripts/e2e-select.mjs --ci --run
+      - name: e2e (free, full chain)
+        if: env.E2E_FULL == 'true'
+        run: node scripts/e2e-select.mjs --full --run
         env:
-          E2E_EVENT: ${{ github.event_name }}
-          E2E_LAST_GREEN: ${{ steps.lastgreen.outputs.sha }}
-          E2E_BASE: ${{ github.event.pull_request.base.sha }}
-          E2E_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           # The e2e scripts ignore this and give each script its own temp data dir (E2E_DATA_DIR overrides); this only keeps
           # any stray launch off the runner's profile. The desktop app reads ORGAI_DATA_DIR, the CLI only
           # ORGAI_CLI_DATA_DIR, so both are set.
@@ -199,7 +181,7 @@ jobs:
           # macOS only: the runner's work area is 1024x684, which clamps the 1600x1000 / 2400x1000 e2e windows.
           ORGAI_WINDOW_LARGER_THAN_SCREEN: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Upload e2e screenshots
-        if: failure() && (env.E2E_FULL == 'true' || matrix.os == 'windows-latest')
+        if: failure() && env.E2E_FULL == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: e2e-shots-${{ runner.os }}

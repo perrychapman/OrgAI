@@ -271,19 +271,37 @@ test('ci.yml: the plan job is cheap, runs only for dev and decides with this scr
   assert.match(text, /npm: \$\{\{ steps\.decide\.outputs\.npm \}\}/)
 })
 
-test('ci.yml: e2e (and the steps that exist only for it) run on windows-latest, or on every platform when the full chain applies', () => {
-  const steps = stepsOf(jobText('check'))
-  const gated = ['Last green push run on dev', 'e2e (free, selected or full)', 'Upload e2e screenshots']
-  for (const title of gated) {
-    const s = steps.find((x) => x.includes(title))
-    assert.ok(s, title)
-    assert.match(s, /matrix\.os == 'windows-latest'/, title)
-  }
-  assert.match(steps.find((x) => x.includes('e2e (free, selected or full)')), /if: env\.E2E_FULL == 'true' \|\| matrix\.os == 'windows-latest'/)
-  // everything else in the check job runs on both platforms: no other step mentions the platform
-  for (const s of steps) if (!gated.some((t) => s.includes(t))) assert.doesNotMatch(s, /matrix\.os ==/, s)
-  // E2E_FULL is defined once, at the job level
+test('ci.yml: e2e (and the steps that exist only for it) run only when the full chain applies, never for dev (owner decision 2026-12-10)', () => {
+  const check = jobText('check')
+  const steps = stepsOf(check)
+  const e2e = steps.find((x) => x.includes('e2e (free, full chain)'))
+  assert.ok(e2e, 'e2e step')
+  assert.match(e2e, /if: env\.E2E_FULL == 'true'\n/)
+  assert.match(e2e, /node scripts\/e2e-select\.mjs --full --run/)
+  const upload = steps.find((x) => x.includes('Upload e2e screenshots'))
+  assert.ok(upload, 'screenshot upload')
+  assert.match(upload, /if: failure\(\) && env\.E2E_FULL == 'true'\n/)
+  // no last-green lookup in the check job (only the plan job has one), and no step is platform-gated
+  assert.doesNotMatch(check, /lastgreen|gh run list|E2E_LAST_GREEN/)
+  for (const s of steps) assert.doesNotMatch(s, /matrix\.os ==/, s)
+  // every step that mentions e2e carries the E2E_FULL gate
+  for (const s of steps) if (/e2e/i.test(s.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'))) assert.match(s, /E2E_FULL == 'true'/, s)
+  // E2E_FULL is defined once, at the job level, and is true only for schedule, dispatch, a PR into main, a push to main
   assert.equal((CI.match(/E2E_FULL:/g) ?? []).length, 1)
+  const def = /E2E_FULL: \$\{\{ (.*) \}\}/.exec(check)[1]
+  const evaluate = (ctx) => {
+    const github = ctx
+    return Function('github', `return ${def.replace(/\band\b/g, '&&')}`)(github)
+  }
+  const cases = [
+    [{ event_name: 'push', ref: 'refs/heads/dev' }, false],
+    [{ event_name: 'pull_request', base_ref: 'dev' }, false],
+    [{ event_name: 'pull_request', base_ref: 'main' }, true],
+    [{ event_name: 'push', ref: 'refs/heads/main' }, true],
+    [{ event_name: 'schedule' }, true],
+    [{ event_name: 'workflow_dispatch' }, true]
+  ]
+  for (const [ctx, want] of cases) assert.equal(evaluate(ctx), want, JSON.stringify(ctx))
 })
 
 test('ci.yml: permissions stay least privilege', () => {
