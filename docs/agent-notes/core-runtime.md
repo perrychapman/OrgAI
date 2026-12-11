@@ -998,6 +998,57 @@ summaries) and `scripts/smoke-compaction.mjs` here.
   mode change is checked with fake SDK / app-server events (`claude.test.ts`, `codex.test.ts`) and is typings-only for
   the real Claude SDK (`sdk-facts.md`, "Live permission mode change"): live behaviour is unverified.
 
+## App redesign F5 A1 and A2: start choices for Chat and the helpers, live effort (2026-12-11, issue #83)
+
+Record for the renderer streams: `docs/design/app-design-system/impl/F5-A1-A2.md`. Everything below was checked by unit
+tests with fake adapters or the mock adapter (named per fact); no live provider ran. Live Claude, Codex and proxy behaviour
+is unverified.
+
+- **A1 contract.** `QuickRunInput.modelSelection / effort / permissionMode`; `McpAssistInput` and `SkillAssistInput`
+  `.modelSelection / effort` (shared/types.ts). The helpers take no permission mode: they are setup-like and
+  `runPermissionModeChoices` is empty for them, so `startChoiceArgs(i, false)` (host/args.ts) refuses any value, even a
+  narrowing one ("The MCP and Skill assistants keep their own permission mode."). `host/dispatcherStartChoice.test.ts`.
+- **A1 surfaces.** `checkStartChoiceSurface` (dispatcher.ts) is the one rule for runs:start, runs:startQuick,
+  mcp:startAssist and skills:startAssist: the desktop passes; the in-process CLI / TUI passes only with 'configure'
+  (scope_denied otherwise); a socket client is refused `bad_request` whatever its scopes, never ignored. This is the rule
+  runs:start already had (the bullet above that says inproc gets bad_request is older than the 'configure' exception in the
+  code). The Reviewer judged the in-process exception acceptable: it is the user's own process; agents are stopped by the
+  self-control gate. `dispatcherStartChoice.test.ts` (desktop, socket with every scope, inproc with and without configure,
+  a build session refused before its scratch dir is made).
+- **A1 checks (RunManager).** The values travel as `StartInput.userChoice` (QuickRunService.start builds it from the input;
+  a schedule's own choices replace the input's, `quickRuns.test.ts`), so `checkStartChoice` / `checkStartEffort` apply
+  before a run exists: exact catalog model on exactly that connection (never replaced by another), effort in
+  `effortOptionsFor(adapter)`, a Chat run's mode only 'default' | 'dontAsk' | 'plan', an unpriced chosen model under a
+  per-run budget refused. Review H1 (fixed): `capUnpricedModel` judged a setup-like run by its builtin assistant model only,
+  so a chosen unpriced model could run a project-scope MCP / Skill assistant under a daily or monthly cap; it now judges the
+  selected root model (`selectedRootModel`). Recorded as `RunSummary.modelSelection / rootEffort / permissionMode`
+  (`permissionModeChosen`) and carried by continuations (the existing CARRIED_CHOICES path). `runtime/runManager.effortChoice.test.ts`
+  "F5 A1" (including the H1 regression with a priced control).
+- **A1 adapters.** No adapter change: Claude `sessionEffort(root)` and Codex `turnEffort(root.effort)` honour a root effort
+  for every run kind, Chat and the helpers included (read by the Adapter Engineer, no test of its own).
+- **A2 contract.** Desktop-only `OVERHAUL_IPC.runsSetEffort` 'runs:setEffort' (overhaulIpc.ts, `requireWindow`,
+  `setEffortArgs`; `DESKTOP_CHANNEL_MUTATES` true; never on the dispatcher, socket, CLI or agents), preload
+  `window.orgai.runs.setEffort({ runId, expectedRunId?, effort })` -> `SetRunEffortResult { run, applied, reason? }`,
+  RunEvent `run.effort` (RunManager only; an adapter's is dropped), `RuntimeSession.setEffort?(effort)`.
+  `overhaulIpc.test.ts`, `ipcAdapter.test.ts`.
+- **A2 rules (`RunManager.setEffort`).** The newest run of the chain is the target; `expectedRunId` answers "The
+  conversation has continued; choose the effort again." on a mismatch. Refused (throws): bad input, unknown run, exec run, an
+  effort the adapter does not take (the live adapter, or the adapter the saved model selection routes the continuation to).
+  Ended or paused: saved as `rootEffort` for the continuation, `applied: false`, "The effort will be used when the run
+  continues.". Live: only when status is 'idle', no card is open, no report is live, the conversation budget is not spent,
+  the session has `setEffort` and no other effort change waits on it; otherwise `applied: false` with a fixed sentence and
+  nothing changed. The adapter re-checks the same boundary; its refusal becomes a fixed sentence (its text goes to the log).
+  Never sends, never starts a turn, never touches the budget or the permission mode. Review L2 (fixed): the wait is bounded
+  by `EFFORT_CHANGE_TIMEOUT_MS` (30 s); on timeout the answer is "not changed" and the run is released; a late success is
+  still recorded so the summary never says an effort the session is not using. `runManager.effortChoice.test.ts` "F5 A2".
+- **A2 adapters.** mock.ts and codex.ts keep a root effort override for the next root turn (Codex: every later root
+  `turn/start` carries `effort`; report threads keep their staffed effort). `mockEffort.test.ts`, `codex.test.ts`.
+  Claude: CLAUDE_MECHANISM_PLACEHOLDER
+- **Open.** Review L3 (pre-existing pattern shared with switchModel): an effort saved on an ended run while its
+  continuation is being created can miss that continuation. CLAUDE.md "UI overhaul runtime" still says 22 channels (not
+  edited by this change). A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live
+  (pre-existing for runs:start).
+
 ## Factory Floor mock (`[mock:factory-floor]`)
 
 Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
@@ -1050,7 +1101,7 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
 - **Rule of the section:** every figure comes from recorded data; no basis is `null` / basis 'none', never 0. A run's cost
   is known only when `usage.costSource` is `provider` or `computed` (`estimate.ts knownRunCostUsd`). Tests: `estimate.test.ts`,
   `projectSpend.test.ts`, `schedules/scheduleCost.test.ts`.
-- **Desktop-only channels** (`overhaulIpc.ts`): 22 `OVERHAUL_IPC` channels, app-window check on every handler, classified in
+- **Desktop-only channels** (`overhaulIpc.ts`): 23 `OVERHAUL_IPC` channels (22 here plus the app redesign's `runs:setEffort`, 2026-12-11), app-window check on every handler, classified in
   `DESKTOP_CHANNEL_MUTATES` (`ipc.ts`). A channel missing from the map, or registered through the wrong helper, fails
   `overhaulIpc.test.ts`. None is on the dispatcher, so socket / CLI / agents cannot reach them.
 - **Holds** (`runHold.ts`, `runHold.test.ts`): six kinds; `actions` recomputed on each read; the `provider` hold's reason
