@@ -30,8 +30,10 @@ import { TeamFilesService } from '../teamFiles/service'
 import { existingTeamFilesProtectedPaths, teamFilesProtectedPaths } from '../teamFiles/protection'
 import { harnessProject } from '../mcp/assist'
 import { McpService } from '../mcp/service'
-import { QuickRunService, projectPeeks } from '../quick/quickRuns'
-import { sweepScratchDirs, validateQuickFolder } from '../quick/scratch'
+import { QuickRunService, projectPeeks, quickProject } from '../quick/quickRuns'
+import { scratchRoot, sweepScratchDirs, validateQuickFolder } from '../quick/scratch'
+import { mkdirSync } from 'node:fs'
+import type { TodoProposeResult } from '../runtime/types'
 import { ScheduleService } from '../schedules/service'
 import { ScheduleStore } from '../schedules/store'
 import { TodoService, type TodoCaller } from '../todos/service'
@@ -536,7 +538,48 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   // To-dos (docs/design/todos.md): one list per stored project plus Chat's. The service checks every write; the agent
   // side (todo_list) is wired on the desktop host only, like the schedule tools. runScope reads RunManager lazily.
   let todoRuns: RunManager | undefined
+  // App redesign F5 A3 / A5: the one-shot model call behind a schedule draft and a to-do break-down. It goes through
+  // RunManager.completeCapped (the project's daily / monthly / per-run caps, unpriced models refused, fixed error sentences),
+  // never through a run. A stored project answers on its own connection; Chat (and an 'ask' schedule) on the default one,
+  // as a read-only single assistant working in the scratch root. RunManager is read lazily (it is built just below).
+  type AgentProposing = { agentPropose(scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: TodoCaller): TodoProposeResult }
+  const draftChatProject = (): Project => {
+    const folder = scratchRoot(dataDir)
+    mkdirSync(folder, { recursive: true })
+    return quickProject(
+      connections.effectiveSettings(),
+      { folder, team: 'single', allowEdits: false, gitRepo: false },
+      { prepare: (p) => connections.prepareNewProject(p), ...(mockAdapter ? { mock: true } : {}) }
+    )
+  }
+  const draftComplete = (
+    project: Project,
+    kind: 'schedule-draft' | 'todo-breakdown',
+    req: { system: string; prompt: string; signal?: AbortSignal; onUsage?: Parameters<RunManager['completeCapped']>[1]['onUsage'] }
+  ): Promise<{ text: string; model?: string; costUsd: number | null }> => {
+    if (!todoRuns) return Promise.reject(new Error('OrgAI is still starting. Try again in a moment.'))
+    return todoRuns.completeCapped(project, {
+      system: req.system,
+      prompt: req.prompt,
+      kind,
+      tier: 'everyday',
+      ...(req.signal ? { signal: req.signal } : {}),
+      ...(req.onUsage ? { onUsage: req.onUsage } : {})
+    })
+  }
+  const draftStoredProject = (projectId: string): Project => {
+    const p = isVirtualProjectId(projectId) ? undefined : projects.get(projectId)
+    if (!p) throw new Error('That project no longer exists.')
+    return p
+  }
+  // Passed to the services by spread (not as literal properties) so this compiles whichever of their branches landed first;
+  // once both services declare `complete` (and ScheduleService `library`) the spreads are checked against those types.
+  const todoDraftDeps = {
+    complete: (scope: TodoScope, req: { system: string; prompt: string; signal?: AbortSignal }) =>
+      draftComplete(scope.kind === 'chat' ? draftChatProject() : draftStoredProject(scope.projectId), 'todo-breakdown', req)
+  }
   const todos = new TodoService({
+    ...todoDraftDeps,
     store: new TodoStore(dataDir, { log: (m) => log.info(m) }),
     now: () => Date.now(),
     projectExists: (id) => !isVirtualProjectId(id) && !!projects.get(id),
@@ -564,6 +607,10 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
       ? {
           todos: {
             list: (scope: TodoScope) => todos.agentList(scope),
+            // TODO(lead): TodoService.agentPropose lands with the todos branch (rt-todos); once merged, call it directly
+            // (`todos.agentPropose(scope, text, caller)`) and drop the AgentProposing cast.
+            propose: (scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: TodoCaller) =>
+              (todos as unknown as AgentProposing).agentPropose(scope, text, caller),
             add: (scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: TodoCaller) => todos.agentAdd(scope, text, caller),
             setStatus: (scope: TodoScope, id: unknown, status: 'open' | 'done', caller: TodoCaller) => todos.agentSetStatus(scope, id, status, caller),
             update: (scope: TodoScope, id: unknown, text: { title?: unknown; detail?: unknown }, caller: TodoCaller) => todos.agentUpdate(scope, id, text, caller)
@@ -716,7 +763,18 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   // Schedules (docs/design/schedules.md 4): every scheduled start goes through the user's own start paths, RunManager.start
   // (team) and QuickRunService.start (ask), so their checks apply. budgetUsd lowers the project's cap for that run and
   // is the run's conversation budget. The timer (scheduler.ts) is started only by the desktop shell (index.ts).
+  // F5 A3: the schedule draft's model call and the library it may name (ids only: ScheduleService.draft keeps the ones that
+  // exist). A team target answers on its stored project (that project's caps apply); an ask target on Chat's connection.
+  const scheduleDraftDeps = {
+    complete: (target: { kind: 'team'; projectId: string } | { kind: 'ask' }, req: { system: string; prompt: string; signal?: AbortSignal }) =>
+      draftComplete(target.kind === 'team' ? draftStoredProject(target.projectId) : draftChatProject(), 'schedule-draft', req),
+    library: () => ({
+      skills: skills.libraryList().map((i) => ({ id: i.entry.id, name: i.entry.name, ...(i.entry.description ? { description: i.entry.description } : {}) })),
+      mcp: mcp.libraryEntries().map((e) => ({ id: e.id, name: e.name, ...(e.description ? { description: e.description } : {}) }))
+    })
+  }
   const schedules = new ScheduleService({
+    ...scheduleDraftDeps,
     store: new ScheduleStore(dataDir, { log: (m) => log.info(m) }),
     now: () => Date.now(),
     project: (id) => (isVirtualProjectId(id) ? undefined : (projects.get(id) ?? undefined)),

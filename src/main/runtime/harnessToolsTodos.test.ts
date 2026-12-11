@@ -47,6 +47,10 @@ function access(items: TodoItem[] = [], over: Partial<RuntimeTodoAccess> = {}): 
       calls.push(['update', id, text, caller])
       return { item: item(1, { title: text.title ?? 'Item 1' }), changed: true }
     },
+    propose: (text, caller) => {
+      calls.push(['propose', text, caller])
+      return { changed: true, suggestion: { id: 'tsg_00000001', scope: { kind: 'project', projectId: 'p1' }, title: text.title, createdAt: 1, source: { runId: 'r1' } } }
+    },
     ...over
   }
 }
@@ -122,6 +126,28 @@ describe('todo_list: actions', () => {
     )
   })
 
+  it('propose records a suggestion and says what happened; duplicates and refusals are plain', async () => {
+    const todos = access()
+    const tool = todoTool(fakeCtx({ run: runSummary({ kind: 'work' }), todos }))!
+    expect(await tool.call({ action: 'propose', title: 'Check the <b>export</b>', detail: 'Found a gap' }, { agentId: ROOT_AGENT_ID })).toBe(
+      'Suggested "Check the ‹b›export‹/b›" for the user\'s to-dos; they will accept or dismiss it.'
+    )
+    expect(todos.calls[0]).toEqual(['propose', { title: 'Check the <b>export</b>', detail: 'Found a gap' }, { agentId: ROOT_AGENT_ID }])
+    expect(await tool.call({ action: 'propose' })).toBe('REFUSED: a propose needs a title.')
+    const dupItem = access([], { propose: () => ({ changed: false, already: 'item', item: item(1) }) })
+    expect(await todoTool(fakeCtx({ run: runSummary({ kind: 'work' }), todos: dupItem }))!.call({ action: 'propose', title: 'x' })).toBe('Already on the list (open).')
+    const dupSug = access([], { propose: () => ({ changed: false, already: 'suggestion' }) })
+    expect(await todoTool(fakeCtx({ run: runSummary({ kind: 'work' }), todos: dupSug }))!.call({ action: 'propose', title: 'x' })).toBe('Already suggested.')
+    const full = access([], {
+      propose: () => {
+        throw new Error('The user already has 20 suggestions waiting; nothing was saved.')
+      }
+    })
+    expect(await todoTool(fakeCtx({ run: runSummary({ kind: 'work' }), todos: full }))!.call({ action: 'propose', title: 'x' })).toBe(
+      'REFUSED: The user already has 20 suggestions waiting; nothing was saved.'
+    )
+  })
+
   it('complete, reopen and update need an id; an unchanged result says so', async () => {
     const todos = access()
     const tool = todoTool(fakeCtx({ run: runSummary({ kind: 'work' }), todos }))!
@@ -188,7 +214,8 @@ function rig(withTodos = true) {
           list: (scope) => service.agentList(scope),
           add: (scope, text, caller) => service.agentAdd(scope, text, caller),
           setStatus: (scope, id, status, caller) => service.agentSetStatus(scope, id, status, caller),
-          update: (scope, id, text, caller) => service.agentUpdate(scope, id, text, caller)
+          update: (scope, id, text, caller) => service.agentUpdate(scope, id, text, caller),
+          propose: (scope, text, caller) => service.agentPropose(scope, text, caller)
         }
       }
     : {}

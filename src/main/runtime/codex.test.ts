@@ -903,7 +903,7 @@ describe('CodexAdapter session', () => {
   })
 
   describe('to-dos prompt paragraph', () => {
-    const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
+    const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), propose: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
     const instructionsOf = async (over: Partial<RuntimeContext>): Promise<string[]> => {
       const { adapter, servers } = setup()
       session = await adapter.start(ctxFor({ project: project({ path: dir, isolateWriters: false }), autoContinue: false, ...over }))

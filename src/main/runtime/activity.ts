@@ -56,6 +56,8 @@ function harnessToolDetail(name: string, input: unknown): string | undefined {
         return 'Reading your to-dos…'
       case 'add':
         return title ? `Adding "${title}" to your to-dos…` : 'Adding to your to-dos…'
+      case 'propose':
+        return title ? `Suggesting "${title}" for your to-dos…` : 'Suggesting a to-do…'
       case 'complete':
         return 'Completing a to-do…'
       case 'reopen':
