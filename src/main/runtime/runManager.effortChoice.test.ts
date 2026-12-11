@@ -14,6 +14,7 @@ import { RunStore } from '../store/runs'
 import type { SetupService } from '../setup/service'
 import type { RuntimeAdapter, RuntimeContext, RuntimeSession } from './types'
 import { ROOT_AGENT_ID } from './types'
+import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal } from './permissionModeRefusal'
 import { project as makeProject, role } from './testHelpers'
 
 vi.mock('../log', () => ({ logRunEvent: () => {}, logPermission: () => {}, log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } }))
@@ -287,6 +288,19 @@ describe('F5 A2: runs:setEffort (RunManager.setEffort)', () => {
     expect(out.applied).toBe(false)
     expect(out.reason).toBe('The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.')
     expect(out.reason).not.toContain('secret')
+    expect(rootOf(ctx).effort).toBe('low')
+    expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+    await r.m.stopAll()
+  })
+
+  it("a typed refusal (EffortChangeRefusal, the Claude adapter's wait for the next message) is the reason as written; nothing changes", async () => {
+    const r = rig()
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(async () => {
+      throw new EffortChangeRefusal(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+    })
+    const out = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(out).toMatchObject({ applied: false, reason: EFFORT_WAITS_FOR_NEXT_MESSAGE })
     expect(rootOf(ctx).effort).toBe('low')
     expect(r.m.summary(run.id)?.rootEffort).toBe('low')
     await r.m.stopAll()

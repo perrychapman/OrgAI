@@ -97,7 +97,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
 })
 
 import { ClaudeSession, MCP_RESTART_DELAY_MS, MCP_RESTART_MIN_BUDGET_USD, mcpAttachedNotice, safeMcpToolNames, mcpRestartBlocker, mcpToolRule, HarnessCallerTracker,everydayReplacement, isDeepOrTopModel, mapSupportedModels, authFailureDetail, authFailureFrom, agentMcpServerNames, buildAgents, buildCompletionOptions, buildEnv, claudeAllowsBypass, claudePermissionMode, claudeSavedRules, claudeSettingSources, cliProjectSettings, cliShellAskReason, CLI_SETTINGS_MAX_BYTES, CLI_SETTINGS_UNREADABLE_REASON, toSdkSessionUpdates, quickSafeDecision, restrictedSafeSuggestions, userMcpServerNames, buildConfigWriteDenial, probeQueryOptions, collectSecrets, completionEnv, linkAbortSignal, redactSecrets, toClaudeMcpServers, toClaudeMcpServersForArgv, toClaudePlugins, usesProxy } from './claude'
-import { PermissionModeRefusal } from './permissionModeRefusal'
+import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { DEFAULT_MAX_CONCURRENT_SUBAGENTS, compareEffort, compareTier, effortOptionsFor, settingTier } from '@shared/defaults'
 import { resolveStaffing } from './staffing'
 import { fakeCtx, mcpSpec, orgChart, project, role, runSummary } from './testHelpers'
@@ -115,7 +115,7 @@ function shortNameOf(dir: string): string | null {
     return null
   }
 }
-import { CLAUDE_SDK_DEFAULT_EFFORT, definitionEffort, reportEffort, sessionEffort } from './claude'
+import { CARD_DIRS_MAX, CLAUDE_SDK_DEFAULT_EFFORT, definitionEffort, reportEffort, sessionEffort } from './claude'
 import { buildRolePrompt } from './prompts'
 import { ALLOWED_ONCE_TEXT, DENIED_CALL_CARD_CAP, ONCE_ALLOWANCE_MS } from './deniedCalls'
 import type { RunEvent, RunSummary } from '@shared/types'
@@ -962,8 +962,8 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     expect(internals.sessionRules.has('WebFetch(domain:example.com)')).toBe(true)
     expect(internals.onceAllowances.size).toBe(1)
     expect(ctx.roles.find((r) => r.reportsTo === null)?.effort).toBeUndefined()
-    // The rebuilt query has not started a turn (no init): a second change waits for the next turn, with no rebuild.
-    await expect(session.setEffort('low')).rejects.toThrow('not live')
+    // The rebuilt query has not started a turn (no init): a second change waits for the next message, with no rebuild.
+    await expect(session.setEffort('low')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
     expect(sdk.queries).toHaveLength(2)
     // After its first turn it can change again; later builds keep the live level.
     await idleAfterTurn(session, q2)
@@ -1093,6 +1093,115 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
       rmSync(outside, { recursive: true, force: true })
       rmSync(gone, { recursive: true, force: true })
     }
+  })
+
+  type CardDirInternals = { cardDirs: string[]; carriedCardDirs(): string[]; noteCardDir(d: string): void; buildOptions(): Promise<{ additionalDirectories?: string[] }> }
+
+  it('card folder grants are carried into a rebuilt query on an unrestricted run, never on a trust-restricted one (review L-1)', async () => {
+    const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-l1-')))
+    try {
+      const quick = { folder: mkdtempSync(join(tmpdir(), 'orgai-card-l1-quick-')), team: 'single' as const, allowEdits: false, gitRepo: false }
+      const cases = [
+        { name: 'work', over: {} as Partial<RuntimeContext>, carried: true },
+        { name: 'Chat (quick)', over: { run: runSummary({ projectId: 'quick', quick }) }, carried: false },
+        { name: 'build session', over: { run: runSummary({ kind: 'mcp-assist', buildWorkspace: quick.folder }) }, carried: false }
+      ]
+      for (const c of cases) {
+        const { session } = start([], c.over)
+        const s = session as unknown as CardDirInternals
+        s.noteCardDir(outside)
+        expect(s.carriedCardDirs(), c.name).toEqual(c.carried ? [outside] : [])
+        const dirs = (await s.buildOptions()).additionalDirectories ?? []
+        expect(dirs.includes(outside), c.name).toBe(c.carried)
+        await session.stop()
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it(`keeps at most CARD_DIRS_MAX (${CARD_DIRS_MAX}) card folders, the newest; a folder granted again becomes the newest (review L-4)`, async () => {
+    const { session } = start([])
+    const s = session as unknown as CardDirInternals
+    const dir = (i: number) => join(tmpdir(), `orgai-card-l4-${i}`)
+    for (let i = 0; i < CARD_DIRS_MAX + 10; i++) s.noteCardDir(dir(i))
+    expect(s.cardDirs).toHaveLength(CARD_DIRS_MAX)
+    expect(s.cardDirs[0]).toBe(dir(10))
+    expect(s.cardDirs.at(-1)).toBe(dir(CARD_DIRS_MAX + 9))
+    // Granted again: moved to the end, no duplicate; the oldest is the next one to go.
+    s.noteCardDir(dir(10))
+    expect(s.cardDirs).toHaveLength(CARD_DIRS_MAX)
+    expect(s.cardDirs.at(-1)).toBe(dir(10))
+    expect(s.cardDirs.filter((d) => d === dir(10))).toHaveLength(1)
+    s.noteCardDir(dir(1000))
+    expect(s.cardDirs).not.toContain(dir(11))
+    expect(s.cardDirs).toContain(dir(10))
+  })
+
+  describe('after a live effort change, until the next message (review M-1)', () => {
+    type Window = { effortRebuildWaiting: boolean; nextQuery?: unknown; liveMode?: string }
+
+    it('the rebuilt query has started: a narrowing reaches it; a wider mode, a model switch and a second effort change get the fixed sentence', async () => {
+      const { session } = start([])
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      await idleAfterTurn(session, sdk.queries[0]!)
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      expect((session as unknown as Window).effortRebuildWaiting).toBe(true)
+      // A second effort change: typed, so RunManager shows the sentence; no rebuild.
+      const second = await session.setEffort('low').catch((e: unknown) => e)
+      expect(second).toBeInstanceOf(EffortChangeRefusal)
+      expect((second as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      // A model switch: the adapter's message is RunManager's reason.
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setModel).not.toHaveBeenCalled()
+      // A mode that asks less (default -> acceptEdits): never taken silently.
+      const wider = await session.setPermissionMode('acceptEdits').catch((e: unknown) => e)
+      expect(wider).toBeInstanceOf(PermissionModeRefusal)
+      expect((wider as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // A mode that asks more takes effect on the waiting query.
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+      expect((session as unknown as Window).liveMode).toBe('plan')
+      expect(sdk.queries).toHaveLength(2)
+      // The next message's init ends the window: changes are judged as usual again.
+      await idleAfterTurn(session, q2)
+      expect((session as unknown as Window).effortRebuildWaiting).toBe(false)
+      await expect(session.switchModel({ model: 'sonnet' })).resolves.toBeUndefined()
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      await session.setEffort('low')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    })
+
+    it('the rebuilt query is committed but not started: a narrowing becomes its start mode; a wider one is refused; the old query is not asked', async () => {
+      const { session } = start([])
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      const q1 = sdk.queries[0]!
+      await idleAfterTurn(session, q1)
+      // The old query does not exit on its own when its input closes: the rebuilt query waits in nextQuery.
+      sdk.autoEnd = false
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(q1.inputClosed).toBe(true))
+      expect((session as unknown as Window).nextQuery).toBeDefined()
+      expect(sdk.queries).toHaveLength(1)
+      await expect(session.setPermissionMode('acceptEdits')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setEffort('low')).rejects.toBeInstanceOf(EffortChangeRefusal)
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setPermissionMode('dontAsk')).resolves.toBe(true)
+      expect(q1.setPermissionMode).not.toHaveBeenCalled()
+      q1.end()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      expect(q2.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'dontAsk' })
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // Still waiting for the next message: a further narrowing goes to the started query, a widening back is refused.
+      await expect(session.setPermissionMode('default')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+    })
   })
   const preToolUse = (q: Fake) => q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>
   const call = (tool: string, agent?: { id: string; type: string }) => ({
