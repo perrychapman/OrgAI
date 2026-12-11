@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { gatewayFailureLogger, type ClaudeToolGateway, type GatewayFailure } from './claudeToolGateway'
-import { CodexProviderTools, RELAYED_RESPONSES_ERROR_CODES, startCodexToolGateway, upstreamErrorEventLine, upstreamErrorEventNotifier } from './codexToolGateway'
+import { CodexProviderTools, LOG_ONLY_RESPONSES_ERROR_CODES, RELAYED_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway, upstreamErrorEventLine, upstreamErrorEventNotifier } from './codexToolGateway'
 
 const fn = (name: string) => ({ type: 'function', name, parameters: { type: 'object' } })
 const ns = (name: string, tool = 'same') => ({ type: 'namespace', name, tools: [fn(tool)] })
@@ -105,7 +105,7 @@ describe('Codex gateway in-stream error events', () => {
 
   it('relays an allowlisted response.failed code with the fixed message and reports it once with that upstreamCode', async () => {
     const { base, failures, lines, set } = await rig()
-    for (const code of ['context_length_exceeded', 'insufficient_quota', 'rate_limit_exceeded']) {
+    for (const code of ['context_length_exceeded', 'rate_limit_exceeded', 'project_spend_limit_exceeded']) {
       set(sse([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.failed', response: { status: 'failed', error: { code, message: HOSTILE } } }]))
       const { events, body } = await read(base)
       expect(events[1]).toEqual({ type: 'response.failed', response: { status: 'failed', error: { code, message: 'Provider request failed.' } } })
@@ -113,10 +113,36 @@ describe('Codex gateway in-stream error events', () => {
       expect(body).not.toContain('proxy.internal')
     }
     await settle()
-    expect(failures.map(({ elapsedMs: _elapsed, ...rest }) => rest)).toEqual(['context_length_exceeded', 'insufficient_quota', 'rate_limit_exceeded']
+    expect(failures.map(({ elapsedMs: _elapsed, ...rest }) => rest)).toEqual(['context_length_exceeded', 'rate_limit_exceeded', 'project_spend_limit_exceeded']
       .map(upstreamCode => ({ phase: 'stream', reason: 'upstream-error-event', route: 'responses', upstreamCode })))
     expect(lines.filter(line => line.startsWith('Proxy gateway failure'))[0]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event, context_length_exceeded\) on responses after \d+ ms\./)
-    expect(lines).toContain(upstreamErrorEventLine('Team LiteLLM', 'insufficient_quota'))
+    expect(lines).toContain(upstreamErrorEventLine('Team LiteLLM', 'project_spend_limit_exceeded'))
+  })
+
+  it('relays a quota code to Codex as api_error (no usage-limit pause loop) but reports and logs it by name (review M1)', async () => {
+    const { base, failures, lines, set } = await rig()
+    expect([...LOG_ONLY_RESPONSES_ERROR_CODES].sort()).toEqual(['credit_balance_exhausted', 'insufficient_quota'])
+    for (const code of LOG_ONLY_RESPONSES_ERROR_CODES) {
+      expect(RELAYED_RESPONSES_ERROR_CODES.has(code)).toBe(false)
+      expect(REPORTED_RESPONSES_ERROR_CODES.has(code)).toBe(true)
+      set(sse([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.failed', response: { status: 'failed', error: { code, message: HOSTILE } } }]))
+      const { events, body } = await read(base)
+      expect(events[1]).toEqual({ type: 'response.failed', response: { status: 'failed', error: { code: 'api_error', message: 'Provider request failed.' } } })
+      expect(body).not.toContain(code)
+      set(sse([{ type: 'error', error: { code, message: HOSTILE } }]))
+      expect((await read(base)).events).toEqual([{ type: 'error', code: 'api_error', message: 'Provider request failed.', error: { code: 'api_error', message: 'Provider request failed.' } }])
+    }
+    await settle()
+    expect(failures.map(f => [f.reason, f.upstreamCode])).toEqual([
+      ['upstream-error-event', 'insufficient_quota'], ['upstream-error-event', 'insufficient_quota'],
+      ['upstream-error-event', 'credit_balance_exhausted'], ['upstream-error-event', 'credit_balance_exhausted']
+    ])
+    expect(lines.filter(line => line.startsWith('Proxy gateway failure'))[0]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event, insufficient_quota\) on responses after \d+ ms\./)
+    for (const code of LOG_ONLY_RESPONSES_ERROR_CODES) {
+      expect(lines).toContain(upstreamErrorEventLine('Team LiteLLM', code))
+      expect(upstreamErrorEventLine('Team LiteLLM', code)).toMatch(new RegExp(`^The proxy connection Team LiteLLM answered with error code ${code}\\. .*the run does not wait`))
+      expect(upstreamErrorEventLine('Team LiteLLM', code)).not.toMatch(/pauses/)
+    }
   })
 
   it('relays an unknown or hostile code as api_error, with no upstream text in the event, the report or any log line', async () => {
@@ -124,7 +150,7 @@ describe('Codex gateway in-stream error events', () => {
     const hostile = [
       'billing_hard_limit', 'usage_not_included', 'server_is_overloaded', 'Context_Length_Exceeded', ' context_length_exceeded', 'context_length_exceeded\u0000',
       'x'.repeat(5000), 'context_length_exceeded\nProxy gateway failure in reaching the proxy (upstream-unreachable) on responses after 1 ms.',
-      '\u001b[31mred\u001b[0m\r\n\u2028run 1: configured-key', 42, null
+      '\u001b[31mred\u001b[0m\r\n\u2028run 1: configured-key', 42, null, '__proto__', 'constructor', 'toString', 'hasOwnProperty'
     ]
     for (const code of hostile) {
       set(sse([{ type: 'response.failed', response: { error: { code, message: `${HOSTILE}\nrun R1: approved` } } }]))
@@ -148,15 +174,15 @@ describe('Codex gateway in-stream error events', () => {
 
   it('reports a top-level and a nested-code error event once each and relays the code where Codex reads it', async () => {
     const { base, failures, set } = await rig()
-    set(sse([{ type: 'error', code: 'insufficient_quota', message: HOSTILE }]))
-    expect((await read(base)).events).toEqual([{ type: 'error', code: 'insufficient_quota', message: 'Provider request failed.', error: { code: 'insufficient_quota', message: 'Provider request failed.' } }])
+    set(sse([{ type: 'error', code: 'context_length_exceeded', message: HOSTILE }]))
+    expect((await read(base)).events).toEqual([{ type: 'error', code: 'context_length_exceeded', message: 'Provider request failed.', error: { code: 'context_length_exceeded', message: 'Provider request failed.' } }])
     set(sse([{ type: 'error', error: { code: 'model_not_found', message: HOSTILE } }]))
     expect((await read(base)).events).toEqual([{ type: 'error', code: 'model_not_found', message: 'Provider request failed.', error: { code: 'model_not_found', message: 'Provider request failed.' } }])
     set(sse([{ type: 'error', code: 'server_is_overloaded', message: HOSTILE }]))
     expect((await read(base)).events).toEqual([{ type: 'error', code: 'api_error', message: 'Provider request failed.', error: { code: 'api_error', message: 'Provider request failed.' } }])
     await settle()
     expect(failures.map(f => [f.reason, f.phase, f.upstreamCode])).toEqual([
-      ['upstream-error-event', 'stream', 'insufficient_quota'], ['upstream-error-event', 'stream', 'model_not_found'], ['upstream-error-event', 'stream', undefined]
+      ['upstream-error-event', 'stream', 'context_length_exceeded'], ['upstream-error-event', 'stream', 'model_not_found'], ['upstream-error-event', 'stream', undefined]
     ])
   })
 
@@ -189,7 +215,10 @@ describe('Codex upstream error line', () => {
     expect(upstreamErrorEventLine('Team LiteLLM', 'configured-key')).toBe(upstreamErrorEventLine('Team LiteLLM', undefined))
     expect(upstreamErrorEventLine('evil\nname\u0000' + 'n'.repeat(200), 'api_error')).toMatch(/^The proxy connection evil name n{70} answered with error code api_error\. /)
     expect(upstreamErrorEventLine(undefined, 'slow_down')).toMatch(/^The proxy connection proxy answered with error code slow_down\. /)
-    for (const code of RELAYED_RESPONSES_ERROR_CODES) expect(upstreamErrorEventLine('P', code)).toMatch(new RegExp(`code ${code}\\. \\S`))
+    for (const code of REPORTED_RESPONSES_ERROR_CODES) expect(upstreamErrorEventLine('P', code)).toMatch(new RegExp(`code ${code}\\. \\S`))
+    for (const code of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(upstreamErrorEventLine('Team LiteLLM', code)).toBe(upstreamErrorEventLine('Team LiteLLM', undefined))
+    }
   })
 
   it('logs only upstream-error-event reports, at most once per code a minute', () => {
@@ -202,8 +231,31 @@ describe('Codex upstream error line', () => {
     notify(event('rate_limit_exceeded'))
     notify(event())
     notify(event('not-allowlisted'))
+    for (const code of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) notify(event(code))
     now = 60_000
     notify(event('rate_limit_exceeded'))
     expect(lines).toEqual([upstreamErrorEventLine('P', 'rate_limit_exceeded'), upstreamErrorEventLine('P', undefined), upstreamErrorEventLine('P', 'rate_limit_exceeded')])
+  })
+
+  it('writes at most 3 lines a minute in all, then sums up the rest once (review L2)', () => {
+    const lines: string[] = []
+    let now = 0
+    const notify = upstreamErrorEventNotifier(line => lines.push(line), 'P', { now: () => now })
+    const event = (upstreamCode?: string): GatewayFailure => ({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 1, route: 'responses', ...(upstreamCode ? { upstreamCode } : {}) })
+    const codes = [...REPORTED_RESPONSES_ERROR_CODES]
+    // 12 codes plus "no recognised code": 13 lines a minute with the per-code window alone.
+    expect(codes).toHaveLength(12)
+    for (const code of codes) notify(event(code))
+    notify(event())
+    expect(lines).toEqual(codes.slice(0, 3).map(code => upstreamErrorEventLine('P', code)))
+    now = 60_000
+    notify(event(codes[5]))
+    expect(lines.slice(3)).toEqual([
+      `The proxy connection P answered with ${codes.length - 2} more error events in the minute before that were not logged.`,
+      upstreamErrorEventLine('P', codes[5])
+    ])
+    now = 120_000
+    notify(event(codes[6]))
+    expect(lines.slice(5)).toEqual([upstreamErrorEventLine('P', codes[6])])
   })
 })

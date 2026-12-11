@@ -110,12 +110,22 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   - Reporting: `GatewayFailureReason` `upstream-error-event` (phase `stream`) fires for an in-stream `error` event
     (Claude route) and an `error` / `response.failed` event (Codex route), via `ProviderGatewayProtocol.errorEvent`.
     The event is still relayed; at most one report per request, so an error event and then a dropped stream report
-    once, as the event. `GatewayFailure.upstreamCode` holds the event's code only when it is on the route's allowlist
-    (`RELAYED_ERROR_TYPES` / `RELAYED_RESPONSES_ERROR_CODES`, exact match, the constant's own string via `allowlisted`);
-    otherwise it is absent. `gatewayFailureLogger` adds it to the fixed line, e.g.
+    once, as the event. After an `upstream-error-event`, a later failure reason in the same request (a drop, an invalid
+    or oversized event) is not reported; the agent still gets the cut or error frame. `GatewayFailure.upstreamCode`
+    holds the event's code only when it is on the route's report allowlist (`RELAYED_ERROR_TYPES` for Claude,
+    `REPORTED_RESPONSES_ERROR_CODES` for Codex; exact match, the constant's own string via `allowlisted`, so keys such
+    as `__proto__` or `toString` never match); otherwise it is absent. `gatewayFailureLogger` adds it to the fixed line, e.g.
     `Proxy gateway failure in relaying the proxy's response (upstream-error-event, context_length_exceeded) on responses after 12 ms. ...`,
     and drops any value not shaped `[a-z_]{1,64}` as a second guard. Upstream message text is never relayed or logged.
-  - Codex relay: `decode` keeps an allowlisted code (`error`: top-level `code`, else `error.code`; `response.failed`:
+    The non-streaming JSON path (`claudeToolGateway.ts`, `prepared.decode(parsed)` for an `application/json` body)
+    decodes an allowlisted code the same way but does not report through `errorEvent`.
+  - Two Codex allowlists (review M1, `codexToolGateway.ts`): `RELAYED_RESPONSES_ERROR_CODES` (sent to Codex as they
+    are) = context_length_exceeded, invalid_prompt, model_not_found, content_policy_violation,
+    api_key_spend_limit_exceeded, project_spend_limit_exceeded, organization_spend_limit_exceeded, rate_limit_exceeded,
+    slow_down, api_error. `LOG_ONLY_RESPONSES_ERROR_CODES` = insufficient_quota, credit_balance_exhausted.
+    `REPORTED_RESPONSES_ERROR_CODES` (report, logger line, user line) = both. A log-only code reaches Codex as
+    `api_error`.
+  - Codex relay: `decode` keeps a relayed code (`error`: top-level `code`, else `error.code`; `response.failed`:
     `response.error.code`), else `api_error`; message stays `Provider request failed.`. An `error` event now carries
     the code both top-level (the Responses shape, as before) and in a nested `error` object: Codex 0.172.0 reads an
     `error` event's code only from `event.error` (`process_responses_event` / `parse_error_event`), so the old
@@ -126,10 +136,12 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     Then confirmed against the installed binary offline: `codexInstalled.test.ts` "installed Codex behind the gateway"
     (opt-in, `ORGAI_TEST_INSTALLED_CODEX=1`, Windows; app-server -> gateway -> loopback fake, `stream_max_retries=1`)
     counts requests and reads the failed turn's `codexErrorInfo`:
-    - one request, turn failed (never retried): context_length_exceeded (`contextWindowExceeded`), insufficient_quota
-      and credit_balance_exhausted (`usageLimitExceeded`), invalid_prompt and content_policy_violation (`other`),
-      model_not_found (`modelNotFound`), api_key / project / organization_spend_limit_exceeded (`*SpendLimitExceeded`);
-      the same for an `error` event with insufficient_quota or context_length_exceeded;
+    - one request, turn failed (never retried): context_length_exceeded (`contextWindowExceeded`), invalid_prompt and
+      content_policy_violation (`other`), model_not_found (`modelNotFound`), api_key / project /
+      organization_spend_limit_exceeded (`*SpendLimitExceeded`); the same for an `error` event with
+      context_length_exceeded. When relayed as they are (5e946b32), insufficient_quota and credit_balance_exhausted
+      also failed at once as `usageLimitExceeded`, on `response.failed` and on an `error` event; since review M1 they
+      reach Codex as `api_error` and the test expects 2 requests for them;
     - retried with backoff: rate_limit_exceeded and slow_down (`rateLimitExceeded`, "rate limit exceeded: ..."), and
       api_error or any unknown code ("stream disconnected before completion: Provider request failed.", `other`,
       the issue's message). An `error` event with an unknown code is ignored by Codex (the stream then ends early).
@@ -139,20 +151,42 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
       policy_capacity_unavailable are retried only with a retry-after (`RetryPolicy::ServerDirected`), which the
       gateway does not relay inside an event, so relaying them would make them final; left out (tested: 2 requests).
   - OrgAI side effects of the relayed codes (adapter code read, not changed): `usageLimitExceeded`, and
-    `rateLimitExceeded` once Codex stops retrying, set `usageLimit` in `codexEvents.ts`, so `onUsageLimit` logs "Codex
-    usage limit reached ..." and calls `ctx.rateLimited` (the run pauses; with no reset time it waits for the user).
-    Before, these failed the turn as `other`. contextWindowExceeded / modelNotFound / spend limits are lasting for
-    provider recovery (`codexFailureTransient`).
+    `rateLimitExceeded` once Codex stops retrying, set `usageLimit` in `codexEvents.ts` (`error` case), so
+    `onUsageLimit` logs "Codex usage limit reached ..." and calls `ctx.rateLimited`; at the root turn's end the adapter
+    stops the session (`codex.ts` `rootTurnCompleted`), and RunManager turns that end into `paused` with
+    `autoResume: true` until the reset time, or for `DEFAULT_PAUSE_MS` (5 minutes) when none is known (a proxy
+    connection is expected to give none; unverified live), cancelling pending cards at each pause. On resume a
+    lasting refusal pauses again, with no limit. For rate_limit_exceeded / slow_down that is the intended behaviour
+    (a rate limit usually clears). Before, these failed the turn as `other`.
+  - Why quota codes are log-only: relayed, insufficient_quota and credit_balance_exhausted became
+    `usageLimitExceeded` (installed-binary test), which pauses and auto-resumes as above; for a proxy key that stays out
+    of quota that is an endless unattended loop. As `api_error` Codex retries (`stream_max_retries`), then the turn
+    fails, as before issue #76 (installed-binary test 2026-12-10: 2 requests with `stream_max_retries=1`, turn failed
+    with `codexErrorInfo` `other`, "stream disconnected before completion: Provider request failed." on
+    `response.failed`, "... stream closed before response.completed" on an `error` event, which Codex ignores with
+    `api_error`; `other` is lasting for `codexFailureTransient`, so no OrgAI provider-recovery retry). The spend-limit
+    run the same day: 1 request each, `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` /
+    `organizationSpendLimitExceeded`. The report, logger line and user line still name the code; the
+    user line says Codex retries briefly, the turn then fails and the run does not wait for quota or credit.
+  - Spend-limit codes stay relayed: Codex maps them to `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` /
+    `organizationSpendLimitExceeded` (installed-binary test, one request, turn failed). `codexEvents.ts` sets
+    `usageLimit` only for `usageLimitExceeded` and a final `rateLimitExceeded` (`codexEvents.test.ts` "0.172.0 spend-limit and policy error infos are plain failures ...":
+    `usageLimit: false` for all three), and `codexFailureTransient` treats them as lasting (`codexExec.test.ts`
+    `LASTING_INFOS`), so the turn fails once with no pause and no provider-recovery retry. contextWindowExceeded and
+    modelNotFound are lasting too.
   - User line (Codex adapter, `upstreamErrorEventNotifier` in `codexToolGateway.ts`, wired in `codex.ts` `buildLaunch`
     beside the logger): a run-log warn naming the connection's display name (`RunConnection.name`, control characters
     removed, at most 80 characters, "proxy" when unnamed; never its URL or key) and the code with plain advice, e.g.
     `The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.`,
     or, with no allowlisted code, "... answered with an error inside its response and gave no error code OrgAI
     recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy's own logs
-    for these requests." At most once per code a minute. The Claude adapter gets the logger line only.
-  - Checked by `codexToolGateway.test.ts` (loopback fake upstream: allowlisted, unknown and hostile codes, top-level
-    and nested `error` events, error then drop, ordinary events, line builder and rate limit), `claudeToolGateway.test.ts`
-    (in-stream error report once with type, hostile types, error then drop, logger with and without code),
+    for these requests." At most once per code a minute and at most 3 lines a minute in all (review L2; lines over the
+    cap are counted and summed up in one line at the next logged event a minute or more later, as
+    `gatewayFailureLogger` does). The Claude adapter gets the logger line only.
+  - Checked by `codexToolGateway.test.ts` (loopback fake upstream: relayed, log-only, unknown and hostile codes
+    including `__proto__` / `constructor` / `toString` / `hasOwnProperty`, top-level and nested `error` events, error
+    then drop, ordinary events, line builder, per-code and overall rate limit), `claudeToolGateway.test.ts`
+    (in-stream error report once with type, hostile types and keys, error then drop, logger with and without code),
     `codex.test.ts` (fake app-server plus loopback proxy: the user line and logger line in the run log, no upstream
     text, URL or key in any event) and the offline installed-binary test above. Live LiteLLM/Bedrock unverified.
 

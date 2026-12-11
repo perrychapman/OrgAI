@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { CodexAppServer } from './codexAppServer'
-import { RELAYED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
+import { LOG_ONLY_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
 
 /** Explicit offline installed-binary check: all model and MCP traffic terminates at this loopback fake server. */
 it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([false, true])('installed Codex MCP wire identity and exact unknown model id (gateway=%s)', async (useGateway) => {
@@ -105,14 +105,15 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   }
 }, 30000)
 
-const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error'])
+// Log-only codes reach Codex as api_error (review M1), so they are retried like it and never become usageLimitExceeded.
+const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error', ...LOG_ONLY_RESPONSES_ERROR_CODES])
 /**
  * Issue #76, offline: how the installed Codex treats a 200 stream that fails, relayed through the gateway. All traffic
  * ends at a loopback fake. `stream_max_retries=1` keeps a retried failure to two requests.
  */
 it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([
-  ...[...RELAYED_RESPONSES_ERROR_CODES].map(code => ({ event: 'response.failed', code, requests: RETRIED.has(code) ? 2 : 1 })),
-  { event: 'error', code: 'insufficient_quota', requests: 1 },
+  ...[...REPORTED_RESPONSES_ERROR_CODES].map(code => ({ event: 'response.failed', code, requests: RETRIED.has(code) ? 2 : 1 })),
+  { event: 'error', code: 'insufficient_quota', requests: 2 },
   { event: 'error', code: 'context_length_exceeded', requests: 1 },
   { event: 'response.failed', code: 'not_a_known_code', requests: 2 },
   { event: 'response.failed', code: 'usage_not_included', requests: 2 },
@@ -153,7 +154,8 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
     expect(turn.status).toBe('failed')
     expect(count).toBe(requests)
     expect(JSON.stringify(turn.error ?? {})).not.toContain('upstream text')
-    expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(RELAYED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+    expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(REPORTED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+    if (LOG_ONLY_RESPONSES_ERROR_CODES.has(code)) expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')
   } finally {
     codex.close()
     gateway.close()
