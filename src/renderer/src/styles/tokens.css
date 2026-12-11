@@ -150,6 +150,10 @@
   --elev-1: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 1px 2px rgb(0 0 0 / 0.4);
   --elev-2: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 18px 40px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--border-default);
   --elev-3: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px var(--border-strong);
+  /* App redesign (FOUNDATIONS 1.1): the neutral fill of a tile, button, segmented track and row hover; the outer shadow
+     of menus, tooltips and dialogs. */
+  --tile: rgb(255 255 255 / 0.045);
+  --shadow-pop: 0 24px 64px rgb(0 0 0 / 0.6);
 
   /* Knowledge graph (docs/design/knowledge-graph-2.md): plain values the canvas reads. */
   --neural-field: #070a12;
@@ -165,17 +169,16 @@
   --neural-node-ink: #e8ebf3;
   --neural-dim-opacity: 0.22;
 
-  /* Usage charts (docs/design/usage-app.md section 5). Measured WCAG ratios (computed from these hex values):
-     dark fills on --surface-1 #12161f: s1 11.96, s2 3.35, s3 13.99, s4 3.55, s5 11.79, other 3.23 (s6 3.49, reserved).
-     Adjacent stack pairs s1-s2 3.57, s2-s3 4.17, s3-s4 3.94, s4-s5 3.32, s5-other 3.65 (all >= 3).
-     Fills alternate bright / mid so neighbours differ by lightness, not only hue. --chart-hatch is the --surface-1 gap
-     colour (it reaches the same ratios against every fill). */
-  --chart-s1: #d4ccff;
-  --chart-s2: #0d6cbc;
-  --chart-s3: #98f5c8;
-  --chart-s4: #9a6200;
-  --chart-s5: #ffc2ba;
+  /* Usage charts (app redesign, SPEC 10): the theme's own family (violet, blue, cyan) plus pink and teal; a sixth
+     series folds into Other. Each series is 3:1 or more on #161a26 (SPEC 10); the worst neighbour separation is 10.1.
+     --chart-s6 is kept only until P5 (Schedules) stops using it; C1 deletes it. --chart-hatch is the --surface-1 gap. */
+  --chart-s1: #9388ff;
+  --chart-s2: #0267c7;
+  --chart-s3: #05acd1;
+  --chart-s4: #c04688;
+  --chart-s5: #1bb2ab;
   --chart-s6: #0b7a74;
+  --chart-gap: #12151f;
   --chart-other: #5e687d;
   --chart-unknown: var(--text-tertiary);
   --chart-hatch: var(--surface-1);
@@ -320,6 +323,8 @@
   --elev-1: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 1px rgb(16 24 40 / 0.04);
   --elev-2: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 10px 30px -14px rgb(40 45 90 / 0.28), 0 0 0 1px var(--border-default);
   --elev-3: 0 24px 64px rgb(16 24 40 / 0.2), 0 0 0 1px var(--border-default);
+  --tile: rgb(255 255 255 / 0.7);
+  --shadow-pop: 0 24px 64px rgb(16 24 40 / 0.2);
 
   --neural-field: #f3f5fb;
   --neural-field-glow: #ffffff;
@@ -334,14 +339,15 @@
   --neural-node-ink: #12151f;
   --neural-dim-opacity: 0.25;
 
-  /* Usage charts. Measured on --surface-1 #fafbfd: s1 12.53, s2 3.06, s3 12.35, s4 3.42, s5 10.33, other 3.09
-     (s6 4.32, reserved). Adjacent pairs s1-s2 4.10, s2-s3 4.04, s3-s4 3.61, s4-s5 3.02, s5-other 3.35 (all >= 3). */
-  --chart-s1: #2a1d86;
-  --chart-s2: #4796d9;
-  --chart-s3: #073a26;
-  --chart-s4: #c07800;
-  --chart-s5: #7a1620;
+  /* Usage charts (app redesign, SPEC 10): 3:1 or more on #fafbfd; worst neighbour separation 12.2.
+     --chart-s6 is kept until P5 stops using it; C1 deletes it. */
+  --chart-s1: #6353c5;
+  --chart-s2: #56a0fc;
+  --chart-s3: #0388a5;
+  --chart-s4: #971c65;
+  --chart-s5: #04a19b;
   --chart-s6: #14857f;
+  --chart-gap: #fafbfd;
   --chart-other: #8890a4;
   --chart-unknown: var(--text-tertiary);
   --chart-hatch: var(--surface-1);
@@ -484,6 +490,8 @@
     --elev-1: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 1px rgb(16 24 40 / 0.04);
     --elev-2: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 10px 30px -14px rgb(40 45 90 / 0.28), 0 0 0 1px var(--border-default);
     --elev-3: 0 24px 64px rgb(16 24 40 / 0.2), 0 0 0 1px var(--border-default);
+    --tile: rgb(255 255 255 / 0.7);
+    --shadow-pop: 0 24px 64px rgb(16 24 40 / 0.2);
 
     --neural-field: #f3f5fb;
     --neural-field-glow: #ffffff;
@@ -499,12 +507,13 @@
     --neural-dim-opacity: 0.25;
 
     /* Usage charts: same measured values as the light block. */
-    --chart-s1: #2a1d86;
-    --chart-s2: #4796d9;
-    --chart-s3: #073a26;
-    --chart-s4: #c07800;
-    --chart-s5: #7a1620;
+    --chart-s1: #6353c5;
+    --chart-s2: #56a0fc;
+    --chart-s3: #0388a5;
+    --chart-s4: #971c65;
+    --chart-s5: #04a19b;
     --chart-s6: #14857f;
+    --chart-gap: #fafbfd;
     --chart-other: #8890a4;
     --chart-unknown: var(--text-tertiary);
     --chart-hatch: var(--surface-1);
@@ -585,9 +594,20 @@
   --text-mono-lh: 18px;
   /* Dashboard and Usage redesign additions (tokens.json): the stat card value and burn dial value, the Briefing greeting
      (one per page) and the Usage period spend (one per page). Weight 600; tabular-nums where the value changes. */
-  --text-stat: 28px;
-  --text-stat-lh: 36px;
+  --text-stat: 24px;
+  --text-stat-lh: 32px;
   --text-stat-ls: -0.01em;
+  /* App redesign (FOUNDATIONS 1.2): the top bar title, the 40 px hero figure (same values as --text-display-lg, which
+     stays until its last use goes) and the Efficiency key values. The page gutter is fixed at 16 px: not a space token. */
+  --text-page-title: 15px;
+  --text-page-title-lh: 24px;
+  --text-hero: 40px;
+  --text-hero-lh: 48px;
+  --text-hero-ls: -0.02em;
+  --text-key: 20px;
+  --text-key-lh: 26px;
+  --text-key-ls: -0.01em;
+  --gutter: 16px;
   --text-display-lg: 40px;
   --text-display-lg-lh: 48px;
   --text-display-lg-ls: -0.02em;

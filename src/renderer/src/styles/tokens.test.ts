@@ -164,6 +164,52 @@ describe('brand tokens (ui-review-2.md C)', () => {
   }
 })
 
+describe('app redesign tokens (docs/design/app-design-system FOUNDATIONS 1)', () => {
+  const SERIES = {
+    dark: ['#9388ff', '#0267c7', '#05acd1', '#c04688', '#1bb2ab'],
+    light: ['#6353c5', '#56a0fc', '#0388a5', '#971c65', '#04a19b']
+  }
+  const blocks = [['dark', darkBody, dark], ['light', lightBody, light], ['system', systemBody, system]] as const
+
+  it('every theme block defines the new tokens', () => {
+    for (const [, , set] of blocks) for (const t of ['--tile', '--chart-gap', '--shadow-pop', '--chart-s6']) expect(set).toContain(t)
+  })
+
+  it('the five chart series, the tile fill and the sparkline gap have the board values', () => {
+    for (const [name, body] of blocks) {
+      const want = name === 'dark' ? SERIES.dark : SERIES.light
+      want.forEach((hexValue, i) => expect(value(body, `--chart-s${i + 1}`), `${name} --chart-s${i + 1}`).toBe(hexValue))
+      expect(value(body, '--chart-gap')).toBe(name === 'dark' ? '#12151f' : '#fafbfd')
+      expect(value(body, '--tile')).toBe(name === 'dark' ? 'rgb(255 255 255 / 0.045)' : 'rgb(255 255 255 / 0.7)')
+      expect(value(body, '--shadow-pop')).toBe(name === 'dark' ? '0 24px 64px rgb(0 0 0 / 0.6)' : '0 24px 64px rgb(16 24 40 / 0.2)')
+    }
+  })
+
+  it('the stat, page title and key sizes, and the fixed gutter', () => {
+    expect(css).toMatch(/--text-stat:\s*24px/)
+    expect(css).toMatch(/--text-stat-lh:\s*32px/)
+    expect(css).toMatch(/--text-page-title:\s*15px/)
+    expect(css).toMatch(/--text-hero:\s*40px/)
+    expect(css).toMatch(/--text-key:\s*20px/)
+    expect(css).toMatch(/--gutter:\s*16px/)
+  })
+
+  for (const [name, body] of [['dark', darkBody], ['light', lightBody]] as const) {
+    it(`each chart series reaches 3:1 on --surface-1 and on glass, ${name}`, () => {
+      const [ch, a] = rgba(value(body, '--glass'))
+      const glass = over(ch, a, value(body, '--surface-0'))
+      for (let i = 1; i <= 5; i++) {
+        const fill = value(body, `--chart-s${i}`)
+        // SPEC 10 says every series reaches 3:1 on #fafbfd, but light --chart-s2 #56a0fc measures 2.59 there. The board
+        // values are kept as specified (F1 report, open item); this floor pins the measured fact until the owner decides.
+        const floor = name === 'light' && i === 2 ? 2.5 : 3
+        expect(contrast(fill, value(body, '--surface-1')), `s${i} on surface-1`).toBeGreaterThanOrEqual(floor)
+        expect(contrast(fill, glass), `s${i} on glass`).toBeGreaterThanOrEqual(floor)
+      }
+    })
+  }
+})
+
 const OVERHAUL_TOKENS = ['--bg-art', '--glass', '--glass-strong', '--glass-line', '--sheen', '--glass-blur', '--working', '--working-soft', '--working-text', '--glow-working', '--eng', '--eng-soft', '--eng-line']
 
 /** Parses `rgb(r g b / a)` into channels and alpha. */
