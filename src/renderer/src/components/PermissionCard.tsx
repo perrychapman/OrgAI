@@ -8,7 +8,9 @@ import { Button } from './ui/Button'
 import { Badge } from './ui/Badge'
 import { Icon } from './ui/Icon'
 import { isHiddenCommand, permissionTitle, shellSegments } from '../lib/decisionTitle'
-import { AUTO_DENIED_LABEL, AUTO_DENIED_ONCE, noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
+import { AUTO_DENIED_LABEL, AUTO_DENIED_ONCE, folderOfferCopy, folderOfferOf, noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
+import { projectKindOf } from '@shared/defaults'
+import { useAnnounceOnce } from './layout/CanvasFrame'
 import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScopeCopy, SESSION_CHIPS_LABEL } from '../lib/chatPermissions'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
@@ -138,8 +140,8 @@ function commandBadge(command: string, hidden: boolean): string {
  * Open project Settings > Permissions with "Rules and folders you allowed" open and the rules heading focused: the user
  * came to cut prompts (ux-review-config-2 N11).
  */
-function openPermissionSettings(projectId: string): void {
-  openProjectSettings(projectId, PROJECT_SETTINGS_SECTIONS.rules)
+function openPermissionSettings(projectId: string, folder = false): void {
+  openProjectSettings(projectId, folder ? PROJECT_SETTINGS_SECTIONS.allowedFolders : PROJECT_SETTINGS_SECTIONS.rules)
 }
 
 /**
@@ -150,6 +152,8 @@ function openPermissionSettings(projectId: string): void {
 export default function PermissionCard({ runId, request, who, onDecide }: Props): ReactElement {
   const { busy, error, submit } = useDecisionAnswer()
   const projectId = useAppStore((st) => st.runs[runId]?.summary.projectId)
+  // A folder offer only counts when no guard rules it out (reference folder, auto mode, a maxScope, no matching suggestion).
+  const folderOffer = folderOfferOf(request)
   const send = (d: PermissionChoice): void => {
     if (busy) return
     const saves = d.behavior === 'allow' && d.scope === 'project' && !!projectId && !isVirtualProjectId(projectId)
@@ -157,7 +161,9 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       // Always allow saves rules: remember which ones this answer added, for the one real undo (the receipt line).
       const before = saves ? await listRulesQuietly(projectId as string) : null
       await onDecide(d)
-      if (before) {
+      // The folder offer's receipt points to Settings > Allowed folders, where the folder can be removed.
+      if (showFolderOffer && folderOffer && saves) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: [], folder: folderOffer.folder })
+      else if (before) {
         const after = await listRulesQuietly(projectId as string)
         const added = after ? addedRules(before, after) : []
         if (added.length > 0) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: added })
@@ -175,6 +181,11 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   const canScope = offer.canScope && limit !== 'once'
   const sessionOnly = canScope && limit === 'session'
   const showSettingsLink = offer.showSettingsLink && limit === 'project'
+  const showFolderOffer = !!folderOffer && canScope && limit === 'project'
+  const offerCopy = showFolderOffer && folderOffer ? folderOfferCopy(folderOffer, { engagement: projectKindOf(project) === 'engagement' }) : null
+  // The card's one live region is the frame's announcer: the offer is said once per request, never again on a re-render.
+  useAnnounceOnce(request.id, offerCopy && folderOffer ? `${offerCopy.headline} ${folderOffer.shortFolder}. ${offerCopy.effect}` : null)
+  const [fullFolder, setFullFolder] = useState(false)
   const place = referenceFolder || autoDenied ? null : chatPlace(request)
   const quickLine = place ? quickReadOnlyLine(request) : null
   const lines = previewLines(request.toolName, request.input)
@@ -235,23 +246,43 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
           <ul className="decision-scopes" data-testid="perm-scopes">
             {/* The session line carries the extra fact; with no scope buttons, "this call only" is the only line. */}
             {/* When the glance already shows the session sentence, it is not repeated here. */}
-            {canScope && copy.session && !sessionGlance ? <li>{copy.session}</li> : <li>{autoDenied ? AUTO_DENIED_ONCE : copy.once}</li>}
+            {showFolderOffer ? (
+              <>
+                {/* Honest about what the session answer grants: with a mode switch or rule beside the folder, the full sentence. */}
+                <li>{folderOffer?.extras && copy.session ? copy.session : 'Allow for this run: this folder, until the run ends. Nothing is saved.'}</li>
+                <li>{copy.once}</li>
+              </>
+            ) : canScope && copy.session && !sessionGlance ? (
+              <li>{copy.session}</li>
+            ) : (
+              <li>{autoDenied ? AUTO_DENIED_ONCE : copy.once}</li>
+            )}
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (
-            <button type="button" className="link-btn perm-settings-link" data-testid="perm-settings-link" onClick={() => openPermissionSettings(project.id)}>
-              Fewer prompts: permission settings
+            <button type="button" className="link-btn perm-settings-link" data-testid="perm-settings-link" onClick={() => openPermissionSettings(project.id, showFolderOffer)}>
+              {showFolderOffer ? 'Allowed folders in settings' : 'Fewer prompts: permission settings'}
             </button>
           )}
         </>
       }
       primary={
-        <Button variant="primary" size="sm" disabled={busy} ariaDescribedBy={autoDenied ? autoId : undefined} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
+        // Allow once keeps the card's focus and primary look: Enter must never be a lasting, project-wide grant.
+        <Button variant="primary" size="sm" disabled={busy} testId={offerCopy ? 'perm-allow-once' : undefined} ariaDescribedBy={autoDenied ? autoId : undefined} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
           Allow once
         </Button>
       }
       secondary={
-        canScope && !!copy.session ? (
+        offerCopy ? (
+          <>
+            <Button size="sm" disabled={busy} testId="perm-allow-folder" onClick={() => send({ behavior: 'allow', scope: 'project' })}>
+              {offerCopy.allowProject}
+            </Button>
+            <Button size="sm" disabled={busy} testId="perm-allow-folder-run" onClick={() => send({ behavior: 'allow', scope: 'session' })}>
+              {offerCopy.allowRun}
+            </Button>
+          </>
+        ) : canScope && !!copy.session ? (
           <>
             <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
               Allow for session
@@ -270,7 +301,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         </Button>
       }
     >
-      {(location || place || showEffect || noRule || referenceFolder || autoDenied || prior) && (
+      {(location || place || showEffect || showFolderOffer || noRule || referenceFolder || autoDenied || prior) && (
       <div className="perm-glance">
         {prior && (
           <p className="perm-prior" data-testid="perm-prior-allows">
@@ -297,7 +328,28 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         )}
         {/* Right under the location so it stays in the compact glance; renders nothing unless the folder's settings are ignored. */}
         {project && <FolderTrustCardLine project={project} />}
-        {showEffect && (
+        {showFolderOffer && offerCopy && folderOffer && (
+          // Untrusted folder text: React text only, hidden and bidi characters already made visible, long paths cut from the middle.
+          <div className="perm-folder-offer" data-testid="perm-folder-offer" data-access={folderOffer.access}>
+            <p className="perm-folder-offer-head">{offerCopy.headline}</p>
+            <p className="perm-folder-offer-path">
+              <code dir="ltr" title={folderOffer.folder} data-testid="perm-folder-path">
+                {/* One isolated run per path segment, so right-to-left letters cannot reorder the folder hierarchy. */}
+                {(fullFolder ? folderOffer.folder : folderOffer.shortFolder).split(/([\\/])/).map((part, i) => (i % 2 ? part : <bdi key={i}>{part}</bdi>))}
+              </code>
+              {folderOffer.shortFolder !== folderOffer.folder && (
+                <button type="button" className="link-btn" aria-expanded={fullFolder} data-testid="perm-folder-expand" onClick={() => setFullFolder((v) => !v)}>
+                  {fullFolder ? 'Show less' : 'Show full path'}
+                </button>
+              )}
+            </p>
+            <p className="perm-effect-text" data-testid="perm-folder-effect">
+              {offerCopy.effect} {offerCopy.undo}
+            </p>
+          </div>
+        )}
+        {/* Other suggestions beside the folder (a mode switch, a rule) are saved by the same answer: their sentence stays. */}
+        {showEffect && (!showFolderOffer || folderOffer?.extras) && (
           <div className="perm-effect">
             <p className="perm-effect-text" data-testid={sessionGlance ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
               {effectText}

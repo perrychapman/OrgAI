@@ -658,6 +658,8 @@ export function isPlanningMode(v: unknown): v is PlanningMode {
 
 /** Most extra folders a project may list in `Project.allowedDirectories`. */
 export const PROJECT_ALLOWED_DIRECTORIES_MAX = 20
+/** Permission requests under one outside folder in a run before the card offers that folder (PermissionRequest.folderOffer). */
+export const FOLDER_OFFER_THRESHOLD = 3
 /** Longest path accepted in `Project.allowedDirectories`. */
 export const PROJECT_ALLOWED_DIRECTORY_MAX_CHARS = 1024
 /** Most read-only folders a project may list in `Project.referenceDirectories` (same cap as allowed folders). */
@@ -3948,6 +3950,16 @@ export interface PermissionRequest {
    * suggestions) and never counts the answer as a prior allow.
    */
   autoModeDenial?: { reason: string }
+  /**
+   * Set by RunManager only (an adapter's value is dropped): this run keeps asking to read or change files under
+   * `folder`, a folder outside the project and its allowed folders that may be added to Project.allowedDirectories.
+   * `asked` counts this run's permission requests under it, this one included (at least FOLDER_OFFER_THRESHOLD).
+   * `access` is 'edit' when any counted request was an edit or a command, else 'read'. The request then carries an
+   * addDirectories suggestion for exactly `folder`; an allow with scope 'project' saves it for the project and the
+   * live run takes it at once, scope 'session' allows it for this run only. Never set with `referenceFolder`,
+   * `autoModeDenial` or a `maxScope`, on trust-restricted runs or for virtual projects.
+   */
+  folderOffer?: { folder: string; access: 'read' | 'edit'; asked: number }
   /**
    * Set by RunManager (never by an adapter; an adapter's value is dropped) on a Chat (quick) run started read-only
    * (`QuickRunInfo.allowEdits` false) when the call is an edit or a command (QUICK_WRITE_TOOLS: Edit, Write,

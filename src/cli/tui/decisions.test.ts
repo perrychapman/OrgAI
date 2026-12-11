@@ -450,3 +450,51 @@ describe('org chart cards show the diff', () => {
     expect(proposalPreview(saved, 120)).not.toContain('+ QA')
   })
 })
+
+describe('folder offer card', () => {
+  const FOLDER = '/data/shared'
+  const offerReq = (extra: Partial<PermissionRequest> = {}): PermissionRequest =>
+    permission({
+      toolName: 'Read',
+      input: { file_path: '/data/shared/a.txt' },
+      summary: 'Read /data/shared/a.txt',
+      suggestions: [{ type: 'addDirectories', directories: [FOLDER], destination: 'projectSettings' } as never],
+      ruleLabels: [],
+      folderOffer: { folder: FOLDER, access: 'read', asked: 3 },
+      ...extra
+    })
+  const a = (c: TrayCard) => bindingsFor(c).find((b) => b.key === 'a')
+
+  it('says the same sentence as the desktop card, and read and change even for a read offer', () => {
+    const lines = cardDetailLines(tray('permission', offerReq()), 200).join('\n')
+    expect(lines).toContain('This run has asked 3 times to read files in /data/shared')
+    expect(lines).toContain("Allowing the folder lets every agent in this project read and change files there, under the project's permission mode.")
+    expect(lines).not.toMatch(/read only/i)
+  })
+
+  it('keeps key a as the project answer, names the folder in its question, and says engagement for an engagement', () => {
+    const c = tray('permission', offerReq())
+    expect(a(c)).toMatchObject({ key: 'a', act: 'allow-project', twoStep: true, label: 'Allow this folder for the project' })
+    expect(confirmQuestion(c, a(c) as never)).toContain('/data/shared')
+    expect(confirmQuestion(c, a(c) as never)).toContain('read and change files')
+    const e = tray('permission', offerReq(), 1, { projectKind: 'engagement' })
+    expect(a(e)?.label).toBe('Allow this folder for the engagement')
+    expect(bindingsFor(e).find((b) => b.key === 's')?.label).toBe('Allow for this run')
+  })
+
+  it('makes hidden characters in the folder visible', () => {
+    const folder = '/data/sh‮ared'
+    const c = tray('permission', offerReq({ suggestions: [{ type: 'addDirectories', directories: [folder], destination: 'projectSettings' } as never], folderOffer: { folder, access: 'edit', asked: 4 } }))
+    const text = cardDetailLines(c, 200).join('\n')
+    expect(text).toContain('\\u202e')
+    expect(text).not.toContain('‮')
+  })
+
+  it('ignores the offer under every guard and keeps the usual card', () => {
+    for (const extra of [{ referenceFolder: '/ref' }, { autoModeDenial: { reason: 'x' } }, { maxScope: 'session' as const }]) {
+      const c = tray('permission', offerReq(extra))
+      expect(cardDetailLines(c, 200).join('\n')).not.toContain('has asked')
+      expect(a(c)?.label ?? 'Always allow for project').not.toBe('Allow this folder for the project')
+    }
+  })
+})
