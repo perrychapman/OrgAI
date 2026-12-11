@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { RULES, SMOKE, ciPlan, changedFilesBetween, globToRegExp, loadChain, parseArgs, parseChain, runScripts, scriptTimeoutMs, SCRIPT_TIMEOUT_MS, selectE2e } from './e2e-select.mjs'
+import { LOCAL_SMOKE, RULES, SMOKE, onlyScriptsDiffer, resolveMode, ciPlan, changedFilesBetween, globToRegExp, loadChain, parseArgs, parseChain, runScripts, scriptTimeoutMs, SCRIPT_TIMEOUT_MS, selectE2e } from './e2e-select.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const all = loadChain()
@@ -202,7 +202,87 @@ test('a code file whose rule lists no script still runs the smoke set', () => {
   assert.deepEqual(r.scripts, all.filter((s) => SMOKE.includes(s)))
 })
 
+const loc = (changedFiles, extra = {}) => selectE2e({ changedFiles, allScripts: all, mode: 'local', ...extra })
+const NOTE = /local mode: smoke set instead of the full chain; the full chain runs in CI on the PR into main/
+
+test('local mode: a shared file next to an area file gives the area scripts plus the smoke sets, not the chain', () => {
+  const r = loc(['src/shared/types.ts', 'src/main/repoClone.ts'])
+  assert.equal(r.mode, 'selected')
+  assert.deepEqual(r.scripts, all.filter((s) => ['clone-start', ...SMOKE, ...LOCAL_SMOKE].includes(s)))
+  assert.ok(r.scripts.length < 12)
+  assert.match(r.reasons.join('\n'), NOTE)
+  assert.match(r.reasons.find((l) => l.startsWith('src/shared/types.ts')), NOTE)
+  // CI mode (the default argument) is unchanged for the same input
+  assert.equal(sel('src/shared/types.ts', 'src/main/repoClone.ts').mode, 'full')
+})
+
+test('local mode: package.json alone is the smoke set; a scripts-only change says so', () => {
+  assert.deepEqual(loc(['package.json']).scripts, all.filter((s) => LOCAL_SMOKE.includes(s)))
+  const r = loc(['package.json', 'e2e/team.mjs'], { packageScriptsOnly: true })
+  assert.deepEqual(r.scripts, all.filter((s) => ['team', ...SMOKE, ...LOCAL_SMOKE].includes(s)))
+  assert.match(r.reasons[0], /only the "scripts" block changed/)
+  assert.match(r.reasons[0], NOTE)
+  // package-lock.json is never narrowed by the flag
+  assert.match(loc(['package-lock.json'], { packageScriptsOnly: true }).reasons[0], /dependencies or scripts changed/)
+})
+
+test('local mode: an unmapped path names the missing rule and runs the smoke set', () => {
+  const r = loc(['src/renderer/src/lib/someBrandNewThing.ts'])
+  assert.equal(r.mode, 'selected')
+  assert.deepEqual(r.scripts, all.filter((s) => [...SMOKE, ...LOCAL_SMOKE].includes(s)))
+  const text = r.reasons.join('\n')
+  assert.match(text, NOTE)
+  assert.match(text, /no rule maps src\/renderer\/src\/lib\/someBrandNewThing\.ts: add one to RULES/)
+  assert.equal(loc(['e2e/brandNewHelper.mjs']).mode, 'selected')
+})
+
+test('local mode: an empty or unreadable diff is the smoke set with a warning', () => {
+  for (const files of [[], null, undefined]) {
+    const r = loc(files)
+    assert.equal(r.mode, 'selected')
+    assert.deepEqual(r.scripts, all.filter((s) => LOCAL_SMOKE.includes(s)))
+    assert.match(r.reasons[0], /WARNING: the diff could not be read/)
+  }
+})
+
+test('--full is the whole chain in both modes, and docs-only stays empty in local mode', () => {
+  assert.deepEqual(parseArgs(['--full', '--local']).full, true)
+  assert.equal(parseArgs(['--local']).mode, 'local')
+  assert.equal(parseArgs(['--ci'], {}).mode, 'ci')
+  assert.deepEqual(loc(['CLAUDE.md']).scripts, [])
+})
+
+test('mode resolution: CI environments and --ci stay strict, a plain shell is local', () => {
+  assert.equal(resolveMode(undefined, {}), 'local')
+  assert.equal(resolveMode(undefined, { CI: 'true' }), 'ci')
+  assert.equal(resolveMode(undefined, { GITHUB_ACTIONS: 'true' }), 'ci')
+  assert.equal(resolveMode(undefined, { E2E_EVENT: 'push' }), 'ci')
+  assert.equal(resolveMode(undefined, { E2E_SCRIPT_TIMEOUT_MS: '5' }), 'local')
+  assert.equal(resolveMode('local', { CI: 'true' }), 'local')
+  assert.equal(resolveMode('ci', {}), 'ci')
+})
+
+test('CI path pinned: the ci environment plan with strict selection still returns the full chain for shared, unmapped and empty input', () => {
+  const o = parseArgs(['--ci'], { E2E_EVENT: 'pull_request', E2E_BASE: 'b', E2E_HEAD: 'h' })
+  const mode = resolveMode(o.mode, { E2E_EVENT: 'pull_request' })
+  assert.equal(mode, 'ci')
+  for (const files of [['src/shared/types.ts'], ['package.json'], ['weird/unknown.bin'], []]) {
+    const r = selectE2e({ changedFiles: files, allScripts: all, mode })
+    assert.equal(r.mode, 'full', files.join())
+    assert.deepEqual(r.scripts, all)
+  }
+  assert.deepEqual(selectE2e({ changedFiles: ['src/main/repoClone.ts'], allScripts: all, mode }), sel('src/main/repoClone.ts'))
+})
+
+test('onlyScriptsDiffer compares package.json without its scripts block', () => {
+  const a = JSON.stringify({ name: 'x', scripts: { a: '1' }, dependencies: { d: '1' } })
+  assert.equal(onlyScriptsDiffer(a, JSON.stringify({ name: 'x', scripts: { a: '1', b: '2' }, dependencies: { d: '1' } })), true)
+  assert.equal(onlyScriptsDiffer(a, JSON.stringify({ name: 'x', scripts: { a: '1' }, dependencies: { d: '2' } })), false)
+  assert.equal(onlyScriptsDiffer(a, 'not json'), false)
+})
+
 test('the smoke set is in the chain', () => {
+  for (const s of LOCAL_SMOKE) assert.ok(all.includes(s), s)
   for (const s of SMOKE) assert.ok(all.includes(s), s)
 })
 

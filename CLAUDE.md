@@ -61,7 +61,7 @@ the live view; `@dagrejs/dagre` for tree layout; zustand for renderer state.
   this ci.yml is on main, a nightly schedule against dev: scheduled workflows run from the default branch, and GitHub
   disables schedules on a public repo after 60 days of inactivity). Pushes and pull requests to dev run NO e2e in CI
   (owner decision 2026-12-10): the area's e2e is run locally as part of the gate before each push, picked with
-  `node scripts/e2e-select.mjs --base <sha> --head <sha> --run` (it runs everything when a path is unmapped or shared).
+  `node scripts/e2e-select.mjs --base <sha> --head <sha> --run` (owner decision 2026-12-11: locally it runs the area scripts plus a five-script smoke set for shared, hot or unmapped files, and the whole chain only with `--full`; the full chain runs in CI for PRs into main, pushes to main, manual dispatch and the nightly).
   Consequence: a dev push gets no macOS e2e and no CI e2e at all until the PR into main, and the nightly only starts once
   this ci.yml is on main; `check (windows-latest)` and `check (macos-15)` still run typecheck, unit tests, build and the CLI
   vault test. On dev the `pack` and `npm` job steps run only when `scripts/ci-jobs.mjs` finds an input of theirs in the
