@@ -786,10 +786,15 @@ button.ui-chip.is-selected:hover:not(:disabled) {
 
 /* ---------- Segmented control (.og-seg) ---------- */
 
+/* Never wraps (the reference row keeps one line); a row wider than its container scrolls inside itself instead of pushing
+   the page, so the option focus ring sits inside the track (rule 3.1, -2 px in a clipped list). */
 .seg {
   display: inline-flex;
   flex-wrap: nowrap;
   align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--border-subtle);
@@ -828,9 +833,12 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   opacity: 0;
   cursor: pointer;
 }
+.seg-item {
+  flex: none;
+}
 .seg-item:has(input:focus-visible) {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .seg.size-sm .seg-item {
   height: 22px;
@@ -860,10 +868,12 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   cursor: pointer;
   transition: background-color var(--dur-instant) linear;
 }
-.ui-stepper button:hover:not(:disabled) {
+.ui-stepper button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-3);
 }
-.ui-stepper button:disabled {
+/* At a bound the button stays focusable (aria-disabled) so focus never falls to the page. */
+.ui-stepper button:disabled,
+.ui-stepper button[aria-disabled='true'] {
   color: var(--text-disabled);
   cursor: not-allowed;
 }
@@ -963,6 +973,20 @@ button.ui-chip.is-selected:hover:not(:disabled) {
 }
 .ui-swatch[aria-checked='true'] {
   box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--text-primary);
+}
+/* The focus ring sits outside the selection ring, so focus on the chosen swatch is still seen. */
+.ui-swatch:focus-visible {
+  outline-offset: 6px;
+}
+/* Forced colours drop box-shadow and backgrounds: show the choice with a real border. */
+@media (forced-colors: active) {
+  .ui-swatch[aria-checked='true'] {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
+  .ui-choice[aria-checked='true'] {
+    border: 2px solid Highlight;
+  }
 }
 .ui-swatch:disabled {
   opacity: 0.5;
@@ -1101,7 +1125,7 @@ button.ui-chip.is-selected:hover:not(:disabled) {
 }
 
 /* ---------- Touch width (rule 3.12): under 760 px buttons, inputs and selects grow to 44 px, small ones to 36 ---------- */
-@media (max-width: 759.98px) {
+@media (max-width: 760px) {
   .btn,
   .input,
   .select,
@@ -1112,6 +1136,20 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   .ui-sel.compact,
   .ui-search > .input {
     min-height: 36px;
+  }
+  .icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .ui-stepper button {
+    width: 36px;
+    height: 36px;
+  }
+  .ui-stepper-value {
+    line-height: 36px;
+  }
+  .seg-item {
+    height: 36px;
   }
   .btn.link {
     min-height: 24px;

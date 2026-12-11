@@ -13,8 +13,10 @@
   backdrop-filter: var(--glass-blur);
   color: var(--text-primary);
   box-shadow: var(--shadow-pop);
-  width: min(var(--dialog-w), calc(100% - 32px));
-  max-width: none;
+  /* Width from the size token as a max-width (as the old ui.css did), so a page rule that raises max-width (the Import
+     agents dialog, 1040 px) still widens its dialog until that page is rebuilt. */
+  width: calc(100% - 32px);
+  max-width: var(--dialog-w);
   max-height: calc(100vh - 32px);
   overflow: hidden;
 }
@@ -170,11 +172,12 @@
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-@media (max-width: 759.98px) {
+@media (max-width: 760px) {
   .dialog-split {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
+  /* A thin visible scrollbar says the row holds more sections than fit. */
   .dialog-nav {
     display: flex;
     gap: 4px;
@@ -183,7 +186,8 @@
     border-bottom: 1px solid var(--border-subtle);
     overflow-x: auto;
     overflow-y: hidden;
-    scrollbar-width: none;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
 

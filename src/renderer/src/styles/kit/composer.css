@@ -151,11 +151,13 @@
 /* ---------- Resizer (ResizeHandle.tsx): a 16 px column on a panel edge; a 4 x 36 grip, a hairline that draws in ----------
    The grip is ::before and grows with transform; the line is ::after and scales in over --dur-base. Outputs pane
    overrides ::before at its own selector (output-pane.css). */
+/* Until the run view's 16 px gutter exists (P12), the hit column is 8 px and straddles the panel edge (4 px each side):
+   a 16 px column inside the panel covered the sidebar's project-list scrollbar and the ends of its rows. */
 .resize-handle {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 16px;
+  width: 8px;
   z-index: 5;
   cursor: col-resize;
   touch-action: none;
@@ -163,10 +165,10 @@
   outline: none;
 }
 .resize-handle[data-edge='end'] {
-  right: 0;
+  right: -4px;
 }
 .resize-handle[data-edge='start'] {
-  left: 0;
+  left: -4px;
 }
 .resize-handle::before {
   content: '';
@@ -257,6 +259,13 @@ html[data-resizing] .resize-handle::after {
 }
 .ui-askbox:focus-within {
   border-color: var(--accent-hover);
+}
+/* Keyboard focus also draws the one ring on the box (rule 3.1), never on the field inside: a 1 px colour change alone is
+   too faint a focus cue. */
+.ui-askbox:has(.ui-askbar-input:focus-visible),
+.ui-composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 .ui-askbar {
   display: flex;

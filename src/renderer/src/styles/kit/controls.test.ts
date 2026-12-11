@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const read = (name: string): string => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8')
+// Normalise line endings: a Windows checkout with core.autocrlf has CRLF, and the selectors below use '\n'.
+const read = (name: string): string => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const controls = read('controls.css')
 const overlays = read('overlays.css')
 
@@ -70,10 +71,13 @@ describe('kit controls.css', () => {
   })
 
   it('under 760 px buttons, inputs and selects grow to 44 px', () => {
-    const m = /@media \(max-width: 759\.98px\) \{([\s\S]*?)\n\}/.exec(controls)
+    // orgai.css uses max-width: 760px (inclusive), so a 760 px window gets the touch sizes too.
+    const m = /@media \(max-width: 760px\) \{([\s\S]*?)\n\}/.exec(controls)
     expect(m).toBeTruthy()
     expect(m?.[1]).toContain('min-height: 44px')
     expect(m?.[1]).toContain('min-height: 36px')
+    expect(m?.[1]).toMatch(/\.icon-btn \{\s*min-width: 36px;\s*min-height: 36px;/)
+    expect(m?.[1]).toMatch(/\.ui-stepper button \{\s*width: 36px;\s*height: 36px;/)
   })
 
   it('every literal motion is a token', () => {
@@ -107,13 +111,15 @@ describe('kit overlays.css', () => {
     expect(rule(overlays, '.ctx-menu-item:hover,\n.ctx-menu-item:focus')).toContain('var(--tile)')
   })
 
-  it('the dialog sizes are 440, 600, 720, 920 and 1080 inside min(size, 100% - 32px)', () => {
+  it('the dialog sizes are 440, 600, 720, 920 and 1080 as a max-width over 100% - 32px', () => {
     expect(rule(overlays, '.dialog.size-sm')).toContain('440px')
     expect(rule(overlays, '.dialog.size-md')).toContain('600px')
     expect(rule(overlays, '.dialog.size-lg')).toContain('720px')
     expect(rule(overlays, '.dialog.size-modal')).toContain('920px')
     expect(rule(overlays, '.dialog.size-wide')).toContain('1080px')
-    expect(rule(overlays, '.dialog')).toContain('min(var(--dialog-w), calc(100% - 32px))')
+    // A max-width, not min() in width: a page rule that raises max-width (Import agents, 1040 px) must still widen it.
+    expect(rule(overlays, '.dialog')).toContain('width: calc(100% - 32px)')
+    expect(rule(overlays, '.dialog')).toContain('max-width: var(--dialog-w)')
     expect(rule(overlays, '.dialog')).toContain('box-shadow: var(--shadow-pop)')
     expect(rule(overlays, '.dialog')).toContain('border-radius: var(--radius-xl)')
     expect(rule(overlays, '.dialog::backdrop')).toContain('var(--overlay-scrim)')
@@ -126,6 +132,23 @@ describe('kit overlays.css', () => {
     expect(foot).toContain('padding: 12px 16px')
     expect(foot).toContain('border-top: 1px solid var(--border-subtle)')
     expect(rule(overlays, '.dialog-split')).toContain('190px')
-    expect(overlays).toMatch(/@media \(max-width: 759\.98px\)[\s\S]*\.dialog-nav[\s\S]*overflow-x: auto/)
+    expect(overlays).toMatch(/@media \(max-width: 760px\)[\s\S]*\.dialog-nav[\s\S]*overflow-x: auto/)
+  })
+
+  it('the resizer hit column straddles the panel edge and the segmented row scrolls inside itself', () => {
+    const composer = read('composer.css')
+    expect(rule(composer, '.resize-handle')).toContain('width: 8px')
+    expect(rule(composer, ".resize-handle[data-edge='end']")).toContain('right: -4px')
+    expect(rule(composer, ".resize-handle[data-edge='start']")).toContain('left: -4px')
+    const seg = rule(controls, '.seg')
+    expect(seg).toContain('flex-wrap: nowrap')
+    expect(seg).toContain('max-width: 100%')
+    expect(seg).toContain('overflow-x: auto')
+    expect(rule(controls, '.seg-item:has(input:focus-visible)')).toContain('outline-offset: -2px')
+  })
+
+  it('a chat box and the ask bar draw the one focus ring on the box for keyboard focus', () => {
+    const composer = read('composer.css')
+    expect(rule(composer, '.ui-askbox:has(.ui-askbar-input:focus-visible),\n.ui-composer:has(textarea:focus-visible)')).toContain('outline: 2px solid var(--focus-ring)')
   })
 })
