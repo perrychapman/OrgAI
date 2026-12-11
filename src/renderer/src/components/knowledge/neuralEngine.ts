@@ -18,6 +18,7 @@ import {
   neighbourLists,
   panIntoView,
   parseStoredLayout,
+  labelBudget,
   pickLabels,
   placeNew,
   prng,
@@ -166,6 +167,7 @@ export class NeuralEngine {
   private gridCells = new Map<number, number[]>()
   private labels: PlacedLabel[] = []
   private labelsDirty = true
+  private labelBudget = 0
   private labelTimer = 0
   private measureCache = new Map<string, number>()
 
@@ -1101,6 +1103,7 @@ export class NeuralEngine {
     set('data-zoom', this.v.k.toFixed(2))
     set('data-user-view', String(this.userView))
     set('data-named', String(this.labels.length))
+    set('data-label-budget', String(this.labelBudget))
     set('data-named-lit', String(em ? this.labels.reduce((s, l) => s + (em.kept[this.model?.index.get(l.id) ?? -1] === 1 ? 1 : 0), 0) : this.labels.length))
   }
 
@@ -1494,6 +1497,7 @@ export class NeuralEngine {
       const near = [...this.nbrs[focus]].sort((a, b) => model.totals[b] - model.totals[a] || a - b).slice(0, 12)
       for (const i of near) priority.push(model.ids[i])
     }
+    this.labelBudget = Math.max(labelBudget({ w: this.w, h: this.h }, this.v.k), litOnly ? LABELS_LIT : 0)
     this.labels = pickLabels({ candidates: cands, stage: { w: this.w, h: this.h }, zoom: this.v.k, measure: (t) => this.measure(t), must, priority, minBudget: litOnly ? LABELS_LIT : 0 })
     this.writeAttrs()
   }
