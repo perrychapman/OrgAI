@@ -16,7 +16,7 @@ built.
 
 | Stream | Needs | State | Issue | Landed at | Note |
 | --- | --- | --- | --- | --- | --- |
-| F1 Tokens | nothing | not started | #79 | | |
+| F1 Tokens | nothing | landed | #79 | `46fd49dd` | CI run 48840586257 green. Open: light `--chart-s2` `#56a0fc` is 2.59:1 on `#fafbfd`, under the 3:1 SPEC section 10 claims; board value kept ([impl/F1.md](impl/F1.md)) |
 | F2 Primitives | F1 | not started | #80 | | |
 | F3 Chart kit | F1 | not started | #81 | | |
 | F4 Motion | F1 | not started | #82 | | |
