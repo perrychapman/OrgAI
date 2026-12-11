@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Effort, McpServerSpec, ModelTier, Project, Role, RunPlan } from '@shared/types'
 import { isEffort } from '@shared/types'
@@ -1938,6 +1938,141 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const out = await canUseTool(q)('Bash', { command }, { signal: signal() })
     expect(out.updatedPermissions).toBeUndefined()
     expect(await bash(q, command)).toEqual({})
+  })
+
+  describe('live allowed folders (a folder granted mid-run, claudeLiveFolders.ts)', () => {
+    const shared = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-live-')))
+    const decisionOf = async (q: Fake, tool: string, input: Record<string, unknown>) => (await hook(q, tool, input)).hookSpecificOutput?.permissionDecision
+    function startMode(mode: Project['permissionMode'], over: Partial<RuntimeContext> = {}) {
+      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-fatigue-')))
+      const ctx = fakeCtx({ project: project({ path: dir, permissionMode: mode }), autoContinue: false, ...over })
+      const session = new ClaudeSession(ctx)
+      sessions.push(session)
+      return { ctx, session, dir }
+    }
+
+    it('a folder added after start frees Read, Grep and Glob with a path, and a cd; outside still goes to the CLI', async () => {
+      const s = shared()
+      const other = shared()
+      const dirs: string[] = []
+      const { ctx } = start({ allowedDirectories: () => dirs, allowedRules: () => ['Bash(npm test:*)'] })
+      const q = await firstQuery()
+      expect(q.options.additionalDirectories).toBeUndefined()
+      // Before the grant: nothing frees it (the CLI asks).
+      expect(await hook(q, 'Read', { file_path: join(s, 'notes.md') })).toEqual({})
+      dirs.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'deep', 'plan.md') })).toBe('allow')
+      expect(await decisionOf(q, 'Grep', { pattern: 'TODO', path: s })).toBe('allow')
+      expect(await decisionOf(q, 'Glob', { pattern: '**/*.md', path: s })).toBe('allow')
+      expect((await bash(q, `cd ${s}`)).hookSpecificOutput?.permissionDecision).toBe('allow')
+      expect((await bash(q, `cd ${join(s, 'sub')} && npm test`)).hookSpecificOutput?.permissionDecision).toBe('allow')
+      // Outside it, a Glob that climbs out, a Grep with no path (the cwd) and a dot segment: not freed here.
+      expect(await hook(q, 'Read', { file_path: join(other, 'notes.md') })).toEqual({})
+      expect(await hook(q, 'Glob', { pattern: '../**', path: s })).toEqual({})
+      expect(await hook(q, 'Grep', { pattern: 'TODO' })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: `${s}/../${basename(s)}/notes.md` })).toEqual({})
+      expect(await bash(q, `cd ${other} && npm test`)).toEqual({})
+      // canUseTool's backstop: a read under the folder needs no card; one outside still asks.
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal() })).behavior).toBe('allow')
+      expect(ctx.requestPermission).not.toHaveBeenCalled()
+      expect((await canUseTool(q)('Read', { file_path: join(other, 'notes.md') }, { signal: signal() })).behavior).toBe('deny')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+    })
+
+    it('edits follow the mode: asked in default and plan, free in acceptEdits; protected names and segments still ask', async () => {
+      const s = shared()
+      const dirs: string[] = []
+      const def = start({ allowedDirectories: () => dirs })
+      const q1 = await firstQuery()
+      dirs.push(s)
+      expect(await hook(q1, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toEqual({})
+      vi.mocked(def.ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q1)('Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' }, { signal: signal() })).behavior).toBe('deny')
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const planDirs: string[] = []
+      const plan = startMode('plan', { allowedDirectories: () => planDirs })
+      const q2 = await firstQuery()
+      planDirs.push(s)
+      expect(await hook(q2, 'Write', { file_path: join(s, 'x.md'), content: 'x' })).toEqual({})
+      // Reads stay free in plan mode, as in the project.
+      expect(await decisionOf(q2, 'Read', { file_path: join(s, 'x.md') })).toBe('allow')
+      await plan.session.stop()
+      sessions.pop()
+      sdk.queries.length = 0
+
+      const later: string[] = []
+      startMode('acceptEdits', { allowedDirectories: () => later })
+      const q3 = await firstQuery()
+      later.push(s)
+      expect(await decisionOf(q3, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toBe('allow')
+      expect(await decisionOf(q3, 'Write', { file_path: join(s, 'new.md'), content: 'x' })).toBe('allow')
+      for (const file_path of [join(s, '.git', 'config'), join(s, '.claude', 'settings.json'), join(s, 'CLAUDE.md'), join(s, '.agents', 'x.md')]) {
+        expect(await hook(q3, 'Write', { file_path, content: 'x' }), file_path).toEqual({})
+      }
+      // A live switch to Ask first ('default'): the root's edits under the folder go back to the CLI (it asks).
+      q3.emit({ type: 'system', subtype: 'init', session_id: 'sess-live', model: 'm', claude_code_version: 'test', tools: [], mcp_servers: [] })
+      await vi.waitFor(() => expect(q3.inputs.length).toBeGreaterThan(0))
+      await sessions[sessions.length - 1]!.setPermissionMode('default')
+      expect(await hook(q3, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toEqual({})
+      expect(await decisionOf(q3, 'Read', { file_path: join(s, 'sub', 'todo.md') })).toBe('allow')
+    })
+
+    it('a junction or symlink out of the folder, a reference folder and a protected folder inside it are never freed', async () => {
+      const s = shared()
+      const out = shared()
+      writeFileSync(join(out, 'secret.md'), 'x')
+      symlinkSync(out, join(s, 'link'), 'junction')
+      const ref = join(s, 'ref')
+      const data = join(s, 'data')
+      mkdirSync(ref)
+      mkdirSync(data)
+      const dirs: string[] = []
+      startMode('acceptEdits', { allowedDirectories: () => dirs, referenceDirectories: () => [ref], protectedDirectories: () => [data] })
+      const q = await firstQuery()
+      dirs.push(s)
+      expect(await hook(q, 'Read', { file_path: join(s, 'link', 'secret.md') })).toEqual({})
+      expect(await hook(q, 'Grep', { pattern: 'x', path: join(s, 'link') })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: join(ref, 'brief.md') })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: join(data, 'state.json') })).toEqual({})
+      // A Grep over the folder itself would search the reference and data folders inside it: not freed.
+      expect(await hook(q, 'Grep', { pattern: 'x', path: s })).toEqual({})
+      // An edit under the reference folder is refused by its gate, which runs first.
+      expect((await hook(q, 'Edit', { file_path: join(ref, 'brief.md'), old_string: 'a', new_string: 'b' })).hookSpecificOutput?.permissionDecision).toBe('deny')
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'plain.md') })).toBe('allow')
+    })
+
+    it('frees nothing when the folder list cannot be read, for a folder the query started with, or on a trust-restricted run', async () => {
+      const s = shared()
+      let boom = false
+      const dirs: string[] = []
+      start({ allowedDirectories: () => { if (boom) throw new Error('boom'); return dirs } })
+      const q1 = await firstQuery()
+      dirs.push(s)
+      expect(await decisionOf(q1, 'Read', { file_path: join(s, 'a.md') })).toBe('allow')
+      boom = true
+      expect(await hook(q1, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      // Already one of the CLI's working folders (additionalDirectories): left to the CLI.
+      start({ allowedDirectories: () => [s] })
+      const q2 = await firstQuery()
+      expect(q2.options.additionalDirectories).toEqual([s])
+      expect(await hook(q2, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const folder = shared()
+      const later: string[] = []
+      start({ run: runSummary({ projectId: 'quick', quick: { folder, team: 'single', allowEdits: false, gitRepo: false } }), allowedDirectories: () => later })
+      const q3 = await firstQuery()
+      later.push(s)
+      expect(await hook(q3, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+    })
   })
 
   it('a project-scope grant logs Saved only for new rules', async () => {

@@ -64,7 +64,8 @@ if (STRONGER_MODEL_ASK_TIMEOUT_MS >= STRONGER_MODEL_HOOK_TIMEOUT_S * 1000) throw
 import { StaffingBook } from './staffingBook'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
-import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
+import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
+import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers } from './claudeLiveFolders'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels, type AllowScopePersist, type SuggestOptions } from './permissionRules'
@@ -1575,6 +1576,11 @@ export class ClaudeSession implements RuntimeSession {
    * and the root slug it was built for.
    */
   private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string }>()
+  /**
+   * The running query's Options.additionalDirectories (pathKey spellings), set when it starts: the CLI already treats
+   * these as working folders, so liveFolderAllow frees only allowed folders added after (a restart takes them in).
+   */
+  private queryDirs = new Set<string>()
   /** The running query's root slug as built (its whitelist is queryGrants under it): the root's lost tools are refused until a restart. */
   private queryRootSlug?: string
   /** The root's whitelist under the live roster, as of the latest org change that changed the root (rootLostToolDenial). */
@@ -3389,6 +3395,53 @@ export class ClaudeSession implements RuntimeSession {
   }
 
   /**
+   * Live allowed folders (claudeLiveFolders.ts): the allow reason for a Read / Glob / Grep / edit call whose every
+   * target is under a folder that joined ctx.allowedDirectories() after the running query started (the CLI reads
+   * Options.additionalDirectories only at query start, so it would still ask), else null. Called only after every deny
+   * gate (self-control, build config, reference folders, MCP). Treated like the project folder:
+   * - reads need no card;
+   * - edits need no card only when every mode this agent may run under is accept-edits (or a bypass the run allows), or
+   *   'default' with a card's accept-edits grant in force; plan, dontAsk and auto leave them to the CLI (it asks, or
+   *   auto mode's classifier decides);
+   * - never on a trust-restricted run, never for an edit on a setup-like run, never when a folder list cannot be read
+   *   (`opts` null: nothing is freed), never under a reference or protected folder, a symlink or junction below the
+   *   folder, or a protected segment (.git, .claude, .codex, .agents, ...).
+   */
+  private liveFolderAllow(agentId: string, toolName: string, input: Record<string, unknown>, cwd: string, opts: MatchOptions | null): string | null {
+    if (!opts || isTrustRestrictedRun(this.ctx.run)) return null
+    if (!LIVE_FOLDER_READ_TOOLS.has(toolName) && !LIVE_FOLDER_EDIT_TOOLS.has(toolName)) return null
+    const project = pathKey(this.ctx.project.path)
+    const folders = (opts.freeDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0 && pathKey(d) !== project && !this.queryDirs.has(pathKey(d)))
+    if (!folders.length) return null
+    let hit: ReturnType<typeof liveFolderCovers>
+    try {
+      hit = liveFolderCovers(toolName, input, cwd, { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] })
+    } catch (e) {
+      this.log('warn', `Could not check the allowed folders for ${toolName}: ${(e as Error).message}`)
+      return null
+    }
+    if (!hit) return null
+    if (hit.access === 'edit' && !this.editsAccepted(agentId)) return null
+    return `OrgAI: ${hit.access === 'edit' ? 'edits' : 'reads'} in the allowed folder ${hit.folder} (allowed during this run)`
+  }
+
+  /** Whether the CLI would accept an edit in its working folders without asking for this agent now (liveFolderAllow). */
+  private editsAccepted(agentId: string): boolean {
+    if (isSetupLikeRun(this.ctx.run.kind)) return false
+    const modes: PermissionMode[] =
+      agentId === ROOT_ID
+        ? [this.ctx.project.permissionMode, this.liveMode ?? this.ctx.project.permissionMode, ...(this.pendingMode ? [this.pendingMode] : [])]
+        : [...(this.reportModes.get(agentId) ?? [])]
+    if (!modes.length) return false
+    return modes.every((m) => {
+      const mapped = claudePermissionMode(this.ctx, m)
+      if (mapped === 'acceptEdits') return true
+      if (mapped === 'bypassPermissions') return claudeAllowsBypass(this.ctx, m)
+      return mapped === 'default' && agentId === ROOT_ID && this.acceptEditsGranted
+    })
+  }
+
+  /**
    * Where the hook stashes a reference finding: the tool_use id when the SDK gives one (canUseTool's
    * permOptions.toolUseID is the same id; sdk.d.ts 0.3.312 CanUseTool options, typings only), else the call's
    * permissionKey plus the agent.
@@ -4073,6 +4126,11 @@ export class ClaudeSession implements RuntimeSession {
         this.log('info', `Allowed once by the user after auto mode blocked it: ${describe(input.tool_name, toolInput)} by ${this.agents.get(agentId)?.name ?? agentId}`)
         return hookAllow('OrgAI: allowed once by the user after auto mode blocked this exact call')
       }
+      // A folder that joined the allowed folders after this query started (a folder offer card, the Allowed folders
+      // panel): reads under it, and edits when the mode accepts edits, as for the project (liveFolderAllow). After every
+      // deny gate above; uses the folder lists read for this call (baseOpts).
+      const liveFolder = this.liveFolderAllow(agentId, input.tool_name, toolInput, hookCwd, baseOpts)
+      if (liveFolder) return hookAllow(liveFolder)
       // Reviewer-4 H-A and its follow-up review (H1, M1-M3): the only shell allow rules the CLI still holds are those of
       // <project>/.claude/settings.json, and its matcher approves shapes ruleMatch refuses (`timeout 5 npm test
       // --script-shell=calc` under `Bash(npm test:*)`). When that file has a rule for this tool (or cannot be read), a
@@ -5613,6 +5671,11 @@ export class ClaudeSession implements RuntimeSession {
         }
         // Backstop for the hook's quick session edit pre-approval (a covered edit after "Allow for session").
         if (quickEditFree(this.ctx, toolName, input, cwd)) return { behavior: 'allow', updatedInput: input }
+        // Backstop for the hook's live allowed folder allow (a read, or an accepted edit, under a folder granted after
+        // this query started), should the CLI ask without the hook's allow; relative paths resolve against the hook's cwd.
+        if (this.liveFolderAllow(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd, this.safeMatchOptions(toolName))) {
+          return { behavior: 'allow', updatedInput: input }
+        }
         // A shell, Read, Glob or Grep call touching a reference folder: the card names the folder, offers no rule
         // (RunManager narrows any allow to 'once'), and an allow grants this call only.
         // The hook's finding for this exact call: keyed by tool_use id (permOptions.toolUseID, 0.3.312 typings), else
@@ -5705,9 +5768,11 @@ export class ClaudeSession implements RuntimeSession {
 
   /**
    * A query built from `options` is starting: its agent definitions hold every org change up to the generation read
-   * before its build, so those roles may be spawned from now on; later ones stay refused until the next restart.
+   * before its build, so those roles may be spawned from now on; later ones stay refused until the next restart. Its
+   * additionalDirectories become queryDirs (liveFolderAllow).
    */
   private rosterQueryStarted(options: Options): void {
+    this.queryDirs = new Set((options.additionalDirectories ?? []).filter((d) => typeof d === 'string' && d.length > 0).map((d) => pathKey(d)))
     const built = this.optionRoster.get(options)
     if (!built) return
     this.queryRootSlug = built.rootSlug

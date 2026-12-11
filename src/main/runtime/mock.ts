@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { validModelId } from '../connections/codexAccount'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { AgentInstance, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
 import { CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, HARNESS_PROJECT_ID, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL, MCP_HARNESS_TOOLS, OUTPUT_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_HARNESS_TOOLS, SPAWN_TOOL } from '@shared/types'
 import { cleanRequiredReports, effortOptionsFor, mcpServersForRole, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
@@ -25,6 +25,7 @@ import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots,
 import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
 import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
+import { LIVE_FOLDER_READ_TOOLS, liveFolderCovers } from './claudeLiveFolders'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { composeFirstMessage, peerMessageText } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
@@ -214,7 +215,10 @@ import {
  * `cd` into the project or an allowed directory needs no rule), and an edit is pre-approved when its file is inside
  * the project, an allowed directory or a session-granted directory AND the project mode is 'acceptEdits' (not on a
  * trust-restricted run) or the session was granted acceptEdits. Deviation: the real CLI's auto mode also
- * auto-approves in-cwd edits; the mock does not, so e2e can rely on the default script's Edit card.
+ * auto-approves in-cwd edits; the mock does not, so e2e can rely on the default script's Edit card. A Read / Glob /
+ * Grep step with `ask` needs no card when every target is inside the project, an allowed directory (live) or a
+ * session directory (claudeLiveFolders.ts rules; not on a trust-restricted run), like the CLI's reads in its working
+ * folders and the Claude adapter's live allowed folders.
  */
 
 export type MockStep =
@@ -243,6 +247,12 @@ export type MockStep =
       background?: boolean
       /** Provider-style permission suggestions passed to chooseSuggestions as `provided` (like the CLI's canUseTool). */
       suggestions?: PermissionSuggestion[]
+      /**
+       * With `ask`: a Read / Glob / Grep / edit step whose every target is inside the project, a live allowed folder
+       * (ctx.allowedDirectories() read now) or a session folder runs without a card whatever the mode (claudeLiveFolders
+       * rules: real path, no link out, no protected segment, never a reference or protected folder). [mock:folder-offer].
+       */
+      freeInFolders?: boolean
       /** After the call ran (allowed or pre-approved): write this text to `input.file_path` for real (Edit / Write steps). */
       writeContent?: string
       /** After the call ran: the root says this. */
@@ -663,6 +673,38 @@ export function fatigueSteps(projectPath: string): MockStep[] {
     { type: 'finish', id: MOCK_FATIGUE_REPORT, result: 'Updated the sibling notes. Files touched: ../sibling-notes/README.md' },
     { type: 'tool', name: 'Bash', input: { command: last }, ask: true, suggestions: bashRule(last), result: 'Tests passed.' },
     { type: 'text', text: 'Mock: the fatigue script is done.' }
+  ]
+}
+
+/** Trigger token (work runs, default script): repeated asks under one sibling folder (folderOfferSteps). */
+export const FOLDER_OFFER_TOKEN = '[mock:folder-offer]'
+/** What the root says when the [mock:folder-offer] script is done. */
+export const MOCK_FOLDER_OFFER_DONE = 'Mock: the folder offer script is done.'
+
+/** The sibling folder [mock:folder-offer] works in: `<parent of project>/<project name>-shared`. Never created. */
+export function folderOfferFolder(projectPath: string): string {
+  return join(dirname(projectPath), `${basename(projectPath)}-shared`)
+}
+
+/**
+ * The [mock:folder-offer] turn (root only, each call awaits its answer, nothing touches the disk): (1) Read
+ * `S/notes.md`, (2) Read `S/plan.md`, (3) Grep `TODO` with `path: S`, (4) Edit `S/sub/todo.md`, (5) Read `S/notes.md`
+ * again, S = folderOfferFolder. Each step is `freeInFolders`: it raises a card only when its target is outside the
+ * project, the live allowed folders and the mock's session folders, else it runs with no card. With RunManager's
+ * FOLDER_OFFER_THRESHOLD 3, cards 3 and 4 carry folderOffer; after a project or session allow of card 3 (RunManager
+ * grants S), calls 4 and 5 raise no card; after Allow once on every card, all five ask.
+ */
+export function folderOfferSteps(projectPath: string): MockStep[] {
+  const s = folderOfferFolder(projectPath)
+  const ask = { ask: true, freeInFolders: true } as const
+  return [
+    { type: 'text', text: 'Reading the shared notes next to the project.' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'notes.md') }, ...ask, result: '# Shared notes\n' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'plan.md') }, ...ask, result: '# Shared plan\n' },
+    { type: 'tool', name: 'Grep', input: { pattern: 'TODO', path: s }, ...ask, result: 'notes.md: TODO tidy up' },
+    { type: 'tool', name: 'Edit', input: { file_path: join(s, 'sub', 'todo.md'), old_string: 'TODO', new_string: 'DONE' }, ...ask, result: 'File updated.' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'notes.md') }, ...ask, result: '# Shared notes\n' },
+    { type: 'text', text: MOCK_FOLDER_OFFER_DONE }
   ]
 }
 
@@ -2563,6 +2605,7 @@ export class MockSession implements RuntimeSession {
       return [{ type: 'text', text: 'This needs a role the chart does not have; proposing it.' }, { type: 'orgChange' }]
     }
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FATIGUE_TOKEN)) return fatigueSteps(this.ctx.project.path)
+    if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FOLDER_OFFER_TOKEN)) return folderOfferSteps(this.ctx.project.path)
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(AUTO_DENIED_TOKEN)) return autoDeniedSteps()
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FOLDER_CONFIG_TOKEN)) {
       // One read of the gate for the turn, like the Claude adapter's per-query snapshot.
@@ -3101,7 +3144,8 @@ export class MockSession implements RuntimeSession {
         preApproved =
           (rules.length > 0 && rules.every((r) => savedUsable.has(r))) ||
           matchingRule(step.name, input, usable, opts) !== undefined ||
-          this.editPreApproved(step.name, input, restricted)
+          this.editPreApproved(step.name, input, restricted) ||
+          (!ref && !restricted && (LIVE_FOLDER_READ_TOOLS.has(step.name) || step.freeInFolders === true) && this.inFreeFolders(step.name, input, opts))
       }
       // Chat (quick) session edit grant (same as the Claude and Codex adapters): after every deny gate above, an edit
       // whose every file is inside the chat's folder needs no card once the user allowed a covered edit for the session.
@@ -3439,6 +3483,20 @@ export class MockSession implements RuntimeSession {
     const opts = this.safeMatchOptions(toolName)
     if (!opts) return false
     return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.sessionDirs] })
+  }
+
+  /**
+   * Every target of a Read / Glob / Grep / edit call is inside the project, an allowed directory or a session directory
+   * (claudeLiveFolders.ts rules). `opts` is matchOptionsFor read for this call, so ctx.allowedDirectories() is live; the
+   * reference and protected folders inside one are never free. The cwd is the step's input.cwd, else the project.
+   */
+  private inFreeFolders(toolName: string, input: Record<string, unknown>, opts: MatchOptions): boolean {
+    try {
+      const folders = [...(opts.freeDirs ?? []), ...this.sessionDirs]
+      return liveFolderCovers(toolName, input, this.callCwd(input), { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] }) !== null
+    } catch {
+      return false
+    }
   }
 
   /** Why a spawn of `slug` is refused because the live roster (ctx.roles) does not have it, or undefined when it does. */
