@@ -33,19 +33,6 @@
   background: linear-gradient(var(--glass-strong, transparent), var(--glass-strong, transparent)), var(--surface-1);
   align-items: flex-start;
 }
-.ri-avatar {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: var(--space-10);
-  height: var(--space-10);
-  border-radius: var(--radius-lg);
-  /* Same recipe as the chart's avatar (editor.css): white initials stay above 4.5:1 on any role colour. */
-  background: color-mix(in oklab, var(--role) 50%, var(--role-shade, #000));
-  color: var(--text-on-accent);
-  font-size: var(--text-title-sm);
-  font-weight: var(--weight-semibold);
-}
 .ri-heading {
   flex: 1 1 0;
   min-width: 0;
@@ -442,9 +429,6 @@
   min-width: 0;
   font-size: var(--text-small);
   color: var(--text-primary);
-}
-.rd-name .avatar {
-  flex: none;
 }
 .rd-name-text {
   min-width: 0;

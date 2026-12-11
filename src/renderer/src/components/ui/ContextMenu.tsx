@@ -30,9 +30,32 @@ export interface MenuItem {
   destructive?: boolean
   /** Tooltip (for example the keyboard shortcut). */
   title?: string
+  /** The shortcut shown at the right edge (11/16 mono tertiary), e.g. "Ctrl+K". Decorative: say it in `title` too. */
+  shortcut?: string
   testId?: string
 }
-export type MenuEntry = MenuItem | 'separator'
+/** A group title inside the menu (600 11/16 tertiary): not focusable, not an item. */
+export interface MenuHeading {
+  heading: string
+}
+export type MenuEntry = MenuItem | MenuHeading | 'separator'
+
+/** A display shortcut ("Ctrl+K", "Shift+Del") as an aria-keyshortcuts value ("Control+K", "Shift+Delete"). Pure. */
+export function ariaKeyShortcuts(shortcut: string): string {
+  const names: Record<string, string> = { ctrl: 'Control', cmd: 'Meta', command: 'Meta', del: 'Delete', esc: 'Escape', return: 'Enter', option: 'Alt' }
+  // Split on a "+" that joins two keys, so "Ctrl++" keeps "+" as its key.
+  return shortcut
+    .split(/\+(?=.)/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => names[p.toLocaleLowerCase()] ?? p)
+    .join('+')
+}
+
+/** The actionable items of a menu, in order (separators and headings drop out). Pure. */
+export function menuItems(entries: readonly MenuEntry[]): MenuItem[] {
+  return entries.filter((e): e is MenuItem => e !== 'separator' && !('heading' in e))
+}
 
 type Placement = { kind: 'point'; x: number; y: number } | { kind: 'anchor'; el: HTMLElement; align: 'start' | 'end' }
 
@@ -216,7 +239,7 @@ export function ContextMenu<T>({
 }): ReactElement | null {
   const st = control.state
   const entries = st ? items(st.target) : []
-  const empty = !!st && !entries.some((e) => e !== 'separator')
+  const empty = !!st && menuItems(entries).length === 0
   // The target went away while the menu was open (its row was removed elsewhere): close properly, so a More button's
   // aria-expanded resets and focus does not fall to the body.
   const { close, fallback } = control
@@ -252,7 +275,7 @@ function MenuPanel<T>({
   const [placed, setPlaced] = useState(false)
   const controlRef = useRef(control)
   controlRef.current = control
-  const items = entries.filter((e): e is MenuItem => e !== 'separator')
+  const items = menuItems(entries)
 
   const finish = useCallback(
     (reason: CloseReason): void => {
@@ -383,6 +406,80 @@ function MenuPanel<T>({
   }
 
   let n = 0
+  const idBase = `${testId ?? 'ctx'}-${state.seq}`
+  const renderItem = (item: MenuItem): ReactElement => {
+        const idx = n++
+        const reasonId = item.disabled && item.disabledReason ? `${testId ?? 'ctx'}-${state.seq}-${idx}-why` : undefined
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className={`ctx-menu-item${item.destructive ? ' danger' : ''}`}
+            aria-disabled={item.disabled ? 'true' : undefined}
+            aria-describedby={reasonId}
+            aria-keyshortcuts={item.shortcut ? ariaKeyShortcuts(item.shortcut) : undefined}
+            title={item.disabled && item.disabledReason ? item.disabledReason : item.title}
+            data-testid={item.testId}
+            onClick={() => {
+              if (item.disabled) return
+              finish('select')
+              item.onSelect()
+              // The action may have removed the invoker (its row): fall back so focus never drops to the body.
+              requestAnimationFrame(() => {
+                const a = document.activeElement
+                if (!a || a === document.body) controlRef.current.fallback()?.focus({ preventScroll: true })
+              })
+            }}
+          >
+            {item.icon ? <Icon icon={item.icon} size="sm" /> : <span className="ctx-menu-noicon" aria-hidden="true" />}
+            <span className="ctx-menu-label">{item.label}</span>
+            {item.shortcut && (
+              <span className="ctx-menu-shortcut" aria-hidden="true">
+                {item.shortcut}
+              </span>
+            )}
+            {reasonId && (
+              <span id={reasonId} className="sr-only">
+                {item.disabledReason}
+              </span>
+            )}
+          </button>
+        )
+  }
+  // A heading owns the items after it, up to the next heading or separator: they render in a labelled group.
+  const nodes: ReactElement[] = []
+  let group: { id: string; items: ReactElement[] } | null = null
+  const flush = (): void => {
+    if (!group) return
+    nodes.push(
+      <div key={`grp-${group.id}`} role="group" aria-labelledby={group.id} className="ctx-menu-group">
+        {group.items}
+      </div>
+    )
+    group = null
+  }
+  entries.forEach((entry, i) => {
+    if (entry === 'separator') {
+      flush()
+      nodes.push(<div key={`sep-${i}`} role="separator" className="ctx-menu-sep" />)
+    } else if ('heading' in entry) {
+      flush()
+      const id = `${idBase}-h${i}`
+      nodes.push(
+        <div key={`head-${i}`} id={id} className="ctx-menu-title">
+          {entry.heading}
+        </div>
+      )
+      group = { id, items: [] }
+    } else {
+      const el = renderItem(entry)
+      if (group) group.items.push(el)
+      else nodes.push(el)
+    }
+  })
+  flush()
   return (
     <div
       ref={ref}
@@ -399,43 +496,7 @@ function MenuPanel<T>({
         e.stopPropagation()
       }}
     >
-      {entries.map((entry, i) => {
-        if (entry === 'separator') return <div key={`sep-${i}`} role="separator" className="ctx-menu-sep" />
-        const item = entry
-        const idx = n++
-        const reasonId = item.disabled && item.disabledReason ? `${testId ?? 'ctx'}-${state.seq}-${idx}-why` : undefined
-        return (
-          <button
-            key={item.id}
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            className={`ctx-menu-item${item.destructive ? ' danger' : ''}`}
-            aria-disabled={item.disabled ? 'true' : undefined}
-            aria-describedby={reasonId}
-            title={item.disabled && item.disabledReason ? item.disabledReason : item.title}
-            data-testid={item.testId}
-            onClick={() => {
-              if (item.disabled) return
-              finish('select')
-              item.onSelect()
-              // The action may have removed the invoker (its row): fall back so focus never drops to the body.
-              requestAnimationFrame(() => {
-                const a = document.activeElement
-                if (!a || a === document.body) controlRef.current.fallback()?.focus({ preventScroll: true })
-              })
-            }}
-          >
-            {item.icon ? <Icon icon={item.icon} size="sm" /> : <span className="ctx-menu-noicon" aria-hidden="true" />}
-            <span className="ctx-menu-label">{item.label}</span>
-            {reasonId && (
-              <span id={reasonId} className="sr-only">
-                {item.disabledReason}
-              </span>
-            )}
-          </button>
-        )
-      })}
+      {nodes}
     </div>
   )
 }

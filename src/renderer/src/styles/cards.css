@@ -911,20 +911,6 @@
   display: none;
 }
 
-/* Banner presence: a height reveal on arrival, fade plus fold on a leave. Content stays visible, so a role=alert still speaks. */
-@keyframes banner-reveal {
-  from {
-    block-size: 0;
-    opacity: 0;
-    transform: translateY(var(--motion-distance-sm));
-  }
-}
-.banner-presence[data-arrive='true'] {
-  overflow: clip;
-  overflow-clip-margin: 4px;
-  animation: banner-reveal var(--dur-base) var(--ease-out) backwards;
-}
-
 /* A row or banner leaving by the user's own action (Clear, an answered decision, Dismiss): fade and fold, siblings glide up.
    --leave-gap is the list's row gap, folded away with the row. */
 .leave-collapse[data-state='out'] {

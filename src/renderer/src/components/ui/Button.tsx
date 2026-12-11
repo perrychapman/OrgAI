@@ -3,7 +3,13 @@ import type { LucideIcon } from 'lucide-react'
 import { LoaderCircle } from 'lucide-react'
 import { Icon } from './Icon'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
+/** `link` is the accent text button with no chrome (.og-link): a `button` that acts, never an `a` that navigates. */
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'link'
+
+/** Class list of a Button, shared so tests and callers that need the look on another element read one rule. */
+export function buttonClass(variant: ButtonVariant = 'secondary', size: 'sm' | 'md' = 'md', extra?: string): string {
+  return ['btn', variant === 'secondary' ? '' : variant, size === 'sm' ? 'sm' : '', extra ?? ''].filter(Boolean).join(' ')
+}
 
 /** Text button on the .btn styles. `loading` keeps the label, shows a spinner and sets aria-busy. */
 export function Button({
@@ -50,7 +56,7 @@ export function Button({
   /** Dialog focuses this control when it opens. */
   autoFocusDialog?: boolean
 }): ReactElement {
-  const cls = ['btn', variant === 'secondary' ? '' : variant, size === 'sm' ? 'sm' : '', className ?? ''].filter(Boolean).join(' ')
+  const cls = buttonClass(variant, size, className)
   return (
     <button
       id={id}

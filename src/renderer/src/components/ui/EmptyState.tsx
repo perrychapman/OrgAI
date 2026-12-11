@@ -5,7 +5,8 @@ import markGlyph from '../../assets/brand/mark-glyph.svg'
 
 /**
  * A screen or panel with no content. By default it shows the large brand glyph (the one hero moment per screen,
- * gradient at 14 percent opacity, 10 in light); pass `icon` for a small quiet lucide icon in nested panels.
+ * accent at 14 percent opacity, 10 in light); pass `icon` for a small quiet lucide icon in nested panels, or `inline`
+ * for the one-line version inside a card.
  * Title is 20/600, the description is plain text, actions are Buttons.
  */
 export function EmptyState({
@@ -14,6 +15,7 @@ export function EmptyState({
   description,
   actions,
   compact,
+  inline,
   testId
 }: {
   /** A lucide icon instead of the brand glyph. Use in small panels where the hero glyph would shout. */
@@ -22,8 +24,21 @@ export function EmptyState({
   description?: ReactNode
   actions?: ReactNode
   compact?: boolean
+  /** One muted line for the inside of a card (no icon, no glyph): the title, then the description, then the actions. */
+  inline?: boolean
   testId?: string
 }): ReactElement {
+  if (inline) {
+    return (
+      <div className="ui-empty" data-testid={testId}>
+        <p>
+          {title}
+          {description ? <> {description}</> : null}
+        </p>
+        {actions}
+      </div>
+    )
+  }
   const glyphStyle = { '--glyph-url': `url(${JSON.stringify(markGlyph)})` } as CSSProperties
   return (
     <div className={compact ? 'empty-state compact' : 'empty-state'} data-testid={testId}>

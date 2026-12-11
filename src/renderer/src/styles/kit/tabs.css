@@ -1,0 +1,98 @@
+/* Tabs (FOUNDATIONS 2.3): the top-bar, inset and fill tab lists, their indicator, counts and dots. */
+
+/* ---------- Tabs (underline, 2 px --accent-hover indicator that slides; the indicator rules live in shell.css, colour here) ----------
+   Variants (Tabs `variant`): top (default; in the top bar, gap 18), inset (inside a card or pane, hairline under, gap 12,
+   padding 0 16, tabs min 40) and fill (equal columns). Every tab is 600, so the active one never changes width. */
+.tabs-list {
+  display: flex;
+  align-items: stretch;
+  gap: 18px;
+  min-width: 0;
+  height: var(--space-10);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-list.compact {
+  height: var(--space-8);
+  gap: var(--space-3);
+}
+.tabs-list.is-inset {
+  gap: var(--space-3);
+  height: auto;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tabs-list.is-inset .tabs-tab {
+  min-height: 40px;
+}
+.tabs-list.is-fill {
+  gap: 0;
+}
+.tabs-list.is-fill .tabs-tab {
+  flex: 1 1 0;
+  justify-content: center;
+}
+.tabs-indicator {
+  background: var(--accent-hover);
+}
+.tabs-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  flex: none;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tabs-tab:hover:not(:disabled):not([aria-selected='true']) {
+  color: var(--text-primary);
+}
+.tabs-tab[aria-selected='true'] {
+  color: var(--text-primary);
+}
+.tabs-tab:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.tabs-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.tabs-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto var(--space-1) 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent-hover);
+}
+/* Rule 3.12: under 760 px a tab is a 44 px target. */
+@media (max-width: 760px) {
+  .tabs-list:not(.compact) .tabs-tab {
+    min-height: 44px;
+  }
+}
+.tabs-count {
+  font-weight: var(--weight-regular);
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+/* Unread mark (new reply): a still dot, no motion. */
+.tabs-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  vertical-align: middle;
+  flex: none;
+}
