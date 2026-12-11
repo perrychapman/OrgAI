@@ -38,8 +38,8 @@ export type NavTarget =
       pane?: ProjectSettingsPane
       /** Section deep link inside the pane (requestProjectSettingsSection). */
       section?: ProjectSettingsSection
-      /** The pane's Advanced disclosure to open. */
-      advanced?: 'project-permissions' | 'project-limits'
+      /** The pane's Advanced disclosure to open (only Spending limits still has one until the page rebuild). */
+      advanced?: 'project-limits'
       /** Open the New run page. */
       draft?: true
     }
@@ -51,7 +51,7 @@ export type NavTarget =
 
 const app = (target: string, advanced?: 'app-general' | 'app-connections'): NavTarget => ({ kind: 'app', target, ...(advanced ? { advanced } : {}) })
 const proj = (view: ProjectViewId, extra: Omit<Extract<NavTarget, { kind: 'project' }>, 'kind' | 'view'> = {}): NavTarget => ({ kind: 'project', view, ...extra })
-const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection, advanced?: 'project-permissions' | 'project-limits'): NavTarget =>
+const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection, advanced?: 'project-limits'): NavTarget =>
   proj('settings', { pane, ...(section ? { section } : {}), ...(advanced ? { advanced } : {}) })
 
 /** One target per atlas surface. */
@@ -88,7 +88,8 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   'project-team-import': proj('team'),
   'project-team-assistant': proj('team'),
   'project-settings-general': settings(PROJECT_SETTINGS_PANES.general),
-  'project-settings-connection': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.connection),
+  'project-settings-models': settings(PROJECT_SETTINGS_PANES.models),
+  'project-settings-connection': settings(PROJECT_SETTINGS_PANES.models, PROJECT_SETTINGS_SECTIONS.connection),
   'project-settings-engagement-plan': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.engagementPlan),
   'project-settings-context-notes': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.contextNotes),
   'project-settings-permissions': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.permissions),
@@ -96,9 +97,10 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   'project-settings-reference-folders': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.allowedFolders),
   'project-settings-rules': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.rules),
   'project-settings-folder-trust': settings(PROJECT_SETTINGS_PANES.permissions),
-  'project-settings-team-assistant': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.teamAssistant),
   'project-settings-limits': settings(PROJECT_SETTINGS_PANES.limits),
   'project-settings-plan-guard': settings(PROJECT_SETTINGS_PANES.limits, undefined, 'project-limits'),
+  'project-settings-runs': settings(PROJECT_SETTINGS_PANES.runs),
+  'project-settings-team-assistant': settings(PROJECT_SETTINGS_PANES.runs, PROJECT_SETTINGS_SECTIONS.teamAssistant),
   'project-settings-maintenance': settings(PROJECT_SETTINGS_PANES.maintenance),
   'app-settings-general': app(APP_SETTINGS_PANES.general),
   'app-settings-general-appearance': app(APP_SETTINGS_SECTIONS.appearance),

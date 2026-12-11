@@ -54,17 +54,19 @@ export const ATLAS_SURFACE_IDS = [
   'project-team-import',
   'project-team-assistant',
   'project-settings-general',
-  'project-settings-connection',
   'project-settings-engagement-plan',
   'project-settings-context-notes',
+  'project-settings-models',
+  'project-settings-connection',
   'project-settings-permissions',
   'project-settings-allowed-folders',
   'project-settings-reference-folders',
   'project-settings-rules',
   'project-settings-folder-trust',
-  'project-settings-team-assistant',
   'project-settings-limits',
   'project-settings-plan-guard',
+  'project-settings-runs',
+  'project-settings-team-assistant',
   'project-settings-maintenance',
   'app-settings-general',
   'app-settings-general-appearance',
@@ -199,25 +201,36 @@ export const APP_SETTINGS_PANES = {
 export type AppSettingsPane = (typeof APP_SETTINGS_PANES)[keyof typeof APP_SETTINGS_PANES]
 
 /**
- * Panes of the project Settings tab, in nav order (config-review spec 4). The Connection section lives in General;
- * plugins moved to Team > Catalog.
+ * Panes of the project Settings tab, in nav order (app redesign, pages/ProjectSettings.md: six panes). `general` is
+ * labelled Basics and `maintenance` Branches (Maintenance on an engagement); the ids stay so stored choices and deep
+ * links keep working. Plugins moved to Team > Catalog.
  */
 export const PROJECT_SETTINGS_PANES = {
   general: 'general',
+  models: 'models',
   permissions: 'permissions',
   limits: 'limits',
+  runs: 'runs',
   maintenance: 'maintenance'
 } as const
 export type ProjectSettingsPane = (typeof PROJECT_SETTINGS_PANES)[keyof typeof PROJECT_SETTINGS_PANES]
 
-/** Pane ids saved before the restructure, mapped to the pane that now holds their content. */
-const LEGACY_PROJECT_PANES: Record<string, ProjectSettingsPane> = { agents: 'permissions', connection: 'general', tools: 'general' }
+/**
+ * Pane ids saved before the restructure, mapped to the pane that now holds their content. `connection` was the old
+ * name of the model and connection settings (now Models); `agents` held the run behaviour that sat under
+ * Permissions; `tools` was folded into Basics.
+ */
+const LEGACY_PROJECT_PANES: Record<string, ProjectSettingsPane> = { agents: 'permissions', connection: 'models', tools: 'general' }
 
-/** A stored pane choice as a current pane: legacy ids map over, anything unknown is General. */
+/**
+ * A stored or agent-supplied pane choice as a current pane: current ids stay, legacy pane ids map over, a section id
+ * resolves to the pane that holds it, anything unknown is Basics (`general`).
+ */
 export function normalizeProjectPane(stored: string | null | undefined): ProjectSettingsPane {
   if (!stored) return 'general'
   if ((Object.values(PROJECT_SETTINGS_PANES) as string[]).includes(stored)) return stored as ProjectSettingsPane
-  return LEGACY_PROJECT_PANES[stored] ?? 'general'
+  if (Object.hasOwn(LEGACY_PROJECT_PANES, stored)) return LEGACY_PROJECT_PANES[stored]
+  return projectPaneForSection(stored) ?? 'general'
 }
 
 /** Section ids inside project Settings panes that deep links target. */
@@ -225,9 +238,9 @@ export const PROJECT_SETTINGS_SECTIONS = {
   permissions: 'settings-section-permissions',
   allowedFolders: 'settings-section-allowed-folders',
   rules: 'settings-section-rules',
-  /** General > Connection (not a deep-link target of PermissionCard; listed for e2e and the pane map). */
+  /** Models > Default connection for roles (it was in General before the six-pane layout; the id is unchanged). */
   connection: 'settings-section-connection',
-  /** Permissions > Advanced > Runs > the Team assistant select (Team tab "Team assistant settings"; the select takes focus). */
+  /** Runs > Team assistant (it was in Permissions > Advanced; the id is unchanged; the Team tab "Team assistant settings" link focuses its select). */
   teamAssistant: 'settings-section-team-assistant',
   /** General > Engagement plan (engagements only). */
   engagementPlan: 'settings-section-engagement-plan',
@@ -242,21 +255,16 @@ const PROJECT_SECTION_PANE: Record<ProjectSettingsSection, ProjectSettingsPane> 
   [PROJECT_SETTINGS_SECTIONS.permissions]: 'permissions',
   [PROJECT_SETTINGS_SECTIONS.allowedFolders]: 'permissions',
   [PROJECT_SETTINGS_SECTIONS.rules]: 'permissions',
-  [PROJECT_SETTINGS_SECTIONS.connection]: 'general',
-  [PROJECT_SETTINGS_SECTIONS.teamAssistant]: 'permissions',
+  [PROJECT_SETTINGS_SECTIONS.connection]: 'models',
+  [PROJECT_SETTINGS_SECTIONS.teamAssistant]: 'runs',
   [PROJECT_SETTINGS_SECTIONS.engagementPlan]: 'general',
   [PROJECT_SETTINGS_SECTIONS.contextNotes]: 'general',
   [PROJECT_SETTINGS_SECTIONS.maintenance]: 'maintenance'
 }
 
-/** Project targets inside a pane's Advanced disclosure (SettingsAdvanced pane key); deep links open it before landing. */
-export const PROJECT_ADVANCED_SECTIONS: Readonly<Partial<Record<ProjectSettingsSection, 'project-permissions' | 'project-limits'>>> = {
-  [PROJECT_SETTINGS_SECTIONS.teamAssistant]: 'project-permissions'
-}
-
 /** The project Settings pane holding a section id; undefined when unknown. */
 export function projectPaneForSection(id: string): ProjectSettingsPane | undefined {
-  return (PROJECT_SECTION_PANE as Record<string, ProjectSettingsPane>)[id]
+  return Object.hasOwn(PROJECT_SECTION_PANE, id) ? (PROJECT_SECTION_PANE as Record<string, ProjectSettingsPane>)[id] : undefined
 }
 
 /** Window event a mounted project Settings pane listens to after `requestProjectSettingsSection`. */
@@ -649,7 +657,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...PRJ_SETTINGS, 'Basics'],
     kind: 'pane',
     scope: 'project',
-    summary: 'The project\'s name, client or case, working directory and brief, plus its connection. Engagements add the plan and context notes.',
+    summary: 'The project\'s name, client or case, working directory and brief. Engagements add the plan and context notes.',
     reach: [
       { via: 'tab', label: 'Settings' },
       { via: 'menu', action: 'show-project-settings' },
@@ -657,17 +665,6 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     ],
     settings: ['project.name', 'project.client', 'project.path', 'project.brief'],
     testIds: ['tab-settings', 'project-path', 'project-client-input', 'project-kind-line']
-  },
-  {
-    id: 'project-settings-connection',
-    label: 'Connection',
-    path: [...PRJ_SETTINGS, 'Basics', 'Connection'],
-    kind: 'section',
-    scope: 'project',
-    summary: 'Choose the default connection for this project\'s roles and see the models its roles use; a role can run on another connection through Runs on in the Team tab.',
-    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.connection }],
-    settings: ['project.provider'],
-    testIds: ['project-connection-line', 'project-connection-option', 'project-connection-roles-line']
   },
   {
     id: 'project-settings-engagement-plan',
@@ -691,21 +688,36 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     testIds: ['knowledge-summary', 'knowledge-open', 'knowledge-auto-context']
   },
   {
+    id: 'project-settings-models',
+    label: 'Models',
+    path: [...PRJ_SETTINGS, 'Models'],
+    kind: 'pane',
+    scope: 'project',
+    summary: 'Which provider and models this project\'s roles run on: the default connection, remapping the roles\' models when it changes, and the model-change notices with Undo.',
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.models }],
+    settings: ['project.provider'],
+    testIds: ['project-connection', 'project-connection-option']
+  },
+  {
+    id: 'project-settings-connection',
+    label: 'Connection',
+    path: [...PRJ_SETTINGS, 'Models', 'Connection'],
+    kind: 'section',
+    scope: 'project',
+    summary: 'Choose the default connection for this project\'s roles and see the models its roles use; a role can run on another connection through Runs on in the Team tab.',
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.connection }],
+    settings: ['project.provider'],
+    testIds: ['project-connection-line', 'project-connection-option', 'project-connection-roles-line']
+  },
+  {
     id: 'project-settings-permissions',
     label: 'Permissions',
     path: [...PRJ_SETTINGS, 'Permissions'],
     kind: 'pane',
     scope: 'project',
-    summary: 'How much the agents may do without asking: permission mode, worktree isolation, merge review, run messaging and automatic continues.',
+    summary: 'How much the agents may do without asking: the permission mode, the folder\'s own agent settings, allowed and reference folders and saved permission rules.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.permissions }],
-    settings: [
-      'project.permissionMode',
-      'project.isolateWriters',
-      'project.reviewMerges',
-      'project.runMessaging',
-      'project.autoContinue',
-      'project.maxAutoContinues'
-    ],
+    settings: ['project.permissionMode'],
     testIds: ['permission-mode-tradeoff', 'permissions-summary']
   },
   {
@@ -751,17 +763,6 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     testIds: ['folder-trust-section', 'folder-trust-status', 'folder-trust-review-open', 'folder-trust-dialog']
   },
   {
-    id: 'project-settings-team-assistant',
-    label: 'Team assistant',
-    path: [...PRJ_SETTINGS, 'Permissions', 'Advanced', 'Team assistant'],
-    kind: 'section',
-    scope: 'project',
-    summary: 'Choose whether the Team assistant is off, runs free checks or also asks the model for suggestions.',
-    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.teamAssistant }],
-    settings: ['project.teamReview', 'project.skillEvaluation'],
-    testIds: ['team-assistant-select']
-  },
-  {
     id: 'project-settings-limits',
     label: 'Spending limits',
     path: [...PRJ_SETTINGS, 'Spending limits'],
@@ -789,13 +790,36 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     testIds: ['plan-guard-line']
   },
   {
+    id: 'project-settings-runs',
+    label: 'Runs',
+    path: [...PRJ_SETTINGS, 'Runs'],
+    kind: 'pane',
+    scope: 'project',
+    summary: 'How a run keeps going: messaging between runs, automatic continues and keeping going until the plan is complete, and the Team assistant.',
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.runs }],
+    settings: ['project.runMessaging', 'project.autoContinue', 'project.maxAutoContinues', 'project.teamReview', 'project.skillEvaluation'],
+    testIds: ['team-assistant-select']
+  },
+  {
+    id: 'project-settings-team-assistant',
+    label: 'Team assistant',
+    path: [...PRJ_SETTINGS, 'Runs', 'Team assistant'],
+    kind: 'section',
+    scope: 'project',
+    summary: 'Choose whether the Team assistant is off, runs free checks or also asks the model for suggestions.',
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.teamAssistant }],
+    settings: ['project.teamReview', 'project.skillEvaluation'],
+    testIds: ['team-assistant-select']
+  },
+  {
     id: 'project-settings-maintenance',
     label: 'Branches or Maintenance',
     path: [...PRJ_SETTINGS, 'Branches or Maintenance'],
     kind: 'pane',
     scope: 'project',
-    summary: 'Branches for code projects, Maintenance for engagements: refresh the architecture document, remove OrgAI files from the folder, forget an engagement, clear recorded knowledge or delete the project.',
+    summary: 'Branches for code projects, Maintenance for engagements: worktree isolation and merge review, report branches, refresh the architecture document, remove OrgAI files from the folder, forget an engagement, clear recorded knowledge or delete the project.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.maintenance }],
+    settings: ['project.isolateWriters', 'project.reviewMerges'],
     testIds: ['knowledge-clear', 'forget-confirm', 'maintenance-notice']
   },
 
@@ -1488,13 +1512,13 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
   },
   isolateWriters: {
     summary: 'Run file-editing reports in their own git worktrees and merge them back.',
-    surface: 'project-settings-permissions',
+    surface: 'project-settings-maintenance',
     control: 'user',
     proposable: true
   },
   reviewMerges: {
     summary: 'Pause to review each worktree\'s diff before it merges.',
-    surface: 'project-settings-permissions',
+    surface: 'project-settings-maintenance',
     control: 'user',
     proposable: true
   },
@@ -1516,19 +1540,19 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
   },
   autoContinue: {
     summary: 'Keep going until the plan is complete.',
-    surface: 'project-settings-permissions',
+    surface: 'project-settings-runs',
     control: 'user',
     proposable: true
   },
   maxAutoContinues: {
     summary: 'The most automatic continues per run.',
-    surface: 'project-settings-permissions',
+    surface: 'project-settings-runs',
     control: 'user',
     proposable: true
   },
   runMessaging: {
     summary: 'Let this project\'s runs message other runs; on for code projects, off for engagements unless set.',
-    surface: 'project-settings-permissions',
+    surface: 'project-settings-runs',
     control: 'user'
   },
   knowledgeAutoContext: {

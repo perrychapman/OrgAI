@@ -396,6 +396,26 @@ Skills (#11), Team assistant, Chat / MCP / Skill assistants, Chat asks, self-kno
   names as dynamic tools, atlas summaries that rest on CLAUDE.md rather than the components. Six proposable app
   fields (defaultMaxBudgetUsd, defaultKeepRuns, defaultIsolateWriters, opusGuardThreshold, defaultAutoContinue,
   defaultMaxAutoContinues) have no screen (atlas surface 'none'). `propose_org_change` from Chat was left out.
+- 2026-12-11, project settings have six panes (app redesign A8, `docs/design/app-design-system/pages/ProjectSettings.md`):
+  `PROJECT_SETTINGS_PANES` in `src/shared/view/atlas.ts` is `general` (Basics), `models`, `permissions`, `limits`
+  (Spending limits), `runs`, `maintenance` (Branches / Maintenance). Section ids are unchanged; `connection`
+  (`settings-section-connection`) now resolves to `models` and `teamAssistant` (`settings-section-team-assistant`) to
+  `runs` (it was `general` and `permissions` > Advanced). `PROJECT_ADVANCED_SECTIONS` is deleted. `normalizeProjectPane`
+  maps stored legacy pane ids (`agents` to `permissions`, `connection` to `models`, `tools` to `general`), accepts a section
+  id as a pane (resolves it through `projectPaneForSection`) and ignores prototype keys (`constructor`, `__proto__`).
+  Two new surfaces, `project-settings-models` and `project-settings-runs`; every old surface id stays (the Connection and
+  Team assistant surfaces now sit under Models and Runs in their path); the setting docs for `runMessaging`,
+  `autoContinue`, `maxAutoContinues` point at Runs and for `isolateWriters`, `reviewMerges` at Branches (they were
+  already there in the code). Renderer, smallest change so today's UI keeps working until F8 and P15 rebuild it: the
+  menu lists six panes, the Models pane holds the model-change notices and `ProjectConnection`, the Runs pane holds the
+  old Permissions > Advanced "Runs" rows (`RunsSection.tsx`, which focuses the Team assistant select for the Team tab link),
+  the Permissions pane lost its Advanced disclosure. Not moved yet (P15): the Role models list, run staffing, the
+  subagent and agents-per-run caps, Runs to keep and Ask before a stronger model still sit in Spending limits >
+  Advanced, and the atlas still points their docs at Spending limits. Checked by `atlas.test.ts` (pane list, section to pane,
+  legacy and section ids, prototype keys, surface paths, docs), `settingsTarget.test.ts`, `appNavigate.test.ts`,
+  `e2e/self-help.mjs` (pushed `open_in_app` to Connection, Team assistant and Models lands on the Models and Runs tabs),
+  and the `e2e/permissions`, `project-connection`, `runs`, `connections`, `multi-provider` selectors; mock only, nothing
+  looked at by eye.
 
 ## Renderer
 

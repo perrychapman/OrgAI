@@ -139,6 +139,29 @@ async function pushedNavigation(tag, project) {
   await page.locator('[data-testid=app-navigate-banner]').getByRole('button', { name: 'Dismiss notice' }).click()
 }
 
+/**
+ * Six-pane project settings (app redesign A8): the open_in_app places for the Connection and Team assistant sections
+ * (and the Models pane) land on the Models and Runs panes. Main's push is simulated; needs a Chat run on screen.
+ */
+async function projectPaneNavigation(tag, project) {
+  const runId = await page.locator('.run-tab-wrap[data-run]').first().getAttribute('data-run').catch(() => null)
+  check(!!runId && !!project, `a Chat run is on screen to ask about project panes ${tag}`)
+  if (!runId || !project) return
+  for (const [surfaceId, pane, crumb, anchor] of [
+    ['project-settings-connection', 'Models', 'Models › Connection', '#settings-section-connection'],
+    ['project-settings-team-assistant', 'Runs', 'Runs › Team assistant', '[data-testid=team-assistant-select]'],
+    ['project-settings-models', 'Models', 'Models', '#settings-section-connection']
+  ]) {
+    await sleep(2100)
+    await pushNavigate({ surfaceId, projectId: project.id, runId, agentLabel: 'Assistant' })
+    await page.waitForFunction((c) => document.querySelector('[data-testid=app-navigate-text]')?.textContent?.includes(c), crumb, { timeout: t(10_000) }).catch(() => {})
+    const said = await text('[data-testid=app-navigate-text]')
+    check(said === `Assistant opened ${NAME} › Settings › ${crumb} for you.`, `${surfaceId} names its new place ${tag}`, said)
+    check((await page.getByRole('tab', { name: pane, exact: true }).getAttribute('aria-selected')) === 'true', `${surfaceId} opens the ${pane} pane ${tag}`)
+    check(await visible(anchor), `${surfaceId} shows its section on the ${pane} pane ${tag}`)
+  }
+}
+
 try {
   // Is the runtime side (the mock markers) in this build? The mock answers app_reference only once it is.
   const runtimeReady = await page.evaluate(async () => {
@@ -264,6 +287,7 @@ try {
     check(!(await visible('[data-testid=app-navigate-banner]')), `Dismiss removes the banner ${tag}`)
     await page.locator('[data-testid=nav-assistant][data-id=quick]').click()
     check(await waitText('The theme is already light.'), `with nothing to change the assistant says so ${tag}`)
+    await projectPaneNavigation(tag, project)
 
     // ---- [mock:self-config-project]: a $5 cap on the first project ----
     await menu('new-chat')

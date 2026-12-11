@@ -36,7 +36,7 @@ export const SETTINGS_COPY = {
     description: 'Writers work in their own git copy.',
     more: 'A finished report’s changes are committed and merged into the main checkout. Conflicts go back to the orchestrator. Needs git.'
   },
-  /** Legacy row only (Permissions > Advanced, shown while autoContinue is false); see config-review spec 4.2. */
+  /** Legacy row only (Runs pane, shown while autoContinue is false); see config-review spec 4.2. */
   autoContinue: {
     label: 'Keep going until the plan is complete',
     description: 'Re-prompts when plan steps remain.',
@@ -118,14 +118,14 @@ export const PERMISSION_MODE_SHORT: Record<PermissionMode, string> = {
   bypassPermissions: 'Bypass all prompts'
 }
 
-/** Team assistant select (Permissions > Advanced): option labels and the selected option's description. */
+/** Team assistant select (Runs pane): option labels and the selected option's description. */
 export const TEAM_ASSISTANT_COPY = {
   off: { label: 'Off', description: 'Never looks for missing tools or skills.' },
   free: { label: 'Free checks', description: 'Checks your runs without the model.' },
   ai: { label: 'AI suggestions', description: 'Also asks the model; sends the names of found tools and skills.' }
 } as const
 
-/** Worktree isolation row description by its automatic state (Permissions > Advanced). */
+/** Worktree isolation row description by its automatic state (Branches pane). */
 export const ISOLATE_WRITERS_STATE = {
   auto: 'Automatic: git repository found.',
   noGit: 'Off: not a git repository.',

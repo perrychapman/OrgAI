@@ -27,8 +27,10 @@ export const APP_MENU_PANES: readonly SettingsMenuPane[] = [
 export function projectMenuPanes(engagement: boolean): SettingsMenuPane[] {
   return [
     { id: 'general', label: 'Basics', description: '' },
+    { id: 'models', label: 'Models', description: 'Which provider and models this project’s roles run on.' },
     { id: 'permissions', label: 'Permissions', description: 'When the team asks, and what it may touch.' },
     { id: 'limits', label: 'Spending limits', description: '' },
+    { id: 'runs', label: 'Runs', description: 'How big a run can get and how it keeps going.' },
     engagement
       ? { id: 'maintenance', label: 'Maintenance', description: 'What OrgAI keeps, and how to clear it.' }
       : { id: 'maintenance', label: 'Branches', description: 'How changes reach your code.' }

@@ -534,11 +534,11 @@ try {
     await setAdvanced('project-limits', false)
   }
 
-  // The Limits and Permissions Advanced disclosures stay as the user left them across a reload (the App panes are
-  // checked in connections.mjs), and a closed one stays closed.
+  // The Limits Advanced disclosure stays as the user left it across a reload (the App panes are checked in
+  // connections.mjs), and a closed one stays closed.
   {
-    for (const pane of ['project-limits', 'project-permissions']) {
-      const name = pane === 'project-limits' ? 'Spending limits' : 'Permissions'
+    for (const pane of ['project-limits']) {
+      const name = 'Spending limits'
       await paneTab(name)
       await setAdvanced(pane, true)
       await sleep(300)
@@ -680,7 +680,7 @@ try {
     }
   }
 
-  // N6: the Team tab reaches the Team assistant select in one click (Permissions > Advanced, select focused).
+  // N6: the Team tab reaches the Team assistant select in one click (Runs pane, select focused).
   {
     await projectTab(page, 'Team').click()
     const gear = page.locator('[data-testid=team-assistant-settings]')
@@ -689,12 +689,11 @@ try {
     await gear.click()
     await page.locator('[data-testid=team-assistant-select]').waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     await sleep(500)
-    check((await page.getByRole('tab', { name: 'Permissions', exact: true }).getAttribute('aria-selected')) === 'true', 'Team assistant settings opens the Permissions pane')
-    check(await page.evaluate(() => document.querySelector('details[data-testid=settings-advanced][data-pane="project-permissions"]')?.open === true), 'Team assistant settings opens Permissions Advanced')
+    check((await page.getByRole('tab', { name: 'Runs', exact: true }).getAttribute('aria-selected')) === 'true', 'Team assistant settings opens the Runs pane')
+    check(await page.evaluate(() => document.querySelector('details[data-testid=settings-advanced][data-pane="project-permissions"]') === null), 'the Permissions pane has no Advanced disclosure any more')
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-assistant-select'), 'Team assistant settings focuses the Team assistant select')
     const teamShift = await windowShift(page)
     check(teamShift.ok, 'Team assistant settings leaves the window unshifted', JSON.stringify(teamShift))
-    await setAdvanced('project-permissions', false)
   }
 
   // (4) metered project: no five-hour or weekly text, Advanced open or closed. The connection is restored afterwards.
@@ -733,12 +732,13 @@ try {
   await setTheme('dark')
   await setSize(1600, 1000)
 
-  // Advanced behaviours on the Permissions pane: name, Enter and Space, focus ring, open state across a reload.
-  await paneTab('Permissions')
-  await setAdvanced('project-permissions', false)
-  const sum = page.locator('details[data-testid=settings-advanced][data-pane=project-permissions] > summary')
+  // Advanced behaviours on the Spending limits pane (the Permissions pane has none since the six-pane layout): name,
+  // Enter and Space, focus ring, open state across a reload.
+  await paneTab('Spending limits')
+  await setAdvanced('project-limits', false)
+  const sum = page.locator('details[data-testid=settings-advanced][data-pane=project-limits] > summary')
   check((await sum.innerText()).trim() === 'Advanced settings' && !(await sum.getAttribute('aria-label')), 'the Advanced summary reads "Advanced settings" with no aria-label override')
-  const adv = page.locator('details[data-testid=settings-advanced][data-pane=project-permissions]')
+  const adv = page.locator('details[data-testid=settings-advanced][data-pane=project-limits]')
   await sum.focus()
   await page.keyboard.press('Enter')
   check(await adv.evaluate((el) => el.open), 'Enter opens Advanced settings')
@@ -751,14 +751,17 @@ try {
   check(ring.focus && ring.style !== 'none' && parseFloat(ring.width) > 0, 'the Advanced summary shows a focus ring when keyboard focused', JSON.stringify(ring))
   await page.keyboard.press('Enter')
   check(await adv.evaluate((el) => el.open), 'Advanced reopens before the reload')
-  check(await page.getByRole('switch', { name: 'Let runs message each other' }).isVisible(), 'the Runs rows are visible in the open Advanced settings')
   // The details toggle event stores the state asynchronously: wait for the stored value before reloading (slow CI runners).
-  await page.waitForFunction(() => localStorage.getItem('orgai.settingsAdvanced.project-permissions') === '1', null, { timeout: 5_000 }).catch(() => {})
+  await page.waitForFunction(() => localStorage.getItem('orgai.settingsAdvanced.project-limits') === '1', null, { timeout: 5_000 }).catch(() => {})
   await reloadToSettings()
-  await paneTab('Permissions')
+  await paneTab('Spending limits')
   await adv.waitFor({ timeout: 10_000 })
   check(await adv.evaluate((el) => el.open), 'the open Advanced state survives a reload')
-  await setAdvanced('project-permissions', false)
+  await setAdvanced('project-limits', false)
+  // The Runs rows are on their own pane, open at rest.
+  await paneTab('Runs')
+  check(await page.getByRole('switch', { name: 'Let runs message each other' }).isVisible(), 'the Runs rows are visible on the Runs pane')
+  await paneTab('Permissions')
 
   // Summary counts after the earlier steps: no folders or rules are left, so the row reads None yet.
   check(/None yet/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary reads None yet after every folder and rule was removed')
@@ -780,11 +783,9 @@ try {
   log('project connection switch to openai:', toOpenAi)
   if (toOpenAi === 'openai') await reloadToSettings()
   await paneTab('Permissions')
-  await setAdvanced('project-permissions', true)
   await page.locator('[data-testid=permissions-summary-toggle]').click()
   const paneText = await page.locator('[role=tabpanel]').innerText()
   check(!/Claude/.test(paneText), `no "Claude" in the Permissions pane text (project on ${toOpenAi === 'openai' ? 'OpenAI' : 'the default connection; the mock could not switch to OpenAI'})`, (paneText.match(/.{0,40}Claude.{0,40}/) ?? [''])[0])
-  await setAdvanced('project-permissions', false)
   if (toOpenAi === 'openai') {
     await page.evaluate(async (name) => {
       const p = (await window.orgai.projects.list()).find((x) => x.name === name)

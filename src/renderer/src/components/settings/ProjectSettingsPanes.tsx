@@ -13,6 +13,7 @@ import { GeneralSection } from './GeneralSection'
 import { LimitsSection } from './LimitsSection'
 import { MaintenanceSection } from './MaintenanceSection'
 import { PermissionsSection } from './PermissionsSection'
+import { RunsSection } from './RunsSection'
 import { WorkCopiesSection } from './WorkCopiesSection'
 import { BranchRulesSection } from './BranchRulesSection'
 
@@ -59,12 +60,17 @@ export function ProjectSettingsPanes({ project, pane }: { project: Project; pane
           <GeneralSection project={project} patch={patch} />
           {engagement && <EngagementPlanSection project={project} />}
           {engagement && <ContextNotesSection project={project} />}
+        </>
+      )}
+      {pane === 'models' && (
+        <>
           <RemapNotices projectId={project.id} />
           <ProjectConnection project={project} />
         </>
       )}
       {pane === 'permissions' && <PermissionsSection project={project} patch={patch} />}
       {pane === 'limits' && <LimitsSection project={project} patch={patch} />}
+      {pane === 'runs' && <RunsSection project={project} patch={patch} />}
       {pane === 'maintenance' && (
         <>
           <WorkCopiesSection project={project} patch={patch} />
