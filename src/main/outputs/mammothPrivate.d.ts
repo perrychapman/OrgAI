@@ -1,4 +1,4 @@
-// Private mammoth modules the docx preview uses to learn which parts mammoth will read (pinned to mammoth 1.13.0, see preview.ts).
+// Private mammoth modules the docx preview uses to learn which parts mammoth will read (pinned to mammoth 1.13.1, see preview.ts).
 declare module 'mammoth/lib/docx/docx-reader.js' {
   export function _findPartPaths(zipfile: unknown): PromiseLike<Record<string, string>>
 }

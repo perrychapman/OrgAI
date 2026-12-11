@@ -256,7 +256,7 @@ export function isImagePart(name: string, folder: string): boolean {
   return /^[a-zA-Z0-9]+\.[a-zA-Z0-9]{3,4}$/.test(n.slice(folder.length))
 }
 
-// mammoth's own part lookup is private API (pinned: package.json has mammoth 1.13.0 exactly, and previewBounds.test.ts asserts
+// mammoth's own part lookup is private API (pinned: package.json has mammoth 1.13.1 exactly, and previewBounds.test.ts asserts
 // _findPartPaths exists and answers these keys, so an upgrade fails loudly). It is the one place that knows which parts mammoth reads.
 const PART_KEYS = ['mainDocument', 'comments', 'endnotes', 'footnotes', 'numbering', 'styles'] as const
 const NOT_WORD = 'its parts are not laid out like a Word document'
