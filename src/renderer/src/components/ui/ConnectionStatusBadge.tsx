@@ -1,21 +1,20 @@
 import type { ReactElement } from 'react'
-import { CircleAlert, CircleCheck, CircleDashed, Loader } from 'lucide-react'
 import type { ConnectionStatus } from '@shared/types'
-import { Badge, type BadgeTone } from './Badge'
+import { Status, type StatusState } from './Status'
 
-const MAP: Record<ConnectionStatus['state'], { tone: BadgeTone; label: string; icon: typeof Loader }> = {
-  disconnected: { tone: 'neutral', label: 'Not connected', icon: CircleDashed },
-  connecting: { tone: 'info', label: 'Connecting', icon: Loader },
-  connected: { tone: 'success', label: 'Connected', icon: CircleCheck },
-  error: { tone: 'danger', label: 'Error', icon: CircleAlert }
+export const CONNECTION_STATUS: Record<ConnectionStatus['state'], { state: StatusState; label: string }> = {
+  disconnected: { state: 'idle', label: 'Not connected' },
+  connecting: { state: 'working', label: 'Connecting' },
+  connected: { state: 'done', label: 'Connected' },
+  error: { state: 'failed', label: 'Error' }
 }
 
-/** Status label for a connection: icon plus words, never color alone. */
+/** Status label for a connection: dot plus words, never color alone. A thin wrapper on Status. */
 export function ConnectionStatusBadge({ state, testId }: { state: ConnectionStatus['state']; testId?: string }): ReactElement {
-  const m = MAP[state]
+  const m = CONNECTION_STATUS[state]
   return (
-    <Badge tone={m.tone} icon={m.icon} spin={state === 'connecting'} testId={testId}>
+    <Status state={m.state} testId={testId}>
       {m.label}
-    </Badge>
+    </Status>
   )
 }

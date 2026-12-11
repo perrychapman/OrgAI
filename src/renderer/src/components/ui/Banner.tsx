@@ -9,6 +9,11 @@ export type BannerTone = 'info' | 'success' | 'warning' | 'danger' | 'neutral'
 
 const TONE_ICON = { info: Info, success: CircleCheck, warning: TriangleAlert, danger: CircleAlert, neutral: Info }
 
+/** Class names of a banner. */
+export function bannerClass(tone: BannerTone, variant?: 'notice'): string {
+  return `banner tone-${tone}${variant === 'notice' ? ' is-notice' : ''}`
+}
+
 /** In-flow notice. Never floats; place it at the top of the region it talks about. */
 export function Banner({
   tone = 'info',
@@ -18,8 +23,11 @@ export function Banner({
   onDismiss,
   label,
   live,
+  variant,
   testId
 }: {
+  /** `notice`: one quiet 32 px line for a fact the page keeps showing; tones and live rules are unchanged. */
+  variant?: 'notice'
   /**
    * Optional override of the announcement: 'polite' makes even a danger banner a status (not an alert); 'off' drops the
    * live role (use it, or `label`, when the same notice is mounted again and must not be read out again). Default as before.
@@ -36,7 +44,7 @@ export function Banner({
 }): ReactElement {
   return (
     <div
-      className={`banner tone-${tone}`}
+      className={bannerClass(tone, variant)}
       role={label ? 'region' : live === 'off' ? undefined : live === 'polite' ? 'status' : tone === 'danger' ? 'alert' : 'status'}
       aria-label={label}
       data-testid={testId}
