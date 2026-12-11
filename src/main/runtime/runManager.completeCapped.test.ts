@@ -32,7 +32,7 @@ const CATALOG: ProviderModel[] = [model('claude-sonnet-4-5'), model('mystery-mod
 type Usage = Parameters<NonNullable<CompletionInput['onUsage']>>[0]
 
 /** `usage`: what the fake adapter reports through onUsage (nothing when undefined). `fail`: the call throws it. */
-function rig(adapterId: ProviderId, behave: { usage?: Usage; fail?: Error; text?: string } = {}, extra: RunManagerOptions = {}) {
+function rig(adapterId: ProviderId, behave: { usage?: Usage; fail?: Error; failAfterUsage?: Error; text?: string } = {}, extra: RunManagerOptions = {}) {
   const calls: CompletionInput[] = []
   const adapter: RuntimeAdapter = {
     id: adapterId,
@@ -40,6 +40,7 @@ function rig(adapterId: ProviderId, behave: { usage?: Usage; fail?: Error; text?
       calls.push(input)
       if (behave.fail) throw behave.fail
       if (behave.usage) input.onUsage?.(behave.usage)
+      if (behave.failAfterUsage) throw behave.failAfterUsage
       return behave.text ?? 'answer'
     },
     start: async () => {
@@ -183,6 +184,37 @@ describe('completeCapped cost', () => {
     await r.m.completeCapped(proj, { ...INPUT, onUsage, signal })
     expect(onUsage).toHaveBeenCalledOnce()
     expect(r.calls[0]).toMatchObject({ kind: 'schedule-draft', model: 'claude-sonnet-4-5', signal, cwd: proj.path })
+  })
+})
+
+describe('completeCapped spend counts toward the caps (F5 A3 / A5 review)', () => {
+  it('adds each priced draft to the daily total until the cap refuses the next one', async () => {
+    const proj = team('claude-sonnet-4-5', { maxDailyUsd: 1 })
+    const r = rig('claude', { usage: { tokens: tokens(1, 1), costUsd: 0.6, model: 'claude-sonnet-4-5' } }, { resolveProject: () => proj })
+    await r.m.completeCapped(proj, INPUT)
+    expect(r.m.helperSpendOf(proj.id)).toEqual([{ at: expect.any(Number), usd: 0.6 }])
+    await r.m.completeCapped(proj, INPUT)
+    // 1.2 spent against a $1 daily cap: the third draft is refused before the adapter is called.
+    await expect(r.m.completeCapped(proj, INPUT)).rejects.toThrow(/daily spending limit of \$1/)
+    expect(r.calls).toHaveLength(2)
+  })
+
+  it('counts a call that failed after the provider reported usage', async () => {
+    const proj = team('claude-sonnet-4-5', { maxDailyUsd: 1 })
+    const r = rig('claude', { usage: { tokens: tokens(1, 1), costUsd: 0.4 }, failAfterUsage: new Error('stream cut') }, { resolveProject: () => proj })
+    await expect(r.m.completeCapped(proj, INPUT)).rejects.toThrow(/did not answer/)
+    expect(r.m.helperSpendOf(proj.id).map((x) => x.usd)).toEqual([0.4])
+  })
+
+  it('records nothing for Chat or an unknown cost', async () => {
+    const chat = { ...team('claude-sonnet-4-5'), id: QUICK_PROJECT_ID }
+    const r = rig('claude', { usage: { tokens: tokens(1, 1), costUsd: 0.6 } }, { resolveProject: () => chat })
+    await r.m.completeCapped(chat, INPUT)
+    expect(r.m.helperSpendOf(QUICK_PROJECT_ID)).toEqual([])
+    const proj = team('claude-sonnet-4-5', { maxDailyUsd: 1 })
+    const none = rig('claude', {}, { resolveProject: () => proj })
+    await none.m.completeCapped(proj, INPUT)
+    expect(none.m.helperSpendOf(proj.id)).toEqual([])
   })
 })
 

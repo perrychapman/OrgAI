@@ -186,7 +186,7 @@ import { modelHandoff } from './modelHandoff'
 import { defaultEndedBy, execOutcomeFor, execQuiescent } from './execSettle'
 import { delegationPreflight, hasValidReceipt, obligationsFor, subtreeFailed } from './delegation'
 import { DelegationLedger } from './delegationLedger'
-import { projectSpend } from './projectSpend'
+import { periodBounds, projectSpend, type HelperSpend } from './projectSpend'
 import {
   addBudgetRefusal,
   capPeriods,
@@ -1709,11 +1709,35 @@ export class RunManager {
         }
       })
     } catch (e) {
+      // A call that failed or was stopped after the provider reported usage still spent: count it.
+      this.recordHelperSpend(project.id, quick, this.completionCost(usage, model, choice.connection, connection))
       log.warn(`A ${input.kind} completion failed: ${logText((e as Error)?.message ?? String(e))}`)
       throw new Error(input.signal?.aborted ? 'Stopped.' : 'The model did not answer. Check the model and the connection, then try again.')
     }
     const used = usage?.model || model
-    return { text, ...(used ? { model: used } : {}), costUsd: this.completionCost(usage, model, choice.connection, connection) }
+    const costUsd = this.completionCost(usage, model, choice.connection, connection)
+    this.recordHelperSpend(project.id, quick, costUsd)
+    return { text, ...(used ? { model: used } : {}), costUsd }
+  }
+
+  /**
+   * F5 A3 / A5 review: what completeCapped spent per stored project, so drafts count toward its daily and monthly caps
+   * (spendNow) and the spend the window shows (helperSpendOf). In memory only: lost on restart. Pruned to the current month.
+   */
+  private readonly helperSpend = new Map<string, HelperSpend[]>()
+
+  private recordHelperSpend(projectId: string, quick: boolean, usd: number | null): void {
+    if (quick || isVirtualProjectId(projectId) || usd === null || !Number.isFinite(usd) || usd <= 0) return
+    const now = Date.now()
+    const from = periodBounds(now).monthFrom
+    const kept = (this.helperSpend.get(projectId) ?? []).filter((x) => x.at >= from)
+    kept.push({ at: now, usd })
+    this.helperSpend.set(projectId, kept)
+  }
+
+  /** The priced drafts of a stored project this month (copies), for projectSpend's `extras`. */
+  helperSpendOf(projectId: string): HelperSpend[] {
+    return (this.helperSpend.get(projectId) ?? []).map((x) => ({ ...x }))
   }
 
   /** What a one-shot completion cost, or null when that cannot be known (never 0 for unknown). */
@@ -6831,7 +6855,7 @@ export class RunManager {
   /** The project's spend today and this month, only when it has a cap to compare with (no work otherwise). */
   private spendNow(p: Project | undefined, now: number = Date.now()): ProjectSpend | undefined {
     if (!this.capsOn(p)) return undefined
-    return projectSpend(p, this.spendRuns(p.id), now)
+    return projectSpend(p, this.spendRuns(p.id), now, this.helperSpendOf(p.id))
   }
 
   /**

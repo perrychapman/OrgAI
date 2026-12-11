@@ -186,7 +186,8 @@ export function registerOverhaulIpc(
   handleRead(OVERHAUL_IPC.projectsSpend, (e, projectId: unknown): ProjectSpend => {
     requireWindow(e)
     const project = projectOf(projectId)
-    return projectSpend(project, runs.list(project.id), Date.now())
+    // Priced drafts (F5 A3 / A5) count too, as they do toward the caps (RunManager.spendNow).
+    return projectSpend(project, runs.list(project.id), Date.now(), runs.helperSpendOf(project.id))
   })
 
   // ---- run actions (explicit user actions; RunManager enforces) ----
