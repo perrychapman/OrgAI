@@ -2400,8 +2400,12 @@ export class ClaudeSession implements RuntimeSession {
     if (this.ctx.bridgedChild) throw new PermissionModeRefusal('Only the run root can change the permission mode.')
     if (isSetupLikeRun(this.ctx.run.kind)) throw new PermissionModeRefusal('This run keeps its own permission mode.')
     if (this.ending || this.abort.signal.aborted || !this.q) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
+    // A restarted query that died before its init (run() marks it in deadQueries before it awaits recoverRestart, and
+    // this.q points at it until the recovered query starts): the recovery build is a restart under way, never a query to
+    // send the change to (A2 review M1). The recovered query builds from ctx.project, which RunManager narrows first.
+    if (this.deadQueries.has(this.q)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
     // A live effort change's rebuilt query waits for the next message (review M-1): a narrowing is taken below; a build
-    // under way (this.restarting) is a real restart.
+    // under way (this.restarting, or a recovery above) is a real restart.
     const effortWindow = !this.restarting && this.inEffortRebuildWindow()
     if (!effortWindow && (!this.queryInitSeen || this.restarting || this.nextQuery)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
     if (this.pendingMode) throw new PermissionModeRefusal('A permission mode change is already in progress. Try again in a moment.')
@@ -2450,7 +2454,9 @@ export class ClaudeSession implements RuntimeSession {
       }
       // The query changed under the await (a restart): the change reached a query that is gone (review L2).
       if (this.ending || this.abort.signal.aborted) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
-      if (this.q !== q || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
+      // Also when the query died before its init while the change was in flight (A2 review M1): the recovery builds a new
+      // one from ctx.project; the answer came from a query that is gone.
+      if (this.q !== q || this.restarting || this.nextQuery || this.deadQueries.has(q)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
       const refused = this.trackModeAnswer(answer, mode)
       // An allow-once answer was given under the old mode: it does not carry over.
       this.onceAllowances.clear()

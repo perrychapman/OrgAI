@@ -1058,15 +1058,22 @@ is unverified.
   message), a second effort change, a model switch and a permission mode change that would ask less are refused with the
   fixed sentence `EFFORT_WAITS_FOR_NEXT_MESSAGE` ("The new effort takes effect with the next message. Try this change again
   after that message."); the effort refusal is typed (`EffortChangeRefusal`, permissionModeRefusal.ts) and
-  `RunManager.setEffort` shows it as written (the one provider-neutral change). A permission mode change that asks no less
+  `RunManager.setEffort` shows it after the same control-character strip and 300-character bound a
+  `PermissionModeRefusal` gets (an empty result falls back to the fixed sentence). A permission mode change that asks no less
   than every mode the waiting query may run under is taken: written into the committed query's `Options.permissionMode`
   before it starts, or sent with `Query.setPermissionMode` to the started query before its init (that the CLI applies a
   control request before the first message is unverified live). A build under way still answers "starting or
-  restarting". Tests (fake query): `claude.test.ts` "setEffort (F5 A2, review M1) ...", "setEffort refuses ...", "a failing
+  restarting": the effort rebuild's own build (`restarting`) and, since the A2 follow-up review M1, the recovery build
+  after a rebuilt query died before its init (`this.q` is then in `deadQueries` until the recovered query starts; the
+  guard is checked before the call and again after its answer, so a change in flight when the query dies is not reported
+  as applied). The recovered query builds `permissionMode` from `ctx.project` (narrowed by RunManager before the session
+  is asked) and its effort from `liveEffort`. switchModel and setEffort never reach the dead query: `queryInitSeen` is
+  false in that gap. Tests (fake query): `claude.test.ts` "setEffort (F5 A2, review M1) ...", "setEffort refuses ...", "a failing
   rebuild ...", "a change that lands while the rebuild is being prepared ...", "a card's session folder grant reaches the
   rebuilt query again ...", "... (review L-1)", "... (review L-4)", the "after a live effort change, until the next message
-  (review M-1)" block and the "F5 A2: a live root effort change never reaches a report ..." test;
-  `runManager.effortChoice.test.ts` "a typed refusal ...". Live Claude is unverified.
+  (review M-1)" block (with the four A2 follow-up tests: the dead query is never asked, a change in flight is not
+  applied, a card's accept-edits grant, the retry's mode and effort) and the "F5 A2: a live root effort change never
+  reaches a report ..." test; `runManager.effortChoice.test.ts` "a typed refusal ..." (both). Live Claude is unverified.
 - **Open.** Review L3 (pre-existing pattern shared with switchModel): an effort saved on an ended run while its
   continuation is being created can miss that continuation. CLAUDE.md "UI overhaul runtime" still says 22 channels (not
   edited by this change). A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live

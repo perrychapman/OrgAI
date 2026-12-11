@@ -1202,6 +1202,112 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
       await expect(session.setPermissionMode('plan')).resolves.toBe(true)
       expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
     })
+
+    const STARTING = 'The session is starting or restarting. Try again in a moment.'
+    /** A session whose option builds can be held (buildOptions awaits resolvedMcpServers), idle after one turn. */
+    const gated = async (over: Partial<RuntimeContext> = {}) => {
+      let gate: Promise<void> | undefined
+      let release = (): void => {}
+      const { ctx, session } = start([], {
+        resolvedMcpServers: async () => {
+          if (gate) await gate
+          return []
+        },
+        ...over
+      })
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      await idleAfterTurn(session, sdk.queries[0]!)
+      const hold = () => {
+        gate = new Promise((r) => (release = () => { gate = undefined; r() }))
+      }
+      return { ctx, session, hold, release: () => release() }
+    }
+    const logged = (ctx: { events: RunEvent[] }, text: string) => ctx.events.some((e) => e.type === 'log' && e.message.includes(text))
+
+    it('A2 review M1: a rebuilt query that died before its init is never asked while its recovery is built; the change is refused', async () => {
+      const { ctx, session, hold, release } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      // The recovery's build is held: the session sits in the gap where this.q is the dead query.
+      hold()
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(logged(ctx, 'The resumed session failed to start')).toBe(true))
+      expect((session as unknown as Window).nextQuery).toBeUndefined()
+      // A narrowing, which the effort window would otherwise send to the started query: refused, the dead query not asked.
+      const narrow = await session.setPermissionMode('plan').catch((e: unknown) => e)
+      expect(narrow).toBeInstanceOf(PermissionModeRefusal)
+      expect((narrow as Error).message).toBe(STARTING)
+      // A model switch and an effort change never reach it either.
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow()
+      await expect(session.setEffort('low')).rejects.toThrow()
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      expect(q2.setModel).not.toHaveBeenCalled()
+      release()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+      // The recovered query starts in the run's own mode with the new effort.
+      expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'default' })
+    })
+
+    it('A2 review M1: a change in flight when the started query dies before its init is not reported as applied', async () => {
+      const { ctx, session, hold, release } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      let answer!: () => void
+      q2.setPermissionMode.mockImplementationOnce(() => new Promise<void>((r) => (answer = r)))
+      const change = session.setPermissionMode('plan')
+      await vi.waitFor(() => expect(q2.setPermissionMode).toHaveBeenCalledWith('plan'))
+      // The query dies while the change is in flight; its recovery is still being built when the answer comes.
+      hold()
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(logged(ctx, 'The resumed session failed to start')).toBe(true))
+      answer()
+      const out = await change.catch((e: unknown) => e)
+      expect(out).toBeInstanceOf(PermissionModeRefusal)
+      expect((out as Error).message).toBe(STARTING)
+      release()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    })
+
+    it("a card's accept-edits grant is part of the comparison: setPermissionMode('acceptEdits') in the window is refused", async () => {
+      const { session } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      type Scoped = {
+        suggestOptions(t: string): unknown
+        allowWithScope(d: unknown, s: unknown[], i: Record<string, unknown>, t: string, o: unknown): unknown
+        acceptEditsGranted: boolean
+      }
+      const s = session as unknown as Scoped
+      s.allowWithScope({ behavior: 'allow', scope: 'session' }, [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], {}, 'Edit', s.suggestOptions('Edit'))
+      expect(s.acceptEditsGranted).toBe(true)
+      const out = await session.setPermissionMode('acceptEdits').catch((e: unknown) => e)
+      expect(out).toBeInstanceOf(PermissionModeRefusal)
+      expect((out as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // Nothing changed: the grant is still counted.
+      expect(s.acceptEditsGranted).toBe(true)
+    })
+
+    it('a narrowing taken before the rebuilt query failed to start is what the retry starts with, at the new effort', async () => {
+      const { ctx, session } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      // RunManager narrows ctx.project before it asks the session (review L3), then the started query takes the change.
+      ctx.project = { ...ctx.project, permissionMode: 'plan' }
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+      expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'plan' })
+    })
   })
   const preToolUse = (q: Fake) => q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>
   const call = (tool: string, agent?: { id: string; type: string }) => ({

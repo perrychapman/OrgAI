@@ -306,6 +306,28 @@ describe('F5 A2: runs:setEffort (RunManager.setEffort)', () => {
     await r.m.stopAll()
   })
 
+  it('a typed refusal is cleaned and bounded like a PermissionModeRefusal: control characters go, at most 300 characters', async () => {
+    const r = rig()
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    const session = r.started[0].session as { setEffort: unknown }
+    session.setEffort = vi.fn(async () => {
+      throw new EffortChangeRefusal(`Wait\u0007 for\u001b[31m the\n\nnext\u009b message. ${'x'.repeat(400)}`)
+    })
+    const out = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(out.applied).toBe(false)
+    expect(out.reason).toBe(`Wait for [31m the next message. ${'x'.repeat(400)}`.slice(0, 300))
+    expect(out.reason).toHaveLength(300)
+    expect(out.reason).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/)
+    // Only control characters and spaces: nothing is left, so the fixed sentence is shown.
+    session.setEffort = vi.fn(async () => {
+      throw new EffortChangeRefusal('\u0001\u0002 \n')
+    })
+    const blank = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(blank.reason).toBe('The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.')
+    expect(rootOf(ctx).effort).toBe('low')
+    await r.m.stopAll()
+  })
+
   it('serializes per run: a second change while one waits on the session is refused', async () => {
     const r = rig()
     const { run } = await liveIdle(r)
