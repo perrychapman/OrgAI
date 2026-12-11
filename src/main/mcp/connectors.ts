@@ -29,7 +29,18 @@ export function connectorOf(entry: ConnectorRef | undefined, custom?: CustomConn
   }
   const def = connectorById(entry.connectorId)
   if (!def) return undefined
-  return { def, variant: connectorVariant(def, entry.connectorVariant) }
+  if (entry.connectorVariant === undefined) return { def, variant: connectorVariant(def) }
+  // A named variant the preset does not have (e.g. 'signin-full' while no client id is configured) never falls back to
+  // the default one: that would show read-only access for an entry that may hold a full-access sign-in token.
+  const variant = def.variants.find((v) => v.id === entry.connectorVariant)
+  return variant ? { def, variant } : undefined
+}
+
+/** True for a curated entry that names a variant its preset does not have (it is not served a stored token). */
+export function curatedVariantMissing(entry: ConnectorRef | undefined): boolean {
+  if (!entry?.connectorId || entry.connectorCustom === true || entry.connectorVariant === undefined) return false
+  const def = connectorById(entry.connectorId)
+  return !!def && !def.variants.some((v) => v.id === entry.connectorVariant)
 }
 
 /** The OAuth preset for runAuthorization / refreshTokens; undefined for token and no-auth connectors and ordinary entries. */

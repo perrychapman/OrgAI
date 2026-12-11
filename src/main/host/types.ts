@@ -80,6 +80,11 @@ export interface DesktopHooks {
    * the sign-in. Absent = the desktop cannot show a code and device sign-ins are refused.
    */
   deviceSignIn?(senderId: number, update: McpDeviceSignInUpdate): void
+  /**
+   * Call `cancel` once when that window is destroyed or its main frame navigates or reloads (the code on screen is
+   * gone). Returns a function that removes the listeners; the sign-in calls it when it settles.
+   */
+  watchDeviceSignIn?(senderId: number, cancel: () => void): () => void
 }
 
 /** host.status / host.stop, served by whoever owns the host lifecycle (bootstrap). */

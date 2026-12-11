@@ -1006,6 +1006,18 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
     `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.
     Checked by `serviceDeviceSignIn.test.ts`; no e2e drives it yet.
+  - Security review Low fixes (2026-12-10), each checked by a unit test with a fake fetch and sink, no network:
+    - L1: the preset's `verificationPath` ('/login/device') must match exactly, with no query or trailing slash, else
+      'badVerificationHost' (`deviceFlow.test.ts`; `connectors.test.ts` checks the preset field).
+    - L2: a token `expires_in` that is not a finite positive number up to 10 years means no expiry, and any other
+      error on the device path shows the fixed 'badResponse' sentence (`deviceFlow.test.ts`, `serviceDeviceSignIn.test.ts`).
+    - L3: `DesktopHooks.watchDeviceSignIn` (index.ts: webContents 'destroyed' and main-frame navigation) cancels the
+      pending sign-in through `McpAuthorizeOptions.watchSink`, removed at settle (`serviceDeviceSignIn.test.ts`, fake
+      sink; the Electron listeners themselves are unverified).
+    - L4: a curated entry naming a variant its preset lacks resolves to no connector, gets no stored token on resolve and
+      can still be removed (`connectors.test.ts`, `serviceDeviceSignIn.test.ts`).
+    - L5: both device refusals (client id or secret entered, no surface) run before the older sign-in is superseded;
+      'surfaceRefused' is not remembered (`serviceDeviceSignIn.test.ts`).
   - Unverified (no OrgAI app exists yet, nothing was tried live): GitHub's endpoints, field names, error codes,
     slow_down rule and expiry come from GitHub's docs as remembered when this was written; the answer for an unknown
     client id (read as badClientId on 401 / 404); the scopes the MCP server needs (undocumented; repo, read:org,

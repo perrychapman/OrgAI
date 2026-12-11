@@ -1395,7 +1395,7 @@ function registerMcpIpc(
   /** ProjectStore's rename bookkeeping (renamedSlugGrants); optional so fakes without it keep working. */
   projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>,
   /** The desktop shell's hooks; deviceSignIn sends a device sign-in's code to the calling window. */
-  desktop?: Pick<DesktopHooks, 'deviceSignIn'>
+  desktop?: Pick<DesktopHooks, 'deviceSignIn' | 'watchDeviceSignIn'>
 ): void {
   handle(IPC.mcpList, (_e, projectId: string): McpServerInfo[] => mcp.list(projectId))
   /** Attach liveRuns (the user's own surfaces only, non-empty only) to an MCP mutation result. */
@@ -1495,7 +1495,13 @@ function registerMcpIpc(
     if (ctx.surface === 'desktop') {
       const senderId = ctx.senderId
       const send = desktop?.deviceSignIn
-      return mcp.authorize(input, send && typeof senderId === 'number' ? { onDeviceCode: (u) => send(senderId, u) } : {})
+      const watch = desktop?.watchDeviceSignIn
+      return mcp.authorize(
+        input,
+        send && typeof senderId === 'number'
+          ? { onDeviceCode: (u) => send(senderId, u), ...(watch ? { watchSink: (cancel: () => void) => watch(senderId, cancel) } : {}) }
+          : {}
+      )
     }
     return mcp.authorize(input, { announceDevice: true })
   })

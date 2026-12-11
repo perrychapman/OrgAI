@@ -336,6 +336,73 @@ describe('device sign-in through McpService.authorize', () => {
   })
 })
 
+describe('device sign-in review fixes (Low findings)', () => {
+  it('L3: a window that goes away after the code is shown cancels the pending sign-in; the watch is removed when it settles', async () => {
+    const gh = github([{ error: 'authorization_pending' }])
+    const svc = build({ fetch: gh.fetch, sleep: blockingSleep })
+    const id = addGitHub(svc)
+    const shown: McpDeviceSignInUpdate[] = []
+    let gone: (() => void) | undefined
+    const unwatch = vi.fn()
+    const p = svc.authorize({ libraryId: id }, { onDeviceCode: (u) => shown.push(u), watchSink: (cancel) => ((gone = cancel), unwatch) })
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    gone!()
+    expect(await p).toMatchObject({ state: 'error', errorCode: 'cancelled' })
+    expect(unwatch).toHaveBeenCalledTimes(1)
+    expect(secrets.get(mcpLibraryOAuthKey(id, 'accessToken'))).toBeUndefined()
+    // A sign-in that finishes also removes its watch.
+    const ok = build({ fetch: github([{ access_token: TOKEN }]).fetch })
+    const id2 = addGitHub(ok, 'signin-full')
+    const unwatch2 = vi.fn()
+    expect((await ok.authorize({ libraryId: id2 }, { onDeviceCode: () => {}, watchSink: () => unwatch2 })).state).toBe('authorized')
+    expect(unwatch2).toHaveBeenCalledTimes(1)
+  })
+
+  it('L5: a refused call (no surface, or a client id entered) leaves the pending sign-in running and stores no error', async () => {
+    const svc = build({ fetch: github([{ error: 'authorization_pending' }]).fetch, sleep: blockingSleep })
+    const id = addGitHub(svc)
+    const shown: McpDeviceSignInUpdate[] = []
+    const pending = svc.authorize({ libraryId: id }, { onDeviceCode: (u) => shown.push(u) })
+    await vi.waitFor(() => expect(shown).toHaveLength(1))
+    expect(await svc.authorize({ libraryId: id })).toMatchObject({ state: 'error', errorCode: 'surfaceRefused' })
+    expect(await svc.authorize({ libraryId: id, clientId: 'mine' }, { onDeviceCode: () => {} })).toMatchObject({ state: 'error' })
+    expect(svc.activeAuthorizationCount()).toBe(1)
+    expect(svc.authStatus({ libraryId: id }).state).not.toBe('error')
+    svc.cancelAuthorize({ libraryId: id })
+    expect(await pending).toMatchObject({ errorCode: 'cancelled' })
+  })
+
+  it('L4: an entry naming a variant the catalog no longer offers is not read as the default, gets no token, and can be removed', async () => {
+    const svc = build({ fetch: github([{ access_token: TOKEN }]).fetch })
+    const id = addGitHub(svc, 'signin-full')
+    await svc.authorize({ libraryId: id }, { onDeviceCode: () => {} })
+    const pidv = projects.create({ name: 'p', path: join(dir, 'repo'), brief: '' }).id
+    svc.linkLibrary({ projectId: pidv, libraryId: id })
+    const link = (): NonNullable<ReturnType<typeof projects.get>>['mcpServers'] => projects.get(pidv)!.mcpServers
+    expect(svc.resolve(pidv, link()![0]).headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    // The client id is no longer configured: the sign-in variants are gone from the catalog.
+    catalog[ghIndex] = githubConnector('')
+    const info = svc.connectorsList().find((c) => c.connector.id === 'github')!
+    expect(info.variant).toBe('signin-full')
+    expect(svc.authorizeTargetKind({ libraryId: id })).toBe('oauth')
+    expect(svc.resolve(pidv, link()![0]).headers.Authorization).toBeUndefined()
+    expect(() => svc.libraryRemove({ libraryId: id })).not.toThrow()
+    expect(library.get(id)).toBeUndefined()
+  })
+
+  it('L2: a device path failure that is not a DeviceFlowError shows the fixed sentence, never raw text', async () => {
+    const svc = build({ fetch: github([{ access_token: TOKEN }]).fetch })
+    const id = addGitHub(svc)
+    const s = await svc.authorize({ libraryId: id }, { onDeviceCode: () => {}, watchSink: () => { throw new RangeError('Invalid time value') } })
+    // The watch hook failing cancels the sign-in with its fixed sentence.
+    expect(s.error).not.toMatch(/Invalid time value/)
+    const bad = build({ fetch: (async () => { throw new TypeError('raw secret text') }) as unknown as typeof globalThis.fetch })
+    const id2 = addGitHub(bad, 'signin-full')
+    const t = await bad.authorize({ libraryId: id2 }, { onDeviceCode: () => {} })
+    expect(t.error).not.toMatch(/raw secret text/)
+  })
+})
+
 describe('device sign-in under ORGAI_MOCK=1', () => {
   it('parses the outcome list', () => {
     expect(parseMockDeviceOutcomes(undefined)).toEqual([])

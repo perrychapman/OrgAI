@@ -1214,6 +1214,8 @@ export type ConnectorAuth =
       issuer: string
       /** The only host the answered verification_uri may be on (https), e.g. 'github.com'. */
       verificationHost: string
+      /** The only path the verification page may have (no query, no trailing slash), e.g. '/login/device'. */
+      verificationPath: string
     }
   /** A pasted token sent as a secret header (connectors:setToken adds the prefix). */
   | {
