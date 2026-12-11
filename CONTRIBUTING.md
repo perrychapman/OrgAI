@@ -80,7 +80,7 @@ unverified (list what no run confirmed).
   (a nightly run against `dev` starts only once this workflow is on `main`, and GitHub disables schedules on a public
   repo after 60 days of inactivity). Pushes and pull requests to `dev` run no e2e in CI (owner decision 2026-12-10): run the
   e2e scripts of the changed area locally before each push (`node scripts/e2e-select.mjs --base <sha> --head <sha> --run`;
-  anything unmapped or shared runs the full chain). So a `dev` push gets no macOS e2e and no CI e2e until the pull request
+  anything unmapped or shared adds a five-script smoke set; `--full` runs the whole chain, which CI does for the pull request into `main`). So a `dev` push gets no macOS e2e and no CI e2e until the pull request
   into `main`. On `dev` the `pack` and `npm` job steps run only when `scripts/ci-jobs.mjs` finds
   one of their inputs in the same diff (decision 2026-12-10; both always run for `main`, and any doubt runs them). A push to
   `dev` is compared with the last successful push run, so earlier cancelled or red runs are still covered. Pushes that

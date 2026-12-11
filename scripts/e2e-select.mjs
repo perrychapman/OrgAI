@@ -3,7 +3,14 @@
 // main, pushes to main, the nightly run and manual dispatch. `--ci` / ciPlan are no longer used by the check job; ci-jobs.mjs
 // (the plan job) still reads the same E2E_* variables through ciPlan.
 //
-//   node scripts/e2e-select.mjs --base <sha> --head <sha> [--print | --run]
+// Two modes (owner decision 2026-12-11). LOCAL is the default outside CI (no CI=true / GITHUB_ACTIONS and no E2E_* event
+// variables; force it with --local): a shared, hot or unmapped file does NOT select the whole chain, it adds LOCAL_SMOKE
+// (five scripts); every other file still adds its area's scripts; an empty or unreadable diff gives LOCAL_SMOKE with a
+// warning; a package.json change that touches only "scripts" adds just the smoke set. CI mode (--ci, or CI / GITHUB_ACTIONS /
+// E2E_* in the environment) is the strict behaviour: shared, unmapped or unreadable means the whole chain. --full means the
+// whole chain in either mode.
+//
+//   node scripts/e2e-select.mjs --base <sha> --head <sha> [--print | --run] [--local | --ci]
 //   node scripts/e2e-select.mjs --full [--print | --run]
 //
 // --print (the default) prints the decision, --run also runs the chosen scripts in chain order, keeps going after a failure
@@ -13,7 +20,7 @@
 //
 // The script list is read from the e2e:free entry in package.json (the single source of truth). The table below maps a
 // changed path to the scripts that exercise it. Rules are tried in order and the first match wins, so put narrow rules
-// before broad ones. FAIL OPEN: a path no rule matches means the full chain, and so does an empty or unreadable diff.
+// before broad ones. FAIL OPEN in CI mode: a path no rule matches means the full chain, and so does an empty or unreadable diff (local mode: smoke set).
 // When unsure whether a path is narrow, leave it out of the table.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
@@ -24,6 +31,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Added to every `selected` result that touched code: one renderer flow, the run flow and the CLI host. */
 export const SMOKE = ['layout', 'runs', 'cli-readonly']
+
+/**
+ * Local mode only: what a shared, hot or unmapped file contributes instead of the whole chain (the full chain runs in CI
+ * for the PR into main). One script per surface every feature passes through: layout (renderer shell, navigation),
+ * runs (run start, live view, RunManager and mock adapter over IPC), proposals (decision cards, the shared contracts in
+ * src/shared), permissions (permission gate and settings), cli-readonly (the CLI host and the store it reads).
+ */
+export const LOCAL_SMOKE = ['layout', 'runs', 'proposals', 'permissions', 'cli-readonly']
 
 const R = 'src/renderer/src/'
 const C = `${R}components/`
@@ -257,27 +272,55 @@ export function printable(s) {
  * @param {{ changedFiles: string[] | null | undefined, allScripts: string[] }} input
  * @returns {{ mode: 'full' | 'selected', scripts: string[], reasons: string[] }}
  */
-export function selectE2e({ changedFiles, allScripts }) {
+export function selectE2e({ changedFiles, allScripts, mode = 'ci', packageScriptsOnly = false }) {
+  const local = mode === 'local'
   const full = (reason) => ({ mode: 'full', scripts: [...allScripts], reasons: [reason] })
-  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return full('no changed files known (empty or unreadable diff): running everything')
-  if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
-
+  const LOCAL_NOTE = 'local mode: smoke set instead of the full chain; the full chain runs in CI on the PR into main'
   const wanted = new Set()
   const reasons = []
   let code = false
+  /** Local mode: a shared, hot or unmapped file adds the smoke set instead of the whole chain. */
+  const shared = (shown, why, extra) => {
+    for (const s of LOCAL_SMOKE) wanted.add(s)
+    code = true
+    reasons.push(`${shown}: ${why}; ${LOCAL_NOTE}`)
+    if (extra) reasons.push(extra)
+  }
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) {
+    if (!local) return full('no changed files known (empty or unreadable diff): running everything')
+    if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
+    reasons.push('WARNING: the diff could not be read or is empty; local mode runs the smoke set only')
+    reasons.push(`smoke set: ${LOCAL_SMOKE.join(', ')}`)
+    return { mode: 'selected', scripts: allScripts.filter((s) => LOCAL_SMOKE.includes(s)), reasons }
+  }
+  if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
+
   for (const raw of changedFiles) {
     const file = String(raw).replace(/\\/g, '/')
     const shown = printable(file)
     const rule = ruleFor(file)
-    if (!rule) return full(`${shown}: no rule maps it to an area, so everything runs`)
+    if (!rule) {
+      if (!local) return full(`${shown}: no rule maps it to an area, so everything runs`)
+      shared(shown, 'unmapped path', `no rule maps ${shown}: add one to RULES`)
+      continue
+    }
     if (rule.ownScript) {
-      if (!allScripts.includes(rule.ownScript)) return full(`${shown}: not a script of the e2e:free chain (unknown e2e helper), so everything runs`)
+      if (!allScripts.includes(rule.ownScript)) {
+        if (!local) return full(`${shown}: not a script of the e2e:free chain (unknown e2e helper), so everything runs`)
+        shared(shown, 'not a script of the e2e:free chain (unknown e2e helper)', `no rule maps ${shown}: add one to RULES`)
+        continue
+      }
       wanted.add(rule.ownScript)
       code = true
       reasons.push(`${shown}: the script itself`)
       continue
     }
-    if (rule.kind === 'full') return full(`${shown}: ${rule.why}, so everything runs`)
+    if (rule.kind === 'full') {
+      if (!local) return full(`${shown}: ${rule.why}, so everything runs`)
+      if (packageScriptsOnly && file === 'package.json') shared(shown, 'only the "scripts" block changed')
+      else shared(shown, rule.why)
+      continue
+    }
     if (rule.kind === 'none') {
       reasons.push(`${shown}: ${rule.why}, no e2e`)
       continue
@@ -288,7 +331,7 @@ export function selectE2e({ changedFiles, allScripts }) {
   }
   if (code) {
     for (const s of SMOKE) wanted.add(s)
-    reasons.push(`smoke set: ${SMOKE.join(', ')}`)
+    reasons.push(`smoke set: ${SMOKE.join(', ')}${local ? `; local shared-file smoke set: ${LOCAL_SMOKE.join(', ')}` : ''}`)
   } else reasons.push('only tests or docs changed: no e2e script needed')
   // Chain order, and only names the chain really has (a stale table entry cannot select a missing script).
   const scripts = allScripts.filter((s) => wanted.has(s))
@@ -321,6 +364,39 @@ export function changedFilesBetween(base, head, cwd = ROOT, range = 'three') {
   }
 }
 
+/** True when two package.json texts differ only inside "scripts" (pure; unparseable text is false). */
+export function onlyScriptsDiffer(oldText, newText) {
+  try {
+    const strip = (t) => {
+      const o = JSON.parse(t)
+      delete o.scripts
+      return JSON.stringify(o)
+    }
+    return strip(oldText) === strip(newText)
+  } catch {
+    return false
+  }
+}
+
+/** Whether package.json changed only in its "scripts" block between two commits; false when anything is off. */
+export function packageScriptsOnlyBetween(base, head, cwd = ROOT, range = 'three') {
+  if (!SHA.test(base ?? '') || !SHA.test(head ?? '')) return false
+  try {
+    const git = (...a) => execFileSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    const from = range === 'two' ? base : git('merge-base', base, head).trim()
+    return onlyScriptsDiffer(git('show', `${from}:package.json`), git('show', `${head}:package.json`))
+  } catch {
+    return false
+  }
+}
+
+/** 'ci' or 'local': an explicit flag wins; otherwise CI=true, GITHUB_ACTIONS or an E2E_* event variable means ci. Pure. */
+export function resolveMode(flag, env = {}) {
+  if (flag === 'ci' || flag === 'local') return flag
+  const ciEnv = env.CI === 'true' || !!env.GITHUB_ACTIONS || ['E2E_FULL', 'E2E_EVENT', 'E2E_BASE', 'E2E_LAST_GREEN', 'E2E_HEAD'].some((k) => env[k])
+  return ciEnv ? 'ci' : 'local'
+}
+
 /**
  * What the CI step does, from its environment (E2E_FULL, E2E_EVENT, E2E_BASE, E2E_LAST_GREEN, E2E_HEAD). Pure.
  * Full when E2E_FULL is "true"; a push diffs two-dot from the last green commit; anything else diffs three-dot from the
@@ -336,7 +412,8 @@ export function parseArgs(argv, env = {}) {
   const o = { base: undefined, head: undefined, range: 'three', full: false, run: false, print: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--ci') Object.assign(o, ciPlan(env))
+    if (a === '--ci') Object.assign(o, ciPlan(env), { mode: 'ci' })
+    else if (a === '--local') o.mode = 'local'
     else if (a === '--base') o.base = argv[++i]
     else if (a === '--head') o.head = argv[++i]
     else if (a === '--range') {
@@ -375,7 +452,12 @@ async function main() {
   if (allScripts.length === 0) throw new Error('the e2e:free chain in package.json is missing or empty')
   let decision
   if (args.full) decision = { mode: 'full', scripts: [...allScripts], reasons: ['--full: the whole chain'] }
-  else decision = selectE2e({ changedFiles: changedFilesBetween(args.base, args.head, ROOT, args.range), allScripts })
+  else {
+    const mode = resolveMode(args.mode, process.env)
+    const changedFiles = changedFilesBetween(args.base, args.head, ROOT, args.range)
+    const packageScriptsOnly = mode === 'local' && !!changedFiles?.includes('package.json') && packageScriptsOnlyBetween(args.base, args.head, ROOT, args.range)
+    decision = selectE2e({ changedFiles, allScripts, mode, packageScriptsOnly })
+  }
   report(decision, allScripts)
   if (!args.run) return 0
   const failed = await runScripts(decision.scripts, runScript)
