@@ -7,6 +7,19 @@ description: "OrgAI's renderer design rules: tokens, shared components, layout r
 
 OrgAI has an established visual system. Extend it and do not introduce a new aesthetic. Read the relevant file in `docs/design/` first (`spec.md`, plus the feature's own doc), and `.orgai/ARCHITECTURE.md` under Theme layer, UI primitives, Renderer UI and Conventions.
 
+## App redesign
+
+The owner approved a redesign of the renderer on 2026-12-11: `docs/design/app-design-system/`. Start at its `README.md`; `STATUS.md` says which streams have landed on dev. When you work on a page or stream of that package:
+
+- The feature's document is that folder. It wins over `docs/design/spec.md` and the older design documents for layout, look, copy and motion. `CLAUDE.md` and `docs/agent-notes/` still win for behaviour and safety.
+- "Extend it, no new aesthetic" holds for colour and feel, which do not change. It does not mean keep the old layouts: page layouts and page styles are replaced, and what a page replaced is deleted in the same change (`CSS-MIGRATION.md`).
+- The list of controls below is right until stream F2 lands. After that the list is `FOUNDATIONS.md` section 2. If a page needs something a primitive lacks, add it to the primitive, not to the page.
+- `CanvasFrame`, `SidePanel` and decision cards in `FrameTray` are right until stream P12 lands; P12 replaces those parts (`pages/Live.md`). The rule behind them stays: nothing covers the canvas but its own controls.
+- The reference markup draws icons as inline SVG and a few text marks. Build them with `Icon`.
+- `og-` classes are the names of the reference. Do not paste `orgai.css` into the app: new shared classes take the `ui-` prefix and chart classes `chart-`.
+- Sizes: compare with the screenshots at 1440 px wide, then look at 1024x640, 1600x1000 and 760 px wide, in dark and light, with reduced motion on.
+- Keep every `data-testid` whose element survives.
+
 ## Build with what exists
 
 - Controls: `src/renderer/src/components/ui` (Button, IconButton, Input, Textarea, Select, Checkbox, Switch, SegmentedControl, Dialog, ConfirmDialog with `useConfirm`, Popover, Tabs, Badge, Banner, SettingRow, EmptyState, Cost, Icon). Check here before writing a new control. `IconButton` requires `label`; `Button` takes `ariaLabel`.
