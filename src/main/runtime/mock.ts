@@ -23,7 +23,7 @@ import {
 } from './referenceDirectories'
 import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
 import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
-import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
+import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
 import { LIVE_FOLDER_READ_TOOLS, liveFolderCovers, unrevokedDirs } from './claudeLiveFolders'
 import { quickEditCard, quickEditFree } from './quickEditCard'
@@ -34,7 +34,8 @@ import { resolveParent } from './agentTree'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
 import { SHELL_TOOLS, isFreeCdTarget, matchOptionsFor, matchingRule, type MatchOptions } from './ruleMatch'
 import { countUsage, setModelTokens, usageOf } from './runUsage'
-import { cliProjectSettings, projectSettingsLoad } from './claude'
+import { cliProjectSettings, grantableSuggestions, projectSettingsLoad } from './claude'
+import { isGrantableDirectory } from './allowedDirectories'
 import { APP_REFERENCE_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL } from '@shared/types'
 import { bridgedRolesOf, bridgedSpawnDenial } from './claude'
 import { BRIDGE_HARNESS_TOOLS, EDIT_DOCUMENT_TOOL, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL, type DocumentEditOperation } from '@shared/types'
@@ -70,7 +71,8 @@ import {
  * runs `cd <project>/.claude/worktrees/agent-x && npm test` with a provider-style compound rule suggestion (the card
  * offers `Bash(npm test:*)`), a report edits `<parent of project>/sibling-notes/README.md` with setMode acceptEdits +
  * addDirectories suggestions, then the root runs `cd <project>/sub && npm test` (no card once `Bash(npm test:*)` is
- * granted; the free cd needs no rule). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
+ * granted; the free cd needs no rule). The sibling folder is never created, so a session or project allow of the edit
+ * card grants and saves no folder (review N1: only an existing, real-spelled folder is grantable, isGrantableDirectory). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
  * MOCK_AUTO_DENIED_REASON with an ANSI colour code). No rule can be offered for a push, so OrgAI raises the ordinary
  * permission card through deniedCalls.ts, as the Claude adapter does: PermissionRequest.autoModeDenial { reason:
@@ -681,7 +683,10 @@ export const FOLDER_OFFER_TOKEN = '[mock:folder-offer]'
 /** What the root says when the [mock:folder-offer] script is done. */
 export const MOCK_FOLDER_OFFER_DONE = 'Mock: the folder offer script is done.'
 
-/** The sibling folder [mock:folder-offer] works in: `<parent of project>/<project name>-shared`. Never created. */
+/**
+ * The sibling folder [mock:folder-offer] works in: `<parent of project>/<project name>-shared`. Never created by the
+ * mock (e2e and the unit tests create it): a card's session folder is granted only when it exists (isGrantableDirectory).
+ */
 export function folderOfferFolder(projectPath: string): string {
   return join(dirname(projectPath), `${basename(projectPath)}-shared`)
 }
@@ -3179,11 +3184,15 @@ export class MockSession implements RuntimeSession {
         }
         // A reference-folder card grants this call only: no rule, folder or mode is kept.
         if (ref || !opts) return this.toolRan(agentId, id, step, input)
+        // Same as the Claude adapter (folder offer review N1): only grantable folders (real spelling, real path
+        // offerable, no PowerShell profile folder inside) reach the session folders or the project's saved folders.
+        const { kept, left } = grantableSuggestions(suggestions, opts)
+        if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
         // Same as the Claude adapter: a trust-restricted run never persists anything (project scope becomes session).
         const granted = applyAllowScope(
           this.ctx.project.path,
           restricted && decision.scope === 'project' ? { ...decision, scope: 'session' } : decision,
-          suggestions,
+          kept,
           (level, message) => this.log(level, message),
           restricted ? undefined : allowScopePersist(this.ctx),
           { toolName: step.name, input, opts }
@@ -3192,8 +3201,8 @@ export class MockSession implements RuntimeSession {
         for (const s of granted ?? []) {
           // A trust-restricted run stays ask-only: a session acceptEdits is never honoured there.
           if (s.type === 'setMode' && s.mode === 'acceptEdits' && !restricted) this.grantAcceptEdits()
-          // Only folders the card may offer (never the data folder, home, a credential folder or a root).
-          if (s.type === 'addDirectories') for (const d of s.directories) if (isOfferableDirectory(d, opts)) this.sessionDirs.add(d)
+          // Only grantable folders (never the data folder, home, a credential folder, a root or another spelling of one).
+          if (s.type === 'addDirectories') for (const d of s.directories) if (isGrantableDirectory(d, opts)) this.sessionDirs.add(d)
         }
       }
     }

@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,6 +22,16 @@ import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOC
 import { ALLOWED_ONCE_TEXT } from './deniedCalls'
 import { harnessToolsFor } from './harnessTools'
 import { z } from 'zod'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
 
 // harnessToolsFor is the real one, wrapped so a test can add a fake tool.
 const harnessToolsActual = vi.hoisted(() => ({ harnessToolsFor: undefined as unknown as typeof import('./harnessTools').harnessToolsFor }))
@@ -859,6 +870,8 @@ describe('mock adapter [mock:folder-offer] (live allowed folders)', () => {
   beforeEach(() => {
     projPath = join(base, `proj${++seq}`)
     shared = folderOfferFolder(projPath)
+    // As e2e does: S exists on disk (review N1: only an existing, real-spelled folder becomes a session folder).
+    mkdirSync(shared, { recursive: true })
   })
   type Req = Parameters<RuntimeContext['requestPermission']>[0]
   async function play(over: Parameters<typeof fakeCtx>[0], decide: (req: Req, index: number) => PermissionDecision) {
@@ -957,11 +970,15 @@ describe('mock adapter [mock:folder-offer] (live allowed folders)', () => {
 })
 
 describe('mock adapter [mock:fatigue] (permission fatigue parity)', () => {
-  // Never created on disk: the script only names these folders. tmpdir() is resolved to its real path because the
-  // runners' tmpdir is an 8.3 name (Windows) or under /var -> /private/var (macOS).
+  // The script only names these folders; the sibling is created here because only an existing, real-spelled folder
+  // becomes a session or saved folder (review N1; the e2e run never creates it, so there the edit card grants no
+  // folder). tmpdir() is resolved to its real path because the runners' tmpdir is an 8.3 name (Windows) or under
+  // /var -> /private/var (macOS).
   const base = join(realpathSync.native(tmpdir()), `orgai-fatigue-${process.pid}`)
   const projPath = join(base, 'proj')
   const sibling = join(base, 'sibling-notes')
+  mkdirSync(sibling, { recursive: true })
+  afterAll(() => rmSync(base, { recursive: true, force: true }))
   type Decide = (req: { toolName: string }) => { behavior: 'allow'; scope?: 'once' | 'session' | 'project' }
   async function play(over: Parameters<typeof fakeCtx>[0], decide: Decide, script?: { work: ReturnType<typeof fatigueSteps> }) {
     const ctx = fakeCtx({ autoContinue: false, prompt: `Run the tests ${FATIGUE_TOKEN}`, project: project({ path: projPath }), ...over })
@@ -1054,6 +1071,58 @@ describe('mock adapter [mock:fatigue] (permission fatigue parity)', () => {
     expect(acceptEditsForProject).toHaveBeenCalledTimes(1)
     // A one-time Bash allow grants nothing: the last cd + npm test asks again.
     expect(cards.map((c) => c.toolName)).toEqual(['Bash', 'Edit', 'Bash'])
+  })
+
+  describe('folder offer review N1: only grantable folders become session or saved folders', () => {
+    const tmpBase = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-mock-n1-')))
+    // One Edit step whose card suggests `folder`, answered with `scope`; returns the session folders and the save hook.
+    async function grant(folder: string, file: string, scope: 'session' | 'project') {
+      const allowDirectories = vi.fn((d: string[]) => d)
+      const ctx = fakeCtx({ autoContinue: false, prompt: `Edit ${FATIGUE_TOKEN}`, project: project({ path: projPath }), allowDirectories })
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope })
+      const step = { type: 'tool' as const, name: 'Edit', input: { file_path: file }, ask: true, suggestions: [{ type: 'addDirectories' as const, directories: [folder], destination: 'session' as const }] }
+      const session = await new MockAdapter({ script: { delayMs: 0, work: [step] } }).start(ctx)
+      for (let i = 0; i < 300 && !ctx.events.some((e) => e.type === 'run.status' && e.status === 'idle'); i++) await new Promise((r) => setTimeout(r, 10))
+      await session.stop()
+      await session.finished
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      return { dirs: [...(session as unknown as { sessionDirs: Set<string> }).sessionDirs], allowDirectories }
+    }
+
+    it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is not a session folder', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = `${base}\\Documents.\\PowerShell`
+      expect((await grant(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')).dirs).toEqual([])
+    })
+
+    it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is not a session folder', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = shortNameOf(join(base, 'Documents', 'PowerShell')) ?? `${base}\\DOCUME~1\\POWERS~1`
+      expect(folder).toMatch(/~\d/)
+      expect((await grant(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')).dirs).toEqual([])
+    })
+
+    it('a junction to a folder holding PowerShell is neither a session folder nor saved for the project', async () => {
+      const base = tmpBase()
+      const target = join(base, 'docs')
+      mkdirSync(join(target, 'PowerShell'), { recursive: true })
+      const link = join(base, 'innocent')
+      symlinkSync(target, link, 'junction')
+      const session = await grant(link, join(link, 'x.ps1'), 'session')
+      expect(session.dirs).toEqual([])
+      const saved = await grant(link, join(link, 'x.ps1'), 'project')
+      expect(saved.dirs).toEqual([])
+      expect(saved.allowDirectories).not.toHaveBeenCalled()
+    })
+
+    it('a plain real temp folder still becomes a session folder and is saved for the project (no regression)', async () => {
+      const folder = tmpBase()
+      expect((await grant(folder, join(folder, 'notes.md'), 'session')).dirs).toEqual([folder])
+      const saved = await grant(folder, join(folder, 'notes.md'), 'project')
+      expect(saved.allowDirectories).toHaveBeenCalledWith([folder])
+    })
   })
 
   it('issue #14: the same compound command twice shows one card, then none after a session grant', async () => {

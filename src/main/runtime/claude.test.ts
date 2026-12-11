@@ -103,7 +103,17 @@ import { fakeCtx, mcpSpec, orgChart, project, role, runSummary } from './testHel
 import { ROOT_AGENT_ID, type ResolvedMcpServer, type RuntimeContext } from './types'
 import { addRules } from './permissionRules'
 import { refreshRoleGrants } from './runManager'
-import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories } from './claude'
+import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories, grantableSuggestions } from './claude'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
 import { CLAUDE_SDK_DEFAULT_EFFORT, definitionEffort, reportEffort, sessionEffort } from './claude'
 import { buildRolePrompt } from './prompts'
 import { ALLOWED_ONCE_TEXT, DENIED_CALL_CARD_CAP, ONCE_ALLOWANCE_MS } from './deniedCalls'
@@ -1862,7 +1872,9 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const { ctx, dir } = start({ allowDirectories, acceptEditsForProject })
     vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'project' })
     const q = await firstQuery()
-    const sibling = join(dir, '..', 'sibling-notes')
+    // A real folder (review N1: only an existing, real-spelled folder is granted).
+    const sibling = join(dir, '..', `${basename(dir)}-sibling-notes`)
+    mkdirSync(sibling, { recursive: true })
     const out = await canUseTool(q)('Edit', { file_path: join(sibling, 'README.md') }, {
       signal: new AbortController().signal,
       suggestions: [
@@ -2286,7 +2298,9 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const { ctx, dir } = start({ run: runSummary({ projectId: 'quick', quick: { folder: '/f', team: 'single', allowEdits: true, gitRepo: false } }) })
     vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'session' })
     const q = await firstQuery()
-    const sibling = join(dir, '..', 'sibling-notes')
+    // A real folder (review N1: only an existing, real-spelled folder is granted).
+    const sibling = join(dir, '..', `${basename(dir)}-sibling-notes`)
+    mkdirSync(sibling, { recursive: true })
     const out = await canUseTool(q)('Edit', { file_path: join(sibling, 'README.md') }, {
       signal: signal(),
       suggestions: [
@@ -2297,6 +2311,75 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const card = vi.mocked(ctx.requestPermission).mock.calls[0]![0]
     expect(card.suggestions?.some((s) => s.type === 'setMode')).toBe(false)
     expect(out.updatedPermissions).toEqual([{ type: 'addDirectories', directories: [sibling], destination: 'session' }])
+  })
+
+  describe('folder offer review N1: only grantable folders reach addDirectories or the project', () => {
+    const tmpBase = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-n1-')))
+    // Ask for "Allow for <scope>" on an Edit card whose suggestion names `folder`; returns the result and the ctx.
+    async function allowFolder(folder: string, file: string, scope: 'session' | 'project') {
+      const allowDirectories = vi.fn((d: string[]) => d)
+      const { ctx } = start({ allowDirectories })
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope })
+      const q = await firstQuery()
+      const out = await canUseTool(q)('Edit', { file_path: file }, {
+        signal: signal(),
+        suggestions: [{ type: 'addDirectories', directories: [folder], destination: 'session' }]
+      })
+      return { out, ctx, allowDirectories }
+    }
+    const noFolder = (out: Record<string, unknown>) =>
+      expect(((out.updatedPermissions as { type: string }[] | undefined) ?? []).some((u) => u.type === 'addDirectories')).toBe(false)
+
+    it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is never granted for the session', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = `${base}\\Documents.\\PowerShell`
+      const { out, ctx } = await allowFolder(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      expect(out.behavior).toBe('allow')
+      noFolder(out)
+    })
+
+    it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is never granted for the session', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = shortNameOf(join(base, 'Documents', 'PowerShell')) ?? `${base}\\DOCUME~1\\POWERS~1`
+      expect(folder).toMatch(/~\d/)
+      const { out } = await allowFolder(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+      expect(out.behavior).toBe('allow')
+      noFolder(out)
+    })
+
+    it('a junction to a folder holding PowerShell is granted neither for the session nor saved for the project', async () => {
+      const base = tmpBase()
+      const target = join(base, 'docs')
+      mkdirSync(join(target, 'PowerShell'), { recursive: true })
+      const link = join(base, 'innocent')
+      symlinkSync(target, link, 'junction')
+      for (const scope of ['session', 'project'] as const) {
+        const { out, ctx, allowDirectories } = await allowFolder(link, join(link, 'x.ps1'), scope)
+        expect(ctx.requestPermission, scope).toHaveBeenCalledTimes(1)
+        expect(out.behavior, scope).toBe('allow')
+        noFolder(out)
+        expect(allowDirectories, scope).not.toHaveBeenCalled()
+        await sessions.pop()!.stop()
+        sdk.queries.length = 0
+      }
+    })
+
+    it('a plain real temp folder is still granted for the session (no regression)', async () => {
+      const folder = tmpBase()
+      const { out } = await allowFolder(folder, join(folder, 'notes.md'), 'session')
+      expect(out.updatedPermissions).toEqual([{ type: 'addDirectories', directories: [folder], destination: 'session' }])
+    })
+
+    it('grantableSuggestions drops every folder when the card options are missing, keeps other suggestions', () => {
+      const folder = tmpBase()
+      const rules = { type: 'addRules' as const, rules: [{ toolName: 'Read' }], behavior: 'allow' as const, destination: 'session' as const }
+      const dirs = { type: 'addDirectories' as const, directories: [folder, join(folder, 'missing')], destination: 'session' as const }
+      expect(grantableSuggestions([rules, dirs], null)).toEqual({ kept: [rules], left: 2 })
+      expect(grantableSuggestions([rules, dirs], {})).toEqual({ kept: [rules, { ...dirs, directories: [folder] }], left: 1 })
+    })
   })
 
   it('a quick run never persists folders or the mode, even when the hooks are present', async () => {
