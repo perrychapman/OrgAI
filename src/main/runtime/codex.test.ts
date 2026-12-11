@@ -1580,6 +1580,48 @@ describe('CodexAdapter session', () => {
         expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
       })
 
+      it('a card-granted session folder the user then removes (revokedDirectories) is no longer free for cd or accept-edits; added back, free again (review M2)', async () => {
+        const revoked: string[] = []
+        const allowed: string[] = []
+        const { ctx, s } = await started('default', { allowedRules: () => ['Bash(npm test:*)'], allowedDirectories: () => allowed, revokedDirectories: () => revoked })
+        change(s, join(other, 'x.ts'))
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'allow', scope: 'session' })
+        await s.ask('item/fileChange/requestApproval', edit)
+        expect(ctx.requestPermission).toHaveBeenCalledWith(expect.objectContaining({ suggestions: expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [other] })]) }))
+        expect((session as any).sessionDirs).toEqual([other])
+        // Granted: an edit under it (accept-edits now on) and a cd into it need no card.
+        change(s, join(other, 'y.ts'), 'f2')
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f2' })).toEqual({ decision: 'accept' })
+        expect(await s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+        // The user removes the folder (RunManager lists it as revoked): both ask again; the project stays free.
+        revoked.push(other)
+        change(s, join(other, 'z.ts'), 'f3')
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f3' })).toEqual({ decision: 'decline' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
+        await s.ask('item/commandExecution/requestApproval', cmd(`cd ${join(other, 'sub')} && npm test`))
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(3)
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(false)
+        expect((session as any).editPathsFree([join(dir, 'a.ts')])).toBe(true)
+        // A still-allowed folder containing it keeps it free (keep wins).
+        allowed.push(other)
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(true)
+        allowed.length = 0
+        // A revokedDirectories that throws frees no session folder (fails closed).
+        const live = (ctx as any).revokedDirectories
+        ;(ctx as any).revokedDirectories = () => { throw new Error('boom') }
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(false)
+        ;(ctx as any).revokedDirectories = live
+        // Added back (RunManager takes it off the list): free again, read live.
+        revoked.length = 0
+        change(s, join(other, 'w.ts'), 'f4')
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f4' })).toEqual({ decision: 'accept' })
+        expect(await s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(3)
+      })
+
       it('project scope saves the folders and mode through the context hooks', async () => {
         const allowDirectories = vi.fn((d: string[]) => d)
         const acceptEditsForProject = vi.fn(() => true)

@@ -927,6 +927,33 @@ describe('mock adapter [mock:folder-offer] (live allowed folders)', () => {
     const { cards } = await play({ allowedDirectories: () => { throw new Error('boom') } }, once)
     expect(cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
   })
+
+  it('a session folder from card 3 the user then removes (revokedDirectories) asks again; added back, free again (review M2)', async () => {
+    // Control: the card's own addDirectories (the mock's session folders, no RunManager list) frees calls 4 and 5.
+    const session = (_req: Req, i: number): PermissionDecision => (i === 2 ? { behavior: 'allow', scope: 'session' } : once())
+    const control = await play({ revokedDirectories: () => [] }, session)
+    expect(control.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep'])
+    // Removed right after the grant: the Edit and the last Read ask again, and still run once allowed.
+    let revoked: string[] = []
+    const removed = await play({ revokedDirectories: () => revoked }, (req, i) => {
+      if (i === 2) revoked = [shared]
+      return session(req, i)
+    })
+    expect(removed.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
+    expect(removed.results).toHaveLength(5)
+    expect(removed.texts.at(-1)).toBe(MOCK_FOLDER_OFFER_DONE)
+    // Added back while card 4 is open (RunManager takes it off the list): call 5 is free again.
+    revoked = []
+    const back = await play({ revokedDirectories: () => revoked }, (req, i) => {
+      if (i === 2) revoked = [shared]
+      if (i === 3) revoked = []
+      return session(req, i)
+    })
+    expect(back.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit'])
+    // A still-allowed folder keeps it free whatever the removed list says.
+    const kept = await play({ allowedDirectories: () => [shared], revokedDirectories: () => [shared] }, once)
+    expect(kept.cards).toEqual([])
+  })
 })
 
 describe('mock adapter [mock:fatigue] (permission fatigue parity)', () => {
