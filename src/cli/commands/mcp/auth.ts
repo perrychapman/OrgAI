@@ -12,8 +12,11 @@ import { emit, isJsonOutput, safeLine, warn } from '../../output'
 import { CliError, EXIT, type CliContext, type HostClient } from '../../types'
 import { CONFIGURE, authText, findLibrary, findServer } from './common'
 
-/** The OAuth flow's own callback wait (src/main/mcp/oauth.ts DEFAULT_AUTH_TIMEOUT_MS, 5 minutes) plus a margin. */
-export const AUTHORIZE_TIMEOUT_MS = 5 * 60_000 + 2 * 60_000
+/**
+ * The longest sign-in wait plus a margin: a device sign-in's code lives up to 30 minutes (src/main/mcp/deviceFlow.ts
+ * DEVICE_MAX_EXPIRES_S; GitHub gives 15), the browser flow's callback wait 5 (oauth.ts DEFAULT_AUTH_TIMEOUT_MS).
+ */
+export const AUTHORIZE_TIMEOUT_MS = 30 * 60_000 + 2 * 60_000
 
 const usage = (m: string): CliError => new CliError(m, EXIT.usage)
 
@@ -45,6 +48,18 @@ async function resolveTarget(ctx: CliContext, client: HostClient, server: string
 /** Lines for the announced URL: the forward command over SSH first, then the URL. */
 export function announcementLines(ctx: CliContext, u: McpAuthorizeUrlUpdate): string[] {
   const lines: string[] = []
+  // A device sign-in (OrgAI's own app): no callback to forward, a code to type on the vendor's page.
+  if (u.device && typeof u.device.userCode === 'string') {
+    lines.push(u.openedBrowser ? 'Opened your browser. If it did not open, go to:' : 'Open this page in a browser:')
+    lines.push(`  ${safeLine(u.url)}`)
+    lines.push(`and enter the code: ${safeLine(u.device.userCode).slice(0, 32)}`)
+    if (typeof u.device.expiresAt === 'number' && Number.isFinite(u.device.expiresAt)) {
+      const minutes = Math.max(1, Math.round((u.device.expiresAt - Date.now()) / 60_000))
+      lines.push(`The code works for about ${minutes} minute${minutes === 1 ? '' : 's'}.`)
+    }
+    lines.push('Waiting for the sign-in to finish (Ctrl+C cancels)...')
+    return lines
+  }
   const ssh = !!(ctx.env.SSH_CONNECTION || ctx.env.SSH_TTY)
   const forward = ssh && typeof u.redirectUri === 'string' ? sshForwardCommand(u.redirectUri, ctx.env) : null
   if (forward) lines.push(`Forward the callback first: ${forward}`, '(run that on your own computer and keep it open while you sign in)')

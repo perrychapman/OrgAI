@@ -277,8 +277,8 @@ function requireSecure(value: unknown, what: string, allowLocal: boolean): strin
 
 const MAX_BODY_BYTES = 64 * 1024
 
-/** Read a response body as text, aborting once it passes the cap. Throws Error('response too large'). */
-async function readCapped(res: Response, max = MAX_BODY_BYTES): Promise<string> {
+/** Read a response body as text, aborting once it passes the cap. Throws Error('response too large'). Also deviceFlow.ts. */
+export async function readCapped(res: Response, max = MAX_BODY_BYTES): Promise<string> {
   const len = Number(res.headers.get('content-length'))
   if (Number.isFinite(len) && len > max) {
     await res.body?.cancel().catch(() => {})
@@ -952,8 +952,10 @@ export async function runAuthorization(input: AuthorizeFlowInput): Promise<Autho
   }
 
   const entered = input.clientId?.trim()
-  // A stored client (and its secret) belongs to one authorization server: never reuse it for another.
-  const stored = input.config?.clientId && input.config.authorizationServer === d.authorizationServer ? input.config : undefined
+  // A stored client (and its secret) belongs to one authorization server: never reuse it for another. OrgAI's own
+  // device sign-in client ('builtin') has no redirect and is never used for a browser sign-in.
+  const stored =
+    input.config?.clientId && input.config.clientSource !== 'builtin' && input.config.authorizationServer === d.authorizationServer ? input.config : undefined
   const storedSecret = input.storedClientSecret ?? input.clientSecret
   let listener: LoopbackServer | undefined
   try {

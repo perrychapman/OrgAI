@@ -239,7 +239,7 @@ import { COMMIT_LEASED_CHANNELS, LIFECYCLE_CHANNELS, drainingFailure, runLeased 
 import { secretsConfirmDeleteArgs, secretsInitArgs, secretsResetArgs, secretsStatusArgs, secretsUndeleteArgs } from './secretsArgs'
 import { HostRpcFailure, channelEntry, gateRequest, type GateFn, type StoresSecretHostView } from './registry'
 import { registerOutputsHandlers } from './outputsHandlers'
-import type { HostActivityTrackerApi, HostDispatchEnv, HostServices, InvokeContext, RpcInvokeContext } from './types'
+import type { DesktopHooks, HostActivityTrackerApi, HostDispatchEnv, HostServices, InvokeContext, RpcInvokeContext } from './types'
 
 /** One request handler: the call context, then the positional arguments (what ipcRenderer.invoke passed). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -989,7 +989,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   )
 
   registerConnectionIpc(handle, projects, connections)
-  registerMcpIpc(handle, runs, mcp, projectOrHarness, (id) => projects.get(id), { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock }, projects)
+  registerMcpIpc(handle, runs, mcp, projectOrHarness, (id) => projects.get(id), { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock }, projects, desktop)
   registerSkillIpc(handle, skills, skillEvaluation, runs, (id) => projects.get(id))
   registerCapabilityIpc(handle, capabilities)
   if (teamFiles) registerTeamFilesIpc(handle, teamFiles)
@@ -1393,7 +1393,9 @@ function registerMcpIpc(
   getProject: (id: string) => Project | null,
   assist: { quick: QuickRunService; settings: SettingsStore; effectiveSettings: () => AppSettings; mock: boolean },
   /** ProjectStore's rename bookkeeping (renamedSlugGrants); optional so fakes without it keep working. */
-  projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>
+  projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>,
+  /** The desktop shell's hooks; deviceSignIn sends a device sign-in's code to the calling window. */
+  desktop?: Pick<DesktopHooks, 'deviceSignIn'>
 ): void {
   handle(IPC.mcpList, (_e, projectId: string): McpServerInfo[] => mcp.list(projectId))
   /** Attach liveRuns (the user's own surfaces only, non-empty only) to an MCP mutation result. */
@@ -1486,7 +1488,17 @@ function registerMcpIpc(
   })
   handle(IPC.mcpPromote, (_e, input: { projectId: string; serverId: string }): McpMutationResult => mcp.promote(input))
   // Resolves when the browser flow ends (or fails, as state 'error'); client id and secret are write-only.
-  handle(IPC.mcpAuthorize, (_e, input: McpAuthorizeInput): Promise<McpAuthStatus> => mcp.authorize(input))
+  // A device sign-in's code goes only to the surface that called: the calling window (mcp:deviceSignIn, desktop hook),
+  // or a terminal call with announceUrl (the socket server routes that announcement to the calling socket alone). Any
+  // other caller gets no code: McpService refuses the device sign-in ('surfaceRefused').
+  handle(IPC.mcpAuthorize, (ctx, input: McpAuthorizeInput): Promise<McpAuthStatus> => {
+    if (ctx.surface === 'desktop') {
+      const senderId = ctx.senderId
+      const send = desktop?.deviceSignIn
+      return mcp.authorize(input, send && typeof senderId === 'number' ? { onDeviceCode: (u) => send(senderId, u) } : {})
+    }
+    return mcp.authorize(input, { announceDevice: true })
+  })
   handle(IPC.mcpCancelAuthorize, (_e, target: McpAuthTarget): void => mcp.cancelAuthorize(target))
   handle(IPC.mcpRevokeAuth, (_e, target: McpAuthTarget): McpAuthStatus => mcp.revokeAuth(target))
   handle(IPC.mcpLibraryList, (): McpLibraryInfo[] => mcp.libraryList())

@@ -198,6 +198,7 @@ const PUSH_TABLE: Readonly<Record<string, Omit<PushChannelEntry, 'direction'>>> 
   [IPC.appFocusRun]: { delivery: 'desktop_only', source: 'notifications.ts (notification click focuses a run)' },
   [IPC.menuAction]: { delivery: 'desktop_only', source: 'appMenu.ts (application menu item click)' },
   [IPC.projectsCloneProgress]: { delivery: 'desktop_only', source: 'ipc.ts registerRepoIpc (progress of a clone the window started)' },
+  [IPC.mcpDeviceSignIn]: { delivery: 'desktop_only', source: 'host/dispatcher.ts mcp:authorize -> DesktopHooks.deviceSignIn (index.ts, only the window that started the device sign-in; never on the bus, never a socket)' },
   [IPC.appNavigate]: { delivery: 'desktop_only', source: 'RunManager open_in_app -> SelfKnowledgeHooks.navigate -> DesktopHooks.navigate (index.ts, the live main window; never on the bus, never a socket)' },
   [TEAM_FILES_IPC.teamFilesChanged]: { delivery: 'desktop_only', source: 'host/bootstrap.ts TeamFilesService broadcastStatus -> DesktopHooks.teamFilesChanged (index.ts, every window; never on the bus, never a socket)' },
   [SCHEDULES_IPC.schedulesChanged]: { delivery: 'desktop_only', source: 'schedules/service.ts changed event -> index.ts (every window; never on the bus, never a socket)' },

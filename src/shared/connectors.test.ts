@@ -9,10 +9,15 @@ import {
   connectorEase,
   connectorMatches,
   connectorVariant,
-  easeRank
+  easeRank,
+  GITHUB_DEVICE_CLIENT_ID,
+  MOCK_GITHUB_DEVICE_CLIENT_ID,
+  githubConnector,
+  githubOrgApprovalUrl,
+  isUsableClientId
 } from './connectors'
 import { CONNECTOR_CATEGORIES } from './types'
-import type { ConnectorDef } from './types'
+import type { ConnectorAuth, ConnectorDef } from './types'
 import { isValidMcpServerName } from './defaults'
 
 const PRIVATE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/
@@ -21,6 +26,20 @@ function httpsPublic(url: string | undefined): boolean {
   if (!url) return false
   const u = new URL(url)
   return u.protocol === 'https:' && !PRIVATE.test(u.hostname) && !u.username && !u.password && !u.hash
+}
+
+type DeviceAuth = Extract<ConnectorAuth, { kind: 'oauthDevice' }>
+
+/** The checks every oauthDevice preset passes (the catalog's and githubConnector's with an id). */
+function checkDeviceAuth(a: DeviceAuth, where: string): void {
+  expect(isUsableClientId(a.clientId), where).toBe(true)
+  expect(a.scopes.length, where).toBeGreaterThan(0)
+  for (const url of [a.deviceAuthorizationEndpoint, a.tokenEndpoint, a.issuer]) expect(httpsPublic(url), `${where} ${url}`).toBe(true)
+  expect(a.verificationHost, where).toMatch(/^[a-z0-9.-]+\.[a-z]{2,}$/)
+  expect(PRIVATE.test(a.verificationHost), where).toBe(false)
+  // Both endpoints on the issuer's host: the token never goes elsewhere.
+  expect(new URL(a.deviceAuthorizationEndpoint).hostname, where).toBe(new URL(a.issuer).hostname)
+  expect(new URL(a.tokenEndpoint).hostname, where).toBe(new URL(a.issuer).hostname)
 }
 
 describe('connector catalog', () => {
@@ -71,6 +90,10 @@ describe('connector catalog', () => {
         }
         if (a.kind === 'none') {
           expect(Object.keys(a), `${c.id}/${v.id}`).toEqual(['kind'])
+          continue
+        }
+        if (a.kind === 'oauthDevice') {
+          checkDeviceAuth(a, `${c.id}/${v.id}`)
           continue
         }
         const o = a.overrides ?? {}
@@ -257,12 +280,22 @@ describe('connectorEase', () => {
       { kind: 'oauth' },
       { kind: 'none' },
       { kind: 'token', header: 'Authorization', label: 'Key', help: 'h' },
-      { kind: 'oauthClient', consoleUrl: 'https://console.example', clientSecret: 'required' }
+      { kind: 'oauthClient', consoleUrl: 'https://console.example', clientSecret: 'required' },
+      {
+        kind: 'oauthDevice',
+        clientId: 'abc',
+        scopes: ['repo'],
+        deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
+        tokenEndpoint: 'https://github.com/login/oauth/access_token',
+        issuer: 'https://github.com/login/oauth',
+        verificationHost: 'github.com'
+      }
     ])
     expect(connectorEase(d)).toBe('signIn')
     expect(connectorEase(d, 'v1')).toBe('none')
     expect(connectorEase(d, 'v2')).toBe('token')
     expect(connectorEase(d, 'v3')).toBe('ownApp')
+    expect(connectorEase(d, 'v4')).toBe('signIn')
     expect(connectorEase(d, 'missing')).toBe('signIn')
   })
 
@@ -278,6 +311,73 @@ describe('connectorEase', () => {
     expect(connectorEase(connectorById('linear')!)).toBe('signIn')
     expect(connectorEase(connectorById('github')!)).toBe('token')
     expect(connectorEase(connectorById('gmail')!)).toBe('ownApp')
+  })
+})
+
+describe('GitHub sign-in (githubConnector)', () => {
+  const ids = (d: ConnectorDef): string[] => d.variants.map((v) => v.id)
+
+  it('ships with no client id, so the catalog offers no sign-in and keeps the token default', () => {
+    expect(GITHUB_DEVICE_CLIENT_ID).toBe('')
+    const gh = connectorById('github')!
+    expect(ids(gh)).toEqual(['readonly', 'full', 'app-readonly', 'app-full'])
+    expect(gh.defaultVariant).toBe('readonly')
+    expect(gh.variants.some((v) => v.auth.kind === 'oauthDevice')).toBe(false)
+    expect(JSON.stringify(gh)).not.toContain('Sign in with GitHub')
+    expect(JSON.stringify(CONNECTORS)).not.toContain('oauthDevice')
+  })
+
+  it('an empty or unusable id gives the same entry as the catalog', () => {
+    for (const id of ['', ' ', 'has space', 'x'.repeat(129), 'a/b', 'line\nbreak']) {
+      expect(githubConnector(id), JSON.stringify(id)).toEqual(connectorById('github'))
+    }
+  })
+
+  it('with an id: two sign-in variants first, the read-only one the default, the rest kept', () => {
+    const gh = githubConnector('Ov23liAbCdEf123')
+    expect(ids(gh)).toEqual(['signin-readonly', 'signin-full', 'readonly', 'full', 'app-readonly', 'app-full'])
+    expect(gh.defaultVariant).toBe('signin-readonly')
+    expect(connectorEase(gh)).toBe('signIn')
+    const ro = connectorVariant(gh, 'signin-readonly')
+    const full = connectorVariant(gh, 'signin-full')
+    expect(ro.label).toBe('Sign in with GitHub, read-only')
+    expect(full.label).toBe('Sign in with GitHub, full access')
+    expect(ro.headers).toEqual({ 'X-MCP-Readonly': 'true' })
+    expect(ro.readOnly).toBe(true)
+    expect(full.headers).toBeUndefined()
+    expect(full.readOnly).toBe(false)
+    for (const v of [ro, full]) {
+      expect(v.url).toBe('https://api.githubcopilot.com/mcp/')
+      expect(v.auth).toEqual({
+        kind: 'oauthDevice',
+        clientId: 'Ov23liAbCdEf123',
+        scopes: ['repo', 'read:org', 'read:user'],
+        deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
+        tokenEndpoint: 'https://github.com/login/oauth/access_token',
+        issuer: 'https://github.com/login/oauth',
+        verificationHost: 'github.com'
+      })
+      if (v.auth.kind === 'oauthDevice') checkDeviceAuth(v.auth, v.id)
+    }
+    // Variants stay distinct and the default is the easiest (the catalog rules, applied to this entry).
+    const keys = gh.variants.map((v) => JSON.stringify([v.url, v.headers ?? {}, v.auth.kind]))
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(easeRank(connectorEase(gh))).toBe(Math.min(...gh.variants.map((v) => easeRank(connectorEase(gh, v.id)))))
+    expect(gh.setup[0]).toContain('https://github.com/login/device')
+    expect(gh.setup.join('\n')).toContain(CONNECTOR_REDIRECT_URI)
+    expect(structuredClone(gh)).toEqual(gh)
+    // Mutating one variant's scopes never reaches the other's.
+    if (ro.auth.kind === 'oauthDevice' && full.auth.kind === 'oauthDevice') expect(ro.auth.scopes).not.toBe(full.auth.scopes)
+  })
+
+  it('the mock id is a usable id that is not the real one', () => {
+    expect(isUsableClientId(MOCK_GITHUB_DEVICE_CLIENT_ID)).toBe(true)
+    expect(MOCK_GITHUB_DEVICE_CLIENT_ID).not.toBe(GITHUB_DEVICE_CLIENT_ID)
+  })
+
+  it('githubOrgApprovalUrl builds the policy page for an organisation login only', () => {
+    expect(githubOrgApprovalUrl('octo-org')).toBe('https://github.com/organizations/octo-org/settings/oauth_application_policy')
+    for (const bad of ['', '-x', 'a/b', 'a b', 'x'.repeat(40), '../x', 42 as unknown as string]) expect(githubOrgApprovalUrl(bad)).toBeUndefined()
   })
 })
 

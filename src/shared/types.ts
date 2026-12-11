@@ -909,11 +909,14 @@ export interface McpOAuthConfig {
   registrationEndpoint?: string
   /** Scopes requested at the last authorization. */
   scopes?: string[]
-  /** The OAuth client id: entered by the user ('manual') or registered by OrgAI ('dcr'). */
+  /**
+   * The OAuth client id: entered by the user ('manual'), registered by OrgAI ('dcr') or OrgAI's own app from the
+   * connector catalog ('builtin', device sign-in: no client secret exists).
+   */
   clientId?: string
   /** A client secret is stored for this client (write-only through mcp:authorize). */
   hasClientSecret?: boolean
-  clientSource?: 'manual' | 'dcr'
+  clientSource?: 'manual' | 'dcr' | 'builtin'
   /** The loopback redirect URI a 'dcr' client was registered with; reused when its port is free. */
   redirectUri?: string
   /** ISO timestamp of the last successful authorization or refresh. */
@@ -940,6 +943,57 @@ export interface McpAuthStatus {
    * client id (and optional secret) inputs and call mcp:authorize again with them.
    */
   needsClientId?: true
+  /**
+   * 'error' of a device sign-in (oauthDevice connectors) only: why it stopped, for the UI to pick its wording or the
+   * next step. `error` already carries a plain sentence. Absent for every other flow.
+   */
+  errorCode?: McpSignInErrorCode
+}
+
+/**
+ * Why a device sign-in ended without a token (McpAuthStatus.errorCode):
+ * - 'expired': the code ran out (expires_in, or the vendor answered expired_token) before the user approved.
+ * - 'declined': the user declined on the vendor's page (access_denied).
+ * - 'deviceFlowDisabled': device sign-in is not turned on for OrgAI's app.
+ * - 'badClientId': the vendor does not know OrgAI's client id (incorrect_client_credentials, invalid_client).
+ * - 'network': the vendor could not be reached (or kept failing while polling).
+ * - 'badResponse': an answer OrgAI cannot use (malformed, oversized, an unexpected error code).
+ * - 'badVerificationHost': the verification URL was not https on the preset's host; nothing was shown or opened.
+ * - 'cancelled': mcp:cancelAuthorize, the app quitting, or the calling window going away.
+ * - 'superseded': a newer sign-in for the same server started.
+ * - 'surfaceRefused': the call came from a surface that cannot show the code (only the desktop window and
+ *   `orgai mcp auth` can).
+ */
+export type McpSignInErrorCode =
+  | 'expired'
+  | 'declined'
+  | 'deviceFlowDisabled'
+  | 'badClientId'
+  | 'network'
+  | 'badResponse'
+  | 'badVerificationHost'
+  | 'cancelled'
+  | 'superseded'
+  | 'surfaceRefused'
+
+/**
+ * mcp:deviceSignIn (main -> renderer, desktop only): the code of a device sign-in the receiving window started with
+ * mcp:authorize. Sent once per sign-in, after the vendor answered and before polling starts, to that window only
+ * (never on the host event bus, a socket, a run transcript, the run log or an agent). The sign-in ends when the
+ * mcp:authorize promise resolves (McpAuthStatus; state 'error' carries errorCode); cancel with mcp:cancelAuthorize.
+ * Every string is bounded and stripped of control characters by the main process.
+ */
+export interface McpDeviceSignInUpdate {
+  target: McpAuthTarget
+  /** What the user types on the vendor's page, e.g. "WDJB-MJHT" (letters, digits and '-', at most 32 chars). */
+  userCode: string
+  /** The page to type it on: https on the preset's verification host only (e.g. https://github.com/login/device). */
+  verificationUri: string
+  /** Epoch ms the code stops working (the sign-in resolves 'error' / 'expired' then). */
+  expiresAt: number
+  /** True when main opened the verification page in the system browser itself. */
+  openedBrowser: boolean
+  at: number
 }
 
 /** Which server mcp:authorize / cancelAuthorize / revokeAuth act on: a library entry or a project-only server. */
@@ -974,6 +1028,12 @@ export interface McpAuthorizeUrlUpdate {
   /** True when the host opened a browser itself. */
   openedBrowser: boolean
   at: number
+  /**
+   * A device sign-in (oauthDevice): `url` is then the verification page and this is the code to type there. Only on
+   * the announcement of an `orgai mcp auth` call (the socket server routes it to that socket alone); the desktop
+   * window gets its code on mcp:deviceSignIn instead.
+   */
+  device?: { userCode: string; expiresAt: number }
 }
 
 /** The MCP Registry package a server was installed from. */
@@ -1084,8 +1144,9 @@ export const CONNECTOR_CATEGORIES: readonly ConnectorCategory[] = [
 
 /**
  * How much work connecting takes, derived from the variant's auth kind by connectorEase (src/shared/connectors.ts):
- * 'signIn' = OAuth with dynamic client registration (one click), 'none' = no sign-in at all, 'token' = paste a key,
- * 'ownApp' = create an OAuth app in the vendor's console first (oauthClient).
+ * 'signIn' = OAuth with dynamic client registration or OrgAI's own app through device sign-in (oauthDevice; one
+ * click plus a code), 'none' = no sign-in at all, 'token' = paste a key, 'ownApp' = create an OAuth app in the
+ * vendor's console first (oauthClient).
  */
 export type ConnectorEase = 'signIn' | 'none' | 'token' | 'ownApp'
 
@@ -1132,6 +1193,27 @@ export type ConnectorAuth =
       /** Where the user creates the OAuth client. */
       consoleUrl: string
       clientSecret: 'required' | 'optional'
+    }
+  /**
+   * OAuth device sign-in (RFC 8628) through an app OrgAI registered with the vendor: only the public client id ships,
+   * there is no client secret and no redirect. mcp:authorize asks the vendor for a user code, sends it (with the
+   * verification URL) only to the surface that started the sign-in (McpDeviceSignInUpdate), and polls the token
+   * endpoint until the user approves, declines or the code expires. Every URL is https on a public host; the
+   * verification URL the vendor answers with must be https on exactly `verificationHost`, else the sign-in stops.
+   * Curated presets only (a custom preset cannot use it).
+   */
+  | {
+      kind: 'oauthDevice'
+      /** OrgAI's public client id for this vendor (never empty in a listed variant). */
+      clientId: string
+      scopes: string[]
+      /** RFC 8628 device authorization endpoint, e.g. https://github.com/login/device/code. */
+      deviceAuthorizationEndpoint: string
+      tokenEndpoint: string
+      /** Recorded as McpOAuthConfig.authorizationServer, e.g. https://github.com/login/oauth. */
+      issuer: string
+      /** The only host the answered verification_uri may be on (https), e.g. 'github.com'. */
+      verificationHost: string
     }
   /** A pasted token sent as a secret header (connectors:setToken adds the prefix). */
   | {
@@ -5412,9 +5494,16 @@ export interface OrgAIApi {
      * Run the whole OAuth authorization (discovery, client registration, the system browser, the loopback
      * callback, token exchange) and resolve with the resulting state; it does not reject for flow failures
      * (state 'error' carries the message; needsClientId asks for a client id). A linked project server is
-     * authorized through { libraryId }. Broadcasts mcpLibrary:changed for a library entry.
+     * authorized through { libraryId }. Broadcasts mcpLibrary:changed for a library entry. A device sign-in connector
+     * (oauthDevice) sends its code to this window on onDeviceSignIn and resolves when the user approved, declined, the
+     * code expired or it was cancelled (state 'error' with errorCode).
      */
     authorize(input: McpAuthorizeInput): Promise<McpAuthStatus>
+    /**
+     * mcp:deviceSignIn: the user code and verification page of a device sign-in this window started. Show it only
+     * where the sign-in was started. Returns an unsubscribe function.
+     */
+    onDeviceSignIn(cb: (update: McpDeviceSignInUpdate) => void): () => void
     /** Abandon a pending authorize (its promise resolves with state 'error', "Authorization was cancelled."). */
     cancelAuthorize(target: McpAuthTarget): Promise<void>
     /** Forget the access and refresh tokens; the client registration (client id, secret) is kept. */
@@ -6676,6 +6765,8 @@ export const IPC = {
   mcpAuthorize: 'mcp:authorize',
   mcpCancelAuthorize: 'mcp:cancelAuthorize',
   mcpRevokeAuth: 'mcp:revokeAuth',
+  /** main -> renderer push channel (desktop only, the calling window alone) carrying McpDeviceSignInUpdate. */
+  mcpDeviceSignIn: 'mcp:deviceSignIn',
   mcpLibraryList: 'mcpLibrary:list',
   mcpLibraryUpsert: 'mcpLibrary:upsert',
   mcpLibraryRemove: 'mcpLibrary:remove',

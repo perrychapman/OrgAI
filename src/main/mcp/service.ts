@@ -5,6 +5,9 @@ import type {
   McpAuthTarget,
   McpAuthorizeInput,
   McpAuthorizeUrlUpdate,
+  ConnectorAuth,
+  McpDeviceSignInUpdate,
+  McpSignInErrorCode,
   McpCopyFromLibraryInput,
   McpLibraryEntry,
   McpLibraryInfo,
@@ -44,7 +47,9 @@ import { searchRegistry } from './registry'
 import { testServer } from './probe'
 import { OAuthError, authStatusFrom, canonicalResource, onRegistrableDomain, redactOAuth, refreshTokens, runAuthorization } from './oauth'
 import { LIBRARY_ID, assertValidLibraryEntry, assertValidSpec, cleanOverrides, perProjectEnvProblems, sameDefinition, validateLibraryEntry, validateSpec } from './validate'
-import { CONNECTORS, connectorById, connectorVariant } from '@shared/connectors'
+import { CONNECTORS, GITHUB_ORG_APPROVAL_HELP, MOCK_GITHUB_DEVICE_CLIENT_ID, connectorById, connectorVariant } from '@shared/connectors'
+import type { AuthorizeTargetKind } from '../host/storesSecret'
+import { DeviceFlowError, abortableSleep, deviceSignInMessage, runDeviceFlow, type DeviceCode } from './deviceFlow'
 import {
   MOCK_CONNECTOR_ACCOUNT,
   MOCK_CONNECTOR_TOKEN,
@@ -236,6 +241,49 @@ const OAUTH_SLOT_LABELS: Record<string, string> = { accessToken: 'The OAuth acce
 /** ORGAI_MOCK=1: the authorization URL mockAuthorize announces (no network; the CLI and e2e see the flow). */
 export const MOCK_AUTHORIZE_URL = 'https://mock.invalid/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A38917%2Fcallback&state=mock'
 
+/**
+ * ORGAI_MOCK=1 device sign-in outcomes (ORGAI_MOCK_DEVICE_SIGNIN, comma-separated, one per sign-in, the last repeats):
+ * 'success', 'declined', 'expired', 'pending' (waits until cancelled or superseded), 'disabled' (deviceFlowDisabled),
+ * 'badclient' (badClientId), 'network'. Any other value (such as '1') counts as 'success'.
+ */
+export type MockDeviceOutcome = 'success' | 'declined' | 'expired' | 'pending' | 'disabled' | 'badclient' | 'network'
+const MOCK_DEVICE_OUTCOMES: readonly MockDeviceOutcome[] = ['success', 'declined', 'expired', 'pending', 'disabled', 'badclient', 'network']
+/** The mock user code and the wait before a mock outcome lands (long enough for e2e to read the code). */
+export const MOCK_DEVICE_USER_CODE = 'MOCK-2468'
+export const MOCK_DEVICE_DELAY_MS = 1500
+
+export function parseMockDeviceOutcomes(raw: string | undefined): MockDeviceOutcome[] {
+  if (typeof raw !== 'string') return []
+  return raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 20)
+    .map((s) => (MOCK_DEVICE_OUTCOMES as readonly string[]).includes(s) ? (s as MockDeviceOutcome) : 'success')
+}
+
+const MOCK_DEVICE_ERRORS: Partial<Record<MockDeviceOutcome, McpSignInErrorCode>> = {
+  declined: 'declined',
+  expired: 'expired',
+  disabled: 'deviceFlowDisabled',
+  badclient: 'badClientId',
+  network: 'network'
+}
+
+/**
+ * How authorize may hand out a device sign-in's code (host/dispatcher.ts decides by surface). Without either, a device
+ * sign-in is refused ('surfaceRefused'): the code must only ever reach the surface that started the sign-in.
+ */
+export interface McpAuthorizeOptions {
+  /** The desktop window that called: main sends the code to that window alone (mcp:deviceSignIn). */
+  onDeviceCode?: (u: McpDeviceSignInUpdate) => void
+  /**
+   * A terminal client (socket or in-process) whose call set announceUrl: the code goes out as the connections:event
+   * `mcp.authorize` (McpAuthorizeUrlUpdate.device), which the socket server routes to that socket alone.
+   */
+  announceDevice?: boolean
+}
+
 /** The McpAuthTarget an mcp:authorize input names, rebuilt with only the target fields (for the announcement). */
 function announceTarget(input: McpAuthorizeInput): McpAuthTarget {
   if ('libraryId' in input && typeof input.libraryId === 'string') return { libraryId: input.libraryId }
@@ -263,6 +311,10 @@ export class McpService {
   private now: () => number
   /** ORGAI_MOCK=1: connector entries authorize and test without network (see mockAuthorize). Never set otherwise. */
   private mock: boolean
+  /** ORGAI_MOCK=1 only: outcomes of successive mock device sign-ins (the last one repeats); empty = 'success'. */
+  private mockDeviceOutcomes: MockDeviceOutcome[]
+  private mockDeviceCount = 0
+  private sleep: (ms: number, signal: AbortSignal) => Promise<void>
   private dataDir?: string
   /** Custom connector presets (<data>/connector-presets.json); undefined = none available (older tests). */
   private presets?: ConnectorPresetStore
@@ -319,6 +371,13 @@ export class McpService {
     dataDir?: string
     /** index.ts passes process.env.ORGAI_MOCK === '1': connector authorize/test then run without network. */
     mock?: boolean
+    /**
+     * With `mock` only: ORGAI_MOCK_DEVICE_SIGNIN, the outcomes of successive mock device sign-ins (mockDeviceOutcome).
+     * Ignored without `mock`.
+     */
+    mockDeviceSignIn?: string
+    /** The device sign-in's wait between polls (deviceFlow.ts abortableSleep). Tests pass a fake. */
+    sleep?: (ms: number, signal: AbortSignal) => Promise<void>
     /** The custom connector preset store. Missing = one in `dataDir`, else none. */
     presets?: ConnectorPresetStore
     /**
@@ -329,6 +388,8 @@ export class McpService {
   }) {
     this.commitLease = deps.commitLease ?? (() => () => {})
     this.mock = deps.mock === true
+    this.mockDeviceOutcomes = this.mock ? parseMockDeviceOutcomes(deps.mockDeviceSignIn) : []
+    this.sleep = deps.sleep ?? abortableSleep
     this.dataDir = deps.dataDir
     if (!deps.dataDir) log.warn('McpService has no dataDir: built MCP servers cannot be staged and custom connector presets are unavailable (unless a presets store is passed).')
     this.presets =deps.presets ?? (deps.dataDir ? new ConnectorPresetStore(deps.dataDir) : undefined)
@@ -866,7 +927,11 @@ export class McpService {
    * line is logged; an http error is one line already (an HTTP status with at most 300 chars of body, or the
    * probe's network sentence).
    */
-  private noteTestResult(target: { name: string; transport: string }, r: McpTestResult): McpTestResult {
+  private noteTestResult(target: { name: string; transport: string } & Partial<Pick<McpServerSpec, 'oauth' | 'connectorId'>>, r: McpTestResult): McpTestResult {
+    // Signed in through OrgAI's GitHub app but refused (403): most often an organisation that has not approved the app.
+    if (!r.ok && !r.needsAuthorization && target.connectorId === 'github' && target.oauth?.clientSource === 'builtin' && /\bHTTP 403\b/.test(r.error ?? '')) {
+      r = { ...r, error: `${r.error} ${GITHUB_ORG_APPROVAL_HELP}` }
+    }
     if (!r.ok && !r.needsAuthorization) {
       const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' | ').slice(0, 1000)
       const text = r.error ?? 'no error text'
@@ -1205,7 +1270,7 @@ export class McpService {
    * secret is stored only on the way to an OAuth sign-in): the connector's auth kind, 'oauth' for any other http / sse
    * server, 'stdio' for a server without OAuth. Undefined when there is no such target. Never throws.
    */
-  authorizeTargetKind(target: McpAuthTarget): 'oauth' | 'oauthClient' | 'token' | 'none' | 'stdio' | undefined {
+  authorizeTargetKind(target: McpAuthTarget): AuthorizeTargetKind | undefined {
     let ref: AuthRef
     try {
       ref = this.targetRef(target)
@@ -1232,7 +1297,7 @@ export class McpService {
     this.fixedPortFlow?.ac.abort()
   }
 
-  async authorize(input: McpAuthorizeInput): Promise<McpAuthStatus> {
+  async authorize(input: McpAuthorizeInput, opts: McpAuthorizeOptions = {}): Promise<McpAuthStatus> {
     if (this.disposed) throw new Error('OrgAI is shutting down; authorize this server once it has started again.')
     const ref = this.targetRef(input)
     // CLI-only flags (cli-spec 6.3(5)); only literal booleans count, so the desktop (which never sets them) is unchanged.
@@ -1245,7 +1310,8 @@ export class McpService {
     checkClientCredential(clientId, 'client id', CLIENT_ID_MAX)
     if (enteredSecret) checkClientCredential(enteredSecret, 'client secret', CLIENT_SECRET_MAX)
     const key = mcpOwnerPrefix(ref.owner)
-    this.flows.get(key)?.abort()
+    // One flow per server: a newer sign-in for the same server replaces the pending one.
+    this.flows.get(key)?.abort(SUPERSEDED)
     const ac = new AbortController()
     this.flows.set(key, ac)
     let settled!: () => void
@@ -1259,6 +1325,11 @@ export class McpService {
       }
       // Nothing to sign in to: answer 'notRequired' without any flow or network (the connect dialog treats it as done).
       if (connector?.variant.auth.kind === 'none') return { state: 'notRequired' }
+      // OrgAI's own app through device sign-in: no client id or secret of the user's, no browser callback.
+      if (connector?.variant.auth.kind === 'oauthDevice') {
+        if (clientId || enteredSecret) throw new OAuthError('authorization', `${connector.def.name} signs in through OrgAI's own app: no client id or secret is needed.`)
+        return await this.authorizeDevice(ref, connector.def.name, connector.variant.auth, { ac, key, target, announceUrl, openBrowser, opts })
+      }
       if (clientId || enteredSecret) {
         if (enteredSecret) this.secrets.set(mcpOwnerOAuthKey(ref.owner, 'clientSecret'), enteredSecret)
         const cur = ref.spec.oauth
@@ -1370,10 +1441,18 @@ export class McpService {
           ? 'Authorization was cancelled: another sign-in started.'
           : 'Authorization was cancelled.'
         : redactOAuth(e instanceof Error ? e.message : String(e), secrets)
+      // A device sign-in names why it stopped (McpAuthStatus.errorCode); its messages are fixed sentences.
+      const device = connector?.variant.auth.kind === 'oauthDevice'
+      const errorCode: McpSignInErrorCode | undefined = !device
+        ? undefined
+        : cancelled
+          ? ac.signal.reason === SUPERSEDED ? 'superseded' : 'cancelled'
+          : e instanceof DeviceFlowError ? e.code : undefined
       const status: McpAuthStatus = {
         state: 'error',
-        error: message,
-        ...(e instanceof OAuthError && e.needsClientId ? { needsClientId: true as const } : {})
+        error: device && errorCode ? deviceSignInMessage(errorCode, connector!.def.name) : message,
+        ...(e instanceof OAuthError && e.needsClientId ? { needsClientId: true as const } : {}),
+        ...(errorCode ? { errorCode } : {})
       }
       if (!cancelled) this.lastErrors.set(key, status)
       return status
@@ -1383,6 +1462,117 @@ export class McpService {
       settled()
       if (ref.library) this.notifyLibrary()
     }
+  }
+
+  /**
+   * A device sign-in (auth kind 'oauthDevice', OrgAI's own app): get a code from the vendor (deviceFlow.ts), hand it
+   * only to the surface that started the sign-in (opts; refused when there is none), poll until a token, then commit it
+   * exactly like a browser sign-in (vault slots, then McpOAuthConfig with clientSource 'builtin', no client secret).
+   * Throws DeviceFlowError / OAuthError; authorize's catch turns them into the status. The code and the device code are
+   * never logged, put in a run, or sent anywhere but the sink.
+   */
+  private async authorizeDevice(
+    ref: AuthRef,
+    service: string,
+    auth: Extract<ConnectorAuth, { kind: 'oauthDevice' }>,
+    f: { ac: AbortController; key: string; target: McpAuthTarget; announceUrl: boolean; openBrowser: boolean; opts: McpAuthorizeOptions }
+  ): Promise<McpAuthStatus> {
+    const { ac } = f
+    const fail = (code: McpSignInErrorCode): DeviceFlowError => new DeviceFlowError(code, deviceSignInMessage(code, service))
+    const announce = this.onAuthorizeUrl
+    const sink: ((u: McpDeviceSignInUpdate) => void) | undefined =
+      f.opts.onDeviceCode ??
+      (f.announceUrl && f.opts.announceDevice && announce
+        ? (u) => announce({ target: u.target, url: u.verificationUri, openedBrowser: u.openedBrowser, at: u.at, device: { userCode: u.userCode, expiresAt: u.expiresAt } })
+        : undefined)
+    if (!sink) throw fail('surfaceRefused')
+    // The e2e stand-in id never reaches the network.
+    if (!this.mock && auth.clientId === MOCK_GITHUB_DEVICE_CLIENT_ID) throw fail('badClientId')
+    const show = async (code: DeviceCode): Promise<void> => {
+      let opened = false
+      if (f.openBrowser && !this.mock) {
+        try {
+          await this.openExternal(code.verificationUri)
+          opened = true
+        } catch {
+          // The code is still shown with the page's address; nothing about the code goes to the log.
+          log.warn(`Could not open the browser for the ${service} sign-in; the page address is shown instead.`)
+        }
+      }
+      if (ac.signal.aborted) return
+      try {
+        sink({ target: f.target, userCode: code.userCode, verificationUri: code.verificationUri, expiresAt: code.expiresAt, openedBrowser: opened, at: this.now() })
+      } catch {
+        // Nobody can see the code (the window is gone): stop rather than poll for a sign-in no one can finish.
+        ac.abort()
+        throw fail('cancelled')
+      }
+    }
+    const tokens = this.mock
+      ? await this.mockDeviceFlow(auth, show, ac.signal, fail)
+      : await runDeviceFlow(
+          { clientId: auth.clientId, scopes: auth.scopes, deviceAuthorizationEndpoint: auth.deviceAuthorizationEndpoint, tokenEndpoint: auth.tokenEndpoint, verificationHost: auth.verificationHost },
+          { fetch: this.fetchImpl, now: this.now, sleep: this.sleep, signal: ac.signal, onCode: show },
+          service
+        )
+    // As in authorize: the vault takes the tokens before the final checks, then the commit is synchronous and leased.
+    await this.secrets.prepareWrite()
+    const releaseCommit = this.commitLease('mcp:authorize commit')
+    try {
+      if (ac.signal.aborted) throw fail('cancelled')
+      const live = this.refFromOwner(ref.owner)
+      if (!live) throw new OAuthError('token', 'The server was removed while it was being authorized.')
+      const resource = resourceOf(live.spec.url)
+      if (!mcpSupportsOAuth(live.spec) || resource !== resourceOf(ref.spec.url)) {
+        throw new OAuthError('token', 'The server address changed while it was being authorized. Authorize it again.')
+      }
+      const now = connectorOf(live.spec, this.customDef)
+      if (now?.variant.auth.kind !== 'oauthDevice' || now.variant.auth.clientId !== auth.clientId) {
+        throw new OAuthError('token', 'The connector changed while it was being authorized. Authorize it again.')
+      }
+      const granted = tokens.scope?.split(/[\s,]+/).filter(Boolean)
+      const config: McpOAuthConfig = {
+        ...(resource ? { resource } : {}),
+        authorizationServer: auth.issuer,
+        tokenEndpoint: auth.tokenEndpoint,
+        scopes: granted?.length ? granted.slice(0, 50) : [...auth.scopes],
+        clientId: auth.clientId,
+        clientSource: 'builtin',
+        authorizedAt: new Date(this.now()).toISOString(),
+        ...(tokens.expiresAt ? { expiresAt: tokens.expiresAt } : {}),
+        ...(this.mock ? { account: MOCK_CONNECTOR_ACCOUNT } : {})
+      }
+      this.commitOAuth(live, { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken ?? null }, config)
+      this.lastErrors.delete(f.key)
+      this.markConnected(ref.owner, true)
+      return this.statusFor(ref.owner, config)
+    } finally {
+      releaseCommit()
+    }
+  }
+
+  /**
+   * ORGAI_MOCK=1 only: a device sign-in without network. Shows MOCK_DEVICE_USER_CODE on the preset's verification page
+   * (never opened), waits MOCK_DEVICE_DELAY_MS, then lands the next ORGAI_MOCK_DEVICE_SIGNIN outcome ('pending' waits
+   * for a cancel or a newer sign-in). Success stores the stand-in token MOCK_CONNECTOR_TOKEN.
+   */
+  private async mockDeviceFlow(
+    auth: Extract<ConnectorAuth, { kind: 'oauthDevice' }>,
+    show: (code: DeviceCode) => Promise<void>,
+    signal: AbortSignal,
+    fail: (code: McpSignInErrorCode) => DeviceFlowError
+  ): Promise<{ accessToken: string; refreshToken?: string; expiresAt?: string; scope?: string }> {
+    const list = this.mockDeviceOutcomes
+    const outcome: MockDeviceOutcome = list.length ? list[Math.min(this.mockDeviceCount, list.length - 1)] : 'success'
+    this.mockDeviceCount++
+    const expiresAt = this.now() + (outcome === 'expired' ? MOCK_DEVICE_DELAY_MS : 900_000)
+    await show({ userCode: MOCK_DEVICE_USER_CODE, verificationUri: `https://${auth.verificationHost}/login/device`, expiresAt })
+    await this.sleep(outcome === 'pending' ? 900_000 : MOCK_DEVICE_DELAY_MS, signal)
+    if (signal.aborted) throw fail('cancelled')
+    if (outcome === 'pending') throw fail('expired')
+    const code = MOCK_DEVICE_ERRORS[outcome]
+    if (code) throw fail(code)
+    return { accessToken: MOCK_CONNECTOR_TOKEN }
   }
 
   /**
@@ -1475,7 +1665,8 @@ export class McpService {
     if (!refreshToken) return
     const expires = cfg.expiresAt ? Date.parse(cfg.expiresAt) : NaN
     if (!Number.isFinite(expires) || expires - this.now() > MCP_OAUTH_REFRESH_SKEW_MS) return
-    const clientSecret = this.secrets.get(mcpOwnerOAuthKey(owner, 'clientSecret'))
+    // OrgAI's own device sign-in app has no client secret: a stale one from an earlier own-app sign-in is never sent.
+    const clientSecret = cfg.clientSource === 'builtin' ? undefined : this.secrets.get(mcpOwnerOAuthKey(owner, 'clientSecret'))
     try {
       // Wave 7 (5.6): a store that cannot take values yet (a Node host's absent vault, a locked one) is prepared before
       // the request, so a vault that cannot take the new tokens is found before the server rotates the refresh token;

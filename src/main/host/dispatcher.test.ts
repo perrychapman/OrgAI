@@ -215,6 +215,27 @@ describe('HostDispatcher.invoke (desktop path)', () => {
     expect(() => d.invoke(IPC.mcpAuthorize, [{ libraryId: 'x' }], DESKTOP)).toThrow(expect.objectContaining({ code: 'host_draining' }))
   })
 
+  it('mcp:authorize hands a device sign-in code only to the calling surface', async () => {
+    const authorize = vi.fn(async (_input: unknown, _opts: unknown) => ({ state: 'authorized' }))
+    const deviceSignIn = vi.fn()
+    const d = new HostDispatcher(services({ mcp: { authorize } as never, desktop: { openRunWindow: vi.fn(), deviceSignIn } }), { gate: fakeGate({ mutations: [IPC.mcpAuthorize] }) })
+    // The window: a sink that sends to that window's id only.
+    await d.invoke(IPC.mcpAuthorize, [{ libraryId: 'x' }], { surface: 'desktop', senderId: 7 })
+    const desktopOpts = authorize.mock.calls[0][1] as { onDeviceCode?: (u: unknown) => void; announceDevice?: boolean }
+    expect(desktopOpts.announceDevice).toBeUndefined()
+    desktopOpts.onDeviceCode!({ userCode: 'C' })
+    expect(deviceSignIn).toHaveBeenCalledWith(7, { userCode: 'C' })
+    // A window call without a sender id, or a shell without the hook: no sink (the service refuses the device sign-in).
+    await d.invoke(IPC.mcpAuthorize, [{ libraryId: 'x' }], { surface: 'desktop' })
+    expect(authorize.mock.calls[1][1]).toEqual({})
+    // A terminal client: the announcement path, which the service uses only with announceUrl.
+    await d.invokeRpc(IPC.mcpAuthorize, [{ libraryId: 'x' }], RPC)
+    expect(authorize.mock.calls[2][1]).toEqual({ announceDevice: true })
+    const bare = new HostDispatcher(services({ mcp: { authorize } as never }), { gate: fakeGate({ mutations: [IPC.mcpAuthorize] }) })
+    await bare.invoke(IPC.mcpAuthorize, [{ libraryId: 'x' }], DESKTOP)
+    expect(authorize.mock.calls[3][1]).toEqual({})
+  })
+
   it('quiesce aborts an org chart draft in flight, so its mutation lease ends and Quit does not wait on the model (review round 2)', async () => {
     const activity = fakeActivity()
     const seen: { signal?: AbortSignal }[] = []

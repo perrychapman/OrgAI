@@ -40,6 +40,9 @@ export function oauthPresetFor(entry: ConnectorRef | undefined, custom?: CustomC
   if (auth.kind === 'token' || auth.kind === 'none') return undefined
   // A custom preset's OAuth carries scopes only: discovery does the rest.
   if (entry?.connectorCustom === true) return auth.kind === 'oauth' && auth.scopes?.length ? { scopes: [...auth.scopes] } : {}
+  // Device sign-in (deviceFlow.ts runs it): the issuer and token endpoint for the refresh path's domain check and the
+  // refresh request; no browser endpoints, no resource parameter.
+  if (auth.kind === 'oauthDevice') return { issuer: auth.issuer, tokenEndpoint: auth.tokenEndpoint, endpointsMode: 'replace', scopes: [...auth.scopes], sendResource: false }
   const o = auth.overrides ?? {}
   return {
     ...(o.issuer ? { issuer: o.issuer } : {}),

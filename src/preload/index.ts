@@ -8,6 +8,7 @@ import type {
   EngagementChangedEvent,
   DraftRequest,
   FocusRunTarget,
+  McpDeviceSignInUpdate,
   McpLibraryInfo,
   MenuActionEvent,
   MenuState,
@@ -85,7 +86,12 @@ const api: OrgAIApi = {
     promote: (input) => ipcRenderer.invoke(IPC.mcpPromote, input),
     authorize: (input) => ipcRenderer.invoke(IPC.mcpAuthorize, input),
     cancelAuthorize: (target) => ipcRenderer.invoke(IPC.mcpCancelAuthorize, target),
-    revokeAuth: (target) => ipcRenderer.invoke(IPC.mcpRevokeAuth, target)
+    revokeAuth: (target) => ipcRenderer.invoke(IPC.mcpRevokeAuth, target),
+    onDeviceSignIn: (cb) => {
+      const listener = (_e: IpcRendererEvent, update: McpDeviceSignInUpdate): void => cb(update)
+      ipcRenderer.on(IPC.mcpDeviceSignIn, listener)
+      return () => ipcRenderer.removeListener(IPC.mcpDeviceSignIn, listener)
+    }
   },
   mcpLibrary: {
     list: () => ipcRenderer.invoke(IPC.mcpLibraryList),

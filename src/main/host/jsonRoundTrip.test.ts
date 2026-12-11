@@ -55,11 +55,11 @@ describe('(a) completeness', () => {
   // HOST_IPC (socket only) and SECRETS_IPC (Wave 7, every surface): channels added for the host.
   const host: string[] = [...Object.values(HOST_IPC), ...Object.values(SECRETS_IPC), ...Object.values(EVOLVE_IPC), EVOLVE_AFTER_RUN_CHANNEL]
 
-  it('matches the spec counts: 232 existing channels (215 request + 17 push, including the 7 SCHEDULES_IPC, 6 UPDATES_IPC and 6 TODOS_IPC) plus 6 HOST_IPC and 5 SECRETS_IPC', () => {
+  it('matches the spec counts: 233 existing channels (215 request + 18 push, including the 7 SCHEDULES_IPC, 6 UPDATES_IPC and 6 TODOS_IPC) plus 6 HOST_IPC and 5 SECRETS_IPC', () => {
     const push = new Set(PUSH_CHANNELS)
     expect(new Set(existing).size).toBe(existing.length)
-    expect(existing.length).toBe(232)
-    expect(existing.filter((c) => push.has(c)).length).toBe(17)
+    expect(existing.length).toBe(233)
+    expect(existing.filter((c) => push.has(c)).length).toBe(18)
     expect(existing.filter((c) => !push.has(c)).length).toBe(215)
     expect(Object.values(SCHEDULES_IPC).length).toBe(7)
     expect(Object.values(TODOS_IPC).length).toBe(6)

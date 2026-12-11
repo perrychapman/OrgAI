@@ -54,6 +54,46 @@ const GITHUB_OAUTH: ConnectorOAuthOverrides = {
 // Unverified: GitHub does not document the scopes the MCP server needs; these are what third-party guides agree on.
 const GITHUB_SCOPES = ['repo', 'read:org', 'read:user']
 
+/**
+ * The public client id of OrgAI's own GitHub OAuth app, used for "Sign in with GitHub" (device sign-in, RFC 8628; no
+ * client secret ships). EMPTY until the owner registers the app: while it is empty the sign-in variants are not in the
+ * catalog at all (gallery, CLI, agents' connector proposals) and GitHub's default stays the personal access token.
+ * Set it to the app's client id (GitHub shows it on the app's settings page; device flow must be enabled there).
+ */
+export const GITHUB_DEVICE_CLIENT_ID: string = ''
+
+/**
+ * ORGAI_MOCK=1 only (token-free e2e): a stand-in client id main swaps in through enableMockGitHubDeviceSignIn when
+ * ORGAI_MOCK_DEVICE_SIGNIN is set. McpService never sends it anywhere: outside mock mode a sign-in with it is refused.
+ */
+export const MOCK_GITHUB_DEVICE_CLIENT_ID = 'Ov23mockOrgAIDevice'
+
+/** A usable OAuth client id: 1 to 128 letters, digits, '.', '_' or '-'. Anything else counts as "not registered". */
+export function isUsableClientId(id: unknown): id is string {
+  return typeof id === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(id)
+}
+
+const GITHUB_DEVICE = {
+  issuer: 'https://github.com/login/oauth',
+  deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
+  tokenEndpoint: 'https://github.com/login/oauth/access_token',
+  verificationHost: 'github.com'
+} as const
+
+/**
+ * The organisation settings page where an owner approves (or requests) an OAuth app's access to the organisation's
+ * resources, for the "organisation has not approved the app" message; undefined for a value that is not an
+ * organisation login. Pattern from GitHub's MCP host integration guide (unverified live).
+ */
+export function githubOrgApprovalUrl(org: string): string | undefined {
+  if (typeof org !== 'string' || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(org)) return undefined
+  return `https://github.com/organizations/${org}/settings/oauth_application_policy`
+}
+
+/** Plain wording for a GitHub sign-in whose token works but an organisation's resources stay hidden. */
+export const GITHUB_ORG_APPROVAL_HELP =
+  "If an organisation's repositories are missing or refused, the organisation may not have approved OrgAI's GitHub app yet. An organisation owner can approve it on https://github.com/organizations/<organisation>/settings/oauth_application_policy."
+
 const GOOGLE_MCP_GUIDE = 'https://developers.google.com/workspace/guides/configure-mcp-servers'
 
 const googleSetup = (api: string): string[] => [
@@ -129,6 +169,128 @@ const DCR_UNVERIFIED =
   'Unverified: that the server accepts dynamic client registration with a loopback redirect. If it asks for a client id, it needs an app registered in its developer console.'
 
 const tokenAuth = (label: string, help: string, link: string): ConnectorVariant['auth'] => ({ kind: 'token', header: 'Authorization', prefix: 'Bearer ', label, help, link })
+
+const GITHUB_MCP_URL = 'https://api.githubcopilot.com/mcp/'
+
+/**
+ * The GitHub connector for a given OrgAI device sign-in client id (pure; CONNECTORS uses GITHUB_DEVICE_CLIENT_ID).
+ * Without a usable id it has exactly the token and own-app variants and defaults to the read-only token. With one, the
+ * two "Sign in with GitHub" variants (oauthDevice, no client secret) come first and the read-only sign-in is the
+ * default. The token and own-app variants are always kept.
+ */
+export function githubConnector(deviceClientId: string): ConnectorDef {
+  const device = isUsableClientId(deviceClientId)
+  const deviceAuth: ConnectorVariant['auth'] | undefined = device
+    ? { kind: 'oauthDevice', clientId: deviceClientId, scopes: [...GITHUB_SCOPES], ...GITHUB_DEVICE }
+    : undefined
+  const signIn: ConnectorVariant[] = deviceAuth
+    ? [
+        {
+          id: 'signin-readonly',
+          label: 'Sign in with GitHub, read-only',
+          description: 'Only the read tools (X-MCP-Readonly header). You sign in on github.com with a code; no app or token to create. GitHub is asked for the repo scope, which can also write, so read-only is enforced only by that header.',
+          transport: 'http',
+          url: GITHUB_MCP_URL,
+          headers: { 'X-MCP-Readonly': 'true' },
+          readOnly: true,
+          auth: deviceAuth
+        },
+        {
+          id: 'signin-full',
+          label: 'Sign in with GitHub, full access',
+          description: 'Read and write tools. You sign in on github.com with a code; your GitHub permissions still apply.',
+          transport: 'http',
+          url: GITHUB_MCP_URL,
+          readOnly: false,
+          auth: { ...deviceAuth, scopes: [...GITHUB_SCOPES] }
+        }
+      ]
+    : []
+  return {
+    id: 'github',
+    name: 'GitHub',
+    vendor: 'GitHub',
+    publisher: 'official',
+    category: 'dev',
+    description: 'Read repositories, issues, pull requests and code on GitHub.',
+    status: 'stable',
+    docsUrl: 'https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md',
+    variants: [
+      ...signIn,
+      {
+        id: 'readonly',
+        label: 'Read-only',
+        description: 'Only the read tools (X-MCP-Readonly header).',
+        transport: 'http',
+        url: GITHUB_MCP_URL,
+        headers: { 'X-MCP-Readonly': 'true' },
+        readOnly: true,
+        auth: tokenAuth(
+          'Personal access token',
+          'A fine-grained token with read access to the repositories agents should see.',
+          'https://github.com/settings/personal-access-tokens/new'
+        )
+      },
+      {
+        id: 'full',
+        label: 'Full access',
+        description: 'Read and write tools; the token\'s permissions still apply.',
+        transport: 'http',
+        url: GITHUB_MCP_URL,
+        readOnly: false,
+        auth: tokenAuth(
+          'Personal access token',
+          'A fine-grained token with the repository permissions agents need.',
+          'https://github.com/settings/personal-access-tokens/new'
+        )
+      },
+      {
+        id: 'app-readonly',
+        label: 'Read-only, sign in with your app',
+        description: 'Only the read tools (X-MCP-Readonly header), signed in through your own GitHub app. The sign-in asks GitHub for the repo scope, which can also write, so read-only is enforced only by that header.',
+        transport: 'http',
+        url: GITHUB_MCP_URL,
+        headers: { 'X-MCP-Readonly': 'true' },
+        readOnly: true,
+        auth: { kind: 'oauthClient', scopes: GITHUB_SCOPES, overrides: GITHUB_OAUTH, consoleUrl: 'https://github.com/settings/developers', clientSecret: 'required' }
+      },
+      {
+        id: 'app-full',
+        label: 'Full access, sign in with your app',
+        description: 'Read and write tools, signed in through your own GitHub app.',
+        transport: 'http',
+        url: GITHUB_MCP_URL,
+        readOnly: false,
+        auth: { kind: 'oauthClient', scopes: GITHUB_SCOPES, overrides: GITHUB_OAUTH, consoleUrl: 'https://github.com/settings/developers', clientSecret: 'required' }
+      }
+    ],
+    defaultVariant: device ? 'signin-readonly' : 'readonly',
+    setup: [
+      ...(device
+        ? [
+            'Sign in with GitHub: Connect, and OrgAI shows a short code and opens https://github.com/login/device. Type the code there and approve OrgAI.',
+            'Or use a personal access token, or your own GitHub app:'
+          ]
+        : []),
+      ...ownAppSetup('GitHub', [
+        'On GitHub, open Settings > Developer settings > OAuth Apps > New OAuth App. (A GitHub App with "Request user authorization (OAuth) during installation" also works; its tokens expire after 8 hours and refresh.)',
+        'Generate a client secret for the app.',
+        'If the repositories belong to an organisation, the organisation may need to approve the app before it can see them.'
+      ])
+    ],
+    notes: [
+      'The token is stored with Electron safeStorage and sent as Authorization: Bearer. For a personal access token, create a fine-grained one on GitHub and paste it in.',
+      "GitHub's MCP host integration guide says a host signs users in through its own GitHub App or OAuth App (there is no dynamic client registration), so the server accepts such a token. Unverified: the scopes it needs (GitHub does not document them; OrgAI asks for repo, read:org and read:user) and, for your own app, that GitHub accepts a 127.0.0.1 callback URL on the app form.",
+      ...(device
+        ? ["Sign in with GitHub uses OrgAI's own GitHub app through GitHub's device sign-in: you type a short code on github.com; no client secret is involved. Unverified until it is tried live."]
+        : []),
+      GITHUB_ORG_APPROVAL_HELP,
+      'The read-only variants rely on the X-MCP-Readonly header, which GitHub documents as enabling only read tools.'
+    ],
+    aliases: ['git', 'code', 'repositories', 'pull requests', 'issues'],
+    verified: false
+  }
+}
 
 export const CONNECTORS: readonly ConnectorDef[] = [
   google(
@@ -311,77 +473,7 @@ export const CONNECTORS: readonly ConnectorDef[] = [
     aliases: ['issues', 'tickets', 'bugs', 'project management'],
     verified: false
   },
-  {
-    id: 'github',
-    name: 'GitHub',
-    vendor: 'GitHub',
-    publisher: 'official',
-    category: 'dev',
-    description: 'Read repositories, issues, pull requests and code on GitHub.',
-    status: 'stable',
-    docsUrl: 'https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md',
-    variants: [
-      {
-        id: 'readonly',
-        label: 'Read-only',
-        description: 'Only the read tools (X-MCP-Readonly header).',
-        transport: 'http',
-        url: 'https://api.githubcopilot.com/mcp/',
-        headers: { 'X-MCP-Readonly': 'true' },
-        readOnly: true,
-        auth: tokenAuth(
-          'Personal access token',
-          'A fine-grained token with read access to the repositories agents should see.',
-          'https://github.com/settings/personal-access-tokens/new'
-        )
-      },
-      {
-        id: 'full',
-        label: 'Full access',
-        description: 'Read and write tools; the token\'s permissions still apply.',
-        transport: 'http',
-        url: 'https://api.githubcopilot.com/mcp/',
-        readOnly: false,
-        auth: tokenAuth(
-          'Personal access token',
-          'A fine-grained token with the repository permissions agents need.',
-          'https://github.com/settings/personal-access-tokens/new'
-        )
-      },
-      {
-        id: 'app-readonly',
-        label: 'Read-only, sign in with your app',
-        description: 'Only the read tools (X-MCP-Readonly header), signed in through your own GitHub app. The sign-in asks GitHub for the repo scope, which can also write, so read-only is enforced only by that header.',
-        transport: 'http',
-        url: 'https://api.githubcopilot.com/mcp/',
-        headers: { 'X-MCP-Readonly': 'true' },
-        readOnly: true,
-        auth: { kind: 'oauthClient', scopes: GITHUB_SCOPES, overrides: GITHUB_OAUTH, consoleUrl: 'https://github.com/settings/developers', clientSecret: 'required' }
-      },
-      {
-        id: 'app-full',
-        label: 'Full access, sign in with your app',
-        description: 'Read and write tools, signed in through your own GitHub app.',
-        transport: 'http',
-        url: 'https://api.githubcopilot.com/mcp/',
-        readOnly: false,
-        auth: { kind: 'oauthClient', scopes: GITHUB_SCOPES, overrides: GITHUB_OAUTH, consoleUrl: 'https://github.com/settings/developers', clientSecret: 'required' }
-      }
-    ],
-    defaultVariant: 'readonly',
-    setup: ownAppSetup('GitHub', [
-      'On GitHub, open Settings > Developer settings > OAuth Apps > New OAuth App. (A GitHub App with "Request user authorization (OAuth) during installation" also works; its tokens expire after 8 hours and refresh.)',
-      'Generate a client secret for the app.',
-      'If the repositories belong to an organisation, the organisation may need to approve the app before it can see them.'
-    ]),
-    notes: [
-      'The token is stored with Electron safeStorage and sent as Authorization: Bearer. For a personal access token, create a fine-grained one on GitHub and paste it in.',
-      'Unverified: the sign-in route. GitHub does not document the scopes its MCP server needs (OrgAI asks for repo, read:org and read:user), nor whether the server accepts a token from an app you registered, nor that GitHub accepts a 127.0.0.1 callback URL on the app form.',
-      'The read-only variants rely on the X-MCP-Readonly header, which GitHub documents as enabling only read tools.'
-    ],
-    aliases: ['git', 'code', 'repositories', 'pull requests', 'issues'],
-    verified: false
-  },
+  githubConnector(GITHUB_DEVICE_CLIENT_ID),
   {
     id: 'sentry',
     name: 'Sentry',
@@ -1073,6 +1165,20 @@ export const CONNECTORS: readonly ConnectorDef[] = [
  * - Microsoft 365: no official remote MCP server for mail and files.
  */
 
+/**
+ * ORGAI_MOCK=1 with ORGAI_MOCK_DEVICE_SIGNIN only (main/index.ts calls it at startup; never in a normal launch): give
+ * this process's catalog the GitHub sign-in variants with MOCK_GITHUB_DEVICE_CLIENT_ID, so token-free e2e can drive
+ * the sign-in UI before OrgAI's app exists. A no-op when a real client id is already set. Returns whether it swapped.
+ */
+export function enableMockGitHubDeviceSignIn(): boolean {
+  if (isUsableClientId(GITHUB_DEVICE_CLIENT_ID)) return false
+  const list = CONNECTORS as ConnectorDef[]
+  const i = list.findIndex((c) => c.id === 'github')
+  if (i < 0) return false
+  list[i] = githubConnector(MOCK_GITHUB_DEVICE_CLIENT_ID)
+  return true
+}
+
 export function connectorById(id: string): ConnectorDef | undefined {
   return typeof id === 'string' ? CONNECTORS.find((c) => c.id === id) : undefined
 }
@@ -1094,6 +1200,7 @@ export function connectorEase(def: ConnectorDef, variantId?: string): ConnectorE
     case 'none':
       return 'none'
     case 'oauth':
+    case 'oauthDevice':
       return 'signIn'
     case 'token':
       return 'token'
