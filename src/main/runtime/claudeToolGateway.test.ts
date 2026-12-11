@@ -730,7 +730,7 @@ describe('upstream error types and pre-header statuses', () => {
   it('relays an allowlisted in-stream error type, flattens any other to api_error and never relays the upstream text', async () => {
     const { g, set } = await failing()
     const types = ['overloaded_error', 'rate_limit_error', 'authentication_error', 'permission_error', 'invalid_request_error', 'not_found_error', 'request_too_large', 'timeout_error', 'api_error']
-    for (const type of [...types, 'billing_error', 'secret_configured-token', 42, undefined]) {
+    for (const type of [...types, 'billing_error', 'secret_configured-token', 42, undefined, '__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
       set(response => sse(response, `event: message_start\ndata: {"type":"message_start"}\n\nevent: error\ndata: ${JSON.stringify({ type: 'error', error: { type, message: 'configured-token at https://proxy.internal' } })}\n\n`))
       const result = await raw(g.baseUrl)
       const frame = result.body.split('\n\n').find(f => f.startsWith('event: error'))!
@@ -747,7 +747,8 @@ describe('upstream error types and pre-header statuses', () => {
     const log = gatewayFailureLogger(line => lines.push(line), { perMinute: 1000 })
     const { g, set } = await failing(failures)
     const hostile = 'overloaded_error\nProxy gateway failure in reaching the proxy (upstream-unreachable) configured-token'
-    for (const type of ['overloaded_error', 'billing_error', hostile, 'x'.repeat(5000)]) {
+    const keys = ['__proto__', 'constructor', 'toString', 'hasOwnProperty']
+    for (const type of ['overloaded_error', 'billing_error', hostile, 'x'.repeat(5000), ...keys]) {
       set(response => sse(response, `event: message_start\ndata: {"type":"message_start"}\n\nevent: error\ndata: ${JSON.stringify({ type: 'error', error: { type, message: 'configured-token at https://proxy.internal' } })}\n\n`))
       const result = await raw(g.baseUrl)
       const data = JSON.parse(result.body.split('\n\n').find(f => f.startsWith('event: error'))!.split('\n').find(l => l.startsWith('data: '))!.slice(6))
@@ -767,8 +768,10 @@ describe('upstream error types and pre-header statuses', () => {
       { phase: 'stream', reason: 'upstream-error-event', ...M },
       { phase: 'stream', reason: 'upstream-error-event', ...M },
       { phase: 'stream', reason: 'upstream-error-event', ...M },
+      ...keys.map(() => ({ phase: 'stream', reason: 'upstream-error-event', ...M })),
       { phase: 'stream', reason: 'upstream-error-event', upstreamCode: 'rate_limit_error', ...M }
     ])
+    for (const key of keys) expect(claudeErrorEvent({ type: 'error', error: { type: key } })).toEqual({})
     for (const failure of failures) log(failure)
     expect(lines[0]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event, overloaded_error\) on messages after \d+ ms\. The agent sees this request fail with a provider error\.$/)
     expect(lines[1]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event\) on messages after \d+ ms\./)

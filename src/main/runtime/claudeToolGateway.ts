@@ -39,7 +39,7 @@ export interface GatewayFailure {
   route: GatewayRouteKind
   /**
    * `upstream-error-event` only: the event's error code or type, and only when it is on the route's fixed allowlist
-   * (`RELAYED_ERROR_TYPES` for Claude, `RELAYED_RESPONSES_ERROR_CODES` for Codex); absent otherwise. Always the
+   * (`RELAYED_ERROR_TYPES` for Claude, `REPORTED_RESPONSES_ERROR_CODES` for Codex); absent otherwise. Always the
    * allowlist constant's own string, never upstream text.
    */
   upstreamCode?: string
