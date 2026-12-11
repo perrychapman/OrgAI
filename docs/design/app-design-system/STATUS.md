@@ -18,7 +18,7 @@ built.
 | --- | --- | --- | --- | --- | --- |
 | F1 Tokens | nothing | landed | #79 | `46fd49dd` | CI run 48840586257 green. Open: light `--chart-s2` `#56a0fc` is 2.59:1 on `#fafbfd`, under the 3:1 SPEC section 10 claims; board value kept ([impl/F1.md](impl/F1.md)) |
 | F2 Primitives | F1 | not started | #80 | | |
-| F3 Chart kit | F1 | not started | #81 | | |
+| F3 Chart kit | F1 | landed | #81 | `a242c75d` | CI run 48848626292 green on `58af3993`. 13 parts and `src/shared/view/costFormat.ts`; props in [impl/F3.md](impl/F3.md). Open: Columns arrow keys under NVDA / JAWS browse mode unverified (check before P2 relies on it); nothing seen in the running app, no page uses the kit yet |
 | F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
 | F6 Shell | F2 | not started | #84 | | |
 | F7 Message box and selectors | F2 | not started | #85 | | |
