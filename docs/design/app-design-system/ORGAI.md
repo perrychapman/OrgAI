@@ -135,10 +135,15 @@ first two are hot files. So:
 
 ## 7. Issues
 
-One issue per stream, 26 in all, from the Task form: the title is the stream's id and name, the body is its row in
-BUILD-PLAN.md with the link to its specs, labels `enhancement`, `status: ready` and `area: renderer`
-(`area: main-runtime` for F5). Creating them is a GitHub write the owner asks for once; after that the Repo Steward
-claims, updates and closes them without a new request.
+One issue per stream, 26 in all: **#79 (F1) to #104 (C3)**, created on 2026-12-11 at the owner's request.
+[STATUS.md](STATUS.md) gives the number for each stream. Each follows the Task form: the title is "App redesign", the
+stream's id and its name; the body is the stream's row in BUILD-PLAN.md with its specs, files, acceptance criteria and
+verification plan, and names the issues it needs by number. Labels: `enhancement`, `status: ready`, `priority: p2` and
+`area: renderer` (`area: main-runtime` for F5, `area: docs` as well for C3). The priority is a starting value for the
+owner to change. From here the Repo Steward claims, updates and closes them without a new request.
+
+F5 is one issue for twelve items. Claim one item at a time, with only that item's files, so the hot files are not held
+for the whole stream.
 
 ## 8. What is not known
 
