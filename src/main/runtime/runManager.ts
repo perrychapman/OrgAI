@@ -3034,8 +3034,13 @@ export class RunManager {
                       const covered = dirs.filter((d) => typeof d === 'string' && allowedDirs.some((a) => isWithinDir(a, d, process.platform)))
                       if (covered.length === dirs.length && covered.length) return resolveAllowedDirectories(covered, { projectPath: live.path, dataDir: this.options.dataDir }).dirs
                       if (!dirs.length) return []
-                      const saved = folderSave(live.id, { addDirectories: dirs.filter((d) => !covered.includes(d)) })
-                      setLive(saved, 'folders')
+                      const fresh = dirs.filter((d) => !covered.includes(d))
+                      const saved = folderSave(live.id, { addDirectories: fresh })
+                      // Review L4: the run takes the folders this card named (as the store kept them), never other
+                      // stored folders it did not take (another session's grant).
+                      const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
+                      const kept = (saved.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string' && fresh.some((f) => samePath(f, d)) && !had.some((h) => samePath(h, d)))
+                      setLive({ ...saved, allowedDirectories: [...had, ...kept] }, 'folders')
                       this.broadcast({ type: 'project.updated', runId: summary.id, project: saved })
                       resolveFolders()
                       resolveReferences()
@@ -3574,11 +3579,18 @@ export class RunManager {
         const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
         const next = [...had.filter((d) => !edit.removed.some((r) => samePath(r, d))), ...edit.added.filter((a) => !had.some((d) => samePath(d, a)))]
         setLive({ ...saved, allowedDirectories: next }, 'folders')
-        if (edit.removed.length) sessionFolders = sessionFolders.filter((d) => !edit.removed.some((r) => isWithinDir(r, d, process.platform)))
+        if (edit.removed.length) {
+          // Review L3: typed and real spellings both, so a removal spelled through a link still ends the session grant.
+          const gone = edit.removed.flatMap((r) => [r, canonicalDeep(r)])
+          sessionFolders = sessionFolders.filter((d) => !gone.some((r) => isWithinDir(r, d, process.platform)))
+        }
         resolveFolders()
         resolveReferences()
         const parts = [edit.added.length ? `added ${edit.added.map((d) => logText(d)).join(', ')}` : '', edit.removed.length ? `removed ${edit.removed.map((d) => logText(d)).join(', ')}` : ''].filter(Boolean)
-        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}); this run uses them now.` })
+        // Review M1: OrgAI's own checks take a removal at once, but a provider session may have been started with the folder
+        // as a working folder and keep it until it restarts; the line says so rather than claiming more.
+        const removedNote = edit.removed.length ? ' A running session that was started with a removed folder may keep using it until it restarts.' : ''
+        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}); this run uses them now.${removedNote}` })
         return edit
       }
       active.hostApply = async (saved, change, source) => {
@@ -5435,9 +5447,20 @@ export class RunManager {
     const state = active.folderOffers
     if (!access || !state || request.referenceFolder || request.autoModeDenial || request.maxScope) return
     try {
-      const target = permissionTargetOf(request.toolName, request.input, { platform: process.platform, cwd: access.projectPath })
+      // Absolute targets only (review L1): a relative path or `cd` depends on the agent's own cwd (a worktree), which
+      // RunManager does not know, so it is never counted.
+      const target = permissionTargetOf(request.toolName, request.input, { platform: process.platform })
       const offer = recordAndOffer(state, target, { free: access.free(), offerable: (d) => access.offerable(d), platform: process.platform })
       if (!offer || active.held || active.limitHold || access.atCap()) return
+      // Review M2: an adapter that offered no "don't ask again" choice (the provider forbade one) gets no offer either.
+      const sent = Array.isArray(request.suggestions) ? request.suggestions : []
+      if (!sent.length) return
+      // Review H1: the adapter applies its OWN suggestions after the answer, so every folder it would grant must lie inside
+      // the offered folder (lexically and by real path); otherwise the card could save a folder it never showed: no offer.
+      const realOffer = canonicalDeep(offer.folder)
+      const inside = (d: unknown): boolean =>
+        typeof d === 'string' && isWithinDir(offer.folder, d, process.platform) && isWithinDir(realOffer, canonicalDeep(d), process.platform)
+      if (!sent.every((s) => s?.type !== 'addDirectories' || (Array.isArray(s.directories) && s.directories.every(inside)))) return
       request.folderOffer = offer
       request.suggestions = [...(request.suggestions ?? []).filter((s) => s.type !== 'addDirectories'), { type: 'addDirectories', directories: [offer.folder], destination: 'session' }]
       request.ruleLabels = suggestionLabels(request.suggestions)
@@ -5468,7 +5491,16 @@ export class RunManager {
       log.warn(`Run ${active.summary.id}: folder grant failed (${logText((e as Error)?.message ?? String(e))})`)
     }
     if (granted) return decision
-    const message = `Could not allow ${logText(offer.folder)}: it is missing, moved, or no longer a folder agents may be given. This call was allowed once; nothing was saved.`
+    // Review L2: a project save may have landed before the folder failed its in-force check; say what is true.
+    const stored = (() => {
+      try {
+        return this.options.resolveProject?.(active.summary.projectId)?.allowedDirectories ?? []
+      } catch {
+        return []
+      }
+    })()
+    const savedAnyway = scope === 'project' && stored.some((d) => typeof d === 'string' && samePath(d, offer.folder))
+    const message = `Could not allow ${logText(offer.folder)}: it is missing, moved, or no longer a folder agents may be given. This call was allowed once${savedAnyway ? '; the folder is listed in the project settings but agents cannot use it until it exists again' : '; nothing was saved'}.`
     active.emit({ type: 'log', runId: active.summary.id, level: 'warn', message })
     return { behavior: 'allow', scope: 'once' }
   }

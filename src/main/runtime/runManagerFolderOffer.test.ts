@@ -68,11 +68,14 @@ function ask(ctx: RuntimeContext, toolName: string, input: Record<string, unknow
 }
 
 /** The mock marker's four calls under S: two Reads, a Grep, an Edit in a subfolder. */
+/** What an adapter sends for an outside read (permissionRules.ts deriveSuggestions): the folder only. */
+const dirSuggestion = (d: string) => ({ suggestions: [{ type: 'addDirectories', directories: [d], destination: 'session' }] })
+
 function fourCalls(ctx: RuntimeContext, shared: string): PermReq[] {
   return [
-    ask(ctx, 'Read', { file_path: join(shared, 'notes.md') }).card,
-    ask(ctx, 'Read', { file_path: join(shared, 'plan.md') }).card,
-    ask(ctx, 'Grep', { pattern: 'TODO', path: shared }).card,
+    ask(ctx, 'Read', { file_path: join(shared, 'notes.md') }, dirSuggestion(shared)).card,
+    ask(ctx, 'Read', { file_path: join(shared, 'plan.md') }, dirSuggestion(shared)).card,
+    ask(ctx, 'Grep', { pattern: 'TODO', path: shared }, dirSuggestion(shared)).card,
     ask(ctx, 'Edit', { file_path: join(shared, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' }, { suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }, { type: 'addDirectories', directories: [join(shared, 'sub')], destination: 'session' }] }).card
   ]
 }
@@ -132,7 +135,7 @@ describe('folder offers', () => {
   it('a session allow frees the folder for this run only: allowedDirectories() lists it, nothing is saved', async () => {
     const { m, ctx, run, shared, s } = await started()
     const cards = fourCalls(ctx, shared)
-    const answer = ask(ctx, 'Read', { file_path: join(shared, 'again.md') })
+    const answer = ask(ctx, 'Read', { file_path: join(shared, 'again.md') }, dirSuggestion(shared))
     m.decide(run.id, cards[2].id, { behavior: 'allow', scope: 'session' })
     expect(s.save).not.toHaveBeenCalled()
     expect(lower(ctx.allowedDirectories!())).toEqual([shared.toLowerCase()])
@@ -144,7 +147,8 @@ describe('folder offers', () => {
   it('narrows the allow to once when the folder is gone at answer time, and saves nothing', async () => {
     const { m, ctx, run, shared, s } = await started()
     const cards = fourCalls(ctx, shared)
-    const pending = ask(ctx, 'Read', { file_path: join(shared, 'z.md') })
+    const pending = ask(ctx, 'Read', { file_path: join(shared, 'z.md') }, dirSuggestion(shared))
+    expect(pending.card.folderOffer?.folder).toBe(shared)
     rmSync(shared, { recursive: true, force: true })
     m.decide(run.id, pending.card.id, { behavior: 'allow', scope: 'project' })
     expect(await pending.answer).toEqual({ behavior: 'allow', scope: 'once' })
@@ -159,9 +163,35 @@ describe('folder offers', () => {
     const cards = fourCalls(ctx, shared)
     m.decide(run.id, cards[2].id, { behavior: 'allow', scope: 'once' })
     m.decide(run.id, cards[3].id, { behavior: 'deny', message: 'no' })
-    const next = ask(ctx, 'Read', { file_path: join(shared, 'n.md') }).card
+    const next = ask(ctx, 'Read', { file_path: join(shared, 'n.md') }, dirSuggestion(shared)).card
     expect(next.folderOffer).toBeUndefined()
-    expect(next.suggestions).toBeUndefined()
+    // The adapter's own suggestion is left as it sent it.
+    expect(next.suggestions).toEqual(dirSuggestion(shared).suggestions)
+    await m.stopAll()
+  })
+
+  it('review H1: no offer when the adapter would grant a folder outside the offered one (it applies its own suggestions)', async () => {
+    const { m, ctx, shared } = await started()
+    const elsewhere = mk('elsewhere')
+    ask(ctx, 'Read', { file_path: join(shared, 'a.md') }, dirSuggestion(shared))
+    ask(ctx, 'Read', { file_path: join(shared, 'b.md') }, dirSuggestion(shared))
+    const third = ask(ctx, 'Bash', { command: `cd ${shared} && make` }, dirSuggestion(elsewhere)).card
+    expect(third.folderOffer).toBeUndefined()
+    expect(third.suggestions).toEqual(dirSuggestion(elsewhere).suggestions)
+    // A folder inside the offer is fine.
+    const fourth = ask(ctx, 'Read', { file_path: join(shared, 'sub', 'c.md') }, dirSuggestion(join(shared, 'sub'))).card
+    expect(fourth.folderOffer?.folder).toBe(shared)
+    await m.stopAll()
+  })
+
+  it('review M2 and L1: no offer when the adapter sent no suggestions, and relative targets are never counted', async () => {
+    const { m, ctx, shared } = await started()
+    const cards = [0, 1, 2].map((i) => ask(ctx, 'Read', { file_path: join(shared, `r${i}.md`) }).card)
+    expect(cards[2].folderOffer).toBeUndefined()
+    expect(cards[2].suggestions).toBeUndefined()
+    const fresh = await started()
+    for (let i = 0; i < 4; i++) expect(ask(fresh.ctx, 'Read', { file_path: `../repo-shared/r${i}.md` }, dirSuggestion(fresh.shared)).card.folderOffer).toBeUndefined()
+    await fresh.m.stopAll()
     await m.stopAll()
   })
 

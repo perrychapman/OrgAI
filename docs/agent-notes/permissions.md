@@ -51,11 +51,15 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
       A shell call whose leading `cd <dir>` (else the provider's effective cwd) is outside the free folders gets
       `addDirectories` beside its rules (or alone when no rule can be offered). `isOfferableDirectory` is unchanged.
       Checked by `folderOffer.test.ts` "folder suggestions".
-    - RunManager (`offerFolder` in requestPermission): counts each request whose target (`permissionTargetOf` with the
-      project as cwd; a shell call only through a leading absolute `cd`) is outside the project, the allowed folders and
-      this run's session folders, at most 500 targets. When one offerable ancestor (deepest first, the target's folder
-      included) holds 3 or more, the request gets `folderOffer { folder, access, asked }` and its addDirectories
-      suggestions are replaced by exactly that folder (other suggestions stay; `ruleLabels` rebuilt). Never with
+    - RunManager (`offerFolder` in requestPermission): counts each request whose target (`permissionTargetOf` with no
+      cwd: absolute paths and a leading absolute `cd` only, since RunManager does not know an agent's own cwd) is outside
+      the project, the allowed folders and this run's session folders, at most 500 targets. When one offerable ancestor
+      (deepest first, the target's folder included) holds 3 or more, the request gets `folderOffer { folder, access,
+      asked }` and its addDirectories suggestions are replaced by exactly that folder (other suggestions stay;
+      `ruleLabels` rebuilt). No offer when the adapter sent no suggestions (the provider forbade a "don't ask again",
+      review M2), or when any addDirectories folder the adapter sent is not inside the offered folder lexically and by
+      real path (the adapter applies its own suggestions after the answer, so the card could otherwise save a folder it
+      never showed; review H1). Never with
       `referenceFolder`, `autoModeDenial` or a `maxScope`, while `held` / `limitHold`, when the stored project lists 20
       folders, and only where start() bound `folderAccess`: work runs (team or single) of a stored project, code or
       engagement, with `saveProjectPermissions`, not exec (`overrides.execMode`), setup-like, Chat or trust-restricted.
@@ -73,9 +77,15 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     - Live saves: a `projects:save` (desktop) or `orgai permissions folders add|remove` (terminal's own host, through the
       same projects:save) whose request added or removed allowed folders (`hostChange.ts folderEditOf`: request vs stored
       before, confirmed by the saved list) moves every live work run of the project at once, single-agent runs included:
-      the run's list takes exactly that edit (`setLive(..., 'folders')`), a removal also ends session folders under it, a
-      log line "You changed the allowed folders (added ...; removed ...); this run uses them now." and `run.liveChange`
-      with `what` including 'folders'. Engagement projects behave the same (`foldersOn` is `!restricted && !virtual`).
+      the run's list takes exactly that edit (`setLive(..., 'folders')`), a removal also ends session folders under it
+      (typed and real spelling), a log line "You changed the allowed folders (added ...; removed ...); this run uses them
+      now." (plus, on a removal, "A running session that was started with a removed folder may keep using it until it
+      restarts.") and `run.liveChange` with `what` including 'folders'. Engagement projects behave the same (`foldersOn`
+      is `!restricted && !virtual`). A card grant (`allowDirectories`) likewise moves only the folders it named onto the
+      run, never other stored folders (review L4).
+    - Known gap (review M1, open): a removed folder that a running Claude query got in `additionalDirectories` at start
+      stays a CLI working folder (the hook returns no decision there) until the query restarts; OrgAI's own checks
+      drop it at once. Unit-tested on OrgAI's side only.
     - Mock `[mock:folder-offer]` (work runs, not quick): the root makes five calls in order, each awaiting its answer,
       under S = `<dirname(project)>/<basename(project)>-shared`: Read `S/notes.md`, Read `S/plan.md`, Grep
       `{ pattern: 'TODO', path: S }`, Edit `S/sub/todo.md`, Read `S/notes.md`, then says "Mock: the folder offer script is
