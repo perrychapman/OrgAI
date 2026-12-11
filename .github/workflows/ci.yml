@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -89,7 +89,7 @@ jobs:
           persist-credentials: false
           # The script diffs two commits; without history it cannot, and then both jobs run.
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         with:
           node-version: 22
       - name: Last green push run on dev (diff base)
@@ -148,7 +148,7 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
           # Full history kept as before (the e2e fixtures and some tests run git); the check job no longer diffs commits.
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -210,7 +210,7 @@ jobs:
         if: needs.plan.outputs.pack != 'false'
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         if: needs.plan.outputs.pack != 'false'
         with:
           node-version: 22
@@ -255,7 +255,7 @@ jobs:
         if: needs.plan.outputs.npm != 'false'
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         if: needs.plan.outputs.npm != 'false'
         with:
           node-version: 22
