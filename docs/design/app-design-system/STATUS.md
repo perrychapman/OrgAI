@@ -19,7 +19,7 @@ built.
 | F1 Tokens | nothing | landed | #79 | `46fd49dd` | CI run 48840586257 green. Open: light `--chart-s2` `#56a0fc` is 2.59:1 on `#fafbfd`, under the 3:1 SPEC section 10 claims; board value kept ([impl/F1.md](impl/F1.md)) |
 | F2 Primitives | F1 | not started | #80 | | |
 | F3 Chart kit | F1 | not started | #81 | | |
-| F4 Motion | F1 | not started | #82 | | |
+| F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
 | F6 Shell | F2 | not started | #84 | | |
 | F7 Message box and selectors | F2 | not started | #85 | | |
 | F8 Settings frame | F2 | not started | #86 | | |
@@ -37,7 +37,7 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | A5 Break a goal into to-dos | P6 | not started | #83 | | |
 | A6 Who added a to-do | P6 | not started | #83 | | |
 | A7 Team suggestions for to-dos | P6 | not started | #83 | | |
-| A8 Project settings panes | P15 | not started | #83 | | |
+| A8 Project settings panes | P15 | landed | #83 | `ae1f8f86` | CI run 48845267888 green on `9aeea1c3`. Six panes with `models` and `runs`; old pane ids map; a plain `RunsSection.tsx` lifts the old rows until P15. Staffing and run caps still sit in Spending limits > Advanced for P15 to move |
 | A9 What an agent is doing, as a kind | P12 | not started | #83 | | |
 | A10 Run usage over time | P12 | not started | #83 | | |
 | A11 Plan step times | P12 | not started | #83 | | |
