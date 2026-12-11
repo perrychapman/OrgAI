@@ -61,7 +61,9 @@ the live view; `@dagrejs/dagre` for tree layout; zustand for renderer state.
   this ci.yml is on main, a nightly schedule against dev: scheduled workflows run from the default branch, and GitHub
   disables schedules on a public repo after 60 days of inactivity). Pull requests and pushes to dev run only the scripts
   of the changed area plus a smoke set (layout, runs, cli-readonly), picked by `scripts/e2e-select.mjs`, which runs
-  everything when a path is unmapped or shared. A push to dev is diffed against the head of the last successful CI push
+  everything when a path is unmapped or shared, and only on windows-latest (`check (macos-15)` stops after unit tests and
+  build there); on dev the `pack` and `npm` job steps run only when `scripts/ci-jobs.mjs` finds an input of theirs in the
+  same diff (fail open; owner decision 2026-12-10, unverified until the first push). A push to dev is diffed against the head of the last successful CI push
   run on dev (so cancelled or red runs keep their area); a bundled-docs-only push is skipped by `paths-ignore`, so the
   self-help mapping for README.md and docs/design/*.md fires only on PRs (owner decision 2026-11-10; unverified until the
   first push). A red CI run is a blocker, triaged and fixed at

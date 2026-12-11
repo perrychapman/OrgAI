@@ -109,6 +109,21 @@ test('a changed e2e script selects itself plus the smoke set', () => {
   assert.deepEqual(sel('e2e/setup.mjs').scripts, [])
 })
 
+test('manual e2e scripts and the CI job-decision script do not force the full chain, and an unknown helper still does', () => {
+  // outputs-pane.mjs is run by hand (npm run e2e:outputs-pane) and is not in e2e:free: touching it selects nothing.
+  assert.ok(!all.includes('outputs-pane'))
+  for (const p of ['e2e/outputs-pane.mjs', 'scripts/ci-jobs.mjs']) {
+    const r = sel(p)
+    assert.equal(r.mode, 'selected', p)
+    assert.deepEqual(r.scripts, [], p)
+  }
+  // next to a real change it adds nothing (not even a second smoke set): only the other file's scripts
+  assert.deepEqual(sel('e2e/outputs-pane.mjs', 'e2e/team.mjs').scripts, sel('e2e/team.mjs').scripts)
+  // the fail-open rule is unchanged: an unmapped e2e file or a path next to it still runs everything
+  for (const p of ['e2e/outputs-pane2.mjs', 'e2e/brandNewHelper.mjs', 'e2e/outputs-pane.part.mjs']) assert.equal(sel(p).mode, 'full', p)
+  assert.equal(sel('e2e/outputs-pane.mjs', 'weird/unknown.bin').mode, 'full')
+})
+
 test('Schedules files select schedules.mjs; the broad shared rule still forces full for other shared files', () => {
   for (const p of ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/scheduler.ts', 'src/renderer/src/components/schedules/ScheduleRow.tsx', 'src/renderer/src/views/SchedulesView.tsx', 'src/renderer/src/components/proposals/SchedulesProposalBody.tsx', 'e2e/schedules.mjs']) {
     const r = sel(p)

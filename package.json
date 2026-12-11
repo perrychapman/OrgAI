@@ -37,7 +37,7 @@
     "pack:verify": "node scripts/verify-pack.mjs",
     "npm:build": "node scripts/build-npm-package.mjs",
     "npm:verify": "node scripts/verify-npm.mjs",
-    "test:scripts": "node --test scripts/pack-local.test.mjs scripts/verify-pack.test.mjs scripts/mac-dev-app-name.test.mjs scripts/proxy-models.test.mjs scripts/build-npm-package.test.mjs scripts/verify-npm.test.mjs scripts/e2e-isolation.test.mjs scripts/e2e-select.test.mjs scripts/merge-latest-mac.test.mjs scripts/audit-gate.test.mjs scripts/lib/org-bench/score.test.mjs scripts/lib/org-bench/runner.test.mjs scripts/lib/org-bench/heal/heal.test.mjs",
+    "test:scripts": "node --test scripts/pack-local.test.mjs scripts/verify-pack.test.mjs scripts/mac-dev-app-name.test.mjs scripts/proxy-models.test.mjs scripts/build-npm-package.test.mjs scripts/verify-npm.test.mjs scripts/e2e-isolation.test.mjs scripts/e2e-select.test.mjs scripts/ci-jobs.test.mjs scripts/merge-latest-mac.test.mjs scripts/audit-gate.test.mjs scripts/lib/org-bench/score.test.mjs scripts/lib/org-bench/runner.test.mjs scripts/lib/org-bench/heal/heal.test.mjs",
     "bench:org": "node scripts/bench-org-chart.mjs",
     "bench:heal": "node scripts/bench-org-heal.mjs",
     "bench:main": "node scripts/bench-main.mjs",

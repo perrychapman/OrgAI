@@ -58,6 +58,9 @@ export const RULES = [
   { match: ['scripts/audit-gate.mjs'], kind: 'none', scripts: [], why: 'CI dependency audit gate (the audit job); no e2e runs it' },
   { match: ['scripts/merge-latest-mac.mjs'], kind: 'none', scripts: [], why: 'release-only script (release.yml publish job); its node:test runs in test:scripts' },
   { match: ['e2e/setup.mjs', 'e2e/history.mjs', 'e2e/worktree.mjs', 'e2e/shots/**'], kind: 'none', scripts: [], why: 'token-spending e2e or screenshots, not part of the free chain' },
+  // Run by hand (`npm run e2e:outputs-pane`, see the comment above OUTPUTS); deliberately not in e2e:free, so no CI script runs it.
+  { match: ['e2e/outputs-pane.mjs'], kind: 'none', scripts: [], why: 'manual e2e (npm run e2e:outputs-pane), not part of the free chain' },
+  { match: ['scripts/ci-jobs.mjs'], kind: 'none', scripts: [], why: 'CI job-decision script (the plan job); no e2e runs it, its node:test runs in test:scripts' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
   { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },

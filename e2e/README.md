@@ -17,8 +17,14 @@ flows. Run `npm run build` first; the scripts use `out/` and never the dev serve
 npm run build
 npm run e2e:free           # the whole free chain (package.json)
 node scripts/e2e-select.mjs --base <sha> --head <sha> --print   # which scripts CI runs for a change (--run runs them, --full forces all)
+node scripts/ci-jobs.mjs --base <sha> --head <sha>              # whether CI's pack and npm jobs have an input in that change (--files a,b for a dry run)
 node e2e/setup.mjs --yes   # prints a cost estimate; exits 2 without --yes
 ```
+
+CI runs this chain in full (windows-latest and macos-15) for pull requests into `main`, pushes to `main`, the nightly run and
+manual dispatch. A push to `dev` or a pull request into `dev` runs only the selected scripts, and only on windows-latest (the
+`check (macos-15)` job there stops after the unit tests, the build and the CLI vault test). `e2e/outputs-pane.mjs` is run by
+hand (`npm run e2e:outputs-pane`) and is not in the chain, so changing it selects no script.
 
 - Each script creates its own fixture repository (a tiny Express notes API, dependencies not installed) under
   `os.tmpdir()`, deletes the OrgAI project it created, and removes the fixture.

@@ -5,7 +5,16 @@
 # e2e scope (owner decision 2026-11-10, scripts/e2e-select.mjs): the full e2e:free chain runs for pull requests into main,
 # pushes to main, the nightly schedule (against dev) and manual dispatch; pushes and pull requests to dev run only the
 # scripts of the changed area plus a smoke set. Any doubt (unmapped path, shared file, missing base commit) runs everything.
-# The pack and npm jobs are skipped on the nightly run: every push to dev already ran them.
+# What a push to dev or a pull request into dev runs (owner decision 2026-12-10, unverified until the first push):
+#   - check: typecheck, unit tests, build and the CLI vault test on windows-latest and macos-15, but the e2e step (with the
+#     last-green lookup and the screenshot upload) only on windows-latest. The full chain (schedule, manual dispatch,
+#     pull request into main, push to main) runs e2e on both platforms as before.
+#   - pack and npm: their steps run only when one of their inputs changed (scripts/ci-jobs.mjs holds the path lists and
+#     the reasoning; the `plan` job runs it on the same diff the e2e selector uses). Always for main, pull requests into
+#     main and manual dispatch. FAIL OPEN: a missing base, an empty diff, an unmapped path or a failed plan job runs them.
+#     The jobs and their matrix legs always exist and finish green (only their steps are skipped), so a required status
+#     check on `pack (windows-latest)`, `npm (ubuntu-latest)` and so on is always reported under its own name.
+# The pack and npm jobs are skipped on the nightly run: every push to dev whose inputs changed already ran them.
 name: CI
 
 on:
@@ -62,6 +71,48 @@ jobs:
       # (GHSA-fc5q-39xc-vjpf, picomatch ReDoS, no patched release). The script expires the exemption on 2026-12-17.
       - run: node scripts/audit-gate.mjs
 
+  # Decides whether the pack and npm jobs have an input to check (pushes to dev and pull requests into dev only; every
+  # other event skips this job and the two jobs run). New job name on purpose: no branch rule requires it. Cheap: no
+  # npm ci, no build, one `node` call on the diff. A failed or skipped plan job leaves the outputs empty, which pack and
+  # npm read as "run" (fail open).
+  plan:
+    name: ci plan
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && github.base_ref == 'dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pack: ${{ steps.decide.outputs.pack }}
+      npm: ${{ steps.decide.outputs.npm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+          # The script diffs two commits; without history it cannot, and then both jobs run.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+        with:
+          node-version: 22
+      - name: Last green push run on dev (diff base)
+        id: lastgreen
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          sha=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      # --ci reads the same E2E_* variables as the e2e selector (ciPlan): a push is diffed two-dot from the last green push
+      # run, a pull request three-dot from its base. Event values reach the script only through env.
+      - name: Decide pack and npm
+        id: decide
+        run: node scripts/ci-jobs.mjs --ci
+        env:
+          E2E_EVENT: ${{ github.event_name }}
+          E2E_LAST_GREEN: ${{ steps.lastgreen.outputs.sha }}
+          E2E_BASE: ${{ github.event.pull_request.base.sha }}
+          E2E_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -84,6 +135,11 @@ jobs:
       GIT_AUTHOR_EMAIL: ci@orgai.local
       GIT_COMMITTER_NAME: OrgAI CI
       GIT_COMMITTER_EMAIL: ci@orgai.local
+      # True when the full e2e chain applies: schedule, workflow_dispatch, a pull request into main, a push to main. Then
+      # the e2e step runs on both platforms. Otherwise (push to dev, pull request into dev) only on windows-latest, and
+      # the macos-15 leg stops after the unit tests, the build and the CLI vault test (owner decision 2026-12-10). The
+      # steps are skipped, not the job, so `check (macos-15)` still exists and succeeds.
+      E2E_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
@@ -108,15 +164,15 @@ jobs:
           ORGAI_REQUIRE_NODE_HOST_INT: '1'
           # The CLI ignores ORGAI_DATA_DIR; this keeps a stray CLI run off the runner's profile.
           ORGAI_CLI_DATA_DIR: ${{ runner.temp }}/orgai-cli-data
-      # Full chain: schedule, workflow_dispatch, a pull request into main, a push to main. Anything else: the selected
-      # scripts (scripts/e2e-select.mjs prints the decision and the reason per changed file). Event values reach the
-      # script only through env.
+      # Full chain (job env E2E_FULL): schedule, workflow_dispatch, a pull request into main, a push to main, on both
+      # platforms. Anything else: the selected scripts (scripts/e2e-select.mjs prints the decision and the reason per
+      # changed file), on Windows only. Event values reach the script only through env.
       # Push to dev: the diff base is the head of the most recent successful CI push run on dev (not `event.before`, so work
       # from cancelled or red runs is still covered). No result, or a base that is not an ancestor of HEAD: the script
       # runs the full chain.
       - name: Last green push run on dev (e2e diff base)
         id: lastgreen
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.os == 'windows-latest'
         shell: bash
         run: |
           sha=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
@@ -127,11 +183,11 @@ jobs:
       # Default shell on purpose (pwsh on Windows): under Git Bash GNU whoami shadows System32's and breaks the cli-* scripts.
       # --ci reads the E2E_* variables below (see ciPlan in the script).
       - name: e2e (free, selected or full)
+        if: env.E2E_FULL == 'true' || matrix.os == 'windows-latest'
         run: node scripts/e2e-select.mjs --ci --run
         env:
           E2E_EVENT: ${{ github.event_name }}
           E2E_LAST_GREEN: ${{ steps.lastgreen.outputs.sha }}
-          E2E_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
           E2E_BASE: ${{ github.event.pull_request.base.sha }}
           E2E_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           # The e2e scripts ignore this and give each script its own temp data dir (E2E_DATA_DIR overrides); this only keeps
@@ -143,7 +199,7 @@ jobs:
           # macOS only: the runner's work area is 1024x684, which clamps the 1600x1000 / 2400x1000 e2e windows.
           ORGAI_WINDOW_LARGER_THAN_SCREEN: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Upload e2e screenshots
-        if: failure()
+        if: failure() && (env.E2E_FULL == 'true' || matrix.os == 'windows-latest')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact v7.0.2
         with:
           name: e2e-shots-${{ runner.os }}
@@ -151,9 +207,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Steps, not the job, are skipped when the plan job found no pack input: the job and its matrix legs always exist and
+  # succeed, so a required status check named `pack (windows-latest)` is always reported under that name. The plan
+  # job's outputs are empty when it did not run or failed, and only the string 'false' skips a step.
   pack:
     name: pack (${{ matrix.os }})
-    if: github.event_name != 'schedule'
+    needs: plan
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -165,21 +225,26 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        if: needs.plan.outputs.pack != 'false'
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+        if: needs.plan.outputs.pack != 'false'
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+        if: needs.plan.outputs.pack != 'false'
       # Unpacked app only, no installers: catches electron-builder config and asarUnpack breakage.
       # (`npm run pack`, not `npm pack`, which is npm's own tarball command.)
       - run: npm run pack
+        if: needs.plan.outputs.pack != 'false'
       # The packaged app must not contain the orgai CLI (cli-standalone-default.md 5.2): no out/cli in app.asar or beside it,
       # no bin/orgai launcher. Token-free; check (e) also starts the packed app hidden on the mock adapter with a temp data
       # folder and quits it. continue-on-error until (e) has passed once on both runners: the Windows quit (taskkill
       # without /F on a process with only hidden windows) has never run.
       - name: pack:verify
+        if: needs.plan.outputs.pack != 'false'
         continue-on-error: true
         run: npm run pack:verify
 
@@ -187,9 +252,11 @@ jobs:
   # all token-free on the mock; step 7 skips without a codex on PATH) on three OSes. The installs download the pinned
   # dependencies from the registry. continue-on-error until it has passed once on all three (it has not run in CI yet);
   # with NPM_SHRINKWRAP 'full' step 1 fails (every platform's Claude runtime is installed; step 1b then skips).
+  # Same gating as pack: every step waits for the plan job's `npm` output.
   npm:
     name: npm (${{ matrix.os }})
-    if: github.event_name != 'schedule'
+    needs: plan
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -203,16 +270,22 @@ jobs:
       GIT_COMMITTER_EMAIL: ci@orgai.local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        if: needs.plan.outputs.npm != 'false'
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node v7.1.0
+        if: needs.plan.outputs.npm != 'false'
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+        if: needs.plan.outputs.npm != 'false'
       - run: npm run test:scripts
+        if: needs.plan.outputs.npm != 'false'
       - run: npx vite build -c vite.cli.config.ts
+        if: needs.plan.outputs.npm != 'false'
       - name: build-npm-package
+        if: needs.plan.outputs.npm != 'false'
         shell: bash
         run: |
           args=()
@@ -221,5 +294,6 @@ jobs:
           node scripts/build-npm-package.mjs --dry-run --shrinkwrap
           node scripts/build-npm-package.mjs "${args[@]}"
       - name: verify-npm
+        if: needs.plan.outputs.npm != 'false'
         run: node scripts/verify-npm.mjs
         continue-on-error: true
