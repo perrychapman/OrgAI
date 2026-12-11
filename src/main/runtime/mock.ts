@@ -948,6 +948,8 @@ export const MODE_REFUSE_TOKEN = '[mock:mode-refuse]'
 export const MODE_REPORTS_UNCHANGED_TOKEN = '[mock:mode-reports-unchanged]'
 /** The run log line the mock writes when it applies a live permission mode (e2e reads it). */
 export const mockPermissionModeLog = (mode: PermissionMode): string => `Mock session permission mode: ${mode}.`
+/** The run log line the mock writes when it applies a live root effort change (setEffort; an e2e may read it). */
+export const mockEffortLog = (effort: Effort): string => `Mock session root effort: ${effort}.`
 /**
  * hostConfigChanged answer markers (read from the run's first prompt; combine with [mock:model-switch] so the run idles).
  * Each is an answer a real adapter gives: [mock:host-after-idle] 'after-idle' (Claude's restart at idle, Codex's MCP
@@ -1826,6 +1828,10 @@ export class MockSession implements RuntimeSession {
   private agents = new Map<string, AgentInstance>()
   private root: Role
   private rootModelOverride?: string
+  /** A live effort change (setEffort): the root's effort from its next turn. Reports never read it (staffing decides theirs). */
+  private rootEffortOverride?: Effort
+  /** The effort each root turn ran at (the live change, else the root role's own; undefined = the provider default), in order. For tests. */
+  readonly rootTurnEfforts: (Effort | undefined)[] = []
   private isSetup: boolean
   private tools: HarnessTool[]
   private inbox: { text: string; harness: boolean }[] = []
@@ -2099,6 +2105,29 @@ export class MockSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Reference live effort change (RuntimeSession.setEffort): the same safe boundary as switchModel; the root uses `effort`
+   * from its next turn (rootTurnEfforts). No turn, no transcript, no continuation reset; grants and allow-once answers
+   * stay (effort is not a model change). Reports keep what the staffing book decides (it never reads the root's effort).
+   * Each applied change is logged as mockEffortLog(effort).
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('mock').includes(effort)) throw new Error('This provider does not take that effort.')
+    if (this.stopped || this.ended) throw new Error('This session is not live; continue the run before changing the effort.')
+    const state = this.settlement()
+    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0) {
+      throw new Error('Change the effort when the root is idle and all decision cards are answered.')
+    }
+    this.rootEffortOverride = effort
+    this.log('info', mockEffortLog(effort))
+  }
+
+  /** The effort the root's next turn runs at: a live change, else the root role's own (undefined = the provider default). */
+  rootEffort(): Effort | undefined {
+    return this.rootEffortOverride ?? (this.root.effort || undefined)
   }
 
   /**
@@ -2812,6 +2841,7 @@ export class MockSession implements RuntimeSession {
     this.turnApiError = false
     this.turnHalt = false
     this.inTurn = true
+    this.rootTurnEfforts.push(this.rootEffort())
     try {
       this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
       for (const step of steps) {

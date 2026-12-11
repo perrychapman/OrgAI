@@ -1,5 +1,5 @@
 import { ordinal } from '@shared/view/compactionText'
-import type { AgentInstance, AgentMessage, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
+import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
 import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
@@ -421,6 +421,11 @@ class CodexSession implements RuntimeSession {
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
   private rootModelOverride?: string
+  /**
+   * A live effort change (setEffort): every later root turn/start carries it (TurnStartParams.effort holds "for this turn
+   * and subsequent turns"). Root thread only: report threads keep threadEffort / their role's effort (staffing).
+   */
+  private rootEffortOverride?: Effort
   /** App-server usage totals are cumulative for the thread, including turns on earlier models. */
   private rootTokenTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   /** Thread id -> the context window Codex measures it against (thread/tokenUsage/updated modelContextWindow). */
@@ -786,6 +791,24 @@ class CodexSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Live root effort change (RuntimeSession.setEffort; RunManager.setEffort is the only caller). Same safe boundary as
+   * switchModel. Nothing is sent now: the root's next turn/start carries `effort` (sendToThread), which Codex keeps "for
+   * this turn and subsequent turns" (TurnStartParams.effort, generate-ts of @openai/codex). Report threads are untouched:
+   * their first turn carries threadEffort (staffing) or their role's own effort, as before; spawn_report never reads the
+   * root's effort. Codex takes low / medium / high only (effortOptionsFor('codex')); anything else is refused here too.
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('codex').includes(effort)) throw new Error('Codex takes only low, medium or high effort.')
+    if (this.ending || this.ended || !this.rootThreadId) throw new Error('This session is not live; continue the run before changing the effort.')
+    const state = this.settlement()
+    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || this.bridgedLive.size > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error')) {
+      throw new Error('Change the effort when the root is idle and all decision cards are answered.')
+    }
+    this.rootEffortOverride = effort
   }
 
   /**
@@ -1178,6 +1201,8 @@ class CodexSession implements RuntimeSession {
         }
       }
       const staffedEffort = this.threadEffort.get(threadId)
+      // A live root effort change (setEffort) goes on every later root turn/start, after the first turn's own effort.
+      const rootEffort = threadId === this.rootThreadId && this.rootEffortOverride ? { effort: this.rootEffortOverride } : {}
       // A live permission mode switch reaches Codex's side here: turn/start's policy fields hold "for this turn and subsequent turns".
       const temp = this.policyPending.has(threadId) ? await this.readWorkspaceTemp() : TEMP_EXCLUDED
       const pending = this.policyPending.get(threadId)
@@ -1190,7 +1215,7 @@ class CodexSession implements RuntimeSession {
           : policyOverride(pending, target, this.overrideWritableRoots(), temp)
       let res: unknown
       try {
-        res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
+        res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
       } catch (e) {
         // Codex may have applied the override even though OrgAI saw a failure (a timeout): unknown until one succeeds.
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)

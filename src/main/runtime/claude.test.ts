@@ -16,6 +16,7 @@ const sdk = vi.hoisted(() => {
     setMcpCalls: Record<string, unknown>[] = []
     setModel = vi.fn(async (_model: string) => {})
     setPermissionMode = vi.fn(async (_mode: string) => {})
+    applyFlagSettings = vi.fn(async (_settings: Record<string, unknown>) => {})
     inputClosed = false
     private out: Msg[] = []
     private waiters: { resolve: (r: IteratorResult<Msg>) => void; reject: (e: Error) => void }[] = []
@@ -907,6 +908,74 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     pending = 1
     await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow('decision cards')
     expect(q.setModel).not.toHaveBeenCalled()
+  })
+
+  it('setEffort (F5 A2) moves the idle root through applyFlagSettings once, sends nothing, and later builds carry it', async () => {
+    // A fixed project: a report role without an effort runs on its definition alone.
+    const { ctx, session } = start([], {}, { staffing: 'fixed' })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q = sdk.queries[0]!
+    expect(q.options.effort).toBeUndefined()
+    expect(q.options.agents.engineer.effort).toBeUndefined()
+    q.emit(init)
+    q.emit(result)
+    await vi.waitFor(() => expect(session.settlement()).toMatchObject({ rootIdle: true, quiescent: true }))
+    const before = session.settlement()
+    const inputs = q.inputs.length
+    const transcriptCount = ctx.events.filter((e) => e.type === 'transcript').length
+    const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
+    once.grant('root', 'Bash', 'fp')
+    await session.setEffort('max')
+    expect(q.applyFlagSettings).toHaveBeenCalledTimes(1)
+    expect(q.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' })
+    expect(sdk.queries).toHaveLength(1)
+    expect(q.inputs).toHaveLength(inputs)
+    expect(q.setModel).not.toHaveBeenCalled()
+    expect(session.settlement()).toEqual(before)
+    expect(ctx.events.filter((e) => e.type === 'transcript')).toHaveLength(transcriptCount)
+    expect(ctx.events.some((e) => e.type === 'run.effort')).toBe(false)
+    // Effort is not a model change: an allow-once answer stays; the chart's root role is RunManager's to write.
+    expect(once.size).toBe(1)
+    expect(ctx.roles.find((r) => r.reportsTo === null)?.effort).toBeUndefined()
+    // A later build (restart, resume) passes it as Options.effort, and the definitions are built against it.
+    const built = await (session as unknown as { buildOptions(): Promise<{ effort?: string; agents?: Record<string, { effort?: string }> }> }).buildOptions()
+    expect(built.effort).toBe('max')
+    expect(built.agents?.engineer?.effort).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    // The SDK refuses: the error reaches the caller, the earlier change stays.
+    q.applyFlagSettings.mockRejectedValueOnce(new Error('settings refused'))
+    await expect(session.setEffort('low')).rejects.toThrow('settings refused')
+    expect((await (session as unknown as { buildOptions(): Promise<{ effort?: string }> }).buildOptions()).effort).toBe('max')
+    await session.stop()
+    await expect(session.setEffort('low')).rejects.toThrow('not live')
+    expect(q.applyFlagSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it('setEffort refuses before init, a busy root, pending cards, a live report and a bridged child without an SDK call', async () => {
+    let pending = 0
+    const { ctx, session } = start([], { pendingInteractions: () => pending })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q = sdk.queries[0]!
+    await expect(session.setEffort('high')).rejects.toThrow('not live')
+    q.emit(init)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(false))
+    await expect(session.setEffort('high')).rejects.toThrow('idle')
+    q.emit(result)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(true))
+    pending = 1
+    await expect(session.setEffort('high')).rejects.toThrow('decision cards')
+    pending = 0
+    // A report still working (the root's turn has ended).
+    q.emit({ type: 'system', subtype: 'task_started', task_id: 'a-1', task_type: 'local_agent', subagent_type: 'engineer', tool_use_id: 'tu-a1', description: 'work', session_id: 'sess-1', uuid: 'u-a1' })
+    await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.id === 'a-1' && e.agent.state !== 'done')).toBe(true))
+    expect(session.settlement().rootIdle).toBe(true)
+    await expect(session.setEffort('high')).rejects.toThrow('idle')
+    expect(q.applyFlagSettings).not.toHaveBeenCalled()
+    expect((await (session as unknown as { buildOptions(): Promise<{ effort?: string }> }).buildOptions()).effort).toBeUndefined()
+
+    const child = start([], { bridgedChild: { agentId: 'b1', parentAgentId: ROOT_AGENT_ID, roleId: 'r-eng' } }).session
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    await expect(child.setEffort('high')).rejects.toThrow('Only the run root')
+    expect(sdk.queries[1]!.applyFlagSettings).not.toHaveBeenCalled()
   })
   const preToolUse = (q: Fake) => q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>
   const call = (tool: string, agent?: { id: string; type: string }) => ({
@@ -3048,6 +3117,67 @@ describe('run staffing at spawn (orchestration-efficiency 4.3)', () => {
     await concrete.sess.switchModel({ model: 'claude-haiku-4-5' })
     expect(await concrete.spawn('t3', { subagent_type: 'helper', name: 'help-3', model: 'sonnet' })).toMatchObject({ subagent_type: 'helper' })
     expect(await rowOf(concrete, 't3')).toMatchObject({ tier: 'fast', model: 'claude-haiku-4-5' })
+  })
+
+  it("F5 A2: a live root effort change never reaches a report spawned after it (fixed and automatic roles, with and without a root effort at start)", async () => {
+    const chartWith = (rootEffort?: Effort) => [
+      role({ id: 'r-lead', slug: 'lead', name: 'Lead', model: 'opus', tier: 'deep', canSpawn: true, spawnable: ['r-eng', 'r-rev', 'r-help'], ...(rootEffort ? { effort: rootEffort } : {}) }),
+      role({ id: 'r-eng', slug: 'engineer', name: 'Engineer', model: 'opus', tier: 'deep', effort: 'high', reportsTo: 'r-lead', staffing: { mode: 'fixed' } }),
+      role({ id: 'r-rev', slug: 'reviewer', name: 'Reviewer', model: 'sonnet', tier: 'everyday', reportsTo: 'r-lead', staffing: { mode: 'fixed' } }),
+      role({ id: 'r-help', slug: 'helper', name: 'Helper', model: 'sonnet', tier: 'everyday', reportsTo: 'r-lead' })
+    ]
+    const live = async (rootEffort?: Effort) => {
+      const had = sdk.queries.length
+      const made = session({ roles: chartWith(rootEffort) })
+      const sess = made.s as unknown as ClaudeSession
+      await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThan(had))
+      const q = sdk.queries[sdk.queries.length - 1]!
+      q.emit({ type: 'system', subtype: 'init', session_id: 'sess-1', model: 'm', claude_code_version: 'test', tools: [], mcp_servers: [] })
+      q.emit({ type: 'result', subtype: 'success', total_cost_usd: 0, modelUsage: {}, result: 'ok', is_error: false, usage: {} })
+      await vi.waitFor(() => expect(sess.settlement()).toMatchObject({ rootIdle: true, quiescent: true }))
+      return { ...made, sess, q }
+    }
+    const slugs = ['reviewer', 'helper', 'engineer'] as const
+    /** What each spawn runs at: the effort written on the call, else its definition's (undefined = it inherits the session's). */
+    const spawnAll = async (made: Awaited<ReturnType<typeof live>>, tag: string) => {
+      const out: Record<string, unknown> = {}
+      for (const slug of slugs) out[slug] = (await made.sent(`${tag}-${slug}`, { subagent_type: slug, name: `${slug}-${tag}` })).effort ?? made.q.options.agents[slug].effort
+      return out
+    }
+    const rowEffort = async (made: Awaited<ReturnType<typeof live>>, key: string, slug: string) => {
+      const had = made.ctx.getStaffing()?.assignments.length ?? 0
+      made.started(key, `a-${key}`, slug)
+      await vi.waitFor(() => expect(made.ctx.getStaffing()?.assignments.length).toBe(had + 1))
+      return made.ctx.getStaffing()!.assignments.at(-1)!.effort
+    }
+
+    // No root effort at start: the fixed reviewer's definition has no effort, so it would inherit the session's level.
+    const control = await live()
+    expect(control.q.options.effort).toBeUndefined()
+    expect(control.q.options.agents.reviewer.effort).toBeUndefined()
+    const unchanged = await spawnAll(control, 'c')
+    expect(unchanged).toEqual({ reviewer: undefined, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
+    const changed = await live()
+    await changed.sess.setEffort('max')
+    expect(changed.q.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' })
+    // After the change the reviewer carries the default it ran at before (never 'max'); the others are exactly as before.
+    expect(await spawnAll(changed, 'x')).toEqual({ ...unchanged, reviewer: CLAUDE_SDK_DEFAULT_EFFORT })
+    expect(await rowEffort(changed, 'x-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    expect(await rowEffort(changed, 'x-helper', 'helper')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    expect(await rowEffort(changed, 'x-engineer', 'engineer')).toBe('high')
+    // A rebuilt query (restart, resume) agrees: Options.effort is the new level, the definitions pin the reports'.
+    const rebuilt = await (changed.s as unknown as { buildOptions(): Promise<{ effort?: string; agents: Record<string, { effort?: string }> }> }).buildOptions()
+    expect(rebuilt.effort).toBe('max')
+    expect({ reviewer: rebuilt.agents.reviewer!.effort, helper: rebuilt.agents.helper!.effort, engineer: rebuilt.agents.engineer!.effort }).toEqual({ reviewer: CLAUDE_SDK_DEFAULT_EFFORT, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
+
+    // A root effort at start: every definition already pins its effort, so a change rewrites nothing.
+    const pinnedControl = await live('low')
+    expect(pinnedControl.q.options.effort).toBe('low')
+    const pinned = await spawnAll(pinnedControl, 'p')
+    const pinnedChanged = await live('low')
+    await pinnedChanged.sess.setEffort('max')
+    expect(await spawnAll(pinnedChanged, 'y')).toEqual(pinned)
+    expect(await rowEffort(pinnedChanged, 'y-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
   })
 
   it('a role whose model alias names a higher tier than role.tier is sized and guarded by the alias it runs on (review P5)', async () => {
