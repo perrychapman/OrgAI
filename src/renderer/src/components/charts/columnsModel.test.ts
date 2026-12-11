@@ -200,6 +200,16 @@ describe('hidden series', () => {
     const u = slot('U', [seg('billing', 0, 'unknown', 3), seg('docs', 2, 'known', 1)], { state: 'partial', runs: 4, unpricedRuns: 3 })
     expect(slotFigure(u, 'cost', new Set(['docs'])).state).toBe('unknown')
   })
+
+  it('never says "Nothing spent" when some runs have no price (review M1)', () => {
+    // Hidden branch: the visible segment is a lower bound with nothing priced.
+    const p = slot('P', [seg('billing', 0, 'partial', 3), seg('docs', 2, 'known', 1)], { state: 'partial', runs: 4, unpricedRuns: 1 })
+    expect(slotFigure(p, 'cost', new Set(['docs'])).state).toBe('unknown')
+    // Plain branch: a slot sent as empty while runs are unpriced.
+    const e = slot('E', [], { state: 'empty', runs: 3, unpricedRuns: 2 })
+    expect(slotFigure(e, 'cost').state).toBe('unknown')
+    expect(slotTooltip(base([e]), 0)!.total).not.toMatch(/Nothing spent/)
+  })
 })
 
 describe('previous period overlay', () => {

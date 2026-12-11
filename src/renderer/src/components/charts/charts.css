@@ -29,6 +29,7 @@
   --chart-mark-base: 40%;
   --chart-well-top: rgb(255 255 255 / 0.7);
   --chart-well-base: rgb(255 255 255 / 0.3);
+  --chart-track: rgb(24 28 56 / 0.06);
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
@@ -37,7 +38,14 @@
     --chart-mark-base: 40%;
     --chart-well-top: rgb(255 255 255 / 0.7);
     --chart-well-base: rgb(255 255 255 / 0.3);
+    --chart-track: rgb(24 28 56 / 0.06);
   }
+}
+
+/* Pause motion (an ancestor with [data-motion-paused]): the kit's own value transitions jump too (Charts.md section 2). */
+[data-motion-paused] :is(.chart-bar, .chart-seg, .chart-slot, .chart-rank-fill, .chart-meter > span, .chart-meter > i, .chart-spark i, .chart-lane > i) {
+  transition: none !important;
+  animation: none !important;
 }
 
 /* A filled mark drawn from its colour --m (bar, stacked segment, meter fill, lane bar). */
@@ -311,9 +319,6 @@ button.chart-stat:focus-visible {
   box-shadow: inset 0 0 0 1px var(--glass-line);
   overflow: hidden;
 }
-:root[data-theme='light'] .chart-meter:not(.is-steps) {
-  background: rgb(24 28 56 / 0.06);
-}
 .chart-meter.is-sm {
   height: 4px;
 }
@@ -434,9 +439,6 @@ button.chart-rank-body:focus-visible,
   overflow: hidden;
   transition: background-color var(--dur-fast) linear;
 }
-:root[data-theme='light'] .chart-rank-track {
-  background: rgb(24 28 56 / 0.06);
-}
 .chart-rank-row.is-warn .chart-rank-track {
   --m: var(--warning);
 }
@@ -506,8 +508,10 @@ button.chart-rank-body:hover .chart-rank-track {
   background: none;
   box-shadow: inset 0 0 0 2px var(--text-tertiary);
 }
+/* Running: a ring with a centre dot, so it differs from finished by shape when the pulse is off (reduced or paused motion). */
 .chart-marks i.is-working {
-  background: var(--working);
+  background: radial-gradient(circle, var(--working) 0 1.5px, transparent 2px);
+  box-shadow: inset 0 0 0 1.5px var(--working);
 }
 .chart-marks-more {
   margin-left: 3px;
@@ -882,8 +886,10 @@ button.chart-rank-body:hover .chart-rank-track {
   font: inherit;
   white-space: nowrap;
 }
+/* 24 px target (WCAG 2.5.8); the negative margin keeps the row on the board's 16 px line. */
 button.chart-legend-hit {
-  margin: -2px -4px;
+  min-height: 24px;
+  margin: -4px -4px;
   padding: 2px 4px;
   cursor: pointer;
 }

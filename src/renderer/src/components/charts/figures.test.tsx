@@ -91,7 +91,9 @@ describe('Meter', () => {
     expect(h).toContain('aria-valuenow="42"')
     expect(h).toContain('aria-valuemin="0"')
     expect(h).toContain('aria-valuemax="100"')
-    expect(h).toContain('aria-valuetext="42% of the 5-hour window"')
+    // The sentence is the name, read once (not repeated as valuetext).
+    expect(h).toContain('aria-label="42% of the 5-hour window"')
+    expect(h).not.toContain('aria-valuetext')
     expect(h).not.toContain('is-warn')
   })
   it('switches colour class at 0.8 and 1, fills 100 over the limit', () => {
@@ -104,7 +106,9 @@ describe('Meter', () => {
     expect(h).not.toContain('aria-valuenow')
     expect(h).not.toContain('<span')
     expect(h).toContain('is-unknown')
-    expect(h).toContain('aria-valuetext="Not priced"')
+    // role="meter" requires a value, so an unknown is an image named by its sentence.
+    expect(h).toContain('role="img"')
+    expect(h).toContain('aria-label="Not priced"')
   })
   it('steps is an image with Step N of M and a pulsing current mark', () => {
     const h = html(<Meter value={null} steps={{ done: 1, total: 4 }} label="" draw={false} />)

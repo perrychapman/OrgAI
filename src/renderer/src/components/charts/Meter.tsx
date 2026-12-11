@@ -42,14 +42,16 @@ export function Meter({ value, level = 'auto', size = 'md', steps, label, draw, 
   const cls = ['chart-meter', size === 'sm' ? 'is-sm' : '', lv ? `is-${lv}` : '', fill === null ? 'is-unknown' : '', draw ? 'is-draw' : '']
     .filter(Boolean)
     .join(' ')
+  // An unknown value has no aria-valuenow, which role="meter" requires: it is an image named by its sentence instead.
+  // The sentence is the name only (a meter needs a name), not also the valuetext, so it is read once.
+  const known = now !== null && now !== undefined
   return (
     <div
       className={cls}
-      role="meter"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={now ?? undefined}
-      aria-valuetext={label}
+      role={known ? 'meter' : 'img'}
+      aria-valuemin={known ? 0 : undefined}
+      aria-valuemax={known ? 100 : undefined}
+      aria-valuenow={known ? now : undefined}
       aria-label={label}
       data-level={lv || undefined}
       data-testid={testId}

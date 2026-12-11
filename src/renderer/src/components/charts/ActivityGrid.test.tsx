@@ -17,8 +17,8 @@ describe('ActivityGrid markup', () => {
   it('is one grid named by the text alternative, six rows by fourteen days', () => {
     expect(html).toContain('role="grid"')
     expect(html).toContain('aria-label="Runs started per four-hour block."')
-    expect(html).toContain('aria-rowcount="6"')
-    expect(html).toContain('aria-colcount="14"')
+    // Every cell is in the DOM, so no row/column counts (a row header column would make them off by one).
+    expect(html).not.toMatch(/aria-(rowcount|colcount|colindex|rowindex)/)
     expect(html.match(/role="row"/g)).toHaveLength(6)
     expect(html.match(/role="gridcell"/g)).toHaveLength(84)
     expect(html.match(/role="rowheader"/g)).toHaveLength(6)
@@ -29,7 +29,6 @@ describe('ActivityGrid markup', () => {
     expect(html.match(/tabindex="-1"/g)).toHaveLength(83)
     const stop = html.match(/<div[^>]*tabindex="0"[^>]*>/)![0]
     expect(stop).toContain('data-date="2025-12-14"')
-    expect(stop).toContain('aria-colindex="14"')
     expect(stop).toContain('aria-label="Sun 14 Dec, 12:00 to 16:00: 2 runs"')
   })
 

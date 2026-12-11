@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import type { ReactElement, ReactNode } from 'react'
+import { NOT_PRICED } from '@shared/view/costFormat'
 import { useCountUp } from '../../lib/useCountUp'
 import { frameText } from './figuresModel'
 import { Sparkline, type SparklineProps } from './Sparkline'
@@ -45,8 +46,10 @@ export function StatTile(props: StatTileProps): ReactElement {
   const counts = (state === 'known' || state === 'lower-bound') && valueNumber !== null && Number.isFinite(valueNumber) && !!format
   const shown = useCountUp(counts ? valueNumber : null, { arriving, still })
   const bare = state === 'empty' || state === 'loading'
-  const finalNode: ReactNode = bare ? '—' : value
-  const srValue: ReactNode = state === 'loading' ? 'Loading' : state === 'empty' ? 'No runs' : value
+  // An unknown figure with no text of its own still reads "Not priced", never blank.
+  const shownValue: ReactNode = state === 'unknown' && (value === '' || value === null || value === undefined) ? NOT_PRICED : value
+  const finalNode: ReactNode = bare ? '—' : shownValue
+  const srValue: ReactNode = state === 'loading' ? 'Loading' : state === 'empty' ? 'No runs' : shownValue
   const frame = counts && !bare ? frameText(shown, format, '') : ''
   const showDelta = delta && state === 'known'
   const showSpark = sparkline && !bare

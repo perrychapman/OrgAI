@@ -128,7 +128,7 @@ export const RULES = [
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },
   { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}attentionTiles*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}gauge*`, `${L}heroStats*`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}projectShare*`, `${L}resumeRows*`, `${L}scheduleRail*`, `${L}sinceSummary*`, `${L}teamPulse*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
   { match: [`${C}limits/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'plan gauges (Dashboard Briefing, Usage pacing)' },
-  { match: [`${C}charts/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'chart kit (app redesign F3): Home, Usage and Trends read their figures and charts from it' },
+  { match: [`${C}charts/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'chart kit (app redesign F3): built for Home, Usage and Trends (P1, P2), which move onto it' },
 
   { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
   { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },

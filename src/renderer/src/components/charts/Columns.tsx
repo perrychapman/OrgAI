@@ -63,8 +63,10 @@ export interface ColumnsProps {
  * Left, Right, Home, End move it, Enter or Space picks, Escape hides the tooltip and then clears a pick. The focused
  * slot's sentence is spoken through a polite live region that is filled only while the plot has keyboard focus, so a
  * pointer passing over the chart never speaks. A role that supports `aria-activedescendant` (listbox, grid) was not used:
- * the plot is a chart, not a widget with items, and a live sentence reads the same in NVDA, JAWS and VoiceOver. The
- * tooltip stays `aria-hidden` because its text is that same sentence.
+ * the plot is a chart, not a widget with items. UNVERIFIED with a screen reader: NVDA and JAWS may stay in browse mode on
+ * a focusable group, so the arrow keys could move the virtual cursor instead of the slot (review M4, impl/F3.md "Open");
+ * the hint names the Table view, which is the exact alternative. The tooltip stays `aria-hidden` because its text is
+ * that same sentence.
  */
 export function Columns(props: ColumnsProps): ReactElement {
   const { slots, metric, series, xLabels, ariaLabel, hint, draw, drawKey, onPick, onClearPick, height = 180 } = props

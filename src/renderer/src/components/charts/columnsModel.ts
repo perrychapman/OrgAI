@@ -92,6 +92,8 @@ export function slotFigure(slot: ColumnSlot, metric: Metric, hidden: ReadonlySet
     else if (state === 'empty' && total > 0) state = unpricedRuns > 0 || partialSeg || unknownSeg ? 'partial' : 'known'
   } else if (total <= 0) state = unknownSeg || (runs > 0 && unpricedRuns >= runs) ? 'unknown' : 'empty'
   else state = partialSeg || unknownSeg || unpricedRuns > 0 ? 'partial' : 'known'
+  // Nothing priced to draw while some runs have no price: unknown (hatched, "Not priced"), never "Nothing spent".
+  if (metric === 'cost' && state === 'empty' && total <= 0 && (unknownSeg || partialSeg || unpricedRuns > 0)) state = 'unknown'
   const segments = vis.filter((s) => finite(s.value) > 0 || (metric === 'cost' && s.state === 'unknown'))
   return { state, total, runs, unpricedRuns, segments }
 }
@@ -357,7 +359,7 @@ export function slotAtX(x: number, rects: readonly { left: number; width: number
 
 /** The keyboard hint the plot is described by. */
 export function columnsHint(unit: string, canPick: boolean): string {
-  return `Left and Right move between ${unit}s, Home and End jump to the first and last${canPick ? `, Enter narrows the page to the ${unit}` : ''}, Escape hides the details.`
+  return `Left and Right move between ${unit}s, Home and End jump to the first and last${canPick ? `, Enter narrows the page to the ${unit}` : ''}, Escape hides the details. The Table button shows every value.`
 }
 
 // ---------- table view ----------

@@ -92,9 +92,9 @@ export function ActivityGrid({ days, rowLabels, ariaLabel, draw, firstDayLabel, 
   return (
     <div className={`chart-heat-wrap${draw ? ' is-draw' : ''}`} data-testid={testId}>
       <div className="chart-heat-body">
-        <div className="chart-heat" role="grid" aria-label={ariaLabel} aria-rowcount={dims.blocks} aria-colcount={dims.days} onKeyDown={onKeyDown}>
+        <div className="chart-heat" role="grid" aria-label={ariaLabel} onKeyDown={onKeyDown}>
           {rowLabels.map((label, b) => (
-            <div key={label} className="chart-heat-row" role="row" aria-rowindex={b + 1}>
+            <div key={label} className="chart-heat-row" role="row">
               <span className="chart-heat-label" role="rowheader" aria-label={blockRange(b)}>
                 {label}
               </span>
@@ -113,7 +113,6 @@ export function ActivityGrid({ days, rowLabels, ariaLabel, draw, firstDayLabel, 
                     className={`chart-heat-cell${d.today ? ' is-now' : ''}${cell.state === 'future' ? ' is-future' : ''}${cell.state === 'zero' ? ' is-zero' : ''}`}
                     role="gridcell"
                     tabIndex={isTab ? 0 : -1}
-                    aria-colindex={di + 1}
                     aria-label={cellSentence(d, b)}
                     data-state={cell.state}
                     data-runs={cell.runs}
