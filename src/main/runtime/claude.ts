@@ -297,6 +297,8 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** The harness row after a reply the CLI kept although it was cut short (SDKAssistantMessage.aborted). */
+export const ABORTED_REPLY_NOTE = 'This reply was cut off before it finished.'
 /** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
 const DENIED_CALL_SIGHTINGS = 200
 
@@ -709,11 +711,12 @@ export function toClaudeMcpServers(resolved: ResolvedMcpServer[]): Record<string
 }
 
 /**
- * toClaudeMcpServers for the query's start options (cli-standalone R3). SDK options.mcpServers travel in the claude
- * child's argv (`--mcp-config {...}`), so a secret env value, a secret header and the OAuth bearer become
- * `${ORGAI_MCP_<hex>_<n>_<k>}` placeholders (Claude Code expands `${VAR}` in env, args, url and headers from its own
- * environment; read from docs, not checked live) and the real values go to `env`, which the caller merges into
- * options.env. Plain values stay inline. `<hex>` is 16 random lowercase hex characters drawn once per call (one per
+ * toClaudeMcpServers for the query's start options (cli-standalone R3). SDK options.mcpServers travelled in the claude
+ * child's argv (`--mcp-config {...}`) until SDK 0.3.339; the session now sets `mcpServersDelivery: 'initialize'` (stdin),
+ * and the placeholders stay as defence in depth: a secret env value, a secret header and the OAuth bearer become
+ * `${ORGAI_MCP_<hex>_<n>_<k>}` placeholders (Claude Code expands `${VAR}` in env and args from its own environment under
+ * both deliveries: token-free probe on the bundled Claude Code 2.1.339, 2026-12-11; url and headers from docs only) and
+ * the real values go to `env`, which the caller merges into options.env. Plain values stay inline. `<hex>` is 16 random lowercase hex characters drawn once per call (one per
  * query build), so an agent's Bash or another MCP server inheriting that environment cannot target a name it can
  * predict; the self-control gate also refuses words that reference `ORGAI_MCP_`. This does not hide the values from
  * a process that dumps its whole environment. `random` is injectable for tests and must return 8 bytes.
@@ -862,9 +865,26 @@ export function authFailureFrom(msg: SDKMessage): string | null {
     return isAuthFailure({ errorCode: msg.error, text, isError: !!msg.error && AUTH_ERROR_CODES.has(msg.error) }) ? text : null
   }
   if (msg.type === 'result' && msg.subtype === 'success') {
+    // An unchecked auto mode denial's result carries the model's own final text with is_error (uncheckedAutoModeResult):
+    // never read as an auth failure, whatever words that text holds.
+    if (uncheckedAutoModeResult(msg)) return null
     return isAuthFailure({ text: msg.result, isError: msg.is_error }) ? msg.result : null
   }
   return null
+}
+
+/**
+ * SDK 0.3.337+: a turn in which auto mode refused a call because its safety check could not run (behind a gateway that
+ * drops the check, or an outage) ends with a 'success' result whose `is_error` is true, whose `result` is the final
+ * assistant text (not an error text) and whose `permission_denials` list the call with `auto_mode_unchecked`
+ * ('no_check_in_session' | 'no_verdict'; sdk.d.ts SDKResultSuccess / SDKPermissionDenial, typings only, unverified live).
+ * That is neither a provider error (a new try would hit the same refusal and spend again) nor an auth failure: the turn
+ * ended normally with a refused call, as before 0.3.337, and the permission_denied message still raises the card.
+ */
+export function uncheckedAutoModeResult(msg: SDKMessage): boolean {
+  if (msg.type !== 'result' || msg.subtype !== 'success' || msg.is_error !== true) return false
+  const denials = (msg as { permission_denials?: unknown }).permission_denials
+  return Array.isArray(denials) && denials.some((d) => !!d && typeof d === 'object' && typeof (d as { auto_mode_unchecked?: unknown }).auto_mode_unchecked === 'string')
 }
 
 /** Assistant error codes a new try can fix (provider recovery). 'rate_limit' counts only when it is not a usage limit. */
@@ -880,7 +900,7 @@ function transientStatus(status: number, limited: boolean): boolean {
 /**
  * Provider recovery: whether a result ends the root turn on a provider or API error after the CLI's own retries gave
  * up, and whether a new try can fix it. Null when it is no API error: an ok result, an auth failure (failAuth handles
- * it), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
+ * it), an unchecked auto mode denial (uncheckedAutoModeResult), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
  * error_max_structured_output_retries). An API error is a 'success' result with `is_error` true, or
  * 'error_during_execution' when not interrupted and the turn shows a provider side: an `api_error_status`, a root
  * assistant error, or an `api_retry` this turn (`providerRetried`). 'error_during_execution' with none of them is a
@@ -897,7 +917,7 @@ export function apiErrorFrom(
 ): { transient: boolean } | null {
   if (msg.type !== 'result') return null
   if (msg.subtype === 'success') {
-    if (msg.is_error !== true) return null
+    if (msg.is_error !== true || uncheckedAutoModeResult(msg)) return null
   } else if (msg.subtype !== 'error_during_execution' || opts.interrupted) return null
   if (authFailureFrom(msg) !== null) return null
   const limited = !!opts.limited
@@ -2199,7 +2219,12 @@ export class ClaudeSession implements RuntimeSession {
     this.pendingMode = mode
     try {
       try {
-        await q.setPermissionMode(mapped)
+        // SDK 0.3.339 typings: the answer may name the mode now in effect, which can differ from the one asked for
+        // (`claude -p` names it; other hosts may answer with nothing). Only logged for now; the tracked mode stays the one
+        // asked for (typings only, unverified live; see the 0.3.339 move in docs/agent-notes/sdk-facts.md).
+        const answer = (await q.setPermissionMode(mapped)) as { mode?: unknown } | undefined | void
+        const inEffect = answer && typeof answer === 'object' ? answer.mode : undefined
+        if (typeof inEffect === 'string' && inEffect !== mapped) this.log('warn', `The CLI reports permission mode ${inEffect.slice(0, 40)} in effect after OrgAI asked for ${mapped}.`)
       } catch (e) {
         // The raw text stays in the run log (redacted); the user sees a plain reason.
         this.log('warn', `The CLI refused the permission mode change: ${redactSecrets(String((e as Error)?.message ?? e), this.secrets)}`)
@@ -5780,6 +5805,10 @@ export class ClaudeSession implements RuntimeSession {
     options.mcpServers = this.mcpRecord(resolved, harnessServer, { env: mcpSecretEnv })
     if (Object.keys(mcpSecretEnv).length) options.env = { ...env, ...mcpSecretEnv }
     options.strictMcpConfig = true
+    // Servers go over stdin in the initialize request, off the claude child's command line (the SDK default since
+    // 0.3.339, set here so a later default cannot move them back to argv). Needs Claude Code 2.1.326+: an older one named
+    // by ORGAI_CLAUDE_PATH fails at startup. The ${VAR} placeholders still apply (token-free probe on the bundled 2.1.339).
+    options.mcpServersDelivery = 'initialize'
     const plugins = toClaudePlugins(this.ctx.plugins?.())
     if (plugin && skillNames.length) {
       plugins.push({ type: 'local', path: plugin.path, skipMcpDiscovery: true })
@@ -6401,6 +6430,16 @@ export class ClaudeSession implements RuntimeSession {
             this.transcript(agentId, { kind: 'tool_use', id: block.id, name: block.name, input: block.input })
           }
         }
+        // A reply cut short (SDKAssistantMessage.aborted: an interrupt, or since SDK 0.3.339 a broken stream; typings only,
+        // unverified live) is kept with what was streamed. Its text is shown as written, once, then one harness row says
+        // it was cut off, so a retry's full answer (a new message id) that follows reads as a new reply, not a duplicate.
+        if ((msg as { aborted?: unknown }).aborted === true && msg.message.content.some((b) => b.type === 'text' && b.text.trim())) {
+          const cutKey = `${messageId}:aborted`
+          if (!this.seenBlocks.has(cutKey)) {
+            this.seenBlocks.add(cutKey)
+            this.transcript(agentId, { kind: 'system', text: ABORTED_REPLY_NOTE }, { source: 'harness' })
+          }
+        }
         if (msg.error) this.log('warn', `Assistant message error: ${JSON.stringify(msg.error)}`)
         if (msg.error === 'rate_limit' && !this.limited) {
           // No rejected rate_limit_event came first; fall back to the last known reset of the limiting window.
@@ -6474,7 +6513,7 @@ export class ClaudeSession implements RuntimeSession {
           // A 'success' result with is_error is the CLI giving up on the provider, not an answer.
           const attempt = this.providerRetryAttempt
           this.providerRetryAttempt = 0
-          if (msg.subtype === 'success' && msg.is_error !== true) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+          if (msg.subtype === 'success' && (msg.is_error !== true || uncheckedAutoModeResult(msg))) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
         const authRaw = authFailureFrom(msg)
         if (authRaw !== null) {
@@ -6504,6 +6543,7 @@ export class ClaudeSession implements RuntimeSession {
           root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : apiError.transient ? PROVIDER_FAILED_ACTIVITY : PROVIDER_ERROR_ACTIVITY
           this.log('warn', `Turn ended on a provider error (${msg.subtype === 'success' ? 'api_error' : msg.subtype}${apiError.transient ? ', transient' : ''})${retrying ? '; retrying' : ''}.`)
         } else if (msg.subtype === 'success') {
+          if (uncheckedAutoModeResult(msg)) this.log('warn', "Auto mode's safety check could not run this turn, so it refused a call; the turn ended normally and is not retried.")
           root.result = msg.result
           root.state = 'idle'
           const reportsRunning = [...this.agents.values()].some(

@@ -15,7 +15,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
   }
 })
 
-import { ClaudeSession, apiErrorFrom } from './claude'
+import { ABORTED_REPLY_NOTE, ClaudeSession, apiErrorFrom, authFailureFrom, uncheckedAutoModeResult } from './claude'
 import type { RootTurnEnd } from './types'
 import { fakeCtx, project, role } from './testHelpers'
 
@@ -94,7 +94,33 @@ describe('apiErrorFrom', () => {
     expect(apiErrorFrom(apiErrorResult(null) as never, undefined)).toEqual({ transient: true })
     expect(apiErrorFrom(apiErrorResult(null) as never, undefined, { providerRetried: false })).toEqual({ transient: true })
   })
+
+  it('SDK 0.3.337 unchecked auto mode denial (success, is_error, final text, auto_mode_unchecked) is no API error and no auth failure', () => {
+    for (const reason of ['no_check_in_session', 'no_verdict', 'some_future_value']) {
+      const msg = uncheckedResult(reason) as never
+      expect(uncheckedAutoModeResult(msg)).toBe(true)
+      // The is_error flag alone used to read as a dropped connection: transient, retried up to 4 times.
+      expect(apiErrorFrom(msg, undefined)).toBeNull()
+      expect(apiErrorFrom(msg, undefined, { providerRetried: true })).toBeNull()
+      // The model's own text mentions 401 / unauthorized; with is_error that used to look like an auth failure.
+      expect(authFailureFrom(msg)).toBeNull()
+    }
+    // A plain denial list (no auto_mode_unchecked) changes nothing: the dropped-connection shape stays transient.
+    const plain = result({ is_error: true, result: 'x', permission_denials: [{ tool_name: 'Bash', tool_use_id: 't1', tool_input: {} }] }) as never
+    expect(uncheckedAutoModeResult(plain)).toBe(false)
+    expect(apiErrorFrom(plain, undefined)).toEqual({ transient: true })
+    // Without is_error, or on an error subtype, it is not this shape.
+    expect(uncheckedAutoModeResult(result({ permission_denials: [{ tool_name: 'Bash', tool_use_id: 't1', tool_input: {}, auto_mode_unchecked: 'no_verdict' }] }) as never)).toBe(false)
+    expect(uncheckedAutoModeResult(result({ subtype: 'error_during_execution', is_error: true, permission_denials: [{ tool_name: 'Bash', tool_use_id: 't1', tool_input: {}, auto_mode_unchecked: 'no_verdict' }] }) as never)).toBe(false)
+    // A malformed list degrades to "not this shape".
+    expect(uncheckedAutoModeResult(result({ is_error: true, permission_denials: 'nope' }) as never)).toBe(false)
+    expect(uncheckedAutoModeResult(result({ is_error: true, permission_denials: [null, 3] }) as never)).toBe(false)
+  })
 })
+
+const UNCHECKED_TEXT = 'The curl call that checks the 401 unauthorized response was refused, so I could not finish that step.'
+const uncheckedResult = (reason = 'no_check_in_session') =>
+  result({ is_error: true, result: UNCHECKED_TEXT, api_error_status: null, permission_denials: [{ tool_name: 'Bash', tool_use_id: 'tu-1', tool_input: { command: 'curl -i http://localhost/x' }, auto_mode_unchecked: reason }] })
 
 describe('Claude provider recovery (fake SDK events)', () => {
   afterEach(() => vi.useRealTimers())
@@ -133,6 +159,53 @@ describe('Claude provider recovery (fake SDK events)', () => {
     s.handle(assistant('m1', { error: 'unknown' }, PROVIDER_TEXT))
     s.handle(apiErrorResult(null))
     expect(ctx.events.filter((e) => e.type === 'provider.retry' && (e as { ok?: true }).ok)).toHaveLength(0)
+  })
+
+  it('an unchecked auto mode denial ends the turn ok with the final text: no retry, no auth failure, no provider error row', async () => {
+    vi.useFakeTimers()
+    const { s, ctx, ends } = session()
+    s.handle(assistant('m1', {}, UNCHECKED_TEXT))
+    s.handle(uncheckedResult())
+    expect(ends).toEqual([{ turnGen: 1, ok: true }])
+    const root = s.agents.get('root')
+    expect(root.state).toBe('idle')
+    expect(root.result).toBe(UNCHECKED_TEXT)
+    expect(s.authFailed).toBeFalsy()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(s.continuation.recoveryAttemptsSent).toBe(0)
+    expect(ctx.events.some((e) => e.type === 'run.status' && (e as { status: string }).status === 'error')).toBe(false)
+    const harness = ctx.events.filter((e) => e.type === 'transcript' && e.entry.source === 'harness')
+    expect(JSON.stringify(harness)).not.toMatch(/provider|Retrying/i)
+  })
+
+  it('an unchecked auto mode denial after the CLI retried the provider reports the streak ended ok', () => {
+    const { s, ctx } = session()
+    s.handle({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u1', session_id: 's1' })
+    // No assistant message in between (it would end the streak itself): the result is the turn's first answer.
+    s.handle(uncheckedResult('no_verdict'))
+    expect(ctx.events.filter((e) => e.type === 'provider.retry' && (e as { ok?: true }).ok)).toHaveLength(1)
+  })
+
+  it('SDK 0.3.339 aborted reply: its text once, one cut-off row, and the retried answer after it is not merged or doubled', () => {
+    const { s, ctx } = session()
+    const rows = () => ctx.events.filter((e) => e.type === 'transcript').map((e) => (e as any).entry.block).filter((b: { kind: string }) => b.kind !== 'user')
+    s.handle(assistant('m1', { aborted: true }, 'Here is the plan: first we'))
+    // The CLI may re-send a message under the same id: nothing new is written.
+    s.handle(assistant('m1', { aborted: true }, 'Here is the plan: first we'))
+    s.handle({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: null, error: 'x', uuid: 'u1', session_id: 's1' })
+    s.handle(assistant('m2', {}, 'Here is the plan: first we read, then we write.'))
+    s.handle(result({ result: 'Here is the plan: first we read, then we write.' }))
+    expect(rows()).toEqual([
+      { kind: 'text', text: 'Here is the plan: first we' },
+      { kind: 'system', text: ABORTED_REPLY_NOTE },
+      { kind: 'text', text: 'Here is the plan: first we read, then we write.' }
+    ])
+    expect(s.agents.get('root').result).toBe('Here is the plan: first we read, then we write.')
+    // An aborted message with no text (only a tool call or nothing streamed) gets no row; a normal one never does.
+    const b = session()
+    b.s.handle({ ...assistant('m3', { aborted: true }), message: { id: 'm3', role: 'assistant', model: 'opus', content: [], usage: { input_tokens: 1, output_tokens: 0 } } })
+    b.s.handle(assistant('m4'))
+    expect(b.ctx.events.filter((e) => e.type === 'transcript').map((e) => (e as any).entry.block).filter((x: { kind: string }) => x.kind !== 'user')).toEqual([{ kind: 'text', text: 'hi' }])
   })
 
   it('the next successful turn ends the streak and reports ok', async () => {
@@ -230,5 +303,29 @@ describe('Claude provider recovery (fake SDK events)', () => {
     b.s.handle(apiErrorResult(429))
     expect(b.ends[0]).toMatchObject({ turnGen: 1, ok: true, limited: true })
     expect(b.ends[0]).not.toHaveProperty('apiError')
+  })
+})
+
+describe('SDK 0.3.334-0.3.339 additive task shapes (fake events)', () => {
+  const notification = (over: Record<string, unknown>) => ({ type: 'system', subtype: 'task_notification', output_file: '', summary: 'closed at resume', session_id: 's1', uuid: `n-${Math.random()}`, ...over })
+
+  it('unfinished_at_resume for a task this process never saw starts nothing: no chart row, no error', () => {
+    const { s, ctx } = session()
+    expect(() => s.handle(notification({ task_id: 'old-1', status: 'stopped', reason: 'unfinished_at_resume', task_type: 'local_agent' }))).not.toThrow()
+    expect(() => s.handle(notification({ task_id: 'old-2', status: 'failed', reason: 'unfinished_at_resume', task_type: 'local_workflow', duration_ms: 12 }))).not.toThrow()
+    expect(s.agents.has('old-1')).toBe(false)
+    expect(ctx.events.filter((e) => e.type === 'agent.upsert' && (e as any).agent.id !== 'root')).toHaveLength(0)
+  })
+
+  it('unfinished_at_resume for a report still open here ends it as stopped, once', () => {
+    const { s } = session()
+    s.handle({ type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent', subagent_type: 'lead', tool_use_id: 'tu-a1', description: 'work', session_id: 's1', uuid: 'u-a1' })
+    expect(s.agents.get('a1').state).not.toBe('error')
+    s.handle(notification({ task_id: 'a1', tool_use_id: 'tu-a1', status: 'stopped', reason: 'unfinished_at_resume', task_type: 'local_agent' }))
+    expect(s.agents.get('a1')).toMatchObject({ state: 'error', activity: 'Task stopped' })
+    // A shell task's notification with the new duration_ms is a background task end like any other.
+    s.handle({ type: 'system', subtype: 'task_started', task_id: 'b1', task_type: 'local_bash', description: 'npm test', session_id: 's1', uuid: 'u-b1' })
+    expect(() => s.handle(notification({ task_id: 'b1', status: 'completed', duration_ms: 1500 }))).not.toThrow()
+    expect(s.agents.has('b1')).toBe(false)
   })
 })
