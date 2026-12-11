@@ -3,7 +3,7 @@ import { connect } from 'node:net'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
-import { canonicalToolResponse, gatewayErrorCode, gatewayFailureLogger, preHeaderAnswer, ProviderToolNames, startClaudeToolGateway, type ClaudeToolGateway, type GatewayFailure, type GatewayLimits } from './claudeToolGateway'
+import { allowlisted, canonicalToolResponse, claudeErrorEvent, gatewayErrorCode, RELAYED_ERROR_TYPES, gatewayFailureLogger, preHeaderAnswer, ProviderToolNames, startClaudeToolGateway, type ClaudeToolGateway, type GatewayFailure, type GatewayLimits } from './claudeToolGateway'
 
 const long = 'mcp__server_' + 's'.repeat(40) + '__' + 'tool'.repeat(15)
 const gateways: ClaudeToolGateway[] = []
@@ -673,6 +673,25 @@ describe('gateway failure log', () => {
     ])
   })
 
+  it('adds an upstream-error-event\'s allowlisted code to the line and drops any value not shaped like one', () => {
+    const lines: string[] = []
+    const log = gatewayFailureLogger(line => lines.push(line), { now: () => 0 })
+    log({ phase: 'stream', reason: 'upstream-error-event', upstreamCode: 'context_length_exceeded', elapsedMs: 12, route: 'responses' })
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 3, route: 'messages' })
+    log({ phase: 'stream', reason: 'upstream-error-event', upstreamCode: 'x) on y\nforged line configured-token', elapsedMs: 3, route: 'messages' })
+    expect(lines).toEqual([
+      'Proxy gateway failure in relaying the proxy\'s response (upstream-error-event, context_length_exceeded) on responses after 12 ms. The agent sees this request fail with a provider error.',
+      'Proxy gateway failure in relaying the proxy\'s response (upstream-error-event) on messages after 3 ms. The agent sees this request fail with a provider error.',
+      'Proxy gateway failure in relaying the proxy\'s response (upstream-error-event) on messages after 3 ms. The agent sees this request fail with a provider error.'
+    ])
+    expect(allowlisted(RELAYED_ERROR_TYPES, 'api_error')).toBe('api_error')
+    expect(allowlisted(RELAYED_ERROR_TYPES, 'API_ERROR')).toBeUndefined()
+    expect(allowlisted(RELAYED_ERROR_TYPES, 42)).toBeUndefined()
+    expect(claudeErrorEvent({ type: 'error', error: { type: 'rate_limit_error' } })).toEqual({ upstreamCode: 'rate_limit_error' })
+    expect(claudeErrorEvent({ type: 'error', error: { type: 'billing_error' } })).toEqual({})
+    expect(claudeErrorEvent({ type: 'message_stop' })).toBeUndefined()
+  })
+
   it('classifies Node error codes from a fixed allowlist: TLS codes as tls, anything else other, none when absent', () => {
     for (const code of ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN']) expect(gatewayErrorCode({ code })).toBe(code)
     for (const code of ['CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SSL_WRONG_VERSION_NUMBER', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'EPROTO']) expect(gatewayErrorCode({ code })).toBe('tls')
@@ -720,6 +739,40 @@ describe('upstream error types and pre-header statuses', () => {
       expect(result.body).not.toContain('configured-token')
       expect(result.body).not.toContain('proxy.internal')
     }
+  })
+
+  it('reports an in-stream error event once as upstream-error-event with its allowlisted type only (issue #76)', async () => {
+    const failures: GatewayFailure[] = []
+    const lines: string[] = []
+    const log = gatewayFailureLogger(line => lines.push(line), { perMinute: 1000 })
+    const { g, set } = await failing(failures)
+    const hostile = 'overloaded_error\nProxy gateway failure in reaching the proxy (upstream-unreachable) configured-token'
+    for (const type of ['overloaded_error', 'billing_error', hostile, 'x'.repeat(5000)]) {
+      set(response => sse(response, `event: message_start\ndata: {"type":"message_start"}\n\nevent: error\ndata: ${JSON.stringify({ type: 'error', error: { type, message: 'configured-token at https://proxy.internal' } })}\n\n`))
+      const result = await raw(g.baseUrl)
+      const data = JSON.parse(result.body.split('\n\n').find(f => f.startsWith('event: error'))!.split('\n').find(l => l.startsWith('data: '))!.slice(6))
+      expect(data).toEqual({ type: 'error', error: { type: type === 'overloaded_error' ? type : 'api_error', message: 'Provider request failed.' } })
+    }
+    // An error event and then a dropped stream: one report, the event's.
+    set(response => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'configured-token' } })}\n\n`)
+      setTimeout(() => response.socket?.destroy(), 30)
+    })
+    const dropped = await raw(g.baseUrl)
+    expect(dropped.body).toContain('"type":"rate_limit_error"')
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(fixed(failures)).toEqual([
+      { phase: 'stream', reason: 'upstream-error-event', upstreamCode: 'overloaded_error', ...M },
+      { phase: 'stream', reason: 'upstream-error-event', ...M },
+      { phase: 'stream', reason: 'upstream-error-event', ...M },
+      { phase: 'stream', reason: 'upstream-error-event', ...M },
+      { phase: 'stream', reason: 'upstream-error-event', upstreamCode: 'rate_limit_error', ...M }
+    ])
+    for (const failure of failures) log(failure)
+    expect(lines[0]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event, overloaded_error\) on messages after \d+ ms\. The agent sees this request fail with a provider error\.$/)
+    expect(lines[1]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event\) on messages after \d+ ms\./)
+    for (const line of lines) for (const secret of ['configured-token', 'proxy.internal', 'billing', 'upstream-unreachable', 'xxxxx']) expect(line).not.toContain(secret)
   })
 
   it('relays the error type of a non-2xx JSON body with its status and retry-after, and api_error for HTML or oversized bodies', async () => {

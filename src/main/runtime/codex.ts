@@ -8,7 +8,7 @@ import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
-import { startCodexToolGateway } from './codexToolGateway'
+import { startCodexToolGateway, upstreamErrorEventNotifier } from './codexToolGateway'
 import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
@@ -1499,7 +1499,11 @@ class CodexSession implements RuntimeSession {
   private buildLaunch(servers: Parameters<typeof buildLaunchConfig>[1], opts: Parameters<typeof buildLaunchConfig>[2]): LaunchConfig | Promise<LaunchConfig> {
     const connection = this.ctx.connection
     if (connection && !isBuiltinConnectionId(connection.connection) && connection.codexAuth === 'apiKey' && connection.apiKey && connection.openaiBaseUrl) {
-      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
+      if (!this.toolGateway) {
+        const logFailure = gatewayFailureLogger((line) => this.log('warn', line))
+        const notifyUser = upstreamErrorEventNotifier((line) => this.log('warn', line), connection.name)
+        this.toolGateway = startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: (info) => { logFailure(info); notifyUser(info) } })
+      }
       return this.toolGateway.then(gateway => {
         this.gatewaySecrets = [gateway.baseUrl, new URL(gateway.baseUrl).pathname.slice(1)]
         if (this.ending) { gateway.close(); throw new Error('Session ended.') }

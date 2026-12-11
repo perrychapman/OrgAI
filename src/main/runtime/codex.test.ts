@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer as createHttpServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -175,6 +177,41 @@ describe('CodexAdapter session', () => {
     expect(serialized).toContain('[redacted]')
     await session.stop()
     await expect(fetch(base + '/responses', { method: 'POST', body: '{}' })).rejects.toThrow()
+  })
+  it('names the proxy connection and the allowlisted code in a run-log warning for an in-stream error event (issue #76)', async () => {
+    // Loopback fake proxy: HTTP 200 with a Responses SSE stream that fails.
+    let code: unknown = 'context_length_exceeded'
+    const proxy = createHttpServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(`data: ${JSON.stringify({ type: 'response.failed', response: { error: { code, message: 'configured upstream text https://proxy.internal' } } })}\n\n`)
+    })
+    proxy.listen(0, '127.0.0.1')
+    await once(proxy, 'listening')
+    try {
+      const upstream = `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`
+      const { adapter, servers } = setup()
+      const ctx = ctxFor({ connection: { connection: 'proxy-0a1b2c3d', name: 'Team LiteLLM', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key', openaiBaseUrl: upstream }, autoContinue: false })
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers).toHaveLength(1))
+      const s = servers[0]!
+      // The fake app-server stands in for Codex: it posts to the gateway the launch config points it at.
+      const base = JSON.parse(s.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
+      const post = async () => { const r = await fetch(base + '/responses', { method: 'POST', body: '{"model":"m","input":[]}' }); return r.text() }
+      expect(await post()).toContain('"code":"context_length_exceeded","message":"Provider request failed."')
+      code = 'secret_code configured upstream text'
+      expect(await post()).toContain('"code":"api_error"')
+      const warns = () => ctx.events.flatMap(e => e.type === 'log' && e.level === 'warn' ? [e.message] : [])
+      await vi.waitFor(() => expect(warns().filter(line => line.startsWith('The proxy connection'))).toHaveLength(2))
+      const user = warns().filter(line => line.startsWith('The proxy connection'))
+      expect(user[0]).toBe('The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.')
+      expect(user[1]).toMatch(/^The proxy connection Team LiteLLM answered with an error inside its response and gave no error code OrgAI recognises\./)
+      expect(warns().filter(line => line.includes('(upstream-error-event, context_length_exceeded) on responses'))).toHaveLength(1)
+      const serialized = JSON.stringify(ctx.events)
+      for (const secret of ['configured upstream text', 'proxy.internal', 'secret_code', 'fake-key', upstream]) expect(serialized).not.toContain(secret)
+    } finally {
+      proxy.closeAllConnections()
+      proxy.close()
+    }
   })
   it('surfaces the installed metadata fallback warning once without changing the exact model id', async () => {
     const { adapter, servers } = setup()

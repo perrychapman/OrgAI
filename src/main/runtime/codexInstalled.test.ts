@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { CodexAppServer } from './codexAppServer'
-import { startCodexToolGateway } from './codexToolGateway'
+import { RELAYED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
 
 /** Explicit offline installed-binary check: all model and MCP traffic terminates at this loopback fake server. */
 it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([false, true])('installed Codex MCP wire identity and exact unknown model id (gateway=%s)', async (useGateway) => {
@@ -104,3 +104,62 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
     rmSync(home, { recursive: true, force: true })
   }
 }, 30000)
+
+const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error'])
+/**
+ * Issue #76, offline: how the installed Codex treats a 200 stream that fails, relayed through the gateway. All traffic
+ * ends at a loopback fake. `stream_max_retries=1` keeps a retried failure to two requests.
+ */
+it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([
+  ...[...RELAYED_RESPONSES_ERROR_CODES].map(code => ({ event: 'response.failed', code, requests: RETRIED.has(code) ? 2 : 1 })),
+  { event: 'error', code: 'insufficient_quota', requests: 1 },
+  { event: 'error', code: 'context_length_exceeded', requests: 1 },
+  { event: 'response.failed', code: 'not_a_known_code', requests: 2 },
+  { event: 'response.failed', code: 'usage_not_included', requests: 2 },
+  { event: 'response.failed', code: 'server_is_overloaded', requests: 2 },
+  { event: 'error', code: 'not_a_known_code', requests: 2 }
+])('installed Codex behind the gateway: in-stream $event $code makes $requests request(s)', async ({ event, code, requests }) => {
+  const home = mkdtempSync(join(tmpdir(), 'orgai-codex-installed-'))
+  let count = 0
+  const http = createServer(async (request, response) => {
+    for await (const _chunk of request) { /* drain */ }
+    if (!request.url?.includes('/responses')) { response.writeHead(404).end(); return }
+    count++
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    const failure = event === 'error' ? { type: 'error', code, message: 'upstream text' } : { type: 'response.failed', response: { status: 'failed', error: { code, message: 'upstream text' } } }
+    response.end([{ type: 'response.created', response: { id: 'resp-1', status: 'in_progress', output: [] } }, failure].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
+  })
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+  const reports: { reason: string; upstreamCode?: string }[] = []
+  const gateway = await startCodexToolGateway(base + '/v1', 'offline-key', { onFailure: info => reports.push({ reason: info.reason, ...(info.upstreamCode ? { upstreamCode: info.upstreamCode } : {}) }) })
+  const require = createRequire(import.meta.url)
+  const binary = join(require.resolve('@openai/codex-win32-x64/package.json'), '..', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
+  const codex = new CodexAppServer({ binary: { path: binary }, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: () => {}, config: [
+    'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`, `chatgpt_base_url=${JSON.stringify(base)}`,
+    'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"', 'model_providers.offline.stream_max_retries=1',
+    'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
+  ] })
+  let completed!: (turn: any) => void
+  const done = new Promise<any>(resolve => { completed = resolve })
+  codex.onNotification((method, params: any) => { if (method === 'turn/completed') completed(params.turn) })
+  try {
+    await codex.start()
+    const started: any = await codex.request('thread/start', { model: 'gpt-offline', cwd: home, approvalPolicy: 'never', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
+    await codex.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'offline fixture' }] })
+    const turn = await Promise.race([done, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('turn did not end')), 25000).unref())])
+    console.log('Offline installed Codex #76:', event, code, 'requests', count, 'turn', turn.status, JSON.stringify(turn.error))
+    expect(turn.status).toBe('failed')
+    expect(count).toBe(requests)
+    expect(JSON.stringify(turn.error ?? {})).not.toContain('upstream text')
+    expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(RELAYED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+  } finally {
+    codex.close()
+    gateway.close()
+    await codex.exited
+    http.closeAllConnections()
+    http.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 40000)

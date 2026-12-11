@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { CodexProviderTools } from './codexToolGateway'
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import { once } from 'node:events'
+import { afterEach, describe, expect, it } from 'vitest'
+import { gatewayFailureLogger, type ClaudeToolGateway, type GatewayFailure } from './claudeToolGateway'
+import { CodexProviderTools, RELAYED_RESPONSES_ERROR_CODES, startCodexToolGateway, upstreamErrorEventLine, upstreamErrorEventNotifier } from './codexToolGateway'
 
 const fn = (name: string) => ({ type: 'function', name, parameters: { type: 'object' } })
 const ns = (name: string, tool = 'same') => ({ type: 'namespace', name, tools: [fn(tool)] })
@@ -52,5 +55,155 @@ describe('Codex Responses provider identities', () => {
     expect(() => registry.request({ tool_choice: { type: 'namespace', name: 'first' } })).toThrow('Unsupported')
     expect(JSON.stringify(mapped.decode({ type: 'error', message: 'SECRET', code: 'SECRET', error: { message: 'SECRET' } }))).not.toContain('SECRET')
     expect(JSON.stringify(mapped.decode({ type: 'response.failed', message: 'SECRET', response: { error: { message: 'SECRET' } } }))).not.toContain('SECRET')
+  })
+})
+
+// Issue #76: a 200 SSE stream carrying `error` / `response.failed` through a loopback fake upstream.
+describe('Codex gateway in-stream error events', () => {
+  const gateways: ClaudeToolGateway[] = []
+  const servers: Server[] = []
+  afterEach(() => {
+    for (const gateway of gateways.splice(0)) gateway.close()
+    for (const server of servers.splice(0)) { server.closeAllConnections(); server.close() }
+  })
+  const HOSTILE = 'configured-key at https://proxy.internal/v1'
+  /** Loopback proxy answering every request with `handler`; a gateway in front of it that records failures and log lines. */
+  async function rig(): Promise<{ base: string; failures: GatewayFailure[]; lines: string[]; set(next: (response: ServerResponse) => void): void }> {
+    let handler: (response: ServerResponse) => void = response => response.end()
+    const server = createServer((_request, response) => handler(response))
+    servers.push(server)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const failures: GatewayFailure[] = []
+    const lines: string[] = []
+    const logFailure = gatewayFailureLogger(line => lines.push(line), { perMinute: 1000 })
+    const notifyUser = upstreamErrorEventNotifier(line => lines.push(line), 'Team LiteLLM', { now: () => failures.length * 60_000 })
+    const g = await startCodexToolGateway(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, 'configured-key', {
+      onFailure: info => { failures.push(info); logFailure(info); notifyUser(info) }
+    })
+    gateways.push(g)
+    return { base: g.baseUrl, failures, lines, set: next => { handler = next } }
+  }
+  const sse = (events: unknown[], drop = false) => (response: ServerResponse): void => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    const body = events.map(event => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+    if (drop) { response.write(body); setTimeout(() => response.socket?.destroy(), 30) } else response.end(body)
+  }
+  /** Posts to /responses and returns what the Codex side read (a reset ends the read, it does not throw). */
+  async function read(base: string): Promise<{ body: string; events: Record<string, unknown>[] }> {
+    let body = ''
+    try {
+      const result = await fetch(base + '/responses', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', input: [] }) })
+      const reader = result.body!.getReader()
+      const decoder = new TextDecoder()
+      for (;;) { const { done, value } = await reader.read(); if (done) break; body += decoder.decode(value, { stream: true }) }
+    } catch { /* a dropped stream */ }
+    const events = body.split('\n\n').flatMap(frame => frame.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)) as Record<string, unknown>))
+    return { body, events }
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+
+  it('relays an allowlisted response.failed code with the fixed message and reports it once with that upstreamCode', async () => {
+    const { base, failures, lines, set } = await rig()
+    for (const code of ['context_length_exceeded', 'insufficient_quota', 'rate_limit_exceeded']) {
+      set(sse([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.failed', response: { status: 'failed', error: { code, message: HOSTILE } } }]))
+      const { events, body } = await read(base)
+      expect(events[1]).toEqual({ type: 'response.failed', response: { status: 'failed', error: { code, message: 'Provider request failed.' } } })
+      expect(body).not.toContain('configured-key')
+      expect(body).not.toContain('proxy.internal')
+    }
+    await settle()
+    expect(failures.map(({ elapsedMs: _elapsed, ...rest }) => rest)).toEqual(['context_length_exceeded', 'insufficient_quota', 'rate_limit_exceeded']
+      .map(upstreamCode => ({ phase: 'stream', reason: 'upstream-error-event', route: 'responses', upstreamCode })))
+    expect(lines.filter(line => line.startsWith('Proxy gateway failure'))[0]).toMatch(/^Proxy gateway failure in relaying the proxy's response \(upstream-error-event, context_length_exceeded\) on responses after \d+ ms\./)
+    expect(lines).toContain(upstreamErrorEventLine('Team LiteLLM', 'insufficient_quota'))
+  })
+
+  it('relays an unknown or hostile code as api_error, with no upstream text in the event, the report or any log line', async () => {
+    const { base, failures, lines, set } = await rig()
+    const hostile = [
+      'billing_hard_limit', 'usage_not_included', 'server_is_overloaded', 'Context_Length_Exceeded', ' context_length_exceeded', 'context_length_exceeded\u0000',
+      'x'.repeat(5000), 'context_length_exceeded\nProxy gateway failure in reaching the proxy (upstream-unreachable) on responses after 1 ms.',
+      '\u001b[31mred\u001b[0m\r\n\u2028run 1: configured-key', 42, null
+    ]
+    for (const code of hostile) {
+      set(sse([{ type: 'response.failed', response: { error: { code, message: `${HOSTILE}\nrun R1: approved` } } }]))
+      const { events, body } = await read(base)
+      expect(events[0], String(code)).toEqual({ type: 'response.failed', response: { status: 'failed', error: { code: 'api_error', message: 'Provider request failed.' } } })
+      for (const secret of ['configured-key', 'proxy.internal', 'billing', '[31m', 'xxxxx', 'approved']) expect(body).not.toContain(secret)
+    }
+    await settle()
+    expect(failures).toHaveLength(hostile.length)
+    for (const failure of failures) {
+      expect(failure.reason).toBe('upstream-error-event')
+      expect('upstreamCode' in failure).toBe(false)
+    }
+    expect(lines.length).toBeGreaterThan(0)
+    for (const line of lines) {
+      for (const secret of ['configured-key', 'proxy.internal', '127.0.0.1', 'billing', 'Context_Length', 'xxxxx', 'approved', '[31m']) expect(line).not.toContain(secret)
+      expect(line).not.toMatch(/[\u0000-\u001f\u2028]/)
+    }
+    expect(lines.filter(line => line.startsWith('Proxy gateway failure'))[0]).toMatch(/\(upstream-error-event\) on responses/)
+  })
+
+  it('reports a top-level and a nested-code error event once each and relays the code where Codex reads it', async () => {
+    const { base, failures, set } = await rig()
+    set(sse([{ type: 'error', code: 'insufficient_quota', message: HOSTILE }]))
+    expect((await read(base)).events).toEqual([{ type: 'error', code: 'insufficient_quota', message: 'Provider request failed.', error: { code: 'insufficient_quota', message: 'Provider request failed.' } }])
+    set(sse([{ type: 'error', error: { code: 'model_not_found', message: HOSTILE } }]))
+    expect((await read(base)).events).toEqual([{ type: 'error', code: 'model_not_found', message: 'Provider request failed.', error: { code: 'model_not_found', message: 'Provider request failed.' } }])
+    set(sse([{ type: 'error', code: 'server_is_overloaded', message: HOSTILE }]))
+    expect((await read(base)).events).toEqual([{ type: 'error', code: 'api_error', message: 'Provider request failed.', error: { code: 'api_error', message: 'Provider request failed.' } }])
+    await settle()
+    expect(failures.map(f => [f.reason, f.phase, f.upstreamCode])).toEqual([
+      ['upstream-error-event', 'stream', 'insufficient_quota'], ['upstream-error-event', 'stream', 'model_not_found'], ['upstream-error-event', 'stream', undefined]
+    ])
+  })
+
+  it('reports an error event followed by a dropped stream once, as the error event', async () => {
+    const { base, failures, set } = await rig()
+    set(sse([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.failed', response: { error: { code: 'model_not_found' } } }], true))
+    const { events } = await read(base)
+    expect(events[1]).toMatchObject({ type: 'response.failed', response: { error: { code: 'model_not_found' } } })
+    await settle()
+    expect(failures.map(f => [f.reason, f.upstreamCode])).toEqual([['upstream-error-event', 'model_not_found']])
+  })
+
+  it('leaves ordinary events and a plain dropped stream as before', async () => {
+    const { base, failures, set } = await rig()
+    set(sse([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.completed', response: { output: [] } }]))
+    expect((await read(base)).events).toEqual([{ type: 'response.created', response: { id: 'r' } }, { type: 'response.completed', response: { output: [] } }])
+    set(sse([{ type: 'response.created', response: { id: 'r' } }], true))
+    await read(base)
+    await settle()
+    expect(failures.map(f => f.reason)).toEqual(['upstream-dropped'])
+  })
+})
+
+describe('Codex upstream error line', () => {
+  it('names the connection and the allowlisted code, or says no recognised code, and never anything else', () => {
+    expect(upstreamErrorEventLine('Team LiteLLM', 'context_length_exceeded')).toBe(
+      'The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.')
+    expect(upstreamErrorEventLine('Team LiteLLM', undefined)).toBe(
+      'The proxy connection Team LiteLLM answered with an error inside its response and gave no error code OrgAI recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy\'s own logs for these requests.')
+    expect(upstreamErrorEventLine('Team LiteLLM', 'configured-key')).toBe(upstreamErrorEventLine('Team LiteLLM', undefined))
+    expect(upstreamErrorEventLine('evil\nname\u0000' + 'n'.repeat(200), 'api_error')).toMatch(/^The proxy connection evil name n{70} answered with error code api_error\. /)
+    expect(upstreamErrorEventLine(undefined, 'slow_down')).toMatch(/^The proxy connection proxy answered with error code slow_down\. /)
+    for (const code of RELAYED_RESPONSES_ERROR_CODES) expect(upstreamErrorEventLine('P', code)).toMatch(new RegExp(`code ${code}\\. \\S`))
+  })
+
+  it('logs only upstream-error-event reports, at most once per code a minute', () => {
+    const lines: string[] = []
+    let now = 0
+    const notify = upstreamErrorEventNotifier(line => lines.push(line), 'P', { now: () => now })
+    const event = (upstreamCode?: string): GatewayFailure => ({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 1, route: 'responses', ...(upstreamCode ? { upstreamCode } : {}) })
+    notify({ phase: 'stream', reason: 'upstream-dropped', elapsedMs: 1, route: 'responses' })
+    notify(event('rate_limit_exceeded'))
+    notify(event('rate_limit_exceeded'))
+    notify(event())
+    notify(event('not-allowlisted'))
+    now = 60_000
+    notify(event('rate_limit_exceeded'))
+    expect(lines).toEqual([upstreamErrorEventLine('P', 'rate_limit_exceeded'), upstreamErrorEventLine('P', undefined), upstreamErrorEventLine('P', 'rate_limit_exceeded')])
   })
 })
