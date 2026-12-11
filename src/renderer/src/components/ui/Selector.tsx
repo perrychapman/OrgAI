@@ -8,7 +8,8 @@ import type { PopoverPlacement } from './Popover'
 import { SearchField } from './SearchField'
 import { useSettingsBar } from './SettingsBar'
 import { typeAheadIndex } from '../../lib/contextMenu'
-import { filterGroups, flattenGroups, initialOptionIndex, selectorKeyAction, triggerValue } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
+import type { SelectorTabContext } from './selectorNav'
 import type { SelectorFocus, SelectorGroup, SelectorOption } from './selectorNav'
 
 export type { SelectorGroup, SelectorOption } from './selectorNav'
@@ -26,6 +27,24 @@ export function selectorTriggerClass(compact?: boolean): string {
 /** The accessible name of the trigger. A compact trigger shows no label, so its name carries label and value. */
 export function selectorTriggerName(label: string, shown: string, compact?: boolean): string | undefined {
   return compact ? (shown ? `${label}: ${shown}` : label) : undefined
+}
+
+const TABBABLE = 'a[href], button, input, select, textarea, [tabindex], [contenteditable]:not([contenteditable="false"])'
+
+/** Whether a tabbable element lies after / before the focused one inside the menu body, in DOM order. */
+function tabContext(e: KeyboardEvent<HTMLElement>): SelectorTabContext {
+  const body = e.currentTarget
+  const active = document.activeElement
+  const ctx: SelectorTabContext = { shift: e.shiftKey }
+  if (!active || !body.contains(active)) return ctx
+  for (const el of Array.from(body.querySelectorAll<HTMLElement>(TABBABLE))) {
+    if (el === active || el.tabIndex < 0 || el.closest('[hidden], [inert]')) continue
+    if ((el as HTMLButtonElement).disabled) continue
+    const pos = active.compareDocumentPosition(el)
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) ctx.hasTabbableAfter = true
+    else if (pos & Node.DOCUMENT_POSITION_PRECEDING) ctx.hasTabbableBefore = true
+  }
+  return ctx
 }
 
 /**
@@ -85,7 +104,7 @@ export function SelectorMenu({
       return
     }
     if (at.in === 'option' && at.index < 0 && e.key !== 'Tab') return
-    const action = selectorKeyAction(e.key, at, disabled, !!search)
+    const action = selectorKeyAction(e.key, at, disabled, !!search, e.key === 'Tab' ? tabContext(e) : undefined)
     if (action.type === 'focus-option') {
       e.preventDefault()
       e.stopPropagation()
@@ -97,11 +116,13 @@ export function SelectorMenu({
     } else if (action.type === 'close') {
       e.preventDefault()
       onClose()
+    } else if (e.key === 'Tab') {
+      // Focus moves natively (into or out of the footer); nothing to do.
     } else if (!search && at.in === 'option' && e.key.length === 1 && !e.shiftKey) {
       const i = typeAheadIndex(
         at.index,
         e.key,
-        flat.map((o) => o.label)
+        typeAheadLabels(flat)
       )
       if (i >= 0) {
         e.preventDefault()
@@ -118,7 +139,7 @@ export function SelectorMenu({
           <SearchField value={query} onChange={setQuery} label={search.label} placeholder={search.placeholder} />
         </div>
       )}
-      <div className="ui-pop-list" role={plain ? undefined : 'listbox'} aria-label={plain ? undefined : label}>
+      <div className="ui-pop-list" role={plain ? undefined : 'listbox'} aria-label={plain ? undefined : `${label} options`}>
         {shown.map((g, gi) => (
           <div key={`${g.label ?? ''}-${gi}`} className="ui-pop-group" role={g.label ? 'group' : undefined} aria-label={g.label}>
             {g.label && (

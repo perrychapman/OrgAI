@@ -7,6 +7,11 @@ export function rowClass({ selected, tone, className }: { selected?: boolean; to
   return ['ui-row', selected ? 'is-selected' : '', tone ? `is-${tone}` : '', className ?? ''].filter(Boolean).join(' ')
 }
 
+/** True for an in-app hash link. Runtime guard behind the `#${string}` type. */
+export function isHashHref(href: string | undefined): href is `#${string}` {
+  return typeof href === 'string' && href.startsWith('#')
+}
+
 /**
  * One line of a list: `lead` (avatar, dot, icon), a `title` (600, one line, ellipsis) with an optional `meta` line under
  * it, and an `end` (status, count, button). `title` and `meta` are plain text nodes, so untrusted names stay text.
@@ -35,7 +40,8 @@ export function Row({
   end?: ReactNode
   selected?: boolean
   tone?: RowTone
-  href?: string
+  /** In-app hash link only (`#/path`). External links go through ExtLink; any other value renders a button or a plain row. */
+  href?: `#${string}`
   onClick?: () => void
   /** Accessible name when the title and meta alone are not a good one. */
   label?: string
@@ -53,14 +59,17 @@ export function Row({
       {end && <span className="ui-row-end">{end}</span>}
     </>
   )
-  if (as === 'button') {
+  // A link row only takes in-app hash links; anything else falls back to a button (with onClick) or a plain row.
+  const isLink = as === 'a' && isHashHref(href)
+  const asButton = as === 'button' || (as === 'a' && !isLink && !!onClick)
+  if (asButton) {
     return (
       <button type="button" className={cls} onClick={onClick} aria-pressed={selected === undefined ? undefined : selected} aria-label={label} data-testid={testId}>
         {body}
       </button>
     )
   }
-  if (as === 'a') {
+  if (isLink) {
     return (
       <a className={cls} href={href} onClick={onClick} aria-current={selected ? 'true' : undefined} aria-label={label} data-testid={testId}>
         {body}

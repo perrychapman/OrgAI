@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Dialog, dialogClass } from './Dialog'
 import { Popover } from './Popover'
-import { menuItems } from './ContextMenu'
-import type { MenuEntry } from './ContextMenu'
+import { ariaKeyShortcuts, ContextMenu, menuItems } from './ContextMenu'
+import type { ContextMenuControl, MenuEntry } from './ContextMenu'
 
 describe('Dialog', () => {
   it('has the five sizes and keeps the old names working', () => {
@@ -25,6 +25,15 @@ describe('Dialog', () => {
     expect(html).toContain('class="dialog-foot"')
     expect(html).toContain('data-testid="d"')
     expect(html).not.toContain('dialog-split')
+  })
+
+  it('the nav landmark is named "Sections" by default', () => {
+    const html = renderToStaticMarkup(
+      <Dialog open onClose={() => undefined} title="Settings" nav={<button>General</button>}>
+        body
+      </Dialog>
+    )
+    expect(html).toContain('<nav class="dialog-nav" aria-label="Sections">')
   })
 
   it('a nav makes the two-column modal with a named nav landmark', () => {
@@ -91,6 +100,50 @@ describe('Popover', () => {
     )
     expect(html).toContain('disabled=""')
     expect(html).toContain('--ui-pop-w:320px')
+  })
+})
+
+describe('ContextMenu rendering', () => {
+  const fake = {
+    state: { target: 1, invoker: null, placement: { kind: 'point', x: 0, y: 0 }, seq: 1 },
+    close: () => undefined,
+    fallback: () => null,
+    dismissed: { el: null, at: 0 }
+  } as unknown as ContextMenuControl<number>
+  const items: MenuEntry[] = [
+    { id: 'o', label: 'Open', onSelect: () => undefined },
+    'separator',
+    { heading: 'Share' },
+    { id: 'c', label: 'Copy link', shortcut: 'Ctrl+K', onSelect: () => undefined },
+    { id: 'm', label: 'Mail', onSelect: () => undefined },
+    { heading: 'Danger' },
+    { id: 'd', label: 'Delete', destructive: true, onSelect: () => undefined }
+  ]
+  const html = renderToStaticMarkup(<ContextMenu control={fake} label="Actions" items={() => items} testId="m" />)
+  it('items after a heading sit in a group labelled by that heading, in one flat order', () => {
+    const groups = [...html.matchAll(/<div role="group" aria-labelledby="([^"]+)"[^>]*>(.*?)<\/div>(?=<div|$|<\/div>)/g)]
+    expect(groups.length).toBe(2)
+    for (const g of groups) expect(html).toContain(`id="${g[1]}" class="ctx-menu-title"`)
+    expect(groups[0][2]).toContain('Copy link')
+    expect(groups[0][2]).toContain('Mail')
+    expect(groups[0][2]).not.toContain('Delete')
+    expect(groups[1][2]).toContain('Delete')
+    expect(html.match(/role="menuitem"/g)?.length).toBe(4)
+    expect(html.indexOf('Open')).toBeLessThan(html.indexOf('role="separator"'))
+    expect(html).not.toContain('role="presentation"')
+  })
+  it('an item with a shortcut carries aria-keyshortcuts', () => {
+    expect(html).toContain('aria-keyshortcuts="Control+K"')
+    expect(html.match(/aria-keyshortcuts/g)?.length).toBe(1)
+  })
+})
+
+describe('ariaKeyShortcuts', () => {
+  it('turns display shortcuts into aria-keyshortcuts values', () => {
+    expect(ariaKeyShortcuts('Ctrl+K')).toBe('Control+K')
+    expect(ariaKeyShortcuts('Shift+Del')).toBe('Shift+Delete')
+    expect(ariaKeyShortcuts('Cmd+Shift+P')).toBe('Meta+Shift+P')
+    expect(ariaKeyShortcuts('Del')).toBe('Delete')
   })
 })
 

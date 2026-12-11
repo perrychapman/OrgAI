@@ -39,9 +39,9 @@ export function Dialog({
   size?: DialogSize
   children: ReactNode
   footer?: ReactNode
-  /** The navigation column of a two-column modal (a list of buttons or links). */
+  /** The navigation column of a two-column modal (a list of buttons or links). The active item should carry aria-current="page" or "true". */
   nav?: ReactNode
-  /** Accessible name of the nav landmark ("Sections"). */
+  /** Accessible name of the nav landmark; defaults to "Sections" when `nav` is given. */
   navLabel?: string
   testId?: string
 }): ReactElement {
@@ -95,7 +95,7 @@ export function Dialog({
           </div>
           {shown.nav ? (
             <div className="dialog-split">
-              <nav className="dialog-nav" aria-label={navLabel}>
+              <nav className="dialog-nav" aria-label={navLabel ?? 'Sections'}>
                 {shown.nav}
               </nav>
               <div className="dialog-body">{shown.children}</div>

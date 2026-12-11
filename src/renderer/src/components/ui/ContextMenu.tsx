@@ -40,6 +40,17 @@ export interface MenuHeading {
 }
 export type MenuEntry = MenuItem | MenuHeading | 'separator'
 
+/** A display shortcut ("Ctrl+K", "Shift+Del") as an aria-keyshortcuts value ("Control+K", "Shift+Delete"). Pure. */
+export function ariaKeyShortcuts(shortcut: string): string {
+  const names: Record<string, string> = { ctrl: 'Control', cmd: 'Meta', command: 'Meta', del: 'Delete', esc: 'Escape', return: 'Enter', option: 'Alt' }
+  return shortcut
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => names[p.toLocaleLowerCase()] ?? p)
+    .join('+')
+}
+
 /** The actionable items of a menu, in order (separators and headings drop out). Pure. */
 export function menuItems(entries: readonly MenuEntry[]): MenuItem[] {
   return entries.filter((e): e is MenuItem => e !== 'separator' && !('heading' in e))
@@ -394,32 +405,8 @@ function MenuPanel<T>({
   }
 
   let n = 0
-  return (
-    <div
-      ref={ref}
-      popover="manual"
-      role="menu"
-      aria-label={label}
-      tabIndex={-1}
-      className={className ? `ctx-menu ${className}` : 'ctx-menu'}
-      data-placed={placed ? 'true' : 'false'}
-      data-testid={testId}
-      onKeyDown={onKeyDown}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-      }}
-    >
-      {entries.map((entry, i) => {
-        if (entry === 'separator') return <div key={`sep-${i}`} role="separator" className="ctx-menu-sep" />
-        if ('heading' in entry) {
-          return (
-            <div key={`head-${i}`} role="presentation" className="ctx-menu-title">
-              {entry.heading}
-            </div>
-          )
-        }
-        const item = entry
+  const idBase = `${testId ?? 'ctx'}-${state.seq}`
+  const renderItem = (item: MenuItem): ReactElement => {
         const idx = n++
         const reasonId = item.disabled && item.disabledReason ? `${testId ?? 'ctx'}-${state.seq}-${idx}-why` : undefined
         return (
@@ -431,6 +418,7 @@ function MenuPanel<T>({
             className={`ctx-menu-item${item.destructive ? ' danger' : ''}`}
             aria-disabled={item.disabled ? 'true' : undefined}
             aria-describedby={reasonId}
+            aria-keyshortcuts={item.shortcut ? ariaKeyShortcuts(item.shortcut) : undefined}
             title={item.disabled && item.disabledReason ? item.disabledReason : item.title}
             data-testid={item.testId}
             onClick={() => {
@@ -458,7 +446,56 @@ function MenuPanel<T>({
             )}
           </button>
         )
-      })}
+  }
+  // A heading owns the items after it, up to the next heading or separator: they render in a labelled group.
+  const nodes: ReactElement[] = []
+  let group: { id: string; items: ReactElement[] } | null = null
+  const flush = (): void => {
+    if (!group) return
+    nodes.push(
+      <div key={`grp-${group.id}`} role="group" aria-labelledby={group.id} className="ctx-menu-group" style={{ display: 'contents' }}>
+        {group.items}
+      </div>
+    )
+    group = null
+  }
+  entries.forEach((entry, i) => {
+    if (entry === 'separator') {
+      flush()
+      nodes.push(<div key={`sep-${i}`} role="separator" className="ctx-menu-sep" />)
+    } else if ('heading' in entry) {
+      flush()
+      const id = `${idBase}-h${i}`
+      nodes.push(
+        <div key={`head-${i}`} id={id} className="ctx-menu-title">
+          {entry.heading}
+        </div>
+      )
+      group = { id, items: [] }
+    } else {
+      const el = renderItem(entry)
+      if (group) group.items.push(el)
+      else nodes.push(el)
+    }
+  })
+  flush()
+  return (
+    <div
+      ref={ref}
+      popover="manual"
+      role="menu"
+      aria-label={label}
+      tabIndex={-1}
+      className={className ? `ctx-menu ${className}` : 'ctx-menu'}
+      data-placed={placed ? 'true' : 'false'}
+      data-testid={testId}
+      onKeyDown={onKeyDown}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+    >
+      {nodes}
     </div>
   )
 }
