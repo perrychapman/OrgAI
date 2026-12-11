@@ -1,0 +1,293 @@
+/* Overlays (FOUNDATIONS 2.3): popover panel, selector menu, context menu, dialog, overlay and modal. */
+
+/* Dialog */
+.dialog {
+  padding: 0;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--elev-3);
+  width: calc(100vw - var(--space-8));
+  max-height: calc(100vh - var(--space-8));
+  overflow: hidden;
+}
+.dialog.size-sm {
+  max-width: 440px;
+}
+.dialog.size-md {
+  max-width: 560px;
+}
+.dialog.size-lg {
+  max-width: 720px;
+}
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+/* Motion (docs/design/motion.md 3.1): CSS-only entry and exit through @starting-style and allow-discrete; Dialog.tsx
+   keeps the content rendered while it closes. Exit is opacity and scale only. */
+.dialog {
+  opacity: 0;
+  transform: scale(var(--motion-scale-from));
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    transform var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.dialog[open] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+.dialog::backdrop {
+  background: var(--overlay-scrim);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+/* While a closed dialog fades out (overlay kept for --dur-fast), clicks pass through to the page: a click there must
+   not reach the leaving dialog and call onClose again (review L). */
+.dialog:not([open]),
+.dialog:not([open])::backdrop {
+  pointer-events: none;
+}
+.dialog[open]::backdrop {
+  opacity: 1;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(var(--motion-distance)) scale(var(--motion-scale-from));
+  }
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+.dialog-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - var(--space-8));
+}
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+}
+.dialog-head > div {
+  min-width: 0;
+}
+.dialog-head h2,
+.dialog-head p,
+.dialog-body {
+  overflow-wrap: anywhere;
+}
+.dialog-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  line-height: var(--text-title-lh);
+  font-weight: var(--weight-semibold);
+}
+.dialog-head p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.dialog-body {
+  padding: 0 var(--space-4) var(--space-4);
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.dialog-body p {
+  margin: 0;
+}
+.dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--surface-1) 55%, transparent);
+}
+/* A long label wraps inside its button instead of pushing it past the dialog. */
+.dialog-foot > .btn,
+.dialog-foot > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+
+/* ---------- Popover (native popover attribute, anchored in JS) ---------- */
+.popover-wrap {
+  display: inline-flex;
+}
+.popover-panel {
+  /* [popover] resets: top layer, no UA inset/margin/border. Position is set inline from the trigger rect. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: var(--space-2);
+  min-width: 12rem;
+  max-width: min(24rem, calc(100vw - 16px));
+  max-height: min(28rem, calc(100vh - 16px));
+  overflow: auto;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--elev-2);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+/* Motion (motion.md 3.2): enter opacity + scale from the trigger side, exit opacity only. The UA's
+   [popover]:not(:popover-open) { display: none } is what allow-discrete holds open for the exit. */
+.popover-panel {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.popover-panel:popover-open {
+  opacity: 1;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+@starting-style {
+  .popover-panel:popover-open {
+    opacity: 0;
+    transform: scale(var(--motion-scale-from));
+  }
+}
+.popover-panel[data-placed='false'] {
+  visibility: hidden;
+}
+.popover-panel:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------- Context menu (ui/ContextMenu, docs/design/context-menus.md) ---------- */
+.ctx-menu {
+  /* [popover] resets: top layer, positioned inline from the pointer or the anchor. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 11rem;
+  max-width: min(22rem, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: var(--space-1h);
+  /* The glass line draws the edge; forced-colors mode paints this border in the system colour. */
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--elev-2);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  z-index: var(--z-popover);
+  /* Enter is a short fade (motion.md: the user's own press = --dur-fast); reduced motion zeroes the token. */
+  opacity: 1;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+@starting-style {
+  .ctx-menu:popover-open {
+    opacity: 0;
+  }
+}
+.ctx-menu[data-placed='false'] {
+  visibility: hidden;
+}
+/* The panel unhides and focuses its first item in the same task (ContextMenu's layout effect), so nothing inside may
+   transition the visibility it inherits. Under reduced motion the global rule (global.css) gives every element a 0.01ms
+   duration, which turns an element with no transition of its own (transition-property: all) into one that transitions
+   everything, visibility included: the items stayed hidden for that frame, focus() did nothing and the text read empty. */
+.ctx-menu * {
+  transition-property: none;
+}
+.ctx-menu:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-md);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ctx-menu-item:hover,
+.ctx-menu-item:focus {
+  background: var(--accent-soft);
+  outline: none;
+}
+.ctx-menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ctx-menu-item.danger {
+  color: var(--danger-text);
+}
+.ctx-menu-item[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.ctx-menu-item[aria-disabled='true']:hover {
+  background: transparent;
+}
+.ctx-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-menu-noicon {
+  flex: none;
+  width: 16px;
+}
+.ctx-menu-sep {
+  height: 1px;
+  margin: var(--space-1) var(--space-0h);
+  background: var(--border-subtle);
+}

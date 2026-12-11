@@ -1,0 +1,674 @@
+/* Controls (FOUNDATIONS 2.3): button, icon button, count (badge), key hint, field, input, select, textarea, model select, secret field, switch, checkbox, chip, segmented control, stepper, choice cards, selector trigger, inline sentence controls, tabs. */
+
+/* ---------- Controls ---------- */
+
+/* UI overhaul (Components board): secondary is a glass button with a strong line, primary the violet fill, ghost
+   transparent, danger a soft red fill. 32 px tall (26 px small); a press scales to 0.97. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--control-md);
+  padding: 5px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--glass);
+  color: var(--text-primary);
+  font-weight: var(--weight-regular);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.btn:hover {
+  background: color-mix(in oklab, var(--text-primary) 8%, var(--glass));
+  border-color: color-mix(in oklab, var(--text-primary) 30%, transparent);
+}
+.btn:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(0.97);
+  transition-duration: var(--dur-instant);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text-on-accent);
+  font-weight: var(--weight-semibold);
+  box-shadow: 0 1px 0 color-mix(in oklab, var(--text-on-accent) 18%, transparent) inset;
+}
+.btn.primary:hover {
+  background: var(--accent-hover);
+}
+.btn.primary:active {
+  background: var(--accent-active);
+}
+.btn.danger {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  border-color: transparent;
+  font-weight: var(--weight-semibold);
+}
+.btn.danger:hover {
+  background: color-mix(in oklab, var(--danger) 22%, transparent);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+.btn.ghost:hover {
+  background: color-mix(in oklab, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+.btn.sm {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: var(--text-small);
+}
+/* Disabled is neutral for every variant (never a dimmed violet or red): flat surface fill, quiet text. It sits
+   after the variants and repeats their specificity so it also beats their :hover and :active rules. */
+.btn:disabled,
+.btn.primary:disabled,
+.btn.danger:disabled,
+.btn.ghost:disabled,
+.btn[aria-disabled='true'],
+.btn.primary[aria-disabled='true'],
+.btn.danger[aria-disabled='true'],
+.btn.ghost[aria-disabled='true'] {
+  background: var(--surface-3);
+  border-color: var(--border-subtle);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+  transform: none;
+}
+.btn.ghost:disabled,
+.btn.ghost[aria-disabled='true'] {
+  background: transparent;
+  border-color: transparent;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+.field label {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  letter-spacing: 0.2px;
+}
+.field .hint {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.input,
+.select,
+.textarea {
+  background: var(--field-bg);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  padding: 7px 11px;
+  color: var(--text-primary);
+  width: 100%;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+.input:focus,
+.select:focus,
+.textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.input[aria-invalid='true'],
+.select[aria-invalid='true'],
+.textarea[aria-invalid='true'] {
+  border-color: var(--danger-text);
+}
+.textarea {
+  resize: vertical;
+  min-height: 70px;
+  font-family: inherit;
+}
+.textarea.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+}
+
+.check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  cursor: pointer;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.check.on {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--accent-soft);
+}
+/* Visually hidden but still focusable, so the box stays reachable by keyboard. */
+.check input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.check:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+
+/* Validation line under a field; the tone is carried by words as well as color. */
+.field-msg {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+.field-msg.error {
+  color: var(--danger-text);
+}
+.field-msg.warn {
+  color: var(--warning-text);
+}
+.field-msg.ok {
+  color: var(--success-text);
+}
+
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent-text);
+  animation: spin 0.8s linear infinite;
+  display: inline-block;
+}
+
+/* Model selects: sans face, full width of their column (240 px in a settings row). */
+.model-select > .select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.setting-row-control > .model-select {
+  flex: 1 1 auto;
+}
+
+/* Badge */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--space-5);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--field-bg);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+/* Working (cyan): a live state, always shown with its word. */
+.badge.tone-working {
+  background: var(--working-soft);
+  color: var(--working-text);
+}
+/* One shape (20 px, no border, soft fill), three tones: neutral, accent, status. The status tones are
+   success / attention (warning) / info / danger; "attention" and "warning" are the same tone. */
+.badge.tone-info {
+  background: var(--info-soft);
+  color: var(--info-text);
+}
+.badge.tone-success {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+.badge.tone-warning,
+.badge.tone-attention {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+.badge.tone-danger {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.badge.tone-accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.badge-icon {
+  display: inline-flex;
+}
+
+
+/* Icon button */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.icon-btn:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(0.97);
+  transition-duration: var(--dur-instant);
+}
+.icon-btn.size-md {
+  width: var(--control-md);
+  height: var(--control-md);
+}
+.icon-btn.size-sm {
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+.icon-btn:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+.icon-btn:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.icon-btn.spin svg {
+  animation: spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn.spin svg {
+    animation: none;
+  }
+}
+
+/* Button tweaks that sit on top of controls.css */
+.btn:focus-visible,
+.icon-btn:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.btn[aria-busy='true'] {
+  cursor: progress;
+}
+
+/* Switch */
+.switch {
+  position: relative;
+  flex: none;
+  width: var(--space-8);
+  height: var(--space-5);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-input);
+  background: var(--surface-3);
+  cursor: pointer;
+  padding: 0;
+  transition: background var(--dur-fast), border-color var(--dur-fast);
+}
+.switch[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+/* The drawn track is 20 px tall; the pointer target around it is 24 px (invisible, the track is not redrawn). */
+.switch::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 24px;
+  margin-top: -12px;
+}
+.switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: var(--space-0h);
+  width: var(--space-4);
+  height: var(--space-4);
+  margin-top: calc(var(--space-4) / -2);
+  border-radius: var(--radius-full);
+  background: var(--text-tertiary);
+  transition: transform var(--dur-base) var(--ease-spring), background var(--dur-fast);
+}
+.switch[aria-checked='true'] .switch-thumb {
+  transform: translateX(var(--space-3));
+  background: var(--text-on-accent);
+}
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+
+/* Fields */
+.mono-input,
+.mono-select,
+.mono-select option {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+}
+.model-select .mono-select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.select.invalid,
+.input.invalid {
+  border-color: var(--danger);
+}
+.invalid-text {
+  color: var(--danger-text);
+}
+.model-select {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.model-select label {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.model-select .hint {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.model-select .hint.invalid-text {
+  color: var(--danger-text);
+}
+
+.secret-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.secret-row .input {
+  flex: 1 1 160px;
+  min-width: 0;
+  width: auto;
+}
+.secret-mask {
+  color: var(--text-tertiary);
+  background: var(--surface-3);
+  user-select: none;
+}
+.secret-field .hint {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+
+/* ---------- Form primitives ---------- */
+.input.is-invalid,
+.textarea.is-invalid {
+  border-color: var(--danger-border);
+}
+.input.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+}
+
+/* Checkbox: the native input stays in the layout (focusable, form-aware); the box is drawn beside it. */
+.checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.checkbox.is-disabled {
+  cursor: default;
+  color: var(--text-disabled);
+}
+.checkbox input {
+  position: absolute;
+  inset: 2px auto auto 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.checkbox-box {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-xs);
+  background: var(--field-bg);
+  color: transparent;
+  transition: background var(--dur-instant), border-color var(--dur-instant);
+  /* Decorative: the transformed tick paints above the hidden input, so clicks must pass through to it. */
+  pointer-events: none;
+}
+.checkbox-box svg {
+  width: 12px;
+  height: 12px;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.checkbox input:checked + .checkbox-box svg {
+  opacity: 1;
+  transform: none;
+}
+.checkbox:hover .checkbox-box {
+  border-color: var(--border-strong);
+}
+.checkbox input:checked + .checkbox-box {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+.checkbox input:focus-visible + .checkbox-box {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.checkbox input:disabled + .checkbox-box {
+  opacity: 0.5;
+}
+.checkbox-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.checkbox-desc {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+.field-error {
+  color: var(--danger-text);
+  font-size: var(--text-caption);
+}
+.input.narrow {
+  max-width: 160px;
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+}
+.chip-row .chip {
+  font-family: var(--font-mono);
+}
+ul.maint-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rule-code {
+  overflow-wrap: anywhere;
+}
+/* Key hint inside a button or menu item (Components board): "Enter", "Esc". Decorative next to the visible label;
+   the shortcut itself is announced by the control (aria-keyshortcuts) where it exists. */
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: inherit;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+}
+.btn.primary .kbd-hint {
+  border-color: color-mix(in oklab, var(--text-on-accent) 40%, transparent);
+}
+
+/* Filter chip (components/ui/Chip). Named ui-chip: .chip is the older static label in controls.css. */
+.ui-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-height: var(--control-sm);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: var(--glass);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.ui-chip:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.ui-chip:active:not(:disabled) {
+  transform: scale(0.97);
+}
+/* Selected: an accent edge (3:1 against the ground, WCAG 1.4.11) plus the fill and brighter text, not colour of fill alone. */
+.ui-chip.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+  color: var(--text-primary);
+}
+@media (forced-colors: active) {
+  .ui-chip.is-selected {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: HighlightText;
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+.ui-chip:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.ui-chip-count {
+  min-width: 18px;
+  padding: 0 var(--space-1h);
+  border-radius: var(--radius-full);
+  background: var(--field-bg);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-small-lh);
+  text-align: center;
+}
+.ui-chip.tone-accent .ui-chip-count {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ui-chip.tone-working .ui-chip-count {
+  background: var(--working-soft);
+  color: var(--working-text);
+}
+.ui-chip.tone-warning .ui-chip-count {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+.ui-chip.tone-success .ui-chip-count {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+.ui-chip.tone-danger .ui-chip-count {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.chip-btn {
+  cursor: pointer;
+}
+.chip-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.chip-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.field.narrow .input {
+  max-width: 160px;
+}
+.field-title {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+}
+.maint-when {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}

@@ -1,0 +1,10 @@
+/* Status, people, marks (FOUNDATIONS 2.4): status word and dot, avatar, activity icon, conditional tag, cost. */
+
+/* Cost: tabular figures; unknown reads as quiet text, never as a number. */
+.cost {
+  font-variant-numeric: tabular-nums;
+}
+.cost-unknown,
+.cost-none {
+  color: var(--text-tertiary);
+}
