@@ -90,6 +90,7 @@ import type {
   SetRunPermissionModeResult,
   SetRunEffortInput,
   SetRunEffortResult,
+  TokenUsage,
   Effort,
   PermissionMode,
   PlanningMode,
@@ -1630,16 +1631,7 @@ export class RunManager {
     // A quitting app (or draining host) spends no tokens on helpers.
     if (this.quitting) throw new Error('OrgAI is quitting; no model calls start now.')
     if (isVirtualProjectId(project.id)) throw new Error('The harness and the built-in assistant projects have no model connection for completions.')
-    const { adapter, choice } = this.choose(project, 'setup')
-    const connection = this.options.resolveConnection?.(project, choice)
-    let model: string | undefined
-    if (input.tier === 'fast') {
-      model = this.options.fastModel?.(project, choice) ?? (choice.adapter === 'claude' ? 'haiku' : undefined)
-    } else if (choice.adapter !== 'mock') {
-      const tiered = connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
-      const fromRole = project.roles.find((r) => r.tier === 'everyday' && r.model !== 'inherit')?.model
-      model = (typeof tiered === 'string' && tiered.trim()) || fromRole || undefined
-    }
+    const { adapter, connection, model } = this.completionPlan(project, input.tier)
     const text = await adapter.complete({
       system: input.system,
       prompt: input.prompt,
@@ -1651,6 +1643,96 @@ export class RunManager {
       ...(input.onUsage ? { onUsage: input.onUsage } : {})
     })
     return { text, ...(model ? { model } : {}) }
+  }
+
+  /** The adapter, connection and model a one-shot completion on `project` uses (the shared part of completeForProject and completeCapped). */
+  private completionPlan(
+    project: Project,
+    tier: ProjectCompletionInput['tier']
+  ): { adapter: RuntimeAdapter; choice: AdapterChoice; connection: RunConnection | undefined; model: string | undefined } {
+    const { adapter, choice } = this.choose(project, 'setup')
+    const connection = this.options.resolveConnection?.(project, choice)
+    let model: string | undefined
+    if (tier === 'fast') {
+      model = this.options.fastModel?.(project, choice) ?? (choice.adapter === 'claude' ? 'haiku' : undefined)
+    } else if (choice.adapter !== 'mock') {
+      const tiered = connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
+      const fromRole = project.roles.find((r) => r.tier === 'everyday' && r.model !== 'inherit')?.model
+      model = (typeof tiered === 'string' && tiered.trim()) || fromRole || undefined
+    }
+    return { adapter, choice, connection, model }
+  }
+
+  /**
+   * App redesign F5 A3 / A5: a one-shot completion that spends under the caps (schedule drafts, to-do break-downs). Like
+   * completeForProject, plus: the stored project's daily and monthly caps refuse it when reached (startRefusal's sentence); a
+   * project with any spending limit (daily, monthly or per-run) refuses a model with no known price (or the adapter's own
+   * default, which cannot be priced), except on the mock adapter; Chat (QUICK_PROJECT_ID) has no daily or monthly caps;
+   * the harness and skills projects are refused. The cost is the adapter's reported figure when finite and above zero, else
+   * the tokens priced with the run pricing table (priceAgentUsage), else null: unknown is never 0. A failing adapter call is
+   * logged raw and replaced by one fixed sentence, so provider text never reaches a window.
+   */
+  async completeCapped(project: Project, input: ProjectCompletionInput): Promise<{ text: string; model?: string; costUsd: number | null }> {
+    if (this.quitting) throw new Error('OrgAI is quitting; no model calls start now.')
+    const quick = project.id === QUICK_PROJECT_ID
+    if (isVirtualProjectId(project.id) && !quick) throw new Error('The harness and the built-in assistant projects have no model connection for completions.')
+    this.assertSpendAllowed(project, quick)
+    const { adapter, choice, connection, model } = this.completionPlan(project, input.tier)
+    const capProject = this.liveCapProject(project.id, quick, project)
+    const limited = this.capsOn(capProject) || projectBudgetUsd(capProject ?? project) !== undefined
+    if (limited && choice.adapter !== 'mock') {
+      const known = model !== undefined && this.modelIsPriced(model, choice.connection, connection)
+      if (!known) {
+        throw new Error(
+          `This project has a spending limit, but ${model !== undefined ? logText(model) : 'its default model'} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`
+        )
+      }
+    }
+    let usage: { tokens: TokenUsage; costUsd?: number; model?: string } | undefined
+    let text: string
+    try {
+      text = await adapter.complete({
+        system: input.system,
+        prompt: input.prompt,
+        kind: input.kind,
+        cwd: project.path,
+        ...(model ? { model } : {}),
+        ...(connection ? { connection } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        onUsage: (u) => {
+          usage = u
+          try {
+            input.onUsage?.(u)
+          } catch {
+            /* a caller's usage callback never fails the completion */
+          }
+        }
+      })
+    } catch (e) {
+      log.warn(`A ${input.kind} completion failed: ${logText((e as Error)?.message ?? String(e))}`)
+      throw new Error(input.signal?.aborted ? 'Stopped.' : 'The model did not answer. Check the model and the connection, then try again.')
+    }
+    const used = usage?.model || model
+    return { text, ...(used ? { model: used } : {}), costUsd: this.completionCost(usage, model, choice.connection, connection) }
+  }
+
+  /** What a one-shot completion cost, or null when that cannot be known (never 0 for unknown). */
+  private completionCost(
+    usage: { tokens: TokenUsage; costUsd?: number; model?: string } | undefined,
+    chosen: string | undefined,
+    on: ConnectionId,
+    rc: RunConnection | undefined
+  ): number | null {
+    if (!usage) return null
+    if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) return usage.costUsd
+    const model = usage.model || chosen
+    const t = usage.tokens
+    if (!model || !t || t.input + t.output + t.cacheRead + t.cacheWrite <= 0) return null
+    const priced = priceAgentUsage(
+      { ...emptyAgentUsage(), models: [{ model, tokens: { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite }, costUsd: null, priceSource: 'unknown' }] },
+      this.pricingContext(on, rc)
+    )
+    return typeof priced.costUsd === 'number' && Number.isFinite(priced.costUsd) ? priced.costUsd : null
   }
 
   /**
@@ -4439,7 +4521,13 @@ export class RunManager {
         list: () => hooks.list(scope),
         add: (text, c) => row('Added', hooks.add(scope, text, caller(c))),
         setStatus: (id, status, c) => row(status === 'done' ? 'Completed' : 'Reopened', hooks.setStatus(scope, id, status, caller(c))),
-        update: (id, text, c) => row('Updated', hooks.update(scope, id, text, caller(c)))
+        update: (id, text, c) => row('Updated', hooks.update(scope, id, text, caller(c))),
+        // App redesign F5 A7: a suggestion for the user to accept or dismiss; one row on a change, the title only.
+        propose: (text, c) => {
+          const r = hooks.propose(scope, text, caller(c))
+          if (r.changed && r.suggestion) this.knowledgeRow(a, ROOT_AGENT_ID, `Suggested "${r.suggestion.title}" for your to-dos`)
+          return r
+        }
       }
     }
   }
