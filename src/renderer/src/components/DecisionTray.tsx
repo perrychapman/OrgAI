@@ -11,6 +11,9 @@ import MergeReviewCard from './MergeReviewCard'
 import McpInstallCard from './McpInstallCard'
 import { breakdownLine, setAlwaysAllowReceipt, useAlwaysAllowReceipt, type DecisionKindName } from '../lib/decisionCard'
 import { useArrival } from '../lib/useArrival'
+import { abbreviatePath } from '../lib/paths'
+import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
+import { openProjectSettings } from '../lib/openProjectSettings'
 import { Icon } from './ui/Icon'
 
 export interface DecisionItem {
@@ -41,7 +44,7 @@ function runIdOf(node: ReactNode): string | null {
 function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactElement | null {
   const receipt = useAlwaysAllowReceipt()
   const [state, setState] = useState<{ key: string; phase: 'idle' | 'busy' | 'removed' | 'failed' }>({ key: '', phase: 'idle' })
-  const key = receipt ? `${receipt.runId}|${receipt.rules.join('|')}` : ''
+  const key = receipt ? `${receipt.runId}|${receipt.rules.join('|')}|${receipt.folder ?? ''}` : ''
   const phase = state.key === key ? state.phase : 'idle'
   // A receipt is a short-lived note, not a record: it goes after a minute (or at once when another run is shown).
   useEffect(() => {
@@ -50,6 +53,22 @@ function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactEleme
     return () => clearTimeout(t)
   }, [receipt])
   if (!receipt || (runId && receipt.runId !== runId)) return null
+  if (receipt.folder) {
+    // A saved folder: removing it is a settings edit, so the receipt points there instead of offering its own undo.
+    return (
+      <div className="decision-receipt" data-testid="decision-receipt" data-kind="folder">
+        <p role="status" className="decision-receipt-text">
+          You answered for <code className="decision-receipt-rule" title={receipt.folder}>{abbreviatePath(receipt.folder, 56)}</code>. Allowed folders shows whether it was saved, and where to remove it.
+        </p>
+        <button type="button" className="btn ghost sm" data-testid="decision-receipt-folders" onClick={() => openProjectSettings(receipt.projectId, PROJECT_SETTINGS_SECTIONS.allowedFolders)}>
+          Allowed folders
+        </button>
+        <button type="button" className="btn ghost sm" data-testid="decision-receipt-dismiss" onClick={() => setAlwaysAllowReceipt(null)}>
+          Dismiss
+        </button>
+      </div>
+    )
+  }
   const undo = async (): Promise<void> => {
     setState({ key, phase: 'busy' })
     try {

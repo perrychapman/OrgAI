@@ -34,7 +34,7 @@ import {
   upsertAction
 } from '../../shared/view/mcpProposal'
 import { pinnedVersionOf } from '../../shared/view/mcpVersion'
-import { collapseRules, noRuleLine, permissionOffer, projectScopeSentence, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
+import { collapseRules, folderOfferCopy, folderOfferOf, noRuleLine, permissionOffer, projectScopeSentence, referenceEffect, referenceLocation, ruleChip } from '../../shared/view/permissionCopy'
 import { orgChartAppliesNow, orgChartCardDiff, orgChartCardLines,orgChartSummaryLine } from './orgChartCard'
 import { graphemes, graphemeWidth, textWidth, truncateEnd } from './panes/text'
 import { sanitizeTty } from './sanitizeTty'
@@ -124,16 +124,28 @@ function projectSentence(card: Extract<TrayCard, { kind: 'permission' }>): strin
   return s ? oneText(s, 400) : undefined
 }
 
+/** The folder offer of a permission card, as its words, when the card may show it (the shared guards plus a project answer that saves). */
+function folderOfferWords(card: Extract<TrayCard, { kind: 'permission' }>): { copy: ReturnType<typeof folderOfferCopy>; folder: string; extra?: string } | undefined {
+  const c = card.card
+  const offer = folderOfferOf(c)
+  if (!offer || !projectSentence(card)) return undefined
+  const copy = folderOfferCopy(offer, { engagement: card.projectKind === 'engagement' })
+  // Beside the folder the answer also saves a mode switch or a rule: the question then is the full project sentence.
+  const sentence = offer.extras ? projectSentence(card) : undefined
+  return { copy: { ...copy, confirm: text(sentence ? `${sentence.replace(/\.$/, '')}?` : copy.confirm) }, folder: text(offer.folder), extra: sentence }
+}
+
 export function bindingsFor(card: TrayCard): TrayBinding[] {
   switch (card.kind) {
     case 'permission': {
       const offer = permissionOffer(card.card)
+      const words = folderOfferWords(card)
       const out: TrayBinding[] = [{ key: 'y', label: 'Allow once', act: 'allow-once' }]
       // Main's maxScope 'once' (a reference folder, or the provider's auto mode blocked the call) offers no wider scope,
       // whatever suggestions the card still carries.
-      if (offer.canScope && !onceOnly(card.card)) out.push({ key: 's', label: 'Allow for session', act: 'allow-session' })
+      if (offer.canScope && !onceOnly(card.card)) out.push({ key: 's', label: words ? words.copy.allowRun : 'Allow for session', act: 'allow-session' })
       // "Always allow" only when it saves or switches something (what the desktop card shows; src/shared/view/permissionCopy.ts).
-      if (projectSentence(card)) out.push({ key: 'a', label: 'Always allow for project', act: 'allow-project', twoStep: true })
+      if (projectSentence(card)) out.push({ key: 'a', label: words && !words.extra ? words.copy.allowProject : 'Always allow for project', act: 'allow-project', twoStep: true })
       out.push({ key: 'n', label: 'Deny', act: 'deny', text: 'optional' })
       out.push({ key: 'v', label: 'Full view', act: 'view' })
       return out
@@ -184,6 +196,9 @@ export function confirmQuestion(card: TrayCard, b: TrayBinding): string {
   switch (b.act) {
     case 'allow-project': {
       // The sentence says what will be saved or switched ("... stops asking for ... in this project"); a mode switch is named as one.
+      // A folder offer names the folder instead, and says every agent could then read and change files there.
+      const folder = card.kind === 'permission' ? folderOfferWords(card) : undefined
+      if (folder) return folder.copy.confirm
       const sentence = card.kind === 'permission' ? projectSentence(card) : undefined
       return sentence ? `${sentence.replace(/\.$/, '')}?` : 'Always allow for project?'
     }
@@ -382,9 +397,16 @@ function permissionLines(card: Extract<TrayCard, { kind: 'permission' }>, full =
   const denial = (c as { autoModeDenial?: { reason?: unknown } }).autoModeDenial
   const denialReason = denial && typeof denial === 'object' && typeof denial.reason === 'string' ? oneText(denial.reason, 400) : ''
   if (denialReason) out.push(`Auto mode: ${denialReason}`)
+  const folderWords = folderOfferWords(card)
   if (offer.referenceFolder) {
     out.push(text(referenceLocation(offer.referenceFolder).label))
     out.push(referenceEffect(tool))
+  } else if (folderWords) {
+    // The run keeps asking about one folder: one plain sentence, the whole folder, what allowing does, where to undo.
+    out.push(`${folderWords.copy.headline} ${folderWords.folder}`)
+    out.push(`${folderWords.copy.effect} ${folderWords.copy.undo}`)
+    // A mode switch or rule saved by the same answer is said too.
+    if (folderWords.extra) out.push(oneText(folderWords.extra, 400))
   } else if (onceOnly(c)) {
     if (denialReason) out.push('Only Allow once or Deny: nothing is saved.')
   } else if (offer.showRuleChips) {

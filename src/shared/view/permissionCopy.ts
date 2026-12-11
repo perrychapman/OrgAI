@@ -7,6 +7,7 @@
 import type { PermissionMode, PermissionSuggestion } from '@shared/types'
 import { PROJECT_ALLOWED_DIRECTORIES_MAX, PROJECT_ALLOWED_DIRECTORY_MAX_CHARS } from '@shared/types'
 import { isCdSegment, oneLine, shellSegments } from './decisionTitle'
+import { showHidden } from './hiddenChars'
 import { abbreviatePath } from './paths'
 
 // ---------- Paths ----------
@@ -610,4 +611,93 @@ export function droppedFolders(sent: readonly string[], saved: readonly string[]
 /** The notice for a folder main did not save. */
 export function droppedFolderNotice(path: string): string {
   return `${oneLine(path, 200)} was not saved: must be an absolute folder, not a drive root, not OrgAI's data folder, not the working folder or a folder inside or containing it, and not the same folder as one already listed.`
+}
+
+// ---------- Folder offer (PermissionRequest.folderOffer) ----------
+
+/** A request's folder offer once it passed every guard: the folder as one visible line, never raw agent text. */
+export interface FolderOfferView {
+  /** The folder as plain one-line text, hidden and bidi characters made visible, at most 1024 characters. */
+  folder: string
+  /** The same folder cut from the middle for a narrow card; `folder` is the full text for a title or expansion. */
+  shortFolder: string
+  access: 'read' | 'edit'
+  asked: number
+  /** True when the project answer also saves something other than the folder (a mode switch, a rule): the card must say so. */
+  extras: boolean
+}
+
+/**
+ * The folder offer a card may show, or undefined. Fails closed: ignored when absent or malformed, when the request is
+ * a reference-folder or auto mode card, when it has a `maxScope` (so no project scope), or when it carries no
+ * addDirectories suggestion for exactly that folder (the project button would then save nothing).
+ */
+export function folderOfferOf(request: {
+  folderOffer?: unknown
+  referenceFolder?: unknown
+  autoModeDenial?: unknown
+  maxScope?: unknown
+  suggestions?: readonly unknown[]
+}): FolderOfferView | undefined {
+  const o = request.folderOffer
+  if (!o || typeof o !== 'object') return undefined
+  if (request.maxScope !== undefined && request.maxScope !== null) return undefined
+  if (request.autoModeDenial !== undefined && request.autoModeDenial !== null) return undefined
+  if (typeof request.referenceFolder === 'string' && request.referenceFolder.trim()) return undefined
+  const { folder, access, asked } = o as { folder?: unknown; access?: unknown; asked?: unknown }
+  if (typeof folder !== 'string' || !folder.trim() || !isAbsolutePath(folder.trim())) return undefined
+  if (access !== 'read' && access !== 'edit') return undefined
+  if (typeof asked !== 'number' || !Number.isFinite(asked) || asked < 1) return undefined
+  // The project answer saves every addDirectories directory of every suggestion: they must all be this one folder, and the
+  // card shows the suggestion's own text (what is saved), never only the offer's.
+  const key = pathKey(folder)
+  const saved: string[] = []
+  let extras = false
+  for (const s of request.suggestions ?? []) {
+    const sg = s as { type?: unknown; directories?: unknown }
+    if (sg && sg.type === 'addDirectories') {
+      if (!Array.isArray(sg.directories)) return undefined
+      for (const d of sg.directories) {
+        if (typeof d !== 'string' || pathKey(d) !== key) return undefined
+        saved.push(d)
+      }
+    } else extras = true
+  }
+  if (!saved.length || saved[0].length > PROJECT_ALLOWED_DIRECTORY_MAX_CHARS) return undefined
+  // Whitespace other than a plain space (newline, no-break space, line separator) is shown as an escape, never collapsed.
+  const escapeSpace = (c: string): string => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`
+  const text = showHidden(saved[0].replace(/[^\S ]/gu, escapeSpace))
+  return { folder: text, shortFolder: abbreviatePath(text, 56), access, asked: Math.floor(asked), extras }
+}
+
+export interface FolderOfferCopy {
+  /** "This run has asked 4 times to change files in" (the folder follows in its own element). */
+  headline: string
+  /** What the project answer does. Always says read and change: an allowed folder is writable. */
+  effect: string
+  /** The undo path, one sentence. */
+  undo: string
+  allowProject: string
+  allowRun: string
+  allowOnce: string
+  deny: string
+  /** The two-step question in the terminal UI. */
+  confirm: string
+}
+
+/** The words of a folder offer card. `engagement` says "engagement" where a code project says "project". */
+export function folderOfferCopy(offer: Pick<FolderOfferView, 'access' | 'asked' | 'shortFolder'>, opts: { engagement?: boolean } = {}): FolderOfferCopy {
+  const noun = opts.engagement ? 'engagement' : 'project'
+  const verb = offer.access === 'edit' ? 'change' : 'read'
+  const times = offer.asked === 1 ? 'once' : `${offer.asked} times`
+  return {
+    headline: `This run has asked ${times} to ${verb} files in`,
+    effect: `Allowing the folder lets every agent in this ${noun} read and change files there, under the ${noun}'s permission mode.`,
+    undo: `Remove it later under Settings, Permissions, Allowed folders.`,
+    allowProject: `Allow this folder for the ${noun}`,
+    allowRun: 'Allow for this run',
+    allowOnce: 'Allow once',
+    deny: 'Deny',
+    confirm: `Add ${offer.shortFolder} to this ${noun}'s allowed folders? Every agent could then read and change files there, under the ${noun}'s permission mode.`
+  }
 }

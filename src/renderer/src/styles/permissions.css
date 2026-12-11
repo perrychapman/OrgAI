@@ -458,3 +458,38 @@
   max-height: calc(var(--text-small-lh) * 8 + var(--space-4));
   overflow: hidden;
 }
+
+/* Folder offer: the run keeps asking about one folder outside the project (PermissionRequest.folderOffer). */
+.perm-folder-offer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.perm-folder-offer-head {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.perm-folder-offer-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.perm-folder-offer-path code {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}

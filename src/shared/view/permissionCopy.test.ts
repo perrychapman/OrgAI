@@ -9,6 +9,8 @@ import {
   noRuleLine,
   droppedFolderNotice,
   droppedFolders,
+  folderOfferCopy,
+  folderOfferOf,
   isAbsolutePath,
   isInsidePath,
   mcpServerOf,
@@ -391,5 +393,87 @@ describe('projectScopeSentence', () => {
     expect(projectScopeSentence([rules('Bash(npm test:*)')])).toBe('Always allow for project: stops asking for "npm test" commands in this project.')
     expect(projectScopeSentence(undefined)).toBeUndefined()
     expect(projectScopeSentence([{ type: 'setMode', mode: 'plan', destination: 'session' }])).toBeUndefined()
+  })
+})
+
+describe('folder offer', () => {
+  const dirs = (d: string): PermissionSuggestion[] => [{ type: 'addDirectories', directories: [d], destination: 'projectSettings' } as PermissionSuggestion]
+  const req = (extra: Record<string, unknown> = {}) => ({
+    folderOffer: { folder: '/data/shared', access: 'read' as const, asked: 3 },
+    suggestions: dirs('/data/shared'),
+    ...extra
+  })
+
+  it('accepts a well-formed offer with its suggestion', () => {
+    expect(folderOfferOf(req())).toEqual({ folder: '/data/shared', shortFolder: '/data/shared', access: 'read', asked: 3, extras: false })
+  })
+
+  it('matches the suggestion by path, not spelling', () => {
+    expect(folderOfferOf(req({ folderOffer: { folder: 'C:\\Data\\Shared', access: 'edit', asked: 5 }, suggestions: dirs('c:/data/shared/') }))?.access).toBe('edit')
+  })
+
+  it('is absent without an offer and ignored under every guard', () => {
+    expect(folderOfferOf({})).toBeUndefined()
+    expect(folderOfferOf(req({ referenceFolder: '/ref' }))).toBeUndefined()
+    expect(folderOfferOf(req({ autoModeDenial: { reason: 'x' } }))).toBeUndefined()
+    expect(folderOfferOf(req({ maxScope: 'session' }))).toBeUndefined()
+    expect(folderOfferOf(req({ maxScope: 'once' }))).toBeUndefined()
+  })
+
+  it('fails closed when the answer would save any other folder, and shows the saved text', () => {
+    expect(folderOfferOf(req({ suggestions: [...dirs('/data/shared'), ...dirs('/data/other')] }))).toBeUndefined()
+    expect(folderOfferOf(req({ suggestions: [{ type: 'addDirectories', directories: ['/data/shared', '/data/other'], destination: 'projectSettings' } as PermissionSuggestion] }))).toBeUndefined()
+    expect(folderOfferOf(req({ folderOffer: { folder: '/data/x/../shared', access: 'read', asked: 3 }, suggestions: dirs('/data/shared') }))?.folder).toBe('/data/shared')
+    expect(folderOfferOf(req({ suggestions: [...dirs('/data/shared'), ...dirs('/data/shared')] }))?.folder).toBe('/data/shared')
+  })
+
+  it('flags other suggestions saved by the same answer', () => {
+    expect(folderOfferOf(req())?.extras).toBe(false)
+    expect(folderOfferOf(req({ suggestions: [...dirs('/data/shared'), { type: 'setMode', mode: 'acceptEdits', destination: 'session' }] }))?.extras).toBe(true)
+  })
+
+  it('shows non-space whitespace as escapes', () => {
+    const f = '/data/a b'
+    expect(folderOfferOf(req({ folderOffer: { folder: f, access: 'read', asked: 3 }, suggestions: dirs(f) }))?.folder).toBe('/data/a\\u00a0b')
+  })
+
+  it('fails closed on malformed values or a missing suggestion', () => {
+    expect(folderOfferOf(req({ folderOffer: { folder: '', access: 'read', asked: 3 } }))).toBeUndefined()
+    expect(folderOfferOf(req({ folderOffer: { folder: 'relative/dir', access: 'read', asked: 3 } }))).toBeUndefined()
+    expect(folderOfferOf(req({ folderOffer: { folder: '/data/shared', access: 'write', asked: 3 } }))).toBeUndefined()
+    expect(folderOfferOf(req({ folderOffer: { folder: '/data/shared', access: 'read', asked: NaN } }))).toBeUndefined()
+    expect(folderOfferOf(req({ suggestions: dirs('/elsewhere') }))).toBeUndefined()
+    expect(folderOfferOf(req({ suggestions: undefined }))).toBeUndefined()
+  })
+
+  it('makes hidden and bidi characters visible and keeps one line', () => {
+    const f = '/data/a\u202eb\nc\u0007'
+    const v = folderOfferOf(req({ folderOffer: { folder: f, access: 'read', asked: 3 }, suggestions: dirs(f) }))
+    expect(v?.folder).toBe('/data/a\\u202eb\\u000ac\\u0007')
+    expect(v?.folder).not.toMatch(/[\u202e\n\u0007]/)
+  })
+
+  it('cuts a long path from the middle and keeps the full one', () => {
+    const f = `/${'deep/'.repeat(30)}end`
+    const v = folderOfferOf(req({ folderOffer: { folder: f, access: 'read', asked: 3 }, suggestions: dirs(f) }))
+    expect(v?.folder).toBe(f)
+    expect(v?.shortFolder.length).toBeLessThan(f.length)
+    expect(v?.shortFolder).toContain('…')
+    expect(v?.shortFolder.endsWith('end')).toBe(true)
+  })
+
+  it('says read and change whatever the access, and engagement for an engagement', () => {
+    const offer = { access: 'read' as const, asked: 3, shortFolder: '/data/shared' }
+    const code = folderOfferCopy(offer)
+    expect(code.headline).toBe('This run has asked 3 times to read files in')
+    expect(code.effect).toBe("Allowing the folder lets every agent in this project read and change files there, under the project's permission mode.")
+    expect(code.allowProject).toBe('Allow this folder for the project')
+    expect(code.allowRun).toBe('Allow for this run')
+    expect(folderOfferCopy({ ...offer, access: 'edit' }).headline).toBe('This run has asked 3 times to change files in')
+    const eng = folderOfferCopy(offer, { engagement: true })
+    expect(eng.effect).toContain('this engagement')
+    expect(eng.allowProject).toBe('Allow this folder for the engagement')
+    expect(eng.confirm).toContain('/data/shared')
+    for (const s of Object.values(code)) expect(s).not.toContain('\u2014')
   })
 })

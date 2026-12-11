@@ -105,6 +105,8 @@ export interface AlwaysAllowReceipt {
   runId: string
   projectId: string
   rules: string[]
+  /** Set (with no rules) when the answer saved a folder from a folder offer: one visible line, plain text. */
+  folder?: string
 }
 let receipt: AlwaysAllowReceipt | null = null
 const receiptListeners = new Set<() => void>()
