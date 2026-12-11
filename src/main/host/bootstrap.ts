@@ -44,6 +44,7 @@ import { codexHomeDir } from '../runtime/codexAppServer'
 import { MockAdapter } from '../runtime/mock'
 import { repoLockActivity } from '../runtime/repoLock'
 import { RunManager, outputScopeOf } from '../runtime/runManager'
+import { resolveDocumentsDirs } from './documentsFolder'
 import { controlProtectedPaths } from '../runtime/selfControlGate'
 import { cliUserDataDir, platformUserDataDir } from '../../cli/client/locate'
 import type { RunConnection, RuntimeAdapter } from '../runtime/types'
@@ -189,6 +190,11 @@ export interface BootOrgAIHostOptions {
   platform?: NodeJS.Platform
   homeDir?: string
   processEnv?: NodeJS.ProcessEnv
+  /**
+   * The user's Documents folder as Electron reports it (app.getPath('documents'), desktop shell only). Absent (CLI host,
+   * tests): resolveDocumentsDirs reads it without Electron, failing soft. Folder offer review N2.
+   */
+  documentsDir?: string
   /** connections.init / startDiscovery, communityPrices.start (not under mock), usageMonitor.start. Default true. */
   startBackground?: boolean
   /** Per-kind overrides of startBackground (Wave 7). */
@@ -558,6 +564,9 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
         }
       : {}),
     dataDir,
+    // Folder offer review N2: the real Documents folder(s), wherever redirected; no card offers a folder at or above them.
+    // Resolved on the first card check, not at boot (the CLI host's registry read spawns reg.exe).
+    documentsDirs: () => resolveDocumentsDirs({ platform, home: opts.homeDir ?? homedir(), env: processEnv, ...(opts.documentsDir ? { known: opts.documentsDir } : {}) }),
     // Schedules: list_schedules / propose_schedule read through access(); an approved card applies through the service.
     // Desktop only (review L8): the CLI's in-process host never fires a schedule, so it offers no schedule tools.
     ...(opts.desktop

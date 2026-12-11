@@ -7,7 +7,18 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, RunEvent } from '@shared/types'
 import { EDIT_DOCUMENT_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
-import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, offerableByRealPath, type CodexServerLike } from './codex'
+import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, type CodexServerLike } from './codex'
+import { isGrantableDirectory } from './allowedDirectories'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
 import { CodexRpcError } from './codexAppServer'
 import { folderTrustEntry } from './codexProtocol'
 import { NATIVE_RULE_NOTE } from './codexAgents'
@@ -1631,6 +1642,56 @@ describe('CodexAdapter session', () => {
         await s.ask('item/fileChange/requestApproval', edit)
         expect(allowDirectories).toHaveBeenCalledWith([expect.stringContaining(other.slice(-12))])
         expect(acceptEditsForProject).toHaveBeenCalledTimes(1)
+      })
+
+      describe('folder offer review N1: only grantable folders become session or saved folders', () => {
+        // An edit card for `file`, answered with `scope`; returns the card, the session folders and the save hook.
+        async function grant(file: string, scope: 'session' | 'project') {
+          const allowDirectories = vi.fn((d: string[]) => d)
+          const { ctx, s } = await started('default', { allowDirectories })
+          change(s, file)
+          ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'allow', scope })
+          await s.ask('item/fileChange/requestApproval', edit)
+          expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+          const card = (ctx.requestPermission as any).mock.calls[0][0] as { suggestions?: { type: string; directories?: string[] }[] }
+          const dirs = [...((session as any).sessionDirs as string[])]
+          await session?.stop()
+          return { card, dirs, allowDirectories }
+        }
+
+        it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is not a session folder', async () => {
+          mkdirSync(join(other, 'Documents', 'PowerShell'), { recursive: true })
+          const { dirs } = await grant(`${other}\\Documents.\\PowerShell\\Microsoft.PowerShell_profile.ps1`, 'session')
+          expect(dirs).toEqual([])
+        })
+
+        it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is not a session folder', async () => {
+          mkdirSync(join(other, 'Documents', 'PowerShell'), { recursive: true })
+          const folder = shortNameOf(join(other, 'Documents', 'PowerShell')) ?? `${other}\\DOCUME~1\\POWERS~1`
+          expect(folder).toMatch(/~\d/)
+          const { dirs } = await grant(`${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+          expect(dirs).toEqual([])
+        })
+
+        it('a junction to a folder holding PowerShell is offered by its typed spelling but neither granted nor saved', async () => {
+          const target = join(other, 'docs')
+          mkdirSync(join(target, 'PowerShell'), { recursive: true })
+          const link = join(other, 'innocent')
+          symlinkSync(target, link, 'junction')
+          const session = await grant(join(link, 'x.ps1'), 'session')
+          // The lexical rule lets the card offer it; the grant-time check (isGrantableDirectory) refuses it.
+          expect(session.card.suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [link] })]))
+          expect(session.dirs).toEqual([])
+          const saved = await grant(join(link, 'x.ps1'), 'project')
+          expect(saved.dirs).toEqual([])
+          expect(saved.allowDirectories).not.toHaveBeenCalled()
+        })
+
+        it('a plain real temp folder still becomes a session folder (no regression)', async () => {
+          const { card, dirs } = await grant(join(other, 'x.ts'), 'session')
+          expect(card.suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [other] })]))
+          expect(dirs).toEqual([other])
+        })
       })
     })
 
@@ -3388,7 +3449,7 @@ describe('Codex app-server start lock (one start at a time per CODEX_HOME)', () 
   })
 })
 
-describe('offerableByRealPath (session folders, reviewer-3 M3)', () => {
+describe('isGrantableDirectory for Codex session folders (reviewer-3 M3, review N1)', () => {
   it('refuses a link whose real path is a credential folder under home, keeps a plain folder', () => {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-realpath-')))
     try {
@@ -3400,9 +3461,9 @@ describe('offerableByRealPath (session folders, reviewer-3 M3)', () => {
       const link = join(base, 'innocent')
       symlinkSync(ssh, link, process.platform === 'win32' ? 'junction' : 'dir')
       const opts = { home }
-      expect(offerableByRealPath(link, opts)).toBe(false)
-      expect(offerableByRealPath(join(link, 'not-yet'), opts)).toBe(false)
-      expect(offerableByRealPath(notes, opts)).toBe(true)
+      expect(isGrantableDirectory(link, opts)).toBe(false)
+      expect(isGrantableDirectory(join(link, 'not-yet'), opts)).toBe(false)
+      expect(isGrantableDirectory(notes, opts)).toBe(true)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }

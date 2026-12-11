@@ -71,7 +71,8 @@ import { StaffingBook } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
-import { allowRuleStrings, applyAllowScope, chooseSuggestions, isOfferableDirectory, listRules, suggestionLabels } from './permissionRules'
+import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels } from './permissionRules'
+import { isGrantableDirectory } from './allowedDirectories'
 import { unrevokedDirs } from './claudeLiveFolders'
 import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -172,17 +173,6 @@ export function hasProtectedSegment(p: string): boolean {
   return p.split(/[\\/]+/).some((seg) => PROTECTED_SEGMENTS.has(seg.toLowerCase()))
 }
 
-/**
- * True when a folder is still offerable by its real path (canonicalDeep; reviewer-3 M3): a link or an alternate
- * spelling that resolves into ~/.ssh or OrgAI's data folder is refused. A path that cannot be resolved is refused.
- */
-export function offerableByRealPath(dir: string, opts: Parameters<typeof isOfferableDirectory>[1]): boolean {
-  try {
-    return isOfferableDirectory(canonicalDeep(dir), opts)
-  } catch {
-    return false
-  }
-}
 import { tmpdir } from 'node:os'
 import { scrubControlEnv } from './childEnv'
 import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
@@ -2250,7 +2240,22 @@ class CodexSession implements RuntimeSession {
           // Where the project keeps its rules (OrgAI's data folder for engagements); absent = the folder's file.
           ...(this.ctx.saveProjectRules ? { saveProjectRules: this.ctx.saveProjectRules.bind(this.ctx) } : {})
         }
-        const scoped = applyAllowScope(this.ctx.project.path, safe, suggestions, (level, message) => this.log(level, message), persist, { toolName, input, opts: callOpts })
+        // Folder offer review N1: only grantable folders (allowedDirectories.ts isGrantableDirectory with the card's own
+        // options: real spelling, real path offerable, no PowerShell profile folder inside) reach the session folders or
+        // the project's saved folders. A suggestion left with no folder is dropped.
+        let left = 0
+        const kept: typeof suggestions = []
+        for (const s of suggestions) {
+          if (s.type !== 'addDirectories') {
+            kept.push(s)
+            continue
+          }
+          const dirs = s.directories.filter((d) => typeof d === 'string' && d.length > 0 && isGrantableDirectory(d, callOpts))
+          left += s.directories.length - dirs.length
+          if (dirs.length) kept.push({ ...s, directories: dirs })
+        }
+        if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
+        const scoped = applyAllowScope(this.ctx.project.path, safe, kept, (level, message) => this.log(level, message), persist, { toolName, input, opts: callOpts })
         if (scoped) {
           granted = true
           this.sessionRules.push(...allowRuleStrings(scoped))
@@ -2258,8 +2263,9 @@ class CodexSession implements RuntimeSession {
           for (const s of scoped) {
             if (s.type === 'setMode' && s.mode === 'acceptEdits' && !restricted) this.grantAcceptEdits()
             if (s.type === 'addDirectories' && offer) {
-              // Checked as written and by real path (reviewer-3 M3: a link or another case spelling of ~/.ssh).
-              for (const d of s.directories) if (typeof d === 'string' && d && !this.sessionDirs.includes(d) && isOfferableDirectory(d, offer) && offerableByRealPath(d, offer)) this.sessionDirs.push(d)
+              // Grantable with the run's own folders too (reviewer-3 M3, review N1: a link, a junction, an 8.3 or
+              // trailing-dot spelling, or another case spelling of ~/.ssh).
+              for (const d of s.directories) if (typeof d === 'string' && d && !this.sessionDirs.includes(d) && isGrantableDirectory(d, offer)) this.sessionDirs.push(d)
             }
           }
         }

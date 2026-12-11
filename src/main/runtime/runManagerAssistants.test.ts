@@ -754,14 +754,16 @@ describe('allowed folders and permission hooks', () => {
     const ctx = ctxs[0]
     expect(ctx.allowedDirectories!()).toEqual([])
     const inForce = ctx.allowDirectories!([extra, join(dir, 'nope')])
-    expect(s.save).toHaveBeenCalledWith(p.id, { addDirectories: [extra, join(dir, 'nope')] })
+    // Folder offer review N4: a card answer saves only grantable folders (a missing one is not), before the store.
+    expect(s.save).toHaveBeenCalledWith(p.id, { addDirectories: [extra] })
     expect(inForce).toHaveLength(1)
     expect(inForce[0].toLowerCase()).toBe(extra.toLowerCase())
     expect(ctx.allowedDirectories!().map((d) => d.toLowerCase())).toEqual([extra.toLowerCase()])
     expect(events.some((e) => e.type === 'project.updated')).toBe(true)
     expect(events.some((e) => e.type === 'log' && e.level === 'info' && e.message.startsWith('Allowed folders for this project:'))).toBe(true)
     // the live project follows, with the run's canonical path kept
-    expect(ctx.project.allowedDirectories).toEqual([extra, join(dir, 'nope')])
+    expect(ctx.project.allowedDirectories).toEqual([extra])
+    expect(events.some((e) => e.type === 'log' && e.level === 'warn' && e.message.includes('is not a folder agents may be given from a permission card'))).toBe(true)
     await m.stopAll()
   })
 

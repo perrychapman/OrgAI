@@ -66,7 +66,7 @@ import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
 import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget } from './claudeLiveFolders'
-import { revokedFolderOf } from './allowedDirectories'
+import { isGrantableDirectory, revokedFolderOf } from './allowedDirectories'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels, type AllowScopePersist, type SuggestOptions } from './permissionRules'
@@ -5767,7 +5767,7 @@ export class ClaudeSession implements RuntimeSession {
         const a = this.agents.get(agentId)
         if (a && a.state === 'waiting') this.setState(agentId, 'tool', describe(toolName, input))
         if (decision.behavior === 'allow' && ref) return { behavior: 'allow', updatedInput: input }
-        if (decision.behavior === 'allow') return this.allowWithScope(decision, suggestions, input, toolName)
+        if (decision.behavior === 'allow') return this.allowWithScope(decision, suggestions, input, toolName, suggestOpts)
         return { behavior: 'deny', message: decision.message }
       }
     }
@@ -5837,15 +5837,20 @@ export class ClaudeSession implements RuntimeSession {
     decision: Extract<PermissionDecision, { behavior: 'allow' }>,
     suggestions: PermissionSuggestion[],
     input: Record<string, unknown>,
-    toolName: string
+    toolName: string,
+    cardOpts: SuggestOptions | null
   ): PermissionResult {
     // Folder lists unreadable now (review L1): this call only, no rule kept.
     const opts = suggestions.length ? this.safeMatchOptions(toolName) : null
     if (!opts) return { behavior: 'allow', updatedInput: input }
+    // Folder offer review N1: a folder the session or the project gets must be grantable by the card's own options
+    // (real spelling, real path offerable, no PowerShell profile folder inside); missing options grant no folder.
+    const { kept, left } = grantableSuggestions(suggestions, cardOpts)
+    if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
     const granted = applyAllowScope(
       this.ctx.project.path,
       quickSafeDecision(this.ctx, decision),
-      suggestions,
+      kept,
       (level, message) => this.log(level, message),
       allowScopePersist(this.ctx),
       { toolName, input, opts }
@@ -6776,6 +6781,29 @@ export function toSdkSessionUpdates(suggestions: PermissionSuggestion[]): Permis
     }
   }
   return out
+}
+
+/**
+ * Folder offer review N1: the suggestions with every addDirectories folder that is not grantable
+ * (allowedDirectories.ts isGrantableDirectory with the card's SuggestOptions) taken out, and an addDirectories
+ * suggestion left with none dropped. `opts` null (the card's options could not be built): every addDirectories is
+ * dropped (fails closed). `left` counts the folders taken out. Shared by the Claude, Codex and mock adapters; reads
+ * the file system.
+ */
+export function grantableSuggestions(suggestions: readonly PermissionSuggestion[], opts: SuggestOptions | null | undefined): { kept: PermissionSuggestion[]; left: number } {
+  const kept: PermissionSuggestion[] = []
+  let left = 0
+  for (const s of suggestions) {
+    if (s.type !== 'addDirectories') {
+      kept.push(s)
+      continue
+    }
+    const all = Array.isArray(s.directories) ? s.directories : []
+    const directories = opts ? all.filter((d) => typeof d === 'string' && d.length > 0 && isGrantableDirectory(d, opts)) : []
+    left += all.length - directories.length
+    if (directories.length) kept.push({ ...s, directories })
+  }
+  return { kept, left }
 }
 
 function ruleText(r: { toolName: string; ruleContent?: string }): string {

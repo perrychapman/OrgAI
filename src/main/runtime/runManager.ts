@@ -47,6 +47,7 @@ import type {
   PendingCards,
   MergeReview,
   PermissionDecision,
+  PermissionSuggestion,
   PermissionRequest,
   PermissionRuleDecision,
   PermissionRuleRequest,
@@ -206,7 +207,7 @@ import { keepsHostBusy, runActivityState, type RunActivityState } from './runAct
 import { countsAsDenial, fullPolicy, policyAction, type PolicyDecisions } from './decisionPolicy'
 import { DecisionIndex } from './decisionIndex'
 import { cancelPending, cleanProposalDecision, emptyPending, listPending, proposalEffect, proposalOutcome, type PendingCardMaps } from './pendingCards'
-import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isOfferableDirectory, isUnsafeAllowRule, isWithinDir, listRules, permissionTargetOf, suggestionLabels, tooBroadRuleRefusal } from './permissionRules'
+import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isOfferableDirectory, isUnsafeAllowRule, isWithinDir, listRules, permissionTargetOf, setKnownDocumentsDirs, suggestionLabels, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
 import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferState } from './folderOffer'
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
@@ -223,7 +224,7 @@ function noFolderWrites(p: Project): Project {
   const on = isolateWritersOn(p)
   return p.isolateWriters === on ? p : { ...p, isolateWriters: on }
 }
-import { allowedDirectoryRisk } from './allowedDirectories'
+import { allowedDirectoryRisk, isGrantableDirectory, isRealSpelling } from './allowedDirectories'
 import { isValidRule } from './ruleMatch'
 import { controlProtectedPaths } from './selfControlGate'
 import { validateSpec } from '../mcp/validate'
@@ -242,19 +243,10 @@ export function canonicalPath(p: string): string {
 }
 
 /**
- * True when `dir` exists and the file system spells it exactly as `path.resolve(dir)` does (case folded on win32 and
- * darwin): no symlink, junction, 8.3 short name or trailing-dot spelling anywhere in it. A folder offer is only made,
- * and only granted, for such a folder (review M1), so the project never stores a link spelling whose target can move.
- * False on any error.
+ * isRealSpelling (allowedDirectories.ts): a folder offer is only made, and only granted, for a folder the file system
+ * spells exactly as typed (review M1), so the project never stores a link spelling whose target can move.
  */
-export function isRealSpelling(dir: string): boolean {
-  try {
-    if (typeof dir !== 'string' || !dir) return false
-    return foldPath(dir) === foldPath(realpathSync.native(resolvePath(dir)))
-  } catch {
-    return false
-  }
-}
+export { isRealSpelling }
 
 /** `path.resolve(p)`, lower-cased on win32 and darwin (case-insensitive file systems by default). */
 function foldPath(p: string): string {
@@ -509,6 +501,12 @@ interface ActiveRun {
     grant(dir: string, scope: 'session' | 'project'): boolean
   }
   folderOffers?: FolderOfferState
+  /**
+   * Folder offer review N1: true when a folder may appear in a card's addDirectories and be granted by its answer
+   * (allowedDirectories.ts isGrantableDirectory with this run's project, data folder and reference folders). Bound in
+   * start() once ctx exists; missing = no folder is ever shown or granted (fails closed).
+   */
+  cardFolderOk?: (dir: string) => boolean
   /**
    * RuntimeContext.revokedDirectories bookkeeping (review M2): decide() calls it with the addDirectories folders of a
    * session or project allow, which take those folders (and folders inside them) off the revoked list. Bound in start()
@@ -938,6 +936,14 @@ export interface RunManagerOptions {
   evolveAfterRun?: (input: { projectId: string; evolve: true; strategy?: EvolveStrategy; evalWindowRuns?: number }) => Promise<EvolvePostRunResult>
   /** OrgAI's data dir, for the allowed-folder checks. Tests may omit it (the data-dir check is then skipped). */
   dataDir?: string
+  /**
+   * The user's real Documents folder(s) (folder offer review N2): the desktop passes Electron's
+   * app.getPath('documents'), the CLI host resolves it without Electron (host/documentsFolder.ts). The constructor hands
+   * them to permissionRules.ts setKnownDocumentsDirs, so every card rule (isOfferableDirectory) in every adapter refuses
+   * a folder at or above them. A function runs once, at the first card check that needs it (never at boot). Missing =
+   * only the lexical Documents rules.
+   */
+  documentsDirs?: readonly string[] | (() => readonly string[])
   /**
    * Team files (teamFiles/service.ts): called at the top of start() for work and setup runs. Returns the fresh stored
    * project (the team is fixed for the run from here on) and a warning when the files hold changes waiting for approval.
@@ -1560,6 +1566,7 @@ export class RunManager {
     private keepRunsFor: (projectId: string) => number,
     private options: RunManagerOptions = {}
   ) {
+    if (options.documentsDirs) setKnownDocumentsDirs(options.documentsDirs)
     // Card requests and resolutions change how long a run waits on the user (RunUsage.waitingMs).
     const raw = broadcast
     this.broadcast = (e) => {
@@ -2834,6 +2841,17 @@ export class RunManager {
         resolveFolders()
         resolveReferences()
       }
+      /**
+       * The card rule's options for this run (isGrantableDirectory / isOfferableDirectory): the run's folder (a folder
+       * containing it is never offered), OrgAI's data folder in both spellings, and the reference folders (resolved and as
+       * stored). Read at each call, so a live save moves them.
+       */
+      const cardFolderOpts = (): SuggestOptions => ({
+        platform: process.platform,
+        cwd: active.ctx?.project?.path ?? live.path,
+        deniedDirs: protectedDirsOf(this.options.dataDir),
+        readOnlyDirs: [...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string' && r.length > 0)]
+      })
       // Folder config gate (folderConfigTrust.ts): decided at run start and latched. A run that started without the
       // folder's own agent config never gains it mid-run (accepting applies from the next run); one that started with
       // it loses it for good when the folder changes. Omitted for projects with no gate field (legacy, virtual,
@@ -3064,9 +3082,18 @@ export class RunManager {
                       // A reference folder (or anything inside one) stays read-only: never saved as writable.
                       const refs = [...new Set([...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string')])]
                       const dirs = requested.filter((d) => {
-                        if (!referenceFolderOf(d, refs, live.path)) return true
-                        log.info(`Run ${summary.id}: ${d} is a reference folder; it stays read-only.`)
-                        return false
+                        if (typeof d !== 'string') return false
+                        if (referenceFolderOf(d, refs, live.path)) {
+                          log.info(`Run ${summary.id}: ${logText(d)} is a reference folder; it stays read-only.`)
+                          return false
+                        }
+                        // Review N4: a card answer saves only what a card may offer (isGrantableDirectory), checked here
+                        // BEFORE the store; the store's own rule is the looser one kept for folders typed in by hand.
+                        if (!isGrantableDirectory(d, cardFolderOpts())) {
+                          emit({ type: 'log', runId: summary.id, level: 'warn', message: `Not saved for this project: ${logText(d)} is not a folder agents may be given from a permission card.` })
+                          return false
+                        }
+                        return true
                       })
                       // A folder inside one already allowed for the project adds nothing (a folder offer saved its parent
                       // just before the adapter applied its own, narrower suggestion): nothing more is saved.
@@ -3181,25 +3208,26 @@ export class RunManager {
         this.store.upsert(summary)
       }
       active.ctx = ctx
+      // Card folders (folder offer review N1): every addDirectories folder a card shows, and every folder a card answer
+      // grants or saves, passes isGrantableDirectory with the run's project, data folder and reference folders.
+      active.cardFolderOk = (dir) => isGrantableDirectory(dir, cardFolderOpts())
       // Folder offers (folderOffer.ts): team and single work runs of a stored project (code or engagement) that can save
       // folders. Never exec runs (nobody is there to answer), setup-like, Chat or trust-restricted runs.
       if (foldersOn && folderSave && ctx.allowDirectories && kind === 'work' && !bare && !summary.overrides?.execMode) {
-        const offerOpts = () => ({ platform: process.platform, cwd: live.path, deniedDirs: this.options.dataDir ? [this.options.dataDir] : [], readOnlyDirs: [...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string')] })
         /**
-         * Re-checked at answer time on real paths: the folder shown must be its own real spelling (isRealSpelling, review
-         * M1: samePath compares every spelling of both sides, so it could not catch a link), still offerable, and resolve
-         * to exactly itself.
+         * Re-checked at answer time on real paths: the folder shown must be grantable (isGrantableDirectory: its own real
+         * spelling, review M1; offerable typed and real; no PowerShell profile child) and resolve to exactly itself.
          */
         const valid = (dir: string): boolean => {
-          if (typeof dir !== 'string' || !isRealSpelling(dir) || !isOfferableDirectory(dir, offerOpts())) return false
+          if (typeof dir !== 'string' || !isGrantableDirectory(dir, cardFolderOpts())) return false
           const r = resolveAllowedDirectories([dir], { projectPath: live.path, dataDir: this.options.dataDir })
-          return r.dirs.length === 1 && isRealSpelling(r.dirs[0]) && foldPath(r.dirs[0]) === foldPath(dir) &&isOfferableDirectory(r.dirs[0], offerOpts())
+          return r.dirs.length === 1 && foldPath(r.dirs[0]) === foldPath(dir) && isGrantableDirectory(r.dirs[0], cardFolderOpts())
         }
         active.folderAccess = {
           projectPath: live.path,
           free: () => [live.path, ...allowedDirs, ...sessionFolders],
-          // Offered only when offerable by its typed spelling AND that spelling is the real one (review M1).
-          offerable: (dir) => isOfferableDirectory(dir, offerOpts()) && isRealSpelling(dir),
+          // Offered only when grantable now (typed and real spelling, review M1 / N1).
+          offerable: (dir) => isGrantableDirectory(dir, cardFolderOpts()),
           atCap: () => ((this.options.resolveProject?.(project.id) ?? live).allowedDirectories?.length ?? 0) >= PROJECT_ALLOWED_DIRECTORIES_MAX,
           grant: (dir, scope) => {
             if (!valid(dir)) return false
@@ -5463,9 +5491,13 @@ export class RunManager {
     if (quick && !quick.allowEdits && isQuickWriteTool(request.toolName)) request.quickReadOnly = true
     if (request.referenceFolder || request.autoModeDenial) request.maxScope = 'once'
     else if (this.isRestricted(active.summary)) request.maxScope = 'session'
-    // Folder offers are RunManager's alone: whatever an adapter sent is dropped, then this run's count decides.
+    // Folder offers are RunManager's alone: whatever an adapter sent is dropped, then this run's count decides (against the
+    // adapter's own folders, which it applies after the answer).
     delete request.folderOffer
     this.offerFolder(active, request)
+    // Review N1: no card shows a folder that is not grantable now, for every adapter (each adapter also filters what it
+    // applies with the same test).
+    this.cleanCardFolders(active, request)
     if (quick) {
       request.workingFolder = quick.folder
       if (quick.scratch) request.workingFolderScratch = true
@@ -5519,6 +5551,60 @@ export class RunManager {
       delete request.folderOffer
       log.warn(`Run ${active.summary.id}: no folder offer (${logText((e as Error)?.message ?? String(e))})`)
     }
+  }
+
+  /**
+   * Review N1: drop every addDirectories folder that is not grantable now (ActiveRun.cardFolderOk: its own real
+   * spelling, offerable as typed and by real path, no PowerShell profile child), and the suggestion with none left;
+   * ruleLabels follow. Fails closed: without cardFolderOk, or on any error, every folder is dropped.
+   */
+  private cleanCardFolders(active: ActiveRun, request: PermissionRequest): void {
+    if (!Array.isArray(request.suggestions) || !request.suggestions.some((s) => s?.type === 'addDirectories')) return
+    const ok = (d: unknown): boolean => {
+      try {
+        return typeof d === 'string' && !!active.cardFolderOk && active.cardFolderOk(d)
+      } catch {
+        return false
+      }
+    }
+    let dropped = 0
+    const kept: PermissionSuggestion[] = []
+    for (const s of request.suggestions) {
+      if (s?.type !== 'addDirectories') {
+        kept.push(s)
+        continue
+      }
+      const all = Array.isArray(s.directories) ? s.directories : []
+      const directories = all.filter(ok)
+      dropped += all.length - directories.length
+      if (directories.length) kept.push({ ...s, directories })
+    }
+    if (!dropped) return
+    if (request.folderOffer && !kept.some((s) => s.type === 'addDirectories' && s.directories.some((d) => samePath(d, request.folderOffer!.folder)))) delete request.folderOffer
+    log.info(`Run ${active.summary.id}: ${dropped} folder${dropped === 1 ? '' : 's'} left off a permission card (not a folder agents may be given)`)
+    if (kept.length) {
+      request.suggestions = kept
+      request.ruleLabels = suggestionLabels(kept)
+    } else {
+      delete request.suggestions
+      delete request.ruleLabels
+    }
+  }
+
+  /**
+   * Review N1 at answer time: the addDirectories folders an ordinary card showed must still be grantable (a folder swapped
+   * for a link, moved or deleted since). Returns the folders that fail now; empty when none or not a session / project
+   * allow. A folder offer card is judged by settleFolderOffer instead.
+   */
+  private failingCardFolders(active: ActiveRun, request: PermissionRequest): string[] {
+    const dirs = (request.suggestions ?? []).flatMap((s) => (s?.type === 'addDirectories' && Array.isArray(s.directories) ? s.directories : []))
+    return dirs.filter((d) => {
+      try {
+        return !(typeof d === 'string' && !!active.cardFolderOk && active.cardFolderOk(d))
+      } catch {
+        return true
+      }
+    })
   }
 
   /**
@@ -5608,6 +5694,20 @@ export class RunManager {
     }
     // A folder offer: the folder shown is granted (or the allow narrowed to once) before the adapter applies its answer.
     narrowed = this.settleFolderOffer(active, pending.request, narrowed)
+    // Review N1: an ordinary card's folders are re-checked now; one that changed since the card was shown (a link swapped
+    // in, moved, deleted) narrows the allow to once, so nothing is granted or saved and the card's result says so.
+    if (!pending.request.folderOffer && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
+      const failing = this.failingCardFolders(active, pending.request)
+      if (failing.length) {
+        active.emit({
+          type: 'log',
+          runId,
+          level: 'warn',
+          message: `Could not allow ${failing.map((d) => logText(String(d))).join(', ')}: it is missing, moved, or not a folder agents may be given. This call was allowed once; nothing was saved.`
+        })
+        narrowed = { behavior: 'allow', scope: 'once' }
+      }
+    }
     // A session or project allow of a card naming folders takes them off the revoked list (review M2): the user allowed
     // them again, so the adapter's own session folders for them count again.
     if (narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project') && active.unrevokeFolders) {
