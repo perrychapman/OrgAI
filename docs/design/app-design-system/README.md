@@ -35,6 +35,9 @@ What does **not** change:
 | --- | --- | --- |
 | [README.md](README.md) | This page: the mandate, how to use the package, the rules | First |
 | [BUILD-PLAN.md](BUILD-PLAN.md) | The work split into streams: what is built first, what runs in parallel, which files each stream owns | Before you claim work |
+| [ORGAI.md](ORGAI.md) | How OrgAI's own team builds this: which role takes which stream, the runs and the prompt that starts each, the gate, where the team's skills and this package differ | Before you start a run |
+| [STATUS.md](STATUS.md) | What has landed on `dev`, stream by stream. One writer: the Orchestrator | At the start of every run |
+| [impl/](impl/) | One note per stream, written by the stream that built it | When your stream lands |
 | [SPEC.md](SPEC.md) | The design system: the five rules, page frame, cards, figures, charts, the owner's decisions, tokens, motion | Before any page |
 | [FOUNDATIONS.md](FOUNDATIONS.md) | Tokens and every shared primitive, mapped to the React component it becomes | Before any page |
 | [CSS-MIGRATION.md](CSS-MIGRATION.md) | Every existing stylesheet: deleted, replaced or kept, and by which stream | When you delete old styles |
@@ -58,12 +61,14 @@ What does **not** change:
    screenshots, including every state.
 4. Build it with the shared primitives and chart parts. If a page needs something they do not have, add it to the
    primitive, not to the page.
-5. Compare with the screenshots at 1440 px and at 760 px wide, in dark and in light, and with reduced motion on.
+5. Compare with the screenshots at 1440 px and at 760 px wide, in dark and in light, and with reduced motion on. Then
+   look at 1024x640 and 1600x1000, the two sizes this team checks ([ORGAI.md](ORGAI.md) section 4).
 6. Delete what the page replaced: its old components, its old stylesheet, its old classes. Prove it with the grep
    checks in [CSS-MIGRATION.md](CSS-MIGRATION.md).
 7. Update the page's e2e selectors in the same change and run the gate in `CLAUDE.md`: `npm run typecheck`, the unit
    suite, the build, and the e2e scripts for the area.
-8. Tick the page's "Done when" list and say in your report what you could not check.
+8. Tick the page's "Done when" list, write your stream's note in `impl/`, and say in your report what you could not
+   check.
 
 ## 4. Which source wins
 
@@ -89,7 +94,10 @@ the disagreement so it is fixed here.
 - **Canvas helpers are not built.** The dashed "Motion playing" pill and the loops that make a board play by itself
   exist only so the owner could see motion on the canvas. Build the motion they show, not the loop.
 - **Test ids stay.** Keep every `data-testid` whose element survives. Update e2e scripts in the same change.
-- **Both themes, two widths.** Every page works in dark and light, at 1440 px and at 760 px.
+- **Both themes, four sizes.** Every page works in dark and light, at 1440 px and 760 px wide and at 1024x640 and
+  1600x1000.
+- **Icons.** The reference markup draws icons as inline SVG and a few text marks. In the app every icon is
+  lucide-react through `Icon`.
 - **Shared code first.** Tokens, primitives, chart parts, the shell and the message box are built once by their
   stream ([BUILD-PLAN.md](BUILD-PLAN.md)). Page streams use them and do not fork them.
 - **Hot files.** `src/shared/types.ts`, `src/main/ipc.ts`, `runManager.ts`, `src/preload/index.ts`, `defaults.ts`,
