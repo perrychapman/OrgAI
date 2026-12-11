@@ -959,6 +959,59 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     slack.com endpoints are the fallback only); Zoom's resource metadata names `https://mcp.zoom.us/...`, not the
     documented URL; PayPal's POST /http answers 404, not 401, though resource metadata exists. Advertised metadata
     only: no sign-in was attempted, so DCR plus loopback acceptance is still unverified everywhere.
+- Sign in with GitHub (device sign-in through OrgAI's own app, 2026-12-10):
+  - Contract (`src/shared/types.ts`): `ConnectorAuth` kind `oauthDevice` (`clientId`, `scopes`,
+    `deviceAuthorizationEndpoint`, `tokenEndpoint`, `issuer`, `verificationHost`; curated presets only, a custom preset
+    cannot use it), `connectorEase` 'signIn'; `McpOAuthConfig.clientSource` 'builtin'; `McpAuthStatus.errorCode`
+    (`McpSignInErrorCode`: expired, declined, deviceFlowDisabled, badClientId, network, badResponse, badVerificationHost,
+    cancelled, superseded, surfaceRefused; device sign-ins only); `McpDeviceSignInUpdate` on the desktop-only push
+    `mcp:deviceSignIn` (`window.orgai.mcp.onDeviceSignIn`); `McpAuthorizeUrlUpdate.device` for `orgai mcp auth`.
+    Typecheck and the unit tests below.
+  - Catalog (`src/shared/connectors.ts`): `GITHUB_DEVICE_CLIENT_ID` is empty until the owner registers the app;
+    `githubConnector(clientId)` (pure) then has exactly the token and own-app variants, default `readonly`, so no
+    sign-in is offered anywhere (gallery, CLI, agents' proposals). With a usable id (`isUsableClientId`) the variants
+    `signin-readonly` (X-MCP-Readonly) and `signin-full` come first and `signin-readonly` is the default. Checked by
+    `connectors.test.ts`.
+  - Flow (`src/main/mcp/deviceFlow.ts`, injected fetch, clock and sleep): POST the device code endpoint (client_id,
+    scope), check every field (bounded device code and user code, user code only letters, digits and '-', expires_in
+    capped at 30 minutes, interval 1 to 60 s, default 5), require verification_uri https on exactly `github.com` (no
+    credentials, port or fragment) before anything is shown or opened, never use verification_uri_complete, then poll
+    the token endpoint with the device-code grant: authorization_pending waits, slow_down adds 5 s (or takes a larger
+    named interval), expired_token / access_denied / device_flow_disabled / incorrect_client_credentials end with their
+    code, two network failures in a row are retried and the third ends the sign-in; it stops at the code's expiry, on
+    cancel, on quit (`dispose`) and when a newer sign-in for the same server starts (one flow per server; the older one
+    resolves 'superseded'). Messages are fixed sentences: no response text, device code or token. Checked by
+    `deviceFlow.test.ts` (fake fetch, no network).
+  - Service (`McpService.authorize` -> `authorizeDevice`): the code goes only to the surface that called
+    (`McpAuthorizeOptions`, decided in `host/dispatcher.ts`): the calling window by webContents id
+    (`DesktopHooks.deviceSignIn`, never the bus or a socket), or a terminal call that set announceUrl (the
+    `mcp.authorize` announcement, which the socket server delivers only to that socket; run events are the only
+    journaled pushes). Any other caller gets 'surfaceRefused' before a request. A window gone when the code arrives
+    stops the sign-in. The token goes to the vault slots of a browser sign-in and the config records issuer, token
+    endpoint, granted scopes, the client id and clientSource 'builtin' (no client secret: a stale one is never sent on
+    refresh, and the browser flow never reuses a 'builtin' client id). Refresh only when a refresh token was issued;
+    an OAuth App token has none and no expiry, and a 401 from the server reads as needs authorization (Authorize
+    again). A 403 on a GitHub test after a built-in sign-in adds the organisation approval hint (owner approves on
+    `https://github.com/organizations/<org>/settings/oauth_application_policy`, link pattern from GitHub's MCP host
+    integration guide). Sign-out is `mcp:revokeAuth` as for any OAuth entry. Checked by
+    `serviceDeviceSignIn.test.ts` (including: the user code, device code and token appear in no log call, library
+    broadcast, connectors list or stored file) and `dispatcher.test.ts`.
+  - Agents cannot start one: mcp:authorize is no harness tool; on the socket it needs the 'configure' scope; agents may
+    not run `orgai` (self-control gate); and the device path needs a window sender or an announcing terminal call.
+  - CLI: `orgai mcp auth <server>` prints the page and the code from the announcement and waits (timeout 32 minutes);
+    Ctrl+C cancels. Checked by `src/cli/commands/mcp/auth.test.ts` (lines only; no host run).
+  - Mock (ORGAI_MOCK=1 only): `ORGAI_MOCK_DEVICE_SIGNIN` puts the sign-in variants in that process's catalog with
+    `MOCK_GITHUB_DEVICE_CLIENT_ID` (refused outside mock mode) and lists the outcomes of successive sign-ins,
+    comma-separated, the last repeating: success, declined, expired, pending (waits for cancel or a newer sign-in),
+    disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
+    `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.
+    Checked by `serviceDeviceSignIn.test.ts`; no e2e drives it yet.
+  - Unverified (no OrgAI app exists yet, nothing was tried live): GitHub's endpoints, field names, error codes,
+    slow_down rule and expiry come from GitHub's docs as remembered when this was written; the answer for an unknown
+    client id (read as badClientId on 401 / 404); the scopes the MCP server needs (undocumented; repo, read:org,
+    read:user); that a GitHub App's refresh works without a client secret. GitHub's MCP host integration guide
+    (github/github-mcp-server docs/host-integration.md, read 2026-12-10) confirms a host signs users in through its own
+    GitHub App or OAuth App, has no dynamic registration and should not ship a client secret.
 
 ## Renderer
 

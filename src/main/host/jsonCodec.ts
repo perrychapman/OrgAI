@@ -80,6 +80,7 @@ export const PUSH_CHANNELS: readonly string[] = [
   IPC.appFocusRun,
   IPC.menuAction,
   IPC.projectsCloneProgress,
+  IPC.mcpDeviceSignIn,
   TEAM_FILES_IPC.teamFilesChanged,
   IPC.appNavigate,
   OUTPUTS_IPC.outputsChanged,

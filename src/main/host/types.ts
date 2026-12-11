@@ -17,6 +17,7 @@ import type {
   HostStatusResult,
   HostStopInput,
   HostStopResult,
+  McpDeviceSignInUpdate,
   Project,
   SchedulesChangedEvent,
   TeamFilesStatus
@@ -73,6 +74,12 @@ export interface DesktopHooks {
   navigate?(event: AppNavigateEvent): boolean
   /** Electron shell.trashItem for outputs:delete (OutputsServiceOptions.trash). Absent = the service deletes for good. */
   trashItem?(path: string): Promise<void>
+  /**
+   * mcp:deviceSignIn: send a device sign-in's code to the one window (webContents id) whose mcp:authorize started it
+   * (desktop-only push; never to another window, the bus or a socket). Throws when that window is gone, which stops
+   * the sign-in. Absent = the desktop cannot show a code and device sign-ins are refused.
+   */
+  deviceSignIn?(senderId: number, update: McpDeviceSignInUpdate): void
 }
 
 /** host.status / host.stop, served by whoever owns the host lifecycle (bootstrap). */

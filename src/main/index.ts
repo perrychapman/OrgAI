@@ -501,6 +501,13 @@ app.whenReady().then(async () => {
       navigate: (event) => navigateSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes, QUIET)(event),
       // outputs:delete moves the file to the OS trash (the service deletes for good when this is missing or throws).
       trashItem: (p) => shell.trashItem(p),
+      // A device sign-in's code: only to the window that started it (its webContents id). A window that is gone throws,
+      // which stops that sign-in.
+      deviceSignIn: (senderId, update) => {
+        const target = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === senderId)
+        if (!target || target.webContents.isDestroyed()) throw new Error('The window that started the sign-in is gone.')
+        target.webContents.send(IPC.mcpDeviceSignIn, update)
+      },
       teamFilesChanged: (status) => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(TEAM_FILES_IPC.teamFilesChanged, status)

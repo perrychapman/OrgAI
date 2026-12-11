@@ -37,6 +37,7 @@ import { ScheduleStore } from '../schedules/store'
 import { TodoService, type TodoCaller } from '../todos/service'
 import { TodoStore } from '../todos/store'
 import type { TodoScope } from '../../shared/types'
+import { enableMockGitHubDeviceSignIn } from '../../shared/connectors'
 import { ClaudeAdapter } from '../runtime/claude'
 import { sweepStaleSkillDirs } from '../runtime/claudeSkills'
 import { CodexAdapter } from '../runtime/codex'
@@ -285,6 +286,10 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   const platform = opts.platform ?? process.platform
   const processEnv = opts.processEnv ?? process.env
   const mockAdapter = opts.mock
+  // Token-free e2e of "Sign in with GitHub" before OrgAI's GitHub app exists: ORGAI_MOCK=1 plus ORGAI_MOCK_DEVICE_SIGNIN
+  // gives this process's catalog the sign-in variants with a stand-in client id (never sent anywhere: McpService
+  // refuses it outside mock mode). Never in a normal launch.
+  if (mockAdapter && processEnv.ORGAI_MOCK_DEVICE_SIGNIN) enableMockGitHubDeviceSignIn()
   const openExternal = async (url: string): Promise<void> => {
     await opts.openExternal(url)
   }
@@ -363,6 +368,8 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     openExternal,
     // ORGAI_MOCK=1 only: connector entries authorize and test without network (walkthroughs, e2e).
     mock: mockAdapter,
+    // ORGAI_MOCK=1 only: the outcomes of mock device sign-ins (McpService.mockDeviceOutcome); ignored otherwise.
+    ...(mockAdapter && processEnv.ORGAI_MOCK_DEVICE_SIGNIN ? { mockDeviceSignIn: processEnv.ORGAI_MOCK_DEVICE_SIGNIN } : {}),
     onLibraryChanged: (entries) => events.emit(IPC.mcpLibraryChanged, entries),
     // Library changes that save a project (unlink on remove, promote) reach every client like a run's project update.
     onProjectChanged: emitProject,

@@ -79,8 +79,10 @@ describe('HostEventBus', () => {
 
 describe('HOST_PUSH_CHANNELS', () => {
   it('plus the five window-targeted channels equals every push channel', () => {
-    expect(new Set([...HOST_PUSH_CHANNELS, IPC.appFocusRun, IPC.menuAction, IPC.projectsCloneProgress, TEAM_FILES_IPC.teamFilesChanged, IPC.appNavigate, SCHEDULES_IPC.schedulesChanged, UPDATES_IPC.updatesChanged, TODOS_IPC.todosChanged])).toEqual(new Set(PUSH_CHANNELS))
+    expect(new Set([...HOST_PUSH_CHANNELS, IPC.appFocusRun, IPC.menuAction, IPC.projectsCloneProgress, IPC.mcpDeviceSignIn, TEAM_FILES_IPC.teamFilesChanged, IPC.appNavigate, SCHEDULES_IPC.schedulesChanged, UPDATES_IPC.updatesChanged, TODOS_IPC.todosChanged])).toEqual(new Set(PUSH_CHANNELS))
     expect(HOST_PUSH_CHANNELS).toHaveLength(9)
+    // A device sign-in's code goes to the window that started it, never on the bus.
+    expect(HOST_PUSH_CHANNELS).not.toContain(IPC.mcpDeviceSignIn)
     expect(HOST_PUSH_CHANNELS).not.toContain(IPC.appFocusRun)
     expect(HOST_PUSH_CHANNELS).not.toContain(IPC.menuAction)
     expect(HOST_PUSH_CHANNELS).not.toContain(IPC.projectsCloneProgress)

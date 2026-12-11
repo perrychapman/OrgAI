@@ -25,10 +25,11 @@ import type { McpInstallRequest, McpLibraryEntry, Project, Proposal, SecretStatu
 import { proposalTypedSlots } from '../mcp/proposalSecrets'
 
 /**
- * How an mcp:authorize target signs in: 'oauth' (discovery / DCR), 'oauthClient' (the user's own client), 'token' and
- * 'none' (connectors that never take an OAuth client secret), 'stdio' (no OAuth at all). Undefined: no such target.
+ * How an mcp:authorize target signs in: 'oauth' (discovery / DCR), 'oauthClient' (the user's own client), 'token',
+ * 'none' and 'oauthDevice' (connectors that never take an OAuth client secret; a device sign-in refuses one), 'stdio'
+ * (no OAuth at all). Undefined: no such target.
  */
-export type AuthorizeTargetKind = 'oauth' | 'oauthClient' | 'token' | 'none' | 'stdio'
+export type AuthorizeTargetKind = 'oauth' | 'oauthClient' | 'oauthDevice' | 'token' | 'none' | 'stdio'
 
 /** Read-only host state a predicate may look at (never a secret value). */
 export interface StoresSecretHostView {
