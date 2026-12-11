@@ -594,9 +594,12 @@ async function sectionFirstConnection(page, shot) {
   await add.locator('[data-testid=add-service-option][data-connector=github]').click()
   const dlg = page.locator('[data-testid=connector-dialog]')
   await dlg.waitFor({ timeout: 10_000 })
-  // Walk 4 S2: the token dialog opens on its token field, not on Close dialog.
+  // GitHub opens on "Sign in with GitHub" (Walk 4 S2 now: focus lands on its primary button, not on Close dialog);
+  // this walk takes the token route (Paste a token, read-only).
   await sleep(200)
-  check(await dlg.getByLabel('Personal access token', { exact: true }).evaluate((el) => el === document.activeElement), 'the token dialog focuses the token field')
+  check(await dlg.locator('[data-testid=connector-connect]').evaluate((el) => el === document.activeElement), 'the GitHub dialog focuses its sign-in button')
+  await dlg.locator('[data-testid=connector-variant][data-variant=readonly] input').check()
+  check(await dlg.getByLabel('Personal access token', { exact: true }).isVisible(), 'picking the token choice shows the token field')
   await dlg.getByLabel('Personal access token', { exact: true }).fill('ghp_e2e_fake_token')
   await shot('first-connection-token')
   await dlg.locator('[data-testid=connector-connect]').click()
@@ -660,6 +663,7 @@ async function sectionFirstConnection(page, shot) {
   await add2.locator('[data-testid=add-service-option][data-connector=github]').click()
   const dlg2 = page.locator('[data-testid=connector-dialog]')
   await dlg2.waitFor({ timeout: 10_000 })
+  await dlg2.locator('[data-testid=connector-variant][data-variant=readonly] input').check()
   await dlg2.getByLabel('Personal access token', { exact: true }).fill('ghp_e2e_fake_token_2')
   await dlg2.locator('[data-testid=connector-connect]').click()
   await page.waitForFunction(

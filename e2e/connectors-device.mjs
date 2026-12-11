@@ -8,7 +8,7 @@
 // gallery tile back to "Sign in" (nothing half-added). The token fallback (no stale error, "Add token", why line,
 // enabled once a token is typed), Cancel and Escape while pending (no stale code), then success: who and what access at
 // the top in view at both sizes, Sign out wording and focus on the primary button after the confirm, and signing in again.
-// The launch without the variable (no sign-in variant listed, no headings) is in e2e/connectors.mjs, which runs without it.
+// The launch without the variable (sign-in listed first, token and own-app choices still there) is in e2e/connectors.mjs.
 import { check, finish, launch, openAppSettings, setThemeAndWait, setWindowSize, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'

@@ -313,7 +313,8 @@ describe('connectorEase', () => {
   it('catalog examples', () => {
     expect(connectorEase(connectorById('deepwiki')!)).toBe('none')
     expect(connectorEase(connectorById('linear')!)).toBe('signIn')
-    expect(connectorEase(connectorById('github')!)).toBe('token')
+    expect(connectorEase(connectorById('github')!)).toBe('signIn')
+    expect(connectorEase(githubConnector(''))).toBe('token')
     expect(connectorEase(connectorById('gmail')!)).toBe('ownApp')
   })
 })
@@ -321,19 +322,24 @@ describe('connectorEase', () => {
 describe('GitHub sign-in (githubConnector)', () => {
   const ids = (d: ConnectorDef): string[] => d.variants.map((v) => v.id)
 
-  it('ships with no client id, so the catalog offers no sign-in and keeps the token default', () => {
-    expect(GITHUB_DEVICE_CLIENT_ID).toBe('')
+  it('ships with a usable client id, so the catalog lists sign-in first and defaults to read-only sign-in', () => {
+    expect(isUsableClientId(GITHUB_DEVICE_CLIENT_ID)).toBe(true)
+    expect(GITHUB_DEVICE_CLIENT_ID).toBe('Ov23liYXrY9NcA78izyr')
     const gh = connectorById('github')!
-    expect(ids(gh)).toEqual(['readonly', 'full', 'app-readonly', 'app-full'])
-    expect(gh.defaultVariant).toBe('readonly')
-    expect(gh.variants.some((v) => v.auth.kind === 'oauthDevice')).toBe(false)
-    expect(JSON.stringify(gh)).not.toContain('Sign in with GitHub')
-    expect(JSON.stringify(CONNECTORS)).not.toContain('oauthDevice')
+    expect(ids(gh)).toEqual(['signin-readonly', 'signin-full', 'readonly', 'full', 'app-readonly', 'app-full'])
+    expect(gh.defaultVariant).toBe('signin-readonly')
+    expect(connectorEase(gh)).toBe('signIn')
+    expect(gh).toEqual(githubConnector(GITHUB_DEVICE_CLIENT_ID))
   })
 
-  it('an empty or unusable id gives the same entry as the catalog', () => {
-    for (const id of ['', ' ', 'has space', 'x'.repeat(129), 'a/b', 'line\nbreak']) {
-      expect(githubConnector(id), JSON.stringify(id)).toEqual(connectorById('github'))
+  it('an empty or unusable id gives the token-only entry (token default, no sign-in)', () => {
+    const none = githubConnector('')
+    expect(ids(none)).toEqual(['readonly', 'full', 'app-readonly', 'app-full'])
+    expect(none.defaultVariant).toBe('readonly')
+    expect(none.variants.some((v) => v.auth.kind === 'oauthDevice')).toBe(false)
+    expect(JSON.stringify(none)).not.toContain('Sign in with GitHub')
+    for (const id of [' ', 'has space', 'x'.repeat(129), 'a/b', 'line\nbreak']) {
+      expect(githubConnector(id), JSON.stringify(id)).toEqual(none)
     }
   })
 

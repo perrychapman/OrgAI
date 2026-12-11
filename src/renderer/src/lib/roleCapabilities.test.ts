@@ -191,8 +191,9 @@ describe('serverReadOnly', () => {
     expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'readonly' })).toBe(true)
     expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'full' })).toBe(false)
     expect(serverReadOnly({ connectorId: 'github' })).toBe(true)
-    // Main's catalog may list variants this bundle lacks (the mock GitHub sign-in): never borrow another's access.
-    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'signin-full' })).toBeNull()
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'signin-full' })).toBe(false)
+    // A variant this catalog does not know: never borrow another's access.
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeNull()
     expect(serverReadOnly({})).toBeNull()
   })
 })

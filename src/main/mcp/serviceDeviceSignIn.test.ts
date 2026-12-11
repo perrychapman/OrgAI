@@ -272,6 +272,21 @@ describe('device sign-in through McpService.authorize', () => {
     expect(gh.calls).toEqual([])
   })
 
+  it('mock service with the real client id in the catalog and no outcome variable: success, no request, no browser', async () => {
+    const gh = github([{ access_token: TOKEN }])
+    const svc = build({ fetch: gh.fetch, mock: true })
+    const id = addGitHub(svc)
+    const shown: McpDeviceSignInUpdate[] = []
+    const s = await svc.authorize({ libraryId: id }, { onDeviceCode: (u) => shown.push(u) })
+    expect(s.state).toBe('authorized')
+    expect(gh.fetch).not.toHaveBeenCalled()
+    expect(gh.calls).toEqual([])
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(shown).toHaveLength(1)
+    expect(shown[0].userCode).toBe(MOCK_DEVICE_USER_CODE)
+    expect(secrets.get(mcpLibraryOAuthKey(id, 'accessToken'))).toBe(MOCK_CONNECTOR_TOKEN)
+  })
+
   it('sign-out forgets the token and disconnects, like the other OAuth entries; sign-in again works', async () => {
     const svc = build({ fetch: github([{ access_token: TOKEN }]).fetch })
     const id = addGitHub(svc)

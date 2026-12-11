@@ -8,7 +8,8 @@ import * as fs from 'node:fs'
 import { TMP, check, cleanup, createProject, finish, launch, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, teamPanelTab, sleep } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
-// The launch without the mock device sign-in: GitHub must list no "Sign in with GitHub" variant (connectors-device.mjs has the other).
+// The launch without the mock outcome list: GitHub lists "Sign in with GitHub" first (the shipped client id) and the mock
+// sign-in answers success without any network (connectors-device.mjs sets the outcome list).
 delete process.env.ORGAI_MOCK_DEVICE_SIGNIN
 const NAME = 'E2E connectors (orgai test)'
 const REDIRECT = 'http://127.0.0.1:38917/callback'
@@ -99,7 +100,10 @@ try {
     check(grp.group === 'ownApp' && /Needs your own app/.test(grp.title) && grp.badge === 0, 'Gmail sits under "Needs your own app" without repeating it as a tile badge', JSON.stringify(grp))
   }
   if ((await tile('deepwiki').count()) === 1) check((await easeText('deepwiki')) === 'No sign-in needed', 'DeepWiki shows "No sign-in needed"')
-  check((await tile('github').locator('[data-testid=connector-action]').textContent())?.trim() === 'Add token', 'token tiles say "Add token"')
+  check((await tile('github').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'GitHub (sign-in default, token and own-app still offered inside) says "Sign in"')
+  check((await tile('github').getAttribute('data-ease')) === 'signIn', 'GitHub is an easy sign-in tile')
+  const tokenTile = page.locator('[data-testid=connector-tile][data-ease=token]').first()
+  if ((await tokenTile.count()) === 1) check((await tokenTile.locator('[data-testid=connector-action]').textContent())?.trim() === 'Add token', 'token tiles say "Add token"')
   check((await tile('notion').locator('[data-testid=connector-action]').textContent())?.trim() === 'Sign in', 'one-click tiles say "Sign in"')
   const eases = await page.locator('[data-testid=connector-tile]').evaluateAll((els) => els.map((e) => e.getAttribute('data-ease')))
   const rankOf = (e) => (e === 'none' || e === 'signIn' ? 0 : e === 'token' ? 1 : 2)
@@ -187,14 +191,20 @@ try {
   // ---- token kind: GitHub ----
   await openDialog('github')
   const ghIds = await dialog().locator('[data-testid=connector-variant]').evaluateAll((els) => els.map((e) => e.getAttribute('data-variant')))
-  check(ghIds.length > 0 && !ghIds.some((id) => id?.startsWith('signin')) && !/Sign in with GitHub/.test((await dialog().textContent()) ?? ''), 'without a client id no "Sign in with GitHub" variant is listed', ghIds.join(','))
-  check((await dialog().locator('[data-testid=connector-variant-group]').count()) === 0 && (await dialog().locator('[data-testid=connector-variant-detail]').count()) === 0, 'without a sign-in variant the choices are not grouped and the dialog is as before')
+  check(JSON.stringify(ghIds) === JSON.stringify(['signin-readonly', 'signin-full', 'readonly', 'full', 'app-readonly', 'app-full']), 'the shipped catalog lists Sign in with GitHub first, then the token and own-app choices', ghIds.join(','))
+  const ghHeadings = await dialog().locator('[data-testid=connector-variant-group] h3').allTextContents()
+  check(JSON.stringify(ghHeadings) === JSON.stringify(['Sign in with GitHub', 'Paste a token', 'Use your own GitHub app']), 'the choices sit under three plain headings', JSON.stringify(ghHeadings))
   const gh = dialog().locator('[data-testid=connector-connect]')
+  const ghVariant = (v) => dialog().locator(`[data-testid=connector-variant][data-variant=${v}] input`)
+  check(await ghVariant('signin-readonly').isChecked(), 'GitHub: the read-only sign-in is preselected')
+  check((await gh.textContent())?.trim() === 'Sign in with GitHub' && (await dialog().getByLabel('Personal access token', { exact: true }).count()) === 0, 'GitHub: the default is the sign-in, with no token field')
+  // The token route still works end to end: pick the token choice, then the same steps as before.
+  await ghVariant('readonly').check()
+  check(await ghVariant('readonly').isChecked(), 'GitHub: the token choice can be picked')
   check(await gh.isDisabled(), 'GitHub: Connect is disabled without a token')
   check((await dialog().locator('[data-testid=connector-missing]').textContent())?.trim() === 'Add the Personal access token to continue.', 'GitHub: the missing sentence names the token')
   await dialog().getByLabel('Personal access token', { exact: true }).fill('ghp_e2e_fake_token')
   check(!(await gh.isDisabled()), 'GitHub: Connect enabled once a token is entered')
-  const ghVariant = (v) => dialog().locator(`[data-testid=connector-variant][data-variant=${v}] input`)
   await ghVariant('full').check()
   check(await ghVariant('full').isChecked(), 'GitHub: Full access can be picked before connecting')
   check(await gh.isDisabled(), 'GitHub: changing the access level clears the typed token')

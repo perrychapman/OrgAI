@@ -87,7 +87,9 @@ describe('oauthPresetFor', () => {
 
   it('DCR connectors keep the plain flow (no fixed port); token connectors, unknown ids and plain entries get none', () => {
     expect(oauthPresetFor({ connectorId: 'notion' })).toEqual({})
-    expect(oauthPresetFor({ connectorId: 'github' })).toBeUndefined()
+    expect(oauthPresetFor({ connectorId: 'github', connectorVariant: 'readonly' })).toBeUndefined()
+    // The default GitHub variant is now the sign-in one, which carries the replaced endpoints like the own-app variants.
+    expect(oauthPresetFor({ connectorId: 'github' })).toMatchObject({ endpointsMode: 'replace', issuer: 'https://github.com/login/oauth' })
     expect(oauthPresetFor({ connectorId: 'stripe', connectorVariant: 'key' })).toBeUndefined()
     expect(oauthPresetFor({ connectorId: 'nope' })).toBeUndefined()
     expect(oauthPresetFor({})).toBeUndefined()
@@ -95,7 +97,7 @@ describe('oauthPresetFor', () => {
 })
 
 describe('tokenHeaderValue', () => {
-  const auth = connectorVariant(connectorById('github')!).auth as Extract<ConnectorAuth, { kind: 'token' }>
+  const auth = connectorVariant(connectorById('github')!, 'readonly').auth as Extract<ConnectorAuth, { kind: 'token' }>
   it('adds the prefix once, trims, refuses multi-line and empty values', () => {
     expect(tokenHeaderValue(auth, '  ghp_abc  ')).toBe('Bearer ghp_abc')
     expect(tokenHeaderValue(auth, 'bearer ghp_abc')).toBe('Bearer ghp_abc')
@@ -118,7 +120,7 @@ describe('connectorState and the mock test', () => {
   const gmail = connectorById('gmail')!
   const gv = connectorVariant(gmail)
   const github = connectorById('github')!
-  const hv = connectorVariant(github)
+  const hv = connectorVariant(github, 'readonly')
 
   it('maps auth and secrets to a card state', () => {
     expect(connectorState(gv, undefined)).toBe('available')
