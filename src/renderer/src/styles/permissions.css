@@ -193,6 +193,18 @@
     overflow: hidden;
   }
 }
+/* A folder offer is longer than the one-line glance: in the compact collapsed card its body stays the scroller (never
+   visible overflow cut by the card under the footer) and its sentence is shown whole, not clamped. */
+.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer),
+.decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer) {
+  overflow: auto;
+  max-height: min(30cqh, 200px);
+}
+.frame-tray[data-compact='true'] .decision-card.kind-permission .perm-folder-offer .perm-effect-text,
+.decision-card.kind-permission .perm-folder-offer .perm-effect-text {
+  display: block;
+  overflow: visible;
+}
 
 /* ---------- Settings: permission mode, allowed folders, saved rules ---------- */
 
@@ -469,6 +481,10 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--surface-1);
+}
+/* The 260px basis of .perm-effect-text is for the row; in this column it would become a height. */
+.perm-folder-offer .perm-effect-text {
+  flex: none;
 }
 .perm-folder-offer-head {
   margin: 0;
