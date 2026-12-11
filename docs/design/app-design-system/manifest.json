@@ -1,0 +1,868 @@
+[
+ {
+  "board": "System",
+  "title": "System: frame, figures, charts",
+  "group": "system",
+  "width": 1320,
+  "height": 1302,
+  "kind": "static",
+  "main": "reference/System.html",
+  "screens": [
+   "screens/System.dark.jpg",
+   "screens/System.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Motion",
+  "title": "Motion · System (plays)",
+  "group": "motion",
+  "width": 1440,
+  "height": 1599,
+  "kind": "scripted",
+  "main": "reference/Motion.html",
+  "screens": [
+   "screens/Motion.dark.jpg",
+   "screens/Motion.light.jpg",
+   "screens/Motion.b.dark.jpg"
+  ],
+  "states": [
+   "b"
+  ],
+  "mainState": "a"
+ },
+ {
+  "board": "MotionMap",
+  "title": "Motion · By page",
+  "group": "motion",
+  "width": 1920,
+  "height": 2842,
+  "kind": "static",
+  "main": "reference/MotionMap.html",
+  "screens": [
+   "screens/MotionMap.dark.jpg",
+   "screens/MotionMap.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Main",
+  "title": "Home",
+  "group": "dash",
+  "width": 1440,
+  "height": 1398,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/Main.html",
+  "screens": [
+   "screens/Main.dark.jpg",
+   "screens/Main.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Usage",
+  "title": "Usage",
+  "group": "dash",
+  "width": 1440,
+  "height": 1598,
+  "kind": "scripted",
+  "main": "reference/Usage.html",
+  "screens": [
+   "screens/Usage.dark.jpg",
+   "screens/Usage.light.jpg",
+   "screens/Usage.pt.dark.jpg",
+   "screens/Usage.p7.dark.jpg",
+   "screens/Usage.pl.dark.jpg",
+   "screens/Usage.mid.dark.jpg"
+  ],
+  "states": [
+   "pt",
+   "p7",
+   "pl",
+   "mid"
+  ],
+  "mainState": "pm"
+ },
+ {
+  "board": "Project",
+  "title": "Project home (code)",
+  "group": "dash",
+  "width": 1440,
+  "height": 1086,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/Project.html",
+  "screens": [
+   "screens/Project.dark.jpg",
+   "screens/Project.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Engagement",
+  "title": "Project home (engagement)",
+  "group": "dash",
+  "width": 1440,
+  "height": 1124,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/Engagement.html",
+  "screens": [
+   "screens/Engagement.dark.jpg",
+   "screens/Engagement.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Trends",
+  "title": "History · Trends",
+  "group": "dash",
+  "width": 1440,
+  "height": 845,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/Trends.html",
+  "screens": [
+   "screens/Trends.dark.jpg",
+   "screens/Trends.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Inbox",
+  "title": "Needs you",
+  "group": "side",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/Inbox.html",
+  "screens": [
+   "screens/Inbox.dark.jpg",
+   "screens/Inbox.light.jpg",
+   "screens/Inbox.m2.dark.jpg",
+   "screens/Inbox.m4.dark.jpg",
+   "screens/Inbox.toread.dark.jpg",
+   "screens/Inbox.filter.dark.jpg"
+  ],
+  "states": [
+   "m2",
+   "m4",
+   "toread",
+   "filter"
+  ],
+  "mainState": "m1"
+ },
+ {
+  "board": "Chat",
+  "title": "Chat",
+  "group": "side",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/Chat.html",
+  "screens": [
+   "screens/Chat.dark.jpg",
+   "screens/Chat.light.jpg",
+   "screens/Chat.menu.dark.jpg",
+   "screens/Chat.typing.dark.jpg",
+   "screens/Chat.tools.dark.jpg",
+   "screens/Chat.stream.dark.jpg",
+   "screens/Chat.done.dark.jpg",
+   "screens/Chat.back.dark.jpg",
+   "screens/Chat.old.dark.jpg"
+  ],
+  "states": [
+   "menu",
+   "typing",
+   "tools",
+   "stream",
+   "done",
+   "back",
+   "old"
+  ],
+  "mainState": "home"
+ },
+ {
+  "board": "ToolsHelper",
+  "title": "Tools helper",
+  "group": "side",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/ToolsHelper.html",
+  "screens": [
+   "screens/ToolsHelper.dark.jpg",
+   "screens/ToolsHelper.light.jpg",
+   "screens/ToolsHelper.menu.dark.jpg",
+   "screens/ToolsHelper.typing.dark.jpg",
+   "screens/ToolsHelper.tools.dark.jpg",
+   "screens/ToolsHelper.stream.dark.jpg",
+   "screens/ToolsHelper.done.dark.jpg",
+   "screens/ToolsHelper.back.dark.jpg",
+   "screens/ToolsHelper.old.dark.jpg"
+  ],
+  "states": [
+   "menu",
+   "typing",
+   "tools",
+   "stream",
+   "done",
+   "back",
+   "old"
+  ],
+  "mainState": "home"
+ },
+ {
+  "board": "SkillsHelper",
+  "title": "Skills helper",
+  "group": "side",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/SkillsHelper.html",
+  "screens": [
+   "screens/SkillsHelper.dark.jpg",
+   "screens/SkillsHelper.light.jpg",
+   "screens/SkillsHelper.menu.dark.jpg",
+   "screens/SkillsHelper.typing.dark.jpg",
+   "screens/SkillsHelper.tools.dark.jpg",
+   "screens/SkillsHelper.stream.dark.jpg",
+   "screens/SkillsHelper.done.dark.jpg",
+   "screens/SkillsHelper.back.dark.jpg",
+   "screens/SkillsHelper.old.dark.jpg"
+  ],
+  "states": [
+   "menu",
+   "typing",
+   "tools",
+   "stream",
+   "done",
+   "back",
+   "old"
+  ],
+  "mainState": "home"
+ },
+ {
+  "board": "Schedules",
+  "title": "Schedules",
+  "group": "side",
+  "width": 1440,
+  "height": 1142,
+  "kind": "scripted",
+  "main": "reference/Schedules.html",
+  "screens": [
+   "screens/Schedules.dark.jpg",
+   "screens/Schedules.light.jpg",
+   "screens/Schedules.drafting.dark.jpg",
+   "screens/Schedules.drafted.dark.jpg",
+   "screens/Schedules.lib.dark.jpg",
+   "screens/Schedules.created.dark.jpg"
+  ],
+  "states": [
+   "drafting",
+   "drafted",
+   "lib",
+   "created"
+  ],
+  "mainState": "idle"
+ },
+ {
+  "board": "NewProject",
+  "title": "New project dialog",
+  "group": "side",
+  "width": 760,
+  "height": 693,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/NewProject.html",
+  "screens": [
+   "screens/NewProject.dark.jpg",
+   "screens/NewProject.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SidebarDrag",
+  "title": "Sidebar · groups and drag to reorder",
+  "group": "side",
+  "width": 860,
+  "height": 600,
+  "kind": "static",
+  "main": "reference/SidebarDrag.html",
+  "screens": [
+   "screens/SidebarDrag.dark.jpg",
+   "screens/SidebarDrag.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "NewRun",
+  "title": "New run",
+  "group": "tabs",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/NewRun.html",
+  "screens": [
+   "screens/NewRun.dark.jpg",
+   "screens/NewRun.light.jpg",
+   "screens/NewRun.ask.dark.jpg",
+   "screens/NewRun.limit.dark.jpg"
+  ],
+  "states": [
+   "ask",
+   "limit"
+  ],
+  "mainState": "model"
+ },
+ {
+  "board": "History",
+  "title": "History · Runs",
+  "group": "tabs",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/History.html",
+  "screens": [
+   "screens/History.dark.jpg",
+   "screens/History.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Files",
+  "title": "Files",
+  "group": "tabs",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/Files.html",
+  "screens": [
+   "screens/Files.dark.jpg",
+   "screens/Files.light.jpg",
+   "screens/Files.d1.dark.jpg",
+   "screens/Files.s1.dark.jpg",
+   "screens/Files.c1.dark.jpg",
+   "screens/Files.i1.dark.jpg",
+   "screens/Files.j1.dark.jpg"
+  ],
+  "states": [
+   "d1",
+   "s1",
+   "c1",
+   "i1",
+   "j1"
+  ],
+  "mainState": "m1"
+ },
+ {
+  "board": "Knowledge",
+  "title": "Knowledge · List",
+  "group": "tabs",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/Knowledge.html",
+  "screens": [
+   "screens/Knowledge.dark.jpg",
+   "screens/Knowledge.light.jpg",
+   "screens/Knowledge.list-org.dark.jpg"
+  ],
+  "states": [
+   "list-org"
+  ],
+  "mainState": "list"
+ },
+ {
+  "board": "KnowledgeGraph",
+  "title": "Knowledge · Graph",
+  "group": "tabs",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/KnowledgeGraph.html",
+  "screens": [
+   "screens/KnowledgeGraph.dark.jpg",
+   "screens/KnowledgeGraph.light.jpg",
+   "screens/KnowledgeGraph.graph-org.dark.jpg"
+  ],
+  "states": [
+   "graph-org"
+  ],
+  "mainState": "graph"
+ },
+ {
+  "board": "Todos",
+  "title": "To-dos",
+  "group": "tabs",
+  "width": 1440,
+  "height": 940,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/Todos.html",
+  "screens": [
+   "screens/Todos.dark.jpg",
+   "screens/Todos.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Team",
+  "title": "Team",
+  "group": "tabs",
+  "width": 1440,
+  "height": 1000,
+  "kind": "scripted",
+  "main": "reference/Team.html",
+  "screens": [
+   "screens/Team.dark.jpg",
+   "screens/Team.light.jpg",
+   "screens/Team.tab-model.dark.jpg",
+   "screens/Team.tab-access.dark.jpg",
+   "screens/Team.tab-team.dark.jpg"
+  ],
+  "states": [
+   "tab-model",
+   "tab-access",
+   "tab-team"
+  ],
+  "mainState": "closed"
+ },
+ {
+  "board": "TeamAssistant",
+  "title": "Team · Assistant suggestions (pop-up)",
+  "group": "tabs",
+  "width": 1440,
+  "height": 1000,
+  "kind": "scripted",
+  "main": "reference/TeamAssistant.html",
+  "screens": [
+   "screens/TeamAssistant.dark.jpg",
+   "screens/TeamAssistant.light.jpg",
+   "screens/TeamAssistant.results.dark.jpg",
+   "screens/TeamAssistant.applied.dark.jpg"
+  ],
+  "states": [
+   "results",
+   "applied"
+  ],
+  "mainState": "working"
+ },
+ {
+  "board": "TeamRole",
+  "title": "Team · Role panel (all controls)",
+  "group": "tabs",
+  "width": 1440,
+  "height": 1715,
+  "kind": "static",
+  "main": "reference/TeamRole.html",
+  "screens": [
+   "screens/TeamRole.dark.jpg",
+   "screens/TeamRole.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "TeamCatalog",
+  "title": "Team · Catalog panel (all controls)",
+  "group": "tabs",
+  "width": 1440,
+  "height": 798,
+  "kind": "static",
+  "main": "reference/TeamCatalog.html",
+  "screens": [
+   "screens/TeamCatalog.dark.jpg",
+   "screens/TeamCatalog.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "TeamMenus",
+  "title": "Team · menus and dialogs",
+  "group": "tabs",
+  "width": 1440,
+  "height": 1414,
+  "kind": "static",
+  "main": "reference/TeamMenus.html",
+  "screens": [
+   "screens/TeamMenus.dark.jpg",
+   "screens/TeamMenus.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "Live",
+  "title": "Live · Conversation (plays)",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "scripted",
+  "main": "reference/Live.html",
+  "screens": [
+   "screens/Live.dark.jpg",
+   "screens/Live.light.jpg",
+   "screens/Live.t6.dark.jpg",
+   "screens/Live.t10.dark.jpg",
+   "screens/Live.t13.dark.jpg",
+   "screens/Live.t20.dark.jpg",
+   "screens/Live.t25.dark.jpg",
+   "screens/Live.t30.dark.jpg"
+  ],
+  "states": [
+   "t6",
+   "t10",
+   "t13",
+   "t20",
+   "t25",
+   "t30"
+  ],
+  "mainState": "t2"
+ },
+ {
+  "board": "RunAgents",
+  "title": "Live · Agents",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunAgents.html",
+  "screens": [
+   "screens/RunAgents.dark.jpg",
+   "screens/RunAgents.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunPlan",
+  "title": "Live · Plan",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunPlan.html",
+  "screens": [
+   "screens/RunPlan.dark.jpg",
+   "screens/RunPlan.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunUsage",
+  "title": "Live · Usage",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunUsage.html",
+  "screens": [
+   "screens/RunUsage.dark.jpg",
+   "screens/RunUsage.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunFiles",
+  "title": "Live · Files",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunFiles.html",
+  "screens": [
+   "screens/RunFiles.dark.jpg",
+   "screens/RunFiles.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunKnowledge",
+  "title": "Live · Knowledge",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunKnowledge.html",
+  "screens": [
+   "screens/RunKnowledge.dark.jpg",
+   "screens/RunKnowledge.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunLogs",
+  "title": "Live · Logs",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/RunLogs.html",
+  "screens": [
+   "screens/RunLogs.dark.jpg",
+   "screens/RunLogs.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "LiveVolume",
+  "title": "Live · Many agents (plays)",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "scripted",
+  "main": "reference/LiveVolume.html",
+  "screens": [
+   "screens/LiveVolume.dark.jpg",
+   "screens/LiveVolume.light.jpg",
+   "screens/LiveVolume.t3.dark.jpg",
+   "screens/LiveVolume.t8.dark.jpg",
+   "screens/LiveVolume.t14.dark.jpg",
+   "screens/LiveVolume.t19.dark.jpg",
+   "screens/LiveVolume.t22.dark.jpg",
+   "screens/LiveVolume.t30.dark.jpg",
+   "screens/LiveVolume.t42.dark.jpg"
+  ],
+  "states": [
+   "t3",
+   "t8",
+   "t14",
+   "t19",
+   "t22",
+   "t30",
+   "t42"
+  ],
+  "mainState": "t1"
+ },
+ {
+  "board": "SetGeneral",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 1055,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetGeneral.html",
+  "screens": [
+   "screens/SetGeneral.dark.jpg",
+   "screens/SetGeneral.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetAppearance",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 1034,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetAppearance.html",
+  "screens": [
+   "screens/SetAppearance.dark.jpg",
+   "screens/SetAppearance.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetProviders",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetProviders.html",
+  "screens": [
+   "screens/SetProviders.dark.jpg",
+   "screens/SetProviders.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetProvidersClaude",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/SetProvidersClaude.html",
+  "screens": [
+   "screens/SetProvidersClaude.dark.jpg",
+   "screens/SetProvidersClaude.light.jpg",
+   "screens/SetProvidersClaude.key.dark.jpg"
+  ],
+  "states": [
+   "key"
+  ],
+  "mainState": "open"
+ },
+ {
+  "board": "SetProvidersOpenAI",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "scripted",
+  "main": "reference/SetProvidersOpenAI.html",
+  "screens": [
+   "screens/SetProvidersOpenAI.dark.jpg",
+   "screens/SetProvidersOpenAI.light.jpg",
+   "screens/SetProvidersOpenAI.device.dark.jpg"
+  ],
+  "states": [
+   "device"
+  ],
+  "mainState": "key"
+ },
+ {
+  "board": "SetProvidersProxy",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 940,
+  "kind": "scripted",
+  "main": "reference/SetProvidersProxy.html",
+  "screens": [
+   "screens/SetProvidersProxy.dark.jpg",
+   "screens/SetProvidersProxy.light.jpg",
+   "screens/SetProvidersProxy.ok.dark.jpg",
+   "screens/SetProvidersProxy.idle.dark.jpg"
+  ],
+  "states": [
+   "ok",
+   "idle"
+  ],
+  "mainState": "test"
+ },
+ {
+  "board": "SetTools",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetTools.html",
+  "screens": [
+   "screens/SetTools.dark.jpg",
+   "screens/SetTools.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetSkills",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetSkills.html",
+  "screens": [
+   "screens/SetSkills.dark.jpg",
+   "screens/SetSkills.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetTemplates",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetTemplates.html",
+  "screens": [
+   "screens/SetTemplates.dark.jpg",
+   "screens/SetTemplates.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "SetAbout",
+  "title": "Settings",
+  "group": "set",
+  "width": 1440,
+  "height": 840,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/SetAbout.html",
+  "screens": [
+   "screens/SetAbout.dark.jpg",
+   "screens/SetAbout.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsBasics",
+  "title": "Project settings · Basics",
+  "group": "pset",
+  "width": 1440,
+  "height": 876,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsBasics.html",
+  "screens": [
+   "screens/PsBasics.dark.jpg",
+   "screens/PsBasics.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsModels",
+  "title": "Project settings · Models",
+  "group": "pset",
+  "width": 1440,
+  "height": 1120,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsModels.html",
+  "screens": [
+   "screens/PsModels.dark.jpg",
+   "screens/PsModels.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsPermissions",
+  "title": "Project settings · Permissions",
+  "group": "pset",
+  "width": 1440,
+  "height": 1363,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsPermissions.html",
+  "screens": [
+   "screens/PsPermissions.dark.jpg",
+   "screens/PsPermissions.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsLimits",
+  "title": "Project settings · Spending limits",
+  "group": "pset",
+  "width": 1440,
+  "height": 850,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsLimits.html",
+  "screens": [
+   "screens/PsLimits.dark.jpg",
+   "screens/PsLimits.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsRuns",
+  "title": "Project settings · Runs",
+  "group": "pset",
+  "width": 1440,
+  "height": 1083,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsRuns.html",
+  "screens": [
+   "screens/PsRuns.dark.jpg",
+   "screens/PsRuns.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "PsBranches",
+  "title": "Project settings · Branches",
+  "group": "pset",
+  "width": 1440,
+  "height": 1204,
+  "kind": "static, with a motion loop on the canvas",
+  "main": "reference/PsBranches.html",
+  "screens": [
+   "screens/PsBranches.dark.jpg",
+   "screens/PsBranches.light.jpg"
+  ],
+  "states": []
+ }
+]
