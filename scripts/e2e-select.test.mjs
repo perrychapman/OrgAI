@@ -406,6 +406,15 @@ test('dropped and split narrow rules now fall through to full', () => {
   assert.ok(sel('src/main/runtime/codexBinary.ts').scripts.includes('connections'))
 })
 
+test('the rows and panel that mount the device sign-in control select connectors-device too', () => {
+  for (const f of ['McpLibrarySection.tsx', 'McpSection.tsx', 'TestResultPanel.tsx', 'McpAuth.tsx', 'DeviceSignIn.tsx']) {
+    const r = sel(`src/renderer/src/components/mcp/${f}`)
+    assert.equal(r.mode, 'selected', f)
+    assert.ok(r.scripts.includes('connectors-device') && r.scripts.includes('connectors'), f)
+  }
+  assert.ok(sel('src/renderer/src/components/ui/ExtLink.tsx').scripts.includes('connectors-device'))
+})
+
 test('no literal path in the table is shadowed by an earlier rule', () => {
   const isGlob = (p) => /[*{]/.test(p)
   for (const [i, rule] of RULES.entries()) {

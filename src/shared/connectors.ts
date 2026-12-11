@@ -189,8 +189,10 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
         {
           id: 'signin-readonly',
           label: 'Sign in with GitHub, read-only',
+          // The text after the line break is a detail line the connector dialog shows apart, in smaller type; the first
+          // paragraph is the plain-word sentence (no scope, header or header name in it).
           description:
-            'You type a short code on github.com; no app or token to create. GitHub is asked for the repo scope, which can also write; read-only is enforced by a header OrgAI sends (X-MCP-Readonly), which switches on only the read tools.',
+            'GitHub shows OrgAI asking for permission that includes writing, because it offers no read-only choice here. OrgAI limits this connection to reading and turns off the tools that write.\nDetails: the permission is GitHub\'s "repo" scope; the limit is a header OrgAI sends (X-MCP-Readonly) that switches on only the read tools.',
           transport: 'http',
           url: GITHUB_MCP_URL,
           headers: { 'X-MCP-Readonly': 'true' },
@@ -200,7 +202,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
         {
           id: 'signin-full',
           label: 'Sign in with GitHub, full access',
-          description: 'Read and write tools. You type a short code on github.com; your GitHub permissions still apply.',
+          description: 'Read and write tools; your GitHub permissions still apply.',
           transport: 'http',
           url: GITHUB_MCP_URL,
           readOnly: false,
@@ -270,7 +272,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
     setup: [
       ...(device
         ? [
-            'Sign in with GitHub: Connect, and OrgAI shows a short code and opens https://github.com/login/device. Type the code there and approve OrgAI.',
+            'Sign in with GitHub: OrgAI shows a short code and the page to type it on (https://github.com/login/device). Type the code there and approve OrgAI.',
             'Or use a personal access token, or your own GitHub app:'
           ]
         : []),

@@ -6,7 +6,8 @@ import { isVirtualProjectId } from '@shared/types'
 import { mcpServersForRole } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
-import { CATEGORY_LABELS, stateChip, tileAction } from '../../lib/connectors'
+import { CATEGORY_LABELS, hasSignInVariant, noteForUser, stateChip, tileAction } from '../../lib/connectors'
+import { savedFailureWords } from '../../lib/connectorFlow'
 import { DetailActions, DetailBack, DetailChips, DetailHeader, DetailList, DetailNote, revealAside, type GalleryTone } from '../settings/SettingsGallery'
 import { ConnectorLogo } from './ConnectorLogo'
 import { toolCapabilities, variantOf } from './toolCapabilities'
@@ -43,14 +44,18 @@ export function ConnectorDetail({ info, onOpen }: { info: ConnectorInfo; onOpen:
     return out
   }, [projects, libraryId])
 
+  // A service with a sign-in shows only the notes a user can act on (the maintainer caveats stay in the catalogue).
+  const notes = hasSignInVariant(def) ? noteForUser(def.notes, def.name, { strict: true }) : (def.notes ?? [])
+  const failureText = savedFailureWords(info.library?.auth, def.name) ?? info.library?.auth.error
   const scope = info.state === 'available' ? 'Not added' : caps.projects.length === 0 ? 'Added, no project uses it yet' : `Used in ${caps.projects.length} ${caps.projects.length === 1 ? 'project' : 'projects'}`
   const note =
     info.state === 'connected'
-      ? `${chip.label}. Roles that may use it act with this sign-in, with every tool the service offers that account.`
+      ? `${chip.label}. Roles that may use it act as this account and can use every tool the service offers.`
       : info.state === 'needsSetup'
         ? 'Added, but it is not signed in yet. Runs that need it cannot use it until you finish setup.'
         : info.state === 'error'
-          ? `The last sign-in failed${info.library?.auth.error ? `: ${info.library.auth.error.slice(0, 300)}` : '.'}`
+          ? // The same words as the connect dialog gives for this failure (a device sign-in's error code maps to one sentence).
+            `The last sign-in failed${failureText ? `: ${failureText.slice(0, 300)}` : '.'}`
           : def.description
 
   // Narrow windows stack this panel below the grid: a click on a tile (Enter and Space click too) brings it into view.
@@ -87,11 +92,11 @@ export function ConnectorDetail({ info, onOpen }: { info: ConnectorInfo; onOpen:
           {info.state === 'available' ? 'Starts as' : 'Set up as'} "{variant.label}". {def.variants.length - 1} other {def.variants.length === 2 ? 'option' : 'options'} in {action.label}.
         </p>
       )}
-      {def.notes && def.notes.length > 0 && (
+      {notes.length > 0 && (
         <details className="setting-row-more" data-testid="connector-detail-notes">
-          <summary>Good to know ({def.notes.length})</summary>
+          <summary>Good to know ({notes.length})</summary>
           <div className="setting-row-more-body">
-            <DetailList title="Notes from the preset" mark="plain" items={def.notes.map((t) => ({ text: t }))} />
+            <DetailList title="Notes from the preset" mark="plain" items={notes.map((t) => ({ text: t }))} />
           </div>
         </details>
       )}

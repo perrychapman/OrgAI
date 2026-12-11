@@ -8,17 +8,21 @@ import { Button } from '../ui/Button'
 import { Icon } from '../ui/Icon'
 import { AuthorizeControl } from './McpAuth'
 import { toolSummary } from '../connectors/toolCapabilities'
+import type { DevicePage } from '../../lib/connectorFlow'
 
 /** Inline, collapsible result of mcp.test, shown under the row. Takes focus only when `focusOnMount` is set. */
 export default function TestResultPanel({
   serverName,
   result,
   focusOnMount,
-  authorize
+  authorize,
+  devicePage
 }: {
   serverName: string
   result: McpTestResult
   focusOnMount?: boolean
+  /** The server came from a device sign-in variant: the page the code is typed on (`deviceHostOf` of its entry). */
+  devicePage?: DevicePage
   /** Where to authorize when the server answers with an OAuth challenge. */
   authorize?: { target: McpAuthTarget; auth: McpAuthStatus; onChanged: (status: McpAuthStatus) => void; onUseToken?: () => void }
 }): ReactElement {
@@ -77,7 +81,9 @@ export default function TestResultPanel({
           )
         ) : result.needsAuthorization && authorize ? (
           <Banner tone="warning" title="Needs authorization">
-            <p>{serverName} needs you to sign in before agents can use it. A browser window opens.</p>
+            <p>
+              {serverName} needs you to sign in before agents can use it. {devicePage ? `You type a short code on ${devicePage.host}.` : 'A browser window opens.'}
+            </p>
             <div className="mcp-authorize-bar">
               <AuthorizeControl
                 target={authorize.target}
@@ -85,6 +91,7 @@ export default function TestResultPanel({
                 serverName={serverName}
                 variant="primary"
                 onChanged={authorize.onChanged}
+                devicePage={devicePage}
               />
               {authorize.onUseToken && (
                 <Button size="sm" variant="ghost" onClick={authorize.onUseToken}>

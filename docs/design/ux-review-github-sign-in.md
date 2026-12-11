@@ -6,6 +6,28 @@ Spec compared with: the brief for this change (no separate design doc read). Sho
 
 Severity words used here: blocker / should fix / nice to have.
 
+## Status after the fix round (UI Engineer, 2026-12-11)
+
+Each finding below, with what was done. Evidence: `e2e/connectors-device.mjs` (mock outcomes
+`declined,expired,disabled,network,pending,pending,success`, bounding boxes at 1024x640 and 1600x1000, both themes),
+`e2e/connectors.mjs`, `connectorFlow.test.ts`, `connectors.test.ts`. Renderer facts: `docs/agent-notes/renderer.md`
+"Sign in with GitHub, renderer".
+
+| # | Finding | Status | What changed |
+| --- | --- | --- | --- |
+| 1 | Failure out of view at 1024x640 | fixed | The sentence and its action sit at the top of the body where the code step was; asserted by bounding box for declined, expired, disabled and network; focus lands on Try again, or on "Use a personal access token instead" when that is the way out. |
+| 2 | Token fallback dead end | fixed | Old error gone (a saved error counts only for the variant the entry was made with), button is "Add token" and enabled once a token is typed, one line above the field says why. |
+| 3 | "Remove service" / "Signs out" before connected; tile "Finish setup" / "Error" | fixed | Sign out and Remove show only when connected (never while waiting). A sign-in that ends without connecting removes the entry it created, so the tile stays "Sign in". No runtime change needed. A signed-out device entry has no Remove in the dialog (open, minor). |
+| 4 | Disconnect wording and lost focus | fixed | "Sign out" for signed-in entries ("Disconnect" kept for token entries), confirm "Sign out of GitHub?", focus on the primary button after it. |
+| 5 | Connected state buried | fixed | Who is signed in and "Read-only" / "Read and write" at the top, in view at both sizes, with Check connection; the locked access list is below. |
+| 6 | Read-only copy heavy and jargony | fixed | Plain main sentence (permission that includes writing; OrgAI limits it to reading), detail line names the "repo" scope and the X-MCP-Readonly header, no "enforced". The own-app card keeps its older wording (open). |
+| 7 | Six cards, own app unexplained | fixed | Three headings with one line each when a sign-in variant exists; unchanged flat list otherwise. No collapsing. The read / full choice is still one card each. |
+| 8 | Maintainer notes shown | fixed | The dialog and the Tools detail panel filter notes for a service with a sign-in variant (rule in `noteForUser`); catalogue notes unchanged. "Not yet tested with OrgAI" stays. |
+| 9 | Code step details | partly fixed | Added a polite "Code copied" / "Could not copy" status. The intro line, "After you enter it ..." and "Cancel stops waiting" lines were not added (nice to have, open). Expiry countdown not observed over time (open). |
+| 10 | Escape and focus | fixed | Escape and Cancel leave no tile state behind, and a reopen shows no error for a sign-in that never connected. |
+| 11 | Consistency | fixed | Failure wording is one map (`deviceFailure`) used by the dialog and, through `savedFailureWords`, the detail panel; the garbled connected sentence now reads "Roles that may use it act as this account and can use every tool the service offers." |
+| - | Not driven (screen reader speech, real GitHub, library "Authorize" control) | open | Still not driven; the control got code fixes (focus return, "Getting a sign-in code") that no e2e reaches. |
+
 ## Verdict: WORKS, with two things that make failures and sign-out hard to follow
 
 The happy path is good. A first-time user finds "Sign in" on the GitHub tile, the dialog opens with focus on "Sign in with GitHub", the code arrives large, monospaced and with a Copy button, the page address and "Open GitHub" sit under it, and success lands on "Connected as ...". Key repeat starts one sign-in only. The code step fits in view at both sizes and in both themes.

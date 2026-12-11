@@ -265,7 +265,7 @@ function LibraryRow({
           )}
         </div>
         <div className="mcp-row-actions">
-          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} deviceHost={deviceHostOf(entry)} />}
+          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} devicePage={deviceHostOf(entry)} />}
           {testing ? (
             <>
               <Button
@@ -371,6 +371,7 @@ function LibraryRow({
         <TestResultPanel
           serverName={entry.name}
           result={result}
+          devicePage={deviceHostOf(entry)}
           authorize={{ target: { libraryId: entry.id }, auth, onChanged: refreshAfterAuth }}
         />
       )}

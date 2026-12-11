@@ -1,16 +1,29 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react'
-import { Check, Copy, ExternalLink } from 'lucide-react'
+import { Check, Copy } from 'lucide-react'
 import type { McpAuthStatus, McpAuthTarget } from '@shared/types'
+import { ExtLink } from '../ui/ExtLink'
 import { Icon } from '../ui/Icon'
-import { DEVICE_IDLE, type DeviceSignInState, deviceExpiryWords, deviceSignInReducer, spelledCode, verificationLink } from '../../lib/connectorFlow'
+import {
+  DEVICE_IDLE,
+  type DevicePage,
+  type DeviceRunGate,
+  type DeviceSignInState,
+  createDeviceRunGate,
+  deviceExpiryWords,
+  deviceSignInReducer,
+  spelledCode,
+  verificationLink
+} from '../../lib/connectorFlow'
 import { errMessage } from './mcpHelpers'
 
 /**
- * Device sign-in ("Sign in with GitHub") for one surface: subscribes to the code push for its whole life, numbers its
- * attempts so a late code or result of an older one is ignored, refuses a second start while one is in flight (key
- * repeat), and cancels a pending sign-in when the surface unmounts. Shared by ConnectorDialog and McpAuth's
- * AuthorizeControl so the flow is written once.
+ * Device sign-in ("Sign in with GitHub") for one surface: subscribes to the code push only while a sign-in of its own is
+ * in flight (from just before the call to just after it settles), numbers its attempts so a late code or result of an
+ * older one is ignored, refuses a second start while one is in flight (key repeat), refuses any start after the surface
+ * unmounted (so a sign-in whose caller was still adding the entry never runs with nobody to see the code) and cancels a
+ * pending sign-in when the surface unmounts. Shared by ConnectorDialog and McpAuth's AuthorizeControl so the flow is
+ * written once.
  */
 export function useDeviceSignIn(
   service: string,
@@ -29,8 +42,10 @@ export function useDeviceSignIn(
   reset: () => void
 } {
   const [state, dispatch] = useReducer(deviceSignInReducer, DEVICE_IDLE)
-  const attempt = useRef(0)
-  const pending = useRef<McpAuthTarget | null>(null)
+  const gateRef = useRef<DeviceRunGate | null>(null)
+  if (!gateRef.current) gateRef.current = createDeviceRunGate()
+  const gate = gateRef.current
+  const unsubscribe = useRef<(() => void) | null>(null)
   const codeShown = useRef(false)
   const serviceRef = useRef(service)
   serviceRef.current = service
@@ -41,43 +56,54 @@ export function useDeviceSignIn(
   }, [state.step])
 
   useEffect(() => {
-    const off = window.orgai.mcp.onDeviceSignIn?.((update) => dispatch({ type: 'code', update }))
+    gate.mount()
     return () => {
-      off?.()
+      unsubscribe.current?.()
+      unsubscribe.current = null
       // Closing the dialog or leaving the page while waiting stops the sign-in; a re-open starts from nothing.
-      if (pending.current && (modeRef.current === 'always' || codeShown.current)) {
-        void window.orgai.mcp.cancelAuthorize(pending.current).catch(() => undefined)
+      const target = gate.dispose()
+      if (target && (modeRef.current === 'always' || codeShown.current)) {
+        void window.orgai.mcp.cancelAuthorize(target).catch(() => undefined)
       }
-      pending.current = null
     }
-  }, [])
+  }, [gate])
 
-  const run = useCallback(async (target: McpAuthTarget, call: () => Promise<McpAuthStatus>): Promise<McpAuthStatus | null> => {
-    if (pending.current) return null
-    pending.current = target
-    codeShown.current = false
-    const mine = ++attempt.current
-    dispatch({ type: 'start', attempt: mine, target, at: Date.now() })
-    try {
-      const status = await call()
-      dispatch({ type: 'result', attempt: mine, status, service: serviceRef.current })
-      return status
-    } catch (e) {
-      dispatch({ type: 'error', attempt: mine, message: errMessage(e) })
-      return null
-    } finally {
-      if (attempt.current === mine) pending.current = null
-    }
-  }, [])
+  const run = useCallback(
+    async (target: McpAuthTarget, call: () => Promise<McpAuthStatus>): Promise<McpAuthStatus | null> => {
+      const mine = gate.begin(target)
+      if (mine === null) return null
+      codeShown.current = false
+      // Listen only for this sign-in: from before the call (the code can arrive any time after it) until it settles.
+      unsubscribe.current?.()
+      unsubscribe.current = window.orgai.mcp.onDeviceSignIn?.((update) => dispatch({ type: 'code', update })) ?? null
+      dispatch({ type: 'start', attempt: mine, target, at: Date.now() })
+      try {
+        const status = await call()
+        dispatch({ type: 'result', attempt: mine, status, service: serviceRef.current })
+        return status
+      } catch (e) {
+        dispatch({ type: 'error', attempt: mine, message: errMessage(e) })
+        return null
+      } finally {
+        // A newer sign-in (or a cancel) already replaced this subscription: leave that one alone.
+        if (gate.current(mine)) {
+          unsubscribe.current?.()
+          unsubscribe.current = null
+        }
+        gate.end(mine)
+      }
+    },
+    [gate]
+  )
 
   const cancel = useCallback((): void => {
-    const target = pending.current
+    const target = gate.cancel()
     if (target) void window.orgai.mcp.cancelAuthorize(target).catch(() => undefined)
     // The cancelled result of this attempt lands on an idle state and is ignored.
-    pending.current = null
-    attempt.current += 1
+    unsubscribe.current?.()
+    unsubscribe.current = null
     dispatch({ type: 'reset' })
-  }, [])
+  }, [gate])
 
   const reset = useCallback((): void => dispatch({ type: 'reset' }), [])
   return { state, run, cancel, reset }
@@ -95,60 +121,66 @@ function useNow(active: boolean): number {
   return now
 }
 
-function isTextField(el: Element | null): boolean {
-  if (!el) return false
-  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true
-  if (el instanceof HTMLInputElement) return !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'].includes(el.type)
-  return el instanceof HTMLElement && el.isContentEditable
+/** Focus is "lost" when it is on nothing, on the page body, on a removed element or on a control that is now disabled. */
+export function focusIsLost(): boolean {
+  const a = document.activeElement
+  if (!a || a === document.body || !a.isConnected) return true
+  return (a instanceof HTMLButtonElement || a instanceof HTMLInputElement || a instanceof HTMLSelectElement || a instanceof HTMLTextAreaElement) && a.disabled
 }
 
 /**
- * The waiting step of a device sign-in: the code (large, monospace, selectable, plain text), Copy code, the page to
- * type it on as plain text plus "Open <service>" only when that page is https on exactly `verificationHost`, whether the
- * browser was opened, and a quiet expiry line. The code is announced once through a polite live region that is
- * mounted before it arrives; focus moves to Copy code unless the user is typing in a text field. The caller owns
+ * The waiting step of a device sign-in: the code (large, monospace, selectable, plain text), Copy code (with a polite
+ * "Code copied" or "Could not copy" message), the page to type it on as plain text plus "Open <service>" only when that
+ * page is https on exactly the variant's host and path, whether the browser was opened, and a quiet expiry line. The code
+ * is announced once through a polite live region that is mounted before it arrives; focus moves to Copy code only when
+ * it was lost (the control that started the sign-in is gone), never away from a control the user is on. The caller owns
  * Cancel. Every string from main is rendered as text, never as HTML.
  */
 export function DeviceCodeStep({
   state,
   service,
-  verificationHost,
+  page,
   announce = true,
   testId = 'device-signin'
 }: {
   state: Extract<DeviceSignInState, { step: 'starting' | 'code' }>
   /** The service as the user knows it ("GitHub"). */
   service: string
-  verificationHost: string | undefined
+  page: DevicePage | undefined
   /** False when the caller already has a live region and announces the code itself. */
   announce?: boolean
   testId?: string
 }): ReactElement {
   const headingId = useId()
   const copyRef = useRef<HTMLButtonElement>(null)
-  const [copied, setCopied] = useState(false)
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const code = state.step === 'code' ? state : null
   const now = useNow(!!code)
-  const link = code ? verificationLink(code.verificationUri, verificationHost) : undefined
+  const link = code ? verificationLink(code.verificationUri, page?.host, page?.path) : undefined
   const codeKey = code ? `${code.attempt}:${code.userCode}` : ''
 
   useEffect(() => {
     if (!codeKey) return
-    setCopied(false)
-    if (!isTextField(document.activeElement)) copyRef.current?.focus()
+    setCopy('idle')
+    if (focusIsLost()) copyRef.current?.focus()
   }, [codeKey])
   useEffect(() => {
-    if (!copied) return undefined
-    const t = setTimeout(() => setCopied(false), 1500)
+    if (copy !== 'copied') return undefined
+    const t = setTimeout(() => setCopy('idle'), 1500)
     return () => clearTimeout(t)
-  }, [copied])
+  }, [copy])
 
-  const copy = (): void => {
+  const copyCode = (): void => {
     if (!code) return
-    void navigator.clipboard
-      ?.writeText(code.userCode)
-      .then(() => setCopied(true))
-      .catch(() => undefined)
+    const write = navigator.clipboard?.writeText(code.userCode)
+    if (!write) {
+      setCopy('failed')
+      return
+    }
+    write.then(
+      () => setCopy('copied'),
+      () => setCopy('failed')
+    )
   }
 
   return (
@@ -167,11 +199,19 @@ export function DeviceCodeStep({
             <code className="mono device-code" data-testid="device-code">
               {code.userCode}
             </code>
-            <button ref={copyRef} type="button" className="btn" data-testid="device-copy" onClick={copy}>
-              <Icon icon={copied ? Check : Copy} size="sm" />
-              {copied ? 'Copied' : 'Copy code'}
+            <button ref={copyRef} type="button" className="btn" data-testid="device-copy" onClick={copyCode}>
+              <Icon icon={copy === 'copied' ? Check : Copy} size="sm" />
+              {copy === 'copied' ? 'Copied' : 'Copy code'}
             </button>
           </div>
+          <span className="sr-only" role="status" data-testid="device-copy-status">
+            {copy === 'copied' ? 'Code copied' : copy === 'failed' ? 'Could not copy; select the code' : ''}
+          </span>
+          {copy === 'failed' && (
+            <p className="invalid-text device-note" data-testid="device-copy-failed">
+              Could not copy. Select the code and copy it yourself.
+            </p>
+          )}
           <div className="device-page">
             <span className="muted">Type it on this page:</span>
             <div className="device-page-row">
@@ -179,10 +219,9 @@ export function DeviceCodeStep({
                 {code.verificationUri}
               </code>
               {link && (
-                <a className="btn sm device-open" href={link} target="_blank" rel="noreferrer noopener" data-testid="device-open">
+                <ExtLink href={link} className="btn sm device-open" testId="device-open">
                   {`Open ${service}`}
-                  <Icon icon={ExternalLink} size="xs" />
-                </a>
+                </ExtLink>
               )}
             </div>
           </div>

@@ -80,6 +80,62 @@ export const DEVICE_IDLE: DeviceSignInState = { step: 'idle' }
 /** A code stamped this long before the attempt started belongs to an older sign-in. */
 const STALE_CODE_MS = 2000
 
+/**
+ * Bookkeeping of one surface's device sign-ins, free of React so it can be tested: which target is pending, the attempt
+ * number, and whether the surface is gone. A sign-in that was only going to start after the surface unmounted (the
+ * connector dialog closed while `connectors.add` was still running) never reaches IPC: `begin` refuses it.
+ */
+export interface DeviceRunGate {
+  /** The surface is mounted (again). */
+  mount: () => void
+  /** The surface went away: refuse further starts and hand back the pending target, if any, to cancel. */
+  dispose: () => McpAuthTarget | null
+  /** Start an attempt: its number, or null when disposed or one is already pending (key repeat). */
+  begin: (target: McpAuthTarget) => number | null
+  /** The attempt's call settled. */
+  end: (attempt: number) => void
+  /** The user cancelled: the pending target to cancel (if any); a later result of that attempt is ignored. */
+  cancel: () => McpAuthTarget | null
+  /** The target of the pending attempt, if any. */
+  pending: () => McpAuthTarget | null
+  /** Is `attempt` still the current one? */
+  current: (attempt: number) => boolean
+}
+
+export function createDeviceRunGate(): DeviceRunGate {
+  let disposed = false
+  let pending: McpAuthTarget | null = null
+  let attempt = 0
+  return {
+    mount: () => {
+      disposed = false
+    },
+    dispose: () => {
+      disposed = true
+      const t = pending
+      pending = null
+      return t
+    },
+    begin: (target) => {
+      if (disposed || pending) return null
+      pending = target
+      attempt += 1
+      return attempt
+    },
+    end: (n) => {
+      if (attempt === n) pending = null
+    },
+    cancel: () => {
+      const t = pending
+      pending = null
+      attempt += 1
+      return t
+    },
+    pending: () => pending,
+    current: (n) => attempt === n
+  }
+}
+
 export function sameAuthTarget(a: McpAuthTarget, b: McpAuthTarget): boolean {
   if (!a || !b) return false
   if ('libraryId' in a) return 'libraryId' in b && a.libraryId === b.libraryId
@@ -98,6 +154,9 @@ export function deviceSignInReducer(s: DeviceSignInState, a: DeviceSignInAction)
     case 'code': {
       const u = a.update
       if (s.step !== 'starting' || !u || !sameAuthTarget(u.target, s.target)) return s
+      // Stamped by main, compared with this window's clock: the two processes' clocks differ by a few milliseconds (a
+      // strict "at >= start" dropped the code of the third mock sign-in in a row on Windows), so a code only counts as an
+      // older sign-in's when it is stamped well before this attempt began.
       if (typeof u.at === 'number' && u.at < s.startedAt - STALE_CODE_MS) return s
       if (typeof u.userCode !== 'string' || !u.userCode || typeof u.verificationUri !== 'string') return s
       return {
@@ -163,15 +222,24 @@ export function deviceFailure(
  * The verification page as a link, only when it is https on exactly the variant's verification host (no credentials,
  * no port). Anything else stays plain text: never a link built from an unchecked string.
  */
-export function verificationLink(uri: string, host: string | undefined): string | undefined {
-  if (typeof uri !== 'string' || typeof host !== 'string' || !host) return undefined
+export function verificationLink(uri: string, host: string | undefined, path: string | undefined): string | undefined {
+  if (typeof uri !== 'string' || typeof host !== 'string' || !host || typeof path !== 'string' || !path) return undefined
+  // Same rule as main's checkVerificationUri: no control or space characters, no bare '?', no fragment.
+  if (/[\p{Cc}\p{Cf}\s]/u.test(uri) || uri.includes('?')) return undefined
   try {
     const u = new URL(uri)
     if (u.protocol !== 'https:' || u.hostname !== host.toLowerCase() || u.port || u.username || u.password) return undefined
+    if (u.pathname !== path || u.search || u.hash) return undefined
     return u.href
   } catch {
     return undefined
   }
+}
+
+/** The one page a device sign-in code may be typed on (a variant's verificationHost and verificationPath). */
+export interface DevicePage {
+  host: string
+  path: string
 }
 
 /** The code for a screen reader, one character at a time: "MOCK-2468" -> "M O C K dash 2 4 6 8". */
@@ -196,21 +264,38 @@ export function deviceCodeExpired(s: DeviceSignInState, now: number): boolean {
 }
 
 /**
- * The verification host of a server added from a device sign-in variant, from this bundle's catalog; undefined for any
- * other server, an unknown variant, or a variant only main's catalog has (ORGAI_MOCK_DEVICE_SIGNIN): the page then
- * stays plain text with no Open link.
+ * The verification page (host and path) of a server added from a device sign-in variant, from this bundle's catalog;
+ * undefined for any other server, an unknown variant, or a variant only main's catalog has (ORGAI_MOCK_DEVICE_SIGNIN):
+ * the page then stays plain text with no Open link.
  */
-export function deviceHostOf(spec: { connectorId?: string; connectorVariant?: string }): string | undefined {
+export function deviceHostOf(spec: { connectorId?: string; connectorVariant?: string }): DevicePage | undefined {
   const def = spec.connectorId ? connectorById(spec.connectorId) : undefined
-  const v = def?.variants.find((x) => x.id === spec.connectorVariant)
-  return v?.auth.kind === 'oauthDevice' ? v.auth.verificationHost : undefined
+  return devicePageOf(def?.variants.find((x) => x.id === spec.connectorVariant))
 }
 
-/** The personal access token variant to offer when OrgAI's app cannot sign in: same access first, else any token. */
+/** The page a variant's device sign-in code is typed on, or undefined for a variant that is not a device sign-in. */
+export function devicePageOf(variant: Pick<ConnectorVariant, 'auth'> | undefined): DevicePage | undefined {
+  const a = variant?.auth
+  return a?.kind === 'oauthDevice' ? { host: a.verificationHost, path: a.verificationPath } : undefined
+}
+
+/**
+ * The personal access token variant to offer when OrgAI's app cannot sign in: only one with the same access (never
+ * quietly widen a read-only choice to full access); none means no button.
+ */
 export function tokenFallbackVariant(
   variants: readonly ConnectorVariant[],
   current: Pick<ConnectorVariant, 'readOnly'>
 ): ConnectorVariant | undefined {
-  const tokens = variants.filter((v) => v.auth.kind === 'token')
-  return tokens.find((v) => v.readOnly === current.readOnly) ?? tokens[0]
+  return variants.find((v) => v.auth.kind === 'token' && v.readOnly === current.readOnly)
+}
+
+/**
+ * A saved sign-in failure (the library entry's auth status) in the same words the dialog shows right after the attempt:
+ * a device sign-in's error code maps through `deviceFailure`; anything else keeps main's sentence.
+ */
+export function savedFailureWords(auth: Pick<McpAuthStatus, 'state' | 'error' | 'errorCode'> | undefined, service: string): string | undefined {
+  if (!auth || auth.state !== 'error') return undefined
+  if (auth.errorCode) return deviceFailure({ state: 'error', error: auth.error, errorCode: auth.errorCode }, service)?.message
+  return auth.error
 }

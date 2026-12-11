@@ -1,16 +1,18 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { ExternalLink, Pencil, PlugZap, ShieldCheck, TriangleAlert, Unplug } from 'lucide-react'
-import type { ConnectorInfo, McpTestResult } from '@shared/types'
+import { LogOut, Pencil, PlugZap, ShieldCheck, TriangleAlert, Unplug } from 'lucide-react'
+import type { ConnectorInfo, ConnectorVariant, McpTestResult } from '@shared/types'
 import { CONNECTOR_REDIRECT_URI, connectorEase, connectorVariant } from '@shared/connectors'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
+import { ExtLink } from '../ui/ExtLink'
 import { Icon } from '../ui/Icon'
 import { Input } from '../ui/Input'
 import {
   accessLine,
+  accessSummary,
   accessWords,
   clampText,
   connectLabel,
@@ -19,35 +21,28 @@ import {
   defaultVariantId,
   dialogLead,
   dialogTitle,
+  hasSignInVariant,
   honestyNote,
   missingSentence,
   noteForUser,
   plainToolName,
   removeConsequence,
+  signOutConsequence,
+  splitVariantText,
   variantCommandLine,
-  variantExplain
+  variantExplain,
+  variantGroups
 } from '../../lib/connectors'
-import { authFailure, connectStep, devicePending, disconnectKind, httpsUrl, testFailure, tokenFallbackVariant } from '../../lib/connectorFlow'
+import { authFailure, connectStep, devicePending, disconnectKind, savedFailureWords, testFailure, tokenFallbackVariant } from '../../lib/connectorFlow'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { presetOf, type UserConnectorDef, type UserConnectorVariant } from '../../lib/mcpScope'
-import { DeviceCodeStep, useDeviceSignIn } from '../mcp/DeviceSignIn'
+import { DeviceCodeStep, focusIsLost, useDeviceSignIn } from '../mcp/DeviceSignIn'
 import { errMessage } from '../mcp/mcpHelpers'
 import { ConnectorLogo } from './ConnectorLogo'
 import { CustomBadge, EaseBadge } from './ConnectorTile'
 import { useConnectors } from './useConnectors'
 
 type Phase = 'idle' | 'working' | 'waiting'
-
-function ExtLink({ href, children }: { href: string; children: string }): ReactElement | null {
-  const safe = httpsUrl(href)
-  if (!safe) return null
-  return (
-    <a className="connector-link" href={safe} target="_blank" rel="noreferrer noopener">
-      {children}
-      <Icon icon={ExternalLink} size="xs" />
-    </a>
-  )
-}
 
 type TargetShape = Pick<UserConnectorVariant, 'transport' | 'url' | 'headers' | 'command' | 'args' | 'env'> & { secretEnv?: string[]; secretHeaders?: string[] }
 
@@ -116,6 +111,8 @@ export default function ConnectorDialog({
   const [confirm, setConfirm] = useState<'disconnect' | 'remove' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [triedHere, setTriedHere] = useState(false)
+  /** The user landed on the token form from a failed sign-in: say why, until they pick another choice themselves. */
+  const [tokenWhy, setTokenWhy] = useState(false)
   const libraryId = useRef<string | null>(null)
   const cancelled = useRef(false)
   const testRun = useRef(0)
@@ -141,26 +138,39 @@ export default function ConnectorDialog({
   const deviceFailed = isDevice && device.state.step === 'failed' ? device.state : undefined
   const deviceError = deviceFailed?.message
   const tokenFallback = deviceFailed?.recovery === 'useToken' ? tokenFallbackVariant(def.variants, variant) : undefined
-  // A failure saved by an earlier sign-in is shown on opening; once a device sign-in ran here, this dialog's own
-  // outcome replaces it (a Cancel returns quietly to the start, not to the old error).
-  const priorError = !error && !deviceError && !(isDevice && triedHere) && live.state === 'error' ? entry?.auth.error : undefined
+  // A failure saved by an earlier sign-in is shown on opening, in the same words as right after the attempt, and only for
+  // the choice the entry was made with (after "Use a personal access token instead" it is not this form's error). Once
+  // a device sign-in ran here, this dialog's own outcome replaces it (a Cancel returns quietly to the start).
+  const entryIsThisChoice = entry?.entry.connectorVariant === variant.id
+  const priorError =
+    !error && !deviceError && !(isDevice && triedHere) && live.state === 'error' && entryIsThisChoice ? (savedFailureWords(entry?.auth, def.name) ?? entry?.auth.error) : undefined
   const shownError = error ?? deviceError ?? priorError
+  const signInOffered = hasSignInVariant(def)
+  const signOutKind = disconnectKind(auth) === 'signOut'
+  const useTokenId = `${ids}-use-token`
+  const errId = `${ids}-err`
+  const entryAuthKind = entry ? connectorVariant(def, entry.entry.connectorVariant).auth.kind : undefined
 
-  // After the sign-in lands, move focus to the first useful control of the connected view.
+  // After the sign-in lands, move focus to the first useful control of the connected view; after a sign-out it goes to
+  // the primary button of the form that comes back (the Sign out button it was on is gone).
   const wasConnected = useRef(connected)
   useEffect(() => {
     if (connected && !wasConnected.current) checkBtn.current?.focus()
+    else if (!connected && wasConnected.current && focusIsLost()) connectBtn.current?.focus()
     wasConnected.current = connected
   }, [connected])
   // A device sign-in that ended without connecting (failed, cancelled, superseded) unmounts the focused code step and
-  // footer Cancel: give focus back to the primary button, unless the user is in a text field.
+  // footer Cancel: focus goes to the primary action, unless it is somewhere that still exists. After a failure whose way
+  // out is a token, that button is the primary action.
   const wasWaiting = useRef(false)
   useEffect(() => {
     const was = wasWaiting.current
     wasWaiting.current = phase !== 'idle'
     if (!was || phase !== 'idle' || connected || !isDevice) return
-    const active = document.activeElement
-    if (!active || active === document.body || !active.isConnected) connectBtn.current?.focus()
+    if (!focusIsLost()) return
+    const useToken = deviceFailed?.recovery === 'useToken' ? document.getElementById(useTokenId) : null
+    ;(useToken ?? connectBtn.current)?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, connected, isDevice])
   // "Use a personal access token instead": the token field takes focus once it is on screen.
   useEffect(() => {
@@ -182,6 +192,7 @@ export default function ConnectorDialog({
     inFlight.current = true
     setTriedHere(true)
     setError(null)
+    setTokenWhy(false)
     setStuck(false)
     setPhase('working')
     cancelled.current = false
@@ -212,6 +223,9 @@ export default function ConnectorDialog({
         // No client id or secret: the sign-in uses OrgAI's own app. The code arrives on onDeviceSignIn.
         const status = await device.run({ libraryId: id }, () => window.orgai.mcp.authorize({ libraryId: id }))
         deviceEnded = status?.state !== 'authorized'
+        // A sign-in that ended without connecting leaves nothing behind when this attempt made the entry: no "Finish
+        // setup" or "Error" tile for a service the user never finished adding. The outcome stays on screen in this dialog.
+        if (deviceEnded && !entry) await window.orgai.mcpLibrary.remove({ libraryId: id }).catch(() => undefined)
       } else if (step === 'authorize') {
         setPhase('waiting')
         const withClient = usedAuth.kind === 'oauthClient' ? { clientId: clientId.trim(), ...(clientSecret ? { clientSecret } : {}) } : {}
@@ -287,7 +301,9 @@ export default function ConnectorDialog({
   const secretOptional = auth.kind === 'oauthClient' && auth.clientSecret === 'optional'
   const missingId = `${ids}-missing`
   const formId = `${ids}-form`
-  const notes = connected ? [] : noteForUser(def.notes, def.name)
+  // A service that offers "Sign in with ..." shows only the notes a user can act on (see noteForUser); one that does not
+  // shows what it always did.
+  const notes = connected ? [] : noteForUser(def.notes, def.name, { strict: signInOffered })
   /** A token service leads with the token field; the access choice and notes come after it. */
   const tokenFirst = form && auth.kind === 'token'
   const lockedId = `${ids}-locked`
@@ -297,6 +313,7 @@ export default function ConnectorDialog({
     setToken('')
     setClientId('')
     setClientSecret('')
+    setTokenWhy(false)
     // A sign-in failure belongs to the variant it was for.
     device.reset()
   }
@@ -305,38 +322,62 @@ export default function ConnectorDialog({
     focusToken.current = true
     setError(null)
     pickVariant(tokenFallback.id)
+    setTokenWhy(true)
   }
   const waitingCode = form && isDevice && devicePending(device.state) ? device.state : null
+  const groups = form ? variantGroups(def) : null
+  const renderVariant = (v: ConnectorVariant): ReactElement => {
+    const text = splitVariantText(v.description)
+    return (
+      <label key={v.id} data-testid="connector-variant" data-variant={v.id} className={`connector-variant${v.id === variant.id ? ' on' : ''}`}>
+        <input type="radio" name={`${ids}-variant`} value={v.id} checked={v.id === variant.id} onChange={() => pickVariant(v.id)} />
+        <span className="connector-variant-text">
+          <strong>
+            {v.label} <span className="muted">· {accessWords(v)}</span>
+          </strong>
+          <span className="muted">
+            {text.main ? `${text.main} ` : ''}
+            {variantExplain(v)}
+          </span>
+          {text.detail && (
+            <span className="muted connector-variant-detail" data-testid="connector-variant-detail">
+              {text.detail}
+            </span>
+          )}
+        </span>
+      </label>
+    )
+  }
+  const whyId = `${ids}-why`
   // One stable slot (always before the form), so a change between a token and an own-app variant keeps the focused radio mounted.
   const variantsBlock = multi ? (
     <fieldset className="connector-variants" disabled={connected || busy} aria-describedby={connected ? lockedId : undefined}>
       <legend>{mixedAuth ? 'Access and sign-in' : 'What agents can do'}</legend>
-      {def.variants.map((v) => (
-        <label key={v.id} data-testid="connector-variant" data-variant={v.id} className={`connector-variant${v.id === variant.id ? ' on' : ''}`}>
-          <input type="radio" name={`${ids}-variant`} value={v.id} checked={v.id === variant.id} onChange={() => pickVariant(v.id)} />
-          <span className="connector-variant-text">
-            <strong>
-              {v.label} <span className="muted">· {accessWords(v)}</span>
-            </strong>
-            <span className="muted">
-              {v.description ? `${v.description} ` : ''}
-              {variantExplain(v)}
-            </span>
-          </span>
-        </label>
-      ))}
+      {groups
+        ? groups.map((g) => (
+            <div key={g.key} role="group" aria-labelledby={`${ids}-g-${g.key}`} className="connector-variant-group" data-testid="connector-variant-group" data-group={g.key}>
+              <div className="connector-group-head">
+                <h3 id={`${ids}-g-${g.key}`} className="connector-group-title">
+                  {g.title}
+                </h3>
+                <p className="muted connector-group-line">{g.line}</p>
+              </div>
+              {g.variants.map(renderVariant)}
+            </div>
+          ))
+        : def.variants.map(renderVariant)}
       {connected && (
         <p id={lockedId} className="muted connector-locked" data-testid="connector-locked">
           {auth.kind === 'none'
             ? 'Access is fixed once added. Remove the service and add it again to change it.'
-            : 'Access is fixed once connected. Disconnect to change it.'}
+            : `Access is fixed once connected. ${signOutKind ? 'Sign out' : 'Disconnect'} to change it.`}
         </p>
       )}
     </fieldset>
   ) : null
   const extras = (
     <>
-      {!multi && (
+      {!multi && !connected && (
         <p className="muted connector-access">
           <Icon icon={ShieldCheck} size="xs" /> {accessLine(def, variant)}
         </p>
@@ -445,101 +486,33 @@ export default function ConnectorDialog({
             I already have a client ID
           </button>
         )}
-        {/* The code step comes first while it is up (the locked access choice and notes below it are only context), so it
-            fits above the fold at 1024x640. */}
-        {waitingCode && <DeviceCodeStep state={waitingCode} service={def.name} verificationHost={auth.kind === 'oauthDevice' ? auth.verificationHost : undefined} />}
-        {variantsBlock}
-        {preset && entry ? <CustomTarget variant={entry.entry} added /> : presetVariant && <CustomTarget variant={presetVariant} />}
-        {!tokenFirst && extras}
-
-        {form && (
-          <form
-            id={formId}
-            className="connector-connect"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void connect()
-            }}
-          >
-            {auth.kind === 'oauthClient' && (
-              <>
-                <details className="connector-setup" open={!haveClient} onToggle={(e) => setHaveClient(!e.currentTarget.open)} data-testid="connector-setup-steps">
-                  <summary className="connector-step-title">Before you connect</summary>
-                  <ol className="connector-steps">
-                    {def.setup.map((s) => (
-                      <li key={s}>{s}</li>
-                    ))}
-                  </ol>
-                  <div className="connector-uri">
-                    <span className="muted">Redirect address to register</span>
-                    <div className="connector-uri-row">
-                      <code className="mono" data-testid="connector-redirect-uri">
-                        {CONNECTOR_REDIRECT_URI}
-                      </code>
-                      <CopyButton text={CONNECTOR_REDIRECT_URI} label="Copy redirect address" />
-                    </div>
-                    <ExtLink href={auth.consoleUrl}>Open the developer console</ExtLink>
-                  </div>
-                </details>
-                <div className="field">
-                  <label htmlFor={`${ids}-cid`}>Client ID</label>
-                  <Input id={`${ids}-cid`} data-autofocus mono value={clientId} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientId} />
-                </div>
-                <div className="field">
-                  <label htmlFor={`${ids}-sec`}>Client secret{secretOptional ? ' (optional)' : ''}</label>
-                  <Input id={`${ids}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientSecret} />
-                  <span className="hint">Encrypted on this computer. Never shown again.</span>
-                </div>
-              </>
-            )}
-            {auth.kind === 'token' && (
-              <div className="field">
-                <label htmlFor={`${ids}-tok`}>{auth.label}</label>
-                <Input id={`${ids}-tok`} data-autofocus mono type="password" value={token} autoComplete="off" spellCheck={false} disabled={busy} onChange={setToken} />
-                <span className="hint">{auth.help}</span>
-                {auth.link && <ExtLink href={auth.link}>Create one</ExtLink>}
-                <span className="hint">Encrypted on this computer. Never shown again.</span>
-              </div>
-            )}
-
-            {shownError && !waitingCode && (
-              <p className="invalid-text connector-error" role="alert" data-testid="connector-error" data-code={deviceFailed?.code}>
-                {clampText(shownError, 200)}
-              </p>
-            )}
+        {/* One slot at the top, in this order: the code step while a sign-in waits, the failure and its way out when one
+            ended (so neither is below the access list at 1024x640), and, once connected, who is signed in and with what
+            access. The locked access choice and the notes below are only context. */}
+        {waitingCode && <DeviceCodeStep state={waitingCode} service={def.name} page={auth.kind === 'oauthDevice' ? { host: auth.verificationHost, path: auth.verificationPath } : undefined} />}
+        {isDevice && shownError && !waitingCode && !connected && (
+          <div className="connector-failure" data-testid="connector-failure">
+            <p id={errId} className="invalid-text connector-error" role="alert" data-testid="connector-error" data-code={deviceFailed?.code}>
+              {clampText(shownError, 200)}
+            </p>
             {tokenFallback && !busy && (
-              <button type="button" className="link-btn connector-have" data-testid="connector-use-token" onClick={switchToToken}>
+              <Button id={useTokenId} testId="connector-use-token" ariaDescribedBy={errId} onClick={switchToToken}>
                 Use a personal access token instead
-              </button>
+              </Button>
             )}
-            {error && !busy && ((auth.kind === 'token' && !token) || (auth.kind === 'oauthClient' && !secretOptional && !clientSecret)) && (
-              <p className="muted" data-testid="connector-reenter">
-                {auth.kind === 'token' ? 'Re-enter the token to try again.' : 'Re-enter the client secret to try again.'}
-              </p>
-            )}
-            {stuck && !error && (
-              <p className="invalid-text connector-error" role="alert" data-testid="connector-stuck">
-                Connected, but setup could not continue. Add it from your project's Tools settings.
-              </p>
-            )}
-            {sentence && (
-              <p id={missingId} className="muted connector-missing" data-testid="connector-missing">
-                {sentence}
-              </p>
-            )}
-          </form>
+          </div>
         )}
-        {tokenFirst && extras}
-
         {connected && entry && (
-          <div className="connector-connected">
+          <div className="connector-connected" data-testid="connector-connected">
             <p className="connector-status" data-testid="connector-status">
               <Icon icon={ShieldCheck} size="sm" />
               <span>{account ? `Connected as ${clampText(account, 200)}` : 'Connected'}</span>
             </p>
-            <p className="muted">
-              {usedBy.length > 0 ? `Used by: ${usedBy.map((u) => clampText(u.projectName, 80)).join(', ')}` : "No project uses it yet."}
+            <p className="connector-access-summary" data-testid="connector-access-summary">
+              <span className="muted">Access</span> <strong>{accessSummary(variant)}</strong>
+              <span className="muted"> · {variantExplain(variant)}</span>
             </p>
+            <p className="muted">{usedBy.length > 0 ? `Used by: ${usedBy.map((u) => clampText(u.projectName, 80)).join(', ')}` : 'No project uses it yet.'}</p>
             <div className="connector-actions">
               <button ref={checkBtn} type="button" className="btn" data-testid="connector-test" disabled={checking} aria-busy={checking || undefined} onClick={check}>
                 {checking ? 'Checking…' : 'Check connection'}
@@ -572,22 +545,108 @@ export default function ConnectorDialog({
             )}
           </div>
         )}
+        {variantsBlock}
+        {preset && entry ? <CustomTarget variant={entry.entry} added /> : presetVariant && <CustomTarget variant={presetVariant} />}
+        {!tokenFirst && extras}
 
-        {entry && (
-          <section className="connector-danger" aria-label="Disconnect or remove">
+        {form && (
+          <form
+            id={formId}
+            className="connector-connect"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void connect()
+            }}
+          >
+            {auth.kind === 'oauthClient' && (
+              <>
+                <details className="connector-setup" open={!haveClient} onToggle={(e) => setHaveClient(!e.currentTarget.open)} data-testid="connector-setup-steps">
+                  <summary className="connector-step-title">Before you connect</summary>
+                  <ol className="connector-steps">
+                    {/* Steps for the other ways in ("Sign in with GitHub: ...", "Or use a token") are the groups' job above, not part of an own app's setup. */}
+                    {def.setup.filter((s) => !(signInOffered && /^(Sign in with|Or use a personal access token)/.test(s))).map((s) => (
+                      <li key={s}>{s}</li>
+                    ))}
+                  </ol>
+                  <div className="connector-uri">
+                    <span className="muted">Redirect address to register</span>
+                    <div className="connector-uri-row">
+                      <code className="mono" data-testid="connector-redirect-uri">
+                        {CONNECTOR_REDIRECT_URI}
+                      </code>
+                      <CopyButton text={CONNECTOR_REDIRECT_URI} label="Copy redirect address" />
+                    </div>
+                    <ExtLink href={auth.consoleUrl}>Open the developer console</ExtLink>
+                  </div>
+                </details>
+                <div className="field">
+                  <label htmlFor={`${ids}-cid`}>Client ID</label>
+                  <Input id={`${ids}-cid`} data-autofocus mono value={clientId} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientId} />
+                </div>
+                <div className="field">
+                  <label htmlFor={`${ids}-sec`}>Client secret{secretOptional ? ' (optional)' : ''}</label>
+                  <Input id={`${ids}-sec`} mono type="password" value={clientSecret} autoComplete="off" spellCheck={false} disabled={busy} onChange={setClientSecret} />
+                  <span className="hint">Encrypted on this computer. Never shown again.</span>
+                </div>
+              </>
+            )}
+            {auth.kind === 'token' && tokenWhy && (
+              // Beside the field it explains (the token form sits below the choices, and focus scrolls to it).
+              <p id={whyId} className="muted connector-why" data-testid="connector-token-why">
+                Sign-in is not available right now, so paste a token instead.
+              </p>
+            )}
+            {auth.kind === 'token' && (
+              <div className="field">
+                <label htmlFor={`${ids}-tok`}>{auth.label}</label>
+                <Input id={`${ids}-tok`} data-autofocus mono type="password" value={token} autoComplete="off" spellCheck={false} disabled={busy} aria-describedby={tokenWhy ? whyId : undefined} onChange={setToken} />
+                <span className="hint">{auth.help}</span>
+                {auth.link && <ExtLink href={auth.link}>Create one</ExtLink>}
+                <span className="hint">Encrypted on this computer. Never shown again.</span>
+              </div>
+            )}
+
+            {shownError && !isDevice && !waitingCode && (
+              <p className="invalid-text connector-error" role="alert" data-testid="connector-error">
+                {clampText(shownError, 200)}
+              </p>
+            )}
+            {error && !busy && ((auth.kind === 'token' && !token) || (auth.kind === 'oauthClient' && !secretOptional && !clientSecret)) && (
+              <p className="muted" data-testid="connector-reenter">
+                {auth.kind === 'token' ? 'Re-enter the token to try again.' : 'Re-enter the client secret to try again.'}
+              </p>
+            )}
+            {stuck && !error && (
+              <p className="invalid-text connector-error" role="alert" data-testid="connector-stuck">
+                Connected, but setup could not continue. Add it from your project's Tools settings.
+              </p>
+            )}
+            {sentence && (
+              <p id={missingId} className="muted connector-missing" data-testid="connector-missing">
+                {sentence}
+              </p>
+            )}
+          </form>
+        )}
+        {tokenFirst && extras}
+
+        {/* Sign out and Remove only once there is something to sign out of: never while a sign-in is waiting, and not for a
+            sign-in entry that never connected (a failed attempt removes the entry it made, so nothing is left half-added). */}
+        {entry && phase === 'idle' && (connected || entryAuthKind !== 'oauthDevice') && (
+          <section className="connector-danger" aria-label={signOutKind ? 'Sign out or remove' : 'Disconnect or remove'}>
             {actionError && (
               <p className="invalid-text" role="alert">
                 {actionError}
               </p>
             )}
-            {disconnectKind(auth) !== 'none' && (
+            {connected && disconnectKind(auth) !== 'none' && (
               <div className="connector-danger-row">
-                <p className="muted">{disconnectKind(auth) === 'clearToken' ? 'Clears the saved token. The service stays.' : 'Signs out. The service stays.'}</p>
-                {connected && (
-                  <Button icon={Unplug} testId="connector-disconnect" onClick={() => setConfirm('disconnect')}>
-                    Disconnect
-                  </Button>
-                )}
+                <p className="muted">
+                  {signOutKind ? `Signs OrgAI out of ${def.name} on this computer. Your ${def.name} account is not changed.` : 'Clears the saved token. The service stays.'}
+                </p>
+                <Button icon={signOutKind ? LogOut : Unplug} testId="connector-disconnect" onClick={() => setConfirm('disconnect')}>
+                  {signOutKind ? 'Sign out' : 'Disconnect'}
+                </Button>
               </div>
             )}
             <div className="connector-danger-row">
@@ -601,9 +660,9 @@ export default function ConnectorDialog({
       </div>
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm === 'remove' ? `Remove ${def.name}?` : `Disconnect ${def.name}?`}
-        body={<p>{removeConsequence(usedBy, confirm === 'remove' ? 'remove' : 'disconnect')}</p>}
-        confirmLabel={confirm === 'remove' ? 'Remove service' : 'Disconnect'}
+        title={confirm === 'remove' ? `Remove ${def.name}?` : signOutKind ? `Sign out of ${def.name}?` : `Disconnect ${def.name}?`}
+        body={<p>{confirm === 'remove' ? removeConsequence(usedBy, 'remove') : signOutKind ? signOutConsequence(usedBy, def.name) : removeConsequence(usedBy, 'disconnect')}</p>}
+        confirmLabel={confirm === 'remove' ? 'Remove service' : signOutKind ? 'Sign out' : 'Disconnect'}
         danger
         onCancel={() => setConfirm(null)}
         onConfirm={() => void doConfirmed()}

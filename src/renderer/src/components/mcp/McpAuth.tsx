@@ -1,13 +1,13 @@
 import type { ReactElement } from 'react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Bot, CircleAlert, Package, ShieldAlert, ShieldCheck, ShieldX, User } from 'lucide-react'
 import type { McpAuthStatus, McpAuthTarget, McpServerSource } from '@shared/types'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { clampLabel } from '../../lib/clampLabel'
-import { spelledCode } from '../../lib/connectorFlow'
-import { DeviceCodeStep, useDeviceSignIn } from './DeviceSignIn'
+import { type DevicePage, spelledCode } from '../../lib/connectorFlow'
+import { DeviceCodeStep, focusIsLost, useDeviceSignIn } from './DeviceSignIn'
 import { errMessage } from './mcpHelpers'
 import { relativeTime } from './mcpLibraryHelpers'
 
@@ -55,7 +55,7 @@ export function AuthorizeControl({
   serverName,
   variant = 'secondary',
   onChanged,
-  deviceHost
+  devicePage
 }: {
   target: McpAuthTarget
   auth: McpAuthStatus
@@ -63,10 +63,10 @@ export function AuthorizeControl({
   variant?: 'primary' | 'secondary'
   onChanged?: (status: McpAuthStatus) => void
   /**
-   * A device sign-in entry ("Sign in with GitHub"): the page host the code is typed on, from the catalog. Only a page on
-   * exactly this host gets an Open link; without it the page stays plain text. Any entry can still show a code.
+   * A device sign-in entry ("Sign in with GitHub"): the page (host and path) the code is typed on, from the catalog. Only
+   * exactly this page gets an Open link; without it the page stays plain text. Any entry can still show a code.
    */
-  deviceHost?: string
+  devicePage?: DevicePage
 }): ReactElement | null {
   const id = useId()
   const [pending, setPending] = useState(false)
@@ -75,11 +75,22 @@ export function AuthorizeControl({
   const [last, setLast] = useState<McpAuthStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Device sign-in: the same hook and step as the connector dialog. A code only arrives for an oauthDevice entry.
-  const device = useDeviceSignIn(deviceHost ?? 'the sign-in page', 'codeShown')
+  const device = useDeviceSignIn(devicePage?.host ?? 'the sign-in page', 'codeShown')
   const shown = last ?? auth
   const needsClient = shown.needsClientId === true || auth.needsClientId === true
   const code = device.state.step === 'code' ? device.state : null
   const failure = device.state.step === 'failed' ? device.state.message : shown.state === 'error' ? shown.error : undefined
+  // An entry from a device sign-in variant gets a code, not a browser window.
+  const isDevice = !!devicePage || device.state.step === 'code'
+  const authorizeId = `${id}-authorize`
+  // The sign-in ended (cancelled, failed, done): the focused Copy code or Cancel is gone, so focus goes back to Authorize
+  // unless the user already moved on to something that is still on screen.
+  const wasPending = useRef(false)
+  useEffect(() => {
+    const was = wasPending.current
+    wasPending.current = pending
+    if (was && !pending && focusIsLost()) document.getElementById(authorizeId)?.focus()
+  }, [pending, authorizeId])
 
   if (auth.state === 'notRequired' || auth.state === 'authorized') return null
 
@@ -115,15 +126,15 @@ export function AuthorizeControl({
   return (
     <div className="mcp-authorize" data-testid={pending ? 'mcp-authorize-pending' : undefined}>
       <span className="sr-only" aria-live="polite">
-        {code ? `Your sign-in code is ${spelledCode(code.userCode)}.` : pending ? 'Waiting for your browser' : ''}
+        {code ? `Your sign-in code is ${spelledCode(code.userCode)}.` : pending ? (isDevice ? 'Getting a sign-in code' : 'Waiting for your browser') : ''}
       </span>
       {pending ? (
         <>
           {code ? (
-            <DeviceCodeStep state={code} service={deviceHost ?? 'the sign-in page'} verificationHost={deviceHost} announce={false} testId="mcp-device-signin" />
+            <DeviceCodeStep state={code} service={devicePage?.host ?? 'the sign-in page'} page={devicePage} announce={false} testId="mcp-device-signin" />
           ) : (
             <span className="muted" aria-hidden="true">
-              Waiting for your browser…
+              {isDevice ? 'Getting a sign-in code…' : 'Waiting for your browser…'}
             </span>
           )}
           <Button size="sm" onClick={cancel}>
@@ -147,7 +158,7 @@ export function AuthorizeControl({
         </div>
       )}
       <div className="mcp-authorize-row">
-        <Button size="sm" variant={variant} testId="mcp-library-authorize" ariaLabel={`${label} ${serverName}`} disabled={needsClient && !clientId.trim()} onClick={() => void start()}>
+        <Button id={authorizeId} size="sm" variant={variant} testId="mcp-library-authorize" ariaLabel={`${label} ${serverName}`} disabled={needsClient && !clientId.trim()} onClick={() => void start()}>
           {label}
         </Button>
       </div>
