@@ -535,7 +535,7 @@ interface RunLanesProps {
 
 Agent marks are the tinted `.og-avatar` (`--hue: var(--project-N)`), the same as in the dock and on the canvas. Motion: bars grow from the left (`motion-grow-x`, `.og-lane > i`), 480 ms; a live run lengthens its open bar. Reduced motion: present.
 
-**Data.** Today a row has no per-report timing, only aggregates (`RunEfficiency`, `src/shared/types.ts:2720-2754`). See Usage.md section 5 item 2: build from medians as a labelled schematic, or add report spans to the run record (shared types and main). For the run tab, per-agent intervals exist live from agent `startedAt`/`endedAt` on `AgentInstance` (unverified, see section 17).
+**Data.** Today a row has no per-report timing, only aggregates (`RunEfficiency`, `src/shared/types.ts:2806-2840`). See Usage.md section 5 item 2: build from medians as a labelled schematic, or add report spans to the run record (shared types and main). For the run tab, per-agent intervals exist live from agent `startedAt`/`endedAt` on `AgentInstance` (unverified, see section 17).
 
 ### Numbered key (`.og-key`)
 

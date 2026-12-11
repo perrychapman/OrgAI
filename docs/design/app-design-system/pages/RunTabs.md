@@ -20,7 +20,7 @@ run view rule (agents appear when started, SPEC 13.3) wins, see Live.md.
 
 - **One implementation, two places.** Today `RunTabBody` (`RunDetailTabs.tsx:216-279`) renders these bodies both in the side
   panel and in the conversation layout's stage strip (`RunStageTabs`, `:286-353`). The new bodies keep that: one component
-  per tab, used in both places. Selection stays `sideTabByRun` / `setSideTab` (`store/useAppStore.ts:403`, `:410`, `:1370-1373`).
+  per tab, used in both places. Selection stays `sideTabByRun` / `setSideTab` (`store/useAppStore.ts:404`, `:411`, `:1371-1374`).
 - **Which tabs exist** stays `runTabIds` (`lib/runTabs.ts:72-79`): Agents only with more than one agent (`showsAgentsTab`),
   Plan when the run has or may have a plan, Files when outputs apply, Knowledge for engagement projects; Usage and Logs
   always. The boards draw all seven for one run; that is sample.
@@ -65,8 +65,8 @@ Small run: `.og-list` of rows, then `.og-card-b` with the selected agent's detai
 | Search | not drawn | | | Not designed: keep the search field (`agent-list-search`) in `.og-pv-bar`; "Find" in the drawer focuses it. |
 | Agent row | `.og-row` (`is-selected`, `is-needs-row`) | `.og-avatar` role mark; name (`og-row-title`); meta: model · what it does now ("Opus 5.5 · planning step 3", from `model` and `activity`); volume meta: action · "under <lead>"; right: `.og-status` and tokens (mono, "8.1k") | Running / Working `is-working`, Needs you `is-needs`, Idle, Finished `is-done`, Failed `is-failed` | Click selects (canvas follows). Order: needs you, working, finished. Rows rise in as agents start (`motion-enter`); order changes are instant. |
 | Details label | `.og-line` > `.og-label` + `a.og-link` | selected agent's name; "Open agent view" | | Opens `AgentFocus` (keep `agent-focus-open`). |
-| Brief | `p.og-p` | "Brief from Orchestrator: …" (`AgentInstance.brief`, `src/shared/types.ts:3164`; parent name) | absent: not shown | Plain text (untrusted). |
-| Tags | `.og-chip` row | "Own worktree" (worktree present), branch name (`worktree.branch`), "4 files changed" (`worktree.changedFiles.length`, `src/shared/types.ts:3195`) | | Branch names are plain text. |
+| Brief | `p.og-p` | "Brief from Orchestrator: …" (`AgentInstance.brief`, `src/shared/types.ts:3250`; parent name) | absent: not shown | Plain text (untrusted). |
+| Tags | `.og-chip` row | "Own worktree" (worktree present), branch name (`worktree.branch`), "4 files changed" (`worktree.changedFiles.length`, `src/shared/types.ts:3281`) | | Branch names are plain text. |
 | Agent facts | not drawn | model with exact id, runs on (connection), tokens in / out, cost (unknown never $0), time, status, worktree status, staffing | | Not designed: keep as `.og-row-meta` lines or a `.og-auto` of `.og-tile`s under the tags, same test ids. |
 | Finished group | not drawn | the reports of a selected "+ N finished" | | Not designed: keep `FinishedList` content as rows here. |
 
@@ -154,7 +154,7 @@ None in the tab (rows are not buttons today). The plan strip under the canvas an
 
 ### B5. New functionality
 
-- **N2 Step durations** ("2m", "4m so far"): `PlanStep` has no start or end time (`src/shared/types.ts:3682-3708`). Needs
+- **N2 Step durations** ("2m", "4m so far"): `PlanStep` has no start or end time (`src/shared/types.ts:3768-3794`). Needs
   shared types and main (stamp `startedAt` / `endedAt` when `plan.updated` changes a step's status in RunManager), or show
   no duration. Not spend-related.
 
@@ -313,9 +313,9 @@ Open / row click: show in the file pane (Exists). More menu (Exists). Changed fi
 ### D5. New functionality
 
 - **N1 Changed in the repository**: per-file change list with line counts for code runs. `WorktreeInfo.changedFiles`
-  (`src/shared/types.ts:3195`) gives names only. Line counts and renames need main (a `git diff --numstat` per agent worktree
+  (`src/shared/types.ts:3281`) gives names only. Line counts and renames need main (a `git diff --numstat` per agent worktree
   or the merged branch) and a shared type; `maintenance.diffWorktree` returns raw `stat` and `patch` text
-  (`src/shared/types.ts:3251-3254`) and is a maintenance call, not a run event. Renderer could list names only first.
+  (`src/shared/types.ts:3337-3340`) and is a maintenance call, not a run event. Renderer could list names only first.
 
 ### D6. Copy
 
@@ -420,7 +420,7 @@ Search, results, the detail view, loading, error and empty states are not drawn.
 ### F1. What it replaces
 
 The `logs` case of `RunTabBody` (`RunDetailTabs.tsx:263-275`): "No log lines yet.", one line per `LogLine`
-(`store/useAppStore.ts:217-221`: `at`, `level`, `message`) with the local time, the level as a class, following the end
+(`store/useAppStore.ts:218-222`: `at`, `level`, `message`) with the local time, the level as a class, following the end
 (`useTranscriptFollow`, `:220-230`). The tab count is the error count (`:201`, `:210`).
 
 ### F2. Layout

@@ -50,7 +50,7 @@ app has no shared recipe for it.
 | `motion-enter-lg` | fade + 8 px rise, 260 ms | motion.css:76 | Schedules progress card and draft card, Chat "your message" |
 | `motion-enter-xl` | fade + 12 px rise, 260 ms | motion.css:79 | a decision arriving in a run |
 | `motion-enter-x` | fade + 4 px slide from the left, 160 ms | motion.css:82; used for a new run tab (components/RunTabs.tsx:439) | session tabs |
-| `motion-pop` | fade + scale from 0.96, 160 ms, origin at the trigger | motion.css:85; popovers through `@starting-style` (styles/ui.css:840-860, `data-side` set by components/ui/Popover.tsx:84-86) | menus, selectors (`Selector`), hover cards, a new agent card, a new Team role |
+| `motion-pop` | fade + scale from 0.96, 160 ms, origin at the trigger | motion.css:85; popovers through `@starting-style` (styles/ui.css:857-877, `data-side` set by components/ui/Popover.tsx:84-86) | menus, selectors (`Selector`), hover cards, a new agent card, a new Team role |
 | dialog | panel fade + 8 px rise + scale 0.96 in 160 ms; backdrop fades; exit opacity + scale at 100 ms `--ease-in` | styles/ui.css:290-336 (`@starting-style`), exit retention components/ui/Dialog.tsx:34 | New project, library pop-up, Team suggestions, provider pop-ups, every confirm |
 | `motion-fade` | opacity at 80 ms | motion.css:88 | chart read-out, proxy test results |
 | `motion-exit` then `motion-collapse` | fade out 100 ms `--ease-in` (kept by `useExitPresence`, `data-state='out'`), then the region's height closes 160 ms | motion.css:120-127, :136-166; lib/useExitPresence.ts:51 | dismissed, answered, merged, ticked-off rows; "Saved" leaving |
@@ -70,8 +70,8 @@ app has no shared recipe for it.
 | press | `scale(0.98)` at 50 ms | `.btn:active` is `scale(0.97)` today (styles/controls.css:31; `.icon-btn` styles/ui.css:175): **changes to 0.98** (orgai.css 34.2; motion.md 3.16 already says 0.98) | every button |
 | `motion-lift` | tiles rise 2 px on hover (`calc(var(--motion-distance-sm) * -0.5)`), 160 ms | motion.css:335 (adds `--elev-2` shadow) | clickable tiles, tier cards, provider and service tiles, attachments; shadow becomes `--shadow-pop` |
 | switch | thumb `translateX(16px)` 160 ms `--ease-spring`; track colour 100 ms linear | thumb `translateX(12px)` (styles/ui.css:252) on a 32 px track: distance changes with the 36 px track (FOUNDATIONS 2.3) | every switch |
-| tick | checkbox tick scale 0.6 → 1 + opacity, 100 ms | styles/ui.css:603-612 | every checkbox; To-dos tick (title strikes through, colour 160 ms) |
-| selection | selected background, outline or border colour fades in 100 ms; nothing moves | colour transitions on `.seg-item`, chips (styles/ui.css:681) | segmented filters (orgai.css 14 uses `--dur-base` linear for colour), tier cards, kind tiles, current plan step |
+| tick | checkbox tick scale 0.6 → 1 + opacity, 100 ms | styles/ui.css:620-629 | every checkbox; To-dos tick (title strikes through, colour 160 ms) |
+| selection | selected background, outline or border colour fades in 100 ms; nothing moves | colour transitions on `.seg-item`, chips (styles/ui.css:698) | segmented filters (orgai.css 14 uses `--dur-base` linear for colour), tier cards, kind tiles, current plan step |
 | chevron | selector chevron turns 180°, disclosure chevron 90°, 100 ms `--ease-out` | disclosures rotate 90° today (motion.md 3.7) | **new** for the selector (orgai.css 21) |
 | `motion-pulse` | ring grows from a dot and fades, 0.9 × 1800 ms, loop | motion.css:296 | working status dots, working agent cards, "Connecting", proxy test steps |
 | `motion-breathe` | opacity 1 → 0.45 → 1 at 1800 ms, loop | motion.css:310 (`motion-breathe-soft` :270). A second keyframe `breathe` (opacity 0.7–1, scale 0.97–1.03, styles/global.css:161) is still used by run.css:57, :215, :364, run-tabs.css:188, canvas-chrome.css:262, dashboard-band.css:140, dashboard-pulse.css:93, knowledge.css:89 | waiting-on-you marks, `is-needs` count; one keyframe after the build (section 3.2) |
@@ -89,7 +89,7 @@ Hook call sites today (kept; new surfaces add to them):
 
 | Hook | Definition | Call sites |
 | --- | --- | --- |
-| `useArrival` | lib/useArrival.ts:77 | components/dashboard/AttentionSection.tsx:176, BandRun.tsx:96, ProjectsGrid.tsx:141, RightNowBand.tsx:100, components/DecisionTray.tsx:115, components/knowledge/KnowledgeList.tsx:63, components/RunTabs.tsx:264, components/TranscriptPanel.tsx:402 |
+| `useArrival` | lib/useArrival.ts:77 | components/dashboard/AttentionSection.tsx:176, BandRun.tsx:96, ProjectsGrid.tsx:141, RightNowBand.tsx:100, components/DecisionTray.tsx:136, components/knowledge/KnowledgeList.tsx:63, components/RunTabs.tsx:264, components/TranscriptPanel.tsx:402 |
 | `useExitPresence` | lib/useExitPresence.ts:51 | components/layout/CanvasFrame.tsx:234, components/layout/CommandPalette.tsx:148, components/ui/Banner.tsx:71, components/ui/Dialog.tsx:34, components/ui/Popover.tsx:194 |
 | `usePageArrival` | lib/usePageArrival.ts:14 | views/DashboardView.tsx:132, views/UsageView.tsx:74 |
 | `useCountUp` | lib/useCountUp.ts:14 | components/dashboard/Briefing.tsx:52, StatCards.tsx:24, components/limits/PlanGauge.tsx:29, components/usage/Pacing.tsx:28 and :103, UsageSummary.tsx:220 |
@@ -125,7 +125,7 @@ the same way (SPEC 6d). `usePageArrival` takes new `ArrivalPage` values (lib/pag
    1 px line scaling in, orgai.css 28: hover feedback only, the drag itself is direct); project drag reorder (neighbours
    slide 160 ms, the dragged row lifts `scale(1.02)` with `--shadow-pop`, an insertion line); the "Saved" note (rises in
    with `motion-enter`, leaves with `motion-exit` after 2 s).
-6. **Press scale 0.98** everywhere (the app's CSS is 0.97: styles/controls.css:31, styles/ui.css:175, styles/ui.css:705
+6. **Press scale 0.98** everywhere (the app's CSS is 0.97: styles/controls.css:31, styles/ui.css:175, styles/ui.css:722
    for chips). motion.md 3.16 already says 0.98.
 7. **Literal durations go.** `ZOOM_MS = 150` (views/LiveRunView.tsx:128) becomes `--dur-base`; any other literal ms in
    a page stylesheet is removed with that page (SPEC 14.5: no keyframes or literal durations in component stylesheets).

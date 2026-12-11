@@ -110,5 +110,8 @@ the disagreement so it is fixed here.
 - **How it was checked.** Each page was checked as static HTML against `orgai.css` at 1440 px in dark and light, and
   the scripted boards were run through their states by script. Hover, focus order, screen readers and narrow widths
   below 980 px were not tested on every page. Each page spec ends with what was not verified.
+- **Which code it was read against.** The specs were written from the code at `7d48c13e` (the head of `main`). `dev`
+  was ahead of that when this package landed. Line references were remapped to `dev` at `367c2c9a`; the changed files
+  were not re-read. [BUILD-PLAN.md](BUILD-PLAN.md) section 9.1 lists what changed and which stream must read it first.
 - **The canvas.** The design canvas is a private artifact of the owner. Agents cannot open it and do not need to:
   this folder holds the same pages.

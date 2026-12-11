@@ -108,7 +108,7 @@ Merged flow:
 | Check again with "AI review · uses your plan" selected | exactly the "Recommend tools and skills" call: `capabilitiesApi.recommend(project.id, requestId, outside, roleId)` | Yes |
 | Cancel (same button while working), Esc | `capabilitiesApi.cancel(requestId)` (`:372`) | n/a |
 
-No IPC, shared type or main change is needed: both existing calls are kept and the segmented control only chooses one. (`TeamReviewInput.useModel`, `src/shared/types.ts:5240-5241`, would let `review` run the model too; the CLI uses it (`src/cli/commands/org.ts:754`) but the renderer wrapper does not pass it. Do not switch to it: its merge semantics differ from `recommend`, and the AI path would lose role scope.)
+No IPC, shared type or main change is needed: both existing calls are kept and the segmented control only chooses one. (`TeamReviewInput.useModel`, `src/shared/types.ts:5336-5337`, would let `review` run the model too; the CLI uses it (`src/cli/commands/org.ts:754`) but the renderer wrapper does not pass it. Do not switch to it: its merge semantics differ from `recommend`, and the AI path would lose role scope.)
 
 Rules for the spending call:
 

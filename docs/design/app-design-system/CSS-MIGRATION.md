@@ -7,6 +7,10 @@ Knowledge graph canvas, canvas backdrops, React Flow overrides) and functional l
 their own tokens (SPEC 7, last paragraph).
 
 Paths are under `src/renderer/src/` unless they say otherwise. Line counts are `wc -l` at commit `7d48c13e`.
+This inventory was read at that commit. `dev` at `367c2c9a` has since added three stylesheets (`outputs-document.css`,
+`outputs-sheet.css`, `outputs-text.css`, 638 lines; rows marked "new on dev" below) and changed twelve others, so the
+folder now holds 103 files. Line references into `src/` were remapped to `dev` by diff; the counts and verdicts were
+not redone ([BUILD-PLAN.md](BUILD-PLAN.md) section 9).
 
 ## 1. Inventory
 
@@ -83,6 +87,9 @@ goes when both have moved.
 | outputs.css | 470 | Outputs side tab, shared detail, menu, RunMeta chip, transcript row | outputs/OutputActions.tsx, OutputDetail.tsx, OutputViewer.tsx, RunOutputs.tsx, RunMeta.tsx | Replace | Files and knowledge (Run view depends) |
 | outputs-view.css | 644 | Files tab toolbar, list and grid, `.outputs-toolbar-title` (outputs-view.css:393) | views/OutputsView.tsx, outputs/OutputThumb.tsx | Delete (`.og-live.is-files`, `.og-pv-*`) | Files and knowledge |
 | outputs-preview.css | 289 | in-window previews | outputs/OutputPreview.tsx | Replace (stage stays, toolbar to `.og-pv-bar`) | Files and knowledge |
+| outputs-document.css | 163 | **new on dev**: Word look, a page on a backdrop, scoped under `.output-preview[data-look='page']` | outputs/DocumentView.tsx | Not assessed. Read `docs/design/outputs-viewer.md` "Per-kind looks" first; the look is newer than this design and stays | Files and knowledge |
+| outputs-sheet.css | 227 | **new on dev**: spreadsheet look for xlsx and CSV, scoped under `.output-preview[data-look='sheet']` | outputs/SheetView.tsx | Not assessed, as above | Files and knowledge |
+| outputs-text.css | 248 | **new on dev**: Markdown and code looks, keyed off `.output-preview[data-look]` | outputs/TextPreview.tsx | Not assessed, as above | Files and knowledge |
 | outputs-versions.css | 296 | versions, tabs, banners, larger view, delete, rename | outputs/* | Replace | Files and knowledge |
 | outputs-diagram.css | 356 | diagram, SVG and image viewer | outputs/ImagePreview.tsx, MermaidView.tsx, OutputPreview.tsx, SvgPreview.tsx | Replace (drawing stage stays) | Files and knowledge |
 | outputs-edit.css | 358 | output editor, split panes, CSV grid | outputs/OutputEditor.tsx | Replace (editor grid stays) | Files and knowledge |
@@ -123,7 +130,7 @@ goes when both have moved.
 | factory-chrome.css | 365 | Factory controls row, Find a worker | canvas/factory/FactoryControls.tsx, FactoryFind.tsx | Keep scene rules; buttons, find field and popover take primitives | Run view |
 | factory-sample.css | 33 | Factory settings sample picture | canvas/factory/FactorySample.tsx | Keep | Run view |
 | settings.css | 1997 | settings page frame, menu, sections, `.settings-card` (settings.css:271), `.setting-row` (:321), `.settings-gallery-tile` (:1660) | global.css (App and project settings) | Replace (`Card` + `SettingRow`; nav card 3 + pane 9) | App settings (Project settings depends) |
-| connections.css | 746 | AI providers cards, remap notices, project connection picker, role model picker, `.seg` (connections.css:298), `.link-btn` (:653) | global.css (App settings, Team) | Replace (`.og-pp` pop-ups). `.seg` moves to Foundation first | App settings (Team, Project settings depend) |
+| connections.css | 746 | AI providers cards, remap notices, project connection picker, role model picker, `.seg` (connections.css:308), `.link-btn` (:674) | global.css (App settings, Team) | Replace (`.og-pp` pop-ups). `.seg` moves to Foundation first | App settings (Team, Project settings depend) |
 | connectors.css | 1001 | connectors gallery, `.connector-tile` (connectors.css:44), connect dialog | global.css (App settings, Team Catalog) | Replace (`Tile`, `Dialog`) | App settings |
 | mcp.css | 911 | MCP servers and plugins | global.css (App settings › Tools and services, Team Catalog) | Replace (`Row`, `Switch`, `Dialog`) | App settings (Team depends) |
 | mcp-library.css | 308 | MCP library, linked rows, authorization | global.css (App settings, Schedules library pop-up) | Replace | App settings |
@@ -150,8 +157,8 @@ the rest Delete or Replace.
    `ui-card-h`, `ui-card-b`, `ui-tile`, `ui-row`, `ui-list`, `ui-group`, `ui-table`, `ui-count`, `ui-status`,
    `ui-dot`, `ui-avatar`, `ui-ico`, `ui-sel`, `ui-pop`, `ui-opt`, `ui-setbar`, `ui-stepper`, `ui-psteps`, `ui-sent`,
    `ui-inl`, `ui-ctx`, `ui-sum`, `ui-page`, `ui-g`, `ui-top`, `ui-side`, …), following the existing `ui-chip`
-   precedent (ui.css:681). A bare name would collide: `.card` (controls.css:222), `.row` (controls.css:145), `.chip`
-   (controls.css:196), `.field` (controls.css:90), `.mono` (ui.css:486), `.muted` (ui.css:490) and the scoped `.hint` rules already exist with other meanings.
+   precedent (ui.css:698). A bare name would collide: `.card` (controls.css:222), `.row` (controls.css:145), `.chip`
+   (controls.css:196), `.field` (controls.css:90), `.mono` (ui.css:503), `.muted` (ui.css:507) and the scoped `.hint` rules already exist with other meanings.
 3. **Charts, `chart-` prefix**: `og-chart`, `og-plot`, `og-bar`, `og-spark`, `og-rank`, `og-meter`, `og-heat`,
    `og-marks`, `og-legend`, `og-tip`, `og-lanes`, `og-strip`, `og-figure`, `og-stat-*`, `og-delta` become `chart-*`, in
    `components/charts/charts.css`.
@@ -269,7 +276,7 @@ Visual check per page: the artboard at 1440 px and 760 px, dark and light (SPEC 
 | 26 `*-chip` classes | 27 distinct `*-chip` names found in TSX `className` strings including `ui-chip` (agent-staffing, catalog, code, connector, dash, data, decision, factory-step, home, home-quick, import, kind, mcp, office, outputs, perm-rule, project-kind, proposal, ri, run, schedule, settings-detail, team-files, tile, usage, usage-kpi) | 26 to replace, `ui-chip` stays as `Chip` |
 | headers | `.inbox-header` inbox.css:20, `.hb-head` history.css:6, `.outputs-toolbar-title` outputs-view.css:393, `.todos-head` todos.css:30, `.knowledge-toolbar` knowledge.css:45, `.home-hero-title` dashboard-home.css:13; TeamHeader title in teamHeader.css | |
 | raw `className="btn …"` in 26 files | confirmed: 26 TSX files | |
-| `.link-btn`, `home-link`, `home-mini-btn`, `text-btn` | connections.css:653 (reused history-trends.css:31, roleEditor.css:505), home.css:159, home.css:182; `text-btn` exists only as `.eng-text-btn` (home.css:656, EngagementHome.tsx:88) | |
+| `.link-btn`, `home-link`, `home-mini-btn`, `text-btn` | connections.css:674 (reused history-trends.css:31, roleEditor.css:505), home.css:159, home.css:182; `text-btn` exists only as `.eng-text-btn` (home.css:656, EngagementHome.tsx:88) | |
 | usage-tab.css duplicates | `.usage-grid` usage-tab.css:25 and media blocks :32, :37, :161; `.usage-stat dd` :54 and :165 (+ :195 scoped); `.usage-table tr.current` :119 and :237 | SPEC's "defined twice" holds for the last two; `.usage-grid` is one rule plus three media overrides |
 | three table systems | `.usage-table` usage-tab.css:82, usage-charts.css:619; `.usage-tbl` usage-runs.css:37, usage-tables.css:7; `.uc-table` usage-breakdown.css:287, usage-charts.css:121; `.history-table` run-tabs.css:479 | become `Table` |
 | one formatter module | `formatUsdCompact` (lib, re-exported per lib/reexports.test.ts:29), `Cost` components/ui/Cost.tsx:10, `CostText` components/usage/RankedBars.tsx:34, `pageCost` lib/usageEfficiency.ts:14, `usdText` lib/schedulesBoard.ts:201 | fold into `@shared/view/cost`; lib/reexports.test.ts pins the re-export list |

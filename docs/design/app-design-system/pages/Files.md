@@ -35,7 +35,7 @@ What is removed:
 
 What is kept as it is (behaviour, hooks, store slices, IPC, test ids):
 
-- Store: `outputsByProject`, `loadOutputs`, `setOutputs`, `outputSeenVersion`, `outputsFocus`, `clearOutputsFocus`, `openOutputItem` (`store/useAppStore.ts:308-345`). A live arrival is inserted without moving focus or selection, announced at most once per 5 s (`OutputsView.tsx:130-160`).
+- Store: `outputsByProject`, `loadOutputs`, `setOutputs`, `outputSeenVersion`, `outputsFocus`, `clearOutputsFocus`, `openOutputItem` (`store/useAppStore.ts:309-346`). A live arrival is inserted without moving focus or selection, announced at most once per 5 s (`OutputsView.tsx:130-160`).
 - `OutputDetail` and everything it owns: versions, notes, compare, edit, external edit, revise, the dirty guard (`confirmLeaveOutput`, `OutputDetail.tsx:143-152`), the More menu (`OutputActions.tsx`), the Larger view (`OutputViewer.tsx`). They move into the new frame and take the toolbar order in section 3. Nothing they do today is dropped.
 - The viewers: `DocumentView`, `TextPreview`, `SheetView`, `SlideViewer`, `SvgPreview`, `ImagePreview`, the diagram viewer and its `Compare*` viewers (`ComparePanel`, `CompareText`, `CompareCells`, `CompareBlocks`, `CompareSlides`, `CompareTwoUp`), `ReviseDialog`, `NotesPanel`, `VersionsPanel`, `RunOutputs` (the Live Files tab, covered by the `RunFiles` page spec).
 - IPC: `window.orgai.outputs.{preview, open, reveal, saveAs, update, restore, revise, reviseOptions, noteAdd, noteRemove, forget, watch, unwatch}` (grep of `components/outputs` and `OutputsView.tsx`). No new channel is needed by this page.
@@ -90,8 +90,8 @@ The Grid view keeps today's `OutputsGrid` content. Not designed: the board draws
 
 | Element | Classes | Shows | States | Behaviour |
 | --- | --- | --- | --- | --- |
-| Title | `.og-card-h h2` | File title (`output.title`, hidden characters shown with the existing badge, `OutputDetail.tsx:792-804`). Id `output-detail-heading`, `tabIndex -1`. | | Receives focus on Enter from the list. |
-| Meta | `.og-mono .og-muted` | "kind · v3 · role · R13" (the board shows the maker role and run tag, e.g. "Markdown · v3 · Implementer · R13"). Today: `outputMetaLine` plus `currentProvenance` (`OutputDetail.tsx:813-833`); the run tag is a button (`output-run-link`, opens the run). | | Keep the run link. |
+| Title | `.og-card-h h2` | File title (`output.title`, hidden characters shown with the existing badge, `OutputDetail.tsx:793-805`). Id `output-detail-heading`, `tabIndex -1`. | | Receives focus on Enter from the list. |
+| Meta | `.og-mono .og-muted` | "kind · v3 · role · R13" (the board shows the maker role and run tag, e.g. "Markdown · v3 · Implementer · R13"). Today: `outputMetaLine` plus `currentProvenance` (`OutputDetail.tsx:814-834`); the run tag is a button (`output-run-link`, opens the run). | | Keep the run link. |
 | Edit | `.og-btn.is-sm` | "Edit". Today's `primaryAction` shows one of Edit / "Edit in Word|Excel|PowerPoint" / Open / "Ask the team to revise…" (`lib/outputToolbar.ts:35-45`). | Shown for editable kinds only (`OUTPUT_EDITABLE_KINDS`: markdown, text, csv, json, mermaid, svg); Office kinds show "Edit in {app}"; hidden otherwise. Disabled with a visible reason when not current, too large or missing (`EditReason`, `output-edit-reason`). | Ids `output-edit`, `output-edit-external`. Opens the editor in the stage (`OutputEditor`, `output-editor`, `output-edit-bar`). |
 | Ask the team to revise | `.og-btn.is-sm` | "Ask the team to revise" (today "Ask the team to revise…" with an ellipsis; "Ask the team to revise the current version…" on an old version, `OutputDetail.tsx:303`). | Hidden for image, pdf, other (`canReviseFallback`, `lib/outputs.ts:88`). | Opens `ReviseDialog` (`output-revise`, `output-revise-dialog`). |
 | Open | `.og-btn.is-ghost.is-sm` | "Open". | Hidden when `!canOpenOutput` (svg and `other` are not openable, `lib/outputs.ts:67`). | `outputs.open`. Id `output-detail-open`. |
@@ -109,7 +109,7 @@ One row, `.og-pv-bar`: view switch first, then tools, copy and export pushed rig
 
 | Control | Board | Today | New or existing |
 | --- | --- | --- | --- |
-| View switch Read / Source | `Read`, `Source` | Markdown only: `Rendered`, `Source` segmented control (`TextPreview.tsx:252-262`, id `output-md-view`). Word (`DocumentView`) and text have no switch. | Changed. Label: the board says "Read", the code says "Rendered"; keep "Rendered" until the owner confirms (section 11). Word and plain text gain a Read / Source switch only if there is a source: Word has none, so for `docx` hide the switch. |
+| View switch Read / Source | `Read`, `Source` | Markdown only: `Rendered`, `Source` segmented control (`TextPreview.tsx:255-265`, id `output-md-view`). Word (`DocumentView`) and text have no switch. | Changed. Label: the board says "Read", the code says "Rendered"; keep "Rendered" until the owner confirms (section 11). Word and plain text gain a Read / Source switch only if there is a source: Word has none, so for `docx` hide the switch. |
 | Outline | button | None. | New, renderer only. Lists headings of the rendered document (`DocumentView` blocks, `RenderedMarkdown` headings) and scrolls to one. |
 | A− / A+ | buttons | None. | New, renderer only. Text size of the stage; stored as a per-user view preference (not per file). |
 | Find | button | None. | New, renderer only. Find in the stage text. |
@@ -230,7 +230,7 @@ All of this is renderer only. No new shared types, IPC or main-process work, and
 | Image background and size line | Checker / Dark / Light and "512 × 512 · 18 KB". | `ImagePreview`, `SvgPreview`. |
 | Header buttons all visible | Edit, Ask the team to revise and Open together when each applies, instead of one primary plus a menu. | `OutputDetail.tsx` `Toolbar`; `primaryAction` stays for which one is the filled button. |
 
-Project rules that apply: untrusted text (file titles, notes, document and slide text, JSON keys and values, diagram source) is plain text only: React text, never HTML, and never built into selectors or styles; hidden characters stay visible through `showHidden` (`OutputDetail.tsx:792`). The renderer only sees normalized `RunEvent`s: the Files list updates from `output.created` and `outputs:changed` through the store, not from adapter events. Revise and Edit do not spend directly; "Ask the team to revise" sends a request to a run through `outputs.revise`, which main gates as it does today. Permanent deletes ("Delete file…", bulk Delete) confirm first and name what is deleted.
+Project rules that apply: untrusted text (file titles, notes, document and slide text, JSON keys and values, diagram source) is plain text only: React text, never HTML, and never built into selectors or styles; hidden characters stay visible through `showHidden` (`OutputDetail.tsx:793`). The renderer only sees normalized `RunEvent`s: the Files list updates from `output.created` and `outputs:changed` through the store, not from adapter events. Revise and Edit do not spend directly; "Ask the team to revise" sends a request to a run through `outputs.revise`, which main gates as it does today. Permanent deletes ("Delete file…", bulk Delete) confirm first and name what is deleted.
 
 ## 6. Copy
 
@@ -254,7 +254,7 @@ Exact strings from the board (`../source/p-files.mjs`). A mark in the last colum
 | Image bar | "−", "100%", "+", "Fit", "Actual size", "Checker", "Dark", "Light", "512 × 512 · 18 KB" | Code: "Fit to window". |
 | JSON bar | "Tree", "Raw", "Expand all", "Collapse all", "Wrap", "Copy" | New. |
 | Empty / errors | "No files yet." / "Files agents produce appear here."; "No files match." / "Clear the filters"; "Looking…"; "Select a file to preview it." | Not on the board; keep today's (`OutputsView.tsx:394-410, 455`). |
-| Preview problems | "Could not load the preview." / "Try again"; "The file is gone from {relPath}. It was moved or deleted outside OrgAI." | Keep (`OutputPreview.tsx:108-112`, `OutputDetail.tsx:837`). |
+| Preview problems | "Could not load the preview." / "Try again"; "The file is gone from {relPath}. It was moved or deleted outside OrgAI." | Keep (`OutputPreview.tsx:109-113`, `OutputDetail.tsx:838`). |
 
 Sample data on the board (Migration guide, Request flow, Project deck, Load test report, Logo, Config, API reference, Large system map and every figure) is invented.
 
@@ -275,7 +275,7 @@ Also from SPEC 14.2: a file row that arrives while you look uses `motion-enter` 
 - The viewer heading `#output-detail-heading` is the focus target of Enter. The tab row keeps `Tabs` with `label="Output views"` (`OutputDetail.tsx:416`).
 - Toolbars: `role="group"` with `aria-label` ("Output actions"); the diagram bar is `role="toolbar"` with arrow-key roving (`DiagramToolbar.tsx:129`). New bars use the same rule: one `role="toolbar"` per type, `aria-label` such as "Document controls".
 - Segmented controls are radio groups (`.og-seg role="group"`), selected state by `aria-checked` or `aria-pressed`, never by weight.
-- Stages: the Markdown and Word stage is a focusable `role="group"` with the file title in its name (`DocumentView.tsx:241`, `TextPreview.tsx:222`); tables keep `role="grid"` with `aria-readonly` (`TextPreview.tsx:107`); the diagram has `role="img"` with a label on the board (`aria-label="Request flow: client, rate limiter, memos route, store"`) and the real viewer keeps `diagram-viewport`; the image stage is `role="img"` (`aria-label="Logo preview"`); thumbnails are `aria-label="Slides"`.
+- Stages: the Markdown and Word stage is a focusable `role="group"` with the file title in its name (`DocumentView.tsx:242`, `TextPreview.tsx:225`); tables keep `role="grid"` with `aria-readonly` (`TextPreview.tsx:107`); the diagram has `role="img"` with a label on the board (`aria-label="Request flow: client, rate limiter, memos route, store"`) and the real viewer keeps `diagram-viewport`; the image stage is `role="img"` (`aria-label="Logo preview"`); thumbnails are `aria-label="Slides"`.
 - Announcements: one polite region `outputs-status` for counts, new files and "Updated X to version N" (`OutputsView.tsx:462`); each detail has `output-live`; the notice `output-notice` is `role=status`. The slide counter is `role=status`.
 - Focus rings stay instant; focus never moves because a file arrived.
 - Color: the slide stage is white in both themes; contrast of text on it is fixed by the slide, not the theme.
@@ -318,7 +318,7 @@ Not designed: keep today's behaviour.
 Conflicts and open questions:
 
 1. State names. The brief called `d1` a document and `c1` code or a diff. The board's script maps `d1` to a diagram, `c1` to a CSV table and `j1` to JSON; there is no code or diff state. The diff-like view is the Compare viewers (no board). Section 3 follows the board.
-2. "Read" (board and SPEC 6b) against "Rendered" (code, `TextPreview.tsx:257`). SPEC 13 lists no rename. Default: keep "Rendered" until the owner confirms.
+2. "Read" (board and SPEC 6b) against "Rendered" (code, `TextPreview.tsx:260`). SPEC 13 lists no rename. Default: keep "Rendered" until the owner confirms.
 3. Day group headings are gone on the board; the code groups by day (`outputGroups`). Flat is what the board shows. Confirm that sorts "By kind" and "Name" still show group headings (`.og-group`).
 4. "Larger view" is not on the board. With the file as the page it may be redundant, but it is the only home of full-window diagrams and the notes drawer. Default: keep.
 5. "One fact" in each row (slide, row, pixel, line counts) has no data source today (see section 5).

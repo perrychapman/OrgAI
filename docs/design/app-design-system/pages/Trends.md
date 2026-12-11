@@ -113,7 +113,7 @@ The Export menu follows the app's menu pattern (`motion-pop` from the trigger, o
 
 | Item | Needs |
 | --- | --- |
-| Change lines "4 vs the 30 days before" and sparklines | Renderer only: one extra `runs.usageStats` call for the period before (`UsageStatsQuery.since` and `until`, or `range.month` of the previous month; `shared/types.ts:2784-2801`), same `kinds`, a bucketed call for the sparkline points (the main call's `trend` already holds `UsageTrendPoint`s). Rows are capped by `limit` (default 500, max 2000): if either call hits the cap the delta is not drawn (it would compare a truncated total). Delta words: "vs the 7 days before", "vs the 30 days before", "vs the 90 days before", "vs last month". No change when the previous period has no runs: draw no delta. |
+| Change lines "4 vs the 30 days before" and sparklines | Renderer only: one extra `runs.usageStats` call for the period before (`UsageStatsQuery.since` and `until`, or `range.month` of the previous month; `shared/types.ts:2870-2887`), same `kinds`, a bucketed call for the sparkline points (the main call's `trend` already holds `UsageTrendPoint`s). Rows are capped by `limit` (default 500, max 2000): if either call hits the cap the delta is not drawn (it would compare a truncated total). Delta words: "vs the 7 days before", "vs the 30 days before", "vs the 90 days before", "vs last month". No change when the previous period has no runs: draw no delta. |
 | Merging "Waiting on you" into the Run time line | Renderer only. |
 | Chart tooltip and keyboard focus on bars | Renderer only (`ChartTooltip`, SPEC section 5 shared parts). |
 | One Export button with a menu | Renderer only; same IPC `runs:usageCsv`. |

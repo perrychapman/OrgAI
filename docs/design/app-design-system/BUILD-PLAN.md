@@ -168,7 +168,7 @@ Every one of the 100 files in `src/renderer/src/styles/` (41,801 lines), with th
 | **P5** | `schedules.css` | 677 |
 | **P6** | `todos.css` | 253 |
 | **P7** | `history.css` | 725 |
-| **P8** | `outputs.css`, `outputs-view.css`, `outputs-preview.css`, `outputs-versions.css`, `outputs-diagram.css`, `outputs-edit.css`, `outputs-notes.css`, `outputs-revise.css`, `outputs-slides.css` (kept), `outputs-compare.css`, `output-pane.css`, `output-marks.css`, `output-ink.css` (kept) | 4,459 |
+| **P8** | `outputs.css`, `outputs-view.css`, `outputs-preview.css`, `outputs-versions.css`, `outputs-diagram.css`, `outputs-edit.css`, `outputs-notes.css`, `outputs-revise.css`, `outputs-slides.css` (kept), `outputs-compare.css`, `output-pane.css`, `output-marks.css`, `output-ink.css` (kept); new on dev, not in the count: `outputs-document.css`, `outputs-sheet.css`, `outputs-text.css` (638 lines, section 9) | 4,459 |
 | **P9** | `knowledge.css`, `knowledge-mark.css`, `knowledge-neural.css` (kept) | 1,244 |
 | **P10** | `team.css`, `teamHeader.css`, `teamStartFrom.css`, `teamFiles.css`, `teamFound.css`, `roleEditor.css`, `editor.css`, `import.css` | 3,817 |
 | **P11** | `onboarding.css`, `new-run.css` | 971 |
@@ -194,3 +194,35 @@ Files that two streams must split:
 Paths in the "Owns" columns were read from the repository at commit `7d48c13e` (`src/renderer/src`), and the "Run"
 columns from `scripts/e2e-select.mjs` at the same commit. The split has not been tried: no stream has been built.
 If a path has moved, the page spec's section 1 is the place to look.
+
+### 9.1 The code moved after the specs were written
+
+The spec writers read the code at `7d48c13e` (the head of `main`). This package landed on `dev` at `367c2c9a`, which
+was ahead of that by 44 renderer files (tests aside), 2,302 lines added and 236 removed.
+
+**What was redone for dev.** Every `file:line` reference into `src/`, `e2e/` and `scripts/` was remapped through the
+diff between the two commits: 157 references moved (for example the per-run limit in `runManager.ts` from line 6585
+to 6921) and the rest were already right. A reference written as a bare `:line` after a file name was matched to the
+nearest file named before it; a few of those may still point at the old line. The reference tells you what to look
+for, the code tells you where it is now.
+
+**What was not redone.** Nobody re-read the changed files against the specs. Before building, the stream named here
+reads the dev version and treats what it finds as existing behaviour that must not be lost (README, "which source
+wins"):
+
+| Stream | Changed on dev since the specs | What to check |
+| --- | --- | --- |
+| F2 Primitives | new `components/ui/ExtLink.tsx` (27 primitives, not 26); `styles/ui.css` +17 | `ExtLink` renders a link out of the app only for an https address. Keep it and its rule. |
+| P3 Needs you | `components/PermissionCard.tsx` (+64), `lib/decisionCard.ts`, `shared/view/permissionCopy.ts` (+91) | The permission card takes more of its wording from `permissionCopy.ts`. The spec's copy table may be older than the code; the code's words win. |
+| P8 Files | `outputs-document.css`, `outputs-sheet.css`, `outputs-text.css` (new); `DocumentView.tsx`, `SheetView.tsx`, `TextPreview.tsx`, `OutputDetail.tsx`, `OutputPreview.tsx`, `pane/OutputPane.tsx`, `lib/previewLook.ts` (new), `lib/outputPreview.ts`, `outputs.css` +119, `output-pane.css` +48 | The "per-kind looks" of a preview (page, sheet, Markdown, code: `docs/design/outputs-viewer.md`) are newer than the Files boards. They stay. Restyle only the chrome around them. |
+| P12 Run view | `components/DecisionTray.tsx`, `components/layout/CanvasFrame.tsx`, `views/LiveRunView.tsx`, `canvas-drawer.css` +39, `canvas-chrome.css` | Small changes to the decision tray and the canvas frame. |
+| P13 App settings | `components/connectors/ConnectorDialog.tsx` (+222, -100), `ConnectorDetail.tsx`, `components/mcp/DeviceSignIn.tsx` (new), `McpAuth.tsx`, `TestResultPanel.tsx`, `lib/connectorFlow.ts`, `lib/connectors.ts`, `connectors.css` +117, `settings.css` +23 | Device sign-in for a connector ("Sign in with GitHub") is new. The Tools and services spec does not draw it; build it with the same dialog and step parts as the AI providers pop-ups. |
+| P14 AI providers | `connections.css` +24 | Check against the pop-up spec. |
+| P15 Project settings | `components/settings/PermissionModeCards.tsx`, `permissions.css` +51 | Permission mode cards changed; the code's modes and words win. |
+| F5 Contracts | `src/shared/types.ts` +169, `src/shared/connectors.ts` +182 | Line references were remapped. The connector types added on dev are existing contracts; no item in NEW-FUNCTIONALITY.md Part A is about connectors. |
+| F7 Message box and selectors | `lib/runSettings.ts`, `store/useAppStore.ts` +2 | Small. |
+| P9 Knowledge, P10 Team | `components/knowledge/neuralEngine.ts` +4, `lib/roleCapabilities.ts` +3 | Small. |
+
+The same applies to anything that lands on `dev` after `367c2c9a`: run
+`git diff --stat 367c2c9a HEAD -- src/renderer src/shared` before starting a stream and read what changed in the files
+you own.
