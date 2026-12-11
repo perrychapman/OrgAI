@@ -48,6 +48,11 @@ describe('HelperSpendLedger', () => {
     writeFileSync(join(dir, HELPER_SPEND_FILE), '{not json')
     expect(new HelperSpendLedger({ dataDir: dir, log: (m) => logs.push(m) }).of('p1', now)).toEqual([])
     expect(logs[0]).toMatch(/could not be read/)
+    // The unreadable file is kept aside before the next write replaces it.
+    const corrupt = new HelperSpendLedger({ dataDir: dir })
+    corrupt.record('p1', 0.5, now)
+    expect(readFileSync(join(dir, `${HELPER_SPEND_FILE}.bad`), 'utf8')).toBe('{not json')
+    expect(new HelperSpendLedger({ dataDir: dir }).of('p1', now)).toEqual([{ at: now, usd: 0.5 }])
     writeFileSync(join(dir, HELPER_SPEND_FILE), JSON.stringify({ version: 1, projects: { p1: [{ at: now, usd: 'x' }, null, { at: now, usd: 2 }], 'bad id': [{ at: now, usd: 3 }] } }))
     const l = new HelperSpendLedger({ dataDir: dir })
     expect(l.of('p1', now)).toEqual([{ at: now, usd: 2 }])

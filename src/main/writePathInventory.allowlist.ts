@@ -148,6 +148,8 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/connections/service.ts:ConnectionService.persistModels:writeFileSync': WRITE_LOCK,
   'src/main/evolve/ratchet.ts:readLedger:renameSync': EVOLVE_LOCKED,
   'src/main/evolve/ratchet.ts:writeLedger:writeFileDurable': EVOLVE_LOCKED,
+  // F5 A3 / A5: the Chat scratch root (<data>/quick) a Chat or ask-target draft runs in; same folder quick runs use.
+  'src/main/host/bootstrap.ts:draftChatProject:mkdirSync': DATA_MKDIR,
   'src/main/host/fsRetry.ts:renameSyncRetry:fsRenameSync#ref': 'single owner',
   'src/main/host/ownership.ts:acquire:mkdirSync': OWNERSHIP_PRIMITIVE,
   'src/main/host/ownership.ts:acquire:rmSync': OWNERSHIP_PRIMITIVE,
@@ -275,6 +277,8 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/codexNativeCatalog.ts:write:writeFileSync': 'single owner',
   'src/main/runtime/contextPack.ts:openGuardedFile:openSync': 'single owner',
   'src/main/runtime/folderConfigTrust.ts:openPlain:openSync': 'single owner',
+  // F5 A3 / A5 review M2: <data>/draft-spend.json; drafts are desktop-only, so only the desktop host (owner) writes it.
+  'src/main/runtime/helperSpendLedger.ts:HelperSpendLedger.persist:writeFileDurable': DATA_FOLDER_OWNER,
   'src/main/runtime/mock.ts:MockSession.step:mkdirSync': 'single owner',
   'src/main/runtime/mock.ts:MockSession.step:writeFileSync': 'single owner',
   'src/main/runtime/mock.ts:MockSession.toolRan:writeFileSync': 'single owner',

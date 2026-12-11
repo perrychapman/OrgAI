@@ -13,7 +13,14 @@
 import { join } from 'node:path'
 import { nodeVaultFs, writeFileDurable } from '../store/durableFs'
 import type { VaultFs } from '../store/durableFs'
-import { periodBounds, type HelperSpend } from './projectSpend'
+import type { HelperSpend } from './projectSpend'
+
+/** The local month start containing `now` (projectSpend.periodBounds' monthFrom; kept here so a test mock of that module cannot break the ledger). */
+function monthFrom(now: number): number {
+  const d = new Date(now)
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime()
+}
+const periodBounds = (now: number): { monthFrom: number } => ({ monthFrom: monthFrom(now) })
 
 export const HELPER_SPEND_FILE = 'draft-spend.json'
 export const HELPER_SPEND_ENTRIES_MAX = 2000
@@ -55,7 +62,10 @@ export class HelperSpendLedger {
     this.log = opts.log ?? (() => {})
   }
 
-  /** Count `usd` (finite, above zero) for the stored project; anything else is ignored. */
+  /**
+   * Count `usd` (finite, above zero) for the stored project; anything else is ignored. Stored project ids are
+   * newId('proj') (proj_<base36>), which PROJECT_ID_RE accepts; an id it refuses could not be a file key safely.
+   */
   record(projectId: string, usd: number, now: number): void {
     if (!PROJECT_ID_RE.test(projectId) || !Number.isFinite(usd) || usd <= 0) return
     const data = this.load(now)
@@ -79,8 +89,9 @@ export class HelperSpendLedger {
     if (this.data) return this.data
     this.data = new Map()
     if (!this.file || !this.fs.existsSync(this.file)) return this.data
+    let bytes: Buffer | undefined
     try {
-      const bytes = this.fs.readFileSync(this.file)
+      bytes = this.fs.readFileSync(this.file)
       if (bytes.length > MAX_FILE_BYTES) throw new Error('the file is too large')
       const parsed: unknown = JSON.parse(bytes.toString('utf8'))
       if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.projects)) throw new Error('the file is not a draft spend ledger')
@@ -92,10 +103,16 @@ export class HelperSpendLedger {
         if (list.length > 0) this.data.set(id, list)
       }
     } catch (e) {
+      // Kept aside before the next write replaces it (review recheck Low), so the lost month can be read by hand.
+      this.unreadable = bytes
+      this.data.clear()
       this.log(`draft spend: ${HELPER_SPEND_FILE} could not be read, starting empty: ${(e as Error)?.message ?? String(e)}`)
     }
     return this.data
   }
+
+  /** The bytes of a file that could not be read, written to `<file>.bad` before the first write. */
+  private unreadable: Buffer | undefined
 
   private persist(data: Map<string, HelperSpend[]>): void {
     if (!this.file) return
@@ -103,6 +120,14 @@ export class HelperSpendLedger {
     const entries = [...data.entries()].sort((a, b) => (b[1].at(-1)?.at ?? 0) - (a[1].at(-1)?.at ?? 0)).slice(0, PROJECTS_MAX)
     const projects: Record<string, HelperSpend[]> = {}
     for (const [id, list] of entries) projects[id] = list
+    if (this.unreadable) {
+      try {
+        writeFileDurable(`${this.file}.bad`, this.unreadable, { fs: this.fs })
+        this.unreadable = undefined
+      } catch (e) {
+        this.log(`draft spend: the unreadable ${HELPER_SPEND_FILE} could not be kept aside: ${(e as Error)?.message ?? String(e)}`)
+      }
+    }
     try {
       writeFileDurable(this.file, `${JSON.stringify({ version: 1, projects })}\n`, { fs: this.fs })
     } catch (e) {
