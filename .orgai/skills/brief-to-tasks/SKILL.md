@@ -5,10 +5,6 @@ description: "Break a design brief into an ordered checklist of independently bu
 
 This skill turns a design brief into an ordered, buildable task list. Each task is a vertical slice: a piece of UI that can be built, reviewed, and verified on its own.
 
-## In OrgAI: not for the app redesign
-
-Do not use this skill for the approved app redesign (`docs/design/app-design-system/`). There is no `.design/` folder on purpose: that folder is the brief, and its `BUILD-PLAN.md` is the task list (streams, what each needs, the files each owns). Do not break that work down again and do not write a `TASKS.md` for it. Read `ORGAI.md` and `STATUS.md` in that folder and route the streams as they are.
-
 ## Example prompts
 
 - "Break the brief into tasks"

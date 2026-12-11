@@ -14,16 +14,6 @@ The project requires a walkthrough for user-facing changes. It never spends toke
 3. Drive the app with a script on `e2e/lib.mjs`. Set `process.env.ORGAI_MOCK = '1'` at the top, as the e2e scripts do. `launch()` gives a fresh temp data dir, so your walk never touches the real profile. Use `run-desktop` for quick looks.
 4. Keep walk scripts, shots and raw results under `e2e/shots/ux/<topic>/` (gitignored). Do not commit them.
 
-## App redesign pages
-
-For a page of the approved redesign (`docs/design/app-design-system/`):
-
-- The spec is the page's file in `pages/`, with its reference markup in `reference/` and its screenshots in `screens/`. It wins over older design documents for layout, look, copy and motion. `CLAUDE.md` and `docs/agent-notes/` win for behaviour and safety.
-- Walk each page stream after it lands. The walk before the change is not needed, because the design is already approved.
-- Besides 1024x640 and 1600x1000, compare with the screenshots at 1440 px wide and look at 760 px wide (the stacked layout), with reduced motion on as well.
-- Sample data on the boards is invented; labels, headings and button text are real. Report a missing control or setting that the app had before as High: nothing a user can do today is lost unless a spec says so.
-- High findings become issues before the next run starts; say so in the verdict.
-
 ## Mock data
 
 - The default script plays a work run with reports and an approval. Follow-ups get `Mock reply to: <text>`.

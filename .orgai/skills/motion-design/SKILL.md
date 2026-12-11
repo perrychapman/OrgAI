@@ -7,18 +7,6 @@ description: "Motion and animation rules for OrgAI's renderer: what may move, du
 
 Motion in OrgAI means one thing: something is alive or just changed. It never decorates. The Live canvas, the Dashboard's Right now band and the Knowledge graph already set the vocabulary; extend it, do not invent a second one.
 
-## App redesign and the app's motion system
-
-The numbers in this skill are older than the app's own motion system (`styles/motion.css`, the Motion section of `styles/tokens.css`, `docs/design/motion.md`). For a page or stream of the approved redesign (`docs/design/app-design-system/`), follow its `MOTION.md` and the tokens where they differ from the sections below:
-
-- Use the shared recipes (`motion-view`, `motion-enter`, `motion-pop`, `motion-exit`, `motion-collapse`, the `motion-draw-*` recipes and the rest of `MOTION.md` section 2) and the duration tokens as they are. The scale includes 260 ms (`--dur-slow`) and 480 ms (`--dur-draw`), so "one transition of 120-200 ms" does not bound it. The one live-cue rate is `--dur-pulse`.
-- One layout animation is allowed: the height collapse for disclosures and leaving rows (`motion-collapse`). Chart heights and widths still never tween; charts redraw with the draw recipes.
-- A working mark pulses and a waiting-on-you mark breathes (`MOTION.md` section 3). The cap of 12 looping marks holds.
-- No keyframes and no literal durations in a page or component stylesheet. Page-specific keyframes go when the page moves to the kit.
-- The "Motion playing" pill and the loops that make a board play by itself are not built.
-
-What holds without change: tokens only; transform and opacity apart from that one collapse; everything off under reduced motion and stopped under Pause motion; state never carried by motion alone; focus rings, selection and pressed states are instant.
-
 ## What may move
 
 - **State changes**: a row appearing or leaving, a status word changing, a card arriving. One transition of 120-200 ms on opacity and transform. Nothing else animates on a change.

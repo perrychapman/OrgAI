@@ -5,10 +5,6 @@ description: "Define the structural layer of a product or site before visual des
 
 This skill defines the structural skeleton of a product or site. It sits between the design brief and the build. Run this after the brief is written and before tasks are created.
 
-## In OrgAI: not for the app redesign
-
-Do not use this skill to write a new structure for the approved app redesign (`docs/design/app-design-system/`). Its structure (sidebar groups, tabs, settings panes, pages) is approved, and nothing is written under `.design/`. A review of one of its specs before the build checks the spec against that folder and `src/shared/view/atlas.ts`, the list of surfaces, and reports findings; it does not propose a different architecture.
-
 ## Example prompts
 
 - "Plan the IA for this app before I start building"

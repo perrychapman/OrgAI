@@ -5,10 +5,6 @@ description: "Generate a design tokens file (CSS variables or Tailwind config) b
 
 This skill generates the foundational design tokens for a project. Run this after the design brief and before building any components. Every component built after this references these tokens instead of hardcoding values.
 
-## In OrgAI: not for the app redesign
-
-Do not use this skill for the approved app redesign (`docs/design/app-design-system/`). Its tokens are fixed in `FOUNDATIONS.md` section 1: the interface colours keep their values and only the five chart series colours change. "Choose an aesthetic philosophy" does not apply, and no new token file is generated. Stream F1 owns the token changes in `styles/tokens.css`.
-
 ## Example prompts
 
 - "Set up design tokens for this project"
