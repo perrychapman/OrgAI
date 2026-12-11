@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TODO_BREAKDOWN_MAX_ITEMS, TODO_DRAFT_WHY_MAX_CHARS, TODO_TITLE_MAX_CHARS } from '../../shared/types'
-import { BREAKDOWN_OPEN_TITLES_MAX, BREAKDOWN_UNREADABLE, buildBreakDownPrompt, parseBreakDown } from './breakDown'
+import { BREAKDOWN_ANSWER_MAX_CHARS, BREAKDOWN_OPEN_TITLES_MAX, BREAKDOWN_UNREADABLE, buildBreakDownPrompt, parseBreakDown } from './breakDown'
 
 describe('buildBreakDownPrompt', () => {
   it('fences the goal and the open titles as data and swaps angle brackets', () => {
@@ -32,6 +32,11 @@ describe('parseBreakDown', () => {
     for (const text of ['hello', '{"items": 4}', '[]', '{"other": []}', '']) {
       expect(() => parseBreakDown(text, [])).toThrow(BREAKDOWN_UNREADABLE)
     }
+  })
+
+  it('does not parse an answer over the size bound', () => {
+    const big = JSON.stringify({ items: [{ title: 'A', why: 'x'.repeat(BREAKDOWN_ANSWER_MAX_CHARS) }] })
+    expect(() => parseBreakDown(big, [])).toThrow(BREAKDOWN_UNREADABLE)
   })
 
   it('drops invalid titles, duplicates and open-item matches with notes, and caps the count', () => {

@@ -10621,7 +10621,8 @@ export interface TodoItem {
  * App redesign F5 A6. 'user': typed by the user. 'agent': added by an agent's todo_list `add` during a run. 'assistant-draft':
  * a "Break it down" draft item (drafts.todos) the user accepted through todos.save `fromDraft`; createdBy 'user', and
  * todoStartPrompt fences its detail as notes. 'team-suggestion': an agent's todo_list `propose` the user accepted
- * (todoSuggestions.accept); createdBy / editedBy 'agent', statusBy 'user', `source` from the suggestion.
+ * (todoSuggestions.accept); createdBy 'agent' (todoStartPrompt fences its detail), editedBy and statusBy 'user' (no later run
+ * may rewrite text the user approved), `source` from the suggestion.
  */
 export type TodoOrigin = 'user' | 'agent' | 'assistant-draft' | 'team-suggestion'
 

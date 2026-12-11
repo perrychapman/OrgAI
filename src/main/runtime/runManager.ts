@@ -186,7 +186,8 @@ import { modelHandoff } from './modelHandoff'
 import { defaultEndedBy, execOutcomeFor, execQuiescent } from './execSettle'
 import { delegationPreflight, hasValidReceipt, obligationsFor, subtreeFailed } from './delegation'
 import { DelegationLedger } from './delegationLedger'
-import { periodBounds, projectSpend, type HelperSpend } from './projectSpend'
+import { projectSpend, type HelperSpend } from './projectSpend'
+import { HelperSpendLedger } from './helperSpendLedger'
 import {
   addBudgetRefusal,
   capPeriods,
@@ -1549,7 +1550,10 @@ export class RunManager {
   /** Post-run evolve passes not settled yet: shutdown waits for them (evolvePassCount) before it lets go of the folder. */
   private evolvePassesInFlight = 0
   /** Paused run id -> its auto-resume timer. Lives only as long as the app process. */
-  /** Every pending title query, live run or not, with its project id; stopAll and removeProject abort them. */
+  /**
+   * Every pending title query, live run or not, and every completeCapped call (F5 drafts), with its project id; stopAll,
+   * markQuit and removeProject abort them.
+   */
   private titleAborts = new Map<AbortController, string>()
   private resumeTimers =new Map<string, ReturnType<typeof setTimeout>>()
   /**
@@ -1690,6 +1694,12 @@ export class RunManager {
     }
     let usage: { tokens: TokenUsage; costUsd?: number; model?: string } | undefined
     let text: string
+    // The adapter gets our own signal: the caller's stop, a quit (stopAll / markQuit) and the project's removal all abort it.
+    const abort = new AbortController()
+    const forward = (): void => abort.abort()
+    if (input.signal?.aborted) abort.abort()
+    else input.signal?.addEventListener('abort', forward, { once: true })
+    this.titleAborts.set(abort, project.id)
     try {
       text = await adapter.complete({
         system: input.system,
@@ -1698,7 +1708,7 @@ export class RunManager {
         cwd: project.path,
         ...(model ? { model } : {}),
         ...(connection ? { connection } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
+        signal: abort.signal,
         onUsage: (u) => {
           usage = u
           try {
@@ -1712,7 +1722,10 @@ export class RunManager {
       // A call that failed or was stopped after the provider reported usage still spent: count it.
       this.recordHelperSpend(project.id, quick, this.completionCost(usage, model, choice.connection, connection))
       log.warn(`A ${input.kind} completion failed: ${logText((e as Error)?.message ?? String(e))}`)
-      throw new Error(input.signal?.aborted ? 'Stopped.' : 'The model did not answer. Check the model and the connection, then try again.')
+      throw new Error(abort.signal.aborted ? 'Stopped.' : 'The model did not answer. Check the model and the connection, then try again.')
+    } finally {
+      this.titleAborts.delete(abort)
+      input.signal?.removeEventListener('abort', forward)
     }
     const used = usage?.model || model
     const costUsd = this.completionCost(usage, model, choice.connection, connection)
@@ -1722,22 +1735,25 @@ export class RunManager {
 
   /**
    * F5 A3 / A5 review: what completeCapped spent per stored project, so drafts count toward its daily and monthly caps
-   * (spendNow) and the spend the window shows (helperSpendOf). In memory only: lost on restart. Pruned to the current month.
+   * (spendNow) and the spend the window shows (helperSpendOf). Kept in `<dataDir>/draft-spend.json` (helperSpendLedger.ts),
+   * pruned to the current month. A call whose provider never reported usage (stopped or timed out first) is not counted.
    */
-  private readonly helperSpend = new Map<string, HelperSpend[]>()
+  private helperSpendLedger?: HelperSpendLedger
+
+  private helperSpend(): HelperSpendLedger {
+    this.helperSpendLedger ??= new HelperSpendLedger({ ...(this.options.dataDir ? { dataDir: this.options.dataDir } : {}), log: (m) => log.warn(m) })
+    return this.helperSpendLedger
+  }
 
   private recordHelperSpend(projectId: string, quick: boolean, usd: number | null): void {
     if (quick || isVirtualProjectId(projectId) || usd === null || !Number.isFinite(usd) || usd <= 0) return
-    const now = Date.now()
-    const from = periodBounds(now).monthFrom
-    const kept = (this.helperSpend.get(projectId) ?? []).filter((x) => x.at >= from)
-    kept.push({ at: now, usd })
-    this.helperSpend.set(projectId, kept)
+    this.helperSpend().record(projectId, usd, Date.now())
   }
 
   /** The priced drafts of a stored project this month (copies), for projectSpend's `extras`. */
   helperSpendOf(projectId: string): HelperSpend[] {
-    return (this.helperSpend.get(projectId) ?? []).map((x) => ({ ...x }))
+    if (isVirtualProjectId(projectId)) return []
+    return this.helperSpend().of(projectId, Date.now())
   }
 
   /** What a one-shot completion cost, or null when that cannot be known (never 0 for unknown). */

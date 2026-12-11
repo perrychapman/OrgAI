@@ -17,6 +17,8 @@ export const DRAFT_LIBRARY_LINES_MAX = 60
 const ANSWER_MAX_CHARS = 100_000
 
 const HIDDEN_ALL = new RegExp(HIDDEN_CLASS, 'gu')
+/** The id shape cleanScheduleInput accepts for a ScheduleUse (shared/schedule.ts LIBRARY_ID_RE). */
+const LIBRARY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -51,7 +53,9 @@ export interface ScheduleDraftPromptInput {
 function libraryLines(library: ScheduleLibrary, project: ScheduleDraftPromptInput['project']): string[] {
   const linked = (kind: ScheduleUse['kind'], id: string): boolean => (kind === 'skill' ? project?.skills ?? [] : project?.mcpServers ?? []).some((s) => s.libraryId === id && s.enabled)
   const line = (kind: ScheduleUse['kind'], item: ScheduleLibraryItem): string => `${kind} ${item.id} | name=${cleanLibraryLabel(item.name) || '(unnamed)'} | in project=${linked(kind, item.id) ? 'yes' : 'no'}`
-  return [...library.skills.map((i) => line('skill', i)), ...library.mcp.map((i) => line('mcp', i))].slice(0, DRAFT_LIBRARY_LINES_MAX)
+  // Only ids a save would accept are offered (review nit): the model is never shown an id cleanScheduleInput refuses.
+  const ok = (i: ScheduleLibraryItem): boolean => LIBRARY_ID_RE.test(i.id)
+  return [...library.skills.filter(ok).map((i) => line('skill', i)), ...library.mcp.filter(ok).map((i) => line('mcp', i))].slice(0, DRAFT_LIBRARY_LINES_MAX)
 }
 
 /** The user message of the draft call. */

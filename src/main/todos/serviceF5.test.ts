@@ -2,7 +2,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TODOS_MAX_PER_SCOPE, TODO_RUN_WRITES_MAX } from '../../shared/types'
 import type { TodoScope, TodosChangedEvent } from '../../shared/types'
 import { TodoService } from './service'
@@ -159,6 +159,19 @@ describe('TodoService fromDraft', () => {
     expect(s.save({ scope: CHAT, title: 'q', fromDraft: id }).origin).toBe('assistant-draft')
   })
 
+  it('keeps the draft id when the save is refused, so a retry is still marked (review L3)', async () => {
+    const s = makeWith(deps)
+    const id = await draft(s)
+    expect(() => s.save({ scope: CHAT, title: '', fromDraft: id })).toThrow()
+    const { store } = Reflect.get(s, 'deps') as { store: TodoStore }
+    const update = vi.spyOn(store, 'update').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    expect(() => s.save({ scope: CHAT, title: 'One', fromDraft: id })).toThrow('disk full')
+    update.mockRestore()
+    expect(s.save({ scope: CHAT, title: 'One', fromDraft: id }).origin).toBe('assistant-draft')
+  })
+
   it('expires after 24 hours', async () => {
     const s = makeWith(deps)
     const id = await draft(s)
@@ -207,10 +220,12 @@ describe('TodoService suggestions', () => {
     const s = makeWith()
     const sug = s.agentPropose(CHAT, { title: 'Follow up', detail: 'why' }, CALLER).suggestion!
     const item = s.acceptSuggestion({ scope: CHAT, id: sug.id })
-    expect(item).toMatchObject({ title: 'Follow up', detail: 'why', status: 'open', origin: 'team-suggestion', createdBy: 'agent', editedBy: 'agent', statusBy: 'user', source: sug.source })
+    expect(item).toMatchObject({ title: 'Follow up', detail: 'why', status: 'open', origin: 'team-suggestion', createdBy: 'agent', editedBy: 'user', statusBy: 'user', source: sug.source })
     expect(s.suggestions(CHAT)).toEqual([])
     expect(events.at(-1)).toEqual({ scope: CHAT, ids: [item.id], suggestionsRemoved: [sug.id] })
     expect(() => s.acceptSuggestion({ scope: CHAT, id: sug.id })).toThrow('No such suggestion.')
+    // Review L4: the user approved this text, so a later run cannot rewrite it.
+    expect(() => s.agentUpdate(CHAT, item.id, { title: 'Rewritten' }, CALLER)).toThrow('Only the user can change that item; add a new one instead.')
   })
 
   it('a full list refuses accept and keeps the suggestion', () => {

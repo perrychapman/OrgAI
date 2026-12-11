@@ -44,6 +44,14 @@ describe('scheduleDraftPrompt', () => {
     expect(p).not.toContain('mcp m |')
   })
 
+  it('never offers an id a save would refuse', () => {
+    const odd = { skills: [{ id: 'bad id|x', name: 'Odd' }, { id: 'lib_ok', name: 'Fine' }], mcp: [{ id: '', name: 'Empty' }] }
+    const p = scheduleDraftPrompt({ text: 'x', target: team, now, timeZone: 'UTC', project, library: odd })
+    expect(p).toContain('skill lib_ok | name=Fine')
+    expect(p).not.toContain('Odd')
+    expect(p).not.toContain('Empty')
+  })
+
   it('has no library lines for a Chat target', () => {
     const p = scheduleDraftPrompt({ text: 'x', target: ask, now, timeZone: 'UTC', library })
     expect(p).toContain('Chat run')

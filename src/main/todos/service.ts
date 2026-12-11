@@ -51,6 +51,7 @@ interface CreateOptions {
   by: 'user' | 'agent'
   origin: TodoOrigin
   statusBy?: 'user' | 'agent'
+  editedBy?: 'user' | 'agent'
   source?: TodoItem['source']
   /** Remove this suggestion in the same store write. */
   dropSuggestion?: { id: string }
@@ -81,9 +82,12 @@ export class TodoService {
     const status = input.status === undefined ? undefined : this.cleanStatus(input.status)
     const text = this.cleanText({ title: input.title, detail: input.detail })
     if (input.id === undefined) {
-      // fromDraft only marks: a value main did not issue for this list (or already spent, or expired) is ignored.
-      const origin: TodoOrigin = this.takeDraft(input.fromDraft, scope) ? 'assistant-draft' : 'user'
-      return this.create(scope, text, status ?? 'open', { by: 'user', origin })
+      // fromDraft only marks: a value main did not issue for this list (or already spent, or expired) is ignored. The id is
+      // spent only once the item is stored, so a refused save (full list, read-only store) can be retried with it (review L3).
+      const draft = this.draftFor(input.fromDraft, scope)
+      const item = this.create(scope, text, status ?? 'open', { by: 'user', origin: draft ? 'assistant-draft' : 'user' })
+      if (draft) this.drafts.delete(draft)
+      return item
     }
     const id = this.cleanId(input.id)
     const prev = this.deps.store.get(scope, id)
@@ -192,11 +196,15 @@ export class TodoService {
     return this.deps.store.suggestions(this.userScope(scope)).sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  /** Writes the suggestion as an open item (origin 'team-suggestion') and removes it, in one store write. */
+  /**
+   * Writes the suggestion as an open item (origin 'team-suggestion') and removes it, in one store write. createdBy stays
+   * 'agent' (the text is the agent's, so todoStartPrompt fences it); editedBy is 'user', because the user approved this
+   * text, so no later run may rewrite it through agentUpdate (review L4).
+   */
   acceptSuggestion(input: unknown): TodoItem {
     const { scope, sug } = this.suggestionOf(input)
     const text = this.cleanText({ title: sug.title, ...(sug.detail !== undefined ? { detail: sug.detail } : {}) })
-    return this.create(scope, text, 'open', { by: 'agent', statusBy: 'user', origin: 'team-suggestion', source: sug.source, dropSuggestion: { id: sug.id } })
+    return this.create(scope, text, 'open', { by: 'agent', editedBy: 'user', statusBy: 'user', origin: 'team-suggestion', source: sug.source, dropSuggestion: { id: sug.id } })
   }
 
   dismissSuggestion(input: unknown): void {
@@ -308,18 +316,16 @@ export class TodoService {
     return { scope, sug }
   }
 
-  /** Spends the draft id when main issued it for this list and it is still good; false for anything else. */
-  private takeDraft(value: unknown, scope: TodoScope): boolean {
-    if (typeof value !== 'string' || !DRAFT_ID_RE.test(value)) return false
+  /** The draft id when main issued it for this list, unspent and unexpired; undefined for anything else. Does not spend it. */
+  private draftFor(value: unknown, scope: TodoScope): string | undefined {
+    if (typeof value !== 'string' || !DRAFT_ID_RE.test(value)) return undefined
     const entry = this.drafts.get(value)
-    if (!entry) return false
+    if (!entry) return undefined
     if (entry.expiresAt <= this.deps.now()) {
       this.drafts.delete(value)
-      return false
+      return undefined
     }
-    if (entry.key !== todoScopeKey(scope)) return false
-    this.drafts.delete(value)
-    return true
+    return entry.key === todoScopeKey(scope) ? value : undefined
   }
 
   private cleanId(value: unknown): string {
@@ -381,7 +387,7 @@ export class TodoService {
       createdAt: at,
       updatedAt: at,
       createdBy: by,
-      editedBy: by,
+      editedBy: opts.editedBy ?? by,
       statusBy: opts.statusBy ?? by,
       origin: opts.origin
     }

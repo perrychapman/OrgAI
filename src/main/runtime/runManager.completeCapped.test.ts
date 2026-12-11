@@ -183,7 +183,29 @@ describe('completeCapped cost', () => {
     const r = rig('claude', { usage: { tokens: tokens(1, 1), costUsd: 0.5 } }, { resolveProject: () => proj })
     await r.m.completeCapped(proj, { ...INPUT, onUsage, signal })
     expect(onUsage).toHaveBeenCalledOnce()
-    expect(r.calls[0]).toMatchObject({ kind: 'schedule-draft', model: 'claude-sonnet-4-5', signal, cwd: proj.path })
+    expect(r.calls[0]).toMatchObject({ kind: 'schedule-draft', model: 'claude-sonnet-4-5', cwd: proj.path })
+    expect(r.calls[0].signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("aborts the adapter's signal on the caller's stop and on quit (review L5)", async () => {
+    const proj = p()
+    for (const how of ['caller', 'quit'] as const) {
+      let seen: AbortSignal | undefined
+      const ac = new AbortController()
+      const r = rig('claude', {}, { resolveProject: () => proj })
+      const adapter = Reflect.get(r.m, 'adapters') as Record<string, RuntimeAdapter>
+      adapter.claude.complete = (input) =>
+        new Promise((_, reject) => {
+          seen = input.signal
+          input.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      const call = r.m.completeCapped(proj, { ...INPUT, signal: ac.signal })
+      await Promise.resolve()
+      if (how === 'caller') ac.abort()
+      else r.m.markQuit()
+      await expect(call).rejects.toThrow(/^Stopped\.$/)
+      expect(seen?.aborted).toBe(true)
+    }
   })
 })
 
@@ -197,6 +219,15 @@ describe('completeCapped spend counts toward the caps (F5 A3 / A5 review)', () =
     // 1.2 spent against a $1 daily cap: the third draft is refused before the adapter is called.
     await expect(r.m.completeCapped(proj, INPUT)).rejects.toThrow(/daily spending limit of \$1/)
     expect(r.calls).toHaveLength(2)
+  })
+
+  it('keeps counting after a restart (a new RunManager on the same data folder)', async () => {
+    const proj = team('claude-sonnet-4-5', { maxDailyUsd: 1 })
+    const r = rig('claude', { usage: { tokens: tokens(1, 1), costUsd: 1.2 } }, { resolveProject: () => proj })
+    await r.m.completeCapped(proj, INPUT)
+    const again = rig('claude', {}, { resolveProject: () => proj })
+    await expect(again.m.completeCapped(proj, INPUT)).rejects.toThrow(/daily spending limit of \$1/)
+    expect(again.calls).toEqual([])
   })
 
   it('counts a call that failed after the provider reported usage', async () => {

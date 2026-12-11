@@ -9,6 +9,8 @@ import { hasHidden } from '../../shared/view/hiddenChars'
 
 /** Open titles shown to the model, at most. */
 export const BREAKDOWN_OPEN_TITLES_MAX = 50
+/** An answer longer than this is not read. */
+export const BREAKDOWN_ANSWER_MAX_CHARS = 100_000
 export const BREAKDOWN_UNREADABLE = "The assistant's answer could not be read. Try again, or add the to-do yourself."
 
 export const BREAKDOWN_SYSTEM =
@@ -63,6 +65,8 @@ function jsonText(answer: string): string {
 
 /** Throws one plain sentence when the answer is not the expected JSON. */
 export function parseBreakDown(answer: string, openTitles: readonly string[]): ParsedBreakDown {
+  // A break-down is a few hundred characters; a huge answer is not parsed (same bound as the schedule draft).
+  if (typeof answer !== 'string' || answer.length > BREAKDOWN_ANSWER_MAX_CHARS) throw new Error(BREAKDOWN_UNREADABLE)
   let parsed: unknown
   try {
     parsed = JSON.parse(jsonText(answer))
