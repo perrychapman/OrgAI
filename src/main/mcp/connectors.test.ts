@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ConnectorAuth, McpLibraryInfo } from '@shared/types'
 import { CONNECTORS, CONNECTOR_REDIRECT_PORT, connectorById, connectorVariant } from '@shared/connectors'
-import { buildConnectorEntry, connectorEntryName, connectorOf, connectorState, mockConnectorTest, oauthPresetFor, tokenHeaderValue } from './connectors'
+import { buildConnectorEntry, connectorEntryName, connectorOf, curatedVariantMissing, connectorState, mockConnectorTest, oauthPresetFor, tokenHeaderValue } from './connectors'
 import { presetConnectorDef, validateUserPreset } from './presets'
 import { validateLibraryEntry } from './validate'
 import { OAuthError, buildAuthorizeUrl, discoverWithPreset, refreshTokens, runAuthorization, startLoopback, type FetchLike, type LoopbackServer } from './oauth'
@@ -395,5 +395,16 @@ describe('connectorOf and oauthPresetFor with custom presets', () => {
   it('gives a custom OAuth preset scopes only', () => {
     expect(oauthPresetFor({ connectorId: 'acme-crm', connectorVariant: 'sso', connectorCustom: true }, lookup)).toEqual({ scopes: ['read'] })
     expect(oauthPresetFor({ connectorId: 'acme-crm', connectorVariant: 'open', connectorCustom: true }, lookup)).toBeUndefined()
+  })
+})
+
+describe('connectorOf with a curated entry naming a missing variant (L4)', () => {
+  it('does not fall back to the default variant; an entry with no variant still does', () => {
+    expect(connectorOf({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeUndefined()
+    expect(oauthPresetFor({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeUndefined()
+    expect(curatedVariantMissing({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBe(true)
+    expect(connectorOf({ connectorId: 'github' })?.variant.id).toBe(connectorById('github')!.defaultVariant)
+    expect(curatedVariantMissing({ connectorId: 'github' })).toBe(false)
+    expect(curatedVariantMissing({ connectorId: 'github', connectorVariant: connectorById('github')!.defaultVariant })).toBe(false)
   })
 })

@@ -65,7 +65,7 @@ export interface ChannelJsonFields {
 }
 
 /**
- * The 12 main -> renderer push channels (cli-spec 3.3(3)). They carry no request; Wave 1 routes them through
+ * The 18 main -> renderer push channels (cli-spec 3.3(3)). They carry no request; Wave 1 routes them through
  * host.subscribe / runs:subscribe (or keeps them desktop-only).
  */
 export const PUSH_CHANNELS: readonly string[] = [

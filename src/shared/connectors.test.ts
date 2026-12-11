@@ -37,6 +37,9 @@ function checkDeviceAuth(a: DeviceAuth, where: string): void {
   for (const url of [a.deviceAuthorizationEndpoint, a.tokenEndpoint, a.issuer]) expect(httpsPublic(url), `${where} ${url}`).toBe(true)
   expect(a.verificationHost, where).toMatch(/^[a-z0-9.-]+\.[a-z]{2,}$/)
   expect(PRIVATE.test(a.verificationHost), where).toBe(false)
+  // L1: a fixed page on that host: absolute path, no query, no trailing slash.
+  expect(a.verificationPath, where).toMatch(/^\/[A-Za-z0-9._~/-]*[A-Za-z0-9._~-]$/)
+  expect(a.verificationPath, where).not.toContain('?')
   // Both endpoints on the issuer's host: the token never goes elsewhere.
   expect(new URL(a.deviceAuthorizationEndpoint).hostname, where).toBe(new URL(a.issuer).hostname)
   expect(new URL(a.tokenEndpoint).hostname, where).toBe(new URL(a.issuer).hostname)
@@ -288,7 +291,8 @@ describe('connectorEase', () => {
         deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
         tokenEndpoint: 'https://github.com/login/oauth/access_token',
         issuer: 'https://github.com/login/oauth',
-        verificationHost: 'github.com'
+        verificationHost: 'github.com',
+        verificationPath: '/login/device'
       }
     ])
     expect(connectorEase(d)).toBe('signIn')
@@ -355,7 +359,8 @@ describe('GitHub sign-in (githubConnector)', () => {
         deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
         tokenEndpoint: 'https://github.com/login/oauth/access_token',
         issuer: 'https://github.com/login/oauth',
-        verificationHost: 'github.com'
+        verificationHost: 'github.com',
+        verificationPath: '/login/device'
       })
       if (v.auth.kind === 'oauthDevice') checkDeviceAuth(v.auth, v.id)
     }

@@ -18,7 +18,8 @@ const CFG: DeviceFlowConfig = {
   scopes: ['repo', 'read:org', 'read:user'],
   deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
   tokenEndpoint: 'https://github.com/login/oauth/access_token',
-  verificationHost: 'github.com'
+  verificationHost: 'github.com',
+  verificationPath: '/login/device'
 }
 
 const DEVICE_CODE = 'dev-code-SECRET-3584d83530557fdd1f46af8289938c8ef79f9dc5'
@@ -127,6 +128,31 @@ describe('runDeviceFlow', () => {
     // 5 + 5 + 2 seconds: the last wait is cut to the expiry and no third poll is sent.
     expect(h.waits).toEqual([5000, 5000, 2000])
     expect(h.calls).toHaveLength(3)
+  })
+
+  it('refuses a sign-in page on another path or with a query (badVerificationHost)', async () => {
+    for (const uri of [
+      'https://github.com/login/oauth/authorize',
+      'https://github.com/login/device/',
+      'https://github.com/login/device?client_id=x',
+      'https://github.com/login/device?',
+      'https://github.com/'
+    ]) {
+      const h = harness([json({ ...CODE_OK, verification_uri: uri })])
+      expect((await failure(runDeviceFlow(CFG, h.deps))).code, uri).toBe('badVerificationHost')
+      expect(h.codes).toHaveLength(0)
+    }
+    expect(checkVerificationUri('https://github.com/login/device', 'github.com', '/login/device')).toBe('https://github.com/login/device')
+  })
+
+  it('treats an absurd, negative or non-numeric token expires_in as no expiry, never an error', async () => {
+    for (const bad of [1e300, 4e9, -5, 0, '3600', null]) {
+      const h = harness([json(CODE_OK), json({ access_token: TOKEN, expires_in: bad })])
+      const t = await runDeviceFlow(CFG, h.deps)
+      expect(t.expiresAt, String(bad)).toBeUndefined()
+    }
+    const ok = harness([json(CODE_OK), json({ access_token: TOKEN, expires_in: 3600 })])
+    expect((await runDeviceFlow(CFG, ok.deps)).expiresAt).toBe(new Date(ok.now() + 3_600_000).toISOString())
   })
 
   it('caps an absurd expires_in at 30 minutes', async () => {

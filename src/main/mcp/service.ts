@@ -58,6 +58,7 @@ import {
   connectorState,
   mockConnectorTest,
   oauthPresetFor,
+  curatedVariantMissing,
   tokenHeaderValue
 } from './connectors'
 import { insideWorkspace, removeBuildDir, rewritePath, stageBuild, type InstalledBuild } from './builds'
@@ -277,6 +278,11 @@ const MOCK_DEVICE_ERRORS: Partial<Record<MockDeviceOutcome, McpSignInErrorCode>>
 export interface McpAuthorizeOptions {
   /** The desktop window that called: main sends the code to that window alone (mcp:deviceSignIn). */
   onDeviceCode?: (u: McpDeviceSignInUpdate) => void
+  /**
+   * Register `cancel` to be called once if the surface showing the code goes away (window closed or reloaded). Returns
+   * the unregister function, called when the sign-in settles.
+   */
+  watchSink?: (cancel: () => void) => () => void
   /**
    * A terminal client (socket or in-process) whose call set announceUrl: the code goes out as the connections:event
    * `mcp.authorize` (McpAuthorizeUrlUpdate.device), which the socket server routes to that socket alone.
@@ -1310,6 +1316,16 @@ export class McpService {
     checkClientCredential(clientId, 'client id', CLIENT_ID_MAX)
     if (enteredSecret) checkClientCredential(enteredSecret, 'client secret', CLIENT_SECRET_MAX)
     const key = mcpOwnerPrefix(ref.owner)
+    // A refused device sign-in changes nothing: it must not cancel the user's pending sign-in or be remembered as an error.
+    const pre = connectorOf(ref.spec, this.customDef)
+    if (pre?.variant.auth.kind === 'oauthDevice') {
+      if (clientId || enteredSecret) {
+        return { state: 'error', error: `${pre.def.name} signs in through OrgAI's own app: no client id or secret is needed.` }
+      }
+      if (!this.deviceSink(announceUrl, opts)) {
+        return { state: 'error', error: deviceSignInMessage('surfaceRefused', pre.def.name), errorCode: 'surfaceRefused' }
+      }
+    }
     // One flow per server: a newer sign-in for the same server replaces the pending one.
     this.flows.get(key)?.abort(SUPERSEDED)
     const ac = new AbortController()
@@ -1327,7 +1343,6 @@ export class McpService {
       if (connector?.variant.auth.kind === 'none') return { state: 'notRequired' }
       // OrgAI's own app through device sign-in: no client id or secret of the user's, no browser callback.
       if (connector?.variant.auth.kind === 'oauthDevice') {
-        if (clientId || enteredSecret) throw new OAuthError('authorization', `${connector.def.name} signs in through OrgAI's own app: no client id or secret is needed.`)
         return await this.authorizeDevice(ref, connector.def.name, connector.variant.auth, { ac, key, target, announceUrl, openBrowser, opts })
       }
       if (clientId || enteredSecret) {
@@ -1454,7 +1469,7 @@ export class McpService {
         ...(e instanceof OAuthError && e.needsClientId ? { needsClientId: true as const } : {}),
         ...(errorCode ? { errorCode } : {})
       }
-      if (!cancelled) this.lastErrors.set(key, status)
+      if (!cancelled && errorCode !== 'surfaceRefused') this.lastErrors.set(key, status)
       return status
     } finally {
       if (this.flows.get(key) === ac) this.flows.delete(key)
@@ -1462,6 +1477,17 @@ export class McpService {
       settled()
       if (ref.library) this.notifyLibrary()
     }
+  }
+
+  /** Where a device sign-in's code may go for this call, or undefined when this surface cannot be shown one. */
+  private deviceSink(announceUrl: boolean, opts: McpAuthorizeOptions): ((u: McpDeviceSignInUpdate) => void) | undefined {
+    const announce = this.onAuthorizeUrl
+    return (
+      opts.onDeviceCode ??
+      (announceUrl && opts.announceDevice && announce
+        ? (u) => announce({ target: u.target, url: u.verificationUri, openedBrowser: u.openedBrowser, at: u.at, device: { userCode: u.userCode, expiresAt: u.expiresAt } })
+        : undefined)
+    )
   }
 
   /**
@@ -1479,12 +1505,7 @@ export class McpService {
   ): Promise<McpAuthStatus> {
     const { ac } = f
     const fail = (code: McpSignInErrorCode): DeviceFlowError => new DeviceFlowError(code, deviceSignInMessage(code, service))
-    const announce = this.onAuthorizeUrl
-    const sink: ((u: McpDeviceSignInUpdate) => void) | undefined =
-      f.opts.onDeviceCode ??
-      (f.announceUrl && f.opts.announceDevice && announce
-        ? (u) => announce({ target: u.target, url: u.verificationUri, openedBrowser: u.openedBrowser, at: u.at, device: { userCode: u.userCode, expiresAt: u.expiresAt } })
-        : undefined)
+    const sink = this.deviceSink(f.announceUrl, f.opts)
     if (!sink) throw fail('surfaceRefused')
     // The e2e stand-in id never reaches the network.
     if (!this.mock && auth.clientId === MOCK_GITHUB_DEVICE_CLIENT_ID) throw fail('badClientId')
@@ -1508,13 +1529,29 @@ export class McpService {
         throw fail('cancelled')
       }
     }
-    const tokens = this.mock
-      ? await this.mockDeviceFlow(auth, show, ac.signal, fail)
-      : await runDeviceFlow(
-          { clientId: auth.clientId, scopes: auth.scopes, deviceAuthorizationEndpoint: auth.deviceAuthorizationEndpoint, tokenEndpoint: auth.tokenEndpoint, verificationHost: auth.verificationHost },
-          { fetch: this.fetchImpl, now: this.now, sleep: this.sleep, signal: ac.signal, onCode: show },
-          service
-        )
+    // The window that will show the code going away (closed, reloaded) cancels this sign-in.
+    let unwatch: (() => void) | undefined
+    try {
+      unwatch = f.opts.watchSink?.(() => ac.abort())
+    } catch {
+      ac.abort()
+    }
+    let tokens: { accessToken: string; refreshToken?: string; expiresAt?: string; scope?: string }
+    try {
+      tokens = this.mock
+        ? await this.mockDeviceFlow(auth, show, ac.signal, fail)
+        : await runDeviceFlow(
+            { clientId: auth.clientId, scopes: auth.scopes, deviceAuthorizationEndpoint: auth.deviceAuthorizationEndpoint, tokenEndpoint: auth.tokenEndpoint, verificationHost: auth.verificationHost, verificationPath: auth.verificationPath },
+            { fetch: this.fetchImpl, now: this.now, sleep: this.sleep, signal: ac.signal, onCode: show },
+            service
+          )
+    } catch (e) {
+      // Only a DeviceFlowError carries a fixed sentence; anything else is shown as the generic answer problem.
+      throw e instanceof DeviceFlowError || e instanceof OAuthError ? e : fail('badResponse')
+    } finally {
+      unwatch?.()
+    }
+    if (ac.signal.aborted) throw fail('cancelled')
     // As in authorize: the vault takes the tokens before the final checks, then the commit is synchronous and leased.
     await this.secrets.prepareWrite()
     const releaseCommit = this.commitLease('mcp:authorize commit')
@@ -1566,7 +1603,7 @@ export class McpService {
     const outcome: MockDeviceOutcome = list.length ? list[Math.min(this.mockDeviceCount, list.length - 1)] : 'success'
     this.mockDeviceCount++
     const expiresAt = this.now() + (outcome === 'expired' ? MOCK_DEVICE_DELAY_MS : 900_000)
-    await show({ userCode: MOCK_DEVICE_USER_CODE, verificationUri: `https://${auth.verificationHost}/login/device`, expiresAt })
+    await show({ userCode: MOCK_DEVICE_USER_CODE, verificationUri: `https://${auth.verificationHost}${auth.verificationPath}`, expiresAt })
     await this.sleep(outcome === 'pending' ? 900_000 : MOCK_DEVICE_DELAY_MS, signal)
     if (signal.aborted) throw fail('cancelled')
     if (outcome === 'pending') throw fail('expired')
@@ -1771,7 +1808,6 @@ export class McpService {
    * entry's variant while the preset still has it (the default when the entry names none), else undefined.
    */
   private entryVariant(def: ConnectorDef, entry: McpLibraryEntry, custom: boolean): ConnectorVariant | undefined {
-    if (!custom) return connectorVariant(def, entry.connectorVariant)
     if (entry.connectorVariant === undefined) return connectorVariant(def)
     return def.variants.find((v) => v.id === entry.connectorVariant)
   }
@@ -2155,7 +2191,8 @@ export class McpService {
       const v = Object.hasOwn(extra, n) ? extra[n] : this.secrets.get(mcpOwnerSecretKey(secretOwner, 'header', n))
       if (v) headers[n] = v
     }
-    if (spec.oauth && mcpSupportsOAuth(spec) && oauthMatches(spec, spec.oauth)) {
+    // A curated entry naming a variant its preset no longer offers is not served its stored token (unknown access level).
+    if (spec.oauth && mcpSupportsOAuth(spec) && oauthMatches(spec, spec.oauth) && !curatedVariantMissing(spec)) {
       const token = this.usableToken(owner, spec.oauth)
       if (token) {
         for (const h of Object.keys(headers)) if (h.toLowerCase() === 'authorization') delete headers[h]

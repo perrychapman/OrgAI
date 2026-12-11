@@ -25,6 +25,8 @@ export interface DeviceFlowConfig {
   tokenEndpoint: string
   /** verification_uri must be https on exactly this host. */
   verificationHost: string
+  /** ...and exactly this path (e.g. '/login/device'), with no query. Omitted: any path (tests of other checks only). */
+  verificationPath?: string
 }
 
 /** What the user needs, already checked and cleaned. */
@@ -58,6 +60,8 @@ export class DeviceFlowError extends Error {
 export const DEVICE_MAX_BODY_BYTES = 16 * 1024
 /** Longest code life honoured (GitHub answers 900 s); a longer expires_in is cut to this. */
 export const DEVICE_MAX_EXPIRES_S = 1800
+/** Longest token life honoured (10 years in seconds); anything longer, or not a positive number, means no expiry. */
+export const DEVICE_MAX_TOKEN_EXPIRES_S = 10 * 365 * 24 * 3600
 export const DEVICE_DEFAULT_INTERVAL_S = 5
 /** Longest wait between polls, whatever the server asks (interval or repeated slow_down). */
 export const DEVICE_MAX_INTERVAL_S = 60
@@ -104,7 +108,7 @@ export function cleanDisplay(value: string, max: number): string {
  * verification_uri when it is https on exactly `host` (lowercase, no trailing dot), with no credentials, no explicit
  * port, no fragment and at most 256 chars; undefined otherwise.
  */
-export function checkVerificationUri(raw: unknown, host: string): string | undefined {
+export function checkVerificationUri(raw: unknown, host: string, path?: string): string | undefined {
   if (typeof raw !== 'string' || raw.length > URI_MAX || /[\p{Cc}\p{Cf}\s]/u.test(raw)) return undefined
   let u: URL
   try {
@@ -114,6 +118,8 @@ export function checkVerificationUri(raw: unknown, host: string): string | undef
   }
   if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hash) return undefined
   if (u.hostname !== host.toLowerCase()) return undefined
+  // A bare '?' leaves search empty but is still in href, so test the raw text too.
+  if (path !== undefined && (u.pathname !== path || u.search || raw.includes('?'))) return undefined
   return u.href.length <= URI_MAX ? u.href : undefined
 }
 
@@ -212,7 +218,7 @@ export async function runDeviceFlow(cfg: DeviceFlowConfig, deps: DeviceFlowDeps,
   const userCode = typeof b.user_code === 'string' ? b.user_code.trim() : ''
   if (!/^[A-Za-z0-9-]+$/.test(userCode) || userCode.length > USER_CODE_MAX) throw err('badResponse')
   if (typeof b.verification_uri !== 'string') throw err('badResponse')
-  const verificationUri = checkVerificationUri(b.verification_uri, cfg.verificationHost)
+  const verificationUri = checkVerificationUri(b.verification_uri, cfg.verificationHost, cfg.verificationPath)
   if (!verificationUri) throw err('badVerificationHost')
   const expiresIn = Number(b.expires_in)
   if (typeof b.expires_in !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) throw err('badResponse')
@@ -265,7 +271,9 @@ export async function runDeviceFlow(cfg: DeviceFlowConfig, deps: DeviceFlowDeps,
     const refresh = body.refresh_token
     if (refresh !== undefined && !printable(refresh, TOKEN_MAX)) throw err('badResponse')
     const tokenExpires = Number(body.expires_in)
-    const hasExpiry = typeof body.expires_in === 'number' && Number.isFinite(tokenExpires) && tokenExpires > 0
+    // Only a finite positive number up to 10 years counts; anything else is no expiry (a huge value would also make
+    // toISOString throw).
+    const hasExpiry = typeof body.expires_in === 'number' && Number.isFinite(tokenExpires) && tokenExpires > 0 && tokenExpires <= DEVICE_MAX_TOKEN_EXPIRES_S
     const scope = typeof body.scope === 'string' ? cleanDisplay(body.scope, 1024) : undefined
     return {
       accessToken: access,

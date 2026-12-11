@@ -508,6 +508,35 @@ app.whenReady().then(async () => {
         if (!target || target.webContents.isDestroyed()) throw new Error('The window that started the sign-in is gone.')
         target.webContents.send(IPC.mcpDeviceSignIn, update)
       },
+      // The code is on that window's screen: if the window is destroyed or its main frame navigates or reloads, the
+      // pending sign-in is cancelled (an approval later would store a token nobody sees). The returned function
+      // removes the listeners when the sign-in settles.
+      watchDeviceSignIn: (senderId, cancel) => {
+        const wc = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === senderId)?.webContents
+        if (!wc || wc.isDestroyed()) {
+          cancel()
+          return () => undefined
+        }
+        let off = false
+        const onGone = (): void => {
+          if (off) return
+          off = true
+          remove()
+          cancel()
+        }
+        const onNavigate = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+          if (details.isMainFrame && !details.isSameDocument) onGone()
+        }
+        const remove = (): void => {
+          off = true
+          if (wc.isDestroyed()) return
+          wc.removeListener('destroyed', onGone)
+          wc.removeListener('did-start-navigation', onNavigate)
+        }
+        wc.once('destroyed', onGone)
+        wc.on('did-start-navigation', onNavigate)
+        return remove
+      },
       teamFilesChanged: (status) => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(TEAM_FILES_IPC.teamFilesChanged, status)

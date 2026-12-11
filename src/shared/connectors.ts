@@ -77,7 +77,8 @@ const GITHUB_DEVICE = {
   issuer: 'https://github.com/login/oauth',
   deviceAuthorizationEndpoint: 'https://github.com/login/device/code',
   tokenEndpoint: 'https://github.com/login/oauth/access_token',
-  verificationHost: 'github.com'
+  verificationHost: 'github.com',
+  verificationPath: '/login/device'
 } as const
 
 /**
