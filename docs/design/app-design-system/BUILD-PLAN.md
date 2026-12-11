@@ -1,7 +1,9 @@
 # Build plan: what is built first and what runs in parallel
 
 Part of the build package; start at [README.md](README.md). This plan splits the rebuild into streams that each own a
-set of files, so several agents can work at once without touching the same file.
+set of files, so several agents can work at once without touching the same file. OrgAI's own team builds it:
+[ORGAI.md](ORGAI.md) says which role takes which stream, how to start each run and what the gate is, and
+[STATUS.md](STATUS.md) says what has landed.
 
 **The rebuild replaces the existing UI.** Each stream deletes what it replaces in the same change
 ([CSS-MIGRATION.md](CSS-MIGRATION.md)). No stream leaves an old layout beside a new one.
@@ -41,7 +43,8 @@ graph LR
    does not edit the file.
 2. **Hot files take one claim at a time** (`CLAUDE.md`): `src/shared/types.ts`, `src/main/ipc.ts`, `runManager.ts`,
    `src/preload/index.ts`, `defaults.ts`, `.orgai/ARCHITECTURE.md`, `CLAUDE.md`, `package.json`. Only **F5 Contracts**
-   and the close-out touch them. A page stream that needs a new type or channel waits for its item in
+   and the close-out touch them, plus F1 to F4 for the one section of `.orgai/ARCHITECTURE.md` that describes what each
+   changed ([ORGAI.md](ORGAI.md) section 6). A page stream records its work in `impl/<stream id>.md` instead. A page stream that needs a new type or channel waits for its item in
    [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) to land.
 3. **Claim before you start** as `CONTRIBUTING.md` "Work tracking" says: one issue per stream, the
    `status: in progress` label, an `orgai-claim` comment, a heartbeat at milestones.
@@ -63,8 +66,8 @@ graph LR
 
 | Stream | Builds | Owns | Needs | Spec | Run |
 | --- | --- | --- | --- | --- | --- |
-| **F1 Tokens** | The chart series colours, `--tile`, `--chart-gap`, any token [FOUNDATIONS.md](FOUNDATIONS.md) marks new or changed; updates the tests that pin token values | `src/renderer/src/styles/tokens.css` and its tests | nothing | FOUNDATIONS.md part a, SPEC.md section 10 | unit suite; `layout`, `canvas` |
-| **F2 Primitives** | Every shared primitive in [FOUNDATIONS.md](FOUNDATIONS.md) section 2: about 25 restyled and 20 new, with unit tests. New shared classes use the `ui-` prefix; classes the existing primitives already use (`.btn`, `.dialog`, `.checkbox`, `.seg-item`) keep their names, because 31 e2e scripts select `.btn` | `src/renderer/src/components/ui/*`, `components/layout/ResizeHandle.tsx`, a new `styles/kit/` folder that replaces `styles/ui.css` and `styles/controls.css`, `styles/global.css` | F1 | FOUNDATIONS.md parts b and c, [pages/System.md](pages/System.md) | unit suite; the smoke set (`layout`, `runs`, `cli-readonly`); `context-menus` |
+| **F1 Tokens** | The chart series colours, `--tile`, `--chart-gap`, any token [FOUNDATIONS.md](FOUNDATIONS.md) marks new or changed; updates the tests that pin token values | `src/renderer/src/styles/tokens.css` and its tests | nothing | FOUNDATIONS.md section 1, SPEC.md section 10 | unit suite; `layout`, `canvas` |
+| **F2 Primitives** | Every shared primitive in [FOUNDATIONS.md](FOUNDATIONS.md) section 2: about 25 restyled and 20 new, with unit tests. New shared classes use the `ui-` prefix; classes the existing primitives already use (`.btn`, `.dialog`, `.checkbox`, `.seg-item`) keep their names, because 31 e2e scripts select `.btn` | `src/renderer/src/components/ui/*`, `components/layout/ResizeHandle.tsx`, a new `styles/kit/` folder that replaces `styles/ui.css` and `styles/controls.css`, `styles/global.css` | F1 | FOUNDATIONS.md sections 2 and 3, [pages/System.md](pages/System.md) | unit suite; the smoke set (`layout`, `runs`, `cli-readonly`); `context-menus` |
 | **F3 Chart kit** | StatTile, Sparkline, Columns, RankedBars, Meter, ActivityGrid, OutcomeStrip, ChartLegend, ChartTooltip, the hero tile, the lanes; one cost formatter | new `src/renderer/src/components/charts/*` with its own `charts.css` (classes prefixed `chart-`), `lib/usageCharts.ts`, the shared cost formatter in `src/shared/view/` | F1 | [pages/Charts.md](pages/Charts.md), SPEC.md sections 4 and 5 | unit suite; `usage`, `usage-app`, `dashboard` |
 | **F4 Motion** | The recipes [MOTION.md](MOTION.md) marks new or changed; nothing that already exists is rewritten | `styles/motion.css`, the motion hooks in `lib/` | F1 | MOTION.md | unit suite; `motion` |
 | **F5 Contracts** | Every item in [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) that needs shared types, IPC, the preload or main-process work, one item at a time, each with unit tests | the hot files, `src/shared/*`, `src/main/*`, `src/preload/*` | nothing; runs beside F2 to F4 | NEW-FUNCTIONALITY.md | unit suite; the whole e2e chain runs in CI for these paths. **Reviewer** for anything that can raise spend |
@@ -121,13 +124,13 @@ Every stream here can run at the same time as every other, once the streams in i
 | Stream | Does | Needs |
 | --- | --- | --- |
 | **C1 Sweep** | Runs every grep check in [CSS-MIGRATION.md](CSS-MIGRATION.md) and deletes what is left: unused tokens, the old shared card and chip styles, dead components | every page stream |
-| **C2 Whole-app check** | Every page against its screenshots in dark and light, at 1440 px and 760 px, with reduced motion; keyboard order on every page; the full `e2e:free` chain green in CI | C1 |
-| **C3 Records** | Updates `CLAUDE.md`, `.orgai/ARCHITECTURE.md` and `docs/agent-notes/renderer.md` to describe the new UI; marks the superseded design documents as history; refreshes the README media | C2 |
+| **C2 Whole-app check** | Every page against its screenshots in dark and light, at 1440 px and 760 px, and at the team's two sizes (1024x640, 1600x1000), with reduced motion; keyboard order on every page; the full `e2e:free` chain green in CI | C1 |
+| **C3 Records** | Folds the `impl/*.md` notes into `CLAUDE.md`, `.orgai/ARCHITECTURE.md` and `docs/agent-notes/renderer.md` so they describe the new UI; proposes the updates to the team skills that describe the old one ([ORGAI.md](ORGAI.md) section 5); updates the documents built into the app's own help; marks the superseded design documents as history; refreshes the README media | C2 |
 
 ## 6. Done, for a stream
 
 - Every page of the stream passes its spec's "Done when" list.
-- The page matches its screenshots at 1440 px and 760 px, in dark and light.
+- The page matches its screenshots at 1440 px and 760 px, in dark and light, and holds at 1024x640 and 1600x1000.
 - It uses only shared primitives and chart parts: no page-specific card, chip, button, header, figure or chart style.
 - What it replaced is deleted, and the grep check proves it.
 - `npm run typecheck`, the unit suite, the build and the stream's e2e scripts pass, with selectors updated in the same
@@ -136,6 +139,9 @@ Every stream here can run at the same time as every other, once the streams in i
 - The report says what was not checked.
 
 ## 7. Suggested staffing
+
+The table counts agents. With OrgAI's team these are UI Engineers under the UI Lead, and Runtime Engineers under the
+Runtime Lead for F5. [ORGAI.md](ORGAI.md) section 2 turns this table into seven runs.
 
 | Moment | Agents | Streams |
 | --- | --- | --- |
