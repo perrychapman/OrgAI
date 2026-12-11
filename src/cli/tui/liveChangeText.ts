@@ -15,7 +15,8 @@ const WHAT_NAME: Record<LiveChangeWhat, string> = {
   mcpServers: 'MCP servers',
   skills: 'Skills',
   orgChart: 'The team',
-  grants: 'Role grants'
+  grants: 'Role grants',
+  folders: 'Allowed folders'
 }
 
 function subject(what: readonly LiveChangeWhat[]): string {

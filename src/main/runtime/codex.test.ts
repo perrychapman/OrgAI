@@ -1455,6 +1455,29 @@ describe('CodexAdapter session', () => {
         expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
       })
 
+      it('a folder added mid-run applies at once to cd rules and accept-edits file changes; writable_roots keep the start list', async () => {
+        const dirs: string[] = []
+        const acc = await started('acceptEdits', { allowedDirectories: () => dirs, allowedRules: () => ['Bash(npm test:*)'] })
+        expect((acc.s.options.config ?? []).join('\n')).not.toContain('writable_roots')
+        change(acc.s, join(other, 'x.ts'))
+        await acc.s.ask('item/fileChange/requestApproval', edit)
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(1)
+        await acc.s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(2)
+        dirs.push(other)
+        change(acc.s, join(other, 'y.ts'), 'f2')
+        expect(await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f2' })).toEqual({ decision: 'accept' })
+        expect(await acc.s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(2)
+        // Protected segments and paths outside still ask; the running app-server's writable roots are unchanged.
+        change(acc.s, join(other, '.git', 'config'), 'f3')
+        await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f3' })
+        change(acc.s, join(other, '..', 'elsewhere.ts'), 'f4')
+        await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f4' })
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(4)
+        expect((acc.s.options.config ?? []).join('\n')).not.toContain('writable_roots')
+      })
+
       it('accepts a file change inside the project only in acceptEdits mode', async () => {
         const inside = await started('acceptEdits')
         change(inside.s, join(dir, 'src', 'a.ts'))

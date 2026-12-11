@@ -1354,7 +1354,7 @@ export interface LiveRunChange {
 }
 
 /** What a host change touched (the `run.liveChange` event). */
-export type LiveChangeWhat = 'orgChart' | 'grants' | 'mcpServers' | 'skills'
+export type LiveChangeWhat = 'orgChart' | 'grants' | 'mcpServers' | 'skills' | 'folders'
 
 /**
  * How long a desktop save waits for each live run's answer before it reports 'pending' (LiveRunChange). The handler's
