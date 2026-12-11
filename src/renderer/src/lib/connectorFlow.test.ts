@@ -6,14 +6,17 @@ import {
   type DeviceSignInState,
   authFailure,
   connectStep,
+  createDeviceRunGate,
   deviceCodeExpired,
   deviceExpiryWords,
   deviceFailure,
   deviceHostOf,
+  devicePageOf,
   devicePending,
   deviceSignInReducer,
   disconnectKind,
   httpsUrl,
+  savedFailureWords,
   spelledCode,
   testFailure,
   tokenFallbackVariant,
@@ -158,35 +161,122 @@ describe('device sign-in flow', () => {
     expect(deviceCodeExpired(started(), START + 10_000_000)).toBe(false)
   })
 
-  it('links the verification page only when it is https on exactly the variant host', () => {
-    expect(verificationLink('https://github.com/login/device', 'github.com')).toBe('https://github.com/login/device')
+  it('links the verification page only when it is https on exactly the variant host and path', () => {
+    const link = (uri: string, host?: string | null, path?: string | null): string | undefined =>
+      verificationLink(uri, host === null ? undefined : (host ?? 'github.com'), path === null ? undefined : (path ?? '/login/device'))
+    expect(link('https://github.com/login/device')).toBe('https://github.com/login/device')
     for (const bad of [
       'http://github.com/login/device',
       'https://github.com.evil.example/login/device',
       'https://evil.example/github.com',
       'https://user:pw@github.com/login/device',
       'https://github.com:8443/login/device',
+      // The path, query and fragment must match main's check too.
+      'https://github.com/',
+      'https://github.com/login/oauth/authorize',
+      'https://github.com/login/device/',
+      'https://github.com/login/device?client_id=x',
+      'https://github.com/login/device?',
+      'https://github.com/login/device#code',
+      'https://github.com/login/device\n',
       'javascript:alert(1)',
       'not a url',
       ''
     ]) {
-      expect(verificationLink(bad, 'github.com'), bad).toBeUndefined()
+      expect(link(bad), bad).toBeUndefined()
     }
-    expect(verificationLink('https://github.com/login/device', undefined)).toBeUndefined()
-    expect(verificationLink('https://github.com/login/device', '')).toBeUndefined()
+    expect(link('https://github.com/login/device', null)).toBeUndefined()
+    expect(link('https://github.com/login/device', '')).toBeUndefined()
+    // No path to compare with: no link, never "any path on the host".
+    expect(link('https://github.com/login/device', 'github.com', null)).toBeUndefined()
+    expect(link('https://github.com/login/device', 'github.com', '')).toBeUndefined()
   })
 
-  it('offers the token variant with the same access, else any token', () => {
+  it('offers only a token variant with the same access, otherwise no button', () => {
     const gh = githubConnector('Ov23liAbCdEf123')
     expect(tokenFallbackVariant(gh.variants, { readOnly: true })?.id).toBe('readonly')
     expect(tokenFallbackVariant(gh.variants, { readOnly: false })?.id).toBe('full')
-    expect(tokenFallbackVariant(gh.variants.filter((v) => v.id !== 'full'), { readOnly: false })?.id).toBe('readonly')
+    // Never widen read-only to full access, or narrow full to read-only, on the user's behalf.
+    expect(tokenFallbackVariant(gh.variants.filter((v) => v.id !== 'full'), { readOnly: false })).toBeUndefined()
+    expect(tokenFallbackVariant(gh.variants.filter((v) => v.id !== 'readonly'), { readOnly: true })).toBeUndefined()
     expect(tokenFallbackVariant([], { readOnly: true })).toBeUndefined()
   })
 
-  it('finds the verification host only for a device sign-in variant in this catalog', () => {
+  it('finds the verification page (host and path) only for a device sign-in variant in this catalog', () => {
     expect(deviceHostOf({ connectorId: 'github', connectorVariant: 'readonly' })).toBeUndefined()
+    // This bundle's catalogue has no client id, so the sign-in variants are not in it (the mock adds them in main only).
     expect(deviceHostOf({ connectorId: 'github', connectorVariant: 'signin-readonly' })).toBeUndefined()
     expect(deviceHostOf({})).toBeUndefined()
+    // With a client id the variant carries host and path, and a token variant carries none.
+    const gh = githubConnector('Ov23liAbCdEf123')
+    expect(devicePageOf(gh.variants.find((v) => v.id === 'signin-readonly'))).toEqual({ host: 'github.com', path: '/login/device' })
+    expect(devicePageOf(gh.variants.find((v) => v.id === 'readonly'))).toBeUndefined()
+    expect(devicePageOf(undefined)).toBeUndefined()
+  })
+
+  it('a code stamped well before the attempt began is stale; clock jitter of a few milliseconds is not', () => {
+    // Main and the window are two processes: their clocks can differ by a few ms (a strict at >= start lost a real code),
+    // so only a stamp more than 2 s before the start belongs to an older sign-in.
+    expect(deviceSignInReducer(started(), { type: 'code', update: update({ at: START - 2001 }) }).step).toBe('starting')
+    expect(deviceSignInReducer(started(), { type: 'code', update: update({ at: START - 60_000 }) }).step).toBe('starting')
+    expect(deviceSignInReducer(started(), { type: 'code', update: update({ at: START - 20 }) }).step).toBe('code')
+    expect(deviceSignInReducer(started(), { type: 'code', update: update({ at: START + 1 }) }).step).toBe('code')
+  })
+
+  it('says the same words for a saved failure as right after the attempt', () => {
+    const saved: McpAuthStatus = { state: 'error', error: "GitHub has not turned on device sign-in for OrgAI's app. Use a personal access token for now.", errorCode: 'deviceFlowDisabled' }
+    expect(savedFailureWords(saved, 'GitHub')).toBe(deviceFailure(saved, 'GitHub')?.message)
+    expect(savedFailureWords(saved, 'GitHub')).toMatch(/problem with OrgAI's sign-in app for GitHub/)
+    expect(savedFailureWords({ state: 'error', error: 'Port busy' }, 'Notion')).toBe('Port busy')
+    expect(savedFailureWords({ state: 'authorized' }, 'GitHub')).toBeUndefined()
+    expect(savedFailureWords(undefined, 'GitHub')).toBeUndefined()
+    // A saved cancel is not a failure to show.
+    expect(savedFailureWords({ state: 'error', errorCode: 'cancelled' }, 'GitHub')).toBeUndefined()
+  })
+})
+
+describe('device run gate', () => {
+  const T = { libraryId: 'lib-1' }
+  const T2 = { libraryId: 'lib-2' }
+
+  it('refuses a second start while one is pending (key repeat) and numbers the attempts', () => {
+    const g = createDeviceRunGate()
+    expect(g.begin(T)).toBe(1)
+    expect(g.begin(T)).toBeNull()
+    expect(g.pending()).toEqual(T)
+    g.end(1)
+    expect(g.pending()).toBeNull()
+    expect(g.begin(T)).toBe(2)
+  })
+
+  it('never starts after the surface went away, and hands back what was pending to cancel', () => {
+    const g = createDeviceRunGate()
+    expect(g.begin(T)).toBe(1)
+    expect(g.dispose()).toEqual(T)
+    // The dialog closed while connectors.add was still running: the call that follows must not reach IPC.
+    expect(g.begin(T2)).toBeNull()
+    expect(g.pending()).toBeNull()
+    // Mounted again (a dev double mount): usable.
+    g.mount()
+    expect(g.begin(T2)).toBe(2)
+    const idle = createDeviceRunGate()
+    expect(idle.dispose()).toBeNull()
+    expect(idle.begin(T)).toBeNull()
+  })
+
+  it('a cancel frees the gate at once and the cancelled attempt can no longer end a newer one', () => {
+    const g = createDeviceRunGate()
+    const first = g.begin(T)
+    expect(g.cancel()).toEqual(T)
+    expect(g.current(first as number)).toBe(false)
+    const second = g.begin(T)
+    // A cancel counts as an attempt of its own, so a late result of the first can never match the second.
+    expect(second).toBe(3)
+    // The late settle of the cancelled attempt leaves the newer one pending.
+    g.end(first as number)
+    expect(g.pending()).toEqual(T)
+    expect(g.current(second as number)).toBe(true)
+    expect(g.cancel()).toEqual(T)
+    expect(g.cancel()).toBeNull()
   })
 })

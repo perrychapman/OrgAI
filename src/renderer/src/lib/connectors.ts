@@ -50,6 +50,66 @@ export function accessWords(v: Pick<ConnectorVariant, 'readOnly'>): string {
   return v.readOnly ? 'Can read' : 'Can read and change'
 }
 
+/** The access in two words for the connected summary: "Read-only" or "Read and write". */
+export function accessSummary(v: Pick<ConnectorVariant, 'readOnly'>): string {
+  return v.readOnly ? 'Read-only' : 'Read and write'
+}
+
+/**
+ * A variant's description as the dialog shows it: the first paragraph in plain words and, after a line break, an optional
+ * detail line (it may name a scope or a header; it is shown apart, in smaller type).
+ */
+export function splitVariantText(description: string | undefined): { main: string; detail?: string } {
+  const [main = '', ...rest] = (description ?? '').split('\n')
+  const detail = rest.join(' ').trim()
+  return detail ? { main: main.trim(), detail } : { main: main.trim() }
+}
+
+/** One group of access choices in the dialog: a plain heading, one line saying who it is for, and its variants. */
+export interface VariantGroup {
+  key: 'signIn' | 'token' | 'ownApp'
+  title: string
+  line: string
+  variants: ConnectorVariant[]
+}
+
+/** Does this service offer "Sign in with ..." (a device sign-in variant)? */
+export function hasSignInVariant(def: Pick<ConnectorDef, 'variants'>): boolean {
+  return def.variants.some((v) => v.auth.kind === 'oauthDevice')
+}
+
+/**
+ * The access choices grouped by how the user connects, for a service that offers a sign-in next to a token or an own
+ * app (GitHub with its sign-in variant). null for every other service (and for GitHub while no sign-in variant exists):
+ * the dialog then shows the flat list it always did.
+ */
+export function variantGroups(def: Pick<ConnectorDef, 'name' | 'variants'>): VariantGroup[] | null {
+  if (!hasSignInVariant(def)) return null
+  const kinds = { oauthDevice: 'signIn', token: 'token', oauthClient: 'ownApp' } as const
+  const groups: VariantGroup[] = []
+  for (const v of def.variants) {
+    const key = kinds[v.auth.kind as keyof typeof kinds]
+    if (!key) return null
+    let g = groups.find((x) => x.key === key)
+    if (!g) {
+      g = {
+        key,
+        title: key === 'signIn' ? `Sign in with ${def.name}` : key === 'token' ? 'Paste a token' : `Use your own ${def.name} app`,
+        line:
+          key === 'signIn'
+            ? `The easiest way: nothing to create or paste.`
+            : key === 'token'
+              ? `A token you create on ${def.name} yourself. Choose this if signing in does not work.`
+              : 'For organisations that register their own app.',
+        variants: []
+      }
+      groups.push(g)
+    }
+    g.variants.push(v)
+  }
+  return groups
+}
+
 /** One sentence under the variant choice, in plain words. */
 export function variantExplain(v: Pick<ConnectorVariant, 'readOnly'>): string {
   return v.readOnly
@@ -411,6 +471,13 @@ export function removeConsequence(usedBy: { projectName: string }[], what: 'disc
     : `This removes the service and its saved sign-in or token from this computer. ${who}`
 }
 
+/** The consequence line before signing out of a service that was signed in (not a token: that clears the token). */
+export function signOutConsequence(usedBy: { projectName: string }[], serviceName: string): string {
+  const names = usedBy.map((u) => u.projectName)
+  const who = names.length === 0 ? 'No project uses it right now.' : `${names.join(', ')} will lose access.`
+  return `This signs OrgAI out of ${serviceName} on this computer. Your ${serviceName} account is not changed. ${who}`
+}
+
 /** Cut untrusted text to at most n characters, ending in an ellipsis when it was cut. */
 export function clampText(s: string, n: number): string {
   if (n <= 0) return ''
@@ -422,14 +489,31 @@ export function clampText(s: string, n: number): string {
 /**
  * The notes worth showing a person. Developer caveats ("Unverified: ...") and implementation details (headers, storage,
  * token shapes) are dropped; a redirect or admin-approval caveat becomes one plain sentence and goes first.
+ *
+ * `strict` (the dialog of a service that offers "Sign in with ...") applies the stricter rule that decides what is
+ * user-facing: a note is for the user only if it tells them something to do or know in plain words. Dropped in full:
+ * any note that says "Unverified" anywhere (it is a maintainer caveat), names a host integration guide, dynamic client
+ * registration, a scope list or a callback URL, or repeats the sign-in method the cards already explain. An
+ * organisation-approval note becomes one plain sentence. The catalogue notes themselves stay as written for docs, the
+ * CLI and agents; only what the dialog shows is filtered.
  */
-export function noteForUser(notes: readonly string[] | undefined, serviceName: string): string[] {
+export function noteForUser(notes: readonly string[] | undefined, serviceName: string, opts: { strict?: boolean } = {}): string[] {
   const caveat: string[] = []
   const rest: string[] = []
   for (const raw of notes ?? []) {
     const n = raw.trim()
     if (!n) continue
     if (/^unverified/i.test(n)) continue
+    if (opts.strict) {
+      // The one note worth a plain sentence: an organisation owner may have to approve the app (its raw text carries a
+      // settings address with a placeholder).
+      if (/organi[sz]ation/i.test(n) && /approv/i.test(n) && !/\bunverified\b/i.test(n)) {
+        const line = `If your organisation's repositories are missing, an organisation owner may need to approve OrgAI's ${serviceName} app.`
+        if (!rest.includes(line)) rest.push(line)
+        continue
+      }
+      if (/\bunverified\b|integration guide|dynamic client registration|\bscopes?\b|callback url|device sign-in|uses OrgAI's own/i.test(n)) continue
+    }
     // The dialog says "preview" (badge) and "not yet tested" (one quiet line) once; setup steps carry the program detail.
     if (/developer preview|not yet tested/i.test(n)) continue
     if (/redirect|admin(?:'s)? approval/i.test(n)) {

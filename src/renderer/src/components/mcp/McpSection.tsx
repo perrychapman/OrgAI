@@ -605,7 +605,7 @@ function McpRow({
         </div>
         <div className="mcp-row-actions">
           {remote && !info.libraryMissing && (
-            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} deviceHost={deviceHostOf(spec)} />
+            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} devicePage={deviceHostOf(spec)} />
           )}
           {testing ? (
             <Button size="sm" onClick={cancelTest} title="Cancel the test (Esc)">
@@ -765,6 +765,7 @@ function McpRow({
           serverName={spec.name}
           result={result}
           focusOnMount={focusResult}
+          devicePage={deviceHostOf(spec)}
           authorize={
             remote
               ? {

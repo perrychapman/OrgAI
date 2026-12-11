@@ -121,7 +121,7 @@ export const RULES = [
   { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'connectors-device', 'presets', 'team'], why: 'Connectors' },
   { match: [`${C}connections/**`, `${S}connections.css`, `${S}project-connection.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`, `${C}ProviderAuthPicker.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
   // Device sign-in step: shared by the connector dialog and the MCP authorize control (first match wins over mcp/**).
-  { match: [`${C}mcp/DeviceSignIn.tsx`, `${C}mcp/McpAuth.tsx`], scripts: ['connectors-device', 'connectors', 'per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP sign-in controls and the device sign-in step' },
+  { match: [`${C}mcp/DeviceSignIn.tsx`, `${C}mcp/McpAuth.tsx`, `${C}mcp/McpLibrarySection.tsx`, `${C}mcp/McpSection.tsx`, `${C}mcp/TestResultPanel.tsx`, `${C}ui/ExtLink.tsx`], scripts: ['connectors-device', 'connectors', 'per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP sign-in controls, the device sign-in step and the rows that mount them' },
   { match: [`${C}mcp/**`, `${C}McpInstallCard.tsx`, `${S}mcp*.css`, `${L}mcp*.ts`], scripts: ['per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP settings and install card' },
   { match: [`${C}skills/**`, `${S}skill-library.css`, `${L}skills.ts`, `${L}skillProposal.ts`], scripts: ['skills', 'live-changes'], why: 'Skills' },
   { match: [`${C}LiveChangeNote.tsx`, `${R}store/liveChangeStore.ts`, `${L}liveRunChange.ts`], scripts: ['live-changes', 'skills', 'connectors'], why: 'live run change status line' },
