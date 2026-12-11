@@ -107,6 +107,30 @@ export interface AlwaysAllowReceipt {
   rules: string[]
   /** Set (with no rules) when the answer saved a folder from a folder offer: one visible line, plain text. */
   folder?: string
+  /** The permission request the folder receipt belongs to. */
+  requestId?: string
+  /**
+   * What main reported (`permission.resolved.savedToProject`): true saved, false not saved (narrowed or once), undefined
+   * not reported yet. The receipt never says "saved" unless this is true.
+   */
+  saved?: boolean
+}
+const folderOutcomes = new Map<string, boolean>()
+/** Main's word on one resolved permission request; updates a waiting folder receipt and is kept for one that comes later. */
+export function noteFolderOutcome(requestId: string, saved: boolean): void {
+  folderOutcomes.set(requestId, saved)
+  if (folderOutcomes.size > 50) folderOutcomes.delete(folderOutcomes.keys().next().value as string)
+  if (receipt?.folder && receipt.requestId === requestId && receipt.saved !== saved) setAlwaysAllowReceipt({ ...receipt, saved })
+}
+/** What main reported for a request, or undefined when nothing came yet. */
+export function folderOutcomeOf(requestId: string): boolean | undefined {
+  return folderOutcomes.get(requestId)
+}
+/** The receipt's sentence for a folder answer; plain text, saved wording only when main said it saved. */
+export function folderReceiptText(saved: boolean | undefined): { lead: string; tail: string } {
+  if (saved === true) return { lead: 'Folder allowed for the project: ', tail: '. Remove it under Allowed folders.' }
+  if (saved === false) return { lead: 'Answer applied, but the folder was not saved for the project: ', tail: '. Allowed folders shows what is saved.' }
+  return { lead: 'Answer sent for ', tail: '. Allowed folders shows whether it was saved.' }
 }
 let receipt: AlwaysAllowReceipt | null = null
 const receiptListeners = new Set<() => void>()

@@ -686,7 +686,7 @@ export interface FolderOfferCopy {
 }
 
 /** The words of a folder offer card. `engagement` says "engagement" where a code project says "project". */
-export function folderOfferCopy(offer: Pick<FolderOfferView, 'access' | 'asked' | 'shortFolder'>, opts: { engagement?: boolean } = {}): FolderOfferCopy {
+export function folderOfferCopy(offer: Pick<FolderOfferView, 'access' | 'asked' | 'folder'>, opts: { engagement?: boolean } = {}): FolderOfferCopy {
   const noun = opts.engagement ? 'engagement' : 'project'
   const verb = offer.access === 'edit' ? 'change' : 'read'
   const times = offer.asked === 1 ? 'once' : `${offer.asked} times`
@@ -698,6 +698,7 @@ export function folderOfferCopy(offer: Pick<FolderOfferView, 'access' | 'asked' 
     allowRun: 'Allow for this run',
     allowOnce: 'Allow once',
     deny: 'Deny',
-    confirm: `Add ${offer.shortFolder} to this ${noun}'s allowed folders? Every agent could then read and change files there, under the ${noun}'s permission mode.`
+    // The question the user confirms names the whole escaped folder, never a middle-cut form.
+    confirm: `Add ${offer.folder} to this ${noun}'s allowed folders? Every agent could then read and change files there, under the ${noun}'s permission mode.`
   }
 }

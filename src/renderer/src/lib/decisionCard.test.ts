@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addedRules, breakdownLine, mergeFacts, priorAllowsLine, waitingAbsolute, waitingLabel } from './decisionCard'
+import { folderOutcomeOf, folderReceiptText, noteFolderOutcome, addedRules, breakdownLine, mergeFacts, priorAllowsLine, waitingAbsolute, waitingLabel } from './decisionCard'
 
 describe('decision card helpers', () => {
   it('waitingLabel', () => {
@@ -33,5 +33,23 @@ describe('decision card helpers', () => {
     expect(breakdownLine(['question', 'permission', 'permission'])).toBe('2 permissions · 1 question')
     expect(breakdownLine([])).toBe('')
     expect(addedRules(['a'], ['a', 'b'])).toEqual(['b'])
+  })
+})
+
+describe('folder receipt wording', () => {
+  it('says saved only when main said it saved', () => {
+    expect(folderReceiptText(true).lead).toContain('allowed for the project')
+    expect(folderReceiptText(false).lead).toContain('not saved')
+    const unknown = folderReceiptText(undefined)
+    expect(unknown.lead + unknown.tail).not.toMatch(/folder allowed|saved for the project: /)
+    expect(unknown.lead).toBe('Answer sent for ')
+    for (const s of [true, false, undefined]) expect(Object.values(folderReceiptText(s)).join('')).not.toContain('—')
+  })
+  it('keeps main outcome by request id', () => {
+    noteFolderOutcome('r1', false)
+    noteFolderOutcome('r2', true)
+    expect(folderOutcomeOf('r1')).toBe(false)
+    expect(folderOutcomeOf('r2')).toBe(true)
+    expect(folderOutcomeOf('none')).toBeUndefined()
   })
 })
