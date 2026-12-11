@@ -104,6 +104,58 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   Unverified live: the user's LiteLLM deployment, the CLI's handling of the error event, and resets produced by
   LiteLLM itself or the network between the gateway and the proxy (those now log `upstream-dropped`).
 
+- In-stream error events (issue #76, 2026-12-10; a Codex run on a LiteLLM connection ended "stream disconnected before
+  completion: Provider request failed." after five reconnects: the proxy answered `POST /responses` with HTTP 200 and
+  an SSE `error` / `response.failed` event, and the gateway replaced its code with `api_error`).
+  - Reporting: `GatewayFailureReason` `upstream-error-event` (phase `stream`) fires for an in-stream `error` event
+    (Claude route) and an `error` / `response.failed` event (Codex route), via `ProviderGatewayProtocol.errorEvent`.
+    The event is still relayed; at most one report per request, so an error event and then a dropped stream report
+    once, as the event. `GatewayFailure.upstreamCode` holds the event's code only when it is on the route's allowlist
+    (`RELAYED_ERROR_TYPES` / `RELAYED_RESPONSES_ERROR_CODES`, exact match, the constant's own string via `allowlisted`);
+    otherwise it is absent. `gatewayFailureLogger` adds it to the fixed line, e.g.
+    `Proxy gateway failure in relaying the proxy's response (upstream-error-event, context_length_exceeded) on responses after 12 ms. ...`,
+    and drops any value not shaped `[a-z_]{1,64}` as a second guard. Upstream message text is never relayed or logged.
+  - Codex relay: `decode` keeps an allowlisted code (`error`: top-level `code`, else `error.code`; `response.failed`:
+    `response.error.code`), else `api_error`; message stays `Provider request failed.`. An `error` event now carries
+    the code both top-level (the Responses shape, as before) and in a nested `error` object: Codex 0.172.0 reads an
+    `error` event's code only from `event.error` (`process_responses_event` / `parse_error_event`), so the old
+    top-level-only event was ignored and Codex saw the stream end without `response.completed`.
+  - Allowlist evidence. Source read with `gh api repos/openai/codex/contents/...?ref=rust-v0.172.0` (installed
+    `@openai/codex` 0.172.0): `codex-api/src/sse/responses.rs`, `sse/responses_error.rs`, `codex-api/src/error.rs`
+    (`parse_terminal_provider_error`), `codex-api/src/api_bridge.rs`, `protocol/src/error.rs` (`retry_policy`).
+    Then confirmed against the installed binary offline: `codexInstalled.test.ts` "installed Codex behind the gateway"
+    (opt-in, `ORGAI_TEST_INSTALLED_CODEX=1`, Windows; app-server -> gateway -> loopback fake, `stream_max_retries=1`)
+    counts requests and reads the failed turn's `codexErrorInfo`:
+    - one request, turn failed (never retried): context_length_exceeded (`contextWindowExceeded`), insufficient_quota
+      and credit_balance_exhausted (`usageLimitExceeded`), invalid_prompt and content_policy_violation (`other`),
+      model_not_found (`modelNotFound`), api_key / project / organization_spend_limit_exceeded (`*SpendLimitExceeded`);
+      the same for an `error` event with insufficient_quota or context_length_exceeded;
+    - retried with backoff: rate_limit_exceeded and slow_down (`rateLimitExceeded`, "rate limit exceeded: ..."), and
+      api_error or any unknown code ("stream disconnected before completion: Provider request failed.", `other`,
+      the issue's message). An `error` event with an unknown code is ignored by Codex (the stream then ends early).
+    - Against the brief's unverified list: context_length_exceeded, insufficient_quota and invalid_prompt fail at once (confirmed);
+      usage_not_included also does but is left out, because Codex then says "To use Codex with your ChatGPT plan,
+      upgrade to Plus", wrong on a proxy; rate_limit_exceeded is retried (confirmed); server_is_overloaded and
+      policy_capacity_unavailable are retried only with a retry-after (`RetryPolicy::ServerDirected`), which the
+      gateway does not relay inside an event, so relaying them would make them final; left out (tested: 2 requests).
+  - OrgAI side effects of the relayed codes (adapter code read, not changed): `usageLimitExceeded`, and
+    `rateLimitExceeded` once Codex stops retrying, set `usageLimit` in `codexEvents.ts`, so `onUsageLimit` logs "Codex
+    usage limit reached ..." and calls `ctx.rateLimited` (the run pauses; with no reset time it waits for the user).
+    Before, these failed the turn as `other`. contextWindowExceeded / modelNotFound / spend limits are lasting for
+    provider recovery (`codexFailureTransient`).
+  - User line (Codex adapter, `upstreamErrorEventNotifier` in `codexToolGateway.ts`, wired in `codex.ts` `buildLaunch`
+    beside the logger): a run-log warn naming the connection's display name (`RunConnection.name`, control characters
+    removed, at most 80 characters, "proxy" when unnamed; never its URL or key) and the code with plain advice, e.g.
+    `The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.`,
+    or, with no allowlisted code, "... answered with an error inside its response and gave no error code OrgAI
+    recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy's own logs
+    for these requests." At most once per code a minute. The Claude adapter gets the logger line only.
+  - Checked by `codexToolGateway.test.ts` (loopback fake upstream: allowlisted, unknown and hostile codes, top-level
+    and nested `error` events, error then drop, ordinary events, line builder and rate limit), `claudeToolGateway.test.ts`
+    (in-stream error report once with type, hostile types, error then drop, logger with and without code),
+    `codex.test.ts` (fake app-server plus loopback proxy: the user line and logger line in the run log, no upstream
+    text, URL or key in any event) and the offline installed-binary test above. Live LiteLLM/Bedrock unverified.
+
 - Responses namespace compatibility evidence: installed Codex 0.166.0 sends MCP tools as a namespace plus nested
   function names. An offline app-server capture observed namespace length 52 and nested names 60/61/5; the combined
   name is not one Codex function name. LiteLLM commit `7bcc46246bb977aa206f23860b6aefc0d0101e23`

@@ -20,6 +20,8 @@ export type GatewayFailureReason =
   | 'upstream-unreachable' | 'upstream-timeout' | 'upstream-redirect' | 'upstream-http-error'
   | 'response-invalid' | 'response-too-large' | 'unknown-tool-alias'
   | 'upstream-dropped' | 'event-invalid' | 'event-too-large' | 'event-incomplete'
+  /** A 2xx stream carried an in-stream error event (Claude `error`, Responses `error` / `response.failed`); still relayed. */
+  | 'upstream-error-event'
   | 'internal'
 /** Which route a request used (from the gateway's own route allowlist, never the raw path). */
 export type GatewayRouteKind = 'messages' | 'count_tokens' | 'responses' | 'compact'
@@ -35,6 +37,19 @@ export interface GatewayFailure {
   /** The underlying Node error's code, classified; absent when the failure was not a Node error. */
   code?: GatewayErrorCode
   route: GatewayRouteKind
+  /**
+   * `upstream-error-event` only: the event's error code or type, and only when it is on the route's fixed allowlist
+   * (`RELAYED_ERROR_TYPES` for Claude, `RELAYED_RESPONSES_ERROR_CODES` for Codex); absent otherwise. Always the
+   * allowlist constant's own string, never upstream text.
+   */
+  upstreamCode?: string
+}
+
+/** The allowlist's own string equal to `value`, else undefined: upstream text never passes through. */
+export function allowlisted(list: ReadonlySet<string>, value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  for (const entry of list) if (entry === value) return entry
+  return undefined
 }
 
 const NETWORK_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNABORTED'])
@@ -70,8 +85,7 @@ export const RELAYED_ERROR_TYPES: ReadonlySet<string> = new Set([
 ])
 /** The allowlisted `error.type` of an upstream error object, else `api_error`. */
 export function relayedErrorType(value: unknown): string {
-  const type = record(value) && record(value.error) ? value.error.type : undefined
-  return typeof type === 'string' && RELAYED_ERROR_TYPES.has(type) ? type : 'api_error'
+  return allowlisted(RELAYED_ERROR_TYPES, record(value) && record(value.error) ? value.error.type : undefined) ?? 'api_error'
 }
 /** Bytes of a non-2xx upstream body read to find its error type; a longer body is not parsed. */
 const ERROR_BODY_LIMIT = 64 * 1024
@@ -153,7 +167,9 @@ export function gatewayFailureLogger(log: (line: string) => void, opts: { perMin
     if (logged >= perMinute) { suppressed++; return }
     logged++
     // Fixed values only: never the upstream address, headers, bodies or error text.
-    const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code].filter(Boolean).join(', ')
+    // upstreamCode comes from an allowlist; the shape check is a second guard so no other text can reach the line.
+    const upstream = typeof info.upstreamCode === 'string' && /^[a-z_]{1,64}$/.test(info.upstreamCode) ? info.upstreamCode : undefined
+    const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code, upstream].filter(Boolean).join(', ')
     const elapsed = Number.isFinite(info.elapsedMs) ? Math.max(0, Math.round(info.elapsedMs)) : 0
     log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${detail}) on ${info.route} after ${elapsed} ms. The agent sees this request fail with a provider error.`)
   }
@@ -388,11 +404,24 @@ export interface ProviderGatewayProtocol {
    * ends the stream cleanly, without `streamError`, and is still reported.
    */
   completes?(value: unknown): boolean
+  /**
+   * Classifies an upstream SSE event (before decoding): undefined for an ordinary event; for an in-stream error event
+   * the allowlisted code it carries, if any. The gateway reports `upstream-error-event` once per request and still
+   * relays the decoded event.
+   */
+  errorEvent?(value: unknown): { upstreamCode?: string } | undefined
 }
 
 /** Anthropic's in-stream error event shape (as sent by the Messages API for a mid-stream failure). */
 export const claudeStreamError = (reason: GatewayFailureReason): string =>
   `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: `OrgAI provider gateway: the provider stream failed (${reason}).` } })}\n\n`
+
+/** An Anthropic in-stream `error` event, with its `error.type` when that is in `RELAYED_ERROR_TYPES`. */
+export function claudeErrorEvent(value: unknown): { upstreamCode?: string } | undefined {
+  if (!record(value) || value.type !== 'error') return undefined
+  const upstreamCode = allowlisted(RELAYED_ERROR_TYPES, record(value.error) ? value.error.type : undefined)
+  return upstreamCode !== undefined ? { upstreamCode } : {}
+}
 
 /** Proxy connections only: the SDK and all hook/permission/native-MCP paths continue to see canonical identities. */
 export async function startClaudeToolGateway(upstreamBase: string, credentials: { token?: string; apiKey?: string }, options: ProviderGatewayOptions = {}): Promise<ClaudeToolGateway> {
@@ -405,7 +434,8 @@ export async function startClaudeToolGateway(upstreamBase: string, credentials: 
       return { body, decode: value => canonicalToolResponse(value, names) }
     },
     streamError: claudeStreamError,
-    completes: value => record(value) && value.type === 'message_stop'
+    completes: value => record(value) && value.type === 'message_stop',
+    errorEvent: claudeErrorEvent
   }, options)
 }
 
@@ -432,10 +462,17 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     if (request.method !== 'POST' || !protocol.route.test(suffix)) { response.writeHead(404, { connection: 'close' }).end(); return }
     const startedAt = Date.now()
     const route = routeKind(suffix)
-    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code'>): void => notify({
-      phase: info.phase, reason: info.reason, ...(info.status !== undefined ? { status: info.status } : {}),
-      elapsedMs: Date.now() - startedAt, ...(info.code !== undefined ? { code: info.code } : {}), route
-    })
+    // At most one report per request: an error event followed by a dropped stream is reported once, as the event.
+    let reported = false
+    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code' | 'upstreamCode'>): void => {
+      if (reported) return
+      reported = true
+      notify({
+        phase: info.phase, reason: info.reason, ...(info.status !== undefined ? { status: info.status } : {}),
+        elapsedMs: Date.now() - startedAt, ...(info.code !== undefined ? { code: info.code } : {}), route,
+        ...(info.upstreamCode !== undefined ? { upstreamCode: info.upstreamCode } : {})
+      })
+    }
     const abort = new AbortController()
     let timedOut = false
     let clientGone = false
@@ -457,6 +494,9 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       const decode = (value: unknown): unknown => {
         const out = prepared.decode(value)
         if (protocol.completes?.(value)) completed = true
+        // Reported, not cut: the decoded event (allowlisted code, fixed text) still reaches the agent.
+        const failed = protocol.errorEvent?.(value)
+        if (failed) report({ phase: 'stream', reason: 'upstream-error-event', upstreamCode: failed.upstreamCode })
         return out
       }
       const headers: Record<string, string> = { 'content-type': 'application/json', 'accept-encoding': 'identity' }
