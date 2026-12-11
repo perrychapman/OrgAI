@@ -50,7 +50,7 @@ import {
 } from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier, isPermissionMode } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
 import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
 
@@ -887,6 +887,18 @@ export function uncheckedAutoModeResult(msg: SDKMessage): boolean {
   return Array.isArray(denials) && denials.some((d) => !!d && typeof d === 'object' && typeof (d as { auto_mode_unchecked?: unknown }).auto_mode_unchecked === 'string')
 }
 
+/**
+ * An unchecked auto mode result (uncheckedAutoModeResult) that nothing else ties to the provider: no `api_error_status`
+ * and no root assistant error this turn. `permission_denials` covers the whole turn, so a turn with an unchecked denial
+ * that then ended on a 529, a 5xx or a dropped connection with an assistant error is still a provider error (review M1).
+ * Only this narrower form exempts a result from provider recovery.
+ */
+export function uncheckedAutoModeOnly(msg: SDKMessage, lastAssistantError: string | null | undefined): boolean {
+  if (!uncheckedAutoModeResult(msg)) return false
+  const status = (msg as { api_error_status?: number | null }).api_error_status
+  return status == null && !lastAssistantError
+}
+
 /** Assistant error codes a new try can fix (provider recovery). 'rate_limit' counts only when it is not a usage limit. */
 export const TRANSIENT_ASSISTANT_ERRORS: ReadonlySet<string> = new Set(['server_error', 'overloaded', 'unknown'])
 
@@ -900,7 +912,7 @@ function transientStatus(status: number, limited: boolean): boolean {
 /**
  * Provider recovery: whether a result ends the root turn on a provider or API error after the CLI's own retries gave
  * up, and whether a new try can fix it. Null when it is no API error: an ok result, an auth failure (failAuth handles
- * it), an unchecked auto mode denial (uncheckedAutoModeResult), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
+ * it), an unchecked auto mode denial with no provider signal (uncheckedAutoModeOnly), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
  * error_max_structured_output_retries). An API error is a 'success' result with `is_error` true, or
  * 'error_during_execution' when not interrupted and the turn shows a provider side: an `api_error_status`, a root
  * assistant error, or an `api_retry` this turn (`providerRetried`). 'error_during_execution' with none of them is a
@@ -917,7 +929,7 @@ export function apiErrorFrom(
 ): { transient: boolean } | null {
   if (msg.type !== 'result') return null
   if (msg.subtype === 'success') {
-    if (msg.is_error !== true || uncheckedAutoModeResult(msg)) return null
+    if (msg.is_error !== true || uncheckedAutoModeOnly(msg, lastAssistantError)) return null
   } else if (msg.subtype !== 'error_during_execution' || opts.interrupted) return null
   if (authFailureFrom(msg) !== null) return null
   const limited = !!opts.limited
@@ -1144,6 +1156,33 @@ export function claudeAllowsBypass(ctx: RuntimeContext, mode: PermissionMode = c
 /** True when a report that started under `spawned` (every mode that may have been in force then) is no wider than `mode`. */
 export function reportWithin(spawned: readonly PermissionMode[] | undefined, mode: PermissionMode): boolean {
   return !!spawned && spawned.length > 0 && spawned.every((m) => canNarrowPermissionMode(mode, m))
+}
+
+/** Plain names for a permission mode in a refusal the user reads. */
+const PERMISSION_MODE_NAMES: Record<PermissionMode, string> = {
+  default: 'Ask mode',
+  acceptEdits: 'Accept edits mode',
+  plan: 'Plan mode',
+  dontAsk: "Don't ask mode",
+  auto: 'Auto mode',
+  bypassPermissions: 'Bypass permissions mode'
+}
+
+/**
+ * Reads the CLI's answer to Query.setPermissionMode (SDK 0.3.339 typings: it may name the mode now in effect; older CLIs
+ * and other hosts answer with nothing). 'same': the requested mode. 'narrower': a known mode no wider than the requested
+ * one (canNarrowPermissionMode). 'wider': a known mode wider than, or not comparable to, the requested one. 'unknown' /
+ * 'missing': an unrecognised value or no mode at all; `inEffect` then stays the requested mode. Typings only, unverified live.
+ */
+export function permissionModeAnswer(
+  answer: unknown,
+  requested: PermissionMode
+): { inEffect: PermissionMode; outcome: 'same' | 'narrower' | 'wider' | 'unknown' | 'missing'; raw?: string } {
+  const raw = answer && typeof answer === 'object' ? (answer as { mode?: unknown }).mode : undefined
+  if (raw === undefined || raw === null) return { inEffect: requested, outcome: 'missing' }
+  if (!isPermissionMode(raw)) return { inEffect: requested, outcome: 'unknown', raw: String(raw).replace(/[^\w-]/g, '').slice(0, 40) }
+  if (raw === requested) return { inEffect: raw, outcome: 'same' }
+  return { inEffect: raw, outcome: canNarrowPermissionMode(requested, raw) ? 'narrower' : 'wider' }
 }
 
 /**
@@ -2218,13 +2257,12 @@ export class ClaudeSession implements RuntimeSession {
     // waits (maybeRestartForMcp) so the query cannot be rebuilt in between (review L2).
     this.pendingMode = mode
     try {
+      let answer: unknown
       try {
         // SDK 0.3.339 typings: the answer may name the mode now in effect, which can differ from the one asked for
-        // (`claude -p` names it; other hosts may answer with nothing). Only logged for now; the tracked mode stays the one
-        // asked for (typings only, unverified live; see the 0.3.339 move in docs/agent-notes/sdk-facts.md).
-        const answer = (await q.setPermissionMode(mapped)) as { mode?: unknown } | undefined | void
-        const inEffect = answer && typeof answer === 'object' ? answer.mode : undefined
-        if (typeof inEffect === 'string' && inEffect !== mapped) this.log('warn', `The CLI reports permission mode ${inEffect.slice(0, 40)} in effect after OrgAI asked for ${mapped}.`)
+        // (`claude -p` names it; other hosts may answer with nothing). trackModeAnswer tracks the mode in effect and
+        // refuses a wider one (review M2; typings only, unverified live; see the 0.3.339 move in docs/agent-notes/sdk-facts.md).
+        answer = await q.setPermissionMode(mapped)
       } catch (e) {
         // The raw text stays in the run log (redacted); the user sees a plain reason.
         this.log('warn', `The CLI refused the permission mode change: ${redactSecrets(String((e as Error)?.message ?? e), this.secrets)}`)
@@ -2233,19 +2271,25 @@ export class ClaudeSession implements RuntimeSession {
       // The query changed under the await (a restart): the change reached a query that is gone (review L2).
       if (this.ending || this.abort.signal.aborted) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
       if (this.q !== q || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
-      this.liveMode = mode
+      const refused = this.trackModeAnswer(answer, mode)
       // An allow-once answer was given under the old mode: it does not carry over.
       this.onceAllowances.clear()
+      // A wider mode in effect: liveMode already tracks it; RunManager must not show the requested mode as applied.
+      if (refused) throw new PermissionModeRefusal(refused)
       if (this.acceptEditsGrants !== grantsBefore) {
         // A card's accept-edits grant reached the CLI while the change was in flight and may have landed after it
         // (review M2): apply the chosen mode once more. If that fails or another grant lands, the flag stays set.
         const again = this.acceptEditsGrants
+        let refusedAgain: string | undefined
         try {
-          await q.setPermissionMode(mapped)
-          if (this.acceptEditsGrants === again && this.q === q) this.acceptEditsGranted = false
+          const answerAgain = await q.setPermissionMode(mapped)
+          // The re-issue's answer is checked the same way (review M2): a wider mode in effect is tracked and refused.
+          if (this.q === q) refusedAgain = this.trackModeAnswer(answerAgain, mode)
+          if (!refusedAgain && this.acceptEditsGrants === again && this.q === q) this.acceptEditsGranted = false
         } catch (e) {
           this.log('warn', `Accept-edits from a permission card may still be in force: the CLI refused the permission mode change again (${redactSecrets(String((e as Error)?.message ?? e), this.secrets)}).`)
         }
+        if (refusedAgain) throw new PermissionModeRefusal(refusedAgain)
       } else {
         // The CLI's session mode is the new one now; a card's earlier accept-edits grant went with the old mode.
         this.acceptEditsGranted = false
@@ -2266,6 +2310,28 @@ export class ClaudeSession implements RuntimeSession {
     // Spawns the hook approved whose report has not started yet (review M1a).
     for (const { modes } of this.spawnModes.values()) if (!reportWithin(modes, mode)) reportsUnchanged += 1
     return reportsUnchanged ? { applied: true, reportsUnchanged } : true
+  }
+
+  /**
+   * Tracks the CLI's answer to a live mode change (permissionModeAnswer; review M2). liveMode becomes the mode in effect,
+   * so agentModes, modesInForce and the card grant check follow what the CLI runs, not what OrgAI asked for. A narrower
+   * mode is tracked and logged; an unknown or missing answer keeps the requested mode with a warning; a wider or
+   * not comparable mode is tracked and its refusal text returned, for the caller to throw as a PermissionModeRefusal.
+   */
+  private trackModeAnswer(answer: unknown, requested: PermissionMode): string | undefined {
+    const a = permissionModeAnswer(answer, requested)
+    this.liveMode = a.inEffect
+    if (a.outcome === 'same') return undefined
+    if (a.outcome === 'missing') {
+      this.log('warn', `The CLI did not say which permission mode is in effect; OrgAI assumes ${requested}, the mode it asked for.`)
+      return undefined
+    }
+    if (a.outcome === 'unknown') {
+      this.log('warn', `The CLI reports an unknown permission mode (${a.raw ?? ''}) after OrgAI asked for ${requested}; OrgAI assumes ${requested}.`)
+      return undefined
+    }
+    this.log('warn', `The CLI reports permission mode ${a.inEffect} in effect after OrgAI asked for ${requested}; OrgAI now tracks ${a.inEffect}.`)
+    return a.outcome === 'wider' ? `The session kept ${PERMISSION_MODE_NAMES[a.inEffect]}, which allows more than the mode you chose. Try again, or end the session and choose the mode before you continue.` : undefined
   }
 
   /** Headless exec settlement view (cli-spec 6.2(2)). */
@@ -6513,7 +6579,7 @@ export class ClaudeSession implements RuntimeSession {
           // A 'success' result with is_error is the CLI giving up on the provider, not an answer.
           const attempt = this.providerRetryAttempt
           this.providerRetryAttempt = 0
-          if (msg.subtype === 'success' && (msg.is_error !== true || uncheckedAutoModeResult(msg))) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+          if (msg.subtype === 'success' && (msg.is_error !== true || uncheckedAutoModeOnly(msg, lastAssistantError))) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
         const authRaw = authFailureFrom(msg)
         if (authRaw !== null) {
@@ -6543,7 +6609,7 @@ export class ClaudeSession implements RuntimeSession {
           root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : apiError.transient ? PROVIDER_FAILED_ACTIVITY : PROVIDER_ERROR_ACTIVITY
           this.log('warn', `Turn ended on a provider error (${msg.subtype === 'success' ? 'api_error' : msg.subtype}${apiError.transient ? ', transient' : ''})${retrying ? '; retrying' : ''}.`)
         } else if (msg.subtype === 'success') {
-          if (uncheckedAutoModeResult(msg)) this.log('warn', "Auto mode's safety check could not run this turn, so it refused a call; the turn ended normally and is not retried.")
+          if (uncheckedAutoModeOnly(msg, lastAssistantError)) this.log('warn', "Auto mode's safety check could not run this turn, so it refused a call; the turn ended normally and is not retried.")
           root.result = msg.result
           root.state = 'idle'
           const reportsRunning = [...this.agents.values()].some(

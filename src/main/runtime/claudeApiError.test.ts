@@ -15,7 +15,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
   }
 })
 
-import { ABORTED_REPLY_NOTE, ClaudeSession, apiErrorFrom, authFailureFrom, uncheckedAutoModeResult } from './claude'
+import { ABORTED_REPLY_NOTE, ClaudeSession, apiErrorFrom, authFailureFrom, uncheckedAutoModeOnly, uncheckedAutoModeResult } from './claude'
 import type { RootTurnEnd } from './types'
 import { fakeCtx, project, role } from './testHelpers'
 
@@ -116,6 +116,26 @@ describe('apiErrorFrom', () => {
     expect(uncheckedAutoModeResult(result({ is_error: true, permission_denials: 'nope' }) as never)).toBe(false)
     expect(uncheckedAutoModeResult(result({ is_error: true, permission_denials: [null, 3] }) as never)).toBe(false)
   })
+
+  it('an unchecked denial does not hide a provider error later in the same turn (review M1)', () => {
+    // permission_denials covers the whole turn: a 529 after an unchecked denial is still the provider's.
+    const with529 = result({ ...uncheckedResult(), api_error_status: 529 }) as never
+    expect(uncheckedAutoModeResult(with529)).toBe(true)
+    expect(uncheckedAutoModeOnly(with529, undefined)).toBe(false)
+    expect(apiErrorFrom(with529, undefined)).toEqual({ transient: true })
+    // A lasting status after an unchecked denial is a lasting provider error, not an ok turn.
+    expect(apiErrorFrom(result({ ...uncheckedResult(), api_error_status: 400 }) as never, 'invalid_request')).toEqual({ transient: false })
+    // A dropped connection or overload the root assistant reported (no status) is transient too.
+    const plainUnchecked = uncheckedResult() as never
+    expect(uncheckedAutoModeOnly(plainUnchecked, 'overloaded')).toBe(false)
+    expect(apiErrorFrom(plainUnchecked, 'overloaded')).toEqual({ transient: true })
+    expect(apiErrorFrom(plainUnchecked, 'server_error')).toEqual({ transient: true })
+    // With nothing else pointing at the provider, the exemption holds: no retry and no auth failure.
+    expect(uncheckedAutoModeOnly(plainUnchecked, undefined)).toBe(true)
+    expect(apiErrorFrom(plainUnchecked, undefined)).toBeNull()
+    expect(apiErrorFrom(plainUnchecked, null, { providerRetried: true })).toBeNull()
+    expect(authFailureFrom(plainUnchecked)).toBeNull()
+  })
 })
 
 const UNCHECKED_TEXT = 'The curl call that checks the 401 unauthorized response was refused, so I could not finish that step.'
@@ -176,6 +196,21 @@ describe('Claude provider recovery (fake SDK events)', () => {
     expect(ctx.events.some((e) => e.type === 'run.status' && (e as { status: string }).status === 'error')).toBe(false)
     const harness = ctx.events.filter((e) => e.type === 'transcript' && e.entry.source === 'harness')
     expect(JSON.stringify(harness)).not.toMatch(/provider|Retrying/i)
+  })
+
+  it('an unchecked denial followed by an overload in the same turn is a failed turn with a retry, not an ok answer (review M1)', () => {
+    vi.useFakeTimers()
+    const { s, ctx, ends } = session()
+    s.handle({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 100, error_status: 529, error: 'x', uuid: 'u1', session_id: 's1' })
+    s.handle(assistant('m1', { error: 'overloaded' }, PROVIDER_TEXT))
+    s.handle(result({ ...uncheckedResult(), result: PROVIDER_TEXT, api_error_status: 529 }))
+    expect(ends).toEqual([{ turnGen: 1, ok: false, errorSubtype: 'api_error', apiError: true, retrying: true }])
+    const root = s.agents.get('root')
+    expect(root.state).toBe('error')
+    expect(root.result).toBeUndefined()
+    // The streak did not end in an answer, and the unchecked-only log line is not written.
+    expect(ctx.events.filter((e) => e.type === 'provider.retry' && (e as { ok?: true }).ok)).toHaveLength(0)
+    expect(ctx.events.some((e) => e.type === 'log' && /safety check could not run/.test((e as { message: string }).message))).toBe(false)
   })
 
   it('an unchecked auto mode denial after the CLI retried the provider reports the streak ended ok', () => {

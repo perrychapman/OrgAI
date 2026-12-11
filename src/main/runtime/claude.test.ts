@@ -103,7 +103,7 @@ import { fakeCtx, mcpSpec, orgChart, project, role, runSummary } from './testHel
 import { ROOT_AGENT_ID, type ResolvedMcpServer, type RuntimeContext } from './types'
 import { addRules } from './permissionRules'
 import { refreshRoleGrants } from './runManager'
-import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories, grantableSuggestions } from './claude'
+import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories, grantableSuggestions, permissionModeAnswer } from './claude'
 
 /** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
 function shortNameOf(dir: string): string | null {
@@ -3477,17 +3477,77 @@ describe('ClaudeSession live permission mode (fake query)', () => {
   type Internals = { ensureAgent(id: string, init?: Record<string, unknown>): { state: string } }
   const spawnReport = (s: ClaudeSession, id: string) => (s as unknown as Internals).ensureAgent(id, { roleSlug: 'general-purpose', state: 'thinking' })
 
-  it('SDK 0.3.339: an answer naming another mode in effect is logged; the tracked mode is unchanged by it', async () => {
-    const { ctx, session, q } = await live()
-    q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'default' })) as never)
-    await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
-    const warn = ctx.events.filter((e) => e.type === 'log' && (e as { level: string }).level === 'warn').map((e) => (e as { message: string }).message)
-    expect(warn).toContain('The CLI reports permission mode default in effect after OrgAI asked for acceptEdits.')
-    // An answer naming the asked mode, or none (other hosts), logs nothing.
-    q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'plan' })) as never)
-    await expect(session.setPermissionMode('plan')).resolves.toBe(true)
-    await expect(session.setPermissionMode('default')).resolves.toBe(true)
-    expect(ctx.events.filter((e) => e.type === 'log' && /reports permission mode/.test((e as { message: string }).message))).toHaveLength(1)
+  describe('SDK 0.3.339: the CLI answer to a mode change (review M2)', () => {
+    type ModeState = { liveMode?: string; modesInForce(): string[]; agentModes(id: string): string[] }
+    const state = (s: ClaudeSession) => s as unknown as ModeState
+    const warns = (ctx: Awaited<ReturnType<typeof live>>['ctx']): string[] =>
+      ctx.events.filter((e) => e.type === 'log' && (e as { level: string }).level === 'warn').map((e) => (e as { message: string }).message)
+    const answerNext = (q: (typeof sdk.queries)[number], answer: unknown) => q.setPermissionMode.mockImplementationOnce((async () => answer) as never)
+
+    it('an answer naming the requested mode applies it and logs nothing', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'acceptEdits' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(warns(ctx).filter((m) => /permission mode/.test(m))).toEqual([])
+    })
+
+    it('a narrower mode in effect is tracked (liveMode, modesInForce, agentModes) and logged, not refused', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'default' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('default')
+      expect(state(session).agentModes('root')).not.toContain('acceptEdits')
+      expect(warns(ctx)).toContain('The CLI reports permission mode default in effect after OrgAI asked for acceptEdits; OrgAI now tracks default.')
+      // dontAsk asked, plan answered: plan narrows from any mode.
+      answerNext(q, { mode: 'plan' })
+      await expect(session.setPermissionMode('dontAsk')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('plan')
+      expect(state(session).modesInForce()).toContain('plan')
+    })
+
+    it('a wider mode in effect is tracked and refused, so RunManager does not show the requested mode as applied', async () => {
+      const { ctx, session, q } = await live()
+      const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
+      once.grant('root', 'Bash', 'fp')
+      answerNext(q, { mode: 'acceptEdits' })
+      const err = await session.setPermissionMode('plan').catch((e: Error) => e)
+      expect(err).toBeInstanceOf(PermissionModeRefusal)
+      expect((err as Error).message).toMatch(/^The session kept Accept edits mode/)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(state(session).modesInForce()).toContain('acceptEdits')
+      expect(state(session).agentModes('root')).toContain('acceptEdits')
+      // The CLI's mode changed anyway: an allow-once answer from before does not carry over.
+      expect(once.size).toBe(0)
+      expect(warns(ctx)).toContain('The CLI reports permission mode acceptEdits in effect after OrgAI asked for plan; OrgAI now tracks acceptEdits.')
+      // Not comparable (dontAsk answered for plan) counts as wider.
+      answerNext(q, { mode: 'dontAsk' })
+      await expect(session.setPermissionMode('plan')).rejects.toThrow("The session kept Don't ask mode")
+      expect(state(session).liveMode).toBe('dontAsk')
+    })
+
+    it('an unknown or missing answer keeps the requested mode with a warning', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'yolo\n<b>' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(warns(ctx)).toContain('The CLI reports an unknown permission mode (yolob) after OrgAI asked for acceptEdits; OrgAI assumes acceptEdits.')
+      // Older CLIs answer with nothing.
+      answerNext(q, undefined)
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('plan')
+      expect(warns(ctx)).toContain('The CLI did not say which permission mode is in effect; OrgAI assumes plan, the mode it asked for.')
+    })
+  })
+
+  it('permissionModeAnswer classifies the CLI answer with the shared narrowing order', () => {
+    expect(permissionModeAnswer({ mode: 'plan' }, 'plan')).toEqual({ inEffect: 'plan', outcome: 'same' })
+    expect(permissionModeAnswer({ mode: 'default' }, 'auto')).toEqual({ inEffect: 'default', outcome: 'narrower' })
+    expect(permissionModeAnswer({ mode: 'bypassPermissions' }, 'auto')).toEqual({ inEffect: 'bypassPermissions', outcome: 'wider' })
+    expect(permissionModeAnswer({ mode: 'dontAsk' }, 'plan')).toEqual({ inEffect: 'dontAsk', outcome: 'wider' })
+    expect(permissionModeAnswer({ mode: 42 }, 'plan')).toEqual({ inEffect: 'plan', outcome: 'unknown', raw: '42' })
+    expect(permissionModeAnswer(undefined, 'plan')).toEqual({ inEffect: 'plan', outcome: 'missing' })
+    expect(permissionModeAnswer({}, 'plan')).toEqual({ inEffect: 'plan', outcome: 'missing' })
   })
 
   it('applies the requested mode to the root query, derived from the argument (ctx.project still holds the old mode)', async () => {
@@ -3786,6 +3846,22 @@ describe('ClaudeSession live permission mode (fake query)', () => {
       expect((session as unknown as Wired).acceptEditsGranted).toBe(true)
       spawnReport(session, 'agent-h')
       await expect(session.setPermissionMode('default')).resolves.toEqual({ applied: true, reportsUnchanged: 1 })
+    })
+
+    it('the re-issue answer is checked too: a wider mode in effect is tracked, refused and keeps the grant flag (review M2)', async () => {
+      const { ctx, session, q } = await live({}, { permissionMode: 'acceptEdits' })
+      sessionGrant(ctx)
+      ctx.project = { ...ctx.project, permissionMode: 'default' }
+      const held = holdNextModeChange(q)
+      const narrowing = session.setPermissionMode('default')
+      await vi.waitFor(() => expect(q.setPermissionMode).toHaveBeenCalledWith('default'))
+      await editCall(q, ctx.project.path)
+      q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'acceptEdits' })) as never)
+      held.release()
+      await expect(narrowing).rejects.toBeInstanceOf(PermissionModeRefusal)
+      expect(q.setPermissionMode).toHaveBeenCalledTimes(2)
+      expect((session as unknown as { liveMode?: string }).liveMode).toBe('acceptEdits')
+      expect((session as unknown as Wired).acceptEditsGranted).toBe(true)
     })
   })
 
