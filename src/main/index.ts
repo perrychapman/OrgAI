@@ -480,6 +480,15 @@ app.whenReady().then(async () => {
     safeStorage,
     secretStore,
     openExternal: (url) => shell.openExternal(url),
+    // Folder offer review N2: the real Documents folder (OneDrive or Group Policy redirection included). Fails soft.
+    ...(() => {
+      try {
+        const documentsDir = app.getPath('documents')
+        return documentsDir ? { documentsDir } : {}
+      } catch {
+        return {}
+      }
+    })(),
     // The reference status snapshot reads the orgai command's state; the install service is built after boot.
     cliShimStatus: () => {
       if (!cliInstallForStatus) throw new Error('not ready')

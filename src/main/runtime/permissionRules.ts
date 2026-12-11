@@ -490,19 +490,34 @@ export interface SuggestOptions extends MatchOptions {
   pathEntries?: readonly string[]
 }
 
-/** The user's real Documents folders (SuggestOptions.documentsDirs default); empty until a host sets them. */
-let documentsDirsKnown: string[] = []
+/** The user's real Documents folders (SuggestOptions.documentsDirs default), or a resolver run once on first use. */
+let documentsDirsKnown: string[] | (() => readonly unknown[]) = []
 
 /**
  * Set the Documents folders every isOfferableDirectory call without SuggestOptions.documentsDirs uses (RunManager's
- * constructor, from RunManagerOptions.documentsDirs). Non-absolute and non-string entries are dropped.
+ * constructor, from RunManagerOptions.documentsDirs). A function is called once, on the first check that needs it (the
+ * CLI host's resolver reads the registry, which must not happen at boot); a throw counts as no folders. Non-absolute
+ * and non-string entries are dropped.
  */
-export function setKnownDocumentsDirs(dirs: readonly unknown[] | undefined): void {
-  documentsDirsKnown = [...new Set((dirs ?? []).filter((d): d is string => typeof d === 'string' && (win32.isAbsolute(d) || posix.isAbsolute(d))))]
+export function setKnownDocumentsDirs(dirs: readonly unknown[] | (() => readonly unknown[]) | undefined): void {
+  documentsDirsKnown = typeof dirs === 'function' ? dirs : cleanDocumentsDirs(dirs)
 }
 
-/** The Documents folders set by setKnownDocumentsDirs. */
+function cleanDocumentsDirs(dirs: readonly unknown[] | undefined): string[] {
+  return [...new Set((Array.isArray(dirs) ? dirs : []).filter((d): d is string => typeof d === 'string' && (win32.isAbsolute(d) || posix.isAbsolute(d))))]
+}
+
+/** The Documents folders set by setKnownDocumentsDirs (running a pending resolver once). */
 export function knownDocumentsDirs(): string[] {
+  if (typeof documentsDirsKnown === 'function') {
+    const resolve = documentsDirsKnown
+    documentsDirsKnown = []
+    try {
+      documentsDirsKnown = cleanDocumentsDirs(resolve())
+    } catch {
+      documentsDirsKnown = []
+    }
+  }
   return [...documentsDirsKnown]
 }
 
@@ -685,7 +700,7 @@ export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): bo
       if (ONEDRIVE_FOLDER.test(segs[0]) && (segs.length === 1 || (segs.length === 2 && segs[1].toLowerCase() === 'documents'))) return false
     }
   }
-  for (const d of opts.documentsDirs ?? documentsDirsKnown) {
+  for (const d of opts.documentsDirs ?? knownDocumentsDirs()) {
     if (typeof d !== 'string' || !p.isAbsolute(d)) continue
     if (platform === 'win32' && !/^[a-zA-Z]:[\\/]/.test(d)) continue
     if (within(abs, d, platform)) return false

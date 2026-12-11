@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FOLDER_OFFER_THRESHOLD, PROJECT_ALLOWED_DIRECTORIES_MAX, QUICK_PROJECT_ID } from '@shared/types'
 import type { PermissionDecision, Project, RunEvent } from '@shared/types'
 import type { RuntimeAdapter, RuntimeContext } from './types'
-import { RunManager, type RunManagerOptions } from './runManager'
+import { RunManager, resolveAllowedDirectories, type RunManagerOptions } from './runManager'
+import { cleanAllowedDirectories, cleanReferenceDirectories } from '../store/projects'
+import { knownDocumentsDirs, setKnownDocumentsDirs } from './permissionRules'
 import { RunStore } from '../store/runs'
 import type { SetupService } from '../setup/service'
 import { project as makeProject } from './testHelpers'
@@ -414,5 +416,114 @@ describe('allowed-folder saves reach a live run', () => {
     expect(out).toHaveLength(1)
     expect(lower(r.ctxs[0].allowedDirectories!())).toEqual([a.toLowerCase()])
     await r.m.stopAll()
+  })
+})
+
+describe('second re-review N1 / N2 / N4: card folders are checked centrally, the saved-folder rule is unchanged', () => {
+  const dirsOf = (c: PermReq): string[] => (c.suggestions ?? []).flatMap((s) => (s.type === 'addDirectories' ? s.directories : []))
+  const editCard = (ctx: RuntimeContext, file: string, folder: string) =>
+    ask(ctx, 'Edit', { file_path: file, old_string: 'a', new_string: 'b' }, { suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }, { type: 'addDirectories', directories: [folder], destination: 'session' }] })
+
+  it('N1: an ordinary edit card never shows a junction to a protected folder; the rest of the card stays', async () => {
+    const { m, ctx } = await started()
+    const target = mk('prot')
+    mk('prot', 'PowerShell')
+    const link = join(dir, 'prot-link')
+    symlinkSync(target, link, 'junction')
+    const { card } = editCard(ctx, join(link, 'Microsoft.PowerShell_profile.ps1'), link)
+    expect(dirsOf(card)).toEqual([])
+    expect(card.suggestions).toEqual([{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }])
+    expect(card.ruleLabels?.some((l) => l.includes('prot'))).toBe(false)
+    // The real folder is refused too (it holds a PowerShell folder: the N2 backstop); a missing folder is dropped.
+    expect(dirsOf(editCard(ctx, join(target, 'x.ps1'), target).card)).toEqual([])
+    expect(dirsOf(editCard(ctx, join(dir, 'missing', 'x.md'), join(dir, 'missing')).card)).toEqual([])
+    // An ordinary existing sibling is still shown.
+    const plain = mk('plain')
+    expect(dirsOf(editCard(ctx, join(plain, 'x.md'), plain).card)).toEqual([plain])
+    await m.stopAll()
+  })
+
+  it('N1: a card with nothing left but the folder loses its suggestions (Allow once only)', async () => {
+    const { m, ctx } = await started()
+    const { card } = ask(ctx, 'Read', { file_path: join(dir, 'missing', 'a.md') }, dirSuggestion(join(dir, 'missing')))
+    expect(card.suggestions).toBeUndefined()
+    expect(card.ruleLabels).toBeUndefined()
+    await m.stopAll()
+  })
+
+  it.skipIf(process.platform !== 'win32')('N1 (win32): trailing-dot and 8.3 spellings never reach a card', async () => {
+    const { m, ctx } = await started()
+    mk('Documents', 'PowerShell')
+    const dotted = `${join(dir, 'Documents')}.\\PowerShell`
+    expect(dirsOf(editCard(ctx, `${dotted}\\Microsoft.PowerShell_profile.ps1`, dotted).card)).toEqual([])
+    expect(dirsOf(editCard(ctx, join(dir, 'DOCUME~1', 'POWERS~1', 'p.ps1'), join(dir, 'DOCUME~1', 'POWERS~1')).card)).toEqual([])
+    await m.stopAll()
+  })
+
+  it('N1 at answer time: a folder swapped for a junction after the card narrows the allow to once, nothing saved', async () => {
+    const { m, ctx, run, s } = await started()
+    const other = mk('other')
+    const plain = mk('plain')
+    const session = editCard(ctx, join(plain, 'x.md'), plain)
+    const project = editCard(ctx, join(plain, 'y.md'), plain)
+    expect(dirsOf(session.card)).toEqual([plain])
+    rmSync(plain, { recursive: true, force: true })
+    symlinkSync(other, plain, 'junction')
+    m.decide(run.id, session.card.id, { behavior: 'allow', scope: 'session' })
+    expect(await session.answer).toEqual({ behavior: 'allow', scope: 'once' })
+    m.decide(run.id, project.card.id, { behavior: 'allow', scope: 'project' })
+    expect(await project.answer).toEqual({ behavior: 'allow', scope: 'once' })
+    expect(s.save).not.toHaveBeenCalled()
+    const resolved = events.filter((e): e is Extract<RunEvent, { type: 'permission.resolved' }> => e.type === 'permission.resolved')
+    expect(resolved.every((e) => e.scope === 'once' && !e.savedToProject)).toBe(true)
+    expect(events.some((e) => e.type === 'log' && e.level === 'warn' && e.message.includes('nothing was saved'))).toBe(true)
+    await m.stopAll()
+  })
+
+  it('N1 at answer time: an unchanged folder keeps the session / project scope', async () => {
+    const { m, ctx, run } = await started()
+    const plain = mk('plain')
+    const c = editCard(ctx, join(plain, 'x.md'), plain)
+    m.decide(run.id, c.card.id, { behavior: 'allow', scope: 'project' })
+    expect(await c.answer).toEqual({ behavior: 'allow', scope: 'project' })
+    expect(events.some((e) => e.type === 'permission.resolved' && e.savedToProject === true)).toBe(true)
+    await m.stopAll()
+  })
+
+  it('N4: a card answer naming ~/Documents saves nothing (refused before the store), and no card shows it', async () => {
+    const { m, ctx, s } = await started()
+    const docs = join(homedir(), 'Documents')
+    expect(ctx.allowDirectories!([docs])).toEqual([])
+    expect(s.save).not.toHaveBeenCalled()
+    expect(dirsOf(ask(ctx, 'Read', { file_path: join(docs, 'a.md') }, dirSuggestion(docs)).card)).toEqual([])
+    await m.stopAll()
+  })
+
+  it('N4: a saved ~/Documents allowed folder and a reference folder survive the store clean and run start as before', () => {
+    const home = mk('home')
+    const docs = mk('home', 'Documents')
+    const ref = mk('home', 'Documents', 'Clients')
+    const repo = mk('home', 'work', 'repo')
+    const data = join(dir, 'data')
+    expect(cleanAllowedDirectories([docs], data, { home, projectPath: repo })).toEqual([docs])
+    expect(cleanReferenceDirectories([docs, ref], data, { home, projectPath: repo })).toEqual([docs, ref])
+    const r = resolveAllowedDirectories([docs], { projectPath: repo, dataDir: data, home })
+    expect(lower(r.dirs)).toEqual([docs.toLowerCase()])
+    expect(r.unsafe).toEqual([])
+  })
+
+  it('N2: RunManagerOptions.documentsDirs reaches the card rule (a redirected Documents folder is not offered)', async () => {
+    const before = knownDocumentsDirs()
+    try {
+      const docs = mk('Redirected', 'Docs')
+      const { m, ctx } = await started({}, { documentsDirs: [docs] })
+      expect(knownDocumentsDirs()).toEqual([docs])
+      expect(dirsOf(ask(ctx, 'Read', { file_path: join(docs, 'a.md') }, dirSuggestion(docs)).card)).toEqual([])
+      const client = mk('Redirected', 'Docs', 'Clients')
+      expect(dirsOf(ask(ctx, 'Read', { file_path: join(client, 'a.md') }, dirSuggestion(client)).card)).toEqual([client])
+      await m.stopAll()
+    } finally {
+      setKnownDocumentsDirs(before)
+    }
   })
 })

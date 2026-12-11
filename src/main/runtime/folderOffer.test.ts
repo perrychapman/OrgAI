@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FOLDER_OFFER_DECLINES_MAX, FOLDER_OFFER_TARGETS_MAX, newFolderOfferState, recordAndOffer, recordDecline } from './folderOffer'
-import { chooseSuggestions, deriveSuggestions, folderSuggestionFor, isOfferableDirectory, permissionTargetOf } from './permissionRules'
+import { chooseSuggestions, deriveSuggestions, folderSuggestionFor, isOfferableDirectory, knownDocumentsDirs, permissionTargetOf, setKnownDocumentsDirs } from './permissionRules'
 import { folderEditOf } from './hostChange'
 
 // Pure folder-offer logic: target extraction and suggestions (permissionRules.ts), the per-run count (folderOffer.ts) and
@@ -170,8 +170,9 @@ describe('review H1 / M3: folders containing a home config folder, and system / 
     for (const d of ['/usr/local/bin', '/usr/local', '/usr', '/opt/homebrew/bin', '/opt', '/etc', '/etc/nginx', '/Library', '/Library/LaunchDaemons', '/Applications', '/System/x', '/private/etc']) {
       expect(isOfferableDirectory(d, macOpts), d).toBe(false)
     }
+    // Review N3: /home/u/.local/share/x is inside a dot-folder directly under home, so it is refused too.
     for (const d of ['/usr/local/bin', '/etc', '/bin', '/sbin', '/lib64', '/snap/x', '/home/u/bin', '/home/u/.local/share/x']) {
-      expect(isOfferableDirectory(d, opts), d).toBe(d === '/home/u/.local/share/x')
+      expect(isOfferableDirectory(d, opts), d).toBe(false)
     }
     expect(threeUnder(winOpts, ['A', 'B', 'C'].map((x) => `C:\\Program Files\\${x}`))).toBeNull()
     expect(threeUnder(opts, ['a', 'b', 'c'].map((x) => `/usr/local/${x}`))).toBeNull()
@@ -179,6 +180,103 @@ describe('review H1 / M3: folders containing a home config folder, and system / 
     expect(isOfferableDirectory('D:\\work\\shared', winOpts)).toBe(true)
     expect(isOfferableDirectory('/opt/myapp', opts)).toBe(true)
     expect(isOfferableDirectory('/srv/shared', opts)).toBe(true)
+  })
+})
+
+describe('second re-review N1-N3 / N6: the card folder rule (isOfferableDirectory, pure)', () => {
+  const WIN = { platform: 'win32' as const, home: 'C:\\Users\\u', cwd: 'C:\\Users\\u\\work\\app', freeDirs: ['C:\\Users\\u\\work\\app'], pathEntries: [] as string[], documentsDirs: [] as string[] }
+  const LIN = { ...opts, pathEntries: [] as string[], documentsDirs: [] as string[] }
+
+  it('N1: win32 trailing-dot / trailing-space segments and 8.3 short names are never offered or suggested', () => {
+    for (const d of ['C:\\Users\\u\\Documents.\\PowerShell', 'C:\\Users\\u\\DOCUME~1\\POWERS~1', 'C:\\Users\\u\\DOCUME~1', 'D:\\work\\shared.', 'D:\\work\\shared ', 'D:\\work. \\x', 'D:\\PROGRA~1\\x']) {
+      expect(isOfferableDirectory(d, WIN), d).toBe(false)
+    }
+    const edit = (file: string) => deriveSuggestions('Edit', { file_path: file, old_string: 'a', new_string: 'b' }, WIN)
+    expect(edit('C:\\Users\\u\\Documents.\\PowerShell\\Microsoft.PowerShell_profile.ps1').some((s) => s.type === 'addDirectories')).toBe(false)
+    expect(edit('C:\\Users\\u\\DOCUME~1\\POWERS~1\\Microsoft.PowerShell_profile.ps1').some((s) => s.type === 'addDirectories')).toBe(false)
+    // A provider's own addDirectories with such a spelling is dropped too.
+    expect(chooseSuggestions('Edit', { file_path: 'C:\\x\\a.ps1' }, [{ type: 'addDirectories', directories: ['C:\\Users\\u\\Documents.\\PowerShell'], destination: 'session' }], false, WIN).some((s) => s.type === 'addDirectories')).toBe(false)
+    // An ordinary folder elsewhere is still offered; POSIX names may end in a dot.
+    expect(isOfferableDirectory('D:\\work\\shared', WIN)).toBe(true)
+    expect(isOfferableDirectory('D:\\work\\v1.2\\x', WIN)).toBe(true)
+    expect(isOfferableDirectory('/srv/shared.', LIN)).toBe(true)
+  })
+
+  it('N2: OneDrive (any "OneDrive - <org>") and its Documents are not offerable at or above Documents; a client folder inside is', () => {
+    for (const d of ['C:\\Users\\u\\OneDrive - Contoso', 'C:\\Users\\u\\OneDrive - Contoso\\Documents', 'c:\\users\\u\\onedrive - contoso\\DOCUMENTS', 'C:\\Users\\u\\OneDrive', 'C:\\Users\\u\\OneDrive\\Documents', 'C:\\Users\\u\\OneDrive - Contoso\\Documents\\PowerShell\\Modules']) {
+      expect(isOfferableDirectory(d, WIN), d).toBe(false)
+    }
+    expect(isOfferableDirectory('C:\\Users\\u\\OneDrive - Contoso\\Documents\\Clients\\Acme', WIN)).toBe(true)
+    expect(isOfferableDirectory('C:\\Users\\u\\OneDrive - Contoso\\Pictures', WIN)).toBe(true)
+    // Three reads under ...\Documents\{a,b,c} offer nothing (the container is refused, the children are distinct).
+    const st = newFolderOfferState()
+    const offerEnv = { free: [WIN.cwd], platform: 'win32' as const, offerable: (d: string) => isOfferableDirectory(d, WIN) }
+    const last = ['a', 'b', 'c'].map((x) => recordAndOffer(st, { dir: `C:\\Users\\u\\OneDrive - Contoso\\Documents\\${x}`, access: 'read' }, offerEnv)).at(-1)
+    expect(last).toBeNull()
+  })
+
+  it('N2: a Documents folder redirected elsewhere (documentsDirs, e.g. D:\\Documents) is refused at or above it, with its PowerShell folders', () => {
+    const o = { ...WIN, documentsDirs: ['D:\\Documents'] }
+    for (const d of ['D:\\Documents', 'd:\\documents', 'D:\\Documents\\PowerShell', 'D:\\Documents\\WindowsPowerShell\\Scripts']) expect(isOfferableDirectory(d, o), d).toBe(false)
+    expect(isOfferableDirectory('D:\\Documents\\Clients\\Acme', o)).toBe(true)
+    expect(isOfferableDirectory('D:\\Documents', WIN)).toBe(true)
+    // Without the option the same three reads offer D:\Documents; with it they offer nothing.
+    const three = (oo: typeof WIN) => {
+      const st = newFolderOfferState()
+      const e = { free: [oo.cwd], platform: 'win32' as const, offerable: (d: string) => isOfferableDirectory(d, oo) }
+      return ['a', 'b', 'c'].map((x) => recordAndOffer(st, { dir: `D:\\Documents\\${x}`, access: 'read' }, e)).at(-1)
+    }
+    expect(three(WIN)?.folder).toBe('D:\\Documents')
+    expect(three(o)).toBeNull()
+  })
+
+  it('N2: a Documents resolver set by the host runs once, on the first check, and a throw means no folders', () => {
+    const before = knownDocumentsDirs()
+    try {
+      const resolver = vi.fn(() => ['D:\\Documents', 'relative', 7] as never)
+      setKnownDocumentsDirs(resolver)
+      expect(resolver).not.toHaveBeenCalled()
+      const o = { ...WIN, documentsDirs: undefined }
+      expect(isOfferableDirectory('D:\\Documents', o)).toBe(false)
+      expect(isOfferableDirectory('D:\\Documents\\Clients', o)).toBe(true)
+      expect(resolver).toHaveBeenCalledTimes(1)
+      expect(knownDocumentsDirs()).toEqual(['D:\\Documents'])
+      setKnownDocumentsDirs(() => {
+        throw new Error('no registry')
+      })
+      expect(knownDocumentsDirs()).toEqual([])
+    } finally {
+      setKnownDocumentsDirs(before)
+    }
+  })
+
+  it('N3: a folder inside or containing a PATH entry is refused (case folded on win32); ordinary folders are not', () => {
+    const o = { ...WIN, pathEntries: ['C:\\Python312', '"C:\\msys64\\usr\\bin"', 'c:\\tools', 'C:\\Strawberry\\perl\\bin', 'relative\\bin', 'C:\\'] }
+    for (const d of ['C:\\Python312', 'C:\\Python312\\Lib', 'C:\\TOOLS\\x', 'C:\\msys64', 'C:\\msys64\\usr\\bin', 'C:\\Strawberry']) expect(isOfferableDirectory(d, o), d).toBe(false)
+    // A relative entry and a root entry are ignored; an unrelated folder stays offerable.
+    expect(isOfferableDirectory('D:\\work\\shared', o)).toBe(true)
+    const l = { ...LIN, pathEntries: ['/opt/x/bin', '/usr/bin'] }
+    expect(isOfferableDirectory('/opt/x', l)).toBe(false)
+    expect(isOfferableDirectory('/opt/x/bin/sub', l)).toBe(false)
+    expect(isOfferableDirectory('/opt/y', l)).toBe(true)
+  })
+
+  it('N3: every dot-folder directly under home is refused, inside and at it', () => {
+    for (const d of ['/home/u/.oh-my-zsh/custom', '/home/u/.gradle/init.d', '/home/u/.ipython/profile_default/startup', '/home/u/.m2', '/home/u/.git-templates', '/home/u/.vim', '/home/u/.emacs.d', '/home/u/.anything']) {
+      expect(isOfferableDirectory(d, LIN), d).toBe(false)
+    }
+    expect(isOfferableDirectory('C:\\Users\\u\\.m2\\repository', WIN)).toBe(false)
+    // A dot-folder deeper down (inside an ordinary folder) is not this rule's business.
+    expect(isOfferableDirectory('/home/u/work/other/.cache', LIN)).toBe(true)
+  })
+
+  it('N6: control, line-break, zero-width and bidi characters are refused in a folder and never become a target', () => {
+    for (const d of ['/srv/a\nb', '/srv/a\rb', '/srv/a\u0007b', '/srv/a\u200bb', '/srv/a\u202eb', '/srv/a\u2028b', '/srv/a\0b']) {
+      expect(isOfferableDirectory(d, LIN), JSON.stringify(d)).toBe(false)
+      expect(permissionTargetOf('Read', { file_path: `${d}/x.md` }, LIN), JSON.stringify(d)).toBeNull()
+      expect(folderSuggestionFor('Read', { file_path: `${d}/x.md` }, LIN)).toBeNull()
+    }
+    expect(permissionTargetOf('Bash', { command: 'cd "/srv/a\u202eb" && ls' }, LIN)).toBeNull()
   })
 })
 
