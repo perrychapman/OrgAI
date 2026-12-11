@@ -1425,3 +1425,41 @@ past the edge; the hint "Left empty: <long URL>" had no wrap. Stacked mode (colu
 Model tiers expanded, at 2230x1270, 1440x900, 1280x800, 1100x720, 1024x640 and 900x600 in both themes: no element past the
 panel's right edge and no page overflow (a probe script measured every descendant), plus screenshots. Not checked: the other
 text sizes and compact density by eye (rules use tokens and wrap), screen readers.
+
+## Sign in with GitHub, renderer (device sign-in, 2026-12-10)
+
+Main, contract and CLI: `docs/agent-notes/connections-mcp.md` "Sign in with GitHub". Renderer facts, each with its check.
+Pure state is `deviceSignInReducer` in `lib/connectorFlow.ts` (idle, starting, code, done, failed): a code is taken once per
+attempt, only for the target that attempt started and not stamped more than 2 s before it; a late result of an older or
+cancelled attempt changes nothing; `deviceFailure` maps each `errorCode` to a sentence and a next step (expired, network,
+declined, badResponse, badVerificationHost: Try again; declined says nothing was connected; deviceFlowDisabled and
+badClientId: "a problem with OrgAI's sign-in app", offer the personal access token variant of the same access through
+`tokenFallbackVariant`; cancelled and superseded: back to the start, no error; surfaceRefused: main's sentence, no
+action); `verificationLink` makes "Open GitHub" only for https on exactly the variant's `verificationHost` with no
+credentials or port, else the page stays plain text; `deviceExpiryWords` rounds minutes up ("Expires in 15 min.", "less
+than a minute", "This code has expired."). Checked by `connectorFlow.test.ts`. One hook and one step serve both surfaces
+(`components/mcp/DeviceSignIn.tsx`: `useDeviceSignIn`, `DeviceCodeStep`): the hook subscribes to `onDeviceSignIn` for its
+life, refuses a second start while one is pending (key repeat), numbers attempts, and cancels on unmount (connector dialog:
+any pending sign-in; `AuthorizeControl` in `McpAuth.tsx`: only one whose code is on screen, so its browser sign-ins keep
+the old unmount behaviour). The step renders the code (`--text-display` mono, `user-select: all`), "Copy code" (text
+button), the page as text plus "Open GitHub" (an `<a target=_blank>` through the window-open handler), whether the
+browser was opened and the expiry line (ticks each second, in no live region); the code is announced once ("Your sign-in
+code is M O C K dash 2 4 6 8") by a polite region mounted at "Getting a code"; focus moves to Copy code unless a text
+field has it. `ConnectorDialog` for an `oauthDevice` variant: primary action "Sign in with GitHub" (no client or token
+fields), the step above the locked access choice so it fits at 1024x640, footer "Waiting for GitHub…" with Cancel; a
+held Enter starts one sign-in (`inFlight` ref); Escape or close while waiting cancels; when a sign-in ends without
+connecting, focus goes back to the primary button; after a sign-in ran in this dialog main's saved last failure is not
+shown again on Cancel (a re-open still shows it: main keeps the last real failure across cancels). `AuthorizeControl`
+gets `deviceHost` from this bundle's catalog (`deviceHostOf`), so in mock mode (main-only variants) the page has no Open
+link. GitHub variant labels in `shared/connectors.ts` are now "Sign in with GitHub, …", "Personal access token, …" and
+"Your own GitHub app, …"; the read-only sign-in says GitHub is asked for repo, which can also write, and that a header
+OrgAI sends enforces read-only. Known gap (CONNECTORS imported in the renderer has no mock sign-in variants): only
+`serverReadOnly` (role inspector, capability chooser access words) was user-visible, it borrowed the default variant's
+read-only for `signin-full`; an unknown variant id now states no access (`roleCapabilities.test.ts`). `capabilities.ts`
+reads only the vendor. Checked by `e2e/connectors-device.mjs` (ORGAI_MOCK_DEVICE_SIGNIN=declined,expired,pending,
+pending,success: words, keyboard start with key repeat, code, clipboard, announcement, focus, decline, expiry, Cancel,
+Escape and re-open without a stale code, success with mock@example.com and focus on Check connection, no overflow and
+the whole step in view at 1024x640 and 1600x1000 in both themes) and `e2e/connectors.mjs` (without the variable: no
+sign-in variant). Not verified: screen reader speech, a real GitHub code, `openedBrowser: true` wording on screen, the
+`AuthorizeControl` device step in the running app (no e2e reaches a sign-in library entry there), reduced motion (the
+step adds no motion).

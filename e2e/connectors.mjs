@@ -8,6 +8,8 @@ import * as fs from 'node:fs'
 import { TMP, check, cleanup, createProject, finish, launch, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, teamPanelTab, sleep } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
+// The launch without the mock device sign-in: GitHub must list no "Sign in with GitHub" variant (connectors-device.mjs has the other).
+delete process.env.ORGAI_MOCK_DEVICE_SIGNIN
 const NAME = 'E2E connectors (orgai test)'
 const REDIRECT = 'http://127.0.0.1:38917/callback'
 const base = fs.mkdtempSync(path.join(TMP, 'orgai-e2e-cnr-'))
@@ -184,6 +186,8 @@ try {
 
   // ---- token kind: GitHub ----
   await openDialog('github')
+  const ghIds = await dialog().locator('[data-testid=connector-variant]').evaluateAll((els) => els.map((e) => e.getAttribute('data-variant')))
+  check(ghIds.length > 0 && !ghIds.some((id) => id?.startsWith('signin')) && !/Sign in with GitHub/.test((await dialog().textContent()) ?? ''), 'without a client id no "Sign in with GitHub" variant is listed', ghIds.join(','))
   const gh = dialog().locator('[data-testid=connector-connect]')
   check(await gh.isDisabled(), 'GitHub: Connect is disabled without a token')
   check((await dialog().locator('[data-testid=connector-missing]').textContent())?.trim() === 'Add the Personal access token to continue.', 'GitHub: the missing sentence names the token')

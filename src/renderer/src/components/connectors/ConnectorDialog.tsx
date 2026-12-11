@@ -27,9 +27,10 @@ import {
   variantCommandLine,
   variantExplain
 } from '../../lib/connectors'
-import { authFailure, connectStep, disconnectKind, httpsUrl, testFailure } from '../../lib/connectorFlow'
+import { authFailure, connectStep, devicePending, disconnectKind, httpsUrl, testFailure, tokenFallbackVariant } from '../../lib/connectorFlow'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { presetOf, type UserConnectorDef, type UserConnectorVariant } from '../../lib/mcpScope'
+import { DeviceCodeStep, useDeviceSignIn } from '../mcp/DeviceSignIn'
 import { errMessage } from '../mcp/mcpHelpers'
 import { ConnectorLogo } from './ConnectorLogo'
 import { CustomBadge, EaseBadge } from './ConnectorTile'
@@ -114,11 +115,17 @@ export default function ConnectorDialog({
   const [result, setResult] = useState<McpTestResult | null>(null)
   const [confirm, setConfirm] = useState<'disconnect' | 'remove' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [triedHere, setTriedHere] = useState(false)
   const libraryId = useRef<string | null>(null)
   const cancelled = useRef(false)
   const testRun = useRef(0)
   const checkBtn = useRef<HTMLButtonElement>(null)
   const waitingRef = useRef(false)
+  const connectBtn = useRef<HTMLButtonElement>(null)
+  /** Set synchronously on the first press, so a held Enter (key repeat) never starts a second connect or sign-in. */
+  const inFlight = useRef(false)
+  const focusToken = useRef(false)
+  const device = useDeviceSignIn(def.name)
   const ids = useId()
 
   const usedBy = entry?.usedBy ?? []
@@ -130,7 +137,14 @@ export default function ConnectorDialog({
   const sentence = missingSentence(missing)
   const busy = phase !== 'idle'
   waitingRef.current = phase === 'waiting'
-  const priorError = !error && live.state === 'error' ? entry?.auth.error : undefined
+  const isDevice = auth.kind === 'oauthDevice'
+  const deviceFailed = isDevice && device.state.step === 'failed' ? device.state : undefined
+  const deviceError = deviceFailed?.message
+  const tokenFallback = deviceFailed?.recovery === 'useToken' ? tokenFallbackVariant(def.variants, variant) : undefined
+  // A failure saved by an earlier sign-in is shown on opening; once a device sign-in ran here, this dialog's own
+  // outcome replaces it (a Cancel returns quietly to the start, not to the old error).
+  const priorError = !error && !deviceError && !(isDevice && triedHere) && live.state === 'error' ? entry?.auth.error : undefined
+  const shownError = error ?? deviceError ?? priorError
 
   // After the sign-in lands, move focus to the first useful control of the connected view.
   const wasConnected = useRef(connected)
@@ -138,6 +152,22 @@ export default function ConnectorDialog({
     if (connected && !wasConnected.current) checkBtn.current?.focus()
     wasConnected.current = connected
   }, [connected])
+  // A device sign-in that ended without connecting (failed, cancelled, superseded) unmounts the focused code step and
+  // footer Cancel: give focus back to the primary button, unless the user is in a text field.
+  const wasWaiting = useRef(false)
+  useEffect(() => {
+    const was = wasWaiting.current
+    wasWaiting.current = phase !== 'idle'
+    if (!was || phase !== 'idle' || connected || !isDevice) return
+    const active = document.activeElement
+    if (!active || active === document.body || !active.isConnected) connectBtn.current?.focus()
+  }, [phase, connected, isDevice])
+  // "Use a personal access token instead": the token field takes focus once it is on screen.
+  useEffect(() => {
+    if (!focusToken.current || auth.kind !== 'token') return
+    focusToken.current = false
+    document.getElementById(`${ids}-tok`)?.focus()
+  }, [auth.kind, ids])
   useEffect(
     () => () => {
       testRun.current += 1
@@ -148,11 +178,14 @@ export default function ConnectorDialog({
   )
 
   const connect = async (): Promise<void> => {
-    if (missing.length > 0 || busy) return
+    if (missing.length > 0 || busy || inFlight.current) return
+    inFlight.current = true
+    setTriedHere(true)
     setError(null)
     setStuck(false)
     setPhase('working')
     cancelled.current = false
+    device.reset()
     try {
       // An entry that is not connected is rewritten in place to the chosen variant.
       const lib = entry && entry.entry.connectorVariant === variantId ? entry : await window.orgai.connectors.add({ connectorId: def.id, variant: variantId })
@@ -163,6 +196,8 @@ export default function ConnectorDialog({
       const id = lib.entry.id
       libraryId.current = id
       let failure: string | undefined
+      /** A device sign-in that did not connect: its own state already says why (or nothing, when cancelled). */
+      let deviceEnded = false
       // The entry may already exist with its own variant: branch on that, not on what the form showed.
       const usedAuth = connectorVariant(def, lib.entry.connectorVariant).auth
       const step = connectStep(usedAuth)
@@ -172,6 +207,11 @@ export default function ConnectorDialog({
         } catch (e) {
           failure = errMessage(e)
         }
+      } else if (step === 'authorize' && usedAuth.kind === 'oauthDevice') {
+        setPhase('waiting')
+        // No client id or secret: the sign-in uses OrgAI's own app. The code arrives on onDeviceSignIn.
+        const status = await device.run({ libraryId: id }, () => window.orgai.mcp.authorize({ libraryId: id }))
+        deviceEnded = status?.state !== 'authorized'
       } else if (step === 'authorize') {
         setPhase('waiting')
         const withClient = usedAuth.kind === 'oauthClient' ? { clientId: clientId.trim(), ...(clientSecret ? { clientSecret } : {}) } : {}
@@ -179,7 +219,7 @@ export default function ConnectorDialog({
         failure = authFailure(status, cancelled.current)
       }
       if (failure) setError(clampText(failure, 200))
-      else if (!cancelled.current) {
+      else if (!cancelled.current && !deviceEnded) {
         let fresh = (await window.orgai.connectors.list()).find((c) => c.connector.id === def.id)
         if (fresh?.state !== 'connected') fresh = (await window.orgai.connectors.list()).find((c) => c.connector.id === def.id)
         if (fresh?.state === 'connected') onConnected?.(fresh)
@@ -192,13 +232,15 @@ export default function ConnectorDialog({
       setClientSecret('')
       setToken('')
       setPhase('idle')
+      inFlight.current = false
       refresh()
     }
   }
 
   const cancel = (): void => {
     cancelled.current = true
-    if (libraryId.current) void window.orgai.mcp.cancelAuthorize({ libraryId: libraryId.current }).catch(() => undefined)
+    if (devicePending(device.state)) device.cancel()
+    else if (libraryId.current) void window.orgai.mcp.cancelAuthorize({ libraryId: libraryId.current }).catch(() => undefined)
   }
 
   const requestClose = (): void => {
@@ -255,7 +297,16 @@ export default function ConnectorDialog({
     setToken('')
     setClientId('')
     setClientSecret('')
+    // A sign-in failure belongs to the variant it was for.
+    device.reset()
   }
+  const switchToToken = (): void => {
+    if (!tokenFallback) return
+    focusToken.current = true
+    setError(null)
+    pickVariant(tokenFallback.id)
+  }
+  const waitingCode = form && isDevice && devicePending(device.state) ? device.state : null
   // One stable slot (always before the form), so a change between a token and an own-app variant keeps the focused radio mounted.
   const variantsBlock = multi ? (
     <fieldset className="connector-variants" disabled={connected || busy} aria-describedby={connected ? lockedId : undefined}>
@@ -324,9 +375,11 @@ export default function ConnectorDialog({
           {form && phase === 'waiting' && (
             <>
               <span className="muted connector-foot-status" role="status" data-testid="connector-waiting">
-                Waiting for your browser…
+                {isDevice ? `Waiting for ${def.name}…` : 'Waiting for your browser…'}
               </span>
-              <Button onClick={cancel}>Cancel</Button>
+              <Button testId="connector-cancel" onClick={cancel}>
+                Cancel
+              </Button>
             </>
           )}
           {form && phase !== 'waiting' && (
@@ -335,6 +388,7 @@ export default function ConnectorDialog({
                 Close
               </Button>
               <button
+                ref={connectBtn}
                 type="submit"
                 form={formId}
                 className="btn primary"
@@ -344,10 +398,11 @@ export default function ConnectorDialog({
                 disabled={missing.length > 0 || busy}
                 aria-describedby={sentence ? missingId : undefined}
                 aria-busy={phase === 'working' || undefined}
-                aria-label={ease === 'signIn' && !error && !priorError ? `Sign in with ${def.name}` : undefined}
+                aria-label={ease === 'signIn' && !isDevice && !shownError ? `Sign in with ${def.name}` : undefined}
               >
                 <Icon icon={PlugZap} size="sm" />
-                {connectLabel(ease, !!(error || priorError))}
+                {/* A device sign-in says what it does in full: the label is the name. */}
+                {isDevice && !shownError ? `Sign in with ${def.name}` : connectLabel(ease, !!shownError)}
               </button>
             </>
           )}
@@ -374,7 +429,7 @@ export default function ConnectorDialog({
         </div>
         {form && (
           <p className="connector-lead" data-testid="connector-lead">
-            {dialogLead(ease)}
+            {isDevice ? `You type a short code on ${def.name}'s site. No keys to paste.` : dialogLead(ease)}
           </p>
         )}
         {form && auth.kind === 'oauthClient' && !haveClient && (
@@ -390,6 +445,9 @@ export default function ConnectorDialog({
             I already have a client ID
           </button>
         )}
+        {/* The code step comes first while it is up (the locked access choice and notes below it are only context), so it
+            fits above the fold at 1024x640. */}
+        {waitingCode && <DeviceCodeStep state={waitingCode} service={def.name} verificationHost={auth.kind === 'oauthDevice' ? auth.verificationHost : undefined} />}
         {variantsBlock}
         {preset && entry ? <CustomTarget variant={entry.entry} added /> : presetVariant && <CustomTarget variant={presetVariant} />}
         {!tokenFirst && extras}
@@ -444,10 +502,15 @@ export default function ConnectorDialog({
               </div>
             )}
 
-            {(error ?? priorError) && (
-              <p className="invalid-text connector-error" role="alert" data-testid="connector-error">
-                {clampText(error ?? priorError ?? '', 200)}
+            {shownError && !waitingCode && (
+              <p className="invalid-text connector-error" role="alert" data-testid="connector-error" data-code={deviceFailed?.code}>
+                {clampText(shownError, 200)}
               </p>
+            )}
+            {tokenFallback && !busy && (
+              <button type="button" className="link-btn connector-have" data-testid="connector-use-token" onClick={switchToToken}>
+                Use a personal access token instead
+              </button>
             )}
             {error && !busy && ((auth.kind === 'token' && !token) || (auth.kind === 'oauthClient' && !secretOptional && !clientSecret)) && (
               <p className="muted" data-testid="connector-reenter">

@@ -540,6 +540,69 @@
   align-self: center;
 }
 
+/* ---------- Device sign-in step (DeviceSignIn.tsx; connector dialog and the MCP authorize control) ---------- */
+.device-signin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.device-signin-title {
+  margin: 0;
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+  font-weight: var(--weight-semibold);
+}
+.device-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.device-code {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-display);
+  line-height: var(--text-display-lh);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em;
+  background: var(--code-bg);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.device-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-small);
+  min-width: 0;
+}
+.device-page-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.device-page-row code {
+  font-size: var(--text-mono);
+  line-height: var(--text-mono-lh);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+a.device-open {
+  text-decoration: none;
+}
+.device-note {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+
 /* Small logo for the role inspector. */
 .connector-logo.size-sm {
   width: 20px;

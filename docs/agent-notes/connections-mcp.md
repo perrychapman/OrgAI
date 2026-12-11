@@ -1005,7 +1005,8 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     comma-separated, the last repeating: success, declined, expired, pending (waits for cancel or a newer sign-in),
     disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
     `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.
-    Checked by `serviceDeviceSignIn.test.ts`; no e2e drives it yet.
+    Checked by `serviceDeviceSignIn.test.ts` and, through the connector dialog, by `e2e/connectors-device.mjs`
+    (renderer facts: `docs/agent-notes/renderer.md` "Sign in with GitHub, renderer").
   - Security review Low fixes (2026-12-10), each checked by a unit test with a fake fetch and sink, no network:
     - L1: the preset's `verificationPath` ('/login/device') must match exactly, with no query or trailing slash, else
       'badVerificationHost' (`deviceFlow.test.ts`; `connectors.test.ts` checks the preset field).

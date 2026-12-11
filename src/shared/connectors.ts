@@ -189,7 +189,8 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
         {
           id: 'signin-readonly',
           label: 'Sign in with GitHub, read-only',
-          description: 'Only the read tools (X-MCP-Readonly header). You sign in on github.com with a code; no app or token to create. GitHub is asked for the repo scope, which can also write, so read-only is enforced only by that header.',
+          description:
+            'You type a short code on github.com; no app or token to create. GitHub is asked for the repo scope, which can also write; read-only is enforced by a header OrgAI sends (X-MCP-Readonly), which switches on only the read tools.',
           transport: 'http',
           url: GITHUB_MCP_URL,
           headers: { 'X-MCP-Readonly': 'true' },
@@ -199,7 +200,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
         {
           id: 'signin-full',
           label: 'Sign in with GitHub, full access',
-          description: 'Read and write tools. You sign in on github.com with a code; your GitHub permissions still apply.',
+          description: 'Read and write tools. You type a short code on github.com; your GitHub permissions still apply.',
           transport: 'http',
           url: GITHUB_MCP_URL,
           readOnly: false,
@@ -220,7 +221,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
       ...signIn,
       {
         id: 'readonly',
-        label: 'Read-only',
+        label: 'Personal access token, read-only',
         description: 'Only the read tools (X-MCP-Readonly header).',
         transport: 'http',
         url: GITHUB_MCP_URL,
@@ -234,7 +235,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
       },
       {
         id: 'full',
-        label: 'Full access',
+        label: 'Personal access token, full access',
         description: 'Read and write tools; the token\'s permissions still apply.',
         transport: 'http',
         url: GITHUB_MCP_URL,
@@ -247,7 +248,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
       },
       {
         id: 'app-readonly',
-        label: 'Read-only, sign in with your app',
+        label: 'Your own GitHub app, read-only',
         description: 'Only the read tools (X-MCP-Readonly header), signed in through your own GitHub app. The sign-in asks GitHub for the repo scope, which can also write, so read-only is enforced only by that header.',
         transport: 'http',
         url: GITHUB_MCP_URL,
@@ -257,7 +258,7 @@ export function githubConnector(deviceClientId: string): ConnectorDef {
       },
       {
         id: 'app-full',
-        label: 'Full access, sign in with your app',
+        label: 'Your own GitHub app, full access',
         description: 'Read and write tools, signed in through your own GitHub app.',
         transport: 'http',
         url: GITHUB_MCP_URL,

@@ -64,6 +64,9 @@ export function countsSummary(c: CapabilityCounts): string {
 export function serverReadOnly(server: Pick<McpServerSpec, 'connectorId' | 'connectorVariant'>): boolean | null {
   const def = server.connectorId ? connectorById(server.connectorId) : undefined
   if (!def) return null
+  // A named variant this bundle's catalog does not know (main's catalog can differ, e.g. the mock GitHub sign-in
+  // variants) states no access rather than borrowing another variant's.
+  if (server.connectorVariant && !def.variants.some((v) => v.id === server.connectorVariant)) return null
   const variant = def.variants.find((v) => v.id === (server.connectorVariant ?? def.defaultVariant)) ?? def.variants[0]
   return variant ? variant.readOnly : null
 }
