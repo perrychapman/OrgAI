@@ -56,8 +56,10 @@ Every run spends. Nothing in this package asks for a check that spends tokens (`
 Paste this into New run on the OrgAI project, with the streams of the run filled in:
 
 ```text
-Build streams <ids and names> of the app redesign in docs/design/app-design-system.
+Build these streams of the app redesign in docs/design/app-design-system, in parallel: <ids, names and issue numbers>.
 Follow ORGAI.md in that folder. This design replaces the existing UI for these pages.
+In parallel means: start now every named stream whose needs are landed in STATUS.md, all briefs in one message, at least one engineer per stream, each in its own worktree with only the files its stream owns. Do not wait for one stream before starting another. Start a waiting stream as soon as what it needs is on dev.
+Land streams on dev one at a time, each after its own gate. A finished stream does not wait for a slower one.
 Stop when these streams are on dev with CI green, STATUS.md is updated and the pages that landed have been walked. Start no other stream.
 ```
 
@@ -67,17 +69,44 @@ without it the Orchestrator can carry on into the next run's streams.
 What the Orchestrator does with it:
 
 1. Names the lane, **Feature**, in the first plan step. Reads [README.md](README.md), this page, the streams' rows in
-   [BUILD-PLAN.md](BUILD-PLAN.md) and [STATUS.md](STATUS.md). If a stream's "Needs" are not marked landed in STATUS.md,
-   it says so and stops for that stream.
-2. Has the Repo Steward claim each stream's issue.
-3. Sends the streams to the lead in one message, each with: its row in BUILD-PLAN.md (the "Owns" column is the file
-   list), its spec files, [FOUNDATIONS.md](FOUNDATIONS.md), [CSS-MIGRATION.md](CSS-MIGRATION.md) for what to delete, and
-   the rows of BUILD-PLAN.md section 9.1 that name the stream (code that changed after the specs were written).
-4. The lead briefs the engineers. Each engineer follows README.md section 3 and reports as `verify-and-report` asks.
-5. Reviewer pass, then the QA Engineer's gate on the merged work (section 4).
-6. The Orchestrator pushes `dev`, checks that push's CI, updates the stream's row in STATUS.md, and has the Steward
-   close the issue once CI is green.
+   [BUILD-PLAN.md](BUILD-PLAN.md) and [STATUS.md](STATUS.md). A stream whose "Needs" are all marked landed in STATUS.md
+   starts now. A stream that needs another stream named in the same prompt waits for it. A stream that needs something
+   neither landed nor named is not started, and the Orchestrator says so.
+2. Has the Repo Steward claim the issue of each stream that starts now, and of each waiting stream when it starts.
+3. Sends every stream that starts now to its lead in one message (the UI Lead and the Runtime Lead in the same
+   message when both have work), each with: its row in BUILD-PLAN.md (the "Owns" column is the file list), its spec
+   files, [FOUNDATIONS.md](FOUNDATIONS.md), [CSS-MIGRATION.md](CSS-MIGRATION.md) for what to delete, and the rows of
+   BUILD-PLAN.md section 9.1 that name the stream (code that changed after the specs were written).
+4. The lead briefs the engineers of all its streams in one message. Each engineer follows README.md section 3 and
+   reports as `verify-and-report` asks.
+5. For each stream as its reports come in: the lead merges them into its own worktree, then the Reviewer pass, then
+   the QA Engineer's gate on that stream (section 4).
+6. The Orchestrator pushes `dev` for that stream, checks that push's CI, updates the stream's row in STATUS.md, and
+   has the Steward close the issue once CI is green. Then it starts any named stream that was waiting for this one.
 7. The UX Researcher walks the pages that landed. High findings become issues before the next run starts.
+
+### Streams in parallel
+
+The plan was written for this: one owner per file, so two streams never edit the same file
+([BUILD-PLAN.md](BUILD-PLAN.md) section 2). The prompt still has to ask for it, because a role may otherwise take the
+streams one after another. What holds while several streams are being built:
+
+- **Start together.** Every stream that can start is briefed in the same message as the others. Nothing waits for a
+  stream it does not need.
+- **Apart while building.** Each engineer works in its own worktree (`isolateWriters`) and edits only the files in its
+  stream's "Owns" column. A change needed in another stream's file is asked of that stream's owner.
+- **F5 is the exception inside itself.** It runs beside the renderer streams, but its items go one at a time, because
+  they share the hot files (section 7).
+- **One push at a time.** Streams land on `dev` one after another, each rebased on `dev` and gated first. A red `dev`
+  stops every push except the fix.
+- **Sixteen reports at once.** That is the project's limit (`maxConcurrentSubagents`). When it is reached, a brief
+  waits and starts when a report ends. No limit per role and no limit on the reports one run may start is set
+  (read from the team files and the app's project record on 2026-12-11).
+- **One writer for STATUS.md**, the Orchestrator, as each stream lands (section 6).
+
+Dependent streams can be named in one prompt: for all of wave 0 the Orchestrator starts F1 and F5, then F2, F3 and F4
+when F1 is on `dev`, then F6, F7 and F8 when F2 is. The runs in section 2 are smaller on purpose: a shorter run is
+easier to follow and to stop.
 
 ## 4. The gate, in this team's terms
 
@@ -155,3 +184,6 @@ for the whole stream.
   limit.
 - How long a stream takes and what it costs is not estimated anywhere in this package.
 - Whether several runs on this project at once behave well under this much parallel merging has not been tried.
+- Parallel streams inside one run have not been tried either. Two points are open: whether a lead can hand one
+  finished stream to the Orchestrator while its other streams are still being built (if it cannot, that lead's streams
+  land together once the last is ready), and how reports of reports count toward the limit of sixteen.
