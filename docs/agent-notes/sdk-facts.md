@@ -471,6 +471,12 @@ smoke run, no tokens spent.
   `claudeApiError.test.ts`. Not done, needs the Reviewer: `askWhenAutoModeCannotCheck` (would send such calls to
   `canUseTool` marked `autoModeUnchecked`) and `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR` are not set. Unverified
   live: the exact shape, and whether the streaming CLI exits (the SDK then throws with that text) after such a result.
+  Review fix M1: `permission_denials` covers the whole turn, so a turn with an unchecked denial that then ended on a
+  529, a 5xx or a dropped connection matched the shape too and ended ok (no retry, the error text as the answer, exec
+  success). The exemption is now `uncheckedAutoModeOnly(msg, lastAssistantError)`: the unchecked shape with no
+  `api_error_status` and no root assistant error this turn. `apiErrorFrom`, the `provider.retry` ok event and the warn
+  log line all use it; otherwise the turn goes through provider recovery as before. Fake-event tests in
+  `claudeApiError.test.ts` (529 status, `overloaded` assistant error, plain unchecked result); typings only, unverified live.
 - MCP server delivery. `mcpServersDelivery` now defaults to `'initialize'` (stdin) instead of `'argv'`
   (`--mcp-config` on the command line). The session sets `'initialize'` explicitly (claude.test.ts checks the option).
   Needs Claude Code 2.1.326+, so an older CLI named by `ORGAI_CLAUDE_PATH` fails at startup. Verified token-free on the
@@ -482,9 +488,22 @@ smoke run, no tokens spent.
   under a new message id and is shown after it. `replaces` (uuids a later message supersedes) is still not acted on.
   Checked by a fake-event test in `claudeApiError.test.ts`; live shape unverified.
 - `Query.setPermissionMode` now resolves with `{ mode }`, the mode in effect, which may differ from the one asked for
-  (`claude -p` names it; other hosts may answer with nothing). OrgAI logs a mismatch (warn) and keeps tracking the mode
-  it asked for; whether to treat a mismatch as not applied is a permission decision for the Reviewer. Fake-query test in
-  `claude.test.ts`.
+  (`claude -p` names it; other hosts may answer with nothing). Review fix M2: `permissionModeAnswer` classifies the answer
+  with `canNarrowPermissionMode` (runOverrides.ts) and the session tracks the mode in effect, not the one it asked for:
+  `liveMode` (so `agentModes`, `modesInForce` and the card grant check) becomes the answered mode. A narrower mode is
+  tracked and logged (warn) and the switch resolves as applied; a wider or not comparable one (e.g. `dontAsk` answered
+  for `plan`) is tracked and refused with a `PermissionModeRefusal` ("The session kept <mode> ..."), so RunManager does
+  not show the requested mode as applied; an unknown or missing answer keeps the requested mode with a warn line. The
+  re-issue after an in-flight accept-edits grant checks its answer the same way (a wider answer keeps the grant flag set).
+  Fake-query tests in `claude.test.ts` (same, narrower, wider, not comparable, unknown, missing, re-issue); typings
+  only, unverified live.
+- Open after the review (not fixed): (L1) a `no_check_in_session` turn ends ok, so the continuation driver can still
+  nudge it up to `maxAutoContinues` times, each meeting the same refusal: the same exposure as before 0.3.337. (L2) The
+  denial card for an unchecked call depends on the `permission_denied` message carrying
+  `decision_reason_type === 'classifier'` (unverified), and its wording says the classifier blocked the call, not that
+  the check could not run. (L3) `initializationResult().mcp_servers_applied` is never read, and a Claude Code older than
+  2.1.326 named by `ORGAI_CLAUDE_PATH` fails at startup with the SDK's own text, not an OrgAI message. (L4) A provider
+  handoff transcript carries both the aborted partial reply and the full one.
 - No change needed (grep and fake-event tests): `task_notification.reason` `'unfinished_at_resume'` with `task_type`
   (an unknown task id is ignored; an open report ends as `Task stopped`), `duration_ms`, new `startup_failure_reason`
   values, `rewindFiles()` error text and the Agent tool's `tool_use_result` content are not read or switched on
