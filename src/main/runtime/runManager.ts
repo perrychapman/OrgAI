@@ -6529,8 +6529,11 @@ export class RunManager {
       // The adapter refused (not at a safe boundary, or the provider rejected it): nothing changed. The reason is a fixed
       // sentence; the adapter's own text (possibly a provider message) goes to the log only.
       log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
-      // A typed refusal carries one of OrgAI's fixed sentences (permissionModeRefusal.ts), never provider text.
-      if (error instanceof EffortChangeRefusal) return { run: this.summary(runId) ?? run, applied: false, reason: error.message }
+      // A typed refusal carries one of OrgAI's fixed sentences (permissionModeRefusal.ts), never provider text; it is
+      // still cleaned and bounded like a PermissionModeRefusal before it is shown.
+      // eslint-disable-next-line no-control-regex
+      const clean = error instanceof EffortChangeRefusal ? error.message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+      if (clean) return { run: this.summary(runId) ?? run, applied: false, reason: clean }
       return { run: this.summary(runId) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
     } finally {
       if (timer) clearTimeout(timer)
