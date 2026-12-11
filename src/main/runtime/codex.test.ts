@@ -308,6 +308,57 @@ describe('CodexAdapter session', () => {
     await session.stop()
     await expect(session.switchModel!({ model: 'gpt-next' })).rejects.toThrow('not live')
   })
+  it('setEffort (F5 A2): the next root turn/start carries the effort, report threads keep theirs, refusals change nothing', async () => {
+    let pending = 0
+    const { adapter, servers } = setup()
+    const ctx = ctxFor({ autoContinue: false, pendingInteractions: () => pending })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    // A work run's root with no effort of its own starts at medium (turnEffort).
+    expect(s.turnStarts('th-1')[0].params.effort).toBe('medium')
+    // Refused while the root turn runs, with a card pending, and for an effort Codex does not take.
+    await expect(session.setEffort!('high')).rejects.toThrow('idle')
+    s.push('turn/completed', turnDone('th-1', 'tu-1'))
+    await vi.waitFor(() => expect(session!.settlement!()).toMatchObject({ rootIdle: true, quiescent: true }))
+    pending = 1
+    await expect(session.setEffort!('high')).rejects.toThrow('decision cards')
+    pending = 0
+    await expect(session.setEffort!('max')).rejects.toThrow('low, medium or high')
+    // A refusal left the next turn's effort as it was.
+    await session.send('First')
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(2))
+    expect(s.turnStarts('th-1')[1].params.effort).toBeUndefined()
+    s.push('turn/completed', turnDone('th-1', 'tu-2'))
+    await vi.waitFor(() => expect(session!.settlement!()).toMatchObject({ rootIdle: true, quiescent: true }))
+    // Applied at idle: nothing is sent now, the thread stays, the next root turn/start carries it.
+    const requests = s.requests.length
+    const before = session.settlement!()
+    await session.setEffort!('high')
+    expect(s.requests).toHaveLength(requests)
+    expect(session.settlement!()).toEqual(before)
+    expect(ctx.events.some((e) => e.type === 'run.effort')).toBe(false)
+    await session.send('Second')
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(3))
+    expect(s.turnStarts('th-1')[2].params).toMatchObject({ threadId: 'th-1', effort: 'high' })
+    expect(s.of('thread/start')).toHaveLength(1)
+    // A report spawned after the change runs on its own effort (role engineer has none: the work-run default), not the root's.
+    const spawn = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-3', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+    expect(spawn).toMatchObject({ success: true })
+    await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+    expect(s.turnStarts('th-2')[0].params.effort).toBe('medium')
+    // Refused while that report is live (the root's turn has ended).
+    s.push('turn/completed', turnDone('th-1', 'tu-3'))
+    await vi.waitFor(() => expect(session!.settlement!().rootIdle).toBe(true))
+    await expect(session.setEffort!('low')).rejects.toThrow('idle')
+    // The report's hand-back turn on the root still carries 'high'.
+    s.push('item/completed', agentMessage('th-2', 'm1', 'Built'))
+    s.push('turn/completed', turnDone('th-2', 'tu-4'))
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(4))
+    expect(s.turnStarts('th-1')[3].params.effort).toBe('high')
+    await session.stop()
+    await expect(session.setEffort!('low')).rejects.toThrow('not live')
+  })
   describe('live permission mode (setPermissionMode)', () => {
     const idleRoot = async (s: FakeServer) => {
       s.push('turn/completed', turnDone('th-1', 'tu-1'))

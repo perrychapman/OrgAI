@@ -1057,8 +1057,10 @@ export function buildAgents(
   /**
    * cliReads: the session's orgai read allowance (cliReadsAllowedForRun, read once per query start by the session),
    * so the prompts say what the self-control gate will let through. Missing: no allowance.
+   * session: the root effort the session passes as Options.effort (ClaudeSession.buildOptions, a live setEffort
+   * included), so the definitions and Options.effort always agree. Missing: the root role's own (sessionEffort).
    */
-  extra: { cliReads?: boolean } = {}
+  extra: { cliReads?: boolean; session?: { effort: Effort | undefined } } = {}
 ): Record<string, AgentDefinition> {
   const isSetup = isSetupLikeRun(ctx.run.kind)
   const engagementDocument = ctx.engagementDocument?.()
@@ -1069,7 +1071,7 @@ export function buildAgents(
   const bridgedIds = new Set(bridgedRoles.map((b) => b.roleId))
   const agents: Record<string, AgentDefinition> = {}
   // The root's effort goes on Options.effort (buildOptions, same root as ClaudeSession's constructor picks).
-  const session = sessionEffort(ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0])
+  const session = extra.session ? extra.session.effort : sessionEffort(ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0])
   for (const role of ctx.roles) {
     const isRoot = role.reportsTo === null
     if (!isRoot && bridgedIds.has(role.id)) continue
@@ -1618,6 +1620,22 @@ export class ClaudeSession implements RuntimeSession {
   /** A live model switch (switchModel): the root's model and tier now; the chart's other fields stay live. */
   private switchedRoot?: { model: string; tier?: ModelTier }
   /**
+   * A live effort change (setEffort, F5 A2): the root's effort now. The `root` getter carries it, so every later
+   * buildOptions (restart, resume) passes it as Options.effort and builds the agent definitions against it.
+   */
+  private liveEffort?: Effort
+  /**
+   * The root effort the running query was built with (its Options.effort, and the `session` its agent definitions were
+   * built against; buildOptions -> rosterQueryStarted). Undefined = no query built yet (staffSpawn then reads the root).
+   */
+  private queryBuilt?: { effort: Effort | undefined }
+  /**
+   * The effort setEffort moved the running query to through Query.applyFlagSettings (cleared when a new query starts:
+   * that one is built with it). While set, a report whose definition carries no effort could inherit it, so staffSpawn
+   * writes the default on such a spawn (see staffSpawn).
+   */
+  private queryLiveEffort?: Effort
+  /**
    * Required-delegation obligations as the run started (role id -> required report ids). An org change never moves them
    * (RunManager defers what would break one; a new or changed role's requiredReports count from the next run).
    */
@@ -1633,9 +1651,9 @@ export class ClaudeSession implements RuntimeSession {
   private rosterStale = new Map<string, { gen: number; added: boolean }>()
   /**
    * Built options -> the configGen read before the build began (an org change at or below it is in its definitions)
-   * and the root slug it was built for.
+   * and the root slug it was built for, and its root effort (Options.effort and the definitions' `session`).
    */
-  private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string }>()
+  private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string; effort: Effort | undefined }>()
   /**
    * The running query's Options.additionalDirectories (pathKey spellings), set when it starts: the CLI already treats
    * these as working folders, so liveFolderAllow frees only allowed folders added after (a restart takes them in).
@@ -2221,6 +2239,40 @@ export class ClaudeSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Live root effort change (RuntimeSession.setEffort, F5 A2; RunManager.setEffort is the only caller). Same safe boundary
+   * as switchModel. The running query gets it through Query.applyFlagSettings({ effortLevel }) (SDK 0.3.339 sdk.d.ts:
+   * the flag settings layer, session-scoped, streaming input only, "an effortLevel that moves the session to a different
+   * level"; a rejection applies nothing). Nothing is sent and no turn starts. Every later query (restart, resume) is built
+   * with it as Options.effort (the `root` getter carries liveEffort). Reports: a definition with an effort keeps it; one
+   * without (it would inherit the session's) gets the default written at spawn while this query runs (staffSpawn), and
+   * buildAgents writes the same default on a rebuild. Grants and allow-once answers stay (the model did not change).
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('claude').includes(effort)) throw new Error('This provider does not take that effort.')
+    if (this.ending || this.abort.signal.aborted || !this.queryInitSeen) throw new Error('This session is not live; continue the run before changing the effort.')
+    const state = this.settlement()
+    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')) {
+      throw new Error('Change the effort when the agents are idle and all decision cards are answered.')
+    }
+    const q = this.q
+    const previous = this.queryLiveEffort
+    // Set before the call: a spawn decided while it is in flight must not inherit the new level either.
+    this.queryLiveEffort = effort
+    try {
+      await q.applyFlagSettings({ effortLevel: effort })
+    } catch (e) {
+      if (this.q === q) this.queryLiveEffort = previous
+      throw e
+    }
+    if (this.q !== q || this.ending || this.abort.signal.aborted) {
+      if (this.q === q) this.queryLiveEffort = previous
+      throw new Error('The session restarted while the effort was changing; try again.')
+    }
+    this.liveEffort = effort
   }
 
   /**
@@ -3280,7 +3332,8 @@ export class ClaudeSession implements RuntimeSession {
    * - `effort`: an automatic role always runs at an explicit effort, never one the CLI chose (its per-model default or a
    *   project `effortLevel`): the resolved effort, else CLAUDE_SDK_DEFAULT_EFFORT (resolveStaffing already returns the
    *   cap when the role's effort ceiling is below it), written unless the definition carries it (reportEffort). A fixed
-   *   role writes none: the definition's effort applies.
+   *   role writes none: the definition's effort applies; except after a live setEffort on this query, a definition with
+   *   no effort (it would inherit the root's new one) gets CLAUDE_SDK_DEFAULT_EFFORT written.
    * A fixed role, and every role of a project whose staffing is fixed, runs exactly as configured: an alias and an
    * effort on the call are dropped (the caller is told in one sentence), only the plan guard may write `sonnet`.
    * What was sent is kept under `key` for the row (staffingStarted): a written alias as aliasTarget, else the
@@ -3352,12 +3405,21 @@ export class ClaudeSession implements RuntimeSession {
       }
     }
 
-    const defEffort = definitionEffort(target, this.ctx.project, sessionEffort(this.root))
+    // The effort the running query's definition of `target` carries: built against the root effort that query started
+    // with (queryBuilt), not the root's effort now (a live setEffort changes only the latter).
+    const defEffort = definitionEffort(target, this.ctx.project, this.queryBuilt ? this.queryBuilt.effort : sessionEffort(this.root))
     let effort: Effort | undefined
     let runEffort = defEffort
     if (auto) {
       runEffort = resolved.effort ?? CLAUDE_SDK_DEFAULT_EFFORT
       if (runEffort !== defEffort) effort = runEffort
+    } else if (defEffort === undefined && this.queryLiveEffort !== undefined) {
+      // F5 A2: a definition with no effort (a fixed role without one, in a query started with no root effort) inherits the
+      // session's effort (sdk-facts check 8b), which setEffort has moved since. The root's change must not reach a report,
+      // so the spawn carries the default it ran at before (check 8b's baseline, `medium`), the same value buildAgents
+      // writes for such a role whenever the session has an effort (reportEffort), so a restart agrees with it.
+      runEffort = reportEffort(target, this.queryLiveEffort)
+      effort = runEffort
     }
     // An effort the call wrote that equals what runs stays on the call (no rewrite).
     if (effort === undefined && callEffort !== undefined && callEffort === runEffort) effort = callEffort
@@ -4544,9 +4606,11 @@ export class ClaudeSession implements RuntimeSession {
    */
   private get root(): Role {
     const live = this.ctx.roles.find((r) => r.id === this.rootId) ?? this.rootAtStart
-    if (!this.switchedRoot) return live
+    if (!this.switchedRoot && !this.liveEffort) return live
+    const effort = this.liveEffort ? { effort: this.liveEffort } : {}
+    if (!this.switchedRoot) return { ...live, ...effort }
     const { tier: _chartTier, ...rest } = live
-    return { ...rest, model: this.switchedRoot.model, ...(this.switchedRoot.tier ? { tier: this.switchedRoot.tier } : {}) }
+    return { ...rest, model: this.switchedRoot.model, ...(this.switchedRoot.tier ? { tier: this.switchedRoot.tier } : {}), ...effort }
   }
 
   /** A role of the live roster by slug: the only lookup a spawn may be allowed from. */
@@ -5770,9 +5834,11 @@ export class ClaudeSession implements RuntimeSession {
     // project became untrusted (or an engagement) loses it, and the gate and the agents' prompts change together.
     // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
     this.cliReads = !isSetupLikeRun(this.ctx.run.kind) && cliReadsAllowedForRun(this.ctx.run, this.ctx.project)
+    // The root's effort (a live setEffort included): Options.effort below and the definitions' `session` are this one value.
+    const rootEffort = sessionEffort(this.root)
     const options: Options = {
       cwd: project.path,
-      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads }),
+      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads, session: { effort: rootEffort } }),
       agent: this.root.slug,
       // Setup never edits files, so a plan-only project setting must not block the Architect's read tools.
       // An unattended ('auto') project keeps the classifier for the Architect's shell work too.
@@ -5897,9 +5963,8 @@ export class ClaudeSession implements RuntimeSession {
       else this.log('warn', 'The root role has an invalid model id; using the CLI default.')
     }
     // The root's chart effort: an AgentDefinition.effort does not reach the Options.agent root (smoke check 5).
-    // Built here, so every restart and resume (they all come through buildOptions) keeps it.
-    const effort = sessionEffort(this.root)
-    if (effort) options.effort = effort
+    // Built here, so every restart and resume (they all come through buildOptions) keeps it, a live setEffort included.
+    if (rootEffort) options.effort = rootEffort
     if (opts.maxBudgetUsd !== undefined) options.maxBudgetUsd = opts.maxBudgetUsd
     else if (!this.isSetup) {
       // ctx.budgetUsd (exec runs, the chain's prior cost already taken off) wins; 0 is a real budget (cli-spec 6.2(3)).
@@ -5910,7 +5975,7 @@ export class ClaudeSession implements RuntimeSession {
     const resumeId = resume ?? this.ctx.resumeSessionId
     if (resumeId) options.resume = resumeId
     if (options.agents) this.optionGrants.set(options, grantSnapshot(options.agents))
-    this.optionRoster.set(options, { gen: rosterGen, rootSlug: options.agent ?? this.root.slug })
+    this.optionRoster.set(options, { gen: rosterGen, rootSlug: options.agent ?? this.root.slug, effort: rootEffort })
     return options
   }
 
@@ -5922,6 +5987,9 @@ export class ClaudeSession implements RuntimeSession {
   private rosterQueryStarted(options: Options): void {
     this.queryDirs = new Set((options.additionalDirectories ?? []).filter((d) => typeof d === 'string' && d.length > 0).map((d) => pathKey(d)))
     const built = this.optionRoster.get(options)
+    // A new query carries the root's effort in its own build (Options.effort, definitions): no live change applies to it.
+    this.queryLiveEffort = undefined
+    this.queryBuilt = built ? { effort: built.effort } : undefined
     if (!built) return
     this.queryRootSlug = built.rootSlug
     for (const [id, mark] of this.rosterStale) if (mark.gen <= built.gen) this.rosterStale.delete(id)
