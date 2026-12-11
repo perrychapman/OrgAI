@@ -798,6 +798,8 @@ describe('Claude runtime resolution in runs and probes (cli-standalone 6.1)', ()
       const session = new ClaudeSession(fakeCtx({ project: project({ path: dir }), autoContinue: false }))
       await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
       expect(sdk.queries[0]!.options.pathToClaudeCodeExecutable).toBe(bin)
+      // MCP servers reach the CLI over stdin, never its command line (SDK 0.3.339 default, pinned explicitly).
+      expect(sdk.queries[0]!.options.mcpServersDelivery).toBe('initialize')
       await session.stop()
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -3474,6 +3476,19 @@ describe('ClaudeSession live permission mode (fake query)', () => {
   }
   type Internals = { ensureAgent(id: string, init?: Record<string, unknown>): { state: string } }
   const spawnReport = (s: ClaudeSession, id: string) => (s as unknown as Internals).ensureAgent(id, { roleSlug: 'general-purpose', state: 'thinking' })
+
+  it('SDK 0.3.339: an answer naming another mode in effect is logged; the tracked mode is unchanged by it', async () => {
+    const { ctx, session, q } = await live()
+    q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'default' })) as never)
+    await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+    const warn = ctx.events.filter((e) => e.type === 'log' && (e as { level: string }).level === 'warn').map((e) => (e as { message: string }).message)
+    expect(warn).toContain('The CLI reports permission mode default in effect after OrgAI asked for acceptEdits.')
+    // An answer naming the asked mode, or none (other hosts), logs nothing.
+    q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'plan' })) as never)
+    await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+    await expect(session.setPermissionMode('default')).resolves.toBe(true)
+    expect(ctx.events.filter((e) => e.type === 'log' && /reports permission mode/.test((e as { message: string }).message))).toHaveLength(1)
+  })
 
   it('applies the requested mode to the root query, derived from the argument (ctx.project still holds the old mode)', async () => {
     const { ctx, session, q } = await live()

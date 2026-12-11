@@ -175,7 +175,7 @@ describe('lookupCodexBinary (cli-standalone 6.2)', () => {
     const r = lookupCodexBinary({ ...mac, fs, env: { PATH: ':.:rel:/s:/t' } })
     expect(r.binary).toBeUndefined()
     expect(r.problem).toBe(
-      `${CODEX_NOT_INSTALLED_MESSAGE} (/s/codex is an npm shim whose native package (@openai/codex-darwin-arm64) was not found; reinstall @openai/codex@0.172.0; /t/codex is neither a native Codex executable nor an npm shim)`
+      `${CODEX_NOT_INSTALLED_MESSAGE} (/s/codex is an npm shim whose native package (@openai/codex-darwin-arm64) was not found; reinstall @openai/codex@0.174.0; /t/codex is neither a native Codex executable nor an npm shim)`
     )
     expect(lookupCodexBinary({ ...mac, fs: new FakeLookupFs(), env: {} })).toEqual({ problem: CODEX_NOT_INSTALLED_MESSAGE })
   })
@@ -253,32 +253,34 @@ describe('Codex version (cli-standalone 6.2)', () => {
   })
 
   it('parses and ranges versions', () => {
-    expect(parseCodexVersion('codex-cli 0.172.0\n')).toBe('0.172.0')
-    expect(parseCodexVersion('codex 0.172.1-alpha.2')).toBe('0.172.1-alpha.2')
+    expect(parseCodexVersion('codex-cli 0.174.0\n')).toBe('0.174.0')
+    expect(parseCodexVersion('codex 0.174.1-alpha.2')).toBe('0.174.1-alpha.2')
     expect(parseCodexVersion('nothing here')).toBeUndefined()
-    expect(codexVersionSupported('0.172.0')).toBe(true)
-    expect(codexVersionSupported('0.172.12')).toBe(true)
+    expect(codexVersionSupported('0.174.0')).toBe(true)
+    expect(codexVersionSupported('0.174.12')).toBe(true)
+    expect(codexVersionSupported('0.174.1-alpha.2')).toBe(true)
     // The previous pin is refused too: the range moves with the pin, it does not widen.
-    expect(codexVersionSupported('0.169.0')).toBe(false)
-    expect(codexVersionSupported('0.171.0')).toBe(false)
+    expect(codexVersionSupported('0.172.0')).toBe(false)
+    // 0.173.x was never tested (PR #78 crossed it), so it is refused like any other untested version.
     expect(codexVersionSupported('0.173.0')).toBe(false)
+    expect(codexVersionSupported('0.175.0')).toBe(false)
     expect(codexVersionSupported('1.166.0')).toBe(false)
   })
 
   it('caches by realpath + mtime + size; a changed binary is asked again; failures are not cached', async () => {
     const fs = new FakeLookupFs({ '/c/codex': { head: MACHO, mtimeMs: 5, size: 100 } }).link('/l/codex', '/c/codex')
     let calls = 0
-    let answer = 'codex-cli 0.172.0'
+    let answer = 'codex-cli 0.174.0'
     const run = async (): Promise<string> => {
       calls++
       return answer
     }
-    expect(await codexVersion({ path: '/l/codex' }, { fs, run })).toBe('0.172.0')
-    expect(await codexVersion({ path: '/c/codex' }, { fs, run })).toBe('0.172.0')
+    expect(await codexVersion({ path: '/l/codex' }, { fs, run })).toBe('0.174.0')
+    expect(await codexVersion({ path: '/c/codex' }, { fs, run })).toBe('0.174.0')
     expect(calls).toBe(1)
     fs.file('/c/codex', { head: MACHO, mtimeMs: 6, size: 100 })
-    answer = 'codex-cli 0.172.1'
-    expect(await codexVersion({ path: '/c/codex' }, { fs, run })).toBe('0.172.1')
+    answer = 'codex-cli 0.174.1'
+    expect(await codexVersion({ path: '/c/codex' }, { fs, run })).toBe('0.174.1')
     expect(calls).toBe(2)
     fs.file('/c/codex', { head: MACHO, mtimeMs: 7, size: 100 })
     answer = 'garbage'
@@ -294,14 +296,17 @@ describe('Codex version (cli-standalone 6.2)', () => {
       throw new Error('spawn EACCES')
     }
     const bin = (source?: CodexBinary['source']): CodexBinary => ({ path: '/c/codex', ...(source ? { source } : {}) })
-    expect(await checkCodexBinary(bin('path'), { fs, run: v('codex-cli 0.172.0') })).toEqual({ ok: true, binary: bin('path'), version: '0.172.0' })
+    expect(await checkCodexBinary(bin('path'), { fs, run: v('codex-cli 0.174.0') })).toEqual({ ok: true, binary: bin('path'), version: '0.174.0' })
     clearCodexVersionCache()
     expect(await checkCodexBinary(bin('package'), { fs, run: v('codex-cli 0.173.2') })).toEqual({
       ok: false,
       binary: bin('package'),
       version: '0.173.2',
-      reason: 'Codex 0.173.2 is not supported; install @openai/codex@0.172.0'
+      reason: 'Codex 0.173.2 is not supported; install @openai/codex@0.174.0'
     })
+    clearCodexVersionCache()
+    // The previous pin from PATH is refused, not grandfathered.
+    expect(await checkCodexBinary(bin('path'), { fs, run: v('codex-cli 0.172.0') })).toMatchObject({ ok: false, reason: 'Codex 0.172.0 is not supported; install @openai/codex@0.174.0' })
     clearCodexVersionCache()
     const env = await checkCodexBinary(bin('env'), { fs, run: v('codex-cli 0.173.2') })
     expect(env).toMatchObject({ ok: true, version: '0.173.2' })
@@ -320,10 +325,10 @@ describe('Codex version (cli-standalone 6.2)', () => {
     expect(r).toEqual({ ok: false, reason: CODEX_NOT_INSTALLED_MESSAGE })
     expect(ran).toBe(false)
     const fs = new FakeLookupFs({ '/n/codex': ELF })
-    expect(await checkCodexRuntime({ ...mac, fs, env: { PATH: '/n' }, run: async () => 'codex-cli 0.172.0' })).toEqual({
+    expect(await checkCodexRuntime({ ...mac, fs, env: { PATH: '/n' }, run: async () => 'codex-cli 0.174.0' })).toEqual({
       ok: true,
       binary: { path: '/n/codex', source: 'path' },
-      version: '0.172.0'
+      version: '0.174.0'
     })
   })
 })

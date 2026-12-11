@@ -7,7 +7,9 @@ const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array
  * Responses error codes relayed to Codex as they are; any other code becomes `api_error`. Only codes whose effect in
  * the installed Codex (0.172.0, openai/codex tag rust-v0.172.0: codex-api `sse/responses_error.rs`, `error.rs`
  * `parse_terminal_provider_error`, protocol `error.rs` `retry_policy`) was read from its source and confirmed by the
- * offline installed-binary test in `codexInstalled.test.ts` are here:
+ * offline installed-binary test in `codexInstalled.test.ts` are here (re-checked for 0.174.0 on 2026-12-11: those three
+ * files and `sse/responses.rs` are identical at rust-v0.174.0 bar one `ErrorEvent` field, `rejected_audio_file_ids`,
+ * dropped from `to_error_event`; the installed-binary test passes on 0.174.0):
  * - fail the turn at once, never retried (on `response.failed` and on an `error` event): context_length_exceeded,
  *   invalid_prompt, model_not_found, content_policy_violation and the api_key / project / organization spend-limit
  *   codes (`*SpendLimitExceeded`, which `codexEvents.ts` does not treat as a usage limit: the turn fails as lasting);

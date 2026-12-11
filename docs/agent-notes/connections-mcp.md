@@ -336,8 +336,36 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   `error` with that one-line message, writes a harness system row whose detail is the scrubbed raw text, and
   `complete()` throws it. `[mock:auth-fail]` drives the mock the same way. The live failure shape is unverified
   (from the 0.3.312 typings and the user's report).
-- Codex (`@openai/codex` 0.172.0 pinned since 2026-11-27; facts below were checked on 0.166.0 unless they name 0.167.0,
-  0.169.0 or 0.172.0):
+- Codex (`@openai/codex` 0.174.0 pinned since 2026-12-11; facts below were checked on 0.166.0 unless they name 0.167.0,
+  0.169.0, 0.172.0 or 0.174.0):
+  - Move to 0.174.0 (Dependabot PR #78, 2026-12-11; crosses 0.173.x). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE`
+    are now 0.174.0 / 0.174.x (`codexBinary.ts`); 0.172.x and the never-tested 0.173.x are refused like any other
+    untested version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no
+    model call):
+    - `codex app-server generate-ts --experimental` of 0.172.0 (installed into a temp folder) and 0.174.0 diffed:
+      `ServerRequest`, `ServerNotification` (method lists identical), `InitializeParams`, thread start / resume params,
+      approval params, `SandboxPolicy`, the rate-limit shapes, `GetAccountResponse`, `ThreadItem` and `CodexErrorInfo` are
+      unchanged. Additive: client methods `account/voiceSettings/read` and `/write`; optional
+      `DynamicToolCallParams.supportedResultFormat` (`structuredContent`) with a new `DynamicToolCallResult` union whose
+      first arm is the `{ contentItems, success }` reply OrgAI sends (`toolResponse`), so harness tool answers are
+      unchanged; `durationMs` on MCP status updates; `promptWellbeingResults` in agentMessage `moderation`; hook
+      `onFailure`; `ListMcpServerStatusParams.connectorId`; image `imageMetadata`; `FsGetMetadataResponse.sizeBytes`;
+      `ThreadDeleteParams.savedSideChatIds`; a `--startup-oauth` gateway target and notification. Removed:
+      `Config.client_search_provider` (`WebSearchProvider`) and the realtime `voice` param. Changed: `thread/guardianReview`
+      now takes a `toolCall` and always returns an assessment. OrgAI sends, reads or calls none of the removed or changed
+      shapes, so the adapter needed no mapping change (comment in `codexProtocol.ts`).
+    - Real 0.174.0 binary: `ORGAI_CODEX_INTEGRATION=1 ORGAI_TEST_INSTALLED_CODEX=1` runs of `codexAppServer.test.ts`
+      and `codexInstalled.test.ts` (loopback fake Responses and MCP endpoints) pass, 51 of 51, none skipped (Windows);
+      `scripts/probe-codex-trust.mjs`: with the untrusted override every scenario (B in all four sandbox and approval
+      combinations, C, E, G, G2, H dotted path, I old trust on disk) keeps a folder's config, hooks and MCP servers
+      disabled; only the no-override danger-full-access case (A) and the trusted control (T) load them, as on 0.172.0.
+      The no-login thread/start default model is still `gpt-6.2-sol`.
+    - `codexToolGateway.ts` error allowlist: codex-api `error.rs`, `sse/responses_error.rs`, `sse/responses.rs` and
+      protocol `error.rs` fetched at rust-v0.172.0 and rust-v0.174.0 (`gh api .../contents/...?ref=`) and diffed: identical
+      bar one `ErrorEvent` field (`rejected_audio_file_ids`) dropped from `to_error_event`, so `parse_terminal_provider_error`
+      and `retry_policy` read as before and the relayed / log-only code sets stand.
+    - Release notes were not read; live behaviour with a model (turn event order, approvals in a real turn, the
+      `supportedResultFormat` a real turn sends) is unverified.
   - Move to 0.172.0 (Dependabot PR #71, 2026-11-27; crosses 0.170.0 and 0.171.0). `CODEX_PINNED_VERSION` /
     `CODEX_SUPPORTED_RANGE` are now 0.172.0 / 0.172.x (`codexBinary.ts`); 0.169.x is refused like any other untested
     version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no model call):

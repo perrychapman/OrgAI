@@ -6,7 +6,8 @@ import type { CodexAppServer } from '../runtime/codexAppServer'
  * re-generated for 0.167.0 with no change to the account, login, model or rate-limit shapes; for 0.169.0 (2026-11-20)
  * only additive optional fields: `GetAccountResponse.userId`, `ModelListParams.modelProvider`, neither used; for 0.172.0
  * (2026-11-27) account, model and rate-limit shapes unchanged, login adds only an optional Bedrock `providerId`, and
- * `account/updated` a `reason` field, neither used).
+ * `account/updated` a `reason` field, neither used; for 0.174.0 (2026-12-11) unchanged, new `account/voiceSettings/*`
+ * methods are not used).
  * VERIFIED live (token-free): initialize + account/read on an empty CODEX_HOME -> { account: null,
  * requiresOpenaiAuth: true }. UNVERIFIED live (need a login): account/login/start, account/login/completed,
  * model/list, account/rateLimits/read. All parsing is defensive: unknown or missing fields degrade, never throw.
