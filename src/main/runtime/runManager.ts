@@ -223,7 +223,7 @@ function noFolderWrites(p: Project): Project {
   const on = isolateWritersOn(p)
   return p.isolateWriters === on ? p : { ...p, isolateWriters: on }
 }
-import { allowedDirectoryRisk } from './allowedDirectories'
+import { allowedDirectoryRisk, isGrantableDirectory, isRealSpelling } from './allowedDirectories'
 import { isValidRule } from './ruleMatch'
 import { controlProtectedPaths } from './selfControlGate'
 import { validateSpec } from '../mcp/validate'
@@ -242,19 +242,10 @@ export function canonicalPath(p: string): string {
 }
 
 /**
- * True when `dir` exists and the file system spells it exactly as `path.resolve(dir)` does (case folded on win32 and
- * darwin): no symlink, junction, 8.3 short name or trailing-dot spelling anywhere in it. A folder offer is only made,
- * and only granted, for such a folder (review M1), so the project never stores a link spelling whose target can move.
- * False on any error.
+ * isRealSpelling (allowedDirectories.ts): a folder offer is only made, and only granted, for a folder the file system
+ * spells exactly as typed (review M1), so the project never stores a link spelling whose target can move.
  */
-export function isRealSpelling(dir: string): boolean {
-  try {
-    if (typeof dir !== 'string' || !dir) return false
-    return foldPath(dir) === foldPath(realpathSync.native(resolvePath(dir)))
-  } catch {
-    return false
-  }
-}
+export { isRealSpelling }
 
 /** `path.resolve(p)`, lower-cased on win32 and darwin (case-insensitive file systems by default). */
 function foldPath(p: string): string {

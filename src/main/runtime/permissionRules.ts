@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { IgnoredPermissionRule, PermissionDecision, PermissionRuleSpec, PermissionSuggestion } from '@shared/types'
 import { isWholeToolRule } from '@shared/types'
-import { hiddenCharProblem } from '../capabilities/sanitize'
+import { hiddenCharIn, hiddenCharProblem } from '../capabilities/sanitize'
 import { posix, win32 } from 'node:path'
 import { homedir } from 'node:os'
 import { cdTarget, isFreeCd, isFreeCdTarget, mcpServerOfRule, rulePrefix, shellRulesFor, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
@@ -477,11 +477,51 @@ export interface SuggestOptions extends MatchOptions {
   userMcpServers?: readonly string[]
   /** The user's home folder (default os.homedir()); tests override it. */
   home?: string
+  /**
+   * The user's real Documents folder(s), wherever they are redirected (OneDrive for Business, `D:\Documents`). Default:
+   * knownDocumentsDirs() (set once from RunManagerOptions.documentsDirs: Electron's app.getPath('documents') on the
+   * desktop, resolved without Electron by the CLI host). Tests override it.
+   */
+  documentsDirs?: readonly string[]
+  /**
+   * PATH entries for the PATH rule of isOfferableDirectory. Default: `process.env.PATH` read at check time, split by
+   * the platform's delimiter. Tests override it.
+   */
+  pathEntries?: readonly string[]
+}
+
+/** The user's real Documents folders (SuggestOptions.documentsDirs default); empty until a host sets them. */
+let documentsDirsKnown: string[] = []
+
+/**
+ * Set the Documents folders every isOfferableDirectory call without SuggestOptions.documentsDirs uses (RunManager's
+ * constructor, from RunManagerOptions.documentsDirs). Non-absolute and non-string entries are dropped.
+ */
+export function setKnownDocumentsDirs(dirs: readonly unknown[] | undefined): void {
+  documentsDirsKnown = [...new Set((dirs ?? []).filter((d): d is string => typeof d === 'string' && (win32.isAbsolute(d) || posix.isAbsolute(d))))]
+}
+
+/** The Documents folders set by setKnownDocumentsDirs. */
+export function knownDocumentsDirs(): string[] {
+  return [...documentsDirsKnown]
 }
 
 /**
- * Folders under home that hold credentials or agent configuration, or whose files run later: never an extra directory,
- * neither the folder, a folder inside it nor a folder CONTAINING it (review H1: `~/Documents` holds
+ * The legacy (pre folder offer) list of folders under home that hold credentials or agent configuration: a saved
+ * allowed or reference folder inside one is dropped (isSafeSavedDirectory). Never widen this list: the store applies it
+ * at boot to folders the user typed in by hand (folder offer review N4). Card-driven folders use HOME_CONFIG_DIRS.
+ */
+const SAVED_HOME_CONFIG_DIRS = [
+  '.ssh', '.aws', '.gnupg', '.claude', '.codex', '.config', '.kube', '.docker', '.azure', '.npmrc', '.git-credentials',
+  'AppData/Roaming', 'Library/Application Support', 'Library/Keychains',
+  '.local/bin', '.cargo/bin', '.bun', 'go/bin', '.deno', '.npm-global', 'AppData/Local/Microsoft/WindowsApps', 'Library/LaunchAgents',
+  'Documents/PowerShell', 'Documents/WindowsPowerShell', '.vscode', '.cursor', 'AppData/Local/Google/Chrome', 'AppData/Local/Microsoft/Edge',
+  'AppData/Local/Mozilla', '.cargo/credentials', '.cargo/credentials.toml', '.password-store', '.local/share/keyrings', 'Library/Cookies'
+]
+
+/**
+ * Folders under home that hold credentials or agent configuration, or whose files run later: never an extra directory
+ * from a card, neither the folder, a folder inside it nor a folder CONTAINING it (review H1: `~/Documents` holds
  * Documents/PowerShell, `~/Library` LaunchAgents and Keychains, `~/AppData/Local` WindowsApps and browser profiles, so
  * none of them is offerable; a deeper folder such as `~/Documents/Clients/Acme` still is).
  */
@@ -507,8 +547,54 @@ const POSIX_SYSTEM_DIRS = [
   '/opt/homebrew', '/opt/local', '/System', '/Library', '/Applications', '/private/etc'
 ]
 
-/** A PowerShell profile folder at any depth (`.../Documents/PowerShell`, OneDrive-redirected included): never offered. */
+/**
+ * A folder at or inside a `Documents/PowerShell` or `Documents/WindowsPowerShell` folder at any depth (OneDrive
+ * redirected included). Only paths AT or INSIDE such a folder match; a folder CONTAINING one is refused by the OneDrive
+ * rule, the Documents folders (SuggestOptions.documentsDirs) and isGrantableDirectory's file-system backstop.
+ */
 const POWERSHELL_PROFILE_SEGMENTS = /(?:^|[\\/])documents[\\/](?:windows)?powershell(?:[\\/]|$)/i
+
+/** A direct child of home that OneDrive syncs (`OneDrive`, `OneDrive - Contoso`): its Documents may hold $PROFILE. */
+const ONEDRIVE_FOLDER = /^OneDrive(?: - .+)?$/i
+
+/** win32 spellings that name another folder: a segment ending in a dot or a space, or an 8.3 short name (`DOCUME~1`). */
+function win32AliasSegment(abs: string): boolean {
+  return abs
+    .replace(/^[a-zA-Z]:/, '')
+    .split(/[\\/]/)
+    .some((seg) => seg.length > 0 && (/[. ]$/.test(seg) || /~\d/.test(seg)))
+}
+
+/** The PATH entries the PATH rule checks: absolute for `platform`, not a root, surrounding quotes removed. */
+function pathEntriesFor(platform: NodeJS.Platform, given: readonly string[] | undefined): string[] {
+  const p = platform === 'win32' ? win32 : posix
+  let raw: readonly string[]
+  if (given) raw = given
+  else {
+    const env = typeof process.env.PATH === 'string' ? process.env.PATH : typeof process.env.Path === 'string' ? process.env.Path : ''
+    raw = env.split(platform === 'win32' ? ';' : ':')
+  }
+  const out: string[] = []
+  for (const r of raw) {
+    if (typeof r !== 'string') continue
+    const e = r.trim().replace(/^"(.*)"$/, '$1')
+    if (!e || e.includes('\0') || !p.isAbsolute(e) || /^[\\/]{2}/.test(e)) continue
+    if (platform === 'win32' && !/^[a-zA-Z]:[\\/]/.test(e)) continue
+    const abs = p.resolve(e)
+    if (p.parse(abs).root === abs) continue
+    out.push(abs)
+  }
+  return out
+}
+
+/** `abs` relative to `home` as segments (case folded on win32 and darwin), or null when `abs` is not inside home. */
+function homeSegments(home: string, abs: string, platform: NodeJS.Platform): string[] | null {
+  if (!within(home, abs, platform)) return null
+  const p = platform === 'win32' ? win32 : posix
+  const fold = platform === 'win32' || platform === 'darwin'
+  const rel = p.relative(fold ? home.toLowerCase() : home, fold ? abs.toLowerCase() : abs)
+  return rel ? rel.split(/[\\/]/).filter(Boolean) : []
+}
 
 /** The system and PATH folders (WIN32_SYSTEM_DIRS / POSIX_SYSTEM_DIRS) for `abs`'s drive or file system. */
 function systemDirsFor(abs: string, platform: NodeJS.Platform): string[] {
@@ -530,16 +616,15 @@ export function isWithinDir(parent: string, child: string, platform: NodeJS.Plat
 const within = isWithinDir
 
 /**
- * True for a folder the card may offer as an extra directory (addDirectories): absolute, not a root, not UNC or a
- * device path, not touching a protected folder (MatchOptions.deniedDirs, OrgAI's data folder) in either direction,
- * not home or a folder containing it, not a credential / config / PATH folder under home (HOME_CONFIG_DIRS) nor a
- * folder inside or containing one, not a system or PATH folder (WIN32_SYSTEM_DIRS / POSIX_SYSTEM_DIRS) nor a folder
- * inside or containing one, not under a `Documents/PowerShell` profile folder, and not a folder containing the project
- * (opts.cwd). Lexical (case folded on win32 and darwin): callers that grant re-check it on the real path. Used for every
- * offer, suggestion and grant of a folder and, through allowedDirectories.ts allowedDirectoryRisk, for saved allowed and
- * reference folders.
+ * The rule for folders the user saved by hand (Settings, `orgai permissions folders add`) and for clone destinations,
+ * exactly as it was before folder offers (folder offer review N4: the store must not silently delete a folder the user
+ * typed in, such as `~/Documents` or a reference folder there). Absolute, not a root, not UNC or a device path, not
+ * touching a protected folder (MatchOptions.deniedDirs, OrgAI's data folder) in either direction, not home or a folder
+ * containing it, not inside a credential / config folder under home (SAVED_HOME_CONFIG_DIRS), not a folder containing
+ * the project (opts.cwd) and not touching a reference folder (opts.readOnlyDirs) in either direction. Lexical (case
+ * folded on win32 and darwin). Used through allowedDirectories.ts allowedDirectoryRisk; never for a card.
  */
-export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): boolean {
+export function isSafeSavedDirectory(dir: string, opts: SuggestOptions = {}): boolean {
   const platform = opts.platform ?? process.platform
   const p = platform === 'win32' ? win32 : posix
   if (typeof dir !== 'string' || !dir || dir.includes('\0') || /^[\\/]{2}/.test(dir) || !p.isAbsolute(dir)) return false
@@ -549,19 +634,64 @@ export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): bo
   for (const d of opts.deniedDirs ?? []) {
     if (typeof d === 'string' && p.isAbsolute(d) && (within(d, abs, platform) || within(abs, d, platform))) return false
   }
+  const home = opts.home ?? homedir()
+  if (home && p.isAbsolute(home)) {
+    if (within(abs, home, platform)) return false
+    if (SAVED_HOME_CONFIG_DIRS.some((c) => within(p.join(home, c), abs, platform))) return false
+  }
+  if (opts.cwd && p.isAbsolute(opts.cwd) && within(abs, opts.cwd, platform)) return false
+  for (const r of opts.readOnlyDirs ?? []) {
+    if (typeof r === 'string' && p.isAbsolute(r) && (within(r, abs, platform) || within(abs, r, platform))) return false
+  }
+  return true
+}
+
+/**
+ * True for a folder a permission card may offer, show or grant as an extra directory (addDirectories, folder offers,
+ * the folder a card answer saves). Everything isSafeSavedDirectory refuses, and also (folder offer reviews H1 / M3 /
+ * N1-N3 / N6):
+ * - a control, zero-width, bidi or other hidden character (sanitize.ts hiddenCharIn), so no such name reaches a card;
+ * - on win32 a segment ending in a dot or a space, or holding `~` and a digit (an 8.3 short name): another spelling of
+ *   some folder, which the lexical rules below could not judge;
+ * - a system or PATH folder (WIN32_SYSTEM_DIRS / POSIX_SYSTEM_DIRS) inside or containing;
+ * - a home config / credential / autorun folder (HOME_CONFIG_DIRS) inside or containing;
+ * - a folder at or inside any `Documents/PowerShell` or `Documents/WindowsPowerShell`;
+ * - a direct child of home named `OneDrive` or `OneDrive - <org>`, or its `Documents` (they contain $PROFILE);
+ * - at or above a real Documents folder (opts.documentsDirs ?? knownDocumentsDirs()), or at or inside its `PowerShell`
+ *   / `WindowsPowerShell`;
+ * - inside or containing any PATH entry (opts.pathEntries ?? process.env.PATH at check time, case folded on win32);
+ * - inside a dot-folder directly under home (`~/.oh-my-zsh`, `~/.m2`, `~/.vim` ...: their files run later).
+ * Lexical apart from reading PATH: callers that grant use allowedDirectories.ts isGrantableDirectory, which adds the real
+ * spelling, the canonical path and a file-system backstop.
+ */
+export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): boolean {
+  const platform = opts.platform ?? process.platform
+  const p = platform === 'win32' ? win32 : posix
+  if (typeof dir !== 'string' || !dir || hiddenCharIn(dir) !== null) return false
+  if (!isSafeSavedDirectory(dir, opts)) return false
+  const abs = p.resolve(dir)
+  if (platform === 'win32' && (win32AliasSegment(dir) || win32AliasSegment(abs))) return false
   if (systemDirsFor(abs, platform).some((s) => within(s, abs, platform) || within(abs, s, platform))) return false
   if (POWERSHELL_PROFILE_SEGMENTS.test(abs)) return false
   const home = opts.home ?? homedir()
   if (home && p.isAbsolute(home)) {
-    if (within(abs, home, platform)) return false
     // Inside a config folder, or containing one (review H1).
     if (HOME_CONFIG_DIRS.some((c) => within(p.join(home, c), abs, platform) || within(abs, p.join(home, c), platform))) return false
+    const segs = homeSegments(home, abs, platform)
+    if (segs && segs.length > 0) {
+      // Any dot-folder directly under home, and everything inside it (review N3).
+      if (segs[0].startsWith('.')) return false
+      // OneDrive's Documents holds $PROFILE when Documents is redirected there (review N2): not at or above it.
+      if (ONEDRIVE_FOLDER.test(segs[0]) && (segs.length === 1 || (segs.length === 2 && segs[1].toLowerCase() === 'documents'))) return false
+    }
   }
-  if (opts.cwd && p.isAbsolute(opts.cwd) && within(abs, opts.cwd, platform)) return false
-  // A reference folder, a folder inside one or a folder containing one is never made writable.
-  for (const r of opts.readOnlyDirs ?? []) {
-    if (typeof r === 'string' && p.isAbsolute(r) && (within(r, abs, platform) || within(abs, r, platform))) return false
+  for (const d of opts.documentsDirs ?? documentsDirsKnown) {
+    if (typeof d !== 'string' || !p.isAbsolute(d)) continue
+    if (platform === 'win32' && !/^[a-zA-Z]:[\\/]/.test(d)) continue
+    if (within(abs, d, platform)) return false
+    if (['PowerShell', 'WindowsPowerShell'].some((s) => within(p.join(d, s), abs, platform))) return false
   }
+  if (pathEntriesFor(platform, opts.pathEntries).some((e) => within(e, abs, platform) || within(abs, e, platform))) return false
   return true
 }
 
@@ -601,14 +731,16 @@ const FILE_LIKE = /\.[A-Za-z0-9]{1,8}$/
  * an absolute pattern) and a Grep's `path` (its folder when the last segment looks like a file name) ('read'); a shell
  * command's leading `cd <dir>` target, else opts.effectiveCwd ('edit': a command can write). Relative paths resolve
  * against opts.effectiveCwd ?? opts.cwd only when that is absolute. Null when there is no concrete target, or for a UNC,
- * device, drive-relative or NUL-bearing path. Pure and lexical (RunManager re-checks real paths before granting).
+ * device, drive-relative path or one holding a control or hidden character (review N6). Pure and lexical (RunManager
+ * re-checks real paths before granting).
  */
 export function permissionTargetOf(toolName: string, input: unknown, opts: MatchOptions = {}): { dir: string; access: 'read' | 'edit' } | null {
   const platform = opts.platform ?? process.platform
   const p = platform === 'win32' ? win32 : posix
   const base = opts.effectiveCwd ?? opts.cwd
   const absolute = (raw: unknown): string | null => {
-    if (typeof raw !== 'string' || !raw || raw.includes('\0') || /^[\\/]{2}/.test(raw)) return null
+    // Review N6: a control, zero-width, bidi or other hidden character never reaches a card or a terminal confirm line.
+    if (typeof raw !== 'string' || !raw || hiddenCharIn(raw) !== null || /^[\\/]{2}/.test(raw)) return null
     if (platform === 'win32' && (/^[a-zA-Z]:(?![\\/])/.test(raw) || raw.replace(/^[a-zA-Z]:(?=[\\/])/, '').includes(':'))) return null
     if (platform !== 'win32' && raw.includes(':')) return null
     if (p.isAbsolute(raw)) {
