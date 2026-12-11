@@ -995,11 +995,19 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     cancelled, superseded, surfaceRefused; device sign-ins only); `McpDeviceSignInUpdate` on the desktop-only push
     `mcp:deviceSignIn` (`window.orgai.mcp.onDeviceSignIn`); `McpAuthorizeUrlUpdate.device` for `orgai mcp auth`.
     Typecheck and the unit tests below.
-  - Catalog (`src/shared/connectors.ts`): `GITHUB_DEVICE_CLIENT_ID` is empty until the owner registers the app;
-    `githubConnector(clientId)` (pure) then has exactly the token and own-app variants, default `readonly`, so no
-    sign-in is offered anywhere (gallery, CLI, agents' proposals). With a usable id (`isUsableClientId`) the variants
-    `signin-readonly` (X-MCP-Readonly) and `signin-full` come first and `signin-readonly` is the default. Checked by
-    `connectors.test.ts`.
+  - Catalog (`src/shared/connectors.ts`): `GITHUB_DEVICE_CLIENT_ID` is set (2026-12-11) to the public client id of
+    OrgAI's registered GitHub OAuth app (`Ov23liYXrY9NcA78izyr`; no secret exists or may be added), so
+    `signin-readonly` (X-MCP-Readonly) and `signin-full` are listed first and `signin-readonly` is the default in every
+    surface (gallery, CLI, agents' proposals). `githubConnector('')` (pure; empty or unusable id, `isUsableClientId`)
+    still yields only the token and own-app variants with default `readonly`. Checked by `connectors.test.ts`.
+    One live fact: one `curl` POST to `https://github.com/login/device/code` with this client id and scope
+    `repo read:org read:user` on 2026-12-11 returned device_code, user_code (XXXX-XXXX), verification_uri
+    `https://github.com/login/device`, expires_in 899, interval 5. Nothing else was tried live: a full sign-in, GitHub's
+    MCP server accepting the token, and the scopes it needs remain unverified.
+  - Mock never reaches GitHub: with `McpService` `mock` set (ORGAI_MOCK=1) `authorizeDevice` always takes
+    `mockDeviceFlow` (no fetch, no browser), whatever client id the catalog holds and whether or not
+    `ORGAI_MOCK_DEVICE_SIGNIN` is set (unset: one success). `enableMockGitHubDeviceSignIn` is now a no-op (the real id
+    is set). Outside mock mode the stand-in id is still refused (`badClientId`). Checked by `serviceDeviceSignIn.test.ts`.
   - Flow (`src/main/mcp/deviceFlow.ts`, injected fetch, clock and sleep): POST the device code endpoint (client_id,
     scope), check every field (bounded device code and user code, user code only letters, digits and '-', expires_in
     capped at 30 minutes, interval 1 to 60 s, default 5), require verification_uri https on exactly `github.com` (no
@@ -1028,8 +1036,7 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     not run `orgai` (self-control gate); and the device path needs a window sender or an announcing terminal call.
   - CLI: `orgai mcp auth <server>` prints the page and the code from the announcement and waits (timeout 32 minutes);
     Ctrl+C cancels. Checked by `src/cli/commands/mcp/auth.test.ts` (lines only; no host run).
-  - Mock (ORGAI_MOCK=1 only): `ORGAI_MOCK_DEVICE_SIGNIN` puts the sign-in variants in that process's catalog with
-    `MOCK_GITHUB_DEVICE_CLIENT_ID` (refused outside mock mode) and lists the outcomes of successive sign-ins,
+  - Mock (ORGAI_MOCK=1 only): `ORGAI_MOCK_DEVICE_SIGNIN` lists the outcomes of successive sign-ins,
     comma-separated, the last repeating: success, declined, expired, pending (waits for cancel or a newer sign-in),
     disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
     `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.

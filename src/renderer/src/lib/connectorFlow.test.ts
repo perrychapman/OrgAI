@@ -204,8 +204,8 @@ describe('device sign-in flow', () => {
 
   it('finds the verification page (host and path) only for a device sign-in variant in this catalog', () => {
     expect(deviceHostOf({ connectorId: 'github', connectorVariant: 'readonly' })).toBeUndefined()
-    // This bundle's catalogue has no client id, so the sign-in variants are not in it (the mock adds them in main only).
-    expect(deviceHostOf({ connectorId: 'github', connectorVariant: 'signin-readonly' })).toBeUndefined()
+    // The shipped catalogue has the client id, so the sign-in variants are in it.
+    expect(deviceHostOf({ connectorId: 'github', connectorVariant: 'signin-readonly' })).toEqual({ host: 'github.com', path: '/login/device' })
     expect(deviceHostOf({})).toBeUndefined()
     // With a client id the variant carries host and path, and a token variant carries none.
     const gh = githubConnector('Ov23liAbCdEf123')

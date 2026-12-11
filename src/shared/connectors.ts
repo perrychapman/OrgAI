@@ -56,15 +56,15 @@ const GITHUB_SCOPES = ['repo', 'read:org', 'read:user']
 
 /**
  * The public client id of OrgAI's own GitHub OAuth app, used for "Sign in with GitHub" (device sign-in, RFC 8628; no
- * client secret ships). EMPTY until the owner registers the app: while it is empty the sign-in variants are not in the
- * catalog at all (gallery, CLI, agents' connector proposals) and GitHub's default stays the personal access token.
- * Set it to the app's client id (GitHub shows it on the app's settings page; device flow must be enabled there).
+ * client secret ships). A client id is public by design; never add a secret. With an empty id (githubConnector('')) the
+ * sign-in variants would not be in the catalog and the default would be the personal access token.
  */
-export const GITHUB_DEVICE_CLIENT_ID: string = ''
+export const GITHUB_DEVICE_CLIENT_ID: string = 'Ov23liYXrY9NcA78izyr'
 
 /**
- * ORGAI_MOCK=1 only (token-free e2e): a stand-in client id main swaps in through enableMockGitHubDeviceSignIn when
- * ORGAI_MOCK_DEVICE_SIGNIN is set. McpService never sends it anywhere: outside mock mode a sign-in with it is refused.
+ * A stand-in client id for tests (and for enableMockGitHubDeviceSignIn, which is a no-op while the real id is set).
+ * McpService never sends it anywhere: outside mock mode a sign-in with it is refused. A mock run never reaches GitHub
+ * whatever id the catalog holds (McpService.authorizeDevice takes the mock path whenever `mock` is set).
  */
 export const MOCK_GITHUB_DEVICE_CLIENT_ID = 'Ov23mockOrgAIDevice'
 
@@ -1172,7 +1172,8 @@ export const CONNECTORS: readonly ConnectorDef[] = [
 /**
  * ORGAI_MOCK=1 with ORGAI_MOCK_DEVICE_SIGNIN only (main/index.ts calls it at startup; never in a normal launch): give
  * this process's catalog the GitHub sign-in variants with MOCK_GITHUB_DEVICE_CLIENT_ID, so token-free e2e can drive
- * the sign-in UI before OrgAI's app exists. A no-op when a real client id is already set. Returns whether it swapped.
+ * the sign-in UI before OrgAI's app existed. A no-op now that a real client id is set (the mock path in McpService does
+ * not depend on the id). Returns whether it swapped.
  */
 export function enableMockGitHubDeviceSignIn(): boolean {
   if (isUsableClientId(GITHUB_DEVICE_CLIENT_ID)) return false
