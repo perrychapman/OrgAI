@@ -79,7 +79,9 @@ unverified (list what no run confirmed).
   in CI, not locally (owner decision 2026-11-05), for pull requests into `main`, pushes to `main` and manual dispatch
   (a nightly run against `dev` starts only once this workflow is on `main`, and GitHub disables schedules on a public
   repo after 60 days of inactivity). Pushes and pull requests to `dev` run the e2e scripts of the changed area plus a smoke
-  set (`scripts/e2e-select.mjs`, owner decision 2026-11-10); anything unmapped or shared runs the full chain. A push to
+  set (`scripts/e2e-select.mjs`, owner decision 2026-11-10); anything unmapped or shared runs the full chain. On `dev`
+  the e2e step runs on windows-latest only, and the `pack` and `npm` job steps run only when `scripts/ci-jobs.mjs` finds
+  one of their inputs in the same diff (decision 2026-12-10; both always run for `main`, and any doubt runs them). A push to
   `dev` is compared with the last successful push run, so earlier cancelled or red runs are still covered. Pushes that
   change only Markdown or `docs/**` do not run CI (`paths-ignore`). Locally run typecheck, `npm test`, build and the e2e script for the
   area you changed.
