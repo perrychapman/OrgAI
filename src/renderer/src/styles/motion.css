@@ -237,6 +237,21 @@ details.motion-none::details-content {
   animation: motion-grow-x var(--dur-draw) var(--ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 5) * var(--motion-stagger));
 }
+/* A column grows up from its baseline (Columns): same stagger as .motion-draw-grow. */
+@keyframes motion-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+.motion-draw-rise {
+  transform-origin: center bottom;
+  animation: motion-grow-y var(--dur-draw) var(--ease-out) backwards;
+  animation-delay: calc(min(var(--i, 0), 5) * var(--motion-stagger));
+}
+/* Streamed lines (chat tool calls, Live Logs): the same rise at the fade duration. Callers skip a burst of more than six. */
+.motion-enter-fast {
+  animation: motion-rise var(--dur-fade) var(--ease-out) backwards;
+}
 /* Page arrival: the hero rises large, the bands below rise in reading order, at most six stagger steps. */
 .motion-arrive-hero {
   animation: motion-rise-lg var(--dur-slow) var(--ease-out) backwards;
@@ -310,6 +325,31 @@ details.motion-none::details-content {
 .motion-breathe {
   animation: motion-breathe-soft var(--dur-pulse) var(--ease-in-out) infinite;
 }
+/* Signal: a 5 px working dot with a 6 px glow travels a working line, one trip per --dur-signal, linear. Put it inside a
+   positioned line; set --travel to the line length less the dot (default 20px). Rests at the line's start. */
+@keyframes motion-signal-travel {
+  from {
+    transform: translateY(-3px);
+  }
+  to {
+    transform: translateY(var(--travel, 20px));
+  }
+}
+.motion-signal {
+  --travel: 20px;
+  position: absolute;
+  left: 50%;
+  top: 0;
+  z-index: 1;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  border-radius: 50%;
+  background: var(--working);
+  box-shadow: 0 0 6px var(--working);
+  pointer-events: none;
+  animation: motion-signal-travel var(--dur-signal) linear infinite;
+}
 /* A reporting line that carries work right now: dashes flow toward the child. Static lines use --border-strong. */
 .motion-flow-v,
 .motion-flow-h {
@@ -347,20 +387,120 @@ details.motion-none::details-content {
   animation-delay: calc(min(var(--i, 0), 5) * var(--motion-stagger));
 }
 
+/* ---------- Direct-feedback recipes (hover and drag; the drag itself is never animated) ---------- */
+
+/* Selector and disclosure chevrons: set data-open on the icon. 90 deg for a disclosure, the -flip variant 180 deg. */
+.motion-chevron {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.motion-chevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+.motion-chevron-flip {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.motion-chevron-flip[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+/* Resizer grip: the handle element is the hit area (the caller sets size, cursor and touch-action). The 4 px bar grows
+   from 36 to 72 px by scaleY and a 1 px accent line scales in on hover, keyboard focus and while dragging
+   (data-active='true'); colour fades in --dur-fast. Hover feedback only: the drag follows the pointer directly. */
+.motion-grip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.motion-grip::after {
+  content: '';
+  width: 4px;
+  height: 72px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transform: scaleY(0.5);
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) linear;
+}
+.motion-grip::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--accent-hover);
+  transform: scaleY(0);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.motion-grip:is(:hover, :focus-visible, [data-active='true'])::after {
+  transform: scaleY(1);
+  background: var(--accent-hover);
+}
+.motion-grip:is(:hover, [data-active='true'])::before {
+  transform: scaleY(1);
+}
+
+/* Drag to reorder (sidebar projects). Rows carry .motion-reorder-item; the caller sets --reorder-shift (a row height,
+   in px) on neighbours that make way and --drag-y (pointer offset) plus data-dragging='true' on the dragged row.
+   Neighbours slide in --dur-base; the dragged row follows the pointer with no transition, lifts to scale(1.02) and its
+   shadow fades in on a pseudo-element (opacity only). The drop line scales in from its start. */
+.motion-reorder-item {
+  position: relative;
+  isolation: isolate;
+  transform: translateY(var(--reorder-shift, 0px));
+  transition: transform var(--dur-base) var(--ease-in-out);
+}
+.motion-reorder-item::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--surface-2);
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.motion-reorder-item[data-dragging='true'] {
+  z-index: 2;
+  transform: translateY(var(--drag-y, 0px)) scale(calc(1 + (1 - var(--motion-scale-from)) * 0.5));
+  transition: none;
+}
+.motion-reorder-item[data-dragging='true']::before {
+  opacity: 1;
+}
+.motion-reorder-line {
+  display: block;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-hover);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.motion-reorder-line[data-visible='true'] {
+  transform: scaleX(1);
+}
+
 /* Pause motion on the surface stops every loop at its resting frame. */
-[data-motion-paused] :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen),
+[data-motion-paused] :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen, .motion-signal),
 [data-motion-paused] .motion-pulse::after,
-[data-motion-paused].motion-pulse::after {
+[data-motion-paused].motion-pulse::after,
+[data-motion-paused].motion-signal {
   animation: none;
 }
 /* Reduced motion: loops do not run even once (global.css would otherwise play one 0.01 ms iteration). */
 @media (prefers-reduced-motion: reduce) {
-  :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen),
+  :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen, .motion-signal),
   .motion-pulse::after {
     animation: none !important;
   }
 }
-:root[data-reduce-motion='on'] :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen),
+:root[data-reduce-motion='on'] :is(.motion-pulse, .motion-breathe, .motion-flow-v, .motion-flow-h, .motion-sheen, .motion-signal),
 :root[data-reduce-motion='on'] .motion-pulse::after {
   animation: none !important;
 }
