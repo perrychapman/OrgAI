@@ -910,47 +910,73 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     expect(q.setModel).not.toHaveBeenCalled()
   })
 
-  it('setEffort (F5 A2) moves the idle root through applyFlagSettings once, sends nothing, and later builds carry it', async () => {
-    // A fixed project: a report role without an effort runs on its definition alone.
-    const { ctx, session } = start([], {}, { staffing: 'fixed' })
-    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
-    const q = sdk.queries[0]!
-    expect(q.options.effort).toBeUndefined()
-    expect(q.options.agents.engineer.effort).toBeUndefined()
+  type EffortInternals = {
+    buildOptions(): Promise<{ effort?: string; agents?: Record<string, { effort?: string }> }>
+    onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number }
+    sessionRules: Set<string>
+  }
+  const idleAfterTurn = async (session: ClaudeSession, q: Fake) => {
     q.emit(init)
     q.emit(result)
     await vi.waitFor(() => expect(session.settlement()).toMatchObject({ rootIdle: true, quiescent: true }))
-    const before = session.settlement()
-    const inputs = q.inputs.length
+  }
+
+  it('setEffort (F5 A2, review M1) rebuilds the idle query once: same session resumed, Options.effort, explicit report efforts, nothing sent', async () => {
+    // A fixed project with no root effort: the engineer's definition starts with no effort (it would inherit the session's).
+    const { ctx, session } = start([], {}, { staffing: 'fixed' })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    expect(q1.options.effort).toBeUndefined()
+    expect(q1.options.agents.engineer.effort).toBeUndefined()
+    await idleAfterTurn(session, q1)
+    const inputs = q1.inputs.length
     const transcriptCount = ctx.events.filter((e) => e.type === 'transcript').length
-    const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
-    once.grant('root', 'Bash', 'fp')
+    const internals = session as unknown as EffortInternals
+    internals.onceAllowances.grant('root', 'Bash', 'fp')
+    internals.sessionRules.add('WebFetch(domain:example.com)')
     await session.setEffort('max')
-    expect(q.applyFlagSettings).toHaveBeenCalledTimes(1)
-    expect(q.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' })
-    expect(sdk.queries).toHaveLength(1)
-    expect(q.inputs).toHaveLength(inputs)
-    expect(q.setModel).not.toHaveBeenCalled()
-    expect(session.settlement()).toEqual(before)
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    const q2 = sdk.queries[1]!
+    // Exactly one rebuild, resuming the same session with the new root effort.
+    expect(q2.options.resume).toBe('sess-1')
+    expect(q2.options.effort).toBe('max')
+    expect(q2.options.agent).toBe(q1.options.agent)
+    // Every report definition carries an explicit effort; the fixed engineer without one gets the SDK default (L4).
+    for (const [slug, def] of Object.entries(q2.options.agents as Record<string, { effort?: string }>)) {
+      if (slug === q2.options.agent) continue
+      expect(def.effort, slug).toBeDefined()
+    }
+    expect(q2.options.agents.engineer.effort).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    // No flag settings layer, no model change, nothing sent: the old query only had its input closed.
+    expect(q1.applyFlagSettings).not.toHaveBeenCalled()
+    expect(q2.applyFlagSettings).not.toHaveBeenCalled()
+    expect(q1.setModel).not.toHaveBeenCalled()
+    expect(q1.inputClosed).toBe(true)
+    expect(q1.inputs).toHaveLength(inputs)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(q2.inputs).toHaveLength(0)
     expect(ctx.events.filter((e) => e.type === 'transcript')).toHaveLength(transcriptCount)
     expect(ctx.events.some((e) => e.type === 'run.effort')).toBe(false)
-    // Effort is not a model change: an allow-once answer stays; the chart's root role is RunManager's to write.
-    expect(once.size).toBe(1)
+    expect(sdk.queries).toHaveLength(2)
+    // Kept across the rebuild: the hook's session rules and an allow-once answer; the chart's root role is RunManager's.
+    expect(internals.sessionRules.has('WebFetch(domain:example.com)')).toBe(true)
+    expect(internals.onceAllowances.size).toBe(1)
     expect(ctx.roles.find((r) => r.reportsTo === null)?.effort).toBeUndefined()
-    // A later build (restart, resume) passes it as Options.effort, and the definitions are built against it.
-    const built = await (session as unknown as { buildOptions(): Promise<{ effort?: string; agents?: Record<string, { effort?: string }> }> }).buildOptions()
-    expect(built.effort).toBe('max')
-    expect(built.agents?.engineer?.effort).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
-    // The SDK refuses: the error reaches the caller, the earlier change stays.
-    q.applyFlagSettings.mockRejectedValueOnce(new Error('settings refused'))
-    await expect(session.setEffort('low')).rejects.toThrow('settings refused')
-    expect((await (session as unknown as { buildOptions(): Promise<{ effort?: string }> }).buildOptions()).effort).toBe('max')
-    await session.stop()
+    // The rebuilt query has not started a turn (no init): a second change waits for the next turn, with no rebuild.
     await expect(session.setEffort('low')).rejects.toThrow('not live')
-    expect(q.applyFlagSettings).toHaveBeenCalledTimes(2)
+    expect(sdk.queries).toHaveLength(2)
+    // After its first turn it can change again; later builds keep the live level.
+    await idleAfterTurn(session, q2)
+    await session.setEffort('low')
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'low' })
+    expect((await internals.buildOptions()).effort).toBe('low')
+    await session.stop()
+    await expect(session.setEffort('high')).rejects.toThrow('not live')
+    expect(sdk.queries).toHaveLength(3)
   })
 
-  it('setEffort refuses before init, a busy root, pending cards, a live report and a bridged child without an SDK call', async () => {
+  it('setEffort refuses before init, a busy root, pending cards, a live report and a bridged child without a rebuild', async () => {
     let pending = 0
     const { ctx, session } = start([], { pendingInteractions: () => pending })
     await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
@@ -969,13 +995,104 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.id === 'a-1' && e.agent.state !== 'done')).toBe(true))
     expect(session.settlement().rootIdle).toBe(true)
     await expect(session.setEffort('high')).rejects.toThrow('idle')
+    await expect(session.setEffort('bogus' as Effort)).rejects.toThrow('does not take')
     expect(q.applyFlagSettings).not.toHaveBeenCalled()
-    expect((await (session as unknown as { buildOptions(): Promise<{ effort?: string }> }).buildOptions()).effort).toBeUndefined()
+    expect(q.inputClosed).toBe(false)
+    expect(sdk.queries).toHaveLength(1)
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
 
     const child = start([], { bridgedChild: { agentId: 'b1', parentAgentId: ROOT_AGENT_ID, roleId: 'r-eng' } }).session
     await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    const cq = sdk.queries[1]!
+    await idleAfterTurn(child, cq)
     await expect(child.setEffort('high')).rejects.toThrow('Only the run root')
-    expect(sdk.queries[1]!.applyFlagSettings).not.toHaveBeenCalled()
+    expect(cq.inputClosed).toBe(false)
+    expect(sdk.queries).toHaveLength(2)
+  })
+
+  it('a failing rebuild (options cannot be built) changes nothing and throws; the old query keeps running', async () => {
+    const { session } = start([])
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    await idleAfterTurn(session, q1)
+    const before = session.settlement()
+    // No Claude runtime any more: buildOptions throws before anything is built.
+    vi.stubEnv('ORGAI_CLAUDE_PATH', join(tmpdir(), 'orgai-definitely-not-claude'))
+    try {
+      await expect(session.setEffort('max')).rejects.toThrow('could not be prepared with the new effort')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(sdk.queries).toHaveLength(1)
+    expect(q1.inputClosed).toBe(false)
+    expect(q1.applyFlagSettings).not.toHaveBeenCalled()
+    expect(session.settlement()).toEqual(before)
+    // The effort did not move: the next build has none, and a later change works.
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
+    await session.setEffort('max')
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    expect(sdk.queries[1]!.options.effort).toBe('max')
+  })
+
+  it('a change that lands while the rebuild is being prepared (a card opens) abandons it with nothing changed', async () => {
+    let pending = 0
+    let gate: Promise<void> | undefined
+    const { session } = start([], {
+      pendingInteractions: () => pending,
+      resolvedMcpServers: async () => {
+        if (gate) await gate
+        return []
+      }
+    })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    await idleAfterTurn(session, q1)
+    const before = session.settlement()
+    let release!: () => void
+    gate = new Promise((r) => (release = r))
+    const change = session.setEffort('high')
+    // While the options are built the session counts as restarting.
+    await vi.waitFor(() => expect(session.settlement().quiescent).toBe(false))
+    pending = 1
+    release()
+    await expect(change).rejects.toThrow('decision cards')
+    gate = undefined
+    pending = 0
+    expect(sdk.queries).toHaveLength(1)
+    expect(q1.inputClosed).toBe(false)
+    expect(session.settlement()).toEqual(before)
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
+  })
+
+  it("a card's session folder grant reaches the rebuilt query again (additionalDirectories); a removed folder does not", async () => {
+    const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-dir-')))
+    const gone = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-gone-')))
+    let revoked: string[] = []
+    try {
+      const { session } = start([], { revokedDirectories: () => revoked })
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      const q1 = sdk.queries[0]!
+      expect(q1.options.additionalDirectories ?? []).not.toContain(outside)
+      await idleAfterTurn(session, q1)
+      type Scoped = {
+        suggestOptions(t: string): unknown
+        allowWithScope(d: unknown, s: unknown[], i: Record<string, unknown>, t: string, o: unknown): { updatedPermissions?: { type: string; directories?: string[] }[] }
+      }
+      const s = session as unknown as Scoped
+      for (const dir of [outside, gone]) {
+        const out = s.allowWithScope({ behavior: 'allow', scope: 'session' }, [{ type: 'addDirectories', directories: [dir], destination: 'session' }], {}, 'Read', s.suggestOptions('Read'))
+        expect(out.updatedPermissions).toContainEqual(expect.objectContaining({ type: 'addDirectories', directories: [dir] }))
+      }
+      revoked = [gone]
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const dirs = sdk.queries[1]!.options.additionalDirectories as string[]
+      expect(dirs).toContain(outside)
+      expect(dirs).not.toContain(gone)
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+      rmSync(gone, { recursive: true, force: true })
+    }
   })
   const preToolUse = (q: Fake) => q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>
   const call = (tool: string, agent?: { id: string; type: string }) => ({
@@ -3157,25 +3274,42 @@ describe('run staffing at spawn (orchestration-efficiency 4.3)', () => {
     expect(control.q.options.agents.reviewer.effort).toBeUndefined()
     const unchanged = await spawnAll(control, 'c')
     expect(unchanged).toEqual({ reviewer: undefined, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
-    const changed = await live()
-    await changed.sess.setEffort('max')
-    expect(changed.q.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' })
-    // After the change the reviewer carries the default it ran at before (never 'max'); the others are exactly as before.
+    /** setEffort rebuilds the query: the spawns that follow run under the rebuilt query's definitions. */
+    const change = async (made: Awaited<ReturnType<typeof live>>, effort: Effort) => {
+      const had = sdk.queries.length
+      await made.sess.setEffort(effort)
+      await vi.waitFor(() => expect(sdk.queries.length).toBe(had + 1))
+      const q = sdk.queries[sdk.queries.length - 1]!
+      expect(q.options).toMatchObject({ resume: 'sess-1', effort })
+      expect(made.q.applyFlagSettings).not.toHaveBeenCalled()
+      return { ...made, q }
+    }
+    const changed = await change(await live(), 'max')
+    // Every report definition pins its effort; the fixed reviewer without one carries the default (L4), never 'max'.
+    expect({ reviewer: changed.q.options.agents.reviewer.effort, helper: changed.q.options.agents.helper.effort, engineer: changed.q.options.agents.engineer.effort }).toEqual({
+      reviewer: CLAUDE_SDK_DEFAULT_EFFORT,
+      helper: CLAUDE_SDK_DEFAULT_EFFORT,
+      engineer: 'high'
+    })
+    // After the change the reviewer runs at the default it ran at before; the others are exactly as before.
     expect(await spawnAll(changed, 'x')).toEqual({ ...unchanged, reviewer: CLAUDE_SDK_DEFAULT_EFFORT })
     expect(await rowEffort(changed, 'x-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
     expect(await rowEffort(changed, 'x-helper', 'helper')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
     expect(await rowEffort(changed, 'x-engineer', 'engineer')).toBe('high')
-    // A rebuilt query (restart, resume) agrees: Options.effort is the new level, the definitions pin the reports'.
+    // A later build (restart, resume) agrees: Options.effort is the new level, the definitions pin the reports'.
     const rebuilt = await (changed.s as unknown as { buildOptions(): Promise<{ effort?: string; agents: Record<string, { effort?: string }> }> }).buildOptions()
     expect(rebuilt.effort).toBe('max')
     expect({ reviewer: rebuilt.agents.reviewer!.effort, helper: rebuilt.agents.helper!.effort, engineer: rebuilt.agents.engineer!.effort }).toEqual({ reviewer: CLAUDE_SDK_DEFAULT_EFFORT, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
+    // Staffing still decides an automatic report: a plan pick on the helper is written as before the change.
+    const picked = await changed.sent('x-pick', { subagent_type: 'helper', name: 'helper-pick', effort: 'low' })
+    expect(picked.effort).toBe('low')
 
-    // A root effort at start: every definition already pins its effort, so a change rewrites nothing.
+    // A root effort at start: every definition already pins its effort, so the rebuilt definitions are the same.
     const pinnedControl = await live('low')
     expect(pinnedControl.q.options.effort).toBe('low')
     const pinned = await spawnAll(pinnedControl, 'p')
-    const pinnedChanged = await live('low')
-    await pinnedChanged.sess.setEffort('max')
+    const pinnedChanged = await change(await live('low'), 'max')
+    for (const slug of slugs) expect(pinnedChanged.q.options.agents[slug].effort, slug).toBe(pinnedControl.q.options.agents[slug].effort)
     expect(await spawnAll(pinnedChanged, 'y')).toEqual(pinned)
     expect(await rowEffort(pinnedChanged, 'y-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
   })

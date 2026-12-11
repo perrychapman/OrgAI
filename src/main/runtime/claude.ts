@@ -65,7 +65,7 @@ import { StaffingBook } from './staffingBook'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
-import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget } from './claudeLiveFolders'
+import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget, unrevokedDirs } from './claudeLiveFolders'
 import { isGrantableDirectory, revokedFolderOf } from './allowedDirectories'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { hiddenCharIn } from '../capabilities/sanitize'
@@ -1620,21 +1620,24 @@ export class ClaudeSession implements RuntimeSession {
   /** A live model switch (switchModel): the root's model and tier now; the chart's other fields stay live. */
   private switchedRoot?: { model: string; tier?: ModelTier }
   /**
-   * A live effort change (setEffort, F5 A2): the root's effort now. The `root` getter carries it, so every later
-   * buildOptions (restart, resume) passes it as Options.effort and builds the agent definitions against it.
+   * A live effort change (setEffort, F5 A2): the root's effort now, set once the rebuilt query is committed. The `root`
+   * getter carries it, so that query and every later buildOptions (restart, resume, a failed start's retry) pass it as
+   * Options.effort and build the agent definitions against it.
    */
   private liveEffort?: Effort
   /**
    * The root effort the running query was built with (its Options.effort, and the `session` its agent definitions were
    * built against; buildOptions -> rosterQueryStarted). Undefined = no query built yet (staffSpawn then reads the root).
+   * Between setEffort's commit and the rebuilt query's start the old query still runs with its own definitions.
    */
   private queryBuilt?: { effort: Effort | undefined }
   /**
-   * The effort setEffort moved the running query to through Query.applyFlagSettings (cleared when a new query starts:
-   * that one is built with it). While set, a report whose definition carries no effort could inherit it, so staffSpawn
-   * writes the default on such a spawn (see staffSpawn).
+   * Folders a Claude permission card's session or project allow sent to the CLI as an addDirectories update
+   * (allowWithScope). The CLI holds them only in the running query's session state, which a resumed query is not known
+   * to keep (unverified), so every later build adds them to Options.additionalDirectories again (carriedCardDirs: still
+   * grantable, never a revoked one). Session state only: a continuation starts without them.
    */
-  private queryLiveEffort?: Effort
+  private cardDirs: string[] = []
   /**
    * Required-delegation obligations as the run started (role id -> required report ids). An org change never moves them
    * (RunManager defers what would break one; a new or changed role's requiredReports count from the next run).
@@ -2243,36 +2246,87 @@ export class ClaudeSession implements RuntimeSession {
 
   /**
    * Live root effort change (RuntimeSession.setEffort, F5 A2; RunManager.setEffort is the only caller). Same safe boundary
-   * as switchModel. The running query gets it through Query.applyFlagSettings({ effortLevel }) (SDK 0.3.339 sdk.d.ts:
-   * the flag settings layer, session-scoped, streaming input only, "an effortLevel that moves the session to a different
-   * level"; a rejection applies nothing). Nothing is sent and no turn starts. Every later query (restart, resume) is built
-   * with it as Options.effort (the `root` getter carries liveEffort). Reports: a definition with an effort keeps it; one
-   * without (it would inherit the session's) gets the default written at spawn while this query runs (staffSpawn), and
-   * buildAgents writes the same default on a rebuild. Grants and allow-once answers stay (the model did not change).
+   * as switchModel, checked before anything changes and again after the options are built. Applied by REBUILDING the
+   * query at the idle boundary (review M1): the same session is resumed with Options.effort = `effort`, through the
+   * restart path config and MCP changes use (nextQuery, swapInput, run() starts it once the old query has ended). No
+   * flag settings layer is involved (Query.applyFlagSettings is never called): whether a flag-layer effortLevel reaches a
+   * report resumed through SendMessage, or overrides an AgentDefinition.effort, is undocumented. buildAgents writes an
+   * explicit effort into every report definition whenever the session has one (reportEffort / definitionEffort), so a
+   * report spawned or resumed in the rebuilt query runs at its own definition's effort, never the root's.
+   * Nothing is sent and no turn starts (the rebuilt query reads only what is queued: nothing, at a quiescent boundary);
+   * the conversation is the resumed session; the budget is what is left (restartBudget, as every restart). What a
+   * restart keeps: the hook-side session rules (sessionRules), allow-once answers (onceAllowances), folders granted for
+   * the session through RunManager (ctx.allowedDirectories) and through a card's addDirectories (cardDirs), and a card's
+   * accept-edits grant (ctx.project follows it). Refusals and a failed build throw with nothing changed; a rebuilt query
+   * that then fails to start is retried and, failing again, pauses the run like any restart (recoverRestart,
+   * endPausedAfterRestart, worded as the user's change in OrgAI so it never auto-resumes into a turn nobody asked for).
    */
   async setEffort(effort: Effort): Promise<void> {
     if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
     if (!effortOptionsFor('claude').includes(effort)) throw new Error('This provider does not take that effort.')
-    if (this.ending || this.abort.signal.aborted || !this.queryInitSeen) throw new Error('This session is not live; continue the run before changing the effort.')
-    const state = this.settlement()
-    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')) {
-      throw new Error('Change the effort when the agents are idle and all decision cards are answered.')
-    }
+    const refusal = this.effortRefusal()
+    if (refusal) throw new Error(refusal)
+    const budget = this.restartBudget()
+    if (budget === null) throw new Error('This run has used its budget, so the session cannot be resumed with a new effort.')
     const q = this.q
-    const previous = this.queryLiveEffort
-    // Set before the call: a spawn decided while it is in flight must not inherit the new level either.
-    this.queryLiveEffort = effort
-    try {
-      await q.applyFlagSettings({ effortLevel: effort })
-    } catch (e) {
-      if (this.q === q) this.queryLiveEffort = previous
-      throw e
+    const sessionId = this.sessionId!
+    // buildOptions re-reads these for the query it builds; an abandoned build must leave the running query's values.
+    const reads = { cliReads: this.cliReads, cliSettingsLoaded: this.cliSettingsLoaded }
+    const abandon = (): void => {
+      this.restarting = false
+      this.cliReads = reads.cliReads
+      this.cliSettingsLoaded = reads.cliSettingsLoaded
+      // An MCP or config change that arrived while this build ran stood down for it (restarting): let it check again.
+      if (this.restartDue() && !this.ending && !this.abort.signal.aborted && !this.rootBusy()) this.scheduleMcpRestart()
     }
-    if (this.q !== q || this.ending || this.abort.signal.aborted) {
-      if (this.q === q) this.queryLiveEffort = previous
-      throw new Error('The session restarted while the effort was changing; try again.')
+    // A restart is under way from here: MCP restarts, permission mode changes and a second change stand down.
+    this.restarting = true
+    let built: Options
+    try {
+      built = await this.buildOptions(sessionId, { maxBudgetUsd: budget, effort })
+    } catch (e) {
+      abandon()
+      throw new Error(`The session could not be prepared with the new effort: ${redactSecrets((e as Error)?.message ?? String(e), this.secrets)}`)
+    }
+    this.restarting = false
+    // Something may have started meanwhile (a user message, a nudge, a report, a card, another restart).
+    const late = this.q !== q ? 'The session restarted while the effort was changing; try again.' : this.effortRefusal()
+    if (late) {
+      abandon()
+      throw new Error(late)
     }
     this.liveEffort = effort
+    // A start that fails is the user's own change in OrgAI: the pause waits for them (endPausedAfterRestart).
+    this.restartForConfig = true
+    this.restartHostOnly = true
+    this.nextQuery = { options: built, servers: [], tools: new Map() }
+    this.log('info', `Resuming the session to apply the ${effort} effort to the orchestrator; nothing is sent to the model.`)
+    this.noteActivity('restart')
+    this.swapInput()
+    this.armRestartClose()
+  }
+
+  /**
+   * Why a live effort change cannot happen now (setEffort, before and after its build), else undefined: the session is
+   * ending, stopped, signed out, at a usage limit or its query has not started (init); the root is mid-turn; anything is
+   * open or pending (settlement().quiescent: a restart under way or due, background tasks, a hand-back, queued input); a
+   * decision card is open; a report is still working; or a permission mode change is in flight.
+   */
+  private effortRefusal(): string | undefined {
+    if (this.ending || this.abort.signal.aborted || this.authFailed || this.limited || !this.queryInitSeen || !this.sessionId || !this.q) {
+      return 'This session is not live; continue the run before changing the effort.'
+    }
+    const state = this.settlement()
+    if (
+      !state.rootIdle ||
+      !state.quiescent ||
+      this.pendingMode !== undefined ||
+      this.ctx.pendingInteractions() > 0 ||
+      [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')
+    ) {
+      return 'Change the effort when the agents are idle and all decision cards are answered.'
+    }
+    return undefined
   }
 
   /**
@@ -3332,8 +3386,8 @@ export class ClaudeSession implements RuntimeSession {
    * - `effort`: an automatic role always runs at an explicit effort, never one the CLI chose (its per-model default or a
    *   project `effortLevel`): the resolved effort, else CLAUDE_SDK_DEFAULT_EFFORT (resolveStaffing already returns the
    *   cap when the role's effort ceiling is below it), written unless the definition carries it (reportEffort). A fixed
-   *   role writes none: the definition's effort applies; except after a live setEffort on this query, a definition with
-   *   no effort (it would inherit the root's new one) gets CLAUDE_SDK_DEFAULT_EFFORT written.
+   *   role writes none: the definition's effort applies (a live setEffort rebuilds the query, whose definitions then
+   *   carry an explicit effort, so the root's new level is never inherited).
    * A fixed role, and every role of a project whose staffing is fixed, runs exactly as configured: an alias and an
    * effort on the call are dropped (the caller is told in one sentence), only the plan guard may write `sonnet`.
    * What was sent is kept under `key` for the row (staffingStarted): a written alias as aliasTarget, else the
@@ -3406,20 +3460,15 @@ export class ClaudeSession implements RuntimeSession {
     }
 
     // The effort the running query's definition of `target` carries: built against the root effort that query started
-    // with (queryBuilt), not the root's effort now (a live setEffort changes only the latter).
+    // with (queryBuilt), not the root's effort now. A live setEffort rebuilds the query (F5 A2), so the running query's
+    // Options.effort and its definitions always agree; a definition with no effort exists only in a query with no root
+    // effort, where it runs at the CLI default as it always did.
     const defEffort = definitionEffort(target, this.ctx.project, this.queryBuilt ? this.queryBuilt.effort : sessionEffort(this.root))
     let effort: Effort | undefined
     let runEffort = defEffort
     if (auto) {
       runEffort = resolved.effort ?? CLAUDE_SDK_DEFAULT_EFFORT
       if (runEffort !== defEffort) effort = runEffort
-    } else if (defEffort === undefined && this.queryLiveEffort !== undefined) {
-      // F5 A2: a definition with no effort (a fixed role without one, in a query started with no root effort) inherits the
-      // session's effort (sdk-facts check 8b), which setEffort has moved since. The root's change must not reach a report,
-      // so the spawn carries the default it ran at before (check 8b's baseline, `medium`), the same value buildAgents
-      // writes for such a role whenever the session has an effort (reportEffort), so a restart agrees with it.
-      runEffort = reportEffort(target, this.queryLiveEffort)
-      effort = runEffort
     }
     // An effort the call wrote that equals what runs stays on the call (no rewrite).
     if (effort === undefined && callEffort !== undefined && callEffort === runEffort) effort = callEffort
@@ -3542,6 +3591,23 @@ export class ClaudeSession implements RuntimeSession {
    * the hook then asks for a shell call and gives other tools no rule allow, and canUseTool's card has no suggestions
    * (shell: an allow grants this call only). Never a rejected promise.
    */
+  /**
+   * cardDirs a new query may be given again as Options.additionalDirectories: each still passes isGrantableDirectory
+   * with the run's folder lists now (its own real spelling, offerable, no protected folder) and none is under a folder
+   * the user removed (unrevokedDirs). Fails closed: a list that cannot be read carries none (they ask again).
+   */
+  private carriedCardDirs(): string[] {
+    if (!this.cardDirs.length) return []
+    let opts: MatchOptions
+    try {
+      opts = matchOptionsFor(this.ctx)
+    } catch (e) {
+      this.log('warn', `Could not read the run's folders, so folders allowed on permission cards earlier in this session will ask again: ${(e as Error).message}`)
+      return []
+    }
+    return unrevokedDirs(this.cardDirs, this.ctx).filter((d) => isGrantableDirectory(d, opts))
+  }
+
   private safeMatchOptions(toolName: string): MatchOptions | null {
     try {
       return matchOptionsFor(this.ctx)
@@ -5377,6 +5443,12 @@ export class ClaudeSession implements RuntimeSession {
     this.noteActivity('restart')
     // Close the old query's input: it ends once the CLI exits; anything pushed but unread moves to the next query.
     this.swapInput()
+    this.armRestartClose()
+    return true
+  }
+
+  /** After swapInput for a restart: close the old query if it has not ended on its own within MCP_RESTART_CLOSE_MS. */
+  private armRestartClose(): void {
     const oldQ = this.q
     this.restartCloseTimer = setTimeout(() => {
       this.restartCloseTimer = null
@@ -5388,7 +5460,6 @@ export class ClaudeSession implements RuntimeSession {
         /* already closed */
       }
     }, MCP_RESTART_CLOSE_MS)
-    return true
   }
 
   /**
@@ -5795,8 +5866,9 @@ export class ClaudeSession implements RuntimeSession {
    * `opts.maxBudgetUsd` replaces the project's budget (a restart passes what is left of it, restartBudget()).
    * `opts.plugin` is the skill plugin the query loads (a config restart's rebuilt one; null = none; undefined = the
    * session's current one). Its skills carry the live grants; a skill removed since it was copied is left out.
+   * `opts.effort` is the root effort to build with instead of the root's own (setEffort's rebuild, before it commits).
    */
-  private async buildOptions(resume?: string, opts: { maxBudgetUsd?: number; plugin?: SkillPlugin | null } = {}): Promise<Options> {
+  private async buildOptions(resume?: string, opts: { maxBudgetUsd?: number; plugin?: SkillPlugin | null; effort?: Effort } = {}): Promise<Options> {
     const { project } = this.ctx
     // Read before any await: an org change approved while this build runs counts as not in it (rosterQueryStarted).
     const rosterGen = this.configGen
@@ -5835,7 +5907,7 @@ export class ClaudeSession implements RuntimeSession {
     // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
     this.cliReads = !isSetupLikeRun(this.ctx.run.kind) && cliReadsAllowedForRun(this.ctx.run, this.ctx.project)
     // The root's effort (a live setEffort included): Options.effort below and the definitions' `session` are this one value.
-    const rootEffort = sessionEffort(this.root)
+    const rootEffort = opts.effort ?? sessionEffort(this.root)
     const options: Options = {
       cwd: project.path,
       agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads, session: { effort: rootEffort } }),
@@ -5931,6 +6003,9 @@ export class ClaudeSession implements RuntimeSession {
     // Allowed and reference directories (live: folders granted during the run join the next build, a config restart
     // included). Reference folders are readable here and kept read-only by the PreToolUse reference gate.
     const dirs = claudeAdditionalDirectories(this.ctx)
+    // Folders a card's session or project allow gave the CLI in an earlier query of this session (a restart must not
+    // drop them): still grantable now, never a revoked one.
+    for (const d of this.carriedCardDirs()) if (!dirs.some((x) => pathKey(x) === pathKey(d))) dirs.push(d)
     if (dirs.length) options.additionalDirectories = dirs
     options.pathToClaudeCodeExecutable = executable
     const mcpSecretEnv: Record<string, string> = {}
@@ -5987,8 +6062,7 @@ export class ClaudeSession implements RuntimeSession {
   private rosterQueryStarted(options: Options): void {
     this.queryDirs = new Set((options.additionalDirectories ?? []).filter((d) => typeof d === 'string' && d.length > 0).map((d) => pathKey(d)))
     const built = this.optionRoster.get(options)
-    // A new query carries the root's effort in its own build (Options.effort, definitions): no live change applies to it.
-    this.queryLiveEffort = undefined
+    // The new query carries its root effort in its own build (Options.effort and the definitions built against it).
     this.queryBuilt = built ? { effort: built.effort } : undefined
     if (!built) return
     this.queryRootSlug = built.rootSlug
@@ -6022,6 +6096,11 @@ export class ClaudeSession implements RuntimeSession {
     for (const r of allowRuleStrings(granted)) this.sessionRules.add(r)
     // Shell rules stay in sessionRules (the hook's allow path, kept across a restarted query) and never reach the CLI (H1).
     let updates = toSdkSessionUpdates(granted)
+    // Folders the CLI is given for this session: a restarted query gets them again (cardDirs, carriedCardDirs).
+    for (const u of updates) {
+      if (u.type !== 'addDirectories') continue
+      for (const d of u.directories) if (typeof d === 'string' && d.length > 0 && !this.cardDirs.some((x) => pathKey(x) === pathKey(d))) this.cardDirs.push(d)
+    }
     // A card raised under a wider mode and answered after (or while) the run narrowed to plan or dontAsk must not move
     // the CLI out of it (review M2): the setMode part is dropped, the rules stay. A 'default' run keeps the grant
     // (RunManager raises such a run to acceptEdits when the grant is allowed).
