@@ -58,7 +58,11 @@ Paste this into New run on the OrgAI project, with the streams of the run filled
 ```text
 Build streams <ids and names> of the app redesign in docs/design/app-design-system.
 Follow ORGAI.md in that folder. This design replaces the existing UI for these pages.
+Stop when these streams are on dev with CI green, STATUS.md is updated and the pages that landed have been walked. Start no other stream.
 ```
+
+Keep the last line. `team.json` lets a run continue on its own up to 40 times (`autoContinue`, `maxAutoContinues`), so
+without it the Orchestrator can carry on into the next run's streams.
 
 What the Orchestrator does with it:
 
