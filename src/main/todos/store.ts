@@ -1,6 +1,6 @@
 /**
  * The persistent store of to-do lists (docs/design/todos.md): `<dataDir>/todos.json` holds
- * `{ version: 1, lists: Record<scopeKey, TodoItem[]> }`. Electron-free. Same durability rules as the schedules store:
+ * `{ version: 1, lists: Record<scopeKey, TodoItem[]>, suggestions?: Record<scopeKey, TodoSuggestion[]> }`. Electron-free. Same durability rules as the schedules store:
  *
  * - One write path, `update(fn)`: fn edits a deep-copied draft; the store sanitizes it, copies the current good file to
  *   `todos.json.bak`, then replaces the file durably (temp + fsync + rename).
@@ -11,13 +11,15 @@
  */
 import { join } from 'node:path'
 import { cleanTodoScope, cleanTodoText, todoScopeKey } from '../../shared/todos'
-import { TODOS_MAX_PER_SCOPE, TODO_STARTED_RUNS_MAX } from '../../shared/types'
-import type { TodoItem } from '../../shared/types'
+import { TODOS_MAX_PER_SCOPE, TODO_STARTED_RUNS_MAX, TODO_SUGGESTIONS_MAX_PER_SCOPE } from '../../shared/types'
+import type { TodoItem, TodoOrigin, TodoSuggestion } from '../../shared/types'
 import { nodeVaultFs, writeFileDurable } from '../store/durableFs'
 import type { VaultFs } from '../store/durableFs'
 
 export interface TodoStoreData {
   lists: Record<string, TodoItem[]>
+  /** App redesign F5 A7: agent proposals waiting for the user, by scope key. Optional in the file (older files have none). */
+  suggestions: Record<string, TodoSuggestion[]>
 }
 
 export interface TodoStoreOptions {
@@ -30,6 +32,7 @@ export interface TodoStoreOptions {
 const MAX_FILE_BYTES = 32 * 1024 * 1024
 const FILE_NAME = 'todos.json'
 const ID_RE = /^todo_[0-9a-f]{8,64}$/
+const SUGGESTION_ID_RE = /^tsg_[0-9a-f]{8,64}$/
 const REF_RE = /^[A-Za-z0-9_.:-]{1,128}$/
 const ROLE_MAX = 120
 
@@ -48,6 +51,8 @@ function cleanSource(raw: unknown): TodoItem['source'] | undefined {
   }
   return out
 }
+
+const isOrigin = (v: unknown): v is TodoOrigin => v === 'user' || v === 'agent' || v === 'assistant-draft' || v === 'team-suggestion'
 
 function cleanItem(raw: unknown, key: string): TodoItem | null {
   if (!isRecord(raw)) return null
@@ -74,6 +79,7 @@ function cleanItem(raw: unknown, key: string): TodoItem | null {
   if (raw.status === 'done' && isTime(raw.doneAt)) item.doneAt = raw.doneAt
   const source = cleanSource(raw.source)
   if (source) item.source = source
+  if (isOrigin(raw.origin)) item.origin = raw.origin
   if (Array.isArray(raw.startedRunIds)) {
     const ids = [...new Set(raw.startedRunIds.filter((x): x is string => typeof x === 'string' && REF_RE.test(x)))].slice(0, TODO_STARTED_RUNS_MAX)
     if (ids.length > 0) item.startedRunIds = ids
@@ -81,7 +87,53 @@ function cleanItem(raw: unknown, key: string): TodoItem | null {
   return item
 }
 
-function sanitize(rawLists: unknown): { data: TodoStoreData; dropped: number } {
+function cleanSuggestion(raw: unknown, key: string): TodoSuggestion | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.id !== 'string' || !SUGGESTION_ID_RE.test(raw.id)) return null
+  const scope = cleanTodoScope(raw.scope)
+  if (!scope || todoScopeKey(scope) !== key) return null
+  const text = cleanTodoText({ title: raw.title, detail: raw.detail === undefined ? undefined : raw.detail })
+  if (!text.ok || text.title === undefined) return null
+  if (!isTime(raw.createdAt)) return null
+  const source = cleanSource(raw.source)
+  if (!source) return null
+  const out: TodoSuggestion = { id: raw.id, scope, title: text.title, createdAt: raw.createdAt, source }
+  if (typeof text.detail === 'string') out.detail = text.detail
+  return out
+}
+
+function sanitizeSuggestions(rawSuggestions: unknown, seen: Set<string>): { suggestions: Record<string, TodoSuggestion[]>; dropped: number } {
+  let dropped = 0
+  const suggestions: Record<string, TodoSuggestion[]> = {}
+  if (isRecord(rawSuggestions)) {
+    for (const key of Object.keys(rawSuggestions)) {
+      const rawList = rawSuggestions[key]
+      if (!Array.isArray(rawList)) {
+        dropped++
+        continue
+      }
+      let list: TodoSuggestion[] = []
+      for (const raw of rawList) {
+        const sug = cleanSuggestion(raw, key)
+        if (!sug || seen.has(sug.id)) {
+          dropped++
+          continue
+        }
+        seen.add(sug.id)
+        list.push(sug)
+      }
+      if (list.length > TODO_SUGGESTIONS_MAX_PER_SCOPE) {
+        dropped += list.length - TODO_SUGGESTIONS_MAX_PER_SCOPE
+        const keep = new Set([...list].sort((a, b) => b.createdAt - a.createdAt).slice(0, TODO_SUGGESTIONS_MAX_PER_SCOPE))
+        list = list.filter((x) => keep.has(x))
+      }
+      if (list.length > 0) suggestions[key] = list
+    }
+  }
+  return { suggestions, dropped }
+}
+
+function sanitize(rawLists: unknown, rawSuggestions?: unknown): { data: TodoStoreData; dropped: number } {
   let dropped = 0
   const lists: Record<string, TodoItem[]> = {}
   const seen = new Set<string>()
@@ -110,7 +162,8 @@ function sanitize(rawLists: unknown): { data: TodoStoreData; dropped: number } {
       if (items.length > 0) lists[key] = items
     }
   }
-  return { data: { lists }, dropped }
+  const sug = sanitizeSuggestions(rawSuggestions, new Set())
+  return { data: { lists, suggestions: sug.suggestions }, dropped: dropped + sug.dropped }
 }
 
 type RootRead = { state: 'missing' } | { state: 'unreadable' } | { state: 'ok'; bytes: Buffer; data: TodoStoreData; dropped: number }
@@ -121,7 +174,7 @@ export class TodoStore {
   private readonly dataDir: string
   private readonly fs: VaultFs
   private readonly log: (message: string) => void
-  private data: TodoStoreData = { lists: {} }
+  private data: TodoStoreData = { lists: {}, suggestions: {} }
   private readOnly: string | null = null
 
   constructor(dataDir: string, opts: TodoStoreOptions = {}) {
@@ -147,11 +200,15 @@ export class TodoStore {
     return item ? structuredClone(item) : undefined
   }
 
+  suggestions(scope: TodoItem['scope']): TodoSuggestion[] {
+    return structuredClone(this.data.suggestions[todoScopeKey(scope)] ?? [])
+  }
+
   update<T>(fn: (draft: TodoStoreData) => T): T {
     if (this.readOnly) throw new Error(this.readOnly)
     const draft = structuredClone(this.data)
     const result = fn(draft)
-    const { data, dropped } = sanitize(draft.lists)
+    const { data, dropped } = sanitize(draft.lists, draft.suggestions)
     if (dropped > 0) this.log(`todos: dropped ${dropped} invalid item${dropped === 1 ? '' : 's'} while writing`)
     this.persist(data)
     this.data = data
@@ -175,7 +232,7 @@ export class TodoStore {
       return { state: 'unreadable' }
     }
     if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.lists)) return { state: 'unreadable' }
-    const { data, dropped } = sanitize(parsed.lists)
+    const { data, dropped } = sanitize(parsed.lists, parsed.suggestions)
     return { state: 'ok', bytes, data, dropped }
   }
 
@@ -207,7 +264,7 @@ export class TodoStore {
     }
     this.fs.mkdirSync(this.dataDir, { recursive: true })
     if (current.state === 'ok') writeFileDurable(this.bakFile, current.bytes, { fs: this.fs })
-    const text = `${JSON.stringify({ version: 1, lists: next.lists }, null, 2)}\n`
+    const text = `${JSON.stringify({ version: 1, lists: next.lists, ...(Object.keys(next.suggestions).length > 0 ? { suggestions: next.suggestions } : {}) }, null, 2)}\n`
     writeFileDurable(this.file, text, { fs: this.fs })
   }
 }

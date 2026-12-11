@@ -9946,6 +9946,15 @@ export interface Schedule {
   budgetUsd?: number
   /** Disable after this instant (epoch ms). */
   expiresAt?: number
+  /**
+   * App redesign F5 A4: skills and tools (MCP servers, connectors) from the app-wide library this schedule uses, at most
+   * SCHEDULE_USES_MAX, unique. Team targets only (an ask target refuses them on save). Applied when the schedule fires:
+   * an item the target project has linked (SkillSpec / McpServerSpec `libraryId`), enabled and granted to a role of the
+   * run is named to the run; anything else (gone from the library, not linked, disabled, not granted) is left out with a
+   * main-written note in the history entry and the run's prompt. A schedule never links, grants or enables anything.
+   * Absent = none.
+   */
+  uses?: ScheduleUse[]
   // ---- main-owned from here on; ignored on save ----
   state: ScheduleState
   /** Why the state is 'error' or 'done', one plain sentence. */
@@ -9993,7 +10002,19 @@ export interface ScheduleHistoryEntry {
   /** Filled when the run ends: how it ended and what it cost (null = unknown). */
   outcome?: 'finished' | 'error' | 'stopped' | 'needs-you'
   costUsd?: number | null
+  /**
+   * App redesign F5 A4: main-written plain sentences about Schedule.uses items this run could not use (at most
+   * SCHEDULE_USES_MAX). Absent = none left out.
+   */
+  notes?: string[]
 }
+
+/** App redesign F5 A4: one library item a schedule uses. 'skill' = SkillLibraryEntry.id; 'mcp' = McpLibraryEntry.id (tools and connectors). */
+export interface ScheduleUse {
+  kind: 'skill' | 'mcp'
+  libraryId: string
+}
+export const SCHEDULE_USES_MAX = 12
 
 /** schedules:save input. No id = create. `null` clears an optional field on update. */
 export interface ScheduleSaveInput {
@@ -10008,8 +10029,54 @@ export interface ScheduleSaveInput {
   permissionMode?: PermissionMode | null
   budgetUsd?: number | null
   expiresAt?: number | null
+  /** App redesign F5 A4 (Schedule.uses). Desktop saves only; an agent's proposal never sets or changes it. `null` clears. */
+  uses?: ScheduleUse[] | null
   /** Refuse when the stored schedule changed since the form loaded it. */
   expectedUpdatedAt?: number
+}
+
+// ---- App redesign F5 A3: draft a schedule from a sentence (one-shot, desktop only, saves nothing) ----
+
+/** Longest sentence a schedule draft or a to-do break-down takes. */
+export const DRAFT_TEXT_MAX_CHARS = 2000
+/** A schedule draft or a to-do break-down that has not answered after this is stopped (ms). */
+export const DRAFT_TIMEOUT_MS = 120_000
+/** Longest summary sentence a schedule draft returns. */
+export const SCHEDULE_DRAFT_SUMMARY_MAX_CHARS = 300
+
+/** drafts.schedule input. */
+export interface ScheduleDraftInput {
+  /** What the user wants, 1..DRAFT_TEXT_MAX_CHARS. Sent to the model as data. */
+  text: string
+  /**
+   * Who the schedule runs as, chosen by the user (the model never picks a target or a project). A team target names a
+   * stored project: the draft runs on that project's connection and its daily / monthly caps apply. An ask target drafts
+   * on Chat's connection (Chat has no caps).
+   */
+  target: ScheduleTarget
+  /** Caller-chosen id (1..64 of [A-Za-z0-9_-]) for drafts.cancel. Missing = cannot be cancelled. */
+  requestId?: string
+}
+
+/** drafts.schedule result. Nothing is saved: the user saves `draft` with schedules.save. */
+export interface ScheduleDraftResult {
+  /**
+   * No id, enabled true, target exactly as asked. Checked as a user's schedules.save would check it (timing, name, prompt,
+   * folder, mode: never 'bypassPermissions', never wider than the target's; a project target is the asked project). The
+   * model sets name, prompt, timing and (team targets) uses only; modelSelection, budgetUsd and expiresAt are never set,
+   * permissionMode only to narrow (a target whose own mode is bypass gets 'default' and a note).
+   */
+  draft: ScheduleSaveInput
+  /** The model's one-sentence description of what runs, plain text (cleaned, at most SCHEDULE_DRAFT_SUMMARY_MAX_CHARS). Untrusted. */
+  summary: string
+  /** Next run times (epoch ms), at most 3, computed by main from draft.timing. */
+  nextRuns: number[]
+  /** Main-written sentences about what main dropped or changed in the model's answer (unknown library ids, a narrowed mode). */
+  notes: string[]
+  /** What the draft call cost in USD; null = not priced (show "Not priced", never $0). */
+  costUsd: number | null
+  /** The model that answered, when known. */
+  model?: string
 }
 
 /** Push on SCHEDULES_IPC.schedulesChanged (every window). */
@@ -10539,11 +10606,25 @@ export interface TodoItem {
   editedBy: 'user' | 'agent'
   /** Who set the current status. */
   statusBy: 'user' | 'agent'
-  /** Filled by main for agent-created items: the conversation it came from. */
+  /** Filled by main for agent-created items and accepted team suggestions: the conversation it came from. */
   source?: { runId: string; agentId?: string; roleName?: string }
   /** Runs the user started from this item, newest first, at most TODO_STARTED_RUNS_MAX. */
   startedRunIds?: string[]
+  /**
+   * App redesign F5 A6: how the item came onto the list. Main-owned: written on create, never read from any input, never
+   * changed afterwards. Absent on items stored before it existed: read `createdBy` ('user' -> 'user', 'agent' -> 'agent').
+   */
+  origin?: TodoOrigin
 }
+
+/**
+ * App redesign F5 A6. 'user': typed by the user. 'agent': added by an agent's todo_list `add` during a run. 'assistant-draft':
+ * a "Break it down" draft item (drafts.todos) the user accepted through todos.save `fromDraft`; createdBy 'user', and
+ * todoStartPrompt fences its detail as notes. 'team-suggestion': an agent's todo_list `propose` the user accepted
+ * (todoSuggestions.accept); createdBy 'agent' (todoStartPrompt fences its detail), editedBy and statusBy 'user' (no later run
+ * may rewrite text the user approved), `source` from the suggestion.
+ */
+export type TodoOrigin = 'user' | 'agent' | 'assistant-draft' | 'team-suggestion'
 
 /** todos:save input. No id = create (scope required). With id: only the given fields change. */
 export interface TodoSaveInput {
@@ -10555,13 +10636,82 @@ export interface TodoSaveInput {
   status?: TodoStatus
   /** Refuse when the stored item changed since it was loaded. */
   expectedUpdatedAt?: number
+  /**
+   * App redesign F5 A6, create only: the TodoDraftItem.draftId of a "Break it down" item being accepted. When main issued
+   * that id for this scope, it has not been used and has not expired, the item is stored with origin 'assistant-draft' and
+   * the id is spent; any other value is ignored and the item is an ordinary user item. It only marks, never grants.
+   */
+  fromDraft?: string
 }
 
-/** Push on TODOS_IPC.todosChanged (every window). */
+/** Push on TODOS_IPC.todosChanged (every window). Ids only, never text. */
 export interface TodosChangedEvent {
   scope: TodoScope
   ids: string[]
   removed?: string[]
+  /** App redesign F5 A7: suggestions added (ids). Reload todoSuggestions.list(scope). */
+  suggestionIds?: string[]
+  /** App redesign F5 A7: suggestions gone (accepted, dismissed or removed with the list). */
+  suggestionsRemoved?: string[]
+}
+
+// ---- App redesign F5 A5: break a goal into to-do drafts (one-shot, desktop only, saves nothing) ----
+
+/** Most items one break-down returns. */
+export const TODO_BREAKDOWN_MAX_ITEMS = 8
+/** Longest one-line reason a drafted item carries. */
+export const TODO_DRAFT_WHY_MAX_CHARS = 200
+
+/** drafts.todos input. */
+export interface TodoBreakDownInput {
+  /** The list the drafts are for: its project's connection answers and its daily / monthly caps apply (Chat: none). */
+  scope: TodoScope
+  /** The goal, 1..DRAFT_TEXT_MAX_CHARS. Sent to the model as data. */
+  goal: string
+  /** As ScheduleDraftInput.requestId. */
+  requestId?: string
+}
+
+/** One drafted to-do. Text is model output: cleaned like a to-do (cleanTodoText) and shown as plain text. */
+export interface TodoDraftItem {
+  /** Main-issued ('tdr_<hex>'); pass it as TodoSaveInput.fromDraft when the user accepts the item. Single use, about 24 h, lost on restart. */
+  draftId: string
+  /** 1..TODO_TITLE_MAX_CHARS, one line. */
+  title: string
+  /** One line of why, at most TODO_DRAFT_WHY_MAX_CHARS. Absent when the model gave none. */
+  why?: string
+}
+
+/** drafts.todos result. Nothing is saved: the renderer saves each accepted item with todos.save({ scope, title, fromDraft }). */
+export interface TodoBreakDownResult {
+  /** 0..TODO_BREAKDOWN_MAX_ITEMS. Items equal (case-insensitive) to an open item on the list are left out with a note. */
+  items: TodoDraftItem[]
+  /** Main-written sentences about what was dropped (duplicates, empty or over-long items, items past the cap). */
+  notes: string[]
+  /** null = not priced. */
+  costUsd: number | null
+  model?: string
+}
+
+// ---- App redesign F5 A7: team suggestions ----
+
+/** Suggestions kept per list; a propose past it is refused. */
+export const TODO_SUGGESTIONS_MAX_PER_SCOPE = 20
+
+/**
+ * A to-do an agent proposed (todo_list `propose`) that waits for the user. Not on the list: accepting writes a TodoItem
+ * (origin 'team-suggestion'), dismissing drops it. Kept in `<data>/todos.json` beside the lists; removed with the list.
+ * Title and detail are agent text: untrusted, plain text.
+ */
+export interface TodoSuggestion {
+  /** 'tsg_<hex>', main-owned. */
+  id: string
+  scope: TodoScope
+  title: string
+  detail?: string
+  createdAt: number
+  /** The run and agent that proposed it (main-filled). */
+  source: { runId: string; agentId?: string; roleName?: string }
 }
 
 export const TODOS_MAX_PER_SCOPE = 200
@@ -10574,8 +10724,9 @@ export const TODO_RUN_WRITES_MAX = 30
 export const TODO_TOOL_LIST_MAX = 50
 
 /**
- * Harness tool name (harnessTools.ts). One tool with `action: 'list' | 'add' | 'complete' | 'reopen' | 'update'`;
- * agents never remove items.
+ * Harness tool name (harnessTools.ts). One tool with `action: 'list' | 'add' | 'propose' | 'complete' | 'reopen' |
+ * 'update'`; agents never remove items. `add` writes to the list (the user asked for it); `propose` (App redesign F5 A7)
+ * only records a TodoSuggestion for the user to accept or dismiss.
  */
 export const TODO_TOOL = 'todo_list'
 
@@ -10902,7 +11053,19 @@ export const OVERHAUL_IPC = {
   maintFinishedCopiesSize: 'maintenance:finishedCopiesSize',
   maintDeleteBranch: 'maintenance:deleteBranch',
   /** App redesign F5 A2: window.orgai.runs.setEffort (SetRunEffortInput). */
-  runsSetEffort: 'runs:setEffort'
+  runsSetEffort: 'runs:setEffort',
+  /** App redesign F5 A3: window.orgai.drafts.schedule (ScheduleDraftInput). Spends; saves nothing. */
+  draftsSchedule: 'drafts:schedule',
+  /** App redesign F5 A5: window.orgai.drafts.todos (TodoBreakDownInput). Spends; saves nothing. */
+  draftsTodos: 'drafts:todos',
+  /** App redesign F5 A3 / A5: window.orgai.drafts.cancel(requestId). */
+  draftsCancel: 'drafts:cancel',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.list(scope). */
+  todoSuggestionsList: 'todos:suggestions',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.accept({ scope, id }). */
+  todoSuggestionsAccept: 'todos:acceptSuggestion',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.dismiss({ scope, id }). */
+  todoSuggestionsDismiss: 'todos:dismissSuggestion'
 } as const
 
 /** window.orgai additions of this section (declaration-merged into OrgAIApi). */
@@ -10960,5 +11123,24 @@ export interface OrgAIApi {
     reportProblem(): Promise<void>
     /** Opens the bundled third-party licences file. Resolves to '' or an error sentence. */
     openLicences(): Promise<string>
+  }
+  /**
+   * App redesign F5 A3 / A5: one-shot model calls that return drafts and save nothing. Each spends: refused with a plain
+   * sentence when the project's daily or monthly cap is reached, when the model has no known price while the project has
+   * any spending limit, while another draft of the same kind is running, or after DRAFT_TIMEOUT_MS. Desktop window only.
+   */
+  drafts: {
+    schedule(input: ScheduleDraftInput): Promise<ScheduleDraftResult>
+    todos(input: TodoBreakDownInput): Promise<TodoBreakDownResult>
+    /** Stop a running draft by its requestId; the call rejects with "Stopped.". Resolves false when none was running. */
+    cancel(requestId: string): Promise<boolean>
+  }
+  /** App redesign F5 A7: team suggestions (TodoSuggestion). Desktop window only. */
+  todoSuggestions: {
+    /** Newest first. */
+    list(scope: TodoScope): Promise<TodoSuggestion[]>
+    /** Writes it to the list as an open item (origin 'team-suggestion'; the list cap applies) and drops the suggestion. */
+    accept(input: { scope: TodoScope; id: string }): Promise<TodoItem>
+    dismiss(input: { scope: TodoScope; id: string }): Promise<void>
   }
 }

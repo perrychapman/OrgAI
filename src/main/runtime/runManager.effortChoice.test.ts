@@ -271,9 +271,12 @@ describe('F5 A2: runs:setEffort (RunManager.setEffort)', () => {
     active.pendingQuestions.set('q1', {})
     await unchanged('Answer the open decisions first, then change the effort.')
     active.pendingQuestions.delete('q1')
-    active.record.agents['a-rep'] = { id: 'a-rep', parentId: ROOT_AGENT_ID, state: 'working' }
+    // A whole-enough agent record (name, roleSlug): a throttled usage publish can fire after this test under load and
+    // computeRunUsage reads the name (a bare record once surfaced as a stray "reading 'replace'" exception in a wide run).
+    const rep = { id: 'a-rep', parentId: ROOT_AGENT_ID, name: 'Reviewer', roleSlug: 'reviewer' }
+    active.record.agents['a-rep'] = { ...rep, state: 'working' }
     await unchanged('Change the effort when the reports have finished.')
-    active.record.agents['a-rep'] = { id: 'a-rep', parentId: ROOT_AGENT_ID, state: 'done' }
+    active.record.agents['a-rep'] = { ...rep, state: 'done' }
     expect((await r.m.setEffort({ runId: run.id, effort: 'max' })).applied).toBe(true)
     await r.m.stopAll()
   })

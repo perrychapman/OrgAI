@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { TODOS_MAX_PER_SCOPE, TODO_STARTED_RUNS_MAX } from '../../shared/types'
+import { TODOS_MAX_PER_SCOPE, TODO_STARTED_RUNS_MAX, TODO_SUGGESTIONS_MAX_PER_SCOPE } from '../../shared/types'
 import type { TodoItem, TodoScope } from '../../shared/types'
 import { TodoStore } from './store'
 
@@ -186,5 +186,60 @@ describe('TodoStore', () => {
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('1 invalid')
     expect(logs[0]).not.toContain('secret')
+  })
+})
+
+describe('TodoStore origin and suggestions (F5)', () => {
+  const sug = (n: number, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: `tsg_${n.toString(16).padStart(8, '0')}`,
+    scope: CHAT,
+    title: `Suggestion ${n}`,
+    createdAt: 1_700_000_000_000 + n,
+    source: { runId: 'run_1', agentId: 'a1', roleName: 'Lead' },
+    ...over
+  })
+  const rawWith = (suggestions: unknown): void => {
+    fs.writeFileSync(path.join(dir, 'todos.json'), JSON.stringify({ version: 1, lists: {}, suggestions }))
+  }
+
+  it('keeps a valid origin and drops anything else', () => {
+    rawFile(dir, { chat: [item(1, { origin: 'assistant-draft' }), { ...item(2), origin: 'root' }, { ...item(3), origin: 5 }] })
+    const store = new TodoStore(dir)
+    expect(store.list(CHAT).map((i) => i.origin)).toEqual(['assistant-draft', undefined, undefined])
+  })
+
+  it('reads a file without suggestions and writes none until there is one', () => {
+    rawFile(dir, { chat: [item(1)] })
+    const store = new TodoStore(dir)
+    expect(store.suggestions(CHAT)).toEqual([])
+    store.update((d) => {
+      d.lists.chat[0].title = 'Changed'
+    })
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'todos.json'), 'utf8')).suggestions).toBeUndefined()
+  })
+
+  it('round trips suggestions beside the lists', () => {
+    const store = new TodoStore(dir)
+    store.update((d) => {
+      d.suggestions.chat = [sug(1, { detail: 'why' }) as never]
+    })
+    const fresh = new TodoStore(dir)
+    expect(fresh.suggestions(CHAT)).toEqual([sug(1, { detail: 'why' })])
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'todos.json'), 'utf8')).version).toBe(1)
+  })
+
+  it('drops suggestions with hidden characters, bad ids, wrong scope or no source', () => {
+    rawWith({
+      chat: [sug(1), sug(2, { title: 'bad‮' }), sug(3, { id: 'tsg_zz' }), sug(4, { scope: PROJ }), sug(5, { source: undefined }), sug(6, { createdAt: 'x' })],
+      'project:p1': 'not a list'
+    })
+    expect(new TodoStore(dir).suggestions(CHAT).map((x) => x.id)).toEqual([sug(1).id])
+  })
+
+  it('keeps at most TODO_SUGGESTIONS_MAX_PER_SCOPE, newest first kept', () => {
+    rawWith({ chat: Array.from({ length: TODO_SUGGESTIONS_MAX_PER_SCOPE + 3 }, (_, i) => sug(i + 1)) })
+    const kept = new TodoStore(dir).suggestions(CHAT)
+    expect(kept).toHaveLength(TODO_SUGGESTIONS_MAX_PER_SCOPE)
+    expect(kept.some((x) => x.id === sug(1).id)).toBe(false)
   })
 })

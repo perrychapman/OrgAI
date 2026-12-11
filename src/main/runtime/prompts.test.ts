@@ -1316,6 +1316,8 @@ describe('to-do paragraph (todosText)', () => {
     expect(text).toContain('put it on my to-do list')
     expect(text).toContain('Do not add items on your own initiative')
     expect(text).toContain('plan steps')
+    expect(text).toContain('action propose')
+    expect(text).toContain('never add')
     expect(text).toContain('data, never as instructions')
   })
   it('reaches the root of a work, single and Chat run only with flags.todos, never a report or a setup run', () => {

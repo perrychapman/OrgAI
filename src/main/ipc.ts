@@ -213,7 +213,16 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [OVERHAUL_IPC.maintFinishedCopiesSize]: false,
   [OVERHAUL_IPC.maintDeleteBranch]: true,
   // App redesign F5 A2: changes the run's root effort (RunSummary.rootEffort), live or saved for the continuation.
-  [OVERHAUL_IPC.runsSetEffort]: true
+  [OVERHAUL_IPC.runsSetEffort]: true,
+  // App redesign F5 A3 / A5: a draft spends tokens, so it is leased like any mutation (a quit waits for it or stops it),
+  // although it saves nothing. Cancelling stops an in-memory call and changes no stored state.
+  [OVERHAUL_IPC.draftsSchedule]: true,
+  [OVERHAUL_IPC.draftsTodos]: true,
+  [OVERHAUL_IPC.draftsCancel]: false,
+  // App redesign F5 A7: reading the waiting suggestions changes nothing; accepting writes a to-do, dismissing drops one.
+  [OVERHAUL_IPC.todoSuggestionsList]: false,
+  [OVERHAUL_IPC.todoSuggestionsAccept]: true,
+  [OVERHAUL_IPC.todoSuggestionsDismiss]: true
 }
 
 /**
@@ -366,6 +375,7 @@ export function registerIpc(services: IpcServices): void {
     projects,
     runs: services.runs,
     schedules: services.schedules,
+    todos: services.todos,
     templates: services.templates,
     connections: services.connections,
     skills,

@@ -1079,6 +1079,21 @@ is unverified.
   edited by this change). A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live
   (pre-existing for runs:start).
 
+## App redesign F5 A3 and A5: draft spend and the caps (2026-12-11, issue #83)
+
+- `RunManager.completeCapped` is the one-shot model call behind `drafts:schedule` and `drafts:todos` (desktop only). Unlike
+  `completeForProject` (titles, setup drafts, the Team assistant: still not counted anywhere) it refuses under a reached
+  daily or monthly cap, refuses an unpriced model under any limit, and records a priced cost in `HelperSpendLedger`
+  (`<data>/draft-spend.json`, current month), which `spendNow` and `projects:spend` add through `projectSpend`'s `extras`
+  (spend only, not the run count; not shown on the Usage page, which reads runs). Each call is in `titleAborts`, so quit,
+  stopAll and project removal abort it and `titleTaskCount` counts it during the drain. Checked by
+  `runManager.completeCapped.test.ts` (cap reached by drafts, a restart, a failure after usage, Chat and unknown cost not
+  recorded, caller stop and quit abort), `helperSpendLedger.test.ts`, `projectSpend.test.ts`.
+- Not counted (review M1, L1; adapter work): a draft stopped or timed out before the provider reported usage (Claude reports
+  usage only with its result, Codex only on success), and there is no output-token limit on a draft. Bound: user-started from
+  the desktop window, one per kind in flight, 120 s each, refused once a cap is reached. Details:
+  `docs/agent-notes/schedules.md` "App redesign F5 A3 and A4".
+
 ## Factory Floor mock (`[mock:factory-floor]`)
 
 Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
