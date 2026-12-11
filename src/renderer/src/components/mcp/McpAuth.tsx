@@ -6,6 +6,8 @@ import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { clampLabel } from '../../lib/clampLabel'
+import { spelledCode } from '../../lib/connectorFlow'
+import { DeviceCodeStep, useDeviceSignIn } from './DeviceSignIn'
 import { errMessage } from './mcpHelpers'
 import { relativeTime } from './mcpLibraryHelpers'
 
@@ -52,13 +54,19 @@ export function AuthorizeControl({
   auth,
   serverName,
   variant = 'secondary',
-  onChanged
+  onChanged,
+  deviceHost
 }: {
   target: McpAuthTarget
   auth: McpAuthStatus
   serverName: string
   variant?: 'primary' | 'secondary'
   onChanged?: (status: McpAuthStatus) => void
+  /**
+   * A device sign-in entry ("Sign in with GitHub"): the page host the code is typed on, from the catalog. Only a page on
+   * exactly this host gets an Open link; without it the page stays plain text. Any entry can still show a code.
+   */
+  deviceHost?: string
 }): ReactElement | null {
   const id = useId()
   const [pending, setPending] = useState(false)
@@ -66,25 +74,33 @@ export function AuthorizeControl({
   const [clientSecret, setClientSecret] = useState('')
   const [last, setLast] = useState<McpAuthStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Device sign-in: the same hook and step as the connector dialog. A code only arrives for an oauthDevice entry.
+  const device = useDeviceSignIn(deviceHost ?? 'the sign-in page', 'codeShown')
   const shown = last ?? auth
   const needsClient = shown.needsClientId === true || auth.needsClientId === true
+  const code = device.state.step === 'code' ? device.state : null
+  const failure = device.state.step === 'failed' ? device.state.message : shown.state === 'error' ? shown.error : undefined
 
   if (auth.state === 'notRequired' || auth.state === 'authorized') return null
 
   const label = shown.state === 'expired' ? 'Reauthorize' : shown.state === 'error' ? 'Try again' : 'Authorize'
 
   const start = async (): Promise<void> => {
+    if (pending) return
     setPending(true)
     setError(null)
     try {
       const withClient = needsClient && clientId.trim() ? { clientId: clientId.trim(), ...(clientSecret ? { clientSecret } : {}) } : {}
-      const status = await window.orgai.mcp.authorize({ ...target, ...withClient })
-      setLast(status)
+      const status = await device.run(target, () => window.orgai.mcp.authorize({ ...target, ...withClient }))
+      if (!status) return
+      // A cancelled or superseded device sign-in ends quietly: back to the start, no error.
+      const quiet = status.errorCode === 'cancelled' || status.errorCode === 'superseded'
+      setLast(quiet ? null : status)
       if (status.state === 'authorized') {
         setClientId('')
         setClientSecret('')
         onChanged?.(status)
-      } else if (status.state === 'error') onChanged?.(status)
+      } else if (status.state === 'error' && !quiet) onChanged?.(status)
     } catch (e) {
       setError(errMessage(e))
     } finally {
@@ -93,19 +109,23 @@ export function AuthorizeControl({
   }
   const cancel = (): void => {
     setClientSecret('')
-    void window.orgai.mcp.cancelAuthorize(target).catch(() => undefined)
+    device.cancel()
   }
 
   return (
     <div className="mcp-authorize" data-testid={pending ? 'mcp-authorize-pending' : undefined}>
       <span className="sr-only" aria-live="polite">
-        {pending ? 'Waiting for your browser' : ''}
+        {code ? `Your sign-in code is ${spelledCode(code.userCode)}.` : pending ? 'Waiting for your browser' : ''}
       </span>
       {pending ? (
         <>
-          <span className="muted" aria-hidden="true">
-            Waiting for your browser…
-          </span>
+          {code ? (
+            <DeviceCodeStep state={code} service={deviceHost ?? 'the sign-in page'} verificationHost={deviceHost} announce={false} testId="mcp-device-signin" />
+          ) : (
+            <span className="muted" aria-hidden="true">
+              Waiting for your browser…
+            </span>
+          )}
           <Button size="sm" onClick={cancel}>
             Cancel
           </Button>
@@ -131,9 +151,9 @@ export function AuthorizeControl({
           {label}
         </Button>
       </div>
-      {shown.state === 'error' && shown.error && !needsClient && (
+      {failure && !needsClient && (
         <p className="invalid-text mcp-auth-error" role="alert">
-          {shown.error}
+          {failure}
         </p>
       )}
       {error && (

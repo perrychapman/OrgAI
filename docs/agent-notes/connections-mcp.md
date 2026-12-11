@@ -1005,7 +1005,8 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     comma-separated, the last repeating: success, declined, expired, pending (waits for cancel or a newer sign-in),
     disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
     `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.
-    Checked by `serviceDeviceSignIn.test.ts`; no e2e drives it yet.
+    Checked by `serviceDeviceSignIn.test.ts` and, through the connector dialog, by `e2e/connectors-device.mjs`
+    (renderer facts: `docs/agent-notes/renderer.md` "Sign in with GitHub, renderer").
   - Unverified (no OrgAI app exists yet, nothing was tried live): GitHub's endpoints, field names, error codes,
     slow_down rule and expiry come from GitHub's docs as remembered when this was written; the answer for an unknown
     client id (read as badClientId on 401 / 404); the scopes the MCP server needs (undocumented; repo, read:org,

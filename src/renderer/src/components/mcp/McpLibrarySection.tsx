@@ -26,6 +26,7 @@ import { errMessage, launchTarget, secretClashLine, secretStatuses } from './mcp
 import { infoFromLibrary, transportWords } from './mcpLibraryHelpers'
 import { libraryWriter } from './mcpWriter'
 import { useMcpLibrary } from './useMcpLibrary'
+import { deviceHostOf } from '../../lib/connectorFlow'
 
 type Modal = { kind: 'registry' } | { kind: 'form'; editing?: McpLibraryInfo } | null
 
@@ -264,7 +265,7 @@ function LibraryRow({
           )}
         </div>
         <div className="mcp-row-actions">
-          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} />}
+          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} deviceHost={deviceHostOf(entry)} />}
           {testing ? (
             <>
               <Button

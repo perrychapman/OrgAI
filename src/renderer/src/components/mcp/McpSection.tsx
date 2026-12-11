@@ -39,6 +39,7 @@ import ConnectedServices from '../connectors/ConnectedServices'
 import { useConnectors } from '../connectors/useConnectors'
 import { projectWriter } from './mcpWriter'
 import { useMcpLibrary } from './useMcpLibrary'
+import { deviceHostOf } from '../../lib/connectorFlow'
 
 type Modal =
   | { kind: 'service' }
@@ -604,7 +605,7 @@ function McpRow({
         </div>
         <div className="mcp-row-actions">
           {remote && !info.libraryMissing && (
-            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} />
+            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} deviceHost={deviceHostOf(spec)} />
           )}
           {testing ? (
             <Button size="sm" onClick={cancelTest} title="Cancel the test (Esc)">
