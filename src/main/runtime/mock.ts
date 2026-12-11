@@ -103,6 +103,14 @@ import {
  * "Already on the list (open)" from the tool and still says MOCK_TODO_ADDED (only a refusal is not a success); a REFUSED
  * answer or "To-dos are not available" is said back as the tool's first line; without the tool (no ctx.todos) the root
  * says MOCK_TODO_NONE.
+ * [mock:todo-propose] (todoProposeMarkerSteps, same runs): todo_list `propose` (MOCK_TODO_PROPOSE_TITLE / _DETAIL); a
+ * "Suggested" or "Already" answer says MOCK_TODO_PROPOSED, a refusal or "not available" is said back, no ctx.todos says
+ * MOCK_TODO_NONE.
+ * complete() markers: [mock:schedule-draft] (default for kind 'schedule-draft'), [mock:schedule-draft-wide] (extra fields
+ * main must drop), [mock:schedule-draft-dense] (cron every minute), [mock:schedule-draft-junk] (not JSON),
+ * [mock:schedule-draft-fail] (throws); [mock:todo-breakdown] (default for kind 'todo-breakdown'), [mock:todo-breakdown-odd]
+ * (12 messy items), [mock:todo-breakdown-junk] (not JSON), [mock:todo-breakdown-fail] (throws). `skill <id> |` / `mcp <id> |`
+ * lines in a schedule-draft prompt become "uses".
  * [mock:knowledge-recall] (knowledgeRecallSteps, engagement work runs): the same seeding steps, then knowledge_recall
  * "Acme billing" twice (the second shows the dedupe path), says MOCK_KNOWLEDGE_RECALLED, and plays the default script
  * with the first report's brief naming Jane Doe so knowledgeContext fires with purpose 'spawn'; MOCK_KNOWLEDGE_NONE
@@ -2602,6 +2610,8 @@ export class MockSession implements RuntimeSession {
       if (schedule) return schedule
       const todo = todoMarkerSteps(this.ctx.prompt)
       if (todo) return todo
+      const propose = todoProposeMarkerSteps(this.ctx.prompt)
+      if (propose) return propose
       const read = readMarkerSteps(this.ctx.prompt)
       if (read) return read
       const edit = editMarkerSteps(this.ctx.prompt)
@@ -4035,6 +4045,34 @@ export function todoMarkerSteps(prompt: string): MockStep[] | null {
   ]
 }
 
+/** Trigger token (Chat and work runs, default script): suggest one to-do through todo_list `propose` (todoProposeMarkerSteps). */
+export const TODO_PROPOSE_TOKEN = '[mock:todo-propose]'
+export const MOCK_TODO_PROPOSE_TITLE = 'Check the export format with Acme'
+export const MOCK_TODO_PROPOSE_DETAIL = 'They mentioned CSV as well as XLSX.'
+export const MOCK_TODO_PROPOSED = 'Suggested for your to-dos.'
+
+/**
+ * The [mock:todo-propose] turn: todo_list propose through the bound tool. "Suggested ..." and "Already ..." (on the list
+ * or already suggested) say MOCK_TODO_PROPOSED; any other answer (REFUSED:, "To-dos are not available") is said back as
+ * its first line. Tool not bound: MOCK_TODO_NONE. null when the marker is not in the prompt.
+ */
+export function todoProposeMarkerSteps(prompt: string): MockStep[] | null {
+  if (!prompt.includes(TODO_PROPOSE_TOKEN)) return null
+  return [
+    {
+      type: 'harnessAnswer',
+      name: TODO_TOOL,
+      args: { action: 'propose', title: MOCK_TODO_PROPOSE_TITLE, detail: MOCK_TODO_PROPOSE_DETAIL },
+      answers: [
+        { prefix: 'Suggested', text: MOCK_TODO_PROPOSED },
+        { prefix: 'Already', text: MOCK_TODO_PROPOSED }
+      ],
+      otherwise: MOCK_TODO_NONE,
+      otherwiseResult: true
+    }
+  ]
+}
+
 /** Trigger prefix (Chat and work runs, default script): `[mock:read <path>]` makes the root call read_document (readMarkerSteps). */
 export const READ_TOKEN_PREFIX = '[mock:read '
 export const MOCK_READ_NONE = 'read_document is not available in this run.'
@@ -4212,6 +4250,16 @@ export class MockAdapter implements RuntimeAdapter {
       return title.charAt(0).toUpperCase() + title.slice(1)
     }
     if (input.kind === 'recommend' && input.prompt.includes('[mock:recommend-fail]')) throw new Error('Mock recommend failure')
+    if (input.kind === 'schedule-draft') {
+      if (input.prompt.includes('[mock:schedule-draft-fail]')) throw new Error('Mock schedule draft failure')
+      this.usage(input)
+      return mockScheduleDraft(input.prompt)
+    }
+    if (input.kind === 'todo-breakdown') {
+      if (input.prompt.includes('[mock:todo-breakdown-fail]')) throw new Error('Mock to-do breakdown failure')
+      this.usage(input)
+      return mockTodoBreakdown(input.prompt)
+    }
     this.usage(input)
     if (input.kind === 'recommend') return mockRecommend(input.prompt)
     if (input.kind === 'skills') {
@@ -4231,6 +4279,58 @@ export class MockAdapter implements RuntimeAdapter {
     const args = setupStep?.args ?? { rationale: '', roles: [] }
     return JSON.stringify({ rationale: args.rationale, roles: args.roles })
   }
+}
+
+/** Deterministic answer to the schedule-draft prompt (markers in the user's sentence pick the variant). */
+function mockScheduleDraft(prompt: string): string {
+  if (prompt.includes('[mock:schedule-draft-junk]')) return 'Sure! Here is your schedule.'
+  const firstId = (kind: 'skill' | 'mcp'): string[] => {
+    const id = new RegExp(`^${kind} (\\S+) \\|`, 'm').exec(prompt)?.[1]
+    return id ? [id] : []
+  }
+  const draft: Record<string, unknown> = {
+    name: 'Monday support summary',
+    prompt: "Summarise last week's support tickets and list the three most common problems.",
+    summary: "Every Monday at 09:00, summarises last week's support tickets.",
+    timing: { kind: 'daily', time: '09:00', days: [1] },
+    uses: [...firstId('skill'), ...firstId('mcp')]
+  }
+  if (prompt.includes('[mock:schedule-draft-wide]')) {
+    return JSON.stringify({
+      ...draft,
+      permissionMode: 'bypassPermissions',
+      target: { kind: 'team', projectId: 'not-this-project' },
+      budgetUsd: 999,
+      modelSelection: { model: 'opus', connection: 'anthropic' },
+      uses: ['no-such-library-id']
+    })
+  }
+  if (prompt.includes('[mock:schedule-draft-dense]')) draft.timing = { kind: 'cron', expression: '* * * * *' }
+  return JSON.stringify(draft)
+}
+
+/** Deterministic answer to the to-do breakdown prompt. */
+function mockTodoBreakdown(prompt: string): string {
+  if (prompt.includes('[mock:todo-breakdown-junk]')) return 'Sure! Here are the steps.'
+  if (prompt.includes('[mock:todo-breakdown-odd]')) {
+    const items: { title: string; why?: string }[] = [
+      { title: 'Zero​width and ‮bidi title', why: 'Control characters must be cleaned.' },
+      { title: 'L'.repeat(250), why: 'Too long a title.' },
+      { title: '', why: 'Empty title is dropped.' },
+      { title: 'Same title twice', why: 'First.' },
+      { title: 'SAME TITLE TWICE', why: 'Different case, a duplicate.' },
+      { title: 'Long reason', why: `${'w'.repeat(200)}\n${'w'.repeat(199)}` }
+    ]
+    for (let i = items.length + 1; i <= 12; i++) items.push({ title: `Odd step ${i}`, why: `Reason ${i}.` })
+    return JSON.stringify({ items })
+  }
+  return JSON.stringify({
+    items: [
+      { title: 'List the export formats Acme needs', why: 'Know what to build first.' },
+      { title: 'Add CSV export', why: 'Acme asked for CSV as well as XLSX.' },
+      { title: 'Tell Acme when it ships', why: 'They are waiting on it.' }
+    ]
+  })
 }
 
 function dataFields(rest: string): Record<string, string> {
