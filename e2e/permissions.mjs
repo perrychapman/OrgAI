@@ -11,10 +11,12 @@
 // through (not `--force`, not a second identical push, which is asked afresh and denied here); a denied push is not
 // asked again; `gh pr create --fill` gets the rules card Bash(gh pr create:*). Needs RunManager's autoModeDenial
 // handling and the card's perm-auto-denied block. Card and allowance mechanics only: the mock waits for the answer, the
-// real adapter does not (it relies on the model acting on a harness message, unverified live).
+// real adapter does not (it relies on the model acting on a harness message, unverified live). Last sections,
+// [mock:folder-offer] (code and engagement projects, a long spaced non-ASCII path in both themes at both sizes, the list
+// at its cap of 20): no offer on cards 1 and 2, the offer on card 3, project grant, "Allow for this run", Enter, Deny.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
+import { TMP, check, checkRadio, cleanup, createProject, findProject, finish, gotoProjects, launch, log, makeFixtureRepo, openProject, openProjectForm, pickSetup, projectTab, sleep, windowShift } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E permissions (orgai test)'
@@ -926,6 +928,354 @@ try {
     check((await page.locator(CARD).count()) === 0, 'no second allow-once card after the deny')
   }
   await endRun()
+
+  // ---- [mock:folder-offer]: the folder offer on the permission card (docs/design/permissions.md "Folder offer") ----
+  // The root asks five times under S = <project>-shared (read, read, grep, edit, read). The third ask carries the offer.
+  // Projects are made through the New project form (pickSetup); S is created on disk because a grant of a folder that does
+  // not exist fails closed to once. Mock only: the live adapters' behaviour for a folder granted mid-run is not covered here.
+  const OFFER = `${CARD} [data-testid="perm-folder-offer"]`
+  const FO_DONE = 'Mock: the folder offer script is done.'
+  const sharedOf = (dir) => path.join(path.dirname(dir), `${path.basename(dir)}-shared`)
+  const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+  const createEngagementProject = async (name, dir) => {
+    fs.mkdirSync(dir, { recursive: true })
+    await gotoProjects(page)
+    const form = await openProjectForm(page)
+    await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
+    await form.getByLabel('Name', { exact: true }).fill(name)
+    await form.getByLabel('Working folder', { exact: true }).fill(dir)
+    await pickSetup(form, true)
+    await form.getByRole('button', { name: 'Create project', exact: true }).click()
+    await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
+    return findProject(page, name)
+  }
+  const allowedOf = async (name) => (await findProject(page, name))?.allowedDirectories ?? []
+  let foProjectId = ''
+  /** Wait until the newest run OF THIS SECTION'S PROJECT contains `text`; returns its record as JSON. */
+  const foHas = async (text, timeout = 15_000) => {
+    let rec = ''
+    for (const start = Date.now(); Date.now() - start < timeout; await sleep(300)) {
+      const runs = await page.evaluate((id) => window.orgai.runs.list(id), foProjectId)
+      const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
+      rec = newest ? JSON.stringify(await page.evaluate((id) => window.orgai.runs.get(id), newest.id)) : ''
+      if (rec.includes(text)) break
+    }
+    return rec
+  }
+  /**
+   * Scroll the offer's effect sentence into view inside ITS OWN scroller (the card body) and say whether it then lies fully
+   * above the footer inside the card body. Reports the geometry. Never scrolls the page itself.
+   */
+  const effectReachable = () =>
+    page.evaluate(([eff]) => {
+      const el = document.querySelector(eff)
+      if (!el) return { ok: false, why: 'no effect element' }
+      let sc = el.parentElement
+      while (sc && !(sc.scrollHeight > sc.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
+      // The TEXT's own box (not the element's: a stretched paragraph is a separate finding, checked by `blank`).
+      const textRect = () => {
+        const rg = document.createRange()
+        rg.selectNodeContents(el)
+        return rg.getBoundingClientRect()
+      }
+      const t0 = textRect()
+      const foot = document.querySelector('section.frame-tray article.decision-card[data-kind="permission"] .decision-footer')?.getBoundingClientRect()
+      if (sc) {
+        const sr = sc.getBoundingClientRect()
+        sc.scrollTop += t0.top - sr.top - 8
+      }
+      const r = textRect()
+      const area = sc ? sc.getBoundingClientRect() : null
+      const blank = Math.round(el.getBoundingClientRect().height - r.height)
+      const ok = !!foot && r.bottom <= foot.top + 1 && r.top >= (area ? area.top - 1 : 0) && r.bottom <= window.innerHeight
+      return { ok, blank, scroller: sc ? sc.className : null, scrollable: !!sc, text: [Math.round(r.top), Math.round(r.bottom)], footTop: foot ? Math.round(foot.top) : null, area: area ? [Math.round(area.top), Math.round(area.bottom)] : null, vh: window.innerHeight }
+    }, [`${OFFER} [data-testid=perm-folder-effect]`])
+  /** Put keyboard focus on a card button (a decision card never takes focus from the composer's text field). */
+  const focusButton = async (id) => {
+    await page.locator(`${CARD} [data-testid="${id}"]`).focus()
+    return page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '')
+  }
+  /** The next card's label, whether it carries the offer, and its text; null when no new card shows within the time. */
+  const foStep = async (prev, timeout = 15_000) => {
+    const label = await nextCard(prev, timeout)
+    if (!label) return null
+    return { label, offer: (await page.locator(OFFER).count()) > 0, text: (await page.locator(CARD).first().innerText().catch(() => '')).replace(/\s+/g, ' ') }
+  }
+  const foAnswerTestId = async (id) => {
+    await page.locator(`${CARD} [data-testid="${id}"]`).click()
+    await sleep(400)
+  }
+  /** Answer Allow once on cards until the script is done; returns how many cards came and how many carried the offer. */
+  const foFinish = async (prev) => {
+    let n = 0
+    let offers = 0
+    for (let step = await foStep(prev, 6000); step; step = await foStep(step.label, 6000)) {
+      n++
+      if (step.offer) offers++
+      await answer('Allow once')
+    }
+    return { n, offers }
+  }
+  const openAllowedFolders = async (name) => {
+    await openProject(page, name)
+    await openPermissionsPane()
+    await openAllowed()
+  }
+  const removeAllAllowed = async () => {
+    for (let i = 0; i < 25 && (await page.locator('[data-testid=allowed-folder-remove]').count()); i++) {
+      await page.locator('[data-testid=allowed-folder-remove]').first().click()
+      await sleep(300)
+    }
+  }
+  const stage = async (dir) => {
+    fs.mkdirSync(sharedOf(dir), { recursive: true })
+    writeScript({ delayMs: 250 })
+  }
+
+  for (const kind of ['code', 'engagement']) {
+    const noun = kind === 'engagement' ? 'engagement' : 'project'
+    const FN = `E2E folder offer ${kind} (orgai test)`
+    const dir = path.join(base, `fo-${kind}`)
+    let proj
+    if (kind === 'code') {
+      makeFixtureRepo(`fo-${kind}`, { at: dir })
+      proj = await createProject(page, { mode: 'existing', path: dir, name: FN })
+    } else {
+      proj = await createEngagementProject(FN, dir)
+    }
+    check(!!proj, `folder offer ${kind}: project created`)
+    if (!proj) continue
+    foProjectId = proj.id
+    const S = sharedOf(dir)
+    await stage(dir)
+    await setSize(1600, 1000)
+    await openProject(page, FN)
+
+    // Run 1: Allow once on cards 1 and 2 (no offer), the offer on card 3, then "Allow this folder for the project".
+    await startRun('[mock:folder-offer] read the shared notes')
+    const c1 = await foStep('')
+    check(!!c1 && !c1.offer, `folder offer ${kind}: no offer on the first card`, c1?.label)
+    await answer('Allow once')
+    const c2 = await foStep(c1?.label ?? '')
+    check(!!c2 && !c2.offer, `folder offer ${kind}: no offer on the second card`, c2?.label)
+    await answer('Allow once')
+    const c3 = await foStep(c2?.label ?? '')
+    check(!!c3 && c3.offer, `folder offer ${kind}: the offer appears on the third card`, c3?.text.slice(0, 300))
+    if (c3?.offer) {
+      const head = (await page.locator(`${OFFER} .perm-folder-offer-head`).innerText()).replace(/\s+/g, ' ')
+      check(/This run has asked 3 times to read files in/.test(head), `folder offer ${kind}: the offer says the count and the access`, head)
+      const shown = await page.locator(`${OFFER} [data-testid=perm-folder-path]`).innerText()
+      check(shown.includes(path.basename(S)), `folder offer ${kind}: the offer names the folder`, shown)
+      check((await page.locator(`${OFFER} [data-testid=perm-folder-path]`).getAttribute('title')) === S, `folder offer ${kind}: the folder's full path is the title`)
+      const effect = await page.locator(`${OFFER} [data-testid=perm-folder-effect]`).innerText()
+      check(effect.includes(`in this ${noun} read and change files there`) && !/without asking/i.test(effect), `folder offer ${kind}: the effect line names the ${noun} and never says "without asking"`, effect)
+      const names = {
+        once: (await page.locator(`${CARD} [data-testid=perm-allow-once]`).innerText()).trim(),
+        folder: (await page.locator(`${CARD} [data-testid=perm-allow-folder]`).innerText()).trim(),
+        run: (await page.locator(`${CARD} [data-testid=perm-allow-folder-run]`).innerText()).trim()
+      }
+      check(names.once === 'Allow once' && names.folder === `Allow this folder for the ${noun}` && names.run === 'Allow for this run', `folder offer ${kind}: button names`, JSON.stringify(names))
+      check((await page.locator(CARD).first().getByRole('button', { name: 'Deny', exact: true }).count()) === 1, `folder offer ${kind}: Deny is on the card`)
+      // The card's autofocus yields to the composer's text field (by design), so only the primary look is checked here.
+      check(((await page.locator(`${CARD} [data-testid=perm-allow-once]`).getAttribute('class')) ?? '').includes('primary'), `folder offer ${kind}: Allow once is the primary button`)
+      check((await page.locator(`${CARD} [data-testid=perm-settings-link]`).innerText()).includes('Allowed folders in settings'), `folder offer ${kind}: the settings link says Allowed folders`)
+      if (kind === 'code') {
+        await shot('folder-offer-card')
+        // The ordinary (short) path at the small size: is the effect sentence reachable, and is the card's body scrollable?
+        await setSize(1024, 640)
+        await sleep(300)
+        const geo = await effectReachable()
+        log('folder offer 1024x640 default path geometry', JSON.stringify(geo))
+        check(geo.blank < 40, 'folder offer code: the effect paragraph is as tall as its text (no stretched blank area)', JSON.stringify(geo))
+        check(geo.ok, 'folder offer code: the effect sentence is reachable by scrolling the card body at 1024x640 with an ordinary path', JSON.stringify(geo))
+        await shot('folder-offer-card-1024x640')
+        await setSize(1600, 1000)
+      }
+      check((await allowedOf(FN)).length === 0, `folder offer ${kind}: nothing saved before the answer`)
+      await foAnswerTestId('perm-allow-folder')
+    }
+    const rec1 = await foHas(FO_DONE)
+    check(rec1.includes(FO_DONE), `folder offer ${kind}: the script finished after the project answer`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: later calls under the folder raised no card`)
+    const saved1 = await allowedOf(FN)
+    check(saved1.length === 1 && sameDir(saved1[0], S), `folder offer ${kind}: "Allow this folder" saved the folder to the project`, JSON.stringify(saved1))
+    const receipt = page.locator('[data-testid=decision-receipt-folders]')
+    check((await receipt.count()) === 1, `folder offer ${kind}: the tray receipt links to Allowed folders`)
+    if (await receipt.count()) {
+      await receipt.click()
+      await page.locator('[data-testid=allowed-folder-row]').first().waitFor({ timeout: 8000 }).catch(() => {})
+      const rows = await page.locator('[data-testid=allowed-folder-row]').allInnerTexts()
+      check(rows.some((r) => r.includes(path.basename(S))), `folder offer ${kind}: the receipt opens Allowed folders with the folder listed`, rows.join(' | '))
+    } else {
+      await openAllowedFolders(FN)
+    }
+    await endRun()
+
+    // Remove it again in Settings, then run 2: "Allow for this run" saves nothing to the project and ends the asking.
+    await openProject(page, FN)
+    await openPermissionsPane()
+    await openAllowed()
+    await removeAllAllowed()
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: the folder is removed again in Settings`)
+    await startRun('[mock:folder-offer] second run')
+    let s = await foStep('')
+    check(!!s && !s.offer, `folder offer ${kind}: a new run asks again from the first card with no offer (the count is per run)`, s?.label)
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 2 gets the offer on its third card`)
+    if (s?.offer) await foAnswerTestId('perm-allow-folder-run')
+    const rec2 = await foHas(FO_DONE)
+    check(rec2.includes(FO_DONE), `folder offer ${kind}: run 2 finished after "Allow for this run"`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: "Allow for this run" stopped the cards for the run`)
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: "Allow for this run" saved nothing to the project`, JSON.stringify(await allowedOf(FN)))
+    check(rec2.includes('Allowed folder for this run only'), `folder offer ${kind}: the run log says the folder is for this run only`)
+    await endRun()
+
+    // Run 3: Enter on the focused card is Allow once, never the folder grant. Then the card 4 offer, and card 5 without.
+    await startRun('[mock:folder-offer] third run, Enter')
+    s = await foStep('')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 3 gets the offer on its third card`)
+    const focus3 = await focusButton('perm-allow-once')
+    check(focus3 === 'perm-allow-once', `folder offer ${kind}: Allow once can take the keyboard focus`, focus3)
+    await page.keyboard.press('Enter')
+    await sleep(500)
+    const s4 = await foStep(s?.label ?? '')
+    check(!!s4 && s4.offer, `folder offer ${kind}: after Enter (Allow once) the asking continues and card 4 carries the offer`, s4?.label)
+    check(/change files in/.test(s4?.text ?? ''), `folder offer ${kind}: card 4 says change`, s4?.text.slice(0, 200))
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: Enter saved no folder`, JSON.stringify(await allowedOf(FN)))
+    await answer('Allow once')
+    const s5 = await foStep(s4?.label ?? '', 6000)
+    check(!!s5 && !s5.offer, `folder offer ${kind}: card 5 has no offer after two declines`, s5?.label)
+    if (s5) await answer('Allow once')
+    check((await foHas(FO_DONE)).includes(FO_DONE), `folder offer ${kind}: run 3 finished`)
+    await endRun()
+
+    // Run 4: Deny on the offer keeps asking (the next, different call still asks) and saves nothing.
+    await startRun('[mock:folder-offer] fourth run, Deny')
+    s = await foStep('')
+    await answer('Deny')
+    s = await foStep(s?.label ?? '')
+    await answer('Deny')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 4 offers on the third card after two denials`)
+    if (s?.offer) await answer('Deny')
+    const d4 = await foStep(s?.label ?? '', 8000)
+    check(!!d4, `folder offer ${kind}: after Deny the next call (a different one) still asks`, d4?.label)
+    if (d4) await answer('Deny')
+    const rest = await foFinish(d4?.label ?? '')
+    log(`folder offer ${kind}: after three denials card 4 offer=${d4?.offer}; further cards ${rest.n}, offers ${rest.offers}`)
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: Deny saved no folder`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: no card left open`)
+    await endRun()
+    if (kind === 'engagement') {
+      // Engagement wording on the card itself was checked on run 1 through the noun in the effect and the button names.
+      check(true, 'folder offer engagement: done')
+    }
+  }
+
+  // ---- Edge: a very long path with spaces and non-ASCII characters, both themes at both sizes ----
+  {
+    const EN = 'E2E folder offer edge (orgai test)'
+    const longName = `Büro äpp 日本語 ${'sehr-lang-'.repeat(9)}Straße`
+    const dir = path.join(base, longName)
+    makeFixtureRepo('fo-edge', { at: dir })
+    const proj = await createProject(page, { mode: 'existing', path: dir, name: EN })
+    check(!!proj, 'folder offer edge: project with a long, spaced, non-ASCII path created')
+    foProjectId = proj?.id ?? ''
+    const S = sharedOf(dir)
+    await stage(dir)
+    await openProject(page, EN)
+    await startRun('[mock:folder-offer] edge')
+    let s = await foStep('')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, 'folder offer edge: the offer appears for a long unicode path')
+    if (s?.offer) {
+      const pathEl = page.locator(`${OFFER} [data-testid=perm-folder-path]`)
+      const shortText = await pathEl.innerText()
+      check(shortText.length < S.length && shortText.includes('…'), 'folder offer edge: the long path is cut from the middle', shortText)
+      check((await pathEl.getAttribute('title')) === S, 'folder offer edge: the title holds the exact full path')
+      const expand = page.locator(`${OFFER} [data-testid=perm-folder-expand]`)
+      check((await expand.count()) === 1 && (await expand.getAttribute('aria-expanded')) === 'false', 'folder offer edge: Show full path is offered, collapsed')
+      for (const [w, h] of [[1600, 1000], [1024, 640]]) {
+        await setSize(w, h)
+        for (const theme of ['dark', 'light']) {
+          await setTheme(theme)
+          for (const open of [false, true]) {
+            const tag = `${w}x${h} ${theme} ${open ? 'full' : 'short'}`
+            if ((await expand.getAttribute('aria-expanded')) !== String(open)) {
+              // A real click: the control must not sit under the card's sticky footer.
+              const reach = await expand.click({ timeout: 3000 }).then(() => true, () => false)
+              check(reach, `folder offer edge: the Show full path / Show less link can be clicked (${tag})`)
+              if (!reach) await expand.evaluate((el) => el.click())
+            }
+            await sleep(200)
+            const box = await page.evaluate((sel) => {
+              const el = document.querySelector(sel)
+              const r = el?.getBoundingClientRect()
+              return { cardOver: el ? el.scrollWidth - el.clientWidth : -1, docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth, right: r?.right ?? 0, vw: window.innerWidth }
+            }, CARD)
+            check(box.cardOver <= 1 && box.docOver <= 0 && box.right <= box.vw + 1, `folder offer edge: the card does not overflow sideways (${tag})`, JSON.stringify(box))
+            for (const id of ['perm-allow-once', 'perm-allow-folder', 'perm-allow-folder-run']) {
+              check(await reallyVisible(`${CARD} [data-testid=${id}]`), `folder offer edge: ${id} is on screen and reachable (${tag})`)
+            }
+            // The effect sentence is how the user learns what the folder grant means: it must be reachable by scrolling.
+            const eg = await effectReachable()
+            check(eg.blank < 40, `folder offer edge: the effect paragraph is as tall as its text (${tag})`, JSON.stringify(eg))
+            check(eg.ok, `folder offer edge: the effect sentence can be scrolled into view above the footer (${tag})`, JSON.stringify(eg))
+            if (open) {
+              const full = await pathEl.innerText()
+              check(full.replace(/\s+/g, '') === S.replace(/\s+/g, ''), `folder offer edge: Show full path shows the whole path (${tag})`, full)
+            }
+            await shot(`folder-offer-edge-${w}x${h}-${theme}-${open ? 'full' : 'short'}`)
+          }
+        }
+      }
+      await setSize(1600, 1000)
+      await setTheme('dark')
+      await foAnswerTestId('perm-allow-folder')
+    }
+    check((await foHas(FO_DONE)).includes(FO_DONE), 'folder offer edge: the script finished')
+    const saved = await allowedOf(EN)
+    check(saved.length === 1 && sameDir(saved[0], S), 'folder offer edge: the exact spaced non-ASCII path was saved', JSON.stringify(saved))
+    await endRun()
+  }
+
+  // ---- Edge: the allowed list is at its cap of 20, so no offer is made ----
+  {
+    const CN = 'E2E folder offer cap (orgai test)'
+    const dir = path.join(base, 'fo-cap')
+    makeFixtureRepo('fo-cap', { at: dir })
+    const proj = await createProject(page, { mode: 'existing', path: dir, name: CN })
+    check(!!proj, 'folder offer cap: project created')
+    foProjectId = proj?.id ?? ''
+    const dirs = Array.from({ length: 20 }, (_, i) => {
+      const d = path.join(base, `cap-${String(i).padStart(2, '0')}`)
+      fs.mkdirSync(d, { recursive: true })
+      return d
+    })
+    await page.evaluate(async ([id, list]) => {
+      const p = await window.orgai.projects.get(id)
+      await window.orgai.projects.save({ ...p, allowedDirectories: list })
+    }, [proj.id, dirs])
+    check((await allowedOf(CN)).length === 20, 'folder offer cap: 20 allowed folders saved')
+    await stage(dir)
+    await openProject(page, CN)
+    await startRun('[mock:folder-offer] cap')
+    const r = await foFinish('')
+    check(r.n === 5, 'folder offer cap: all five asks raised a card (the folder is not allowed)', String(r.n))
+    check(r.offers === 0, 'folder offer cap: no card carries the offer at 20 allowed folders', String(r.offers))
+    check((await allowedOf(CN)).length === 20, 'folder offer cap: still 20 folders')
+    await endRun()
+  }
 } catch (e) {
   check(false, 'permissions e2e ran without throwing', e.stack ?? String(e))
   await shot('error').catch(() => {})
