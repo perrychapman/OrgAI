@@ -771,6 +771,21 @@ components/layout:
 - `src/renderer/src/lib/`
 - `src/renderer/src/styles/`
 
+### Chart kit (`src/renderer/src/components/charts/`, app redesign stream F3)
+
+Every dashboard figure and chart comes from this folder, imported through its `index.ts` (BUILD-PLAN rule 8: two pages
+never disagree): `StatTile`, `Sparkline`, `HeroTile`, `Meter`, `RankedBars`, `OutcomeStrip`, `Columns`, `ChartTooltip`,
+`ChartLegend`, `ActivityGrid`, `RunLanes`, `LaneKey`, `CostStrip`. Props, states and deviations:
+`docs/design/app-design-system/impl/F3.md`; spec `docs/design/app-design-system/pages/Charts.md`. Rules: no chart
+library; tokens only, one stylesheet `charts.css` with `chart-` classes; series colours only through `seriesVar(i)`
+(`lib/usageCharts.ts`, five then Other); y axes through `niceTicks(max, integer, { intervals: 4 })`; every cost word
+through `@shared/view/costFormat` (`costFigure`: "Not priced", "+" and "At least", "Nothing spent", one precision), so
+unknown is never $0 and nothing counts up to an unknown; each part keeps its logic in a pure `*Model.ts` beside it
+(unit tested in node with `renderToStaticMarkup` for markup); every chart has a text alternative, a keyboard path and a
+table builder (`columnsTable`, `activityTable`, `lanesTable`, `stripTable`, `rankedTable`) for `ChartTable`; colour is
+never the only carrier (light `--chart-s2` is under 3:1). Old chart components are deleted by the page streams that move
+onto the kit, not here.
+
 ### Scripts, e2e and packaging
 
 - SDK and provider smoke tests. They spend tokens, except smoke-litellm without --yes.
