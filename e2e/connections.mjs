@@ -281,7 +281,7 @@ try {
       await page.locator('[data-testid=catalog-skills]').scrollIntoViewIfNeeded()
       await shot(`catalog-skills-${w}x${h}-${theme}`)
       await projectTab(page, 'Settings').click()
-      await page.getByRole('tab', { name: 'Basics', exact: true }).click()
+      await page.getByRole('tab', { name: 'Models', exact: true }).click()
       await page.waitForSelector('#settings-section-connection', { timeout: 10_000 })
       await page.locator('#settings-section-connection').scrollIntoViewIfNeeded()
       const toggle = page.locator('[data-testid=mock-adapter-toggle]')

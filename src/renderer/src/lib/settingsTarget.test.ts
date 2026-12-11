@@ -3,7 +3,6 @@ import {
   APP_SETTINGS_PANES,
   APP_SETTINGS_SECTIONS,
   PROJECT_SETTINGS_PANES,
-  PROJECT_ADVANCED_SECTIONS,
   PROJECT_SETTINGS_SECTIONS,
   advancedPaneForSection,
   normalizeProjectPane,
@@ -99,14 +98,12 @@ describe('project settings section requests', () => {
     })
   })
   afterEach(() => vi.unstubAllGlobals())
-  it('maps sections to the Permissions pane', () => {
+  it('maps sections to their panes', () => {
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.permissions)).toBe('permissions')
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.allowedFolders)).toBe('permissions')
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.rules)).toBe('permissions')
-    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.connection)).toBe('general')
-    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.teamAssistant)).toBe('permissions')
-    expect(PROJECT_ADVANCED_SECTIONS[PROJECT_SETTINGS_SECTIONS.teamAssistant]).toBe('project-permissions')
-    expect(PROJECT_ADVANCED_SECTIONS[PROJECT_SETTINGS_SECTIONS.rules]).toBeUndefined()
+    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.connection)).toBe('models')
+    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.teamAssistant)).toBe('runs')
     expect(projectPaneForSection('nope')).toBeUndefined()
   })
   it('hands the section once to its own pane only', () => {
@@ -149,12 +146,12 @@ describe('requestConnector', () => {
 })
 
 describe('project settings panes', () => {
-  it('has four panes in nav order', () => {
-    expect(Object.values(PROJECT_SETTINGS_PANES)).toEqual(['general', 'permissions', 'limits', 'maintenance'])
+  it('has six panes in nav order', () => {
+    expect(Object.values(PROJECT_SETTINGS_PANES)).toEqual(['general', 'models', 'permissions', 'limits', 'runs', 'maintenance'])
   })
   it('maps stored legacy pane ids to their new pane', () => {
     expect(normalizeProjectPane('agents')).toBe('permissions')
-    expect(normalizeProjectPane('connection')).toBe('general')
+    expect(normalizeProjectPane('connection')).toBe('models')
     expect(normalizeProjectPane('tools')).toBe('general')
     expect(normalizeProjectPane('limits')).toBe('limits')
     expect(normalizeProjectPane('nope')).toBe('general')
@@ -172,7 +169,6 @@ describe('re-exports of the shared tables', () => {
     expect(target.ADVANCED_SECTIONS).toBe(atlas.ADVANCED_SECTIONS)
     expect(target.PROJECT_SETTINGS_PANES).toBe(atlas.PROJECT_SETTINGS_PANES)
     expect(target.PROJECT_SETTINGS_SECTIONS).toBe(atlas.PROJECT_SETTINGS_SECTIONS)
-    expect(target.PROJECT_ADVANCED_SECTIONS).toBe(atlas.PROJECT_ADVANCED_SECTIONS)
     expect(target.PROJECT_SECTION_EVENT).toBe(atlas.PROJECT_SECTION_EVENT)
     expect(target.advancedPaneForSection).toBe(atlas.advancedPaneForSection)
     expect(target.appPaneForSection).toBe(atlas.appPaneForSection)
