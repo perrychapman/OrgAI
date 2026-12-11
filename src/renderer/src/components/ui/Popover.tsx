@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactElement, ReactNode } from 'react'
+import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { exitProps, useExitPresence } from '../../lib/useExitPresence'
 
 export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end'
@@ -28,8 +28,17 @@ export function Popover({
   testId,
   triggerTestId,
   triggerDescribedBy,
+  triggerDisabled,
+  hasPopup,
+  panelStyle,
   onOpenChange
 }: {
+  /** Disables the trigger (a selector that cannot change right now). */
+  triggerDisabled?: boolean
+  /** aria-haspopup of the trigger when it is not the panel's own role (a listbox inside a `group` panel). `false` sets none. */
+  hasPopup?: 'listbox' | 'menu' | 'dialog' | false
+  /** Inline style of the panel (custom properties such as the selector's width). */
+  panelStyle?: CSSProperties
   /** id of an element that describes the trigger (aria-describedby). */
   triggerDescribedBy?: string
   /** Content of the trigger button (icon and/or text). */
@@ -212,8 +221,9 @@ export function Popover({
         popoverTarget={id}
         popoverTargetAction="toggle"
         aria-expanded={open}
-        aria-haspopup={role === 'group' ? undefined : role}
+        aria-haspopup={hasPopup === undefined ? (role === 'group' ? undefined : role) : hasPopup || undefined}
         aria-controls={id}
+        disabled={triggerDisabled}
         aria-label={triggerLabel}
         aria-describedby={triggerDescribedBy}
         title={triggerTitle}
@@ -230,6 +240,7 @@ export function Popover({
         tabIndex={-1}
         className={className ? `popover-panel ${className}` : 'popover-panel'}
         data-placed={placed}
+        style={panelStyle}
         data-testid={testId}
         {...(exit.mounted ? exitProps(exit.state) : {})}
       >

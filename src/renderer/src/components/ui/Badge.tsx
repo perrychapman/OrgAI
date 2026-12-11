@@ -3,21 +3,37 @@ import type { LucideIcon } from 'lucide-react'
 import { Icon } from './Icon'
 
 /**
- * One shape, three tones (docs/design/ui-review-2.md C.5): `neutral` (kind labels, counts, MOCK), `accent`
- * (selected or "yours") and status. The status tones are `success`, `attention` (the warning hue, "needs you"),
- * `info` and `danger`. `warning` stays as an alias of `attention` so existing call sites keep working. `working` (cyan,
- * UI overhaul) marks something running right now.
+ * The count tones are `neutral`, `needs` (amber, "waiting on you") and `accent`. The word tones are kept for the pages that
+ * still pass words: `success`, `info`, `danger`, `working`, and `attention` / `warning` (aliases of `needs`). New word labels
+ * belong on `Chip as="span"` or `Status`.
  */
-export type BadgeTone = 'neutral' | 'accent' | 'success' | 'attention' | 'info' | 'warning' | 'danger' | 'working'
+export type BadgeTone = 'neutral' | 'accent' | 'needs' | 'success' | 'attention' | 'info' | 'warning' | 'danger' | 'working'
 
-/** Small label, 20 px, soft fill, no border. Always pair a status tone with an icon or words; color is never the only signal. */
+/** A number (or "12+") is a count: it renders in the count shape (min 20 x 20, mono). Anything else is a word badge. */
+export function isCountContent(children: ReactNode): boolean {
+  if (typeof children === 'number') return Number.isFinite(children)
+  return typeof children === 'string' && /^\d+\+?$/.test(children.trim())
+}
+
+/** The class list of a badge, pure so a test can read it. */
+export function badgeClass(tone: BadgeTone, count: boolean): string {
+  return ['badge', count ? 'is-count' : '', `tone-${tone}`].filter(Boolean).join(' ')
+}
+
+/**
+ * Count (.og-count): a number in a 20 px pill, mono, `--tile` fill. Words and icons make a word badge with a soft fill.
+ * Always pair a status tone with an icon or words; colour is never the only signal. `ping` plays the one-shot rise cue
+ * (data-ping, motion.css); clear it from `onPingEnd`. Give the owning control an accessible name that includes the count.
+ */
 export function Badge({
   tone = 'neutral',
   icon,
   spin,
   title,
   children,
-  testId
+  testId,
+  ping,
+  onPingEnd
 }: {
   tone?: BadgeTone
   icon?: LucideIcon
@@ -26,9 +42,12 @@ export function Badge({
   title?: string
   children: ReactNode
   testId?: string
+  /** Rings once when the count rises (see lib/useBellCue). */
+  ping?: boolean
+  onPingEnd?: () => void
 }): ReactElement {
   return (
-    <span className={`badge tone-${tone}`} title={title} data-testid={testId}>
+    <span className={badgeClass(tone, isCountContent(children) && !icon)} title={title} data-testid={testId} data-ping={ping ? '' : undefined} onAnimationEnd={onPingEnd}>
       {icon && (
         <span className={spin ? 'badge-icon spin' : 'badge-icon'}>
           <Icon icon={icon} size="xs" />
