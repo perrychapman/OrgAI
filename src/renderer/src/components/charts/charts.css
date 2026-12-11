@@ -1,0 +1,162 @@
+/*
+ * Chart kit (app redesign stream F3): docs/design/app-design-system/pages/Charts.md, SPEC.md sections 4 and 5, and the
+ * reference stylesheet docs/design/app-design-system/orgai.css sections 7, 13, 14, 16, 19, 20 and 34.4 (`og-*` there
+ * becomes `chart-*` here). Tokens only; every class is prefixed `chart-`. Each part imports this file.
+ *
+ * Sections:
+ *   0. Shared: glass mark recipe, plot well, swatch, hatch and stripe fills, figures, motion switches.
+ *   A. Figures: StatTile, Sparkline, HeroTile, Meter, RankedBars, OutcomeStrip.
+ *   B. Plots: Columns, ChartTooltip, ChartLegend, ActivityGrid, RunLanes, CostStrip.
+ *
+ * Reduced motion (system setting or Appearance > Motion) sets every --dur-* to 0.01ms in tokens.css, so transitions
+ * keyed on tokens jump. Pause motion is an ancestor with [data-motion-paused]; looping cues stop under it (section 0).
+ */
+
+/* ---------- 0. Shared ---------- */
+
+:root {
+  /* Glass mark gradient stops (Charts.md section 2, orgai.css section 19). Light theme: 62% to 40%. */
+  --chart-mark-top: 58%;
+  --chart-mark-mid: 34%;
+  --chart-mark-base: 18%;
+  --chart-well-top: rgb(255 255 255 / 0.045);
+  --chart-well-base: rgb(255 255 255 / 0.01);
+  --chart-track: rgb(255 255 255 / 0.06);
+}
+:root[data-theme='light'] {
+  --chart-mark-top: 62%;
+  --chart-mark-mid: 51%;
+  --chart-mark-base: 40%;
+  --chart-well-top: rgb(255 255 255 / 0.7);
+  --chart-well-base: rgb(255 255 255 / 0.3);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    --chart-mark-top: 62%;
+    --chart-mark-mid: 51%;
+    --chart-mark-base: 40%;
+    --chart-well-top: rgb(255 255 255 / 0.7);
+    --chart-well-base: rgb(255 255 255 / 0.3);
+  }
+}
+
+/* A filled mark drawn from its colour --m (bar, stacked segment, meter fill, lane bar). */
+.chart-glass {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-top), transparent) 0%,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-mid), transparent) 45%,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-base), transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--m, var(--accent)) 78%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    inset 0 -10px 14px -10px color-mix(in oklab, var(--m, var(--accent)) 55%, transparent);
+  backdrop-filter: blur(3px) saturate(1.5);
+}
+
+/* The plot's shallow glass well. */
+.chart-well {
+  background: linear-gradient(180deg, var(--chart-well-top), var(--chart-well-base));
+  border-top: 1px solid var(--glass-line);
+  border-radius: 8px 8px 0 0;
+}
+
+/* 8 px legend swatch (legend items, ranked rows, tooltip lines). Colour from --c. */
+.chart-sw {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--c, var(--accent)) 58%, transparent), color-mix(in oklab, var(--c, var(--accent)) 22%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--c, var(--accent)) 80%, transparent);
+}
+.chart-sw.is-hatch,
+.chart-hatch {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-sw.is-line {
+  height: 2px;
+  border-radius: 1px;
+  box-shadow: none;
+  background: color-mix(in oklab, var(--accent-text) 40%, transparent);
+}
+/* Lower bound: a 135 degree stripe of the mark colour. */
+.chart-sw.is-stripe,
+.chart-stripe {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--m, var(--c, var(--accent))) 80%, transparent) 0 3px,
+    color-mix(in oklab, var(--m, var(--c, var(--accent))) 22%, transparent) 3px 6px
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--m, var(--c, var(--accent))) 78%, transparent);
+}
+
+/* Figures (SPEC section 4). Proportional numerals on hero and stat values; tabular only in rows, tables, tooltips. */
+.chart-figure {
+  font-size: var(--text-hero);
+  line-height: var(--text-hero-lh);
+  letter-spacing: var(--text-hero-ls);
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: proportional-nums;
+}
+.chart-stat-value {
+  font-size: var(--text-stat);
+  line-height: var(--text-stat-lh);
+  letter-spacing: var(--text-stat-ls);
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: proportional-nums;
+}
+.chart-stat-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.chart-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-delta {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chart-delta.is-up::before,
+.chart-delta.is-down::before {
+  font-size: 9px;
+}
+.chart-delta.is-up::before {
+  content: '▲ ';
+}
+.chart-delta.is-down::before {
+  content: '▼ ';
+}
+.chart-muted {
+  color: var(--text-tertiary);
+}
+
+/* ---------- A. Figures (StatTile, Sparkline, HeroTile, Meter, RankedBars, OutcomeStrip) ---------- */
+/* A-start: the figures engineer adds rules below this line and above A-end. */
+
+
+
+/* A-end */
+/* Keep at least these separator lines between the two sections so the two streams merge without touching. */
+/* ------------------------------------------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+/* ---------- B. Plots (Columns, ChartTooltip, ChartLegend, ActivityGrid, RunLanes, CostStrip) ---------- */
+/* B-start: the plots engineer adds rules below this line and above B-end. */
+
+
+
+/* B-end */
