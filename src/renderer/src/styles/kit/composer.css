@@ -69,3 +69,226 @@
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
+/* Notice row (`variant="notice"`): one quiet line, 32 px, for a fact the page keeps showing (not an alert). */
+.banner.is-notice {
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--glass);
+  border-color: var(--glass-line);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.banner.is-notice .banner-icon {
+  padding-top: 0;
+}
+.banner.is-notice .banner-main {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.banner.is-notice .banner-title {
+  font-size: inherit;
+  line-height: inherit;
+}
+.banner.is-notice .banner-body {
+  color: var(--text-secondary);
+}
+.banner.is-notice .banner-actions {
+  margin-top: 0;
+  margin-left: auto;
+}
+
+/* Banner presence: a height reveal on arrival, fade plus fold on a leave. Content stays visible, so a role=alert still speaks. */
+@keyframes banner-reveal {
+  from {
+    block-size: 0;
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm));
+  }
+}
+.banner-presence[data-arrive='true'] {
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  animation: banner-reveal var(--dur-base) var(--ease-out) backwards;
+}
+
+/* ---------- Saved note (SaveIndicator.tsx classes): 12 px, success when saved, the icon is the component's ---------- */
+.save-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.save-indicator.is-saved {
+  color: var(--success-text);
+}
+.save-indicator.is-error {
+  color: var(--danger-text);
+}
+.save-indicator.is-saving svg {
+  animation: spin 0.9s linear infinite;
+}
+.save-indicator > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-indicator.is-saving svg {
+    animation: none;
+  }
+}
+
+/* ---------- Resizer (ResizeHandle.tsx): a 16 px column on a panel edge; a 4 x 36 grip, a hairline that draws in ----------
+   The grip is ::before and grows with transform; the line is ::after and scales in over --dur-base. Outputs pane
+   overrides ::before at its own selector (output-pane.css). */
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+.resize-handle[data-edge='end'] {
+  right: 0;
+}
+.resize-handle[data-edge='start'] {
+  left: 0;
+}
+.resize-handle::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 36px;
+  margin-top: -18px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) linear;
+}
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--accent-hover);
+  transform: scaleY(0);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.resize-handle:hover::before,
+.resize-handle:focus-visible::before,
+html[data-resizing] .resize-handle::before {
+  transform: scaleY(2);
+  background: var(--accent-hover);
+}
+.resize-handle:hover::after,
+html[data-resizing] .resize-handle::after {
+  transform: scaleY(1);
+}
+.resize-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .resize-handle::before,
+  .resize-handle::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] .resize-handle::before,
+:root[data-reduce-motion='on'] .resize-handle::after {
+  transition: none;
+}
+
+/* ---------- Chat box look (.ui-composer, for the Composer in F7) ---------- */
+.ui-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+}
+.ui-composer textarea {
+  border: 0;
+  background: none;
+  resize: none;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  min-height: 44px;
+  outline: none;
+  padding: var(--space-0h) var(--space-1);
+}
+.ui-composer textarea::placeholder {
+  color: var(--text-tertiary);
+}
+.ui-composer:focus-within {
+  border-color: var(--accent-hover);
+}
+
+/* ---------- Ask bar (AskBar.tsx): the box takes the focus ring, the field inside has none (rule 3.3) ---------- */
+.ui-askbox {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  padding: var(--space-1) var(--space-3);
+}
+.ui-askbox:focus-within {
+  border-color: var(--accent-hover);
+}
+.ui-askbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ui-askbar > svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.ui-askbar-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  width: auto;
+  height: 32px;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.ui-askbar-input::placeholder {
+  color: var(--text-tertiary);
+}
+.ui-askbar-input:focus,
+.ui-askbar-input:focus-visible {
+  outline: none;
+}
+.ui-askbar-input:disabled {
+  color: var(--text-disabled);
+}
