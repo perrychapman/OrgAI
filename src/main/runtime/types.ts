@@ -949,6 +949,16 @@ export interface RuntimeSession {
   /** Change only the root model at a safe boundary; refuse without changing state when unsafe. */
   switchModel?(input: { model: string; connection?: RunConnection }): Promise<void>
   /**
+   * App redesign F5 A2 (RunManager.setEffort, desktop runs:setEffort only): the root's reasoning effort from its next turn.
+   * `effort` is already one of effortOptionsFor(this adapter) and the run is not an exec run (RunManager checked). Same
+   * safe boundary as switchModel: the root idle and quiescent, no pending interaction (ctx.pendingInteractions() === 0),
+   * no report or bridged child still working; otherwise throw a plain-words Error WITHOUT changing any state. The root
+   * only: a report's tier and effort stay runtime/staffing.ts's (a report spawned later must not pick up the root's new
+   * effort by inheritance; give it the effort staffing or its definition decides, as before the change). Never starts a
+   * turn, sends nothing, keeps the conversation, grants and budget. Absent = not supported (RunManager answers applied false).
+   */
+  setEffort?(effort: Effort): Promise<void>
+  /**
    * UI overhaul (runs:stopAgent, desktop only): stop one running report (never the root) and its own reports. Resolve
    * true when the adapter stopped it (its agent.upsert follows with a final state), false when it cannot (already ended,
    * or the provider has no per-agent stop). Never throws for an unknown id (false). Absent = not supported.

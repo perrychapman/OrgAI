@@ -435,6 +435,28 @@ function widenGuard(ctx: InvokeContext): ((stored: Project, next: Project) => vo
   }
 }
 
+/**
+ * Per-run root choices (model, effort, permission mode) of runs:start and, from F5 A1, of runs:startQuick, mcp:startAssist
+ * and skills:startAssist: the desktop's, and the in-process CLI / TUI's with 'configure' (the user's own process); a socket
+ * client that sends one is refused (fail closed), never ignored. They can raise spend (model, effort) or widen what the run
+ * may do (permission mode). `chosen` names the fields sent. Exported for tests.
+ */
+export function checkStartChoiceSurface(ctx: Pick<InvokeContext, 'surface' | 'grantedScopes'>, chosen: readonly string[]): void {
+  if (!chosen.length) return
+  if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app and the terminal UI only: ${chosen.join(', ')}.`)
+  if (ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
+}
+
+/** The StartUserChoice of a Chat or helper start (F5 A1), with the names of the fields sent. */
+function startChoiceOf(c: { modelSelection?: StartUserChoice['modelSelection']; effort?: StartUserChoice['effort']; permissionMode?: StartUserChoice['permissionMode'] } | undefined): { choice: StartUserChoice; chosen: string[] } {
+  const choice: StartUserChoice = {
+    ...(c?.modelSelection ? { modelSelection: c.modelSelection } : {}),
+    ...(c?.effort ? { effort: c.effort } : {}),
+    ...(c?.permissionMode ? { permissionMode: c.permissionMode } : {})
+  }
+  return { choice, chosen: Object.keys(choice) }
+}
+
 function refuseSocketDecision(ctx: InvokeContext, what: string): void {
   if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('scope_denied', `${what} is the user's own decision, made in the OrgAI window or the terminal UI.`)
 }
@@ -715,16 +737,9 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     if (!project) throw new Error('Project not found')
     const o = checkRunOverrides(ctx, project, input.overrides)
     // Per-run root choices are the desktop's alone: any other surface that sends one is refused (fail closed), never ignored.
-    const choice: StartUserChoice = {
-      ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-      ...(input.effort ? { effort: input.effort } : {}),
-      ...(input.permissionMode ? { permissionMode: input.permissionMode } : {})
-    }
-    const chosen = Object.keys(choice)
-    // The desktop and the in-process CLI / TUI (surface 'inproc': the user's own process) may choose them; a socket client may not.
-    if (chosen.length && ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app and the terminal UI only: ${chosen.join(', ')}.`)
-    // They can raise spend (model, effort) or widen what the run may do (permission mode): in-process, 'configure' only.
-    if (chosen.length && ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
+    const { choice, chosen } = startChoiceOf(input)
+    // The desktop and the in-process CLI / TUI with 'configure' may choose them; a socket client may not.
+    checkStartChoiceSurface(ctx, chosen)
     // UI overhaul start choices (roles left out, a per-run spending limit) are the desktop window's alone: the socket, the
     // terminal UI and every other client are refused, never ignored (a limit that silently did not apply would look kept).
     const overhaul = [...(input.excludeRoleIds !== undefined ? ['excludeRoleIds'] : []), ...(input.maxBudgetUsd !== undefined ? ['maxBudgetUsd'] : []), ...(input.planning !== undefined ? ['planning'] : [])]
@@ -753,6 +768,8 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   // Overrides (socket / inproc only) are checked against the quick project the run will see, inside QuickRunService.start.
   handle(IPC.runsStartQuick, (ctx, raw: unknown): Promise<RunSummary> => {
     const input = quickArgs.start(raw)
+    // F5 A1: model, effort and permission mode as runs:start takes them (RunManager checks the values before a run exists).
+    checkStartChoiceSurface(ctx, startChoiceOf(input).chosen)
     if (ctx.surface === 'desktop') delete input.overrides
     if (!input.overrides) return quick.start(input)
     const overrides = input.overrides
@@ -760,11 +777,14 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   })
   handle(IPC.runsPromoteQuick, (_e, input: unknown): QuickRunPromoteResult => quick.promote(quickArgs.promote(input)))
   // Skill assistant: library scope on the virtual skills project, project scope on a stored project.
-  handle(IPC.skillsStartAssist, async (_e, input: unknown): Promise<RunSummary> => {
+  handle(IPC.skillsStartAssist, async (ctx, input: unknown): Promise<RunSummary> => {
     const target = skillAssistArgs(input, (id) => !!projects.get(id))
+    // F5 A1: model and effort (a permission mode was refused by skillAssistArgs).
+    const { choice, chosen } = startChoiceOf(target.choice)
+    checkStartChoiceSurface(ctx, chosen)
     const project = target.library ? skillsProject(connections.effectiveSettings(), settings.dataDir, { mock }) : projects.get(target.projectId)
     if (!project) throw new Error('Project not found')
-    return runs.start({ project, kind: 'skill-assist', prompt: skillAssistPrompt(project, target.instruction) })
+    return runs.start({ project, kind: 'skill-assist', prompt: skillAssistPrompt(project, target.instruction), ...(chosen.length ? { userChoice: choice } : {}) })
   })
 
   handle(IPC.setupStart, async (_e, input: SetupStartInput) => {
@@ -1456,14 +1476,18 @@ function registerMcpIpc(
   // whose projectId is HARNESS_PROJECT_ID as library scope.
   // allowBuild (library scope only, literal true): the session works in its own scratch dir under <data>/quick, with
   // permission mode 'default' (harnessProject), and the run records it as buildWorkspace.
-  handle(IPC.mcpStartAssist, async (_e, input: McpAssistInput): Promise<RunSummary> => {
-    const { library, projectId, instruction, allowBuild } = mcpAssistArgs(input)
+  handle(IPC.mcpStartAssist, async (ctx, input: McpAssistInput): Promise<RunSummary> => {
+    const { library, projectId, instruction, allowBuild, choice: asked } = mcpAssistArgs(input)
+    // F5 A1: model and effort (a permission mode was refused by mcpAssistArgs), checked before a scratch dir exists.
+    const { choice, chosen } = startChoiceOf(asked)
+    checkStartChoiceSurface(ctx, chosen)
+    const userChoice = chosen.length ? { userChoice: choice } : {}
     if (!library && isVirtualProjectId(projectId)) throw new Error('Project not found')
     if (allowBuild) {
       const workspace = createScratchDir(assist.settings.dataDir)
       try {
         const project = buildHarnessProject(assist.effectiveSettings(), assist.settings.dataDir, { mock: assist.mock, allowBuild: true, workspace })
-        return await runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), buildWorkspace: workspace })
+        return await runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), buildWorkspace: workspace, ...userChoice })
       } catch (e) {
         assist.quick.removeScratch(workspace)
         throw e
@@ -1471,7 +1495,7 @@ function registerMcpIpc(
     }
     const project = projectOrHarness(projectId)
     if (!project) throw new Error('Project not found')
-    return runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction) })
+    return runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), ...userChoice })
   })
   handle(IPC.mcpLinkLibrary, (ctx, input: McpLinkLibraryInput): McpMutationResult | Promise<McpMutationResult> => {
     const step = oneStep((): SavedStep<McpMutationResult> => {

@@ -88,6 +88,8 @@ import type {
   SwitchRunModelResult,
   SetRunPermissionModeInput,
   SetRunPermissionModeResult,
+  SetRunEffortInput,
+  SetRunEffortResult,
   Effort,
   PermissionMode,
   PlanningMode,
@@ -708,6 +710,8 @@ interface ActiveRun {
   liveProject?: () => Project
   /** A runs:setPermissionMode call is waiting on the session: a second one is refused (serialized per run). */
   permissionModeChanging?: boolean
+  /** A runs:setEffort call (F5 A2) is waiting on the session: a second one is refused (serialized per run). */
+  effortChanging?: boolean
   /** teardown ran (it may be reached from both the finalizer and session.finished). */
   tornDown?: boolean
   // ---------- UI overhaul: holds and spending limits ----------
@@ -792,6 +796,9 @@ const UNPRICED_ADD_BUDGET_REFUSAL = 'This run stopped because part of it has no 
  * otherwise stall the run's flush chain: the sender's message_run and every later peer message to that run.
  */
 export const RUN_MESSAGE_RECEIVE_TIMEOUT_MS = 30_000
+
+/** runs:setEffort: how long main waits for the session to take an effort change (a Claude query rebuild included). */
+export const EFFORT_CHANGE_TIMEOUT_MS = 30_000
 
 /** Cards waiting for the user on a run (permission, proposal, question, merge review, install, rules). */
 function pendingCount(a: ActiveRun): number {
@@ -969,6 +976,8 @@ export interface RunManagerOptions {
   communityPrices?: () => Record<string, ModelPrice> | undefined
   /** Delay between a turn ending and the automatic-continue check (RuntimeContext.continuationDelayMs). */
   continuationDelayMs?: number
+  /** How long runs:setEffort waits for the session's answer (default EFFORT_CHANGE_TIMEOUT_MS). Tests only. */
+  effortChangeTimeoutMs?: number
   /** The model catalog used to decide which adapter a proxy project runs on (adapterForProject). Default: empty. */
   catalog?: () => ProviderModel[]
   /** The last background model-discovery failure of a connection (ConnectionInfo.modelsError), for the run-start model check. */
@@ -2056,7 +2065,7 @@ export class RunManager {
       throw new Error('This model has no known price, so the project budget cannot be enforced.')
     }
     // A daily / monthly cap is only enforceable on a priced model: an unknown-cost run would never count toward it.
-    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace)
+    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace, modelSelection?.model)
     if (unpricedUnderCap !== undefined) {
       throw new Error(`This project has a daily or monthly spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
     }
@@ -2196,7 +2205,7 @@ export class RunManager {
 
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
       // Usage is computed by the host; an adapter's run.usage is dropped.
-      if (raw.type === 'run.usage' || raw.type === 'run.model' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
+      if (raw.type === 'run.usage' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).
       if (raw.type === 'run.hold' || raw.type === 'run.spendWarning') return
       // The provider is retrying (adapters): RunSummary.providerRetry follows it; the event is rebuilt, never passed through.
@@ -6439,6 +6448,95 @@ export class RunManager {
     return { run: updated, applied: !active || ['finished', 'error', 'paused'].includes(run.status) ? false : true, ...(!active || ['finished', 'error', 'paused'].includes(run.status) ? { reason: 'Model will be used when the run continues.' } : {}) }
   }
 
+  /**
+   * runs:setEffort (App redesign F5 A2; desktop window only, main/overhaulIpc.ts): the root's reasoning effort of a run's
+   * conversation, with the live model switch's rules. The newest run of the chain is the target. Refused (throws) for an
+   * unknown run, an effort that is not one of EFFORTS or that the run's adapter does not take (effortOptionsFor), and an
+   * exec run. Ended or paused: saved as RunSummary.rootEffort for the next continuation (continueRun carries it), applied
+   * false. Live: only at an idle safe boundary (status 'idle', no open card, no report or bridged child still working, no
+   * other effort change waiting on the session); the adapter's setEffort checks the same and refuses without changing
+   * anything. Otherwise applied false with a fixed sentence and nothing changed. Never sends, never starts a turn, never
+   * resets or raises the budget; reports keep what runtime/staffing.ts gives them (the adapter's contract).
+   */
+  async setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult> {
+    this.refuseWhileQuitting()
+    if (!input || typeof input !== 'object' || typeof input.runId !== 'string' || !isEffort(input.effort)) throw new Error('Invalid effort level')
+    if (input.expectedRunId !== undefined && !isValidId(input.expectedRunId)) throw new Error('Invalid expected run id')
+    const effort = input.effort
+    let run = this.summary(input.runId)
+    if (!run) throw new Error('Run not found')
+    run = this.chainOf(run).reduce((latest, item) => item.startedAt > latest.startedAt || (item.startedAt === latest.startedAt && item.resumedFrom === latest.id) ? item : latest, run)
+    if (input.expectedRunId !== undefined && run.id !== input.expectedRunId) return { run, applied: false, reason: 'The conversation has continued; choose the effort again.' }
+    if (run.overrides?.execMode) throw new Error('A headless run keeps the effort it was started with.')
+    const active = this.runs.get(run.id)
+    const ended = !active || run.status === 'finished' || run.status === 'error' || run.status === 'paused'
+    // The adapter that will take it: the live session's, else the one the saved model selection routes the continuation to.
+    const selected = run.modelSelection ? (this.options.catalog?.() ?? []).find((m) => m.id === run.modelSelection?.model && m.connection === run.modelSelection?.connection)?.adapter : undefined
+    const adapter: ProviderId | undefined = active && !ended ? active.adapter : selected ?? run.modelAdapter
+    if (adapter && !effortOptionsFor(adapter).includes(effort)) throw new Error(`This model does not take the ${effort} effort level.`)
+    if (ended) {
+      const saved = this.patchSummary(run.id, { rootEffort: effort }) ?? run
+      this.broadcast({ type: 'run.effort', runId: run.id, effort })
+      return { run: saved, applied: false, reason: 'The effort will be used when the run continues.' }
+    }
+    if (run.status !== 'idle') return { run, applied: false, reason: 'Change the effort when the reply has finished.' }
+    if (pendingCount(active) > 0) return { run, applied: false, reason: 'Answer the open decisions first, then change the effort.' }
+    if (Object.values(active.record.agents).some((a) => a.id !== ROOT_AGENT_ID && a.parentId !== null && isLiveAgent(a))) {
+      return { run, applied: false, reason: 'Change the effort when the reports have finished.' }
+    }
+    if (active.execBudget !== undefined && active.chainPriorCostUsd + (run.usage?.costUsd ?? run.totalCostUsd) >= active.execBudget) {
+      return { run, applied: false, reason: 'The conversation budget is spent; changing the effort does not reset it.' }
+    }
+    const session = active.session
+    if (!session?.setEffort || !active.ctx) return { run, applied: false, reason: 'This session cannot change its effort. End the session, then choose the effort before you continue.' }
+    if (active.effortChanging) return { run, applied: false, reason: 'Another effort change for this run is still in progress. Try again in a moment.' }
+    active.effortChanging = true
+    const ctx = active.ctx
+    const runId = run.id
+    // Main records the effort only once the session took it (here, or late after a timeout below), so the summary never
+    // says an effort the session is not using.
+    const record = (): RunSummary | null => {
+      const root = ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0]
+      if (root) root.effort = effort
+      const updated = this.patchSummary(runId, { rootEffort: effort })
+      this.broadcast({ type: 'run.effort', runId, effort })
+      return updated
+    }
+    const setEffortOf = session.setEffort.bind(session)
+    // A synchronous throw counts as a refusal like a rejection.
+    const change = Promise.resolve().then(() => setEffortOf(effort))
+    // Review L2: a session that never answers must not hold the run's effort changes for good. After the timeout the
+    // answer is "not changed" and the flag is released; a late success is still recorded (and logged), a late failure is
+    // only logged.
+    const timeoutMs = this.options.effortChangeTimeoutMs ?? EFFORT_CHANGE_TIMEOUT_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs)
+    })
+    try {
+      const outcome = await Promise.race([change.then(() => 'done' as const), timeout])
+      if (outcome === 'timeout') {
+        change.then(
+          () => {
+            log.info(`Run ${runId}: the session took the effort change after the wait ended; it is recorded now.`)
+            record()
+          },
+          (error: unknown) => log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+        )
+        return { run: this.summary(runId) ?? run, applied: false, reason: 'The session did not answer in time, so the effort may not have changed. Check the run, then try again.' }
+      }
+    } catch (error) {
+      // The adapter refused (not at a safe boundary, or the provider rejected it): nothing changed. The reason is a fixed
+      // sentence; the adapter's own text (possibly a provider message) goes to the log only.
+      log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+      return { run: this.summary(runId) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
+    } finally {
+      if (timer) clearTimeout(timer)
+      delete active.effortChanging
+    }
+    return { run: record() ?? run, applied: true }
+  }
+
   /** The refusal text when `model` has no known price while the run's project has a daily or monthly cap, else undefined. */
   private switchUnpricedUnderCap(run: RunSummary, active: ActiveRun | undefined, model: ProviderModel, connection: ConnectionId): string | undefined {
     const live = !!active && !['finished', 'error', 'paused'].includes(run.status)
@@ -6656,7 +6754,9 @@ export class RunManager {
     choice: AdapterChoice,
     connection: RunConnection | undefined,
     bridging: { bridged: BridgedRoleChoice[]; connections: Map<string, RunConnection> },
-    quickLike: boolean
+    quickLike: boolean,
+    /** The root's selected model (StartInput.modelSelection, chosen or carried): it replaces a setup-like run's builtin model (review H1, F5 A1). */
+    selectedRootModel?: string
   ): string | undefined {
     if (!this.capsOn(this.liveCapProject(project.id, quickLike, project))) return undefined
     if (choice.adapter === 'mock') return undefined
@@ -6671,8 +6771,9 @@ export class RunManager {
       }
       return undefined
     }
-    const builtin = this.builtinRoleModel(kind, project, choice)?.model
-    if (typeof builtin === 'string' && builtin && !this.modelIsPriced(builtin, choice.connection, connection)) return builtin
+    // A setup-like run's root runs on the selected model when there is one (start() writes it over the builtin role's).
+    const rootModel = selectedRootModel || this.builtinRoleModel(kind, project, choice)?.model
+    if (typeof rootModel === 'string' && rootModel && !this.modelIsPriced(rootModel, choice.connection, connection)) return rootModel
     return undefined
   }
 

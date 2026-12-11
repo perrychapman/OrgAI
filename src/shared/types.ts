@@ -1986,6 +1986,13 @@ export interface McpAssistInput {
    * through propose_mcp_servers like any other. Only the literal true turns it on.
    */
   allowBuild?: boolean
+  /** App redesign F5 A1: the assistant's model for this session and its continuations. Same rules as QuickRunInput.modelSelection. */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /**
+   * A1: the assistant's reasoning effort. Same rules as QuickRunInput.effort. There is no permission mode: the MCP and Skill
+   * assistants keep their own (runPermissionModeChoices is empty for them), and an input that carries one is refused.
+   */
+  effort?: Effort
 }
 
 /**
@@ -3500,6 +3507,21 @@ export interface QuickRunInput {
   images?: ImageAttachment[]
   /** Headless exec overrides (cli-spec 6.2(1)). Honoured only from socket / inproc host clients; the desktop handler drops it. */
   overrides?: RunOverrides
+  /**
+   * App redesign F5 A1, the start choices (StartUserChoice), same rules as StartRunInput's: the desktop, and the in-process
+   * terminal UI only with the 'configure' scope; a socket client that sends any of the three is refused (bad_request),
+   * never ignored. RunManager checks them before a run exists (checkStartChoice), so a refusal leaves no run.
+   * `modelSelection`: a catalog entry (models:list) with exactly that id on exactly that connection, else refused (never
+   * replaced by another model); it wins over the Chat model setting (quickRunModel). Recorded as RunSummary.modelSelection.
+   */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /** A1: the root's reasoning effort; one of effortOptionsFor(adapter of the run's model), else refused. RunSummary.rootEffort; continuations keep it. */
+  effort?: Effort
+  /**
+   * A1: one of runPermissionModeChoices for a Chat run ('default', 'dontAsk', 'plan': modes that ask or deny, never one that
+   * asks less than 'default'), else refused. RunSummary.permissionMode with permissionModeChosen; continuations keep it.
+   */
+  permissionMode?: PermissionMode
 }
 
 /** RunSummary.quick: how a quick run was started. Kept by continuations. */
@@ -3578,6 +3600,13 @@ export interface SkillAssistInput {
   scope?: 'project' | 'library'
   /** What the user wants, e.g. "review our skills" or "write a skill for our release checklist". */
   instruction?: string
+  /** App redesign F5 A1: the assistant's model for this session and its continuations. Same rules as QuickRunInput.modelSelection. */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /**
+   * A1: the assistant's reasoning effort. Same rules as QuickRunInput.effort. There is no permission mode: the MCP and Skill
+   * assistants keep their own (runPermissionModeChoices is empty for them), and an input that carries one is refused.
+   */
+  effort?: Effort
 }
 
 /**
@@ -4272,6 +4301,8 @@ export type RunEvent =
    */
   | { type: 'provider.retry'; runId: string; attempt: number; nextTryAt?: number; ok?: true }
   | { type: 'run.model'; runId: string; selection: { model: string; connection: ConnectionId } }
+  /** F5 A2, RunManager only (an adapter's is dropped): RunSummary.rootEffort changed through runs:setEffort (live or saved). */
+  | { type: 'run.effort'; runId: string; effort: Effort }
   /**
    * RunManager only (an adapter's is dropped): the run's permission mode fields after any change on a live run
    * (runs:setPermissionMode, an approved project change, an "accept edits" grant, session end). A snapshot: an absent
@@ -4877,6 +4908,33 @@ export interface SetRunPermissionModeResult {
    * also with that raced `applied` false (the session did apply `mode`, so its reports are counted the same way).
    */
   reportsUnchanged?: number
+}
+
+/**
+ * App redesign F5 A2, runs:setEffort (OVERHAUL_IPC.runsSetEffort, desktop window only): change the root's reasoning effort
+ * of a run's conversation. Main owns it (RunSummary.rootEffort). The newest run of the conversation's chain is the target,
+ * as for runs:switchModel. Refused (throws) for an unknown run, an effort that is not one of EFFORTS or that the run's
+ * adapter does not take (effortOptionsFor), and a headless exec run. Never sends a message, never starts a turn, never
+ * touches the run's budget, caps, reports' staffing (runtime/staffing.ts) or permission mode.
+ */
+export interface SetRunEffortInput {
+  runId: string
+  /** Refuse (applied false) if the newest run of the conversation is no longer this captured id. */
+  expectedRunId?: string
+  effort: Effort
+}
+
+/**
+ * Shaped like SwitchRunModelResult. `applied` true: the live session's root uses `effort` from its next turn
+ * (run.rootEffort). `applied` false with run.rootEffort equal to `effort`: the run has ended or is paused and the effort is
+ * saved for its next continuation (`reason` says so). `applied` false otherwise: nothing changed, `reason` is a fixed plain
+ * sentence: the reply is still running, a decision card is open, a report is still working, the conversation has
+ * continued, the conversation budget is spent, another change is in progress, or the session cannot change effort.
+ */
+export interface SetRunEffortResult {
+  run: RunSummary
+  applied: boolean
+  reason?: string
 }
 
 /**
@@ -5689,6 +5747,11 @@ export interface OrgAIApi {
     switchModel(input: SwitchRunModelInput): Promise<SwitchRunModelResult>
     /** Change a run's permission mode (live when the session can, else saved for its continuation). See SetRunPermissionModeResult. */
     setPermissionMode(input: SetRunPermissionModeInput): Promise<SetRunPermissionModeResult>
+    /**
+     * F5 A2: change the root's reasoning effort (desktop window only, OVERHAUL_IPC.runsSetEffort). Live at an idle safe
+     * boundary, else saved for the next continuation or refused. See SetRunEffortResult. Never sends.
+     */
+    setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
     /**
@@ -10837,7 +10900,9 @@ export const OVERHAUL_IPC = {
   skillsDuplicate: 'skills:duplicate',
   skillsExport: 'skills:export',
   maintFinishedCopiesSize: 'maintenance:finishedCopiesSize',
-  maintDeleteBranch: 'maintenance:deleteBranch'
+  maintDeleteBranch: 'maintenance:deleteBranch',
+  /** App redesign F5 A2: window.orgai.runs.setEffort (SetRunEffortInput). */
+  runsSetEffort: 'runs:setEffort'
 } as const
 
 /** window.orgai additions of this section (declaration-merged into OrgAIApi). */

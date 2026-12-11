@@ -19,6 +19,8 @@ import type {
   CapabilityRecommendInput,
   CapabilityUndoInput,
   ConnectionId,
+  Effort,
+  PermissionMode,
   ConnectionSecretInput,
   ProxyCreateInput,
   ProxyKind,
@@ -183,6 +185,8 @@ export const quickArgs = {
     // them on the desktop surface and checks the scope on the others.
     const overrides = runOverridesArgs(i.overrides)
     if (overrides) out.overrides = overrides
+    // F5 A1: the start choices; the dispatcher checks the surface, RunManager the values.
+    Object.assign(out, startChoiceArgs(i, true))
     return out
   },
   promote(input: unknown): QuickRunPromoteInput {
@@ -203,10 +207,15 @@ function instructionArg(v: unknown): string | undefined {
  * skills:startAssist input. Scope 'library' (explicit, or no projectId) runs on the virtual SKILLS_PROJECT_ID. Scope
  * 'project' needs a projectId that is a safe id, not virtual and a stored project (`isStored`). Exported for tests.
  */
-export function skillAssistArgs(input: unknown, isStored: (projectId: string) => boolean): { library: true; instruction?: string } | { library: false; projectId: string; instruction?: string } {
+export function skillAssistArgs(
+  input: unknown,
+  isStored: (projectId: string) => boolean
+): ({ library: true; instruction?: string } | { library: false; projectId: string; instruction?: string }) & { choice?: StartChoiceArgs } {
   const i = obj<Record<string, unknown>>(input)
   const instruction = instructionArg(i.instruction)
-  const base = instruction ? { instruction } : {}
+  // F5 A1: model and effort only (a permission mode is refused).
+  const choice = startChoiceArgs(i, false)
+  const base = { ...(instruction ? { instruction } : {}), ...(Object.keys(choice).length ? { choice } : {}) }
   if (i.scope === 'library' || i.projectId === undefined || i.projectId === null || i.projectId === '') return { library: true, ...base }
   if (!isSafeId(i.projectId) || isVirtualProjectId(i.projectId) || !isStored(i.projectId)) throw new Error('Project not found')
   return { library: false, projectId: i.projectId, ...base }
@@ -217,13 +226,15 @@ export function skillAssistArgs(input: unknown, isStored: (projectId: string) =>
  * assistant): a project-scope request with allowBuild is refused rather than silently ignored, because the user
  * would expect a build workspace. Exported for tests.
  */
-export function mcpAssistArgs(input: unknown): { library: boolean; projectId: string; instruction?: string; allowBuild: boolean } {
+export function mcpAssistArgs(input: unknown): { library: boolean; projectId: string; instruction?: string; allowBuild: boolean; choice?: StartChoiceArgs } {
   const i = obj<Record<string, unknown>>(input)
   const library = i.scope === 'library'
   const allowBuild = i.allowBuild === true
   if (allowBuild && !library) throw new Error('Building a server is available in the app-wide MCP assistant only.')
   const instruction = instructionArg(i.instruction)
-  return { library, projectId: library ? HARNESS_PROJECT_ID : typeof i.projectId === 'string' ? i.projectId : '', allowBuild, ...(instruction ? { instruction } : {}) }
+  // F5 A1: model and effort only (a permission mode is refused: a build session stays ask-only, the others keep theirs).
+  const choice = startChoiceArgs(i, false)
+  return { library, projectId: library ? HARNESS_PROJECT_ID : typeof i.projectId === 'string' ? i.projectId : '', allowBuild, ...(instruction ? { instruction } : {}), ...(Object.keys(choice).length ? { choice } : {}) }
 }
 
 // ---------- Team templates, engagement document and notes, project removal ----------
@@ -1108,6 +1119,33 @@ function modelSelectionArg(v: unknown): { model: string; connection: ConnectionI
   if (!model || model.length > MODEL_ID_MAX_CHARS || MODEL_ID_HIDDEN_RE.test(model)) throw badInput('The model must be text of 1 to 200 characters without control characters.')
   if (!isBuiltinConnectionId(v.connection) && !isProxyConnectionId(v.connection)) throw badInput('Unknown connection.')
   return { model, connection: v.connection }
+}
+
+/** The start choices of a Chat or helper start (StartUserChoice's first three fields). */
+export interface StartChoiceArgs {
+  modelSelection?: { model: string; connection: ConnectionId }
+  effort?: Effort
+  permissionMode?: PermissionMode
+}
+
+/**
+ * App redesign F5 A1: the start choices of runs:startQuick, mcp:startAssist and skills:startAssist, rebuilt as
+ * startRunArgs does: a bad value is refused (bad_request), never dropped; undefined and null are absent. `permission`
+ * false (the MCP and Skill assistants): any permissionMode is refused, because those runs keep their own mode
+ * (runPermissionModeChoices is empty for them). RunManager checks the values against the catalog, the adapter and the
+ * run kind (checkStartChoice); the dispatcher checks the surface (startChoiceSurface). Exported for tests.
+ */
+export function startChoiceArgs(i: Record<string, unknown>, permission: boolean): StartChoiceArgs {
+  const modelSelection = modelSelectionArg(i.modelSelection)
+  if (i.effort !== undefined && i.effort !== null && !isEffort(i.effort)) throw badInput('effort is not a known reasoning effort.')
+  const hasMode = i.permissionMode !== undefined && i.permissionMode !== null
+  if (hasMode && !permission) throw badInput('The MCP and Skill assistants keep their own permission mode.')
+  if (hasMode && !isPermissionMode(i.permissionMode)) throw badInput('permissionMode is not a known permission mode.')
+  return {
+    ...(modelSelection ? { modelSelection } : {}),
+    ...(isEffort(i.effort) ? { effort: i.effort } : {}),
+    ...(permission && isPermissionMode(i.permissionMode) ? { permissionMode: i.permissionMode } : {})
+  }
 }
 
 /** StartRunInput.evolve rebuilt: true, false, 'deterministic' or 'hybrid'; undefined and null are absent, anything else is refused. */

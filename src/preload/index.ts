@@ -181,6 +181,8 @@ const api: OrgAIApi = {
     resumeNow: (runId: string) => ipcRenderer.invoke(IPC.runsResumeNow, runId),
     switchModel: (input) => ipcRenderer.invoke(IPC.runsSwitchModel, input),
     setPermissionMode: (input) => ipcRenderer.invoke(IPC.runsSetPermissionMode, input),
+    // F5 A2: a desktop-only channel (main/overhaulIpc.ts); only the three known fields cross.
+    setEffort: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsSetEffort, { runId: input?.runId, expectedRunId: input?.expectedRunId, effort: input?.effort }),
     cancelAutoResume: (runId: string) => ipcRenderer.invoke(IPC.runsCancelAutoResume, runId),
     listLive: () => ipcRenderer.invoke(IPC.runsListLive),
     pendingCards: (runId: string) => ipcRenderer.invoke(IPC.runsPendingCards, runId),

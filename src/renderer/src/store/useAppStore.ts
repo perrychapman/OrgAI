@@ -2409,6 +2409,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'run.model':
           run.summary = { ...run.summary, modelSelection: e.selection }
           break
+        case 'run.effort':
+          run.summary = { ...run.summary, rootEffort: e.effort }
+          break
         case 'run.status':
           run.summary = {
             ...run.summary,

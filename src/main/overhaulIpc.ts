@@ -15,6 +15,9 @@ import {
   type RunEstimateQuery,
   type RunHold,
   type RunSummary,
+  type SetRunEffortInput,
+  type SetRunEffortResult,
+  isEffort,
   type ScheduleCostReport,
   type ScheduleHistoryEntry,
   type SkipReviewInput,
@@ -84,6 +87,13 @@ function stringList(v: unknown, max = 200): string[] | undefined {
   if (v === undefined) return undefined
   if (!Array.isArray(v) || v.length > max) throw new Error('Invalid list')
   return v.map((s) => idArg(s, 'role id'))
+}
+
+/** runs:setEffort input rebuilt: a run id, an optional expected run id and a known effort; other fields are dropped. Exported for tests. */
+export function setEffortArgs(v: unknown): SetRunEffortInput {
+  const i = obj<Record<string, unknown>>(v)
+  if (!isEffort(i.effort)) throw new Error('Invalid effort level')
+  return { runId: idArg(i.runId, 'run id'), effort: i.effort, ...(i.expectedRunId !== undefined && i.expectedRunId !== null ? { expectedRunId: idArg(i.expectedRunId, 'run id') } : {}) }
 }
 
 export function registerOverhaulIpc(
@@ -158,6 +168,11 @@ export function registerOverhaulIpc(
     requireWindow(e)
     const i = obj<{ runId: string; agentId: string }>(raw)
     return runs.stopAgent({ runId: idArg(i.runId, 'run id'), agentId: idArg(i.agentId, 'agent id') })
+  })
+  // App redesign F5 A2: the root's effort, live at an idle safe boundary or saved for the continuation (RunManager decides).
+  handle(OVERHAUL_IPC.runsSetEffort, (e, raw: unknown): Promise<SetRunEffortResult> => {
+    requireWindow(e)
+    return runs.setEffort(setEffortArgs(raw))
   })
 
   // ---- git (read-only) ----

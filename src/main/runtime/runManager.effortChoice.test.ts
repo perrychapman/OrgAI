@@ -1,0 +1,404 @@
+// App redesign F5 A1 and A2 on RunManager with recording fake adapters (no tokens).
+// A1: Chat (quick) runs and the MCP / Skill assistants take the start choices (model, effort, permission mode for Chat)
+//     with the same checks as runs:start, record them on RunSummary and carry them on continuation.
+// A2: runs:setEffort changes the root's effort live at an idle safe boundary, or saves it for the next continuation,
+//     with the live model switch's rules.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Effort, Project, ProviderId, ProviderModel, QuickRunInfo, RunEvent, RunKind } from '@shared/types'
+import { HARNESS_PROJECT_ID, QUICK_PROJECT_ID, SKILLS_PROJECT_ID } from '@shared/types'
+import { RunManager, type RunManagerOptions } from './runManager'
+import { RunStore } from '../store/runs'
+import type { SetupService } from '../setup/service'
+import type { RuntimeAdapter, RuntimeContext, RuntimeSession } from './types'
+import { ROOT_AGENT_ID } from './types'
+import { project as makeProject, role } from './testHelpers'
+
+vi.mock('../log', () => ({ logRunEvent: () => {}, logPermission: () => {}, log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } }))
+
+let dir: string
+let events: RunEvent[]
+
+beforeEach(() => {
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-effortchoice-')))
+  events = []
+})
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const model = (id: string, connection: string, adapter: ProviderId): ProviderModel => ({ id, label: id, connection, family: adapter === 'codex' ? 'openai' : 'claude', adapter, source: 'builtin' })
+const CATALOG: ProviderModel[] = [model('claude-opus-4-5', 'anthropic', 'claude'), model('claude-sonnet-4-5', 'anthropic', 'claude'), model('mystery-model', 'anthropic', 'claude'), model('gpt-5', 'openai', 'codex')]
+
+/** Recording adapters, one per provider id. `control.setEffort` (when set) becomes each new session's setEffort. */
+function rig(options: RunManagerOptions = {}) {
+  const started: { adapter: ProviderId; ctx: RuntimeContext; session: RuntimeSession }[] = []
+  const control: { setEffort?: RuntimeSession['setEffort'] } = {}
+  const make = (id: ProviderId): RuntimeAdapter => ({
+    id,
+    complete: async () => '',
+    start: async (ctx) => {
+      ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'running', sessionId: `s-${started.length + 1}` })
+      const session: RuntimeSession = {
+        send: vi.fn(async () => {}),
+        interrupt: async () => {},
+        stop: async () => {},
+        finished: new Promise<void>(() => {}),
+        ...(control.setEffort ? { setEffort: control.setEffort } : {})
+      }
+      started.push({ adapter: id, ctx, session })
+      return session
+    }
+  })
+  const setup = { applyProposal: vi.fn(), markScaffolded: vi.fn(), markArchitectureUpdated: vi.fn(), hiddenContext: vi.fn(() => ''), complete: vi.fn() } as unknown as SetupService
+  const store = new RunStore(join(dir, 'data'))
+  const own = events
+  const m = new RunManager({ mock: make('mock'), claude: make('claude'), codex: make('codex') }, (e) => void own.push(e), store, setup, () => 100, {
+    dataDir: join(dir, 'data'),
+    catalog: () => CATALOG,
+    ...options
+  })
+  const runsMap = (): Map<string, Record<string, unknown> & { pendingQuestions: Map<string, unknown>; record: { agents: Record<string, unknown> } }> => Reflect.get(m, 'runs')
+  return { m, store, started, control, runsMap, ctx: (i = 0) => started[i].ctx }
+}
+
+const folder = (name = 'work'): string => {
+  const p = join(dir, name)
+  mkdirSync(p, { recursive: true })
+  return p
+}
+const rootOf = (ctx: RuntimeContext) => ctx.roles.find((r) => r.reportsTo === null)!
+const finish = (ctx: RuntimeContext): void => ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'finished' })
+const idle = (ctx: RuntimeContext): void => ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'idle' })
+
+/** A Chat (quick) run's project and info, on the mock provider (the default test project's). */
+const chat = (team: QuickRunInfo['team'] = 'default'): { project: Project; quick: QuickRunInfo } => {
+  const f = folder('chat')
+  return { project: makeProject({ id: QUICK_PROJECT_ID, path: f, permissionMode: 'default' }), quick: { folder: f, team, allowEdits: false, gitRepo: false } }
+}
+/** A Claude-provider project, so a chosen model can route a run to Codex. */
+const claudeOf = (p: Project): Project => ({ ...p, provider: { id: 'claude', label: 'Claude', auth: { kind: 'subscription' } }, roles: [role({ id: 'r-lead', slug: 'lead', name: 'Lead', model: 'claude-sonnet-4-5' })] })
+/** The project and kind of each MCP / Skill assistant start (library scope). */
+const helper = (kind: 'mcp-assist' | 'skill-assist'): { project: Project; kind: RunKind } => ({
+  project: makeProject({ id: kind === 'mcp-assist' ? HARNESS_PROJECT_ID : SKILLS_PROJECT_ID, path: folder(kind), permissionMode: 'default' }),
+  kind
+})
+
+const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
+
+describe('F5 A1: a Chat run takes model, effort and permission mode before the first message', () => {
+  it('records all three, puts them on the root and ctx.project, and the stored quick project is not touched', async () => {
+    const r = rig()
+    const { project, quick } = chat()
+    const run = await r.m.start({ project, prompt: 'go', kind: 'work', quick, userChoice: { modelSelection: SEL, effort: 'max', permissionMode: 'plan' } })
+    const ctx = r.ctx()
+    expect(rootOf(ctx)).toMatchObject({ model: 'claude-opus-4-5', effort: 'max' })
+    expect(ctx.project.permissionMode).toBe('plan')
+    expect(run).toMatchObject({ modelSelection: SEL, rootEffort: 'max', permissionMode: 'plan', permissionModeChosen: true })
+    expect(r.store.get(run.id)).toMatchObject({ modelSelection: SEL, rootEffort: 'max', permissionMode: 'plan', permissionModeChosen: true })
+    expect(project.permissionMode).toBe('default')
+    await r.m.stopAll()
+  })
+
+  it('the chosen model beats the Chat model setting on the single assistant', async () => {
+    const r = rig({ appSettings: () => ({ quickRunModel: 'sonnet' }) as never })
+    const { project, quick } = chat('single')
+    const run = await r.m.start({ project, prompt: 'go', kind: 'work', quick, userChoice: { modelSelection: SEL } })
+    // (The real quick project has one role; this test project keeps three. The root is what counts.)
+    expect(rootOf(r.ctx()).model).toBe('claude-opus-4-5')
+    expect(run.modelSelection?.model).toBe('claude-opus-4-5')
+    await r.m.stopAll()
+  })
+
+  it('stays trust-restricted: a mode that asks less than Default is refused, leaving no run', async () => {
+    const r = rig()
+    const { project, quick } = chat()
+    for (const mode of ['acceptEdits', 'auto', 'bypassPermissions'] as const) {
+      await expect(r.m.start({ project, prompt: 'go', kind: 'work', quick, userChoice: { permissionMode: mode } })).rejects.toThrow('This run cannot use that permission mode.')
+    }
+    for (const mode of ['default', 'dontAsk', 'plan'] as const) {
+      const run = await r.m.start({ project, prompt: 'go', kind: 'work', quick, userChoice: { permissionMode: mode } })
+      expect(run.permissionMode).toBe(mode)
+      await r.m.stop(run.id)
+    }
+    expect(r.started).toHaveLength(3)
+    await r.m.stopAll()
+  })
+
+  it('refuses an unknown or unavailable model (never replaced), and an effort the chosen model\'s adapter does not take', async () => {
+    const r = rig()
+    const { project, quick } = chat()
+    const refuse = async (userChoice: NonNullable<Parameters<RunManager['start']>[0]['userChoice']>, message: string, p = project): Promise<void> => {
+      await expect(r.m.start({ project: p, prompt: 'go', kind: 'work', quick, userChoice })).rejects.toThrow(message)
+      expect(r.store.list(QUICK_PROJECT_ID)).toEqual([])
+      expect(r.runsMap().size).toBe(0)
+      expect(r.started).toEqual([])
+    }
+    await refuse({ modelSelection: { model: 'no-such-model', connection: 'anthropic' } }, 'This model is not available on that connection. Choose another model.')
+    await refuse({ modelSelection: { model: 'gpt-5', connection: 'anthropic' } }, 'This model is not available on that connection. Choose another model.')
+    await refuse({ modelSelection: { model: 'gpt-5', connection: 'openai' }, effort: 'xhigh' }, 'This model does not take the xhigh effort level.', claudeOf(project))
+    await refuse({ effort: 'huge' as Effort }, 'Invalid effort level')
+  })
+
+  it('holds the caps: an unpriced chosen model under the quick project\'s budget is refused before the run exists', async () => {
+    const r = rig()
+    const { project, quick } = chat()
+    await expect(r.m.start({ project: { ...project, maxBudgetUsd: 5 }, prompt: 'go', kind: 'work', quick, userChoice: { modelSelection: { model: 'mystery-model', connection: 'anthropic' } } })).rejects.toThrow('no known price')
+    expect(r.started).toEqual([])
+  })
+
+  it('a continuation carries the model, the effort and the chosen (narrowing) mode', async () => {
+    const r = rig()
+    const { project, quick } = chat()
+    const first = await r.m.start({ project, prompt: 'go', kind: 'work', quick, userChoice: { modelSelection: SEL, effort: 'high', permissionMode: 'dontAsk' } })
+    finish(r.ctx(0))
+    const next = await r.m.continueRun(project, first.id, 'more')
+    expect(next).toMatchObject({ modelSelection: SEL, rootEffort: 'high', permissionMode: 'dontAsk', permissionModeChosen: true, quick: { folder: quick.folder } })
+    expect(rootOf(r.ctx(1))).toMatchObject({ model: 'claude-opus-4-5', effort: 'high' })
+    expect(r.ctx(1).project.permissionMode).toBe('dontAsk')
+    await r.m.stopAll()
+  })
+})
+
+describe('F5 A1: the MCP and Skill assistants take model and effort, never a permission mode', () => {
+  it.each(['mcp-assist', 'skill-assist'] as const)('%s records the model and effort and keeps its own mode', async (k) => {
+    const r = rig()
+    const { project, kind } = helper(k)
+    const run = await r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: SEL, effort: 'low' } })
+    expect(rootOf(r.ctx())).toMatchObject({ model: 'claude-opus-4-5', effort: 'low' })
+    expect(run).toMatchObject({ modelSelection: SEL, rootEffort: 'low' })
+    expect(run.permissionMode).toBeUndefined()
+    expect(run.permissionModeChosen).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it.each(['mcp-assist', 'skill-assist'] as const)('%s refuses any permission mode, leaving no run', async (k) => {
+    const r = rig()
+    const { project, kind } = helper(k)
+    for (const mode of ['plan', 'default', 'bypassPermissions'] as const) {
+      await expect(r.m.start({ project, prompt: 'go', kind, userChoice: { permissionMode: mode } })).rejects.toThrow('This run cannot use that permission mode.')
+    }
+    expect(r.started).toEqual([])
+  })
+
+  it.each(['mcp-assist', 'skill-assist'] as const)('review H1: %s on a project with a daily cap refuses a chosen model with no known price, leaving no run', async (kind) => {
+    const r = rig()
+    const project = claudeOf(makeProject({ id: 'p1', path: folder('capped'), permissionMode: 'default', maxDailyUsd: 5 }))
+    await expect(r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: { model: 'mystery-model', connection: 'anthropic' } } })).rejects.toThrow('has no known price, so the limit cannot be enforced')
+    expect(r.started).toEqual([])
+    expect(r.store.list('p1')).toEqual([])
+    // A priced choice under the same cap starts.
+    const run = await r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: { model: 'claude-sonnet-4-5', connection: 'anthropic' } } })
+    expect(run.modelSelection?.model).toBe('claude-sonnet-4-5')
+    // Control: without a choice the builtin assistant model is priced, so the refusal above came from the selection.
+    await r.m.start({ project, prompt: 'go', kind })
+    expect(r.started).toHaveLength(2)
+    await r.m.stopAll()
+  })
+
+  it.each(['mcp-assist', 'skill-assist'] as const)('%s continuation carries the model and the effort', async (k) => {
+    const r = rig()
+    const { project, kind } = helper(k)
+    const first = await r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: SEL, effort: 'xhigh' } })
+    finish(r.ctx(0))
+    const next = await r.m.continueRun(project, first.id, 'more')
+    expect(next).toMatchObject({ kind, modelSelection: SEL, rootEffort: 'xhigh' })
+    expect(rootOf(r.ctx(1)).effort).toBe('xhigh')
+    await r.m.stopAll()
+  })
+})
+
+describe('F5 A2: runs:setEffort (RunManager.setEffort)', () => {
+  const team = (): Project => makeProject({ id: 'p1', path: folder(), permissionMode: 'default' })
+
+  /** A live idle team run whose session has setEffort (the fake records calls). */
+  async function liveIdle(r: ReturnType<typeof rig>, over: { project?: Project; userChoice?: NonNullable<Parameters<RunManager['start']>[0]['userChoice']> } = {}) {
+    const calls: Effort[] = []
+    r.control.setEffort = vi.fn(async (e: Effort) => void calls.push(e))
+    const run = await r.m.start({ project: over.project ?? team(), prompt: 'go', ...(over.userChoice ? { userChoice: over.userChoice } : {}) })
+    const ctx = r.started[r.started.length - 1].ctx
+    idle(ctx)
+    return { run, ctx, calls, active: r.runsMap().get(run.id)! }
+  }
+
+  it('applies at an idle boundary: the session is told, the root role and summary move, one run.effort; never sends', async () => {
+    const r = rig()
+    const { run, ctx, calls } = await liveIdle(r)
+    const budget = r.m.summary(run.id)?.conversationBudgetUsd
+    const result = await r.m.setEffort({ runId: run.id, effort: 'max' })
+    expect(result).toMatchObject({ applied: true, run: { id: run.id, rootEffort: 'max' } })
+    expect(result.reason).toBeUndefined()
+    expect(calls).toEqual(['max'])
+    expect(rootOf(ctx).effort).toBe('max')
+    // Reports keep their own effort (staffing decides theirs).
+    expect(ctx.roles.filter((x) => x.reportsTo !== null).every((x) => x.effort !== 'max')).toBe(true)
+    expect(r.store.get(run.id)?.rootEffort).toBe('max')
+    expect(r.m.summary(run.id)?.conversationBudgetUsd).toBe(budget)
+    expect(events.filter((e) => e.type === 'run.effort')).toEqual([{ type: 'run.effort', runId: run.id, effort: 'max' }])
+    expect(r.started[0].session.send).not.toHaveBeenCalled()
+    await r.m.stopAll()
+  })
+
+  it('a continuation of a run changed live carries the new effort', async () => {
+    const r = rig()
+    const project = team()
+    const { run, ctx } = await liveIdle(r, { project, userChoice: { effort: 'low' } })
+    await r.m.setEffort({ runId: run.id, effort: 'high' })
+    finish(ctx)
+    const next = await r.m.continueRun(project, run.id, 'more')
+    expect(next.rootEffort).toBe('high')
+    expect(rootOf(r.ctx(1)).effort).toBe('high')
+    await r.m.stopAll()
+  })
+
+  it('refuses at an unsafe boundary without calling the session or changing anything: running, open card, live report', async () => {
+    const r = rig()
+    const { run, ctx, calls, active } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    const unchanged = async (reason: string): Promise<void> => {
+      const out = await r.m.setEffort({ runId: run.id, effort: 'max' })
+      expect(out).toMatchObject({ applied: false, reason })
+      expect(calls).toEqual([])
+      expect(rootOf(ctx).effort).toBe('low')
+      expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+      expect(events.some((e) => e.type === 'run.effort')).toBe(false)
+    }
+    ctx.emit({ type: 'run.status', runId: run.id, status: 'running' })
+    await unchanged('Change the effort when the reply has finished.')
+    idle(ctx)
+    active.pendingQuestions.set('q1', {})
+    await unchanged('Answer the open decisions first, then change the effort.')
+    active.pendingQuestions.delete('q1')
+    active.record.agents['a-rep'] = { id: 'a-rep', parentId: ROOT_AGENT_ID, state: 'working' }
+    await unchanged('Change the effort when the reports have finished.')
+    active.record.agents['a-rep'] = { id: 'a-rep', parentId: ROOT_AGENT_ID, state: 'done' }
+    expect((await r.m.setEffort({ runId: run.id, effort: 'max' })).applied).toBe(true)
+    await r.m.stopAll()
+  })
+
+  it('a session refusal changes nothing and the reason is a fixed sentence, never the adapter\'s text', async () => {
+    const r = rig()
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(async () => {
+      throw new Error('provider said: secret internals')
+    })
+    const out = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(out.applied).toBe(false)
+    expect(out.reason).toBe('The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.')
+    expect(out.reason).not.toContain('secret')
+    expect(rootOf(ctx).effort).toBe('low')
+    expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+    await r.m.stopAll()
+  })
+
+  it('serializes per run: a second change while one waits on the session is refused', async () => {
+    const r = rig()
+    const { run } = await liveIdle(r)
+    let release: () => void = () => {}
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(() => new Promise<void>((res) => (release = res)))
+    const first = r.m.setEffort({ runId: run.id, effort: 'high' })
+    const second = await r.m.setEffort({ runId: run.id, effort: 'low' })
+    expect(second).toMatchObject({ applied: false, reason: 'Another effort change for this run is still in progress. Try again in a moment.' })
+    release()
+    expect((await first).applied).toBe(true)
+    expect(r.m.summary(run.id)?.rootEffort).toBe('high')
+    await r.m.stopAll()
+  })
+
+  it('review L2: a session that never answers releases the run after the timeout; a late success is still recorded', async () => {
+    const r = rig({ effortChangeTimeoutMs: 20 })
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    let release: () => void = () => {}
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(() => new Promise<void>((res) => (release = res)))
+    const first = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(first).toMatchObject({ applied: false, reason: 'The session did not answer in time, so the effort may not have changed. Check the run, then try again.' })
+    expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+    // Not held: the next change reaches the session.
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(async () => {})
+    expect((await r.m.setEffort({ runId: run.id, effort: 'medium' })).applied).toBe(true)
+    // The first, late answer: the session now runs at 'high', and main says so.
+    release()
+    await vi.waitFor(() => expect(r.m.summary(run.id)?.rootEffort).toBe('high'))
+    expect(rootOf(ctx).effort).toBe('high')
+    await r.m.stopAll()
+  })
+
+  it('a live session without setEffort: applied false, nothing saved', async () => {
+    const r = rig()
+    const run = await r.m.start({ project: team(), prompt: 'go' })
+    idle(r.ctx())
+    const out = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(out).toMatchObject({ applied: false, reason: 'This session cannot change its effort. End the session, then choose the effort before you continue.' })
+    expect(r.m.summary(run.id)?.rootEffort).toBeUndefined()
+    await r.m.stopAll()
+  })
+
+  it('a spent conversation budget refuses (switching never resets it)', async () => {
+    const r = rig()
+    const { run, calls, active } = await liveIdle(r)
+    active.execBudget = 1
+    active.chainPriorCostUsd = 2
+    const out = await r.m.setEffort({ runId: run.id, effort: 'max' })
+    expect(out).toMatchObject({ applied: false, reason: 'The conversation budget is spent; changing the effort does not reset it.' })
+    expect(calls).toEqual([])
+    await r.m.stopAll()
+  })
+
+  it('an ended run saves the effort for its next continuation (applied false) without a session', async () => {
+    const r = rig()
+    const project = team()
+    const { run, ctx, calls } = await liveIdle(r, { project })
+    finish(ctx)
+    const out = await r.m.setEffort({ runId: run.id, effort: 'xhigh' })
+    expect(out).toMatchObject({ applied: false, reason: 'The effort will be used when the run continues.', run: { rootEffort: 'xhigh' } })
+    expect(calls).toEqual([])
+    expect(events.filter((e) => e.type === 'run.effort')).toEqual([{ type: 'run.effort', runId: run.id, effort: 'xhigh' }])
+    const next = await r.m.continueRun(project, run.id, 'more')
+    expect(next.rootEffort).toBe('xhigh')
+    await r.m.stopAll()
+  })
+
+  it('refuses an effort the adapter does not take (live Codex, or a saved selection routed to Codex)', async () => {
+    const r = rig()
+    const project = claudeOf(team())
+    const { run, ctx } = await liveIdle(r, { project, userChoice: { modelSelection: { model: 'gpt-5', connection: 'openai' } } })
+    expect(r.started[0].adapter).toBe('codex')
+    await expect(r.m.setEffort({ runId: run.id, effort: 'xhigh' })).rejects.toThrow('This model does not take the xhigh effort level.')
+    expect((await r.m.setEffort({ runId: run.id, effort: 'high' })).applied).toBe(true)
+    finish(ctx)
+    await expect(r.m.setEffort({ runId: run.id, effort: 'max' })).rejects.toThrow('does not take the max effort level')
+    await r.m.stopAll()
+  })
+
+  it('refuses bad input, unknown runs and exec runs; lands on the newest run of the chain; honours expectedRunId', async () => {
+    const r = rig()
+    const project = team()
+    await expect(r.m.setEffort({ runId: 'nope', effort: 'high' })).rejects.toThrow('Run not found')
+    await expect(r.m.setEffort({ runId: 'x', effort: 'huge' as Effort })).rejects.toThrow('Invalid effort level')
+    await expect(r.m.setEffort(null as never)).rejects.toThrow('Invalid effort level')
+    const { run, ctx, calls } = await liveIdle(r, { project })
+    await expect(r.m.setEffort({ runId: run.id, expectedRunId: '../bad', effort: 'high' })).rejects.toThrow('Invalid expected run id')
+    finish(ctx)
+    const next = await r.m.continueRun(project, run.id, 'more')
+    idle(r.ctx(1))
+    const stale = await r.m.setEffort({ runId: run.id, expectedRunId: run.id, effort: 'high' })
+    expect(stale).toMatchObject({ applied: false, reason: 'The conversation has continued; choose the effort again.', run: { id: next.id } })
+    const landed = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(landed).toMatchObject({ applied: true, run: { id: next.id, rootEffort: 'high' } })
+    expect(r.store.get(run.id)?.rootEffort).toBeUndefined()
+    expect(calls).toEqual(['high'])
+    const exec = await r.m.start({ project: { ...project, id: 'p2', path: folder('two') }, prompt: 'go', overrides: { execMode: true } })
+    await expect(r.m.setEffort({ runId: exec.id, effort: 'high' })).rejects.toThrow('A headless run keeps the effort it was started with.')
+    await r.m.stopAll()
+  })
+
+  it('an adapter-emitted run.effort is dropped', async () => {
+    const r = rig()
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    ctx.emit({ type: 'run.effort', runId: run.id, effort: 'max' })
+    expect(events.some((e) => e.type === 'run.effort')).toBe(false)
+    expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+    await r.m.stopAll()
+  })
+})
