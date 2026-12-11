@@ -22,7 +22,6 @@ color: "#a3e635"
 skills:
   - "better-accessibility"
   - "better-colors"
-  - "better-writing"
   - "run-desktop"
   - "ux-walkthrough"
 mcpServers: []

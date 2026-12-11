@@ -23,8 +23,6 @@ reportsTo: "ui-lead"
 color: "#7c5cff"
 skills:
   - "better-layout"
-  - "better-writing"
-  - "design-review"
   - "information-architecture"
   - "run-desktop"
 mcpServers: []

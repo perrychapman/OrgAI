@@ -20,7 +20,6 @@ reportsTo: "orchestrator"
 color: "#2bb0ff"
 skills:
   - "better-accessibility"
-  - "frontend-design"
   - "interface-review"
 mcpServers: []
 ---
