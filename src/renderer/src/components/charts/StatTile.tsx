@@ -2,7 +2,7 @@ import { useId } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { useCountUp } from '../../lib/useCountUp'
 import { frameText } from './figuresModel'
-import Sparkline, { type SparklineProps } from './Sparkline'
+import { Sparkline, type SparklineProps } from './Sparkline'
 import './charts.css'
 
 export interface StatTileProps {
@@ -37,7 +37,7 @@ export interface StatTileProps {
 }
 
 /** A figure with a label, an optional change line and an optional sparkline (Charts.md section 4). */
-export default function StatTile(props: StatTileProps): ReactElement {
+export function StatTile(props: StatTileProps): ReactElement {
   const { label, value, valueNumber = null, format, delta = null, sparkline = null, size = 'card', onPress, arriving, still, drawSeq, testId } = props
   const state = props.state ?? 'known'
   const descId = useId()

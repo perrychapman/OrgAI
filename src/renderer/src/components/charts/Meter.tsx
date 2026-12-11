@@ -20,7 +20,7 @@ export interface MeterProps {
 }
 
 /** Progress toward a limit, or plan steps. Decorative beside its sentence, but a real `meter` for assistive tech. */
-export default function Meter({ value, level = 'auto', size = 'md', steps, label, draw, testId }: MeterProps): ReactElement {
+export function Meter({ value, level = 'auto', size = 'md', steps, label, draw, testId }: MeterProps): ReactElement {
   if (steps) {
     const states = stepStates(steps.done, steps.total)
     return (

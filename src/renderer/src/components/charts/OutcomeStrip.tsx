@@ -25,7 +25,7 @@ const CLASS: Record<OutcomeMark, string> = {
  * How the last runs ended: circle finished, diamond failed, hollow ring stopped, pulsing circle running. Shape plus
  * colour, so it works without colour. Decorative with a label; empty draws nothing (the owner says "No runs yet").
  */
-export default function OutcomeStrip({ marks, more, label, testId }: OutcomeStripProps): ReactElement | null {
+export function OutcomeStrip({ marks, more, label, testId }: OutcomeStripProps): ReactElement | null {
   if (marks.length === 0) return null
   return (
     <span className="chart-marks" role="img" aria-label={label} data-testid={testId}>

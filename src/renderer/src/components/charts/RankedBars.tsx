@@ -40,7 +40,7 @@ export interface RankedBarsProps {
 }
 
 /** Every "by project, model, role, tier, agent" breakdown and plan limits (Charts.md section 7). */
-export default function RankedBars({ rows, highlight = null, onHighlight, draw, empty, limit = 8, ariaLabel, testId }: RankedBarsProps): ReactElement | null {
+export function RankedBars({ rows, highlight = null, onHighlight, draw, empty, limit = 8, ariaLabel, testId }: RankedBarsProps): ReactElement | null {
   const [expanded, setExpanded] = useState(false)
   if (rows.length === 0) return empty ? <p className="chart-muted chart-rank-empty" data-testid={testId}>{empty}</p> : null
   const { shown, hidden } = windowRows(rows, limit, expanded)

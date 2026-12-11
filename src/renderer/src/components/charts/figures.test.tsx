@@ -2,12 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { costFigure, costFrameText, type CostInput } from '@shared/view/costFormat'
 import type { SparkPoint } from '../../lib/usageDashboard'
-import HeroTile from './HeroTile'
-import Meter from './Meter'
-import OutcomeStrip from './OutcomeStrip'
-import RankedBars from './RankedBars'
-import Sparkline from './Sparkline'
-import StatTile from './StatTile'
+import { HeroTile } from './HeroTile'
+import { Meter } from './Meter'
+import { OutcomeStrip } from './OutcomeStrip'
+import { RankedBars } from './RankedBars'
+import { Sparkline } from './Sparkline'
+import { StatTile } from './StatTile'
 
 const html = (el: React.ReactElement): string => renderToStaticMarkup(el)
 const motion = { arriving: false, still: false, drawSeq: 0 }

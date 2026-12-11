@@ -2,7 +2,7 @@ import { useId } from 'react'
 import type { ReactElement } from 'react'
 import { costFigure, costFrameText, type CostInput } from '@shared/view/costFormat'
 import { useCountUp } from '../../lib/useCountUp'
-import Meter from './Meter'
+import { Meter } from './Meter'
 import './charts.css'
 
 export interface HeroTileProps {
@@ -27,7 +27,7 @@ export interface HeroTileProps {
  * The one big figure on a page (Charts.md section 13): the cost with a limit meter and a pace line over a violet and
  * blue aura. The figure is not a button. Frames are aria-hidden; the final value is read once from an sr-only copy.
  */
-export default function HeroTile({ label, periodWord, cost, delta = null, meter = null, pace = null, variant, arriving, still, testId }: HeroTileProps): ReactElement {
+export function HeroTile({ label, periodWord, cost, delta = null, meter = null, pace = null, variant, arriving, still, testId }: HeroTileProps): ReactElement {
   const hid = useId()
   const fig = costFigure(cost)
   const counts = fig.kind === 'known' || fig.kind === 'partial'

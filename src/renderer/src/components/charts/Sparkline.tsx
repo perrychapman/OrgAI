@@ -24,7 +24,7 @@ export interface SparklineProps {
  * stretches (preserveAspectRatio none, non-scaling stroke); dots are positioned elements so they stay round. Fewer than
  * two drawable points draws nothing. An unknown bucket is a gap in the line and a hollow dot on the baseline, never zero.
  */
-export default function Sparkline({ points, active = null, onScrub, draw, drawKey = 0, testId }: SparklineProps): ReactElement | null {
+export function Sparkline({ points, active = null, onScrub, draw, drawKey = 0, testId }: SparklineProps): ReactElement | null {
   const last = useRef<number | null>(null)
   const plot = sparkPlot(points)
   if (!plot) return null
