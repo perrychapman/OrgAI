@@ -241,6 +241,27 @@ export function canonicalPath(p: string): string {
   }
 }
 
+/**
+ * True when `dir` exists and the file system spells it exactly as `path.resolve(dir)` does (case folded on win32 and
+ * darwin): no symlink, junction, 8.3 short name or trailing-dot spelling anywhere in it. A folder offer is only made,
+ * and only granted, for such a folder (review M1), so the project never stores a link spelling whose target can move.
+ * False on any error.
+ */
+export function isRealSpelling(dir: string): boolean {
+  try {
+    if (typeof dir !== 'string' || !dir) return false
+    return foldPath(dir) === foldPath(realpathSync.native(resolvePath(dir)))
+  } catch {
+    return false
+  }
+}
+
+/** `path.resolve(p)`, lower-cased on win32 and darwin (case-insensitive file systems by default). */
+function foldPath(p: string): string {
+  const r = resolvePath(p)
+  return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r
+}
+
 /** Result of resolveAllowedDirectories. */
 export interface ResolvedAllowedDirectories {
   /** Existing directories, canonical, deduped: what the run may use. */
@@ -488,6 +509,12 @@ interface ActiveRun {
     grant(dir: string, scope: 'session' | 'project'): boolean
   }
   folderOffers?: FolderOfferState
+  /**
+   * RuntimeContext.revokedDirectories bookkeeping (review M2): decide() calls it with the addDirectories folders of a
+   * session or project allow, which take those folders (and folders inside them) off the revoked list. Bound in start()
+   * wherever allowed folders are on.
+   */
+  unrevokeFolders?: (dirs: readonly string[]) => void
   pending: PendingCardMaps['pending']
   pendingProposals: PendingCardMaps['pendingProposals']
   pendingQuestions: PendingCardMaps['pendingQuestions']
@@ -2752,6 +2779,17 @@ export class RunManager {
       let allowedDirs: string[] = []
       /** Folders the user allowed for this run only on a folder offer card (canonical; part of allowedDirectories()). */
       let sessionFolders: string[] = []
+      /**
+       * RuntimeContext.revokedDirectories (review M2): folders the user removed from the allowed folders while this run
+       * runs, typed and real spelling. An addition of the folder (or of a folder containing it) takes it off.
+       */
+      let revokedFolders: string[] = []
+      const unrevoke = (dirs: readonly string[]): void => {
+        const added = dirs.filter((d): d is string => typeof d === 'string' && d.length > 0).flatMap((d) => [d, canonicalDeep(d)])
+        if (!added.length || !revokedFolders.length) return
+        revokedFolders = revokedFolders.filter((r) => !added.some((a) => isWithinDir(a, r, process.platform)))
+      }
+      if (foldersOn) active.unrevokeFolders = unrevoke
       const warnedMissing = new Set<string>()
       const resolveFolders = (): void => {
         const r = resolveAllowedDirectories(live.allowedDirectories, { projectPath: live.path, dataDir: this.options.dataDir })
@@ -3019,6 +3057,7 @@ export class RunManager {
               // Folders granted for this run on a folder offer card count like allowed folders until the run ends.
               allowedDirectories: () => [...allowedDirs, ...sessionFolders.filter((d) => !allowedDirs.some((a) => samePath(a, d)))],
               referenceDirectories: () => [...refDirs],
+              revokedDirectories: () => [...revokedFolders],
               ...(folderSave
                 ? {
                     allowDirectories: (requested: string[]) => {
@@ -3146,16 +3185,21 @@ export class RunManager {
       // folders. Never exec runs (nobody is there to answer), setup-like, Chat or trust-restricted runs.
       if (foldersOn && folderSave && ctx.allowDirectories && kind === 'work' && !bare && !summary.overrides?.execMode) {
         const offerOpts = () => ({ platform: process.platform, cwd: live.path, deniedDirs: this.options.dataDir ? [this.options.dataDir] : [], readOnlyDirs: [...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string')] })
-        /** Re-checked at answer time on real paths: the canonical spelling must be the folder shown, and still offerable. */
+        /**
+         * Re-checked at answer time on real paths: the folder shown must be its own real spelling (isRealSpelling, review
+         * M1: samePath compares every spelling of both sides, so it could not catch a link), still offerable, and resolve
+         * to exactly itself.
+         */
         const valid = (dir: string): boolean => {
-          if (typeof dir !== 'string' || !isOfferableDirectory(dir, offerOpts())) return false
+          if (typeof dir !== 'string' || !isRealSpelling(dir) || !isOfferableDirectory(dir, offerOpts())) return false
           const r = resolveAllowedDirectories([dir], { projectPath: live.path, dataDir: this.options.dataDir })
-          return r.dirs.length === 1 && samePath(r.dirs[0], dir) && isOfferableDirectory(r.dirs[0], offerOpts())
+          return r.dirs.length === 1 && isRealSpelling(r.dirs[0]) && foldPath(r.dirs[0]) === foldPath(dir) &&isOfferableDirectory(r.dirs[0], offerOpts())
         }
         active.folderAccess = {
           projectPath: live.path,
           free: () => [live.path, ...allowedDirs, ...sessionFolders],
-          offerable: (dir) => isOfferableDirectory(dir, offerOpts()),
+          // Offered only when offerable by its typed spelling AND that spelling is the real one (review M1).
+          offerable: (dir) => isOfferableDirectory(dir, offerOpts()) && isRealSpelling(dir),
           atCap: () => ((this.options.resolveProject?.(project.id) ?? live).allowedDirectories?.length ?? 0) >= PROJECT_ALLOWED_DIRECTORIES_MAX,
           grant: (dir, scope) => {
             if (!valid(dir)) return false
@@ -3579,18 +3623,25 @@ export class RunManager {
         const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
         const next = [...had.filter((d) => !edit.removed.some((r) => samePath(r, d))), ...edit.added.filter((a) => !had.some((d) => samePath(d, a)))]
         setLive({ ...saved, allowedDirectories: next }, 'folders')
+        unrevoke(edit.added)
         if (edit.removed.length) {
           // Review L3: typed and real spellings both, so a removal spelled through a link still ends the session grant.
-          const gone = edit.removed.flatMap((r) => [r, canonicalDeep(r)])
+          const gone = [...new Set(edit.removed.flatMap((r) => [r, canonicalDeep(r)]))]
           sessionFolders = sessionFolders.filter((d) => !gone.some((r) => isWithinDir(r, d, process.platform)))
+          // Review M2: adapters also hold folders of their own (Codex / mock session folders from earlier cards, the
+          // Claude query's start-time and card-added working folders); RuntimeContext.revokedDirectories tells them.
+          revokedFolders = [...revokedFolders, ...gone.filter((g) => !revokedFolders.some((r) => samePath(r, g)))]
         }
         resolveFolders()
         resolveReferences()
         const parts = [edit.added.length ? `added ${edit.added.map((d) => logText(d)).join(', ')}` : '', edit.removed.length ? `removed ${edit.removed.map((d) => logText(d)).join(', ')}` : ''].filter(Boolean)
-        // Review M1: OrgAI's own checks take a removal at once, but a provider session may have been started with the folder
-        // as a working folder and keep it until it restarts; the line says so rather than claiming more.
-        const removedNote = edit.removed.length ? ' A running session that was started with a removed folder may keep using it until it restarts.' : ''
-        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}); this run uses them now.${removedNote}` })
+        // Review M2 (second pass): what is true after a removal. OrgAI's own checks (cd, edit approvals, Claude's hook for
+        // file tools) ask again at once in every adapter; what the provider enforces itself does not move until its
+        // session restarts (the Codex sandbox's writable_roots, shell commands the Claude CLI allows on its own).
+        const removedNote = edit.removed.length
+          ? ' Agents now ask before reading or changing files in a removed folder; shell commands the provider allows on its own may still reach it until its session restarts.'
+          : ''
+        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}).${edit.added.length ? ' Agents in this run can use the added folders now.' : ''}${removedNote}` })
         return edit
       }
       active.hostApply = async (saved, change, source) => {
@@ -5491,6 +5542,9 @@ export class RunManager {
       log.warn(`Run ${active.summary.id}: folder grant failed (${logText((e as Error)?.message ?? String(e))})`)
     }
     if (granted) return decision
+    // Review L3 (second pass): a grant that fails counts as a decline, so a folder offerable by spelling but refused by
+    // real path is not offered on every later ask.
+    recordDecline(active.folderOffers, offer.folder)
     // Review L2: a project save may have landed before the folder failed its in-force check; say what is true.
     const stored = (() => {
       try {
@@ -5554,6 +5608,12 @@ export class RunManager {
     }
     // A folder offer: the folder shown is granted (or the allow narrowed to once) before the adapter applies its answer.
     narrowed = this.settleFolderOffer(active, pending.request, narrowed)
+    // A session or project allow of a card naming folders takes them off the revoked list (review M2): the user allowed
+    // them again, so the adapter's own session folders for them count again.
+    if (narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project') && active.unrevokeFolders) {
+      const dirs = (pending.request.suggestions ?? []).flatMap((s) => (s?.type === 'addDirectories' && Array.isArray(s.directories) ? s.directories.filter((d): d is string => typeof d === 'string') : []))
+      if (dirs.length) active.unrevokeFolders(dirs)
+    }
     if (isQuickSessionEditGrant(active.summary, pending.request, narrowed) && !active.quickSessionEdits) {
       active.quickSessionEdits = true
       log.info('Quick run: edits allowed for the session in its folder')

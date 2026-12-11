@@ -515,6 +515,18 @@ export interface RuntimeContext {
    */
   allowedDirectories?(): string[]
   /**
+   * Folders the user REMOVED from this run's allowed folders while it runs (a projects:save from the desktop, or
+   * `orgai permissions folders remove`), typed and canonical spellings. Read it at call time. A folder leaves the list
+   * when it is added back (a save, or a session / project allow of an addDirectories card naming it or a folder
+   * containing it). Missing or empty = nothing revoked.
+   * An adapter MUST NOT treat a path as free because of a folder it holds itself (Codex / mock `sessionDirs` from an
+   * earlier card, a Claude query's start-time `additionalDirectories` or a card-added CLI directory) when
+   * allowedDirectories.ts `revokedFolderOf(path, revokedDirectories(), keep)` names a folder, with keep = the project
+   * path plus allowedDirectories() (plus referenceDirectories() for reads). Claude's PreToolUse returns 'ask' for a
+   * Read / Glob / Grep / Edit / Write / MultiEdit / NotebookEdit under such a folder.
+   */
+  revokedDirectories?(): string[]
+  /**
    * Read-only extra folders: Project.referenceDirectories resolved by RunManager at run start like allowedDirectories
    * (existing directories only, canonical, the same refusals, one run warning per missing or dropped folder; a folder
    * also in allowedDirectories() is left out here). Read it at call time. Missing (quick runs, build sessions, every
