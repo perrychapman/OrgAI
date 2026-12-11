@@ -797,6 +797,9 @@ const UNPRICED_ADD_BUDGET_REFUSAL = 'This run stopped because part of it has no 
  */
 export const RUN_MESSAGE_RECEIVE_TIMEOUT_MS = 30_000
 
+/** runs:setEffort: how long main waits for the session to take an effort change (a Claude query rebuild included). */
+export const EFFORT_CHANGE_TIMEOUT_MS = 30_000
+
 /** Cards waiting for the user on a run (permission, proposal, question, merge review, install, rules). */
 function pendingCount(a: ActiveRun): number {
   return a.pending.size + a.pendingProposals.size + a.pendingQuestions.size + a.pendingMerges.size + a.pendingInstalls.size + a.pendingRules.size
@@ -973,6 +976,8 @@ export interface RunManagerOptions {
   communityPrices?: () => Record<string, ModelPrice> | undefined
   /** Delay between a turn ending and the automatic-continue check (RuntimeContext.continuationDelayMs). */
   continuationDelayMs?: number
+  /** How long runs:setEffort waits for the session's answer (default EFFORT_CHANGE_TIMEOUT_MS). Tests only. */
+  effortChangeTimeoutMs?: number
   /** The model catalog used to decide which adapter a proxy project runs on (adapterForProject). Default: empty. */
   catalog?: () => ProviderModel[]
   /** The last background model-discovery failure of a connection (ConnectionInfo.modelsError), for the run-start model check. */
@@ -2060,7 +2065,7 @@ export class RunManager {
       throw new Error('This model has no known price, so the project budget cannot be enforced.')
     }
     // A daily / monthly cap is only enforceable on a priced model: an unknown-cost run would never count toward it.
-    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace)
+    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace, modelSelection?.model)
     if (unpricedUnderCap !== undefined) {
       throw new Error(`This project has a daily or monthly spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
     }
@@ -6486,21 +6491,50 @@ export class RunManager {
     if (!session?.setEffort || !active.ctx) return { run, applied: false, reason: 'This session cannot change its effort. End the session, then choose the effort before you continue.' }
     if (active.effortChanging) return { run, applied: false, reason: 'Another effort change for this run is still in progress. Try again in a moment.' }
     active.effortChanging = true
+    const ctx = active.ctx
+    const runId = run.id
+    // Main records the effort only once the session took it (here, or late after a timeout below), so the summary never
+    // says an effort the session is not using.
+    const record = (): RunSummary | null => {
+      const root = ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0]
+      if (root) root.effort = effort
+      const updated = this.patchSummary(runId, { rootEffort: effort })
+      this.broadcast({ type: 'run.effort', runId, effort })
+      return updated
+    }
+    const setEffortOf = session.setEffort.bind(session)
+    // A synchronous throw counts as a refusal like a rejection.
+    const change = Promise.resolve().then(() => setEffortOf(effort))
+    // Review L2: a session that never answers must not hold the run's effort changes for good. After the timeout the
+    // answer is "not changed" and the flag is released; a late success is still recorded (and logged), a late failure is
+    // only logged.
+    const timeoutMs = this.options.effortChangeTimeoutMs ?? EFFORT_CHANGE_TIMEOUT_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs)
+    })
     try {
-      await session.setEffort(effort)
+      const outcome = await Promise.race([change.then(() => 'done' as const), timeout])
+      if (outcome === 'timeout') {
+        change.then(
+          () => {
+            log.info(`Run ${runId}: the session took the effort change after the wait ended; it is recorded now.`)
+            record()
+          },
+          (error: unknown) => log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+        )
+        return { run: this.summary(runId) ?? run, applied: false, reason: 'The session did not answer in time, so the effort may not have changed. Check the run, then try again.' }
+      }
     } catch (error) {
       // The adapter refused (not at a safe boundary, or the provider rejected it): nothing changed. The reason is a fixed
       // sentence; the adapter's own text (possibly a provider message) goes to the log only.
-      log.info(`Run ${run.id}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
-      return { run: this.summary(run.id) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
+      log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+      return { run: this.summary(runId) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
     } finally {
+      if (timer) clearTimeout(timer)
       delete active.effortChanging
     }
-    const root = active.ctx.roles.find((r) => r.reportsTo === null) ?? active.ctx.roles[0]
-    if (root) root.effort = effort
-    const updated = this.patchSummary(run.id, { rootEffort: effort }) ?? run
-    this.broadcast({ type: 'run.effort', runId: run.id, effort })
-    return { run: updated, applied: true }
+    return { run: record() ?? run, applied: true }
   }
 
   /** The refusal text when `model` has no known price while the run's project has a daily or monthly cap, else undefined. */
@@ -6720,7 +6754,9 @@ export class RunManager {
     choice: AdapterChoice,
     connection: RunConnection | undefined,
     bridging: { bridged: BridgedRoleChoice[]; connections: Map<string, RunConnection> },
-    quickLike: boolean
+    quickLike: boolean,
+    /** The root's selected model (StartInput.modelSelection, chosen or carried): it replaces a setup-like run's builtin model (review H1, F5 A1). */
+    selectedRootModel?: string
   ): string | undefined {
     if (!this.capsOn(this.liveCapProject(project.id, quickLike, project))) return undefined
     if (choice.adapter === 'mock') return undefined
@@ -6735,8 +6771,9 @@ export class RunManager {
       }
       return undefined
     }
-    const builtin = this.builtinRoleModel(kind, project, choice)?.model
-    if (typeof builtin === 'string' && builtin && !this.modelIsPriced(builtin, choice.connection, connection)) return builtin
+    // A setup-like run's root runs on the selected model when there is one (start() writes it over the builtin role's).
+    const rootModel = selectedRootModel || this.builtinRoleModel(kind, project, choice)?.model
+    if (typeof rootModel === 'string' && rootModel && !this.modelIsPriced(rootModel, choice.connection, connection)) return rootModel
     return undefined
   }
 

@@ -183,6 +183,21 @@ describe('F5 A1: the MCP and Skill assistants take model and effort, never a per
     expect(r.started).toEqual([])
   })
 
+  it.each(['mcp-assist', 'skill-assist'] as const)('review H1: %s on a project with a daily cap refuses a chosen model with no known price, leaving no run', async (kind) => {
+    const r = rig()
+    const project = claudeOf(makeProject({ id: 'p1', path: folder('capped'), permissionMode: 'default', maxDailyUsd: 5 }))
+    await expect(r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: { model: 'mystery-model', connection: 'anthropic' } } })).rejects.toThrow('has no known price, so the limit cannot be enforced')
+    expect(r.started).toEqual([])
+    expect(r.store.list('p1')).toEqual([])
+    // A priced choice under the same cap starts.
+    const run = await r.m.start({ project, prompt: 'go', kind, userChoice: { modelSelection: { model: 'claude-sonnet-4-5', connection: 'anthropic' } } })
+    expect(run.modelSelection?.model).toBe('claude-sonnet-4-5')
+    // Control: without a choice the builtin assistant model is priced, so the refusal above came from the selection.
+    await r.m.start({ project, prompt: 'go', kind })
+    expect(r.started).toHaveLength(2)
+    await r.m.stopAll()
+  })
+
   it.each(['mcp-assist', 'skill-assist'] as const)('%s continuation carries the model and the effort', async (k) => {
     const r = rig()
     const { project, kind } = helper(k)
@@ -288,6 +303,24 @@ describe('F5 A2: runs:setEffort (RunManager.setEffort)', () => {
     release()
     expect((await first).applied).toBe(true)
     expect(r.m.summary(run.id)?.rootEffort).toBe('high')
+    await r.m.stopAll()
+  })
+
+  it('review L2: a session that never answers releases the run after the timeout; a late success is still recorded', async () => {
+    const r = rig({ effortChangeTimeoutMs: 20 })
+    const { run, ctx } = await liveIdle(r, { userChoice: { effort: 'low' } })
+    let release: () => void = () => {}
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(() => new Promise<void>((res) => (release = res)))
+    const first = await r.m.setEffort({ runId: run.id, effort: 'high' })
+    expect(first).toMatchObject({ applied: false, reason: 'The session did not answer in time, so the effort may not have changed. Check the run, then try again.' })
+    expect(r.m.summary(run.id)?.rootEffort).toBe('low')
+    // Not held: the next change reaches the session.
+    ;(r.started[0].session as { setEffort: unknown }).setEffort = vi.fn(async () => {})
+    expect((await r.m.setEffort({ runId: run.id, effort: 'medium' })).applied).toBe(true)
+    // The first, late answer: the session now runs at 'high', and main says so.
+    release()
+    await vi.waitFor(() => expect(r.m.summary(run.id)?.rootEffort).toBe('high'))
+    expect(rootOf(ctx).effort).toBe('high')
     await r.m.stopAll()
   })
 
