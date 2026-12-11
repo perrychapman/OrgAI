@@ -480,18 +480,44 @@ export interface SuggestOptions extends MatchOptions {
 }
 
 /**
- * Folders under home that hold credentials or agent configuration: never offered as an extra directory. AppData and
- * Library are not listed whole (the temp folder lives under AppData\Local); their agent config folders are.
+ * Folders under home that hold credentials or agent configuration, or whose files run later: never an extra directory,
+ * neither the folder, a folder inside it nor a folder CONTAINING it (review H1: `~/Documents` holds
+ * Documents/PowerShell, `~/Library` LaunchAgents and Keychains, `~/AppData/Local` WindowsApps and browser profiles, so
+ * none of them is offerable; a deeper folder such as `~/Documents/Clients/Acme` still is).
  */
 const HOME_CONFIG_DIRS = [
   '.ssh', '.aws', '.gnupg', '.claude', '.codex', '.config', '.kube', '.docker', '.azure', '.npmrc', '.git-credentials',
   'AppData/Roaming', 'Library/Application Support', 'Library/Keychains',
   // On PATH or run at login: a file written there runs later outside any sandbox.
   '.local/bin', '.cargo/bin', '.bun', 'go/bin', '.deno', '.npm-global', 'AppData/Local/Microsoft/WindowsApps', 'Library/LaunchAgents',
+  'AppData/Local/Programs', 'bin', 'scoop', '.volta', '.nvm', '.pyenv', '.rbenv', '.rustup', '.dotnet/tools', '.gem',
   // PowerShell profiles (run at every start), editor extensions (run code), browser profiles and credential stores.
-  'Documents/PowerShell', 'Documents/WindowsPowerShell', '.vscode', '.cursor', 'AppData/Local/Google/Chrome', 'AppData/Local/Microsoft/Edge',
+  'Documents/PowerShell', 'Documents/WindowsPowerShell', 'OneDrive/Documents/PowerShell', 'OneDrive/Documents/WindowsPowerShell',
+  '.vscode', '.cursor', 'AppData/Local/Google/Chrome', 'AppData/Local/Microsoft/Edge',
   'AppData/Local/Mozilla', '.cargo/credentials', '.cargo/credentials.toml', '.password-store', '.local/share/keyrings', 'Library/Cookies'
 ]
+
+/**
+ * System and PATH folders (review M3): never an extra directory, inside or containing. win32: these names on any drive.
+ * POSIX (darwin and linux alike): absolute folders.
+ */
+const WIN32_SYSTEM_DIRS = ['Windows', 'Program Files', 'Program Files (x86)', 'ProgramData']
+const POSIX_SYSTEM_DIRS = [
+  '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/boot', '/dev', '/proc', '/sys', '/snap',
+  '/opt/homebrew', '/opt/local', '/System', '/Library', '/Applications', '/private/etc'
+]
+
+/** A PowerShell profile folder at any depth (`.../Documents/PowerShell`, OneDrive-redirected included): never offered. */
+const POWERSHELL_PROFILE_SEGMENTS = /(?:^|[\\/])documents[\\/](?:windows)?powershell(?:[\\/]|$)/i
+
+/** The system and PATH folders (WIN32_SYSTEM_DIRS / POSIX_SYSTEM_DIRS) for `abs`'s drive or file system. */
+function systemDirsFor(abs: string, platform: NodeJS.Platform): string[] {
+  if (platform === 'win32') {
+    const drive = /^([a-zA-Z]):/.exec(abs)?.[1]
+    return drive ? WIN32_SYSTEM_DIRS.map((d) => `${drive}:\\${d}`) : []
+  }
+  return POSIX_SYSTEM_DIRS
+}
 
 /**
  * True when `child` is `parent` or inside it. Lexical; case-insensitive on win32 and on darwin (reviewer-3 M3: APFS and
@@ -506,8 +532,12 @@ const within = isWithinDir
 /**
  * True for a folder the card may offer as an extra directory (addDirectories): absolute, not a root, not UNC or a
  * device path, not touching a protected folder (MatchOptions.deniedDirs, OrgAI's data folder) in either direction,
- * not home or a folder containing it, not a credential / config folder under home, and not a folder containing the
- * project (opts.cwd).
+ * not home or a folder containing it, not a credential / config / PATH folder under home (HOME_CONFIG_DIRS) nor a
+ * folder inside or containing one, not a system or PATH folder (WIN32_SYSTEM_DIRS / POSIX_SYSTEM_DIRS) nor a folder
+ * inside or containing one, not under a `Documents/PowerShell` profile folder, and not a folder containing the project
+ * (opts.cwd). Lexical (case folded on win32 and darwin): callers that grant re-check it on the real path. Used for every
+ * offer, suggestion and grant of a folder and, through allowedDirectories.ts allowedDirectoryRisk, for saved allowed and
+ * reference folders.
  */
 export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): boolean {
   const platform = opts.platform ?? process.platform
@@ -519,10 +549,13 @@ export function isOfferableDirectory(dir: string, opts: SuggestOptions = {}): bo
   for (const d of opts.deniedDirs ?? []) {
     if (typeof d === 'string' && p.isAbsolute(d) && (within(d, abs, platform) || within(abs, d, platform))) return false
   }
+  if (systemDirsFor(abs, platform).some((s) => within(s, abs, platform) || within(abs, s, platform))) return false
+  if (POWERSHELL_PROFILE_SEGMENTS.test(abs)) return false
   const home = opts.home ?? homedir()
   if (home && p.isAbsolute(home)) {
     if (within(abs, home, platform)) return false
-    if (HOME_CONFIG_DIRS.some((c) => within(p.join(home, c), abs, platform))) return false
+    // Inside a config folder, or containing one (review H1).
+    if (HOME_CONFIG_DIRS.some((c) => within(p.join(home, c), abs, platform) || within(abs, p.join(home, c), platform))) return false
   }
   if (opts.cwd && p.isAbsolute(opts.cwd) && within(abs, opts.cwd, platform)) return false
   // A reference folder, a folder inside one or a folder containing one is never made writable.

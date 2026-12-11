@@ -1,7 +1,9 @@
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, posix, resolve, win32 } from 'node:path'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { canonicalDeep, isInside, isInsideEither, isNetworkPath, pathKey } from '../quick/scratch'
 import { editTargets, hasDotSegment, quickFolderEditCovered } from '../quick/sessionEdits'
+import { revokedFolderOf } from './allowedDirectories'
+import { permissionTargetOf } from './permissionRules'
 
 /**
  * Live allowed folders (a folder that joined RuntimeContext.allowedDirectories() while a session runs). The Claude CLI
@@ -118,4 +120,45 @@ export function liveFolderCovers(toolName: string, input: unknown, cwd: string, 
     first ??= f
   }
   return first ? { access: call.access, folder: first } : null
+}
+
+/**
+ * Removed allowed folders (RuntimeContext.revokedDirectories, review M2). The folder a Read / Glob / Grep / edit call
+ * works in, for the revoked-folder check: permissionTargetOf (an edit's or Read's file folder, a Glob `path` or the
+ * fixed part of an absolute pattern, a Grep `path`), with relative paths resolved against `cwd`. A Glob or Grep with
+ * no `path` searches `cwd`, so that is its target. Null for any other tool, or when no target can be judged (a UNC,
+ * device or drive-relative path, a relative path with no absolute `cwd`).
+ */
+export function revocableTarget(toolName: string, input: unknown, cwd: string | undefined, platform: NodeJS.Platform = process.platform): { dir: string; access: LiveFolderAccess } | null {
+  if (!LIVE_FOLDER_READ_TOOLS.has(toolName) && !LIVE_FOLDER_EDIT_TOOLS.has(toolName)) return null
+  const p = platform === 'win32' ? win32 : posix
+  const base = typeof cwd === 'string' && cwd && p.isAbsolute(cwd) ? cwd : undefined
+  const t = permissionTargetOf(toolName, input, { ...(base ? { effectiveCwd: base } : {}), platform })
+  if (t) return { dir: t.dir, access: t.access }
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  if ((toolName === 'Glob' || toolName === 'Grep') && (i.path === undefined || i.path === '') && base && !(toolName === 'Glob' && typeof i.pattern === 'string' && p.isAbsolute(i.pattern))) {
+    return { dir: p.resolve(base), access: 'read' }
+  }
+  return null
+}
+
+/**
+ * Folders an adapter holds itself (Codex / mock `sessionDirs` from an earlier card) that still count as free now: every
+ * one is dropped while revokedFolderOf names a removed folder for it, with keep = the project plus allowedDirectories()
+ * read now. Read at every check (never cached): a folder added back counts again. Fails closed: when a list cannot
+ * be read, none of them counts.
+ */
+export function unrevokedDirs(dirs: Iterable<string>, ctx: { project: { path: string }; allowedDirectories?(): string[]; revokedDirectories?(): string[] }): string[] {
+  const all = [...dirs]
+  if (!all.length || !ctx.revokedDirectories) return all
+  let revoked: string[]
+  let keep: string[]
+  try {
+    revoked = ctx.revokedDirectories()
+    if (!revoked.length) return all
+    keep = [ctx.project.path, ...(ctx.allowedDirectories?.() ?? [])]
+  } catch {
+    return []
+  }
+  return all.filter((d) => revokedFolderOf(d, revoked, keep) === null)
 }

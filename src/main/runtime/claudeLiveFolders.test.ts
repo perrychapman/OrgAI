@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { liveFolderCall, liveFolderCovers } from './claudeLiveFolders'
+import { liveFolderCall, liveFolderCovers, revocableTarget, unrevokedDirs } from './claudeLiveFolders'
 
 describe('claudeLiveFolders', () => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-live-folders-')))
@@ -46,5 +46,43 @@ describe('claudeLiveFolders', () => {
     expect(liveFolderCovers('Read', { file_path: join(s, 'a.md') }, base, { folders: [] })).toBeNull()
     expect(liveFolderCovers('Read', { file_path: 'a.md' }, 'relative', lists)).toBeNull()
     expect(liveFolderCovers('Read', { file_path: join(s, 'a\u0000.md') }, base, lists)).toBeNull()
+  })
+
+  it('revocableTarget: the folder each file tool works in (review M2)', () => {
+    expect(revocableTarget('Read', { file_path: join(s, 'a.md') }, base)).toEqual({ dir: s, access: 'read' })
+    expect(revocableTarget('Read', { file_path: 'a.md' }, s)).toEqual({ dir: s, access: 'read' })
+    expect(revocableTarget('Glob', { pattern: '**/*.md', path: s }, base)).toEqual({ dir: s, access: 'read' })
+    expect(revocableTarget('Glob', { pattern: `${s}/sub/**/*.md` }, base)).toEqual({ dir: join(s, 'sub'), access: 'read' })
+    // No path: Glob and Grep search the cwd.
+    expect(revocableTarget('Glob', { pattern: '**/*.md' }, s)).toEqual({ dir: s, access: 'read' })
+    expect(revocableTarget('Grep', { pattern: 'x' }, s)).toEqual({ dir: s, access: 'read' })
+    expect(revocableTarget('Grep', { pattern: 'x', path: join(s, 'sub') }, base)).toEqual({ dir: join(s, 'sub'), access: 'read' })
+    for (const tool of ['Edit', 'Write', 'MultiEdit']) expect(revocableTarget(tool, { file_path: join(s, 'sub', 'a.md') }, base), tool).toEqual({ dir: join(s, 'sub'), access: 'edit' })
+    expect(revocableTarget('NotebookEdit', { notebook_path: join(s, 'n.ipynb') }, base)).toEqual({ dir: s, access: 'edit' })
+    // Not a file tool, or nothing to judge.
+    expect(revocableTarget('Bash', { command: `cd ${s}` }, base)).toBeNull()
+    expect(revocableTarget('Read', { file_path: 'a.md' }, 'relative')).toBeNull()
+    expect(revocableTarget('Read', {}, base)).toBeNull()
+  })
+
+  it('unrevokedDirs: drops a session folder under a removed folder unless the project or an allowed folder keeps it, read live; fails closed', () => {
+    const project = join(base, 'proj')
+    let revoked: string[] = []
+    let allowed: string[] = []
+    const ctx = { project: { path: project }, allowedDirectories: () => allowed, revokedDirectories: () => revoked }
+    expect(unrevokedDirs([s, out], ctx)).toEqual([s, out])
+    expect(unrevokedDirs([s, out], { project: { path: project } })).toEqual([s, out])
+    revoked = [s]
+    expect(unrevokedDirs([s, join(s, 'sub'), out], ctx)).toEqual([out])
+    // Removed by its real spelling (a junction into it is the same folder).
+    revoked = [out]
+    expect(unrevokedDirs([join(s, 'link'), s], ctx)).toEqual([s])
+    revoked = [s]
+    allowed = [s]
+    expect(unrevokedDirs([join(s, 'sub')], ctx)).toEqual([join(s, 'sub')])
+    allowed = []
+    revoked = []
+    expect(unrevokedDirs([s], ctx)).toEqual([s])
+    expect(unrevokedDirs([s], { ...ctx, revokedDirectories: () => { throw new Error('boom') } })).toEqual([])
   })
 })

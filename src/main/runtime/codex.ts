@@ -72,6 +72,7 @@ import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, isOfferableDirectory, listRules, suggestionLabels } from './permissionRules'
+import { unrevokedDirs } from './claudeLiveFolders'
 import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isGitRepo } from './worktrees'
@@ -462,7 +463,11 @@ class CodexSession implements RuntimeSession {
   private threadModes = new Map<string, PermissionMode[]>()
   /** The reference-folder policy downgrade warning was logged (once per run). */
   private warnedReferencePolicy = false
-  /** Folders granted through an addDirectories suggestion for this session (also free for `cd` and edits). */
+  /**
+   * Folders granted through an addDirectories suggestion for this session (also free for `cd` and edits while the user
+   * has not removed them from the allowed folders since: matchOpts filters them through ctx.revokedDirectories at every
+   * check). Never read directly for a free check.
+   */
   private sessionDirs: string[] = []
   private limited = false
   private ending = false
@@ -2148,8 +2153,11 @@ class CodexSession implements RuntimeSession {
   }
 
   /**
-   * MatchOptions right now (null: see safeMatchOptions): the project, the allowed folders (live) and the folders granted for this session. On
-   * win32 Codex runs commands through PowerShell, so MSYS `/c/...` cd targets are never free (review re-check L7).
+   * MatchOptions right now (null: see safeMatchOptions): the project, the allowed folders (live) and the folders granted
+   * for this session, minus any session folder the user has since removed from the allowed folders
+   * (ctx.revokedDirectories read now, claudeLiveFolders.ts unrevokedDirs; review M2). Every free check (free `cd`,
+   * editPathsFree, rule matching) goes through here. On win32 Codex runs commands through PowerShell, so MSYS `/c/...`
+   * cd targets are never free (review re-check L7).
    */
   private matchOpts(cwd?: string): MatchOptions | null {
     const base = this.safeMatchOptions()
@@ -2157,7 +2165,7 @@ class CodexSession implements RuntimeSession {
     return {
       ...base,
       ...(cwd && isAbsolute(cwd) ? { cwd, effectiveCwd: cwd } : {}),
-      freeDirs: [...(base.freeDirs ?? []), ...this.sessionDirs],
+      freeDirs: [...(base.freeDirs ?? []), ...unrevokedDirs(this.sessionDirs, this.ctx)],
       ...(process.platform === 'win32' ? { shell: 'powershell' as const } : {})
     }
   }
