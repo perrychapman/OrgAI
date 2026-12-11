@@ -344,10 +344,13 @@ try {
     await sleep(500)
     return num('data-named-lit')
   })()
-  // Placement is collision-based (pickLabels skips a name that fits nowhere), so the count follows font metrics and
-  // the layout's float results and differs by platform (Windows 20+, macOS CI 19). Two thirds is the floor that still
-  // proves the lit people are named first rather than blocked by dimmed nodes.
-  check(namedPeople >= 16, 'most of 24 lit people show names at fit zoom', `${namedPeople} of 24`)
+  // Placement is collision-based (pickLabels skips a name that fits nowhere), so the count follows measured text width
+  // (font metrics differ per OS: Windows 22-23, macOS CI 19). First assert what the engine promises: the intended budget
+  // covers all 24 lit people. Then a floor of two thirds, never more than lit, which still proves the lit people are
+  // named first rather than blocked by dimmed nodes.
+  const labelBudget = await num('data-label-budget')
+  check(labelBudget >= 24, 'the name budget with a filter covers all 24 lit people', `budget ${labelBudget}`)
+  check(namedPeople >= 16 && namedPeople <= 24, 'most of 24 lit people show names at fit zoom', `${namedPeople} of 24, budget ${labelBudget}`)
   await page.locator('[data-testid=knowledge-kind][data-kind=person]').click()
   check(await until(async () => (await num('data-lit')) === litAll, 4000), 'clearing the chip lights everything again (2)')
   await page.locator('[data-testid=knowledge-search]').fill('acme')
