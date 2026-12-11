@@ -30,6 +30,7 @@ skills:
   - "design-tokens"
   - "find-animation-opportunities"
   - "frontend-design"
+  - "improve-animations"
   - "interface-review"
   - "micro-visualisation"
   - "motion-design"

@@ -48,7 +48,10 @@
       "description": "GitHub (Full access): Read repositories, issues, pull requests and code on GitHub.",
       "enabled": true,
       "roles": [
+        "orchestrator",
+        "qa-engineer",
         "repo-steward",
+        "researcher",
         "reviewer"
       ],
       "connectorId": "github",
@@ -83,22 +86,21 @@
     },
     {
       "name": "shadcn",
-      "transport": "http",
-      "url": "https://shadcn.exchange/mcp",
-      "description": "Search 12,000+ shadcn/ui blocks from 130+ registries, free and paid, with install commands.",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "shadcn@4.24.1",
+        "mcp"
+      ],
+      "description": "Official shadcn/ui MCP server: browse, search and install components from shadcn registries (configured via components.json).",
       "enabled": true,
       "roles": [
         "product-designer",
         "ui-engineer",
         "ui-lead"
       ],
-      "fromLibrary": true,
-      "registry": {
-        "name": "exchange.shadcn/blocks",
-        "version": "1.0.0",
-        "registryType": "remote",
-        "identifier": "https://shadcn.exchange/mcp"
-      }
+      "fromLibrary": true
     }
   ]
 }
