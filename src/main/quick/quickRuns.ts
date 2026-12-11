@@ -10,6 +10,7 @@ import type {
   Role,
   RunEvent,
   ConnectionId,
+  Effort,
   PermissionMode,
   RunOverrides,
   RunSummary
@@ -166,8 +167,11 @@ export interface QuickRunDeps {
       images?: QuickRunInput['images']
       overrides?: RunOverrides
       allowWidening?: boolean
-      /** Scheduled starts only (QuickStartOptions.schedule): RunManager checks them like the desktop user's choices. */
-      userChoice?: { modelSelection?: { model: string; connection: ConnectionId }; permissionMode?: PermissionMode }
+      /**
+       * The user's start choices (QuickRunInput.modelSelection / effort / permissionMode, F5 A1; the dispatcher checked the
+       * surface) or a scheduled start's (QuickStartOptions.schedule). RunManager checks them (checkStartChoice) before a run exists.
+       */
+      userChoice?: { modelSelection?: { model: string; connection: ConnectionId }; effort?: Effort; permissionMode?: PermissionMode }
       conversationBudgetUsd?: number
       schedule?: { id: string; name: string }
     }): Promise<RunSummary>
@@ -263,8 +267,13 @@ export class QuickRunService {
       // enforces it (Schedules review L3, L4). A user's own Chat run is unchanged.
       const budget = s ? scheduledRunCap(s.budgetUsd, project.maxBudgetUsd) : undefined
       if (budget !== undefined) project = { ...project, maxBudgetUsd: budget }
-      const userChoice = s && (s.modelSelection || s.permissionMode)
-        ? { ...(s.modelSelection ? { modelSelection: s.modelSelection } : {}), ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}) }
+      // A schedule's choices replace the input's (a schedule builds its own input, which carries none); otherwise the
+      // user's own start choices (F5 A1). Only the three known fields go on.
+      const modelSelection = s ? s.modelSelection : input.modelSelection
+      const effort = s ? undefined : input.effort
+      const permissionMode = s ? s.permissionMode : input.permissionMode
+      const userChoice = modelSelection || effort || permissionMode
+        ? { ...(modelSelection ? { modelSelection } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }
         : undefined
       return await this.deps.runs.start({
         project,

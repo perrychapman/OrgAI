@@ -211,7 +211,9 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [OVERHAUL_IPC.skillsDuplicate]: true,
   [OVERHAUL_IPC.skillsExport]: false,
   [OVERHAUL_IPC.maintFinishedCopiesSize]: false,
-  [OVERHAUL_IPC.maintDeleteBranch]: true
+  [OVERHAUL_IPC.maintDeleteBranch]: true,
+  // App redesign F5 A2: changes the run's root effort (RunSummary.rootEffort), live or saved for the continuation.
+  [OVERHAUL_IPC.runsSetEffort]: true
 }
 
 /**
