@@ -147,6 +147,453 @@
 /* ---------- A. Figures (StatTile, Sparkline, HeroTile, Meter, RankedBars, OutcomeStrip) ---------- */
 /* A-start: the figures engineer adds rules below this line and above A-end. */
 
+/* The hero aura: two literal board values (orgai.css `.og-card.is-hero` line 107 and `.og-tile.is-hero` line 778), no token exists. */
+:root {
+  --chart-aura-violet: #7c5cff2e;
+  --chart-aura-blue: #2bb0ff1f;
+}
+
+/* --- StatTile --- */
+.chart-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.chart-stat.is-card {
+  padding-top: 14px;
+}
+.chart-stat.is-tile {
+  min-width: 104px;
+  gap: 0;
+  padding: 12px 14px;
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+button.chart-stat {
+  cursor: pointer;
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  padding: 0;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    border-color var(--dur-instant) linear;
+}
+button.chart-stat.is-tile {
+  background-color: var(--tile);
+  border: 1px solid var(--border-subtle);
+  padding: 12px 14px;
+}
+button.chart-stat:hover {
+  transform: translateY(calc(var(--motion-distance-sm) * -0.5));
+}
+button.chart-stat.is-tile:hover {
+  border-color: var(--border-strong);
+}
+button.chart-stat:active {
+  transform: scale(0.98);
+}
+button.chart-stat:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chart-stat[aria-busy='true'] .chart-stat-value {
+  color: var(--text-tertiary);
+}
+:root[data-reduce-motion='on'] button.chart-stat:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  button.chart-stat:active {
+    transform: none;
+  }
+}
+
+/* --- Sparkline --- */
+.chart-spark {
+  position: relative;
+  height: 32px;
+  margin: 6px 4px 0 0;
+  color: var(--accent-text);
+}
+.chart-spark svg {
+  width: 100%;
+  height: 100%;
+  stroke: none;
+  overflow: visible;
+}
+.chart-spark .l {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 5px color-mix(in oklab, currentColor 55%, transparent));
+}
+.chart-spark .a {
+  fill: currentColor;
+  opacity: 0.1;
+  stroke: none;
+}
+.chart-spark .t {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.chart-spark i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--chart-gap);
+  pointer-events: none;
+  transition: bottom var(--dur-draw) var(--ease-out);
+}
+.chart-spark i.is-hollow,
+.chart-spark i.is-scrub {
+  background: var(--chart-gap);
+  box-shadow: 0 0 0 2px currentColor;
+}
+.chart-spark i.is-hollow {
+  width: 6px;
+  height: 6px;
+  margin: 0 0 -3px -3px;
+  box-shadow: 0 0 0 1.5px var(--text-tertiary);
+}
+.chart-spark i.is-scrub {
+  transition: none;
+}
+.chart-spark.w0 svg {
+  animation: chart-wipe0 var(--dur-draw) var(--ease-out);
+}
+.chart-spark.w1 svg {
+  animation: chart-wipe1 var(--dur-draw) var(--ease-out);
+}
+@keyframes chart-wipe0 {
+  from {
+    clip-path: inset(-4px 100% -4px 0);
+  }
+  to {
+    clip-path: inset(-4px -4px -4px 0);
+  }
+}
+@keyframes chart-wipe1 {
+  from {
+    clip-path: inset(-4px 100% -4px 0);
+  }
+  to {
+    clip-path: inset(-4px -4px -4px 0);
+  }
+}
+:root[data-reduce-motion='on'] .chart-spark svg {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-spark svg {
+    animation: none !important;
+  }
+}
+
+/* --- Meter --- */
+.chart-meter {
+  --m: var(--accent);
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--chart-track);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+  overflow: hidden;
+}
+:root[data-theme='light'] .chart-meter:not(.is-steps) {
+  background: rgb(24 28 56 / 0.06);
+}
+.chart-meter.is-sm {
+  height: 4px;
+}
+.chart-meter.is-warn {
+  --m: var(--warning);
+}
+.chart-meter.is-over {
+  --m: var(--danger);
+}
+.chart-meter > span {
+  display: block;
+  height: 100%;
+  width: var(--v);
+  border-radius: inherit;
+  transition:
+    width var(--dur-draw) var(--ease-out),
+    background-color var(--dur-base) linear;
+}
+.chart-meter.is-draw > span {
+  transform-origin: left center;
+  animation: motion-grow-x var(--dur-draw) var(--ease-out) backwards;
+}
+/* Unknown: a hatched track and no fill (never an empty 0%). */
+.chart-meter.is-unknown {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-meter.is-steps {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.chart-meter.is-steps i {
+  flex: 1;
+  border-radius: var(--radius-full);
+  background: color-mix(in oklab, var(--text-tertiary) 30%, transparent);
+  transition:
+    background-color var(--dur-slow) linear,
+    box-shadow var(--dur-slow) linear;
+}
+.chart-meter.is-steps i.is-done {
+  background: var(--success);
+}
+.chart-meter.is-steps i.is-now {
+  background: var(--working);
+}
+
+/* --- RankedBars --- */
+.chart-rank-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chart-rank {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chart-rank-row {
+  min-width: 0;
+  transition: opacity var(--dur-base) linear;
+}
+.chart-rank-row.is-dim {
+  opacity: 0.55;
+}
+.chart-rank-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: baseline;
+  width: 100%;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.chart-rank-body {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 6px;
+}
+button.chart-rank-body:focus-visible,
+.chart-rank-more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chart-rank-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.chart-rank-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chart-rank-value {
+  color: var(--text-secondary);
+}
+.chart-rank-track {
+  --m: var(--accent);
+  grid-column: 1 / -1;
+  display: block;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--chart-track);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+  overflow: hidden;
+  transition: background-color var(--dur-fast) linear;
+}
+:root[data-theme='light'] .chart-rank-track {
+  background: rgb(24 28 56 / 0.06);
+}
+.chart-rank-row.is-warn .chart-rank-track {
+  --m: var(--warning);
+}
+.chart-rank-row.is-over .chart-rank-track {
+  --m: var(--danger);
+}
+.chart-rank-row.is-unknown .chart-rank-track {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-rank-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width var(--dur-draw) var(--ease-out);
+}
+.chart-rank.is-draw .chart-rank-fill {
+  transform-origin: left center;
+  animation: motion-grow-x var(--dur-draw) var(--ease-out) backwards;
+}
+button.chart-rank-body:hover .chart-rank-track {
+  background-color: color-mix(in oklab, var(--text-primary) 12%, transparent);
+}
+.chart-rank-note {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 16px;
+}
+.chart-rank-empty {
+  margin: 0;
+}
+.chart-rank-more {
+  align-self: flex-start;
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.chart-rank-more:hover {
+  text-decoration: underline;
+}
+
+/* --- OutcomeStrip --- */
+.chart-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.chart-marks i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.chart-marks i.is-failed {
+  border-radius: 1px;
+  background: var(--danger);
+  transform: rotate(45deg) scale(0.85);
+}
+.chart-marks i.is-stopped {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--text-tertiary);
+}
+.chart-marks i.is-working {
+  background: var(--working);
+}
+.chart-marks-more {
+  margin-left: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+/* --- HeroTile --- */
+.chart-hero {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chart-hero.is-card {
+  background:
+    radial-gradient(520px 260px at 0% 0%, var(--chart-aura-violet), transparent 70%),
+    radial-gradient(520px 260px at 100% 100%, var(--chart-aura-blue), transparent 70%),
+    var(--glass);
+}
+.chart-hero.is-tile {
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(360px 180px at 0% 0%, var(--chart-aura-violet), transparent 70%),
+    radial-gradient(360px 180px at 100% 100%, var(--chart-aura-blue), transparent 70%),
+    var(--tile);
+}
+.chart-hero-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 0;
+}
+.chart-hero-h h2 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.chart-hero-b {
+  padding: 8px 16px 16px;
+}
+.chart-hero-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 32px;
+  min-width: 0;
+}
+.chart-hero-line.is-bottom {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.chart-hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.chart-hero-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.chart-hero-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.chart-hero-meter .chart-hero-line {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.chart-hero-pace {
+  font-size: 12px;
+  line-height: 18px;
+}
+
 
 
 /* A-end */
