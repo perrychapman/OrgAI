@@ -62,7 +62,7 @@ import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGat
 const STRONGER_MODEL_HOOK_TIMEOUT_S = 600
 if (STRONGER_MODEL_ASK_TIMEOUT_MS >= STRONGER_MODEL_HOOK_TIMEOUT_S * 1000) throw new Error('STRONGER_MODEL_ASK_TIMEOUT_MS must stay below the spawn hook timeout')
 import { StaffingBook } from './staffingBook'
-import { PermissionModeRefusal } from './permissionModeRefusal'
+import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
 import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget, unrevokedDirs } from './claudeLiveFolders'
@@ -430,6 +430,16 @@ const REPORT_END_IDS_PER_AGENT = 20
 const MCP_STATUS_WAIT_MS = 5000
 /** If the old query has not ended this long after its input closed for a restart, it is closed. */
 const MCP_RESTART_CLOSE_MS = 15_000
+/**
+ * Most folders a session keeps from permission cards' addDirectories updates (ClaudeSession.cardDirs, review L-4): the
+ * newest are kept; an older one dropped from the list is asked for again after a query rebuild.
+ */
+export const CARD_DIRS_MAX = 50
+
+/** setEffort's refusal: the "waits for the next message" sentence is typed so RunManager shows it; others stay plain. */
+function effortRefusalError(reason: string): Error {
+  return reason === EFFORT_WAITS_FOR_NEXT_MESSAGE ? new EffortChangeRefusal(reason) : new Error(reason)
+}
 /** A run whose restarted query cannot start at all is paused this long, then RunManager resumes it. */
 export const MCP_RESTART_PAUSE_MS = 5 * 60 * 1000
 /** Smallest budget a restarted query is given; below that nothing is left and the restart is skipped. */
@@ -1635,9 +1645,17 @@ export class ClaudeSession implements RuntimeSession {
    * Folders a Claude permission card's session or project allow sent to the CLI as an addDirectories update
    * (allowWithScope). The CLI holds them only in the running query's session state, which a resumed query is not known
    * to keep (unverified), so every later build adds them to Options.additionalDirectories again (carriedCardDirs: still
-   * grantable, never a revoked one). Session state only: a continuation starts without them.
+   * grantable, never a revoked one, never on a trust-restricted run). Session state only: a continuation starts without
+   * them. Oldest first, at most CARD_DIRS_MAX (a folder granted again moves to the end).
    */
   private cardDirs: string[] = []
+  /**
+   * A live effort change (setEffort) committed its rebuilt query and that query has not had its init yet: it starts its
+   * first turn with the next message. Set at the commit, cleared at the next init. While set and no init is seen,
+   * setPermissionMode takes a narrowing into the waiting query and refuses everything else, like switchModel and a second
+   * setEffort, with EFFORT_WAITS_FOR_NEXT_MESSAGE (review M-1).
+   */
+  private effortRebuildWaiting = false
   /**
    * Required-delegation obligations as the run started (role id -> required report ids). An org change never moves them
    * (RunManager defers what would break one; a new or changed role's requiredReports count from the next run).
@@ -2226,6 +2244,7 @@ export class ClaudeSession implements RuntimeSession {
     if (input.connection && (input.connection.adapter !== this.ctx.connection?.adapter || input.connection.connection !== this.ctx.connection?.connection)) {
       throw new Error('Switching connections requires transporting the conversation and is not supported by this session.')
     }
+    if (this.inEffortRebuildWindow()) throw new Error(EFFORT_WAITS_FOR_NEXT_MESSAGE)
     if (this.ending || this.abort.signal.aborted || !this.queryInitSeen) throw new Error('This session is not live; continue the run before switching models.')
     const state = this.settlement()
     if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')) {
@@ -2256,16 +2275,19 @@ export class ClaudeSession implements RuntimeSession {
    * Nothing is sent and no turn starts (the rebuilt query reads only what is queued: nothing, at a quiescent boundary);
    * the conversation is the resumed session; the budget is what is left (restartBudget, as every restart). What a
    * restart keeps: the hook-side session rules (sessionRules), allow-once answers (onceAllowances), folders granted for
-   * the session through RunManager (ctx.allowedDirectories) and through a card's addDirectories (cardDirs), and a card's
-   * accept-edits grant (ctx.project follows it). Refusals and a failed build throw with nothing changed; a rebuilt query
-   * that then fails to start is retried and, failing again, pauses the run like any restart (recoverRestart,
-   * endPausedAfterRestart, worded as the user's change in OrgAI so it never auto-resumes into a turn nobody asked for).
+   * the session through RunManager (ctx.allowedDirectories) and through a card's addDirectories (cardDirs; never on a
+   * trust-restricted run, carriedCardDirs), and a card's accept-edits grant (ctx.project follows it). Refusals and a
+   * failed build throw with nothing changed; a rebuilt query that then fails to start is retried and, failing again,
+   * pauses the run like any restart (recoverRestart, endPausedAfterRestart, worded as the user's change in OrgAI so it
+   * never auto-resumes into a turn nobody asked for). From the commit until the rebuilt query's init (the next message,
+   * effortRebuildWaiting, review M-1): a second setEffort (typed EffortChangeRefusal), switchModel and a setPermissionMode
+   * that would ask less are refused with EFFORT_WAITS_FOR_NEXT_MESSAGE; a narrowing setPermissionMode is taken.
    */
   async setEffort(effort: Effort): Promise<void> {
     if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
     if (!effortOptionsFor('claude').includes(effort)) throw new Error('This provider does not take that effort.')
     const refusal = this.effortRefusal()
-    if (refusal) throw new Error(refusal)
+    if (refusal) throw effortRefusalError(refusal)
     const budget = this.restartBudget()
     if (budget === null) throw new Error('This run has used its budget, so the session cannot be resumed with a new effort.')
     const q = this.q
@@ -2293,9 +2315,11 @@ export class ClaudeSession implements RuntimeSession {
     const late = this.q !== q ? 'The session restarted while the effort was changing; try again.' : this.effortRefusal()
     if (late) {
       abandon()
-      throw new Error(late)
+      throw effortRefusalError(late)
     }
     this.liveEffort = effort
+    // Until the rebuilt query's init (the next message) other live changes get their own answer (review M-1).
+    this.effortRebuildWaiting = true
     // A start that fails is the user's own change in OrgAI: the pause waits for them (endPausedAfterRestart).
     this.restartForConfig = true
     this.restartHostOnly = true
@@ -2313,9 +2337,12 @@ export class ClaudeSession implements RuntimeSession {
    * decision card is open; a report is still working; or a permission mode change is in flight.
    */
   private effortRefusal(): string | undefined {
-    if (this.ending || this.abort.signal.aborted || this.authFailed || this.limited || !this.queryInitSeen || !this.sessionId || !this.q) {
+    if (this.ending || this.abort.signal.aborted || this.authFailed || this.limited || !this.sessionId || !this.q) {
       return 'This session is not live; continue the run before changing the effort.'
     }
+    // An earlier change's rebuilt query waits for the next message (review M-1).
+    if (this.inEffortRebuildWindow()) return EFFORT_WAITS_FOR_NEXT_MESSAGE
+    if (!this.queryInitSeen) return 'This session is not live; continue the run before changing the effort.'
     const state = this.settlement()
     if (
       !state.rootIdle ||
@@ -2327,6 +2354,30 @@ export class ClaudeSession implements RuntimeSession {
       return 'Change the effort when the agents are idle and all decision cards are answered.'
     }
     return undefined
+  }
+
+  /**
+   * A live effort change's rebuilt query is committed (nextQuery) or started, and has not had its init (review M-1): it
+   * starts with the next message. Not while the session ends.
+   */
+  private inEffortRebuildWindow(): boolean {
+    return this.effortRebuildWaiting && !this.ending && !this.abort.signal.aborted && (!this.queryInitSeen || !!this.nextQuery)
+  }
+
+  /**
+   * How a live permission mode change reports the reports it cannot change (setPermissionMode's answer): every report,
+   * finished ones included (SendMessage resumes one), and every approved spawn not started yet whose modes may be wider.
+   */
+  private modeChangeAnswer(mode: PermissionMode): true | { applied: true; reportsUnchanged: number } {
+    let reportsUnchanged = 0
+    for (const a of this.agents.values()) {
+      if (a.id === ROOT_ID) continue
+      // Finished reports count too (review M1c): SendMessage resumes a finished report, which may keep its old mode.
+      if (!reportWithin(this.reportModes.get(a.id), mode)) reportsUnchanged += 1
+    }
+    // Spawns the hook approved whose report has not started yet (review M1a).
+    for (const { modes } of this.spawnModes.values()) if (!reportWithin(modes, mode)) reportsUnchanged += 1
+    return reportsUnchanged ? { applied: true, reportsUnchanged } : true
   }
 
   /**
@@ -2349,13 +2400,36 @@ export class ClaudeSession implements RuntimeSession {
     if (this.ctx.bridgedChild) throw new PermissionModeRefusal('Only the run root can change the permission mode.')
     if (isSetupLikeRun(this.ctx.run.kind)) throw new PermissionModeRefusal('This run keeps its own permission mode.')
     if (this.ending || this.abort.signal.aborted || !this.q) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
-    if (!this.queryInitSeen || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
+    // A live effort change's rebuilt query waits for the next message (review M-1): a narrowing is taken below; a build
+    // under way (this.restarting) is a real restart.
+    const effortWindow = !this.restarting && this.inEffortRebuildWindow()
+    if (!effortWindow && (!this.queryInitSeen || this.restarting || this.nextQuery)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
     if (this.pendingMode) throw new PermissionModeRefusal('A permission mode change is already in progress. Try again in a moment.')
     const mapped = claudePermissionMode(this.ctx, mode)
     if (mapped !== mode) throw new PermissionModeRefusal('This run asks before each change, so it cannot use that permission mode.')
     if (mode === 'bypassPermissions') {
       if (!claudeAllowsBypass(this.ctx, mode)) throw new PermissionModeRefusal('This run cannot use Bypass permissions.')
       if (!this.queryBypass) throw new PermissionModeRefusal('This session started without Bypass permissions, so it applies from the next session. End the session, then choose it before you continue.')
+    }
+    if (effortWindow) {
+      // Only a change that asks no less than every mode the waiting query (or the one it replaces) may run under is
+      // taken; anything wider waits for the next message. ctx.project is left out: RunManager narrows it before this call.
+      const from = [this.nextQuery?.options.permissionMode, this.queryMode, this.liveMode, this.acceptEditsGranted ? 'acceptEdits' : undefined]
+        .filter((m): m is PermissionMode => typeof m === 'string')
+      if (!from.every((m) => canNarrowPermissionMode(m, mode))) throw new PermissionModeRefusal(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      const next = this.nextQuery
+      if (next) {
+        // Not started yet: it starts in the narrower mode (startRestartedQuery reads Options.permissionMode into
+        // queryMode). The old query's input is closed and nothing runs on it (setEffort's boundary). A retry after a
+        // failed start builds from ctx.project, which RunManager has narrowed.
+        next.options.permissionMode = mapped
+        this.liveMode = mode
+        this.onceAllowances.clear()
+        this.acceptEditsGranted = false
+        this.log('info', `The resumed session starts in the ${mode} permission mode.`)
+        return this.modeChangeAnswer(mode)
+      }
+      // Started, waiting for its first message: the change goes to that query below, like any live change.
     }
     const q = this.q
     const grantsBefore = this.acceptEditsGrants
@@ -2407,15 +2481,7 @@ export class ClaudeSession implements RuntimeSession {
         if (!this.ending && !this.abort.signal.aborted) this.scheduleMcpRestart()
       }
     }
-    let reportsUnchanged = 0
-    for (const a of this.agents.values()) {
-      if (a.id === ROOT_ID) continue
-      // Finished reports count too (review M1c): SendMessage resumes a finished report, which may keep its old mode.
-      if (!reportWithin(this.reportModes.get(a.id), mode)) reportsUnchanged += 1
-    }
-    // Spawns the hook approved whose report has not started yet (review M1a).
-    for (const { modes } of this.spawnModes.values()) if (!reportWithin(modes, mode)) reportsUnchanged += 1
-    return reportsUnchanged ? { applied: true, reportsUnchanged } : true
+    return this.modeChangeAnswer(mode)
   }
 
   /**
@@ -3597,7 +3663,8 @@ export class ClaudeSession implements RuntimeSession {
    * the user removed (unrevokedDirs). Fails closed: a list that cannot be read carries none (they ask again).
    */
   private carriedCardDirs(): string[] {
-    if (!this.cardDirs.length) return []
+    // A trust-restricted run (Chat, build session) gets no extra folders (review L-1).
+    if (!this.cardDirs.length || isTrustRestrictedRun(this.ctx.run)) return []
     let opts: MatchOptions
     try {
       opts = matchOptionsFor(this.ctx)
@@ -3606,6 +3673,14 @@ export class ClaudeSession implements RuntimeSession {
       return []
     }
     return unrevokedDirs(this.cardDirs, this.ctx).filter((d) => isGrantableDirectory(d, opts))
+  }
+
+  /** Record a card's addDirectories folder (newest last; one entry per folder; at most CARD_DIRS_MAX, review L-4). */
+  private noteCardDir(dir: string): void {
+    const at = this.cardDirs.findIndex((x) => pathKey(x) === pathKey(dir))
+    if (at >= 0) this.cardDirs.splice(at, 1)
+    this.cardDirs.push(dir)
+    if (this.cardDirs.length > CARD_DIRS_MAX) this.cardDirs.splice(0, this.cardDirs.length - CARD_DIRS_MAX)
   }
 
   private safeMatchOptions(toolName: string): MatchOptions | null {
@@ -6099,7 +6174,7 @@ export class ClaudeSession implements RuntimeSession {
     // Folders the CLI is given for this session: a restarted query gets them again (cardDirs, carriedCardDirs).
     for (const u of updates) {
       if (u.type !== 'addDirectories') continue
-      for (const d of u.directories) if (typeof d === 'string' && d.length > 0 && !this.cardDirs.some((x) => pathKey(x) === pathKey(d))) this.cardDirs.push(d)
+      for (const d of u.directories) if (typeof d === 'string' && d.length > 0) this.noteCardDir(d)
     }
     // A card raised under a wider mode and answered after (or while) the run narrowed to plan or dontAsk must not move
     // the CLI out of it (review M2): the setMode part is dropped, the rules stay. A 'default' run keeps the grant
@@ -6360,6 +6435,8 @@ export class ClaudeSession implements RuntimeSession {
           this.handBackSince = undefined
           this.backgroundHandBackSince = undefined
           this.queryInitSeen = true
+          // A live effort change's rebuilt query has started its turn: live changes are judged as usual again.
+          this.effortRebuildWaiting = false
           this.preInit = []
           // The restarted query started: the notices its restart left waiting are its own now.
           this.restartNotes.clear()

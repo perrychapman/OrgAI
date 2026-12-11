@@ -178,7 +178,7 @@ import { log, logPermission, logRunEvent } from '../log'
 import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
 import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply, sameApprovedPlan } from './continuation'
-import { PermissionModeRefusal } from './permissionModeRefusal'
+import { EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
 import { modelHandoff } from './modelHandoff'
@@ -6529,6 +6529,8 @@ export class RunManager {
       // The adapter refused (not at a safe boundary, or the provider rejected it): nothing changed. The reason is a fixed
       // sentence; the adapter's own text (possibly a provider message) goes to the log only.
       log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+      // A typed refusal carries one of OrgAI's fixed sentences (permissionModeRefusal.ts), never provider text.
+      if (error instanceof EffortChangeRefusal) return { run: this.summary(runId) ?? run, applied: false, reason: error.message }
       return { run: this.summary(runId) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
     } finally {
       if (timer) clearTimeout(timer)
