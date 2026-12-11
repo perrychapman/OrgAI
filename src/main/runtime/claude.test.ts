@@ -2075,6 +2075,112 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     })
   })
 
+  describe('removed allowed folders (RuntimeContext.revokedDirectories, review M2)', () => {
+    const shared = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-revoked-')))
+    const decisionOf = async (q: Fake, tool: string, input: Record<string, unknown>) => (await hook(q, tool, input)).hookSpecificOutput?.permissionDecision
+    const edit = (file_path: string) => ({ file_path, old_string: 'a', new_string: 'b' })
+    const hookFull = async (q: Fake, tool: string, input: Record<string, unknown>, extra: Record<string, unknown>): Promise<HookOut> =>
+      (q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>)(
+        { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: '', cwd: '/repo', tool_name: tool, tool_input: input, tool_use_id: `tu-${Math.random()}`, ...extra },
+        'x',
+        {}
+      )
+
+    it('a start-time additionalDirectories folder the user then removes: Read, Glob, Grep and edits under it are asked; added back, left to the CLI again', async () => {
+      const s = shared()
+      const allowed = [s]
+      const revoked: string[] = []
+      // A saved bare Read rule allows every Read: the removed-folder ask must come before it.
+      const { ctx } = start({ allowedDirectories: () => allowed, revokedDirectories: () => revoked, allowedRules: () => ['Read'] })
+      const q = await firstQuery()
+      expect(q.options.additionalDirectories).toEqual([s])
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await hook(q, 'Edit', edit(join(s, 'todo.md')))).toEqual({})
+      // Removed while the query runs (RunManager drops it and lists it as revoked).
+      allowed.length = 0
+      revoked.push(s)
+      const out = await hook(q, 'Read', { file_path: join(s, 'notes.md') })
+      expect(out.hookSpecificOutput?.permissionDecision).toBe('ask')
+      expect(out.hookSpecificOutput?.permissionDecisionReason).toBe(`OrgAI: ${s} was removed from the allowed folders, so this needs your approval.`)
+      expect(await decisionOf(q, 'Glob', { pattern: '**/*.md', path: s })).toBe('ask')
+      expect(await decisionOf(q, 'Glob', { pattern: `${s}/**/*.md` })).toBe('ask')
+      expect(await decisionOf(q, 'Grep', { pattern: 'x', path: join(s, 'sub') })).toBe('ask')
+      for (const tool of ['Edit', 'MultiEdit']) expect(await decisionOf(q, tool, edit(join(s, 'sub', 'todo.md'))), tool).toBe('ask')
+      expect(await decisionOf(q, 'Write', { file_path: join(s, 'x.md'), content: 'x' })).toBe('ask')
+      expect(await decisionOf(q, 'NotebookEdit', { notebook_path: join(s, 'n.ipynb'), new_source: 'x' })).toBe('ask')
+      // A relative path resolved against the agent's cwd (the hook's input.cwd).
+      const rel = await hookFull(q, 'Read', { file_path: 'notes.md' }, { cwd: s })
+      expect(rel.hookSpecificOutput?.permissionDecision).toBe('ask')
+      // canUseTool's backstop gives it a card (never an automatic allow).
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal() })).behavior).toBe('deny')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      // Added back (RunManager takes it off the list): the CLI's own working folder again.
+      revoked.length = 0
+      allowed.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await hook(q, 'Edit', edit(join(s, 'todo.md')))).toEqual({})
+    })
+
+    it('a card-added session directory the user then removes is asked again', async () => {
+      const s = shared()
+      const revoked: string[] = []
+      const { ctx } = start({ allowedDirectories: () => [], revokedDirectories: () => revoked })
+      const q = await firstQuery()
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'session' })
+      const granted = await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal(), suggestions: [{ type: 'addDirectories', directories: [s], destination: 'session' }] })
+      expect(granted).toMatchObject({ behavior: 'allow', updatedPermissions: [{ type: 'addDirectories', directories: [s], destination: 'session' }] })
+      // The CLI now holds s; the hook leaves it to the CLI.
+      expect(await hook(q, 'Read', { file_path: join(s, 'plan.md') })).toEqual({})
+      revoked.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'plan.md') })).toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(s, 'todo.md')))).toBe('ask')
+    })
+
+    it('a path also inside the project, a still-allowed folder or (for reads) a reference folder is not asked by this rule', async () => {
+      const outer = shared()
+      const inner = join(outer, 'inner')
+      const ref = join(outer, 'ref')
+      mkdirSync(inner)
+      mkdirSync(ref)
+      const other = shared()
+      const { dir } = start({ allowedDirectories: () => [inner], referenceDirectories: () => [ref], revokedDirectories: () => [outer, other] })
+      const q = await firstQuery()
+      expect(await decisionOf(q, 'Read', { file_path: join(outer, 'a.md') })).toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(inner, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(inner, 'a.md')))).not.toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(ref, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(dir, 'src', 'a.ts') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(dir, 'src', 'a.ts')))).not.toBe('ask')
+      expect(await decisionOf(q, 'Grep', { pattern: 'x' })).not.toBe('ask')
+      // Shell calls are not this rule's (the CLI's own working folders; see revokedFolderAsk).
+      expect(await bash(q, 'ls')).toEqual({})
+    })
+
+    it('bypassPermissions: no ask from this rule; a revokedDirectories that throws asks outside the project only', async () => {
+      const s = shared()
+      startMode('bypassPermissions', { revokedDirectories: () => [s] })
+      const q1 = await firstQuery()
+      expect(await decisionOf(q1, 'Read', { file_path: join(s, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q1, 'Edit', edit(join(s, 'a.md')))).not.toBe('ask')
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const { dir } = start({ revokedDirectories: () => { throw new Error('boom') } })
+      const q2 = await firstQuery()
+      expect(await decisionOf(q2, 'Read', { file_path: join(s, 'a.md') })).toBe('ask')
+      expect(await decisionOf(q2, 'Read', { file_path: join(dir, 'a.md') })).not.toBe('ask')
+    })
+
+    function startMode(mode: Project['permissionMode'], over: Partial<RuntimeContext> = {}) {
+      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-revoked-p-')))
+      const ctx = fakeCtx({ project: project({ path: dir, permissionMode: mode }), autoContinue: false, ...over })
+      const session = new ClaudeSession(ctx)
+      sessions.push(session)
+      return { ctx, session, dir }
+    }
+  })
+
   it('a project-scope grant logs Saved only for new rules', async () => {
     const { ctx, dir } = start()
     vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'project' })

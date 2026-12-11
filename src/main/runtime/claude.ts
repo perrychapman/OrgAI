@@ -65,7 +65,8 @@ import { StaffingBook } from './staffingBook'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
-import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers } from './claudeLiveFolders'
+import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget } from './claudeLiveFolders'
+import { revokedFolderOf } from './allowedDirectories'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels, type AllowScopePersist, type SuggestOptions } from './permissionRules'
@@ -1579,6 +1580,9 @@ export class ClaudeSession implements RuntimeSession {
   /**
    * The running query's Options.additionalDirectories (pathKey spellings), set when it starts: the CLI already treats
    * these as working folders, so liveFolderAllow frees only allowed folders added after (a restart takes them in).
+   * It only ever narrows liveFolderAllow; it never frees anything. A folder the user removes mid-run stays a CLI
+   * working folder until the query restarts: the PreToolUse hook asks for file tools under it (revokedFolderAsk), but
+   * shell commands there are the CLI's own decision.
    */
   private queryDirs = new Set<string>()
   /** The running query's root slug as built (its whitelist is queryGrants under it): the root's lost tools are refused until a restart. */
@@ -3413,6 +3417,8 @@ export class ClaudeSession implements RuntimeSession {
     const project = pathKey(this.ctx.project.path)
     const folders = (opts.freeDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0 && pathKey(d) !== project && !this.queryDirs.has(pathKey(d)))
     if (!folders.length) return null
+    // Never under a folder the user removed (review M2), whatever folder lists or queryDirs say.
+    if (this.revokedFolderAsk(agentId, toolName, input, cwd)) return null
     let hit: ReturnType<typeof liveFolderCovers>
     try {
       hit = liveFolderCovers(toolName, input, cwd, { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] })
@@ -3425,13 +3431,50 @@ export class ClaudeSession implements RuntimeSession {
     return `OrgAI: ${hit.access === 'edit' ? 'edits' : 'reads'} in the allowed folder ${hit.folder} (allowed during this run)`
   }
 
+  /** Every permission mode this agent may run under now (the root's project, live and pending modes; a report's recorded ones). */
+  private agentModes(agentId: string): PermissionMode[] {
+    return agentId === ROOT_ID
+      ? [this.ctx.project.permissionMode, this.liveMode ?? this.ctx.project.permissionMode, ...(this.pendingMode ? [this.pendingMode] : [])]
+      : [...(this.reportModes.get(agentId) ?? [])]
+  }
+
+  /**
+   * Removed allowed folders (review M2): the 'ask' reason for a Read / Glob / Grep / Edit / Write / MultiEdit /
+   * NotebookEdit whose folder (claudeLiveFolders.ts revocableTarget, relative paths against `cwd`) lies under a folder
+   * the user removed from the allowed folders while this run runs (ctx.revokedDirectories, read now), else null. The
+   * running query may still hold that folder as a CLI working folder (start-time Options.additionalDirectories, or a
+   * card's addDirectories session update), where the CLI would read it, and edit it in accept-edits, on its own; so the
+   * hook asks before every allow path. keep = the project plus allowedDirectories() now (plus referenceDirectories() for
+   * the read tools): a path also inside one of those is not affected. Not when every mode this agent may run under is
+   * an allowed bypassPermissions (the CLI allows every call everywhere there). Fails closed: a list that cannot be read
+   * asks for any target outside the project.
+   */
+  private revokedFolderAsk(agentId: string, toolName: string, input: Record<string, unknown>, cwd: string): string | null {
+    if (!this.ctx.revokedDirectories) return null
+    if (!LIVE_FOLDER_READ_TOOLS.has(toolName) && !LIVE_FOLDER_EDIT_TOOLS.has(toolName)) return null
+    const modes = this.agentModes(agentId)
+    if (modes.length && modes.every((m) => claudePermissionMode(this.ctx, m) === 'bypassPermissions' && claudeAllowsBypass(this.ctx, m))) return null
+    const target = revocableTarget(toolName, input, cwd)
+    let revoked: string[]
+    let keep: string[]
+    try {
+      revoked = this.ctx.revokedDirectories()
+      if (!revoked.length) return null
+      keep = [this.ctx.project.path, ...(this.ctx.allowedDirectories?.() ?? []), ...(LIVE_FOLDER_READ_TOOLS.has(toolName) ? (this.ctx.referenceDirectories?.() ?? []) : [])]
+    } catch (e) {
+      this.log('warn', `Could not read the run's removed folders for ${toolName}: ${(e as Error).message}`)
+      if (target && revokedFolderOf(target.dir, [target.dir], [this.ctx.project.path]) === null) return null
+      return 'OrgAI could not check the removed allowed folders, so this needs your approval.'
+    }
+    // No judgeable target (a UNC or drive-relative path): only the CLI's own check stands, so ask.
+    const folder = target ? revokedFolderOf(target.dir, revoked, keep) : revoked[0]
+    return folder ? `OrgAI: ${folder} was removed from the allowed folders, so this needs your approval.` : null
+  }
+
   /** Whether the CLI would accept an edit in its working folders without asking for this agent now (liveFolderAllow). */
   private editsAccepted(agentId: string): boolean {
     if (isSetupLikeRun(this.ctx.run.kind)) return false
-    const modes: PermissionMode[] =
-      agentId === ROOT_ID
-        ? [this.ctx.project.permissionMode, this.liveMode ?? this.ctx.project.permissionMode, ...(this.pendingMode ? [this.pendingMode] : [])]
-        : [...(this.reportModes.get(agentId) ?? [])]
+    const modes = this.agentModes(agentId)
     if (!modes.length) return false
     return modes.every((m) => {
       const mapped = claudePermissionMode(this.ctx, m)
@@ -4078,6 +4121,14 @@ export class ClaudeSession implements RuntimeSession {
         ...(input.agent_type ? { agentType: input.agent_type } : {}),
         cwd: hookCwd
       })
+      // Removed allowed folders (review M2): a file call under a folder the user removed while the run runs is asked
+      // before every allow path below (quick edits, rules, allow-once, live folders), since the CLI may still hold the
+      // folder as a working folder and would allow it on its own. canUseTool's card follows, as for any outside folder.
+      const revokedAsk = this.revokedFolderAsk(agentId, input.tool_name, toolInput, hookCwd)
+      if (revokedAsk) {
+        this.log('info', `Asking about ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: ${revokedAsk}`)
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: revokedAsk } }
+      }
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
       // grants), an edit whose every file is inside the chat's folder (quick/sessionEdits.ts; never .git, .claude, other
       // protected folders or config files, judged lexically and by real path) needs no card once the user answered
@@ -5669,11 +5720,13 @@ export class ClaudeSession implements RuntimeSession {
           else this.referenceRefusalRow(agentId, edit.entry)
           return { behavior: 'deny', message: edit.reason }
         }
+        // Removed allowed folders (review M2): a call under one is never auto-allowed here either; it gets the card.
+        const revoked = this.revokedFolderAsk(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd) !== null
         // Backstop for the hook's quick session edit pre-approval (a covered edit after "Allow for session").
-        if (quickEditFree(this.ctx, toolName, input, cwd)) return { behavior: 'allow', updatedInput: input }
+        if (!revoked && quickEditFree(this.ctx, toolName, input, cwd)) return { behavior: 'allow', updatedInput: input }
         // Backstop for the hook's live allowed folder allow (a read, or an accepted edit, under a folder granted after
         // this query started), should the CLI ask without the hook's allow; relative paths resolve against the hook's cwd.
-        if (this.liveFolderAllow(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd, this.safeMatchOptions(toolName))) {
+        if (!revoked && this.liveFolderAllow(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd, this.safeMatchOptions(toolName))) {
           return { behavior: 'allow', updatedInput: input }
         }
         // A shell, Read, Glob or Grep call touching a reference folder: the card names the folder, offers no rule

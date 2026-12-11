@@ -25,7 +25,7 @@ import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots,
 import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
 import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
-import { LIVE_FOLDER_READ_TOOLS, liveFolderCovers } from './claudeLiveFolders'
+import { LIVE_FOLDER_READ_TOOLS, liveFolderCovers, unrevokedDirs } from './claudeLiveFolders'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { composeFirstMessage, peerMessageText } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
@@ -1875,7 +1875,7 @@ export class MockSession implements RuntimeSession {
   private cliReads = false
   /** A setMode acceptEdits granted for the rest of this session (the CLI's session permission mode). */
   private sessionAcceptEdits = false
-  /** Folders granted for the rest of this session (addDirectories). */
+  /** Folders granted for the rest of this session (addDirectories); free checks read them through liveSessionDirs(). */
   private sessionDirs = new Set<string>()
   private handles = new HandleNamer()
   /** Harness tool name -> audience, for the MCP grant gate (same as the Claude adapter's PreToolUse). */
@@ -3482,7 +3482,16 @@ export class MockSession implements RuntimeSession {
     if (!target) return false
     const opts = this.safeMatchOptions(toolName)
     if (!opts) return false
-    return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.sessionDirs] })
+    return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.liveSessionDirs()] })
+  }
+
+  /**
+   * The session folders that still count as free now: a folder the user removed from the allowed folders since its card
+   * (ctx.revokedDirectories, read at every check) is dropped until it is added back (claudeLiveFolders.ts unrevokedDirs;
+   * review M2, reference for the Codex adapter's matchOpts). Every free check reads session folders through here.
+   */
+  private liveSessionDirs(): string[] {
+    return unrevokedDirs(this.sessionDirs, this.ctx)
   }
 
   /**
@@ -3492,7 +3501,7 @@ export class MockSession implements RuntimeSession {
    */
   private inFreeFolders(toolName: string, input: Record<string, unknown>, opts: MatchOptions): boolean {
     try {
-      const folders = [...(opts.freeDirs ?? []), ...this.sessionDirs]
+      const folders = [...(opts.freeDirs ?? []), ...this.liveSessionDirs()]
       return liveFolderCovers(toolName, input, this.callCwd(input), { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] }) !== null
     } catch {
       return false
