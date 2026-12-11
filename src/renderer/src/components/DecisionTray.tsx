@@ -9,7 +9,7 @@ import RuleRequestCard from './RuleRequestCard'
 import ProposalCard from './ProposalCard'
 import MergeReviewCard from './MergeReviewCard'
 import McpInstallCard from './McpInstallCard'
-import { breakdownLine, setAlwaysAllowReceipt, useAlwaysAllowReceipt, type DecisionKindName } from '../lib/decisionCard'
+import { breakdownLine, folderReceiptText, setAlwaysAllowReceipt, useAlwaysAllowReceipt, type DecisionKindName } from '../lib/decisionCard'
 import { useArrival } from '../lib/useArrival'
 import { abbreviatePath } from '../lib/paths'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
@@ -58,7 +58,9 @@ function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactEleme
     return (
       <div className="decision-receipt" data-testid="decision-receipt" data-kind="folder">
         <p role="status" className="decision-receipt-text">
-          You answered for <code className="decision-receipt-rule" title={receipt.folder}>{abbreviatePath(receipt.folder, 56)}</code>. Allowed folders shows whether it was saved, and where to remove it.
+          {folderReceiptText(receipt.saved).lead}
+          <code className="decision-receipt-rule" title={receipt.folder}>{abbreviatePath(receipt.folder, 56)}</code>
+          {folderReceiptText(receipt.saved).tail}
         </p>
         <button type="button" className="btn ghost sm" data-testid="decision-receipt-folders" onClick={() => openProjectSettings(receipt.projectId, PROJECT_SETTINGS_SECTIONS.allowedFolders)}>
           Allowed folders

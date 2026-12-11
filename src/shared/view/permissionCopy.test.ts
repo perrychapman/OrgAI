@@ -463,7 +463,7 @@ describe('folder offer', () => {
   })
 
   it('says read and change whatever the access, and engagement for an engagement', () => {
-    const offer = { access: 'read' as const, asked: 3, shortFolder: '/data/shared' }
+    const offer = { access: 'read' as const, asked: 3, folder: '/data/shared' }
     const code = folderOfferCopy(offer)
     expect(code.headline).toBe('This run has asked 3 times to read files in')
     expect(code.effect).toBe("Allowing the folder lets every agent in this project read and change files there, under the project's permission mode.")

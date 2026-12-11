@@ -15,7 +15,7 @@ import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScop
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
 import { useAppStore } from '../store/useAppStore'
-import { addedRules, priorAllowsLine, setAlwaysAllowReceipt } from '../lib/decisionCard'
+import { addedRules, folderOutcomeOf, priorAllowsLine, setAlwaysAllowReceipt } from '../lib/decisionCard'
 import { FolderTrustCardLine } from './FolderTrustNotice'
 
 /** The saved rules, or null when they cannot be read (then no receipt is offered). Never throws. */
@@ -162,7 +162,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       const before = saves ? await listRulesQuietly(projectId as string) : null
       await onDecide(d)
       // The folder offer's receipt points to Settings > Allowed folders, where the folder can be removed.
-      if (showFolderOffer && folderOffer && saves) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: [], folder: folderOffer.folder })
+      if (showFolderOffer && folderOffer && saves) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: [], folder: folderOffer.folder, requestId: request.id, saved: folderOutcomeOf(request.id) })
       else if (before) {
         const after = await listRulesQuietly(projectId as string)
         const added = after ? addedRules(before, after) : []

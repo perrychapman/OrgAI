@@ -482,6 +482,15 @@ describe('folder offer card', () => {
     expect(bindingsFor(e).find((b) => b.key === 's')?.label).toBe('Allow for this run')
   })
 
+  it('names the whole escaped folder in the confirm question, however long', () => {
+    const folder = `/${'deep/'.repeat(30)}x‮y/tail`
+    const c = tray('permission', offerReq({ suggestions: [{ type: 'addDirectories', directories: [folder], destination: 'projectSettings' } as never], folderOffer: { folder, access: 'edit', asked: 4 } }))
+    const q = confirmQuestion(c, a(c) as never)
+    expect(q).toContain('deep/'.repeat(30) + 'x' + String.raw`\u202e` + 'y/tail')
+    expect(q).not.toContain('…')
+    expect(q).not.toContain('‮')
+  })
+
   it('makes hidden characters in the folder visible', () => {
     const folder = '/data/sh‮ared'
     const c = tray('permission', offerReq({ suggestions: [{ type: 'addDirectories', directories: [folder], destination: 'projectSettings' } as never], folderOffer: { folder, access: 'edit', asked: 4 } }))

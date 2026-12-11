@@ -2,6 +2,7 @@ import { normalizeView } from '../lib/teamView'
 import { applyRunDelegation } from '@shared/delegationView'
 import { droppedExtrasMessage } from '../lib/folderLists'
 import { rulesChangedProject } from '../lib/rulesChange'
+import { noteFolderOutcome } from '../lib/decisionCard'
 import { adoptRecordIdentity, adoptRecordRunState } from '../lib/runPlaceholder'
 import { reportLiveEvent } from './liveChangeStore'
 import { applyPermissionModePatch, permissionModeEventPatch } from '../lib/runSettings'
@@ -2460,6 +2461,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           run.permissions = [...run.permissions, e.request]
           break
         case 'permission.resolved': {
+          noteFolderOutcome(e.requestId, !e.cancelled && e.savedToProject === true)
           const resolved = run.permissions.find((p) => p.id === e.requestId)
           if (run.summary.quick && !e.cancelled && countsAsSessionChange(resolved?.toolName, e.scope)) run.sessionChanges = true
           run.permissions = run.permissions.filter((p) => p.id !== e.requestId)
