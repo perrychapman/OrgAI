@@ -123,6 +123,65 @@ describe('recordAndOffer', () => {
   })
 })
 
+describe('review H1 / M3: folders containing a home config folder, and system / PATH folders, are never offered', () => {
+  const WIN_HOME = 'C:\\Users\\u'
+  const WIN_PROJECT = 'C:\\Users\\u\\work\\app'
+  const MAC_HOME = '/Users/u'
+  const MAC_PROJECT = '/Users/u/work/app'
+  const winOpts = { platform: 'win32' as const, home: WIN_HOME, cwd: WIN_PROJECT, freeDirs: [WIN_PROJECT] }
+  const macOpts = { platform: 'darwin' as const, home: MAC_HOME, cwd: MAC_PROJECT, freeDirs: [MAC_PROJECT] }
+  const offerEnv = (o: { platform: NodeJS.Platform; home: string; cwd: string }) => ({ free: [o.cwd], platform: o.platform, offerable: (d: string) => isOfferableDirectory(d, o) })
+  const threeUnder = (o: { platform: NodeJS.Platform; home: string; cwd: string }, dirs: string[]) => {
+    const st = newFolderOfferState()
+    return dirs.map((d) => recordAndOffer(st, { dir: d, access: 'edit' }, offerEnv(o))).at(-1)
+  }
+
+  it('three targets under ~/Documents/{a,b,c}, ~/Library/{a,b,c} or ~/AppData/Local/{a,b,c} give no offer of the container', () => {
+    expect(threeUnder(winOpts, ['a', 'b', 'c'].map((x) => `C:\\Users\\u\\Documents\\${x}`))).toBeNull()
+    expect(threeUnder(winOpts, ['a', 'b', 'c'].map((x) => `C:\\Users\\u\\AppData\\Local\\${x}`))).toBeNull()
+    expect(threeUnder(macOpts, ['a', 'b', 'c'].map((x) => `/Users/u/Library/${x}`))).toBeNull()
+    expect(threeUnder(macOpts, ['a', 'b', 'c'].map((x) => `/Users/u/Documents/${x}`))).toBeNull()
+    for (const d of ['/home/u/.local', '/home/u/.cargo', '/home/u/go', '/home/u/Documents', '/home/u/Library']) expect(isOfferableDirectory(d, opts)).toBe(false)
+    expect(isOfferableDirectory('c:\\users\\U\\appdata\\local', winOpts)).toBe(false)
+    expect(isOfferableDirectory('/users/U/LIBRARY', macOpts)).toBe(false)
+  })
+
+  it('a deeper non-sensitive folder is still offerable, and is what the climb offers', () => {
+    expect(isOfferableDirectory('C:\\Users\\u\\Documents\\Clients\\Acme', winOpts)).toBe(true)
+    expect(isOfferableDirectory('/Users/u/Documents/Clients/Acme', macOpts)).toBe(true)
+    expect(isOfferableDirectory('C:\\Users\\u\\AppData\\Local\\Temp\\x', winOpts)).toBe(true)
+    expect(threeUnder(winOpts, ['a', 'b', 'c'].map((x) => `C:\\Users\\u\\Documents\\Clients\\Acme\\${x}`))?.folder).toBe('C:\\Users\\u\\Documents\\Clients\\Acme')
+  })
+
+  it('an edit or read in ~/Documents suggests no ~/Documents folder', () => {
+    const edit = deriveSuggestions('Edit', { file_path: 'C:\\Users\\u\\Documents\\x.txt', old_string: 'a', new_string: 'b' }, winOpts)
+    expect(edit.some((s) => s.type === 'addDirectories')).toBe(false)
+    expect(deriveSuggestions('Read', { file_path: '/Users/u/Documents/x.txt' }, macOpts)).toEqual([])
+    expect(chooseSuggestions('Bash', { command: 'cd /home/u/Documents && npm test' }, undefined, false, opts).some((s) => s.type === 'addDirectories')).toBe(false)
+    // PowerShell profile folders at any depth (OneDrive-redirected Documents too).
+    expect(isOfferableDirectory('C:\\Users\\u\\OneDrive - Org\\Documents\\PowerShell', winOpts)).toBe(false)
+    expect(isOfferableDirectory('C:\\Users\\u\\OneDrive\\Documents', winOpts)).toBe(false)
+  })
+
+  it('system and PATH folders, inside or containing, per platform', () => {
+    for (const d of ['C:\\Program Files', 'C:\\Program Files\\A', 'D:\\Program Files (x86)\\B', 'C:\\ProgramData', 'C:\\Windows\\System32', 'c:\\windows', 'C:\\Users\\u\\AppData\\Local\\Programs\\Python']) {
+      expect(isOfferableDirectory(d, winOpts), d).toBe(false)
+    }
+    for (const d of ['/usr/local/bin', '/usr/local', '/usr', '/opt/homebrew/bin', '/opt', '/etc', '/etc/nginx', '/Library', '/Library/LaunchDaemons', '/Applications', '/System/x', '/private/etc']) {
+      expect(isOfferableDirectory(d, macOpts), d).toBe(false)
+    }
+    for (const d of ['/usr/local/bin', '/etc', '/bin', '/sbin', '/lib64', '/snap/x', '/home/u/bin', '/home/u/.local/share/x']) {
+      expect(isOfferableDirectory(d, opts), d).toBe(d === '/home/u/.local/share/x')
+    }
+    expect(threeUnder(winOpts, ['A', 'B', 'C'].map((x) => `C:\\Program Files\\${x}`))).toBeNull()
+    expect(threeUnder(opts, ['a', 'b', 'c'].map((x) => `/usr/local/${x}`))).toBeNull()
+    // Ordinary folders elsewhere stay offerable.
+    expect(isOfferableDirectory('D:\\work\\shared', winOpts)).toBe(true)
+    expect(isOfferableDirectory('/opt/myapp', opts)).toBe(true)
+    expect(isOfferableDirectory('/srv/shared', opts)).toBe(true)
+  })
+})
+
 describe('folderEditOf', () => {
   it('names only what the request added or removed, confirmed by the saved list', () => {
     expect(folderEditOf(['/a'], ['/a', '/b'], ['/a', '/b'], P)).toEqual({ added: ['/b'], removed: [] })

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +19,9 @@ let dir: string
 let events: RunEvent[]
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'orgai-folderoffer-'))
+  // The real spelling: offers need a folder spelled as the file system spells it (review M1), and CI temp folders may
+  // be an 8.3 short name (Windows) or behind /var -> /private/var (macOS).
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-folderoffer-')))
   events = []
 })
 afterEach(() => {
@@ -155,6 +157,56 @@ describe('folder offers', () => {
     expect(s.save).not.toHaveBeenCalled()
     expect(ctx.allowedDirectories!()).toEqual([])
     expect(cards.length).toBe(4)
+    await m.stopAll()
+  })
+
+  // Directory junctions need no privilege on Windows; on POSIX the 'junction' type is ignored and a symlink is made.
+  it('review M1: a folder reached through a junction or symlink is never offered', async () => {
+    const { m, ctx } = await started()
+    const target = mk('target')
+    const link = join(dir, 'repo-link')
+    symlinkSync(target, link, 'junction')
+    const cards = [0, 1, 2, 3].map((i) => ask(ctx, 'Read', { file_path: join(link, `f${i}.md`) }, dirSuggestion(link)).card)
+    expect(cards.every((c) => c.folderOffer === undefined)).toBe(true)
+    await m.stopAll()
+  })
+
+  it('review M1 and L3: a folder swapped for a junction before the answer is not granted, and the failure counts as a decline', async () => {
+    const { m, ctx, run, shared, s } = await started()
+    const other = mk('other')
+    const cards = fourCalls(ctx, shared)
+    expect(cards[2].folderOffer?.folder).toBe(shared)
+    rmSync(shared, { recursive: true, force: true })
+    symlinkSync(other, shared, 'junction')
+    const pending = ask(ctx, 'Read', { file_path: join(shared, 'z.md') }, dirSuggestion(shared))
+    // The swap happened after the count: this card is no longer offered (the folder is not its own real spelling).
+    expect(pending.card.folderOffer).toBeUndefined()
+    // Answering the earlier offer card: the grant fails on the real path, the allow is narrowed to once, nothing saved.
+    m.decide(run.id, cards[2].id, { behavior: 'allow', scope: 'project' })
+    expect(s.save).not.toHaveBeenCalled()
+    expect(lower(ctx.allowedDirectories!())).not.toContain(shared.toLowerCase())
+    expect(events.some((e) => e.type === 'permission.resolved' && e.requestId === cards[2].id && e.scope === 'once' && !e.savedToProject)).toBe(true)
+    // Back to a real folder: one failed grant plus one Allow once on an offer card are two declines, so no more offers.
+    rmSync(shared, { recursive: true, force: true })
+    mkdirSync(shared)
+    m.decide(run.id, cards[3].id, { behavior: 'allow', scope: 'once' })
+    expect(ask(ctx, 'Read', { file_path: join(shared, 'n.md') }, dirSuggestion(shared)).card.folderOffer).toBeUndefined()
+    await m.stopAll()
+  })
+
+  it('review L3: a grant that fails counts as a decline (a folder gone twice is not offered a third time)', async () => {
+    const { m, ctx, run, shared } = await started()
+    fourCalls(ctx, shared)
+    for (let i = 0; i < 2; i++) {
+      mkdirSync(shared, { recursive: true })
+      const c = ask(ctx, 'Read', { file_path: join(shared, `g${i}.md`) }, dirSuggestion(shared))
+      expect(c.card.folderOffer?.folder).toBe(shared)
+      rmSync(shared, { recursive: true, force: true })
+      m.decide(run.id, c.card.id, { behavior: 'allow', scope: 'session' })
+      expect(await c.answer).toEqual({ behavior: 'allow', scope: 'once' })
+    }
+    mkdirSync(shared, { recursive: true })
+    expect(ask(ctx, 'Read', { file_path: join(shared, 'h.md') }, dirSuggestion(shared)).card.folderOffer).toBeUndefined()
     await m.stopAll()
   })
 
@@ -302,7 +354,35 @@ describe('allowed-folder saves reach a live run', () => {
     expect(lower(ctx.allowedDirectories!())).toEqual([b.toLowerCase()])
     const live = events.find((e) => e.type === 'run.liveChange')
     expect(live).toMatchObject({ what: ['folders'], source: 'user' })
-    expect(events.some((e) => e.type === 'log' && /You changed the allowed folders \(added .*; removed .*\); this run uses them now\./.test(e.message))).toBe(true)
+    const line = events.find((e): e is Extract<RunEvent, { type: 'log' }> => e.type === 'log' && e.message.startsWith('You changed the allowed folders'))
+    expect(line?.message).toMatch(/^You changed the allowed folders \(added .*; removed .*\)\. Agents in this run can use the added folders now\. Agents now ask before reading or changing files in a removed folder; shell commands the provider allows on its own may still reach it until its session restarts\.$/)
+    // Review M2: the removed folder is reported to the adapter (typed and real spelling), the added one is not.
+    expect(lower(ctx.revokedDirectories!())).toContain(a.toLowerCase())
+    expect(lower(ctx.revokedDirectories!())).not.toContain(b.toLowerCase())
+    await m.stopAll()
+  })
+
+  it('review M2: a removed folder stays revoked until a save or a session / project card allow names it again', async () => {
+    const a = mk('a')
+    const { m, ctx, run, p } = await started({ allowedDirectories: [a] }, { liveHostChanges: true })
+    expect(ctx.revokedDirectories!()).toEqual([])
+    const removed: Project = { ...p, allowedDirectories: [] }
+    await m.applyProjectChange('p1', removed, { kind: 'projectSave', before: p, request: removed })
+    expect(lower(ctx.revokedDirectories!())).toEqual([a.toLowerCase()])
+    // Allow once of a card naming it changes nothing.
+    const once = ask(ctx, 'Read', { file_path: join(a, 'x.md') }, dirSuggestion(a)).card
+    m.decide(run.id, once.id, { behavior: 'allow', scope: 'once' })
+    expect(lower(ctx.revokedDirectories!())).toEqual([a.toLowerCase()])
+    // A session allow of a card naming a folder containing it takes it off.
+    const sess = ask(ctx, 'Read', { file_path: join(a, 'y.md') }, dirSuggestion(a)).card
+    m.decide(run.id, sess.id, { behavior: 'allow', scope: 'session' })
+    expect(ctx.revokedDirectories!()).toEqual([])
+    // Removed again, then added back by a save.
+    const withA: Project = { ...p, allowedDirectories: [a] }
+    await m.applyProjectChange('p1', removed, { kind: 'projectSave', before: withA, request: removed })
+    expect(lower(ctx.revokedDirectories!())).toEqual([a.toLowerCase()])
+    await m.applyProjectChange('p1', withA, { kind: 'projectSave', before: removed, request: withA })
+    expect(ctx.revokedDirectories!()).toEqual([])
     await m.stopAll()
   })
 
