@@ -519,7 +519,7 @@ try {
     await page.locator('[data-testid=allowed-folder-row]').first().waitFor({ timeout: 8000 })
     let addLog = ''
     for (const start = Date.now(); Date.now() - start < 15_000 && !addLog; await sleep(300)) addLog = (await logsOf(ridF)).find((m) => /^You changed the allowed folders \(added /.test(m)) ?? ''
-    check(!!addLog && addLog.includes(extraDir.slice(0, 60)) && addLog.includes('this run uses them now'), 'folders: adding an allowed folder puts a line in the live run log', addLog)
+    check(!!addLog && addLog.includes(extraDir.slice(0, 60)) && addLog.includes('Agents in this run can use the added folders now'), 'folders: adding an allowed folder puts a line in the live run log', addLog)
     const statusText = (await page.locator('[data-testid=live-change-line]').allInnerTexts()).join(' | ')
     log('folders: live-change line(s) visible on the Permissions pane after adding:', JSON.stringify(statusText))
     // No status line is drawn for a folders save (the renderer has no LiveChangeNote on the Permissions pane): reported, not asserted.
@@ -527,7 +527,7 @@ try {
     await page.locator('[data-testid=allowed-folder-remove]').first().click()
     let rmLog = ''
     for (const start = Date.now(); Date.now() - start < 15_000 && !rmLog; await sleep(300)) rmLog = (await logsOf(ridF)).find((m) => /^You changed the allowed folders \(removed /.test(m)) ?? ''
-    check(!!rmLog && rmLog.includes('may keep using it until it restarts'), 'folders: removing it puts a line in the log, with the session caveat', rmLog)
+    check(!!rmLog && rmLog.includes('Agents now ask before reading or changing files in a removed folder') && rmLog.includes('until its session restarts'), 'folders: removing it puts a line in the log, with the session caveat', rmLog)
     const afterF = await record(ridF)
     check(afterF.transcript.length === turnsF, 'folders: the saves started no new turn', `${turnsF} -> ${afterF.transcript.length}`)
     await shot('folders-removed')
