@@ -30,8 +30,8 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 
 | Item | Unblocks | State | Issue | Landed at | Note |
 | --- | --- | --- | --- | --- | --- |
-| A1 Selectors before the first message | P4 | not started | #83 | | |
-| A2 Effort on a live run | P12 | not started | #83 | | |
+| A1 Selectors before the first message | P4 | landed | #83 | `e940f834` | CI run 48860770761 green. Chat takes model, effort and permission mode; the MCP and Skill helpers take model and effort only and refuse a permission mode (package default, owner may change). Contract: [impl/F5-A1-A2.md](impl/F5-A1-A2.md). Live providers unverified |
+| A2 Effort on a live run | P12 | landed | #83 | `e940f834` | CI run 48860770761 green. `window.orgai.runs.setEffort`, concrete levels only (package default). Reviewed twice, no Critical or High open; live Claude rebuild unverified; open Lows in the impl note |
 | A3 Schedule draft | P5 | not started | #83 | | |
 | A4 A schedule uses skills and connectors | P5 | not started | #83 | | |
 | A5 Break a goal into to-dos | P6 | not started | #83 | | |
