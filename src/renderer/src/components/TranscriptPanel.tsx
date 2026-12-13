@@ -106,7 +106,8 @@ const ToolRow = memo(function ToolRow({
   const line = (
     <>
       <ActivityIcon kind={kindIcon(row.kind)} failed={failed} />
-      <span className="stream-tool-label">{label ?? row.label}</span>
+      <span className="tool-label stream-tool-label">{label ?? row.label}</span>
+      {out?.label && !failed && <span className="tool-label stream-tool-result">{out.label}</span>}
       {running && <span className="stream-tool-state is-running">Running</span>}
       {failed && <span className="stream-tool-state is-failed">Failed</span>}
     </>

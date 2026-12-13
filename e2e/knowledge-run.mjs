@@ -104,9 +104,12 @@ const showRootTranscript = async () => {
 /** The visible headline of every transcript row, in order (tool rows, result rows, harness rows). */
 const rowTexts = () =>
   page.locator('.live-dock .transcript .entry').evaluateAll((els) =>
-    els.map((el) => {
-      const head = el.querySelector('.tool-label, .entry-plain, .md')
-      return (head ? head.textContent : el.textContent).replace(/\s+/g, ' ').trim()
+    // P12: a tool call and its result are one row (the result's sentence at its right); each headline is listed in order.
+    els.flatMap((el) => {
+      const heads = [...el.querySelectorAll('.tool-label')]
+      if (heads.length) return heads.map((h) => h.textContent.replace(/\s+/g, ' ').trim())
+      const head = el.querySelector('.entry-plain, .md')
+      return [(head ? head.textContent : el.textContent).replace(/\s+/g, ' ').trim()]
     })
   )
 
@@ -237,11 +240,11 @@ try {
 
   // ======== 3. RunMeta (section 8) ========
   await projectTab(page, 'Live').click()
-  // The run header folds chips that do not fit into its "more" menu; a folded chip is reached there under the same test id.
+  // P12: every RunMeta fact is a row of the context row's Run details popover, under the same test id.
   const metaChipIn = async (w, id) => {
     const chip = w.locator(`[data-testid=${id}]:visible`)
     if ((await chip.count()) === 0) {
-      const more = w.locator('[data-testid=run-meta-more]')
+      const more = w.locator('[data-testid=run-details]')
       if (await more.isVisible().catch(() => false)) {
         await more.click()
         await chip.first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})

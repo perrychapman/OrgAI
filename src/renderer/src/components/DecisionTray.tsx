@@ -152,6 +152,7 @@ export default function DecisionTray({
   const nowRun = items.length > 0 ? runIdOf(items[0].node) : null
   if (nowRun) lastRun.current = nowRun
   if (items.length === 0) {
+    layout.current = { sig: '', at: 0 }
     motion.current = { key: undefined, cls: undefined }
     return lastRun.current ? <AlwaysAllowReceiptLine runId={lastRun.current} /> : null
   }
@@ -172,7 +173,8 @@ export default function DecisionTray({
   // A press on a card that changed under the pointer answers nothing (lib/liveStream.ts pressAllowed): a new decision, a
   // switch of the shown card or the list appearing above it moves the buttons, so the click would land on another one.
   const layoutSig = `${current.key}|${items.length}`
-  if (layout.current.sig !== layoutSig) layout.current = { sig: layoutSig, at: Date.now() }
+  // The first card after none moved nothing the pointer could be aiming at: only a change of what was shown is guarded.
+  if (layout.current.sig !== layoutSig) layout.current = { sig: layoutSig, at: layout.current.sig === '' ? 0 : Date.now() }
   return (
     <>
       {items.length > 1 && (
