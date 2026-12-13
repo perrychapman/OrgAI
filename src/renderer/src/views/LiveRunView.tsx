@@ -994,9 +994,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const liveGoalShown = liveGoal(run.summary, project)
   const liveRow = (
     <RunSettingsRow surface="live">
-      <LiveModelSwitch key={runId} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
-      {sendMode !== 'new' && <LiveEffortControl key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
-      {sendMode !== 'new' && <LivePermissionMode key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
+      {/* One key per control (they are siblings): a shared run-id key left stale copies behind after a run switch. */}
+      <LiveModelSwitch key={`model:${runId}`} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
+      {sendMode !== 'new' && <LiveEffortControl key={`effort:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
+      {sendMode !== 'new' && <LivePermissionMode key={`permission:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
     </RunSettingsRow>
   )
@@ -1439,12 +1440,12 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Walk M2 (ux-review-org-change-session-pre.md): never on a run cut off by a quit, and an org change needs an approval.
   const setupDone = setupBannerShows({ summary: run.summary,setupComplete: project.setup?.state === 'complete', cut: !!run.cutWhile, approved: approvedKinds })
   const orgChangeRun = isOrgChangeRun(run.summary)
-  // A short conversation area shows the decisions compact (their bodies behind Details, a proposal opening on Details), as the
-  // old tray did in a short frame. Measured on the stream that holds them; hysteresis so a growing box cannot flip it back.
+  // A short run area shows the decisions compact (their bodies behind Details, a proposal opening on Details), as the old
+  // tray did in a short frame. Measured on the split (canvas, panel and box), never on the conversation itself: compact
+  // folds rows around the conversation, and measuring what it changes would flip it back and forth. Hysteresis on top.
   const [compactDecisions, setCompactDecisions] = useState(false)
   useEffect(() => {
-    const root = bodyRef.current
-    const el = root?.querySelector<HTMLElement>(sidePanel ? '.live-dock .conversation-body' : '.live-stage .conversation-body')
+    const el = bodyRef.current
     if (!el || typeof ResizeObserver === 'undefined') return undefined
     const read = (): void => {
       if (el.clientHeight === 0) return

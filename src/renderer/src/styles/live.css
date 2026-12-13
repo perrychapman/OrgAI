@@ -1893,6 +1893,23 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   order: 3;
   flex: 1 1 100%;
 }
+/* Compact: one line (count, numbered chips, Previous/Next); the kind breakdown stays for screen readers only (each chip
+   carries its decision's name too). */
+.live-decisions[data-compact='true'] .decision-stepper {
+  flex-wrap: nowrap;
+}
+.live-decisions[data-compact='true'] .decision-list {
+  order: 0;
+  flex: 1 1 0;
+}
+.live-decisions[data-compact='true'] .decision-breakdown {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 /* The live cue (motion.md 3.18, Live.md 7 "Working: card pulses"): one period, phase by --i, on the first 12 working cards
    only (data-breathe). Reduced motion and Pause motion show the end state: no animation. */
@@ -2013,9 +2030,10 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .conversation-body > .live-decisions[data-compact='true'] {
   max-height: 100%;
 }
-/* While a card waits there, the rows that are not the decision give way: the box's mode and hint lines (its field and
-   controls stay) and the Show thinking row (it comes back with the stream). */
-.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region :is(.composer-mode, .composer-hint),
+/* While a card waits there, the rows that are not the decision give way: the box's "Replying to" line (still its field's
+   name; the field, the Enter hint and the controls stay) and the Show thinking row (it comes back with the stream). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region .composer-mode-label,
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region [data-testid='run-goal-readonly'],
 .live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-tabs-tools {
   display: none;
 }
@@ -2044,6 +2062,38 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
    body never shrinks below a few lines; under that the region itself scrolls. */
 .conversation-body > .live-decisions .decision-body {
   min-height: 64px;
+}
+/* An expanded proposal in a short conversation is a reading moment (it used to take the whole frame): the region takes
+   the conversation's height, the card fills it, and its body gets every line the head and answer row leave, never under
+   200 px (under that the region scrolls; the card itself is never clipped). The head's one-line summary folds: the
+   body opens with the same facts. */
+.conversation-body > .live-decisions[data-compact='true']:has(> .decision > .decision-card.kind-proposal[data-expanded='true']) {
+  flex: 1 1 auto;
+}
+.conversation-body:has(> .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stream {
+  flex-grow: 0;
+}
+.conversation-body > .live-decisions[data-compact='true'] > .decision:has(> .decision-card.kind-proposal[data-expanded='true']),
+.conversation-body > .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true'] {
+  flex: 1 0 auto;
+  max-height: none;
+}
+.conversation-body > .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true'] > .decision-body {
+  flex: 1 1 200px;
+  min-height: 200px;
+  max-height: none;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] > .decision-head > .decision-summary {
+  display: none;
+}
+/* In the conversation layout the canvas drawer and the tab row fold while it is open (they come back with Details
+   closed), as the frame-wide tray did before. */
+.live-canvas:has(.live-conversation-stage .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-drawer,
+.live-conversation-stage:has(.live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) .live-tabs-row {
+  display: none;
+}
+.live-canvas[data-place='above']:has(.live-conversation-stage .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stage {
+  border-top-width: 0;
 }
 .live-conversation-stage .conversation-body > .live-decisions,
 .live-tabs[data-variant='stage'] .conversation-body > .live-decisions {

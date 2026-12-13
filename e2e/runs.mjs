@@ -412,7 +412,20 @@ try {
       tray,
       stage: box('.live-stage'),
       radios, body: body && { t: body.top, b: body.bottom }, footer: footer && { t: footer.top, b: footer.bottom },
-      radiosInside: radios.length >= 3 && tray && body && footer ? radios.every((r) => r.t >= Math.max(tray.t, body.top) - 0.5 && r.b <= Math.min(tray.b, body.bottom, footer.top) + 0.5) : false,
+      // P12 (Live.md N7): the card sits in a short side panel at 1024x640, so its head (the question) stays on screen and its
+      // body scrolls between the head and Submit: the first option shows, the body scrolls, and every option is inside its
+      // scroll range (the options are radios, so Tab and the arrow keys reach each one and focus scrolls it into view).
+      radiosInside: (() => {
+        const el = card?.querySelector('.decision-body')
+        const title = card?.querySelector('.decision-title')?.getBoundingClientRect()
+        if (radios.length < 3 || !tray || !body || !footer || !el || !title) return false
+        const inside = (r) => r.t >= Math.max(tray.t, body.top) - 0.5 && r.b <= Math.min(tray.b, body.bottom, footer.top) + 0.5
+        if (radios.every(inside)) return true
+        const scrolls = el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY) && [...card.querySelectorAll('input[type=radio]')].every((r) => !r.disabled)
+        const last = radios[radios.length - 1]
+        const reach = last.b - body.top + el.scrollTop <= el.scrollHeight + 0.5
+        return inside(radios[0]) && title.top >= tray.t - 0.5 && scrolls && reach
+      })(),
       submitInside: !!submit && !!tray && submit.bottom <= tray.b - 1 && submit.top >= tray.t,
       endLabelW: label ? label.width : 0,
       composerH: document.querySelector('.composer')?.getBoundingClientRect().height ?? 0
@@ -421,7 +434,7 @@ try {
   await setSize(1024, 640)
   let ts = await trayState()
   check(ts.chips === 3 && ts.kind === 'question', 'three decisions open and the tray opens on the question (first open decision)', JSON.stringify(ts))
-  check(ts.radiosInside && ts.submitInside, 'the question options and Submit are visible inside the tray at 1024x640 (side panel closed)', JSON.stringify(ts))
+  check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit are visible inside the decisions at 1024x640 (side panel closed)', JSON.stringify(ts))
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'decision chips do not overflow or overlap and are one Tab stop (1024)', JSON.stringify(ts))
   check(ts.endLabelW > 20, 'End session keeps its text label at 1024', String(ts.endLabelW))
   // P12: the box sits in the side panel's foot now (the stream above it scrolls); it stays low.
@@ -432,7 +445,7 @@ try {
   await sleep(100)
   ts = await trayState()
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'chips do not overflow or overlap with the side panel open at 1024', JSON.stringify(ts))
-  check(ts.radiosInside && ts.submitInside, 'the question options and Submit stay visible with the side panel open at 1024x640', JSON.stringify(ts))
+  check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit stay visible with the side panel open at 1024x640', JSON.stringify(ts))
   check(ts.endLabelW > 20, 'End session keeps its text label with the side panel open at 1024', String(ts.endLabelW))
   await shot('three-decisions-1024-panel')
   {
