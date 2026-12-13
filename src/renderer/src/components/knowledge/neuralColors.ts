@@ -1,4 +1,4 @@
-import { kindColor } from '../../lib/knowledge'
+import { nodeColor } from '../../lib/knowledgeBoard'
 
 /** A colour as numbers, so the canvas can mix and fade it without parsing strings per frame. */
 export interface Rgb {
@@ -45,7 +45,7 @@ export interface NeuralTheme {
   textPrimary: Rgb
   textSecondary: Rgb
   font: string
-  /** Additive blending means the dark look: glowing somas. */
+  /** The stage is dark (node rims and the selection glow differ from the light look). */
   dark: boolean
   /** Resolved node colour of a kind (the slot mixed with the node ink), cached per theme read. */
   node(kind: string): Rgb
@@ -116,8 +116,9 @@ export function readNeuralTheme(root: HTMLElement): NeuralTheme {
   }
   const composite = token('--neural-composite', 'source-over') === 'lighter' ? 'lighter' : 'source-over'
   const cache = new Map<string, Rgb>()
+  const field = colour('var(--neural-field)')
   const theme: NeuralTheme = {
-    field: colour('var(--neural-field)'),
+    field,
     glow: colour('var(--neural-field-glow)'),
     synapse: colour('var(--neural-synapse)'),
     synapseOpacity: num('--neural-synapse-opacity', 0.35),
@@ -130,11 +131,13 @@ export function readNeuralTheme(root: HTMLElement): NeuralTheme {
     textPrimary: colour('var(--text-primary)'),
     textSecondary: colour('var(--text-secondary)'),
     font: getComputedStyle(root).fontFamily || 'system-ui, sans-serif',
-    dark: composite === 'lighter',
+    // The stage is dark when its colour is (additive blending no longer marks the dark theme since the app redesign).
+    dark: luminance(field) < 0.2,
     node(kind: string): Rgb {
       const hit = cache.get(kind)
       if (hit) return hit
-      const c = colour(`color-mix(in srgb, ${kindColor(kind)} var(--neural-node-mix), var(--neural-node-ink))`)
+      // The kind's chart series (lib/knowledgeBoard.ts kindSeries, as the list's marks use it), inked a little on light.
+      const c = colour(nodeColor(kind))
       cache.set(kind, c)
       return c
     }

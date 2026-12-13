@@ -1,25 +1,29 @@
-/* A kind's 10 px mark (components/knowledge/KindMark.tsx). The colour is the kind's slot mixed like the graph's nodes. */
+/* A kind's 10 px mark (components/knowledge/KindMark.tsx), the kit's .og-kdot look (FOUNDATIONS 2.4: 10 px, radius 3,
+   a glass gradient of the kind's series colour). It lives here, not in kit/status.css, because the kit is F2's file;
+   it moves there in the close-out. --kind-color is a chart series token or a role colour slot, set by KindMark. */
 .knowledge-kind-mark {
-  --kind-ink: color-mix(in srgb, var(--kind-color) var(--neural-node-mix), var(--neural-node-ink));
   display: inline-block;
   flex: none;
   box-sizing: border-box;
   width: 10px;
   height: 10px;
-  border-radius: 50%;
-  background: var(--kind-ink);
+  border-radius: 3px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--kind-color) 88%, white), color-mix(in oklab, var(--kind-color) 60%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--kind-color) 72%, white);
 }
+/* Kinds that share a colour differ by shape too (lib/knowledge.ts kindMark). */
 .knowledge-kind-mark[data-mark='ring'],
 .knowledge-kind-mark[data-mark='ring-dot'] {
   background: transparent;
-  border: 2px solid var(--kind-ink);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--kind-color);
 }
 .knowledge-kind-mark[data-mark='ring-dot'] {
-  background: radial-gradient(circle, var(--kind-ink) 0 1.5px, transparent 1.6px);
+  background: radial-gradient(circle, var(--kind-color) 0 1.5px, transparent 1.6px);
 }
 @media (forced-colors: active) {
   .knowledge-kind-mark {
     forced-color-adjust: none;
-    --kind-ink: CanvasText;
+    --kind-color: CanvasText;
   }
 }

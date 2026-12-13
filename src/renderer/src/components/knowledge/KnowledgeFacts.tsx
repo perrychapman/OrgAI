@@ -1,22 +1,21 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, MoreHorizontal, Plus, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Plus, Trash2 } from 'lucide-react'
 import type { KnowledgeFact, KnowledgeFactInput, KnowledgeNode } from '@shared/types'
 import { KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_NODE_FACTS_MAX } from '@shared/types'
 import { factsInOrder } from '../../lib/knowledge'
 import { withFactRetired, withFactText, withNewFact, withoutFact } from '../../lib/knowledgeList'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
-import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { Icon } from '../ui/Icon'
+import { Chip } from '../ui/Chip'
+import { ContextMenu, MenuButton, useContextMenu, type ContextMenuControl, type MenuEntry } from '../ui/ContextMenu'
 import { Input } from '../ui/Input'
-import { Popover } from '../ui/Popover'
-import { onMenuKey } from './menuKeys'
 
 /**
- * The Facts section of the detail pane (docs/design/knowledge.md section 3): one always-editable `Input` per fact
- * (save on blur and Enter, Esc restores, the PerProjectValues pattern), a per-row More actions menu (Retire / Restore,
- * Remove), and "Add a fact" (an empty new input is dropped on blur). Every save sends the full fact list with ids.
+ * The Facts section of the details card (pages/Knowledge.md section 3, "Not designed: keep"): one always-editable
+ * `Input` per fact (save on blur and Enter, Esc restores), a per-row More actions menu (the shared ContextMenu: Retire /
+ * Restore, Remove), and "Add a fact" in the section head (an empty new input is dropped on blur). Every save sends the
+ * full fact list with ids.
  */
 export function KnowledgeFacts({
   node,
@@ -39,15 +38,50 @@ export function KnowledgeFacts({
   const focusAdd = (): void => {
     focusLaterUnlessMoved(() => sectionRef.current?.querySelector<HTMLElement>('[data-testid=knowledge-fact-add]'))
   }
+  // One shared row menu for the section; its target is the fact id.
+  const menu = useContextMenu<string>()
+  const [menuError, setMenuError] = useState<string | null>(null)
+  const act = async (facts: KnowledgeFactInput[], done: string, removed = false): Promise<void> => {
+    const problem = await onSave(facts)
+    if (problem) setMenuError(problem)
+    else {
+      setMenuError(null)
+      announce(done)
+      if (removed) focusAdd()
+    }
+  }
+  const menuItems = (id: string): MenuEntry[] => {
+    const fact = node.facts.find((f) => f.id === id)
+    if (!fact) return []
+    return [
+      { id: 'retire', label: fact.retired ? 'Restore' : 'Retire', icon: fact.retired ? ArchiveRestore : Archive, testId: 'knowledge-fact-retire', onSelect: () => void act(withFactRetired(node.facts, fact.id, !fact.retired), fact.retired ? 'Restored the fact.' : 'Retired the fact.') },
+      { id: 'remove', label: 'Remove', icon: Trash2, destructive: true, testId: 'knowledge-fact-remove', onSelect: () => void act(withoutFact(node.facts, fact.id), 'Removed the fact.', true) }
+    ]
+  }
+  const live = node.facts.filter((f) => !f.retired).length
   return (
-    <section ref={sectionRef} className="knowledge-section" aria-labelledby={`${uid}-h`} data-testid="knowledge-facts">
-      <h3 id={`${uid}-h`} className="knowledge-section-title">
-        Facts <span className="knowledge-group-n">{node.facts.filter((f) => !f.retired).length}</span>
-      </h3>
-      {facts.length === 0 && !adding && <p className="panel-note">No facts yet.</p>}
+    <section ref={sectionRef} className="ui-sect knowledge-sect" aria-labelledby={`${uid}-h`} data-testid="knowledge-facts">
+      <div className="ui-line">
+        <h3 id={`${uid}-h`} className="ui-sect-h">
+          Facts
+        </h3>
+        <span className="ui-count">{live}</span>
+        <span className="knowledge-sect-act">
+          <Button size="sm" variant="ghost" icon={Plus} testId="knowledge-fact-add" disabled={full || adding} onClick={() => setAdding(true)}>
+            Add a fact
+          </Button>
+        </span>
+      </div>
+      {full && <p className="knowledge-quiet">{KNOWLEDGE_NODE_FACTS_MAX} facts is the most an item can keep.</p>}
+      {facts.length === 0 && !adding && <p className="knowledge-quiet">No facts yet.</p>}
+      {menuError && (
+        <p className="field-msg error knowledge-field-error" role="alert" data-testid="knowledge-field-error">
+          {menuError}
+        </p>
+      )}
       <ul className="knowledge-fact-list">
         {facts.map((f, i) => (
-          <FactRow key={f.id} fact={f} index={i + 1} node={node} onSave={onSave} announce={announce} onRemoved={focusAdd} />
+          <FactRow key={f.id} fact={f} index={i + 1} node={node} onSave={onSave} announce={announce} menu={menu} />
         ))}
         {adding && (
           <li className="knowledge-fact" data-testid="knowledge-fact" data-id="new">
@@ -63,12 +97,15 @@ export function KnowledgeFacts({
           </li>
         )}
       </ul>
-      <div className="knowledge-section-actions">
-        <Button size="sm" icon={Plus} testId="knowledge-fact-add" disabled={full || adding} onClick={() => setAdding(true)}>
-          Add a fact
-        </Button>
-        {full &&<span className="knowledge-quiet">{KNOWLEDGE_NODE_FACTS_MAX} facts is the most an item can keep.</span>}
-      </div>
+      <ContextMenu
+        control={menu}
+        label={(id) => {
+          const at = facts.findIndex((f) => f.id === id)
+          return at >= 0 ? `Actions for fact ${at + 1}` : 'Actions for the fact'
+        }}
+        items={menuItems}
+        testId="knowledge-fact-menu"
+      />
     </section>
   )
 }
@@ -79,15 +116,15 @@ function FactRow({
   node,
   onSave,
   announce,
-  onRemoved
+  menu
 }: {
   fact: KnowledgeFact
   index: number
   node: KnowledgeNode
   onSave: (facts: KnowledgeFactInput[]) => Promise<string | null>
   announce: (text: string) => void
-  /** Called after this row's fact was removed (the row unmounts, so the section moves focus). */
-  onRemoved: () => void
+  /** The section's shared row menu. */
+  menu: ContextMenuControl<string>
 }): ReactElement {
   const uid = useId()
   const [draft, setDraft] = useState(fact.text)
@@ -119,14 +156,6 @@ function FactRow({
       }
     } finally {
       busy.current = false
-    }
-  }
-  const act = async (facts: KnowledgeFactInput[], done: string, removed = false): Promise<void> => {
-    const problem = await onSave(facts)
-    if (problem) setError(problem)
-    else {
-      announce(done)
-      if (removed) onRemoved()
     }
   }
   return (
@@ -161,48 +190,12 @@ function FactRow({
             }
           }}
         />
-        {fact.retired && <Badge tone="neutral">Retired</Badge>}
-        <Popover
-          trigger={<Icon icon={MoreHorizontal} size="sm" />}
-          triggerClassName="icon-btn size-sm"
-          triggerLabel={`More actions for fact ${index}`}
-          triggerTitle={`More actions for fact ${index}`}
-          triggerTestId="knowledge-fact-more"
-          label={`Actions for fact ${index}`}
-          role="menu"
-          placement="bottom-end"
-        >
-          {({ close }) => (
-            <div className="knowledge-menu" role="presentation" onKeyDown={onMenuKey}>
-              <button
-                type="button"
-                role="menuitem"
-                className="knowledge-menuitem"
-                data-testid="knowledge-fact-retire"
-                onClick={() => {
-                  close()
-                  void act(withFactRetired(node.facts, fact.id, !fact.retired), fact.retired ? 'Restored the fact.' : 'Retired the fact.')
-                }}
-              >
-                <Icon icon={fact.retired ? ArchiveRestore : Archive} size="sm" />
-                {fact.retired ? 'Restore' : 'Retire'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="knowledge-menuitem danger"
-                data-testid="knowledge-fact-remove"
-                onClick={() => {
-                  close()
-                  void act(withoutFact(node.facts, fact.id), 'Removed the fact.', true)
-                }}
-              >
-                <Icon icon={Trash2} size="sm" />
-                Remove
-              </button>
-            </div>
-          )}
-        </Popover>
+        {fact.retired && (
+          <Chip as="span" tone="neutral">
+            Retired
+          </Chip>
+        )}
+        <MenuButton control={menu} target={fact.id} label={`More actions for fact ${index}`} testId="knowledge-fact-more" fallbackFocus={() => document.querySelector<HTMLElement>('[data-testid=knowledge-fact-add]')} />
       </div>
       {error && (
         <span id={`${uid}-err`} className="field-msg error knowledge-field-error" role="alert" data-testid="knowledge-field-error">

@@ -1,18 +1,41 @@
-/* The Knowledge tab's neural canvas (docs/design/knowledge-graph-2.md section 1). It has its own look: the --neural-* tokens only,
-   never the canvas appearance settings. Two stacked canvases draw; the DOM options sit transparent over their nodes. */
+/* The Knowledge graph's stage (docs/design/knowledge-graph-2.md section 1; restyled by the app redesign,
+   pages/Knowledge.md part B and the board's .og-gwrap / .og-gtip / .og-gkey / .og-zoom). Kept as the scene's own sheet
+   (CSS-MIGRATION: "Keep"). The engine reads the --neural-* values below from this element, so the canvas follows the
+   theme through tokens: links in a quiet neutral, the active node's links in the accent, inferred links dashed, nodes in
+   the chart series (lib/knowledgeBoard.ts kindSeries). The canvases are transparent over the dotted stage. */
 .knowledge-neural {
+  --neural-field: var(--surface-0);
+  --neural-field-glow: var(--surface-0);
+  --neural-synapse: var(--text-tertiary);
+  --neural-synapse-opacity: 0.5;
+  --neural-synapse-active: var(--accent-hover);
+  --neural-synapse-inferred: var(--text-secondary);
+  --neural-pulse: var(--accent-text);
+  --neural-halo-opacity: 0.2;
+  --neural-composite: source-over;
+  --neural-dim-opacity: 0.32;
+  /* How much of the kind colour a node keeps (the rest is the node ink): all of it on dark; on light a little ink so the
+     lighter series (people, decisions) reach 3:1 on the stage. lib/knowledgeBoard.ts nodeColor. */
+  --neural-series-mix: 100%;
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
+  min-height: 440px;
   overflow: clip;
-  background: var(--neural-field);
-  /* A framed panel on the ambient ground, like the other Knowledge surfaces. */
-  border: 1px solid var(--glass-line);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--elev-2);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background:
+    radial-gradient(circle, var(--border-default) 1px, transparent 1.2px) 0 0 / 22px 22px,
+    color-mix(in oklab, var(--surface-0) 70%, transparent);
   container-type: inline-size;
   container-name: neural;
+}
+:root[data-theme='light'] .knowledge-neural {
+  --neural-series-mix: 78%;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] .knowledge-neural {
+    --neural-series-mix: 78%;
+  }
 }
 .neural-stage {
   position: absolute;
@@ -98,54 +121,53 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.neural-skip:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
 
-/* The hover / focus card. */
+/* The hover / focus card (.og-gtip): 236 px, 96 % surface, the pop shadow; it pops in (motion-pop), placed by the canvas. */
 .neural-card {
   position: absolute;
-  z-index: 2;
-  width: 280px;
+  z-index: 4;
+  width: 236px;
   max-height: 240px;
   overflow: hidden;
   box-sizing: border-box;
   padding: 10px 12px;
-  background: var(--glass-strong);
+  background: color-mix(in oklab, var(--surface-2) 96%, transparent);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  color: var(--text-primary);
+  color: var(--text-secondary);
   /* Forced colours draw the edge, since the shadow disappears there. */
-  border: 1px solid var(--glass-line);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--shadow-pop);
   pointer-events: none;
   visibility: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  animation: neural-card-in var(--dur-fade) var(--ease-out);
-}
-.neural-card[data-instant='true'] {
-  animation: none;
-}
-@keyframes neural-card-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+  gap: 3px;
+  font-size: var(--text-caption);
+  line-height: var(--text-small-lh);
 }
 .neural-card p,
 .neural-card ul {
   margin: 0;
 }
+.neural-card-kind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.neural-card-kind .knowledge-kind-mark {
+  width: 8px;
+  height: 8px;
+}
 .neural-card-name {
-  font-size: 14px;
-  line-height: 18px;
-  font-weight: 600;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -153,17 +175,7 @@
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
 }
-.neural-card-kind {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
 .neural-card-excerpt {
-  font-size: var(--text-caption);
-  line-height: 16px;
-  color: var(--text-secondary);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -172,29 +184,22 @@
   overflow-wrap: anywhere;
 }
 .neural-card-count {
-  font-size: var(--text-caption);
   color: var(--text-primary);
 }
 .neural-card-relations {
   padding: 0;
   list-style: none;
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
 }
-.neural-card-relations li {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.neural-card-more {
-  color: var(--text-tertiary);
-}
+.neural-card-relations li,
 .neural-card-shared {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.neural-card-more,
+.neural-card-open {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
 }
 
 /* All filtered out / arranging. */
@@ -203,7 +208,7 @@
   top: var(--space-3);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -212,9 +217,8 @@
   background: var(--glass-strong);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elev-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
   color: var(--text-primary);
   font-size: var(--text-caption);
 }
@@ -235,157 +239,77 @@
   pointer-events: none;
 }
 
-/* Stage controls: bottom right (zoom, fit) and bottom left (legend, size note). */
-.neural-controls {
+/* The zoom group (.og-zoom), top right; the limit note top left; the key (.og-gkey) bottom left. */
+.neural-zoom,
+.neural-limit,
+.neural-key {
   position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-3);
-  z-index: 2;
-  display: flex;
-  gap: 4px;
-}
-.neural-controls .icon-btn {
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  color: var(--text-primary);
-}
-
-/* "Showing the 60 most connected of 212 [Show all]": a note about the view, top left (the skip links open over it). */
-.neural-limit {
-  position: absolute;
-  top: var(--space-3);
-  left: var(--space-3);
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  max-width: calc(100% - var(--space-6));
-  padding: var(--space-1h) var(--space-2) var(--space-1h) var(--space-3);
-  border-radius: var(--radius-lg);
   background: var(--glass-strong);
-  color: var(--text-secondary);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.neural-zoom {
+  top: var(--space-3);
+  right: var(--space-3);
+  gap: 2px;
+  padding: 2px 4px;
+}
+.neural-zoom-pct {
+  min-width: 40px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.neural-limit {
+  top: var(--space-3);
+  left: var(--space-3);
+  gap: var(--space-2);
+  max-width: calc(100% - 220px);
+  padding: 2px 4px 2px 10px;
 }
 .neural-limit-text {
   min-width: 0;
 }
-.neural-legend-row {
-  position: absolute;
+.neural-key {
   left: var(--space-3);
   bottom: var(--space-3);
-  z-index: 2;
-  display: flex;
+  gap: 14px;
+  padding: 6px 10px;
+  pointer-events: none;
+}
+.neural-key-item {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
-  /* Names and nodes pass behind it when zoomed in. */
-  padding-right: var(--space-2);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--neural-field) 82%, transparent);
+  gap: 6px;
+  white-space: nowrap;
 }
-.neural-legend-row > .btn,
-.neural-legend-row > button {
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  color: var(--text-primary);
-}
-.neural-size-note {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  text-shadow: 0 0 3px var(--neural-field), 0 0 3px var(--neural-field);
-}
-@container neural (max-width: 479px) {
-  .neural-size-note {
-    display: none;
-  }
-}
-.neural-legend {
-  padding: var(--space-3);
-  max-width: 340px;
-  font-size: var(--text-caption);
-  color: var(--text-primary);
-}
-.neural-legend p,
-.neural-legend ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.neural-legend-note {
-  color: var(--text-secondary);
-  margin-bottom: var(--space-2) !important;
-}
-.neural-legend-kinds {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px var(--space-3);
-  margin-bottom: var(--space-2) !important;
-}
-.neural-legend li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.neural-legend-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.neural-key {
-  flex: none;
-  width: 22px;
-  height: 10px;
+.neural-key-line {
   display: inline-block;
-  position: relative;
+  width: 22px;
+  border-top: 1.5px solid var(--text-tertiary);
 }
-.neural-key-line::after,
-.neural-key-dotted::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  border-top: 1px solid var(--neural-synapse);
+.neural-key-line.is-inferred {
+  border-top-style: dashed;
+  border-top-color: var(--text-secondary);
 }
-.neural-key-dotted::after {
-  border-top: 2px dotted var(--neural-synapse-inferred);
-}
-.neural-key-retired::after {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: 0;
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
-  border-radius: 50%;
-  border: 1px dashed var(--text-tertiary);
-  opacity: 0.7;
-}
-.neural-key-flash::after {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: 0;
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
-  border-radius: 50%;
-  border: 2px solid var(--neural-pulse);
+/* A narrow stage keeps the zoom group and the key apart from the limit note. */
+@container neural (max-width: 520px) {
+  .neural-limit {
+    top: auto;
+    bottom: 48px;
+    max-width: calc(100% - 24px);
+  }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .neural-card {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='on'] .neural-card {
-  animation: none;
-}
 @media (forced-colors: active) {
   .neural-node:focus-visible {
     outline-color: Highlight;

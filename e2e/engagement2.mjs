@@ -310,7 +310,7 @@ try {
   await page.locator('[data-testid=knowledge-empty]').waitFor({ state: 'visible' })
   check(true, 'Knowledge starts empty ("Nothing recorded yet")')
   const addNote = async (title, text) => {
-    await page.locator('[data-testid=knowledge-toolbar] [data-testid=knowledge-add-note]').click()
+    await page.locator('[data-testid=knowledge-context] [data-testid=knowledge-add-note]').click()
     const dlg = page.locator('[data-testid=context-note-dialog]')
     await dlg.waitFor({ state: 'visible' })
     await dlg.locator('[data-testid=context-note-title]').fill(title)
@@ -321,7 +321,7 @@ try {
   await addNote('Client preferences', 'Prefers email on Tuesdays.')
   await noteRow('Client preferences').waitFor({ state: 'visible' })
   check(await until(async () => (await kStatus()) === 'Note saved.'), 'adding a note announces "Note saved."', await kStatus())
-  check(/You · /.test(await noteRow('Client preferences').locator('[data-testid=knowledge-row-prov]').innerText()), 'the note row shows "You · <date>"')
+  check(/^Note · You/.test(clean(await noteRow('Client preferences').locator('[data-testid=knowledge-row-prov]').innerText())), 'the note row\'s meta reads "Note · You"')
   await addNote('Meeting notes', 'Kickoff on Monday.')
   check(await until(async () => (await page.locator('[data-testid=knowledge-row][data-kind=note]').count()) === 2), 'two note rows')
   await noteRow('Client preferences').click()
