@@ -22,7 +22,7 @@ import {
   wideningConfirmOptions
 } from '../../lib/runSettings'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
-import '../../styles/run-settings.css'
+import '../../styles/run-selectors.css'
 
 interface Note {
   tone: 'ok' | 'saved' | 'refused'
@@ -42,7 +42,7 @@ interface Note {
 const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 150))
 
 /**
- * The live composer's permission chip (docs/design/ux-review-run-start-pre.md, H2): the run's mode, changed through
+ * The live composer's permissions selector (docs/design/ux-review-run-start-pre.md, H2): the run's mode, changed through
  * runs:setPermissionMode. Main owns the state; the returned run goes straight into the store (`onRunChanged`) and the
  * run.permissionMode event (useAppStore) keeps it current afterwards, including a card's accept-edits grant
  * (sessionPermissionMode, shown as "· edits accepted this session"). On an ended or paused run the chip shows the mode the next message uses ("Next message: ").
@@ -133,7 +133,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
     setNote(null)
     setAnnouncement('')
     try {
-      // A thrown refusal propagates to PermissionModeControl, which shows it and keeps the popover open.
+      // A thrown refusal propagates to PermissionModeControl, which shows it in its note (the menu has already closed).
       // PermissionModeControl already confirmed a widening against `inForce` before calling this.
       record(target, await window.orgai.runs.setPermissionMode({ runId: run.id, mode: target }), false, inForce)
     } finally {
@@ -229,11 +229,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
         showState={false}
         busy={pending}
         onChoose={choose}
-        footer={
-          <p className="run-popover-help">
-            {next ? 'Applies from your next message.' : 'This run only. Running reports keep the earlier mode.'}
-          </p>
-        }
+        footer={next ? 'Applies from your next message.' : 'This run only. Running reports keep the earlier mode.'}
       />
       <NoteSlot>
         {note && (

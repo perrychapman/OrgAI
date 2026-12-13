@@ -154,7 +154,9 @@ export const RULES = [
   { match: [`${C}canvas/factory/**`, `${L}factory/**`, `${S}factory*.css`, `${R}assets/factory/**`, 'e2e/factory-floor.mjs'], scripts: ['factory-floor', 'canvas'], why: 'Factory Floor 3D scene' },
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },
   { match: [`${C}AgentNode.tsx`, `${C}DoneGroupNode.tsx`, `${C}RoleNode.tsx`], scripts: ['canvas', 'runs', 'team'], why: 'canvas nodes' },
-  { match: [`${C}LiveModelSwitch.tsx`, `${S}live-model-switch.css`, `${L}liveModelSwitch.ts`, `${C}runSettings/**`, `${S}run-settings.css`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings row and live model switch' },
+  // F7 message box (docs/design/app-design-system/impl/F7.md): the box in three forms, its selectors and the model picker.
+  { match: [`${C}Composer.tsx`, `${C}composerForm.ts`, `${S}message-box.css`], scripts: ['run-start', 'model-switch', 'assistants', 'runs', 'per-project'], why: 'message box (F7); per-project drives the Home dock handoff hold' },
+  { match: [`${C}LiveModelSwitch.tsx`, `${S}model-picker.css`, `${S}run-selectors.css`, `${L}liveModelSwitch.ts`, `${L}liveEffort.ts`, `${C}runSettings/**`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings selectors and live model switch' },
   { match: [`${C}assistants/**`, `${S}assistants.css`, `${L}assistantNav.ts`, `${L}assistants.ts`,`${L}selfHelpRows.ts`], scripts: ['assistants', 'self-help'], why: 'Chat, MCP and Skill assistants, self-help' },
   { match: [`${C}PermissionCard.tsx`, `${C}PermissionRulesPanel.tsx`, `${C}RuleRequestCard.tsx`, `${S}permissions.css`, `${L}chatPermissions.ts`, `${L}rulesChange.ts`, `${L}ignoredRules.ts`], scripts: ['permissions', 'folder-trust'], why: 'permission cards and rules' },
   { match: [`${C}FolderTrustNotice.tsx`, `${L}folderTrust.ts`], scripts: ['folder-trust'], why: 'folder trust notice' },

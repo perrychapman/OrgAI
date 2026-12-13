@@ -324,6 +324,21 @@
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
 }
+/* F7: an option's leading glyph (a mode that asks less), toned with its words. */
+.ui-opt-icon {
+  flex: none;
+  display: inline-flex;
+  align-self: flex-start;
+  padding-top: 3px;
+  color: var(--text-tertiary);
+}
+.ui-opt[data-tone='warning'] .ui-opt-icon {
+  color: var(--warning-text);
+}
+.ui-opt[data-tone='danger'] .ui-opt-icon,
+.ui-opt[data-tone='danger'] .ui-opt-name {
+  color: var(--danger-text);
+}
 .ui-opt-tick {
   flex: none;
   display: inline-flex;

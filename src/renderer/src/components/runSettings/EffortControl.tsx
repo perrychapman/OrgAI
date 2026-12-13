@@ -1,29 +1,24 @@
 import type { ReactElement } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { Gauge } from 'lucide-react'
 import type { Effort, ProviderId } from '@shared/types'
 import { useTriggerAttrs } from './triggerAttrs'
-import { Icon } from '../ui/Icon'
-import { Popover } from '../ui/Popover'
-import { SegmentedControl } from '../ui/SegmentedControl'
-import { EFFORT_HELP, EFFORT_LABEL, EFFORT_UNSET_LABEL, RESET_TO_DEFAULT_LABEL, effortChoices, effortFallbackNote, fitEffort } from '../../lib/runSettings'
-import '../../styles/run-settings.css'
+import { Selector } from '../ui/Selector'
+import { useSettingsBar } from '../ui/SettingsBar'
+import { StaticSetting } from './StaticSetting'
+import { EFFORT_DEFAULT_VALUE, effortGroups } from './selectorOptions'
+import { EFFORT_HELP, EFFORT_LABEL, EFFORT_UNSET_LABEL, effortFallbackNote, fitEffort } from '../../lib/runSettings'
+import '../../styles/run-selectors.css'
 
-/** Live run: the effort the run started with. It cannot change during a run, so this is text, not a control. */
+/** A run whose effort cannot change (a headless run keeps the one it started with): the level as static text. */
 export function EffortReadOnly({ effort }: { effort: Effort | undefined }): ReactElement {
-  return (
-    <span className="run-chip run-chip--static" data-testid="run-effort-readonly" title={`Effort: ${effort ? EFFORT_LABEL[effort] : EFFORT_UNSET_LABEL}`}>
-      <span className="run-chip__label">Effort:</span>
-      <span className="run-chip__value">{effort ? EFFORT_LABEL[effort] : EFFORT_UNSET_LABEL}</span>
-      <span className="sr-only">. Set when the run started; it cannot change during a run.</span>
-    </span>
-  )
+  const text = effort ? EFFORT_LABEL[effort] : EFFORT_UNSET_LABEL
+  return <StaticSetting label="Effort" value={text} title={`Effort: ${text}. It cannot change in this run.`} testId="run-effort-readonly" note="The effort cannot change in this run." icon={Gauge} />
 }
 
 /**
- * The New run page's effort chip. The popover holds a SegmentedControl of the levels the model's adapter takes, least to
- * most. That is the "stepped slider": a native radio group, so the arrow keys step through the levels, every level
- * has a visible name, and no value is hidden. A native range input would show a thumb with no level names (Codex has
- * three levels, Claude five) and would need a text readout for the value.
+ * The New run page's effort selector: "Model default" (when the project's root role sets none) and the levels the model's
+ * adapter takes, least to most, in a listbox menu. Choosing applies at once and closes; the arrow keys move, Enter or Space
+ * chooses. The live run changes its effort in LiveEffortControl.
  *
  * `picked` is the user's choice (null = the default). `adapter` is the adapter of the model that will run: when the
  * model changes and the effort no longer fits it, the fitted level is shown with a visible and spoken note, and
@@ -49,60 +44,41 @@ function EffortEditable({
   adapter: ProviderId | null | undefined
   onChange: (next: Effort | null) => void
 }): ReactElement {
+  const { dock } = useSettingsBar()
   const attrs = useTriggerAttrs({ 'data-default': picked === null ? 'true' : 'false' })
-  const choices = effortChoices(adapter)
   const fit = fitEffort(picked ?? defaultEffort, adapter)
   const note = fit.fellBack ? effortFallbackNote(fit.fellBack, fit.effort) : ''
   const text = fit.effort ? EFFORT_LABEL[fit.effort] : EFFORT_UNSET_LABEL
   const changed = picked !== null
+  // "Model default" only where no level is the default: a project whose root role sets an effort cannot ask for "none".
+  const groups = effortGroups({ adapter, defaultEffort, offerUnset: defaultEffort === undefined })
   return (
     <>
       <span ref={attrs} className="run-setting run-setting--effort">
-        <Popover
-          placement="bottom-start"
-          label="Effort for this run"
-          triggerTestId="run-effort-change"
-          testId="run-effort-picker"
-          className="run-effort-picker"
-          triggerClassName="run-chip"
-          triggerTitle={`${EFFORT_HELP}${changed ? '' : ' This is the default.'}`}
-          trigger={
+        <Selector
+          label="Effort"
+          icon={Gauge}
+          compact={dock}
+          value={fit.effort ?? EFFORT_DEFAULT_VALUE}
+          valueLabel={text}
+          valueTestId="run-effort-current"
+          note={changed && !dock ? 'Changed' : undefined}
+          title={`${EFFORT_HELP}${changed ? '' : ' This is the default.'}`}
+          testId="run-effort-change"
+          menuTestId="run-effort-picker"
+          groups={groups}
+          footer={
             <>
-              <span className="run-chip__label">Effort:</span>
-              <span className="run-chip__value" data-testid="run-effort-current">
-                {text}
-              </span>
-              {changed && <span className="run-chip__state">Changed</span>}
-              <Icon icon={ChevronDown} size="xs" />
+              {EFFORT_HELP}
+              {note && ` ${note}`}
             </>
           }
-        >
-          {({ close }) => (
-            <div className="run-popover-stack">
-              <SegmentedControl<Effort>
-                label="Effort"
-                value={(fit.effort ?? '') as Effort}
-                options={choices.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))}
-                onChange={(e) => onChange(e === defaultEffort && !fit.fellBack ? null : e)}
-              />
-              <p className="run-popover-help">{EFFORT_HELP}</p>
-              {note && <p className="run-popover-help">{note}</p>}
-              {changed && (
-                <button
-                  type="button"
-                  className="link-btn"
-                  data-testid="run-effort-default"
-                  onClick={() => {
-                    onChange(null)
-                    close()
-                  }}
-                >
-                  {RESET_TO_DEFAULT_LABEL}
-                </button>
-              )}
-            </div>
-          )}
-        </Popover>
+          onChange={(value) => {
+            if (value === EFFORT_DEFAULT_VALUE) return onChange(null)
+            const level = value as Effort
+            onChange(level === defaultEffort && !fit.fellBack ? null : level)
+          }}
+        />
       </span>
       {note && (
         <p className="run-settings-note run-settings-note--warn" data-testid="run-effort-fallback">
