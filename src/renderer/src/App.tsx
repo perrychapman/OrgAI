@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import type { CSSProperties } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { BellRing, ChevronLeft, ChevronRight, Folder } from 'lucide-react'
 import { isVirtualProjectId } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
@@ -50,8 +50,7 @@ import { MAIN_MIN_PX, SIDEBAR_W, clampWidth, maxWidthFor, usePersistedWidth } fr
 import { toggleSidebar, useSidebarCollapsed } from './lib/useSidebarCollapsed'
 import { useBellCue } from './lib/useBellCue'
 import { useAttentionSound } from './lib/useAttentionSound'
-import { useDrawsOwnHistory, useNavAnnouncement, useNavButtonProps, useNavKeys } from './lib/useNavHistory'
-import { currentPlatform, isMacPlatform } from './lib/platform'
+import { useDrawsOwnHistory, useNavAnnouncement, useNavButtonProps, useNavKeys, type NavButtons } from './lib/useNavHistory'
 
 type SectionView = 'home' | 'run' | 'history' | 'outputs' | 'knowledge' | 'todos' | 'team' | 'settings'
 const SECTION_VIEWS: readonly string[] = ['home', 'run', 'history', 'outputs', 'knowledge', 'todos', 'team', 'settings']
@@ -90,7 +89,6 @@ export default function App(): ReactElement {
   const navButtons = useNavButtonProps()
   const drawsOwnHistory = useDrawsOwnHistory()
   const navAnnouncement = useNavAnnouncement()
-  const topRef = useRef<HTMLDivElement>(null)
   // Drag-resizable sidebar: saved width (px) or the 232 px default, clamped so the main area keeps room.
   const [savedSidebarW, setSavedSidebarW] = usePersistedWidth('orgai.sidebarW')
   const [winW, setWinW] = useState(() => window.innerWidth)
@@ -218,14 +216,6 @@ export default function App(): ReactElement {
   )
   // The content area rises in when the user moves between app-level places or into or out of a project (not on first
   // paint); a tab change inside one project keeps the shorter view crossfade below.
-  // The h1 inside the TopBar has no title prop: the full project name is its tooltip when CSS clips it.
-  const topTitle = project && !isVirtual ? project.name : ''
-  useEffect(() => {
-    const h = topRef.current?.querySelector('h1')
-    if (!h) return
-    if (topTitle) h.title = topTitle
-    else h.removeAttribute('title')
-  }, [topTitle, onProject])
   // App-level pages still draw their own legacy header: until a page draws F2's TopBar (useNavButtons) the shell lays the
   // history buttons over its left edge.
   const interimHistory = !onProject && !drawsOwnHistory
@@ -276,9 +266,10 @@ export default function App(): ReactElement {
             <>
               {/* The wrapper keeps the legacy `main .topbar h1` focus lookups working; `display: contents` (shell.css C1) leaves
                   F2's TopBar (`.ui-top`, sticky) as the one box. --name-min: the 64 px floor only for a name long enough to need it. */}
-              <div className="topbar shell-top" ref={topRef} style={{ ['--name-min' as string]: `${Math.min(64, project.name.length * 11)}px` }}>
+              <div className="topbar shell-top" style={{ ['--name-min' as string]: `${Math.min(64, project.name.length * 11)}px` }}>
                 <TopBar
                   title={selectedId && isVirtualProjectId(selectedId) ? assistantLabel(selectedId) : project.name}
+                  titleTip={isVirtual ? undefined : project.name}
                   back={navButtons.back}
                   forward={navButtons.forward}
                   end={
@@ -364,16 +355,15 @@ export default function App(): ReactElement {
  * settings, Inbox). It sits over the left of that header (shell.css C1) and goes away when a page draws F2's `<TopBar>`
  * with `useNavButtons()`.
  */
-function InterimHistory({ back, forward }: { back: { onClick: () => void; disabled: boolean }; forward: { onClick: () => void; disabled: boolean } }): ReactElement {
-  const mac = isMacPlatform(currentPlatform())
+function InterimHistory({ back, forward }: NavButtons): ReactElement {
   return (
     // A zero-height anchor in the flow where the page's own header starts (after any banner); the group floats over its left edge.
     <div className="shell-hist-anchor">
     <div className="shell-hist" role="group" aria-label="History">
-      <button type="button" className={iconButtonClass('sm')} aria-label="Back" title={mac ? 'Back (Cmd+[)' : 'Back (Alt+Left)'} disabled={back.disabled} onClick={back.onClick} data-testid="nav-back">
+      <button type="button" className={iconButtonClass('sm')} aria-label="Back" title={back.title} disabled={back.disabled} onClick={back.onClick} data-testid="nav-back">
         <Icon icon={ChevronLeft} size="sm" />
       </button>
-      <button type="button" className={iconButtonClass('sm')} aria-label="Forward" title={mac ? 'Forward (Cmd+])' : 'Forward (Alt+Right)'} disabled={forward.disabled} onClick={forward.onClick} data-testid="nav-forward">
+      <button type="button" className={iconButtonClass('sm')} aria-label="Forward" title={forward.title} disabled={forward.disabled} onClick={forward.onClick} data-testid="nav-forward">
         <Icon icon={ChevronRight} size="sm" />
       </button>
     </div>

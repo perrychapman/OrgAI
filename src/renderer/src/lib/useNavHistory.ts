@@ -352,16 +352,22 @@ export function useNavButtons(): NavButtons {
 }
 
 export interface NavButtons {
-  back: { onClick: () => void; disabled: boolean }
-  forward: { onClick: () => void; disabled: boolean }
+  back: { onClick: () => void; disabled: boolean; title: string }
+  forward: { onClick: () => void; disabled: boolean; title: string }
+}
+
+/** Tooltips naming the platform's keys: Alt+Left / Alt+Right, and Cmd+[ / Cmd+] on a Mac (Alt+Arrow works there too). */
+export function navTitles(mac: boolean): { back: string; forward: string } {
+  return mac ? { back: 'Back (Cmd+[)', forward: 'Forward (Cmd+])' } : { back: 'Back (Alt+Left)', forward: 'Forward (Alt+Right)' }
 }
 
 /** The same props without registering: for App's own project top bar and its interim buttons. Pages use `useNavButtons`. */
 export function useNavButtonProps(): NavButtons {
   const { canBack, canForward } = useNavState()
+  const titles = navTitles(isMacPlatform(currentPlatform()))
   return {
-    back: { onClick: () => navBack('button'), disabled: !canBack },
-    forward: { onClick: () => navForward('button'), disabled: !canForward }
+    back: { onClick: () => navBack('button'), disabled: !canBack, title: titles.back },
+    forward: { onClick: () => navForward('button'), disabled: !canForward, title: titles.forward }
   }
 }
 
