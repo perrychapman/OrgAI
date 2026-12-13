@@ -21,7 +21,7 @@ built.
 | F3 Chart kit | F1 | landed | #81 | `a242c75d` | CI run 48848626292 green on `58af3993`. 13 parts and `src/shared/view/costFormat.ts`; props in [impl/F3.md](impl/F3.md). Open: Columns arrow keys under NVDA / JAWS browse mode unverified (check before P2 relies on it); nothing seen in the running app, no page uses the kit yet |
 | F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
 | F6 Shell | F2 | not started | #84 | | |
-| F7 Message box and selectors | F2 | not started | #85 | | |
+| F7 Message box and selectors | F2 | landed | #85 | `46d08ce9` | CI run 49065846378 green. One message box in three forms; props in [impl/F7.md](impl/F7.md). Reviewer: no Critical or High. Open: a selector can be opened while a live change is in flight and the choice does nothing; `stop` not wired by any page yet; dead rules left in `new-run.css` (P11) and `run.css` (P12) |
 | F8 Settings frame | F2 | landed | #86 | `c00d3938` | CI run 49061216401 green. Frame API for P13 to P15 in [impl/F8.md](impl/F8.md). Differs from the spec: project search also returns app settings; the context row stays in place. Open: help text in `atlas.ts` still says "General > Advanced"; `SearchField` needs `aria-controls` |
 
 ### F5 Contracts, item by item
@@ -38,10 +38,10 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | A6 Who added a to-do | P6 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `TodoItem.origin`, main-owned |
 | A7 Team suggestions for to-dos | P6 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `window.orgai.todoSuggestions`; the tool gains `propose`, `add` stays for when the user asks (whether live models follow that is unverified) |
 | A8 Project settings panes | P15 | landed | #83 | `ae1f8f86` | CI run 48845267888 green on `9aeea1c3`. Six panes with `models` and `runs`; old pane ids map; a plain `RunsSection.tsx` lifts the old rows until P15. Staffing and run caps still sit in Spending limits > Advanced for P15 to move |
-| A9 What an agent is doing, as a kind | P12 | not started | #83 | | |
-| A10 Run usage over time | P12 | not started | #83 | | |
-| A11 Plan step times | P12 | not started | #83 | | |
-| A12 Changed files with line counts | P12 | not started | #83 | | |
+| A9 What an agent is doing, as a kind | P12 | landed | #83 | `6a623ff0` | CI run 49065846378 green on `46d08ce9`. Contract: [impl/F5-A9-A12.md](impl/F5-A9-A12.md). `AgentInstance.activityKind`; one shared table in `src/shared/view/activityKind.ts` |
+| A10 Run usage over time | P12 | landed | #83 | `6a623ff0` | CI run 49065846378 green on `46d08ce9`. Contract: [impl/F5-A9-A12.md](impl/F5-A9-A12.md). `RunRecord.usageSeries`, 30 s samples, 120 points; the renderer store does not apply `run.usageSeries` yet (P12) |
+| A11 Plan step times | P12 | landed | #83 | `6a623ff0` | CI run 49065846378 green on `46d08ce9`. Contract: [impl/F5-A9-A12.md](impl/F5-A9-A12.md). `PlanStep.startedAt` / `endedAt`, main-owned; a reopened step keeps its first start |
+| A12 Changed files with line counts | P12 | landed | #83 | `6a623ff0` | CI run 49065846378 green on `46d08ce9`. Contract: [impl/F5-A9-A12.md](impl/F5-A9-A12.md). `WorktreeInfo.changedFileStats`, 300 files, binary files without counts |
 
 ## Wave 1: pages
 
@@ -60,7 +60,7 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | P11 New run and New project | F6, F7 | not started | #97 | | |
 | P12 Run view | F3, F4, F6, F7, P3, A2, A9 to A12. Its last deletions wait for P4, P8, P9 and P10 | not started | #98 | | |
 | P13 App settings | F8 | not started | #99 | | |
-| P14 AI providers | F8 | not started | #100 | | |
+| P14 AI providers | F8 | in progress | #100 | | Built and gated; pushed at `22375d17`, CI pending |
 | P15 Project settings | F8, A8 | not started | #101 | | |
 
 ## Wave 2: close-out
