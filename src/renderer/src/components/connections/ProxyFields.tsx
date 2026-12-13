@@ -5,7 +5,7 @@ import type { ProxyFormErrors, ProxyFormValues } from '../../lib/proxyForm'
 
 type Fields = Pick<ProxyFormValues, 'name' | 'anthropicBaseUrl' | 'openaiBaseUrl' | 'modelsUrl'>
 
-/** The four proxy fields shared by the Add proxy dialog and the proxy card. `prefix` makes the DOM ids unique per use. */
+/** The four proxy fields shared by the Add proxy dialog and the proxy pop-up's Address group. `prefix` makes the DOM ids unique per use. */
 export function ProxyFields({
   prefix,
   values,
@@ -47,7 +47,7 @@ export function ProxyFields({
     )
   }
   return (
-    <div className="conn-fields">
+    <div className="pp-fields">
       {field('name', 'Name', { placeholder: 'Work gateway', testId: 'proxy-name' })}
       {field('anthropicBaseUrl', 'Proxy base URL', { mono: true, placeholder: 'https://proxy.example.com', hint: 'Claude requests. OpenAI uses the address below.', testId: 'proxy-anthropic-url' })}
       {field('openaiBaseUrl', 'OpenAI base URL (optional)', {
@@ -56,7 +56,7 @@ export function ProxyFields({
         hint: openaiDefault ? `Left empty: ${openaiDefault}` : 'Left empty, it is the proxy base URL plus /v1.',
         testId: 'proxy-openai-url'
       })}
-      <div className="conn-field-wide">
+      <div className="pp-field-wide">
         {field('modelsUrl', 'Models endpoint (optional)', {
           mono: true,
           placeholder: modelsDefault || 'https://proxy.example.com/v1/models',

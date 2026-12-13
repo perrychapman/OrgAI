@@ -1,25 +1,30 @@
 import type { ReactElement } from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectionInfo, ModelRef, ModelTier, ProviderConnection, ProviderModel } from '@shared/types'
-import { MODEL_TIER_OPTIONS } from '@shared/types'
+import { MODEL_TIER_OPTIONS, isVirtualProjectId } from '@shared/types'
 import { defaultTierModels, projectConnection, roleConnection } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
-import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
-import { Icon } from '../ui/Icon'
+import { Chip } from '../ui/Chip'
 import { ModelSelect, type ModelGroup } from '../ui/ModelSelect'
 import RemapPreviewDialog from '../RemapPreviewDialog'
 import { groupByFamily, previewRemap } from '../../lib/remap'
 import { effectiveTiers } from '../../lib/tierMapping'
+import { cleanIpcError } from '../../lib/ipcError'
 import { useConnectionsAnnounce } from './announce'
 import { FAMILY_WORD, mixedFamilies, withFamily } from '../../lib/modelFamily'
+import { Group } from './ProviderParts'
+import { TIER_HINT, rolesText, tierWord } from './providerModel'
 
 type Draft = Partial<Record<ModelTier, ModelRef>>
 const same = (a: Draft, b: Draft): boolean => MODEL_TIER_OPTIONS.every((o) => (a[o.value] ?? '') === (b[o.value] ?? ''))
 
-/** Staged tier mapping editor: edits are applied or discarded deliberately. */
+/**
+ * Model for each tier (Providers.md 4.3). A pick applies at once when no project role would change; when roles in your
+ * projects would move, the remap preview opens first and its Apply is the confirmation. A pick that was not applied
+ * (preview cancelled) or Reset stays staged with Apply mapping and Discard. Props are unchanged (P15 uses it as is).
+ */
 export default function TierEditor({
   info,
   models,
@@ -33,8 +38,6 @@ export default function TierEditor({
   const saved = info.connection.tierModels
   const [draft, setDraft] = useState<Draft>(saved)
   const [preview, setPreview] = useState(false)
-  const [open, setOpen] = useState(false)
-  const bodyId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const projects = useAppStore((s) => s.projects)
@@ -59,109 +62,132 @@ export default function TierEditor({
   }, [models])
   const known = new Set(models.map((m) => m.id))
 
-  const affected = useMemo(
-    () =>
-      projects
-        // Like main's remapConnectionProjects: projects on this connection, and projects with a role running on it.
-        .filter((p) => projectConnection(p) === id || p.roles.some((r) => roleConnection(r, p) === id))
-        .map((p) => previewRemap({ project: p, connection: id, tierModels: draft, previousTierModels: saved, catalog: models, switching: false })),
-    [projects, id, draft, saved, models]
-  )
-  const hasImpact = affected.some((a) => a.changes.length > 0)
+  const affectedFor = (d: Draft): ReturnType<typeof previewRemap>[] =>
+    projects
+      // Like main's remapConnectionProjects: projects on this connection, and projects with a role running on it.
+      .filter((p) => projectConnection(p) === id || p.roles.some((r) => roleConnection(r, p) === id))
+      .map((p) => previewRemap({ project: p, connection: id, tierModels: d, previousTierModels: saved, catalog: models, switching: false }))
+  const affected = useMemo(() => affectedFor(draft), [projects, id, draft, saved, models]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const apply = async (): Promise<void> => {
+  // Roles per tier on this connection, from the projects already in the store (the old tier table's "Roles N").
+  const roleCounts = useMemo(() => {
+    const n: Partial<Record<ModelTier, number>> = {}
+    for (const p of projects) {
+      if (isVirtualProjectId(p.id) || p.provider.id === 'mock') continue
+      for (const r of p.roles) {
+        const tier = r.model as ModelTier
+        if (!MODEL_TIER_OPTIONS.some((o) => o.value === tier) || roleConnection(r, p) !== id) continue
+        n[tier] = (n[tier] ?? 0) + 1
+      }
+    }
+    return n
+  }, [projects, id])
+
+  const apply = async (next: Draft): Promise<void> => {
     setBusy(true)
     setError(null)
     try {
-      await onSave({ ...info.connection, tierModels: draft } as ProviderConnection)
+      await onSave({ ...info.connection, tierModels: next } as ProviderConnection)
       setPreview(false)
-      announce(`Mapping applied on ${nameOf}. ${MODEL_TIER_OPTIONS.map((o) => `${o.label}: ${draft[o.value] || 'automatic'}`).join(', ')}.`)
-      // Apply mapping unmounts with the staged edits; keep focus inside the editor on the first tier.
-      requestAnimationFrame(() => rows.current?.querySelector<HTMLElement>('select')?.focus())
+      announce(`Mapping applied on ${nameOf}. ${MODEL_TIER_OPTIONS.map((o) => `${tierWord(o.value)}: ${next[o.value] || 'automatic'}`).join(', ')}.`)
+      // Apply mapping unmounts with the staged edits; keep focus inside the editor (a picked select keeps its own focus).
+      requestAnimationFrame(() => {
+        const a = document.activeElement
+        if (!a || a === document.body || !a.isConnected) rows.current?.querySelector<HTMLElement>('select')?.focus()
+      })
     } catch (e) {
-      setError((e as Error).message)
+      // Nothing was applied: the pick stays staged with Apply mapping and Discard, and the reason is shown.
+      setError(cleanIpcError(e))
     } finally {
       setBusy(false)
     }
   }
 
+  const pick = (tier: ModelTier, value: string): void => {
+    const next = { ...draft, [tier]: value }
+    setDraft(next)
+    if (affectedFor(next).some((a) => a.changes.length > 0)) setPreview(true)
+    else void apply(next)
+  }
+
   // "Automatic" while every mapped tier follows the catalog (autoTiers covers all of them).
   const mapped = MODEL_TIER_OPTIONS.filter((o) => saved[o.value])
   const allAuto = mapped.length > 0 && mapped.every((o) => info.connection.autoTiers?.includes(o.value))
-
   const effective = useMemo(() => effectiveTiers(id, draft, models), [id, draft, models])
-  const stale =MODEL_TIER_OPTIONS.filter((o) => draft[o.value] && !known.has(draft[o.value]!))
+  const stale = MODEL_TIER_OPTIONS.filter((o) => draft[o.value] && !known.has(draft[o.value]!))
+  const hasImpact = affected.some((a) => a.changes.length > 0)
 
   return (
-    <div className="tier-editor">
-      <div className="tier-head">
-        <button type="button" className="group-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((v) => !v)}>
-          <Icon icon={open ? ChevronDown : ChevronRight} size="sm" />
-          <strong>Model tiers</strong>
-        </button>
-        {allAuto && (
-          <Badge testId="tiers-automatic" title="Every tier moves to newer models automatically.">
-            Automatic
-          </Badge>
-        )}
-        {open && (
-          <Button size="sm" variant="ghost" onClick={() => setDraft(defaultTierModels(models))}>
+    <Group
+      title="Model for each tier"
+      end={
+        <>
+          {allAuto && (
+            <Chip as="span" title="Every tier moves to newer models automatically." data-testid="tiers-automatic">
+              Automatic
+            </Chip>
+          )}
+          <span className="pp-spacer" />
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(defaultTierModels(models))}>
             Reset
           </Button>
-        )}
-      </div>
-      {open && (
-      <div id={bodyId} className="tier-rows" ref={rows}>
+        </>
+      }
+    >
+      <div className="pp-tiers" ref={rows}>
         {MODEL_TIER_OPTIONS.map((o, i) => {
           const value = draft[o.value] ?? ''
           const eff = effective[i]
           const invalid = !!value && !known.has(value)
           const dup = MODEL_TIER_OPTIONS.slice(0, i).find((p) => value && draft[p.value] === value)
+          const auto = info.connection.autoTiers?.includes(o.value) || eff.automatic
+          const roles = rolesText(roleCounts[o.value])
           return (
-            <div key={o.value} className="tier-row">
-              <div className="tier-label">
-                <strong>
-                  {o.label}
-                  {(info.connection.autoTiers?.includes(o.value) || eff.automatic) && (
-                    <>
-                      {' '}
-                      <Badge testId="tier-auto" title="Chosen automatically; moves to a newer model when one is discovered. Choosing a model makes it manual.">Automatic</Badge>
-                    </>
-                  )}
-                </strong>
-                <span className="muted">{{ top: 'Most capable. Orchestrators and hard problems.', deep: 'Senior roles.', everyday: 'Most roles.', fast: 'Cheapest. Lookups and simple edits.' }[o.value]}</span>
+            <div key={o.value} className="pp-tier" data-tier={o.value}>
+              <div className="pp-tier-label">
+                <span className="pp-tier-name">{tierWord(o.value)}</span>
+                <span className="ui-hint">{roles ? `${TIER_HINT[o.value]} · ${roles}` : TIER_HINT[o.value]}</span>
               </div>
-              <ModelSelect
-                label={`${o.label} model`}
-                hideLabel
-                mono
-                value={value}
-                groups={invalid ? [{ options: [{ value, label: `${value} (unavailable)`, disabled: true }] }, ...groups] : groups}
-                placeholder={eff.automatic ? `Automatic: ${eff.model}` : 'No model'}
-                invalid={invalid}
-                message={invalid ? `${value} is no longer available. Pick another.` : dup ? `Same model as ${dup.label}` : undefined}
-                onChange={(v) => setDraft({ ...draft, [o.value]: v })}
-                testId="tier-select"
-                dataTier={o.value}
-              />
+              <div className="pp-tier-pick">
+                {auto && (
+                  <Chip as="span" title="Chosen automatically; moves to a newer model when one is discovered. Choosing a model makes it manual." data-testid="tier-auto">
+                    Auto
+                  </Chip>
+                )}
+                <ModelSelect
+                  label={`${tierWord(o.value)} model`}
+                  hideLabel
+                  mono
+                  value={value}
+                  groups={invalid ? [{ options: [{ value, label: `${value} (unavailable)`, disabled: true }] }, ...groups] : groups}
+                  placeholder={eff.automatic ? `Auto: ${eff.model}` : 'No model'}
+                  invalid={invalid}
+                  message={invalid ? `${value} is no longer available. Pick another.` : dup ? `Same model as ${tierWord(dup.value)}` : undefined}
+                  onChange={(v) => pick(o.value, v)}
+                  testId="tier-select"
+                  dataTier={o.value}
+                />
+              </div>
             </div>
           )
         })}
       </div>
-      )}
+      <p className="ui-hint">Auto moves to a newer model when one appears. Pick a model to keep it fixed.</p>
       {stale.length > 0 && <Banner tone="warning">Some tiers point at models that are no longer in the catalog.</Banner>}
-      {dirty && (
-        <div className="tier-foot">
-          <Button variant="primary" loading={busy} onClick={() => (hasImpact ? setPreview(true) : void apply())}>
-            Apply mapping
-          </Button>
-          <Button onClick={() => setDraft(saved)} disabled={busy}>
+      {dirty && !busy && (
+        <div className="ui-line pp-staged" data-testid="tier-staged">
+          <span className="ui-hint">Not applied yet.</span>
+          <span className="pp-spacer" />
+          <Button size="sm" onClick={() => setDraft(saved)}>
             Discard
           </Button>
-          {error && <span className="invalid-text">{error}</span>}
+          <Button size="sm" variant="primary" onClick={() => (hasImpact ? setPreview(true) : void apply(draft))}>
+            Apply mapping
+          </Button>
         </div>
       )}
-      <RemapPreviewDialog open={preview} projects={affected} busy={busy} error={error} onCancel={() => setPreview(false)} onConfirm={() => void apply()} />
-    </div>
+      {error && <p className="ui-hint invalid-text">{error}</p>}
+      <RemapPreviewDialog open={preview} projects={affected} busy={busy} error={error} onCancel={() => setPreview(false)} onConfirm={() => void apply(draft)} />
+    </Group>
   )
 }
