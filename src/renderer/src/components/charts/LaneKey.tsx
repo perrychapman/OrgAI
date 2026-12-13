@@ -5,10 +5,10 @@ export interface LaneKeyLine {
   key: string
   /** The pin number that matches the pin on the lanes or the strip. */
   pin?: number
-  /** The figure: Inter 600 at 20/26 ("2s", "1.0x", "$0.63"). Final text. */
-  value: string
-  /** The measure's name in bold ("Time to first report."). */
-  name: string
+  /** The figure: Inter 600 at 20/26 ("2s", "1.0x", "$0.63"). Final text, or a control that shows it (P2: a sort button). */
+  value: ReactNode
+  /** The measure's name in bold ("Time to first report."); may carry a definition tip (P2). */
+  name: ReactNode
   /** One sentence. */
   text: string
   /** Optional picture under the line (the cost strip). */

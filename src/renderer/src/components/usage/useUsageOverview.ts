@@ -37,6 +37,8 @@ export interface UsageOverviewState {
   /** The previous equal span (same kinds and projects), fetched after the main data settled; null when unavailable. */
   previous: { overview: UsageOverview; key: string } | null
   updatedAt: number | null
+  /** This month's overview (same kinds and projects) while the page shows Today or Week; null otherwise or while loading. */
+  month: UsageOverview | null
   /** Per-project rollups of the period for the Projects popover, kept while a project narrowing hides the others. */
   projectStats: ReadonlyMap<string, UsageProjectRollup>
   retry: () => void
@@ -209,6 +211,38 @@ export function useUsageOverview(filters: UsageFilters): UsageOverviewState {
     }
   }, [settledKey, filters.bucketPick])
 
+  // This month's overview when the page shows Today or Week (Usage.md section 5 item 6): the hero's meter and pace line
+  // describe the calendar month whatever period is shown. Same kinds and projects; fetched once and reused while the
+  // month, kinds and projects are unchanged (a live refresh of the page refetches it, as it does the main data).
+  const [month, setMonth] = useState<{ overview: UsageOverview; key: string } | null>(null)
+  const monthFetched = useRef('')
+  useEffect(() => {
+    if (!settledKey) return
+    const f = filtersRef.current
+    if (f.period.kind === 'this-month' || f.period.kind === 'last-month') {
+      monthFetched.current = ''
+      setMonth(null)
+      return
+    }
+    const query = { ...overviewQuery({ ...f, period: { kind: 'this-month' }, bucket: null, bucketPick: null }, Date.now()), limit: USAGE_STATS_MAX_LIMIT }
+    const mk = JSON.stringify([query.since, query.kinds ?? [], query.projectIds ?? [], overview?.generatedAt ?? 0])
+    if (mk === monthFetched.current) return
+    let live = true
+    window.orgai.runs
+      .usageOverview(query)
+      .then((o) => {
+        if (!live) return
+        monthFetched.current = mk
+        setMonth({ overview: o, key: mk })
+      })
+      .catch(() => {
+        if (live) setMonth(null)
+      })
+    return () => {
+      live = false
+    }
+  }, [settledKey, overview])
+
   const retry = useCallback(() => void run(false), [run])
 
   return {
@@ -220,6 +254,7 @@ export function useUsageOverview(filters: UsageFilters): UsageOverviewState {
     busy,
     previous: previous && previous.key === settledKey ? previous : null,
     updatedAt: overview?.generatedAt ?? null,
+    month: filters.period.kind === 'today' || filters.period.kind === 'days' ? (month?.overview ?? null) : null,
     projectStats,
     retry
   }

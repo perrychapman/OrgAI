@@ -3,16 +3,16 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import type { DataNotes } from '../../lib/usagePage'
 
-/** The truncation banner under the chips (10): warning, with "Use 30 days" when the span is longer. */
-export function TruncatedBanner({ note, onUseThirtyDays }: { note: NonNullable<DataNotes['truncated']>; onUseThirtyDays: () => void }): ReactElement {
+/** The truncation banner under the chips: warning, with "Use Week" when the period is longer than a week. */
+export function TruncatedBanner({ note, onUseWeek }: { note: NonNullable<DataNotes['truncated']>; onUseWeek: () => void }): ReactElement {
   return (
     <Banner
       tone="warning"
       testId="usage-truncated"
       actions={
-        note.offerThirtyDays ? (
-          <Button size="sm" onClick={onUseThirtyDays} testId="usage-truncated-30">
-            Use 30 days
+        note.offerWeek ? (
+          <Button size="sm" onClick={onUseWeek} testId="usage-truncated-week">
+            Use Week
           </Button>
         ) : undefined
       }
@@ -22,18 +22,18 @@ export function TruncatedBanner({ note, onUseThirtyDays }: { note: NonNullable<D
   )
 }
 
-/** Partial and unpriced notes under the summary (11): quiet text, no banner. */
+/** The unpriced note under the stat cards: quiet text, no banner. */
 export function SummaryNotes({ notes }: { notes: Pick<DataNotes, 'partial' | 'unpriced'> }): ReactElement | null {
   if (!notes.partial && !notes.unpriced) return null
   return (
     <div className="usage-notes">
       {notes.unpriced && (
-        <p className="usage-note" data-testid="usage-unpriced-note">
+        <p className="usage-muted" data-testid="usage-unpriced-note">
           {notes.unpriced}
         </p>
       )}
       {notes.partial && (
-        <p className="usage-note" data-testid="usage-partial-note">
+        <p className="usage-muted" data-testid="usage-partial-note">
           {notes.partial}
         </p>
       )}
@@ -41,11 +41,11 @@ export function SummaryNotes({ notes }: { notes: Pick<DataNotes, 'partial' | 'un
   )
 }
 
-/** The legacy note in the footer (11, 15 L4). */
+/** The legacy note in the footer. */
 export function LegacyNote({ text }: { text: string | null }): ReactElement | null {
   if (!text) return null
   return (
-    <p className="usage-note" data-testid="usage-legacy-note">
+    <p className="usage-muted" data-testid="usage-legacy-note">
       {text}
     </p>
   )

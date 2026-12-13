@@ -3,7 +3,6 @@ import type { RunUsage, UsageOverview, UsageOverviewRow, UsageProjectRollup } fr
 import {
   anyLiveRow,
   cacheHit,
-  costCoverage,
   dataNotes,
   emptyModel,
   endedRefetchDelay,
@@ -15,14 +14,11 @@ import {
   livePollDue,
   loadedAnnouncement,
   median,
-  percentDelta,
-  pointsDelta,
   projectOptionGroups,
   projectsButtonText,
   scopeLine,
   showConnectionSelect,
   staleRunIds,
-  summaryModel,
   toggleSelection
 } from './usagePage'
 import { defaultUsageFilters, usageChips, usageData, type UsageFilters } from './usageOverview'
@@ -83,9 +79,9 @@ const data = (rows: UsageOverviewRow[], over: Partial<UsageOverview> = {}, f: Us
 
 describe('scope line', () => {
   it('names everything, one project, several, or the kinds', () => {
-    expect(scopeLine(f0, 212, pname, NOW)).toBe('All projects and chats, 7 Oct to 5 Nov 2026 · 212 runs')
-    expect(scopeLine({ ...f0, projectIds: ['p1'] }, 1, pname, NOW)).toBe('Billing, 7 Oct to 5 Nov 2026 · 1 run')
-    expect(scopeLine({ ...f0, projectIds: ['a', 'b', 'c'] }, null, pname, NOW)).toBe('3 projects, 7 Oct to 5 Nov 2026')
+    expect(scopeLine(f0, 212, pname, NOW)).toBe('All projects and chats, 1 Nov to 5 Nov 2026 · 212 runs')
+    expect(scopeLine({ ...f0, projectIds: ['p1'] }, 1, pname, NOW)).toBe('Billing, 1 Nov to 5 Nov 2026 · 1 run')
+    expect(scopeLine({ ...f0, projectIds: ['a', 'b', 'c'] }, null, pname, NOW)).toBe('3 projects, 1 Nov to 5 Nov 2026')
     expect(scopeLine({ ...f0, kinds: ['work', 'setup'] }, 4, pname, NOW)).toContain('Work runs and Setup')
     expect(scopeLine({ ...f0, projectIds: ['p1'], kinds: ['chat'] }, 4, pname, NOW)).toContain('Billing, Chat')
   })
@@ -102,21 +98,6 @@ describe('figures', () => {
     expect(median([3, 1, 2])).toBe(2)
     expect(median([1, 2, 3, 10])).toBe(2.5)
   })
-  it('words deltas and omits unusable ones', () => {
-    expect(percentDelta(112, 100, 'the previous 30 days')).toBe('up 12% on the previous 30 days')
-    expect(percentDelta(80, 100, 'x')).toBe('down 20% on x')
-    expect(percentDelta(100.2, 100, 'x')).toBe('about the same as x')
-    expect(percentDelta(5, 0, 'x')).toBeNull()
-    expect(percentDelta(5, Number.NaN, 'x')).toBeNull()
-    expect(pointsDelta(0.5, 0.46, 'x')).toBe('up 4 points on x')
-    expect(pointsDelta(0.5, 0.5, 'x')).toBe('about the same as x')
-  })
-  it('counts coverage and phrases the no-price link', () => {
-    expect(costCoverage({ runs: 4, costKnownRuns: 4, costUnknownRuns: 0 })).toBeNull()
-    expect(costCoverage({ runs: 4, costKnownRuns: 3, costUnknownRuns: 1 })).toEqual({ line: 'from 3 of 4 runs', noPrice: 1, noPriceLabel: '1 run has no price' })
-    expect(costCoverage({ runs: 4, costKnownRuns: 0, costUnknownRuns: 4 })?.line).toBe('from 0 of 4 runs')
-    expect(costCoverage({ runs: 4, costKnownRuns: 2, costUnknownRuns: 2 })?.noPriceLabel).toBe('2 runs have no price')
-  })
   it('words the live note', () => {
     expect(liveNote(0)).toBeNull()
     expect(liveNote(1)).toBe('1 run is still going; its figures will grow.')
@@ -124,67 +105,11 @@ describe('figures', () => {
   })
 })
 
-describe('summary model', () => {
-  const opts = { truncated: false, words: 'the previous 30 days', model: null }
-  it('builds six figures with deltas from the previous span', () => {
-    const cur = data([row('a', { usage: usage({ costUsd: 6 }) }), row('b', { usage: usage({ costUsd: 4 }) })])
-    const prev = data([row('c', { usage: usage({ costUsd: 5 }) })])
-    const m = summaryModel(cur, { data: prev, truncated: false }, opts)
-    expect(m.map((i) => i.signal)).toEqual(['cost', 'tokens', 'runs', 'cost-per-run', 'cache', 'wall'])
-    expect(m[0]!.label).toBe('Estimated cost')
-    expect(m[0]!.delta).toBe('up 100% on the previous 30 days')
-    expect(m[1]!.label).toBe('Tokens')
-    expect(m[1]!.delta).toBe('up 100% on the previous 30 days')
-    expect(m[2]!.text).toBe('2')
-    expect(m[2]!.delta).toBe('up 100% on the previous 30 days')
-    expect(m[3]!.cost?.costUsd).toBe(5)
-    expect(m[3]!.delta).toBe('about the same as the previous 30 days')
-    expect(m[4]!.text).toBe('Not reported')
-    expect(m[4]!.delta).toBeNull()
-    expect(m[5]!.text).toBe('2m 00s')
-  })
-  it('omits deltas without a previous span, and never invents a zero', () => {
-    const cur = data([row('a')])
-    expect(summaryModel(cur, null, opts).every((i) => i.delta === null)).toBe(true)
-    const empty = data([])
-    expect(summaryModel(cur, { data: empty, truncated: false }, opts).every((i) => i.delta === null)).toBe(true)
-  })
-  it('does not compare a partial cost', () => {
-    const partial = row('p', { usage: usage({ costUsd: 2, costPartial: true }) })
-    const cur = data([partial], { costUnknownRuns: 1, costKnownRuns: 0, totals: usage({ costUsd: 2, costPartial: true }) })
-    const prev = data([row('c')])
-    expect(summaryModel(cur, { data: prev, truncated: false }, opts)[0]!.delta).toBeNull()
-    expect(summaryModel(cur, { data: prev, truncated: false }, opts)[0]!.deltaNote).toMatch(/not compared/)
-    expect(summaryModel(cur, null, opts)[0]!.deltaNote).toBeUndefined()
-    const priced = data([row('a', { usage: usage({ costUsd: 3 }) })])
-    const unpricedPrev = data([row('u', { usage: usage({ costUsd: null, costSource: 'unknown' }) })], { costKnownRuns: 0, costUnknownRuns: 1, totals: usage({ costUsd: null, costSource: 'unknown' }) })
-    expect(summaryModel(priced, { data: unpricedPrev, truncated: false }, opts)[0]!.deltaNote).toBe('No priced runs in the previous 30 days')
-  })
-  it('reads a Model cost view and no price', () => {
-    const unknown = row('u', { usage: usage({ costUsd: null, costSource: 'unknown', models: [{ model: 'x', tokens: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 }, costUsd: null, priceSource: 'unknown' }] }) })
-    const d = data([unknown], { costKnownRuns: 0, costUnknownRuns: 1, totals: usage({ costUsd: null, costSource: 'unknown' }) })
-    const m = summaryModel(d, null, opts)
-    expect(m[0]!.noPriceText).toBe('Not priced')
-    expect(m[3]!.noPriceText).toBe('Not priced')
-    const chip = { ...f0, model: 'sonnet-x' }
-    const md = data([row('a')], {}, chip)
-    const mm = summaryModel(md, null, { ...opts, model: 'sonnet-x' })
-    expect(mm[0]!.label).toBe('Model cost')
-    expect(mm[0]!.title).toMatch(/this model only/)
-    expect(mm[1]!.label).toBe('Model tokens')
-    expect(mm[3]!.label).toBe('Model cost per run')
-  })
-  it('marks folded truncated figures as a lower bound', () => {
+describe('lower bound', () => {
+  it('marks folded truncated data as a lower bound (the page then adds "+" and compares nothing)', () => {
     const f = { ...f0, noPrice: true }
     const r = row('a', { usage: usage({ costUsd: 2, costPartial: true }) })
-    const d = data([r], { truncated: true, matchedRuns: 3000 }, f)
-    const m = summaryModel(d, null, { ...opts, truncated: true })
-    expect(d.lowerBound).toBe(true)
-    expect(m[0]!.atLeast).toBe(true)
-    expect(m[0]!.cost?.costPartial).toBe(true)
-    expect(m[1]!.atLeast).toBe(true)
-    expect(m[2]!.atLeast).toBe(true)
-    expect(m[3]!.title).toMatch(/newest 2,000/)
+    expect(data([r], { truncated: true, matchedRuns: 3000 }, f).lowerBound).toBe(true)
   })
 })
 
@@ -196,10 +121,10 @@ describe('notes', () => {
     expect(n.truncated?.text).toContain('newest 2,000 of 2,430 runs')
     expect(n.truncated?.text).toContain('Nothing before 12 Oct is listed.')
     expect(n.truncated?.text).toContain('lists count every run. Efficiency and run tables use the listed ones.')
-    expect(n.truncated?.offerThirtyDays).toBe(true)
+    expect(n.truncated?.offerWeek).toBe(true)
     const folded = data([row('a')], { truncated: true }, { ...f0, noPrice: true })
     expect(dataNotes({ ...base, data: folded, truncated: true }).truncated?.text).toContain('lower bounds')
-    expect(dataNotes({ ...base, data: d, truncated: true, spanDays: 30 }).truncated?.offerThirtyDays).toBe(false)
+    expect(dataNotes({ ...base, data: d, truncated: true, spanDays: 7 }).truncated?.offerWeek).toBe(false)
   })
   it('words partial, unpriced and legacy notes', () => {
     const partial = data([row('a'), row('b', { usage: usage({ costUsd: null, costSource: 'unknown' }) })], { costKnownRuns: 1, costUnknownRuns: 1, totals: usage({ costUsd: 1, costPartial: true }) })
@@ -219,16 +144,16 @@ describe('empty state', () => {
     const e = emptyModel({ ...f0, period: { kind: 'days', days: 7 } }, [], new Date(2026, 9, 28).getTime(), NOW)
     expect(e.title).toBe('No runs match these filters')
     expect(e.description).toBe('No runs in the last 7 days. The most recent run was on 28 Oct.')
-    expect(e.canUseThirtyDays).toBe(true)
+    expect(e.canUseMonth).toBe(true)
     expect(e.canClear).toBe(false)
   })
   it('names a narrowing before the period', () => {
     const f = { ...f0, model: 'opus-x' }
     const chips = usageChips(f, { project: pname, connection: conn })
     const e = emptyModel(f, chips, null, NOW)
-    expect(e.description).toBe('No runs in the last 30 days match Model: opus-x.')
+    expect(e.description).toBe('No runs this month match Model: opus-x.')
     expect(e.canClear).toBe(true)
-    expect(e.canUseThirtyDays).toBe(false)
+    expect(e.canUseMonth).toBe(false)
     const p = emptyModel({ ...f0, projectIds: ['p1'] }, usageChips({ ...f0, projectIds: ['p1'] }, { project: pname, connection: conn }), null, NOW)
     expect(p.description).toContain('projects or kinds you chose')
   })

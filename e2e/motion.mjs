@@ -214,8 +214,8 @@ try {
     const off = await breathe()
     check(off.running === 0, 'no canvas node runs breathe with Reduce motion on', JSON.stringify(off))
   } else check(true, 'no working node was caught on the canvas (the mock finished first); breathe check skipped')
-  // Usage page (docs/design/usage-dashboard-motion.md): the KPI and tab indicators slide at --dur-slow, a metric change
-  // runs bar transforms, and with Reduce motion on nothing runs. The run above gives the page data.
+  // Usage page (app redesign P2, Usage.md section 7): the page arrives in bands, a metric change replays the bars' grow,
+  // the period control only changes colour, and with Reduce motion on nothing runs. The run above gives the page data.
   await setReduceMotion(page, 'off')
   await page.evaluate(async () => {
     const runs = await window.orgai.runs.list()
@@ -224,72 +224,46 @@ try {
   await sleep(2500)
   await page.locator('[data-testid=nav-usage]').click()
   // Page arrival (motion.md): the first visit stages it with the arrival classes for about 800 ms, then they go.
+  // App redesign P2: cells rise with motion-arrive-band in reading order; the hero is the first band.
   const staged = await page
-    .waitForFunction(() => !!document.querySelector('[data-testid=usage-pacing].motion-arrive-hero') && document.querySelectorAll('.usage-view .motion-arrive-band, [data-testid=usage-view] .motion-arrive-band').length > 0, null, { timeout: t(15_000), polling: 'raf' })
+    .waitForFunction(() => document.querySelectorAll('[data-testid=usage-view] .motion-arrive-band').length > 0, null, { timeout: t(15_000), polling: 'raf' })
     .then(() => true)
     .catch(() => false)
-  const stagedAnim = staged ? await page.evaluate(() => document.querySelector('[data-testid=usage-pacing]')?.getAnimations().some((a) => a.playState === 'running') ?? false) : false
-  check(staged || (await page.locator('[data-testid=usage-pacing]').count()) === 0, 'usage: the first visit stages its arrival (hero and band classes)', String(staged))
-  check(!staged || stagedAnim, 'usage: the arriving Pacing hero runs an animation', String(stagedAnim))
-  await page.locator('[data-testid=usage-summary]').waitFor({ timeout: t(20_000) }).catch(() => {})
+  const stagedAnim = staged ? await page.evaluate(() => [...document.querySelectorAll('[data-testid=usage-view] .motion-arrive-band')].some((e) => e.getAnimations().some((a) => a.playState === 'running'))) : false
+  check(staged || (await page.locator('[data-testid=usage-hero]').count()) === 0, 'usage: the first visit stages its arrival (band classes)', String(staged))
+  check(!staged || stagedAnim, 'usage: the arriving bands run an animation', String(stagedAnim))
+  await page.locator('[data-testid=usage-hero]').waitFor({ timeout: t(20_000) }).catch(() => {})
   await sleep(1200)
   check((await page.locator('[data-testid=usage-view] .motion-arrive-hero, [data-testid=usage-view] .motion-arrive-band').count()) === 0, 'usage: the arrival classes are gone after it (the page rests)')
   await sleep(800)
-  if (await page.locator('[data-testid=usage-kpi-metric]').count()) {
-    const ms = (s) => (s.endsWith('ms') ? parseFloat(s) : parseFloat(s) * 1000)
-    const indicator = (id) => page.evaluate((i) => {
-      const el = document.querySelector(`[data-testid=${i}]`)
-      return el ? getComputedStyle(el).transitionDuration.split(',')[0].trim() : null
-    }, id)
-    const running = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && (a.effect?.getComputedTiming().duration ?? 0) > 1).length)
+  if (await page.locator('[data-testid=usage-spend-metric]').count()) {
+    // The chart kit's Columns: a person's own metric change replays the bars' grow (chart-plot-grow-y, --dur-draw); a
+    // background refresh does not; with Reduce motion on nothing runs and the figures show their end state.
     const PLOT = '[data-testid=usage-spend-plot]'
-    const drawGen = () => page.evaluate((s) => Number(document.querySelector(s)?.getAttribute('data-draw') ?? -1), PLOT)
-    // The areas group runs the clip wipe (motion-wipe, --dur-draw) for a person's own change: sampled in the first frames.
-    const wipeNow = () =>
-      page.evaluate((s) => {
-        const g = document.querySelector(`${s} [data-testid=usage-spend-areas]`)
-        return g ? g.getAnimations().filter((a) => a.animationName === 'motion-wipe' && a.playState === 'running').length : -1
-      }, PLOT)
-    // Let the page's own arrival settle, then a no-change moment must not redraw: the generation holds.
+    const grows = () => page.evaluate((s) => [...document.querySelectorAll(`${s} .chart-bar`)].flatMap((b) => b.getAnimations()).filter((a) => a.playState === 'running').length, PLOT)
+    const running = () => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && (a.effect?.getComputedTiming().duration ?? 0) > 1).length)
+    const metric = (label) => page.locator('[data-testid=usage-spend-metric] label', { hasText: label }).click()
     await sleep(1200)
-    const gen0 = await drawGen()
-    await sleep(900)
-    check((await drawGen()) === gen0 && (await wipeNow()) === 0, 'usage: at rest the plot does not redraw by itself (data-draw holds, no wipe running)', `${gen0} -> ${await drawGen()}`)
-    await page.locator('[data-testid=usage-kpi-metric][data-metric=tokens]').click()
-    await sleep(50)
-    const kpiDur = await indicator('usage-kpi-indicator')
-    check(kpiDur !== null && ms(kpiDur) >= 200, 'usage: the KPI selected bar slides at --dur-slow', String(kpiDur))
-    const wipeRunning = await wipeNow()
-    check((await drawGen()) > gen0 && wipeRunning >= 1, 'usage: a metric change the person made redraws the plot (data-draw rises, a motion-wipe animation runs)', JSON.stringify({ gen0, now: await drawGen(), wipeRunning }))
-    const wipeDur = await page.evaluate((s) => document.querySelector(`${s} [data-testid=usage-spend-areas]`)?.getAnimations().find((a) => a.animationName === 'motion-wipe')?.effect?.getComputedTiming().duration ?? null, PLOT)
-    check(wipeDur === null || (wipeDur >= 300 && wipeDur <= 800), 'usage: the wipe runs for --dur-draw', String(wipeDur))
-    // Only transform / opacity / clip animate on the chart: no layout properties.
+    check((await grows()) === 0, 'usage: at rest no bar animates by itself')
+    await metric('Tokens')
+    await sleep(60)
+    const g = await grows()
+    check(g >= 1, 'usage: a metric change the person made replays the bars\' grow', String(g))
     const props = await page.evaluate((s) => [...document.querySelectorAll(`${s}, ${s} *`)].flatMap((e) => e.getAnimations().map((a) => a.transitionProperty ?? a.animationName)).filter(Boolean), PLOT)
     check(!props.some((p) => /^(width|height|top|left|margin|padding)/.test(p)), 'usage: no layout property animates on the chart', JSON.stringify(props))
     await sleep(900)
-    check((await wipeNow()) === 0, 'usage: the wipe ends (nothing loops on the chart)')
-    const gen1 = await drawGen()
-    await page.locator('[data-testid=usage-kpi-metric][data-metric=tokens]').click()
-    await sleep(150)
-    check((await drawGen()) === gen1 && (await wipeNow()) === 0, 'usage: pressing the already pressed tile does not redraw', `${gen1} -> ${await drawGen()}`)
-    await sleep(600)
-    await page.locator('[data-testid=usage-where-tab][data-tab=model]').click()
-    await sleep(30)
-    const tabDur = await indicator('usage-where-indicator')
-    check(tabDur !== null && ms(tabDur) >= 200, 'usage: the Where it went underline slides at --dur-slow', String(tabDur))
-    await sleep(600)
+    check((await grows()) === 0, 'usage: the grow ends (nothing loops on the chart)')
+    const segDur = await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid=usage-period] .seg-item')).transitionDuration)
+    check(/0\.16s|160ms/.test(segDur), 'usage: the period control changes colour in --dur-base (160 ms), nothing slides', segDur)
     await setReduceMotion(page, 'on')
     await sleep(300)
-    await page.locator('[data-testid=usage-kpi-metric][data-metric=runs]').click()
-    await page.locator('[data-testid=usage-where-tab][data-tab=role]').click()
-    await sleep(30)
-    const kpiOff = await indicator('usage-kpi-indicator')
-    check(kpiOff !== null && ms(kpiOff) <= 1, 'usage: with Reduce motion on the KPI bar does not slide', String(kpiOff))
-    check((await running()) === 0, 'usage: with Reduce motion on a metric or tab change runs no animation', String(await running()))
-    check((await drawGen()) === 0 && (await wipeNow()) === 0, 'usage: with Reduce motion on the plot shows its end state (data-draw 0, no wipe)', String(await drawGen()))
-    const hero = await page.evaluate(() => ({ shown: document.querySelector('[data-testid=usage-pacing-figure]')?.textContent?.trim() ?? '', final: document.querySelector('[data-testid=usage-pacing-figure-text]')?.textContent?.trim() ?? '' }))
-    check(hero.final !== '' && (hero.shown === hero.final || hero.final === 'Nothing spent'), 'usage: with Reduce motion on the Pacing figure shows its final value, not a count-up frame', JSON.stringify(hero))
-    await page.locator('[data-testid=usage-kpi-metric][data-metric=cost]').click()
+    await metric('Runs')
+    await sleep(60)
+    check((await grows()) === 0, 'usage: with Reduce motion on a metric change runs no bar animation', String(await grows()))
+    check((await running()) === 0, 'usage: with Reduce motion on nothing runs on the page', String(await running()))
+    const hero = await page.evaluate(() => ({ shown: document.querySelector('[data-testid=usage-hero] .chart-figure [aria-hidden=true]')?.textContent?.trim() ?? '', final: document.querySelector('[data-testid=usage-hero] .chart-figure .sr-only')?.textContent?.trim() ?? '' }))
+    check(hero.final !== '' && (hero.shown === hero.final || hero.final.startsWith('At least') || hero.final === 'Nothing spent'), 'usage: with Reduce motion on the hero figure shows its final value, not a count-up frame', JSON.stringify(hero))
+    await metric('Cost')
   } else check(true, 'usage: no data on the Usage page in this run; its motion checks were skipped')
   await setReduceMotion(page, 'system')
   await cleanup(app, page, NAME)

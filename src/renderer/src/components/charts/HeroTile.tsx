@@ -13,7 +13,13 @@ export interface HeroTileProps {
   /** costFigure decides: known, partial (+), unknown ("Not priced"), none ("Nothing spent"). */
   cost: CostInput
   delta?: { dir: 'up' | 'down' | 'same'; text: string } | null
-  meter?: { value: number | null; level?: 'auto' | 'warn' | 'over'; text: string } | null
+  /**
+   * Added by P2: words shown in place of the change line when none is drawn (a lower bound or an unpriced figure is
+   * never compared): "Not compared with the same days last month: some usage is not priced."
+   */
+  deltaNote?: string | null
+  /** `level: ''` (added by P2) keeps the meter neutral, for a share that is not a limit (spend against a projection). */
+  meter?: { value: number | null; level?: 'auto' | '' | 'warn' | 'over'; text: string } | null
   /** "On pace for $222", "Month closed", or the reason a projection is missing. */
   pace?: string | null
   variant: 'card' | 'tile'
@@ -27,7 +33,7 @@ export interface HeroTileProps {
  * The one big figure on a page (Charts.md section 13): the cost with a limit meter and a pace line over a violet and
  * blue aura. The figure is not a button. Frames are aria-hidden; the final value is read once from an sr-only copy.
  */
-export function HeroTile({ label, periodWord, cost, delta = null, meter = null, pace = null, variant, arriving, still, testId }: HeroTileProps): ReactElement {
+export function HeroTile({ label, periodWord, cost, delta = null, deltaNote = null, meter = null, pace = null, variant, arriving, still, testId }: HeroTileProps): ReactElement {
   const hid = useId()
   const fig = costFigure(cost)
   const counts = fig.kind === 'known' || fig.kind === 'partial'
@@ -43,9 +49,11 @@ export function HeroTile({ label, periodWord, cost, delta = null, meter = null, 
       <span className="sr-only">{fig.srText}</span>
     </span>
   )
-  const changeLine = change && (
+  const changeLine = change ? (
     <span className={`chart-delta${change.dir === 'up' ? ' is-up' : change.dir === 'down' ? ' is-down' : ''}`}>{change.text}</span>
-  )
+  ) : deltaNote ? (
+    <span className="chart-delta">{deltaNote}</span>
+  ) : null
   const lower = (
     <>
       {showMeter && (
