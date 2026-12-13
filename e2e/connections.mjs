@@ -299,10 +299,9 @@ try {
       // Role inspector model picker
       await projectTab(page, 'Team').click()
       await page.locator('.react-flow__node').first().click()
-      // The Model and effort section is folded behind its sentence when the inspector is not roomy; open it first.
-      await page.waitForSelector('[data-testid=role-section-model]', { timeout: 5000 })
       // The role panel's Model tab holds the tier cards, the sentence and the Model rows (TeamRole.md 3.3).
       await page.locator('[data-testid=role-tab-model]').click()
+      await page.waitForSelector('[data-testid=role-section-model]', { timeout: 5000 })
       await page.waitForSelector('[data-testid=role-model]', { timeout: 5000 })
       const roleLabel = ((await page.locator('[data-testid=role-model]').evaluate((el) => (el.matches('select') ? el : el.querySelector('select'))?.selectedOptions[0]?.textContent ?? '')) || '').trim()
       // Spec 5: tier options read "Everyday (sonnet)" (tier word first); Inherit / the connection default otherwise.
