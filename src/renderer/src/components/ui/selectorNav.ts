@@ -1,3 +1,4 @@
+import type { LucideIcon } from 'lucide-react'
 import { nextRadioIndex } from './radioNav'
 
 /**
@@ -12,6 +13,10 @@ export interface SelectorOption {
   disabled?: boolean
   /** data-testid of the option button. */
   testId?: string
+  /** F7: a 14 px glyph before the name (a permission mode that asks less carries a warning shield: never colour alone). */
+  icon?: LucideIcon
+  /** F7: `data-tone` on the option (warning, danger), for a mode that asks less; the icon and the words say it too. */
+  tone?: 'warning' | 'danger'
 }
 export interface SelectorGroup {
   /** Group label (600 11/16 tertiary). Omit for options that sit outside any group. */
@@ -110,6 +115,14 @@ export function rovingTabStop(focused: number | null, initial: number, count: nu
 }
 
 /** The flat index that holds focus when the list opens without a search field: the chosen option, else the first enabled. */
+/**
+ * F7: a held Enter or Space never chooses. Holding Enter on a trigger opens the menu and moves focus to the chosen option, and
+ * the repeats would then click it (re-applying a permission mode ends a session's edit grant). True when the key must be eaten.
+ */
+export function isRepeatActivation(key: string, repeat: boolean): boolean {
+  return repeat && (key === 'Enter' || key === ' ')
+}
+
 export function initialOptionIndex(options: readonly SelectorOption[], value: string): number {
   const chosen = options.findIndex((o) => o.value === value && !o.disabled)
   return chosen >= 0 ? chosen : options.findIndex((o) => !o.disabled)

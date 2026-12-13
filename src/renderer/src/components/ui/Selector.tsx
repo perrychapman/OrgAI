@@ -8,7 +8,7 @@ import type { PopoverPlacement } from './Popover'
 import { SearchField } from './SearchField'
 import { useSettingsBar } from './SettingsBar'
 import { typeAheadIndex } from '../../lib/contextMenu'
-import { filterGroups, flattenGroups, initialOptionIndex, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, isRepeatActivation, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
 import type { SelectorTabContext } from './selectorNav'
 import type { SelectorFocus, SelectorGroup, SelectorOption } from './selectorNav'
 
@@ -96,6 +96,10 @@ export function SelectorMenu({
     return { in: 'option', index: refs.current.indexOf(active as HTMLButtonElement) }
   }
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
+    if (isRepeatActivation(e.key, e.repeat)) {
+      e.preventDefault()
+      return
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return
     const at = focusAt()
     if (at.in === 'search' && e.key === 'Enter') {
@@ -172,8 +176,14 @@ export function SelectorMenu({
                   onFocus={() => setFocused(idx)}
                   data-value={o.value}
                   data-testid={o.testId}
+                  data-tone={o.tone}
                   onClick={() => choose(o)}
                 >
+                  {o.icon && (
+                    <span className="ui-opt-icon" aria-hidden="true">
+                      <Icon icon={o.icon} size="sm" />
+                    </span>
+                  )}
                   <span className="ui-opt-t">
                     <span className="ui-opt-name">{o.label}</span>
                     {o.description && <span className="ui-opt-desc">{o.description}</span>}
@@ -223,8 +233,23 @@ export function Selector({
   disabled,
   emptyLabel,
   onOpenChange,
+  valueTestId,
+  note,
+  name,
+  title,
+  panelClassName,
   children
 }: {
+  /** F7: data-testid of the value text on the trigger (e2e reads the shown value). */
+  valueTestId?: string
+  /** F7: a short tertiary word after the value ("Changed"), part of the visible text. */
+  note?: string
+  /** F7: the trigger's accessible name when it must say more than "<label>: <value>" (the exact model id). */
+  name?: string
+  /** F7: the trigger's tooltip (default: the label on a compact trigger). */
+  title?: string
+  /** F7: an extra class on the menu panel (the model picker's taller panel). */
+  panelClassName?: string
   /** What this setting is ("Model"). The visible label (hidden on a compact trigger, which carries it in its name). */
   label: string
   /** The chosen option's value. */
@@ -272,22 +297,25 @@ export function Selector({
             </span>
           )}
           {!compact && <span className="ui-sel-label">{label}</span>}
-          <span className="ui-sel-value">{shown}</span>
+          <span className="ui-sel-value" data-testid={valueTestId}>
+            {shown}
+          </span>
+          {note && <span className="ui-sel-note">{note}</span>}
           <span className="ui-sel-chevron" aria-hidden="true">
             <Icon icon={ChevronDown} size="xs" />
           </span>
         </>
       }
       triggerClassName={selectorTriggerClass(compact)}
-      triggerLabel={selectorTriggerName(label, shown, compact)}
-      triggerTitle={compact ? label : undefined}
+      triggerLabel={name ?? selectorTriggerName(label, shown, compact)}
+      triggerTitle={title ?? (compact ? label : undefined)}
       triggerTestId={testId}
       triggerDisabled={disabled}
       label={label}
       role={slot ? 'dialog' : plain ? 'listbox' : 'group'}
       hasPopup={slot ? undefined : 'listbox'}
       placement={selectorPlacement(up, align)}
-      className="ui-pop"
+      className={panelClassName ? `ui-pop ${panelClassName}` : 'ui-pop'}
       panelStyle={style}
       testId={menuTestId}
       onOpenChange={onOpenChange}

@@ -1050,6 +1050,26 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   display: inline-flex;
   color: var(--text-tertiary);
 }
+/* F7: a short state word after the value ("Changed"), and the tone of a permission mode that asks less (icon and words too). */
+.ui-sel-note {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.ui-sel[data-tone='warning'] {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+.ui-sel[data-tone='danger'] {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.ui-sel[data-tone] .ui-sel-icon,
+.ui-sel[data-tone] .ui-sel-value,
+.ui-sel[data-tone] .ui-sel-note {
+  color: inherit;
+}
 .popover-wrap:has(> .ui-sel) {
   min-width: 0;
   max-width: 100%;

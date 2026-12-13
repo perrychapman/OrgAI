@@ -5,7 +5,7 @@ import { typeAheadIndex } from '../../lib/contextMenu'
 import { Selector, SelectorMenu, selectorPlacement, selectorTriggerClass, selectorTriggerName } from './Selector'
 import { SettingsBar, settingsBarClass } from './SettingsBar'
 import { Sentence, SentenceButton, sentenceButtonClass, sentenceButtonName } from './SentenceButton'
-import { filterGroups, flattenGroups, initialOptionIndex, labelFor, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
+import { filterGroups, flattenGroups, initialOptionIndex, isRepeatActivation, labelFor, rovingTabStop, selectorKeyAction, triggerValue, typeAheadLabels } from './selectorNav'
 import type { SelectorGroup } from './selectorNav'
 
 const groups: SelectorGroup[] = [
@@ -289,5 +289,31 @@ describe('SentenceButton', () => {
     const html = renderToStaticMarkup(<Sentence label="Schedule">Every day</Sentence>)
     expect(html).toContain('class="ui-sent"')
     expect(html).toContain('aria-label="Schedule"')
+  })
+})
+
+describe('Selector: F7 additions', () => {
+  it('a held Enter or Space never chooses (key repeat is eaten); a fresh press is left to the button', () => {
+    expect(isRepeatActivation('Enter', true)).toBe(true)
+    expect(isRepeatActivation(' ', true)).toBe(true)
+    expect(isRepeatActivation('Enter', false)).toBe(false)
+    expect(isRepeatActivation('ArrowDown', true)).toBe(false)
+  })
+  it('the trigger can carry a value test id, a state word, its own name and title, and the panel an extra class', () => {
+    const html = renderToStaticMarkup(
+      <Selector label="Model" value="opus" groups={groups} onChange={() => undefined} valueTestId="sel-current" note="Changed" name="Conversation model: Opus (opus)" title="opus via Anthropic" panelClassName="tall" />
+    )
+    expect(html).toContain('<span class="ui-sel-value" data-testid="sel-current">Opus</span>')
+    expect(html).toContain('<span class="ui-sel-note">Changed</span>')
+    expect(html).toContain('aria-label="Conversation model: Opus (opus)"')
+    expect(html).toContain('title="opus via Anthropic"')
+  })
+  it('an option can lead with an icon and carry a tone; the icon is hidden from the name', () => {
+    const html = renderToStaticMarkup(
+      <SelectorMenu label="Permissions" groups={[{ options: [{ value: 'acceptEdits', label: 'Edit freely', icon: Cpu, tone: 'warning' }, { value: 'default', label: 'Ask' }] }]} value="default" onChoose={() => undefined} onClose={() => undefined} />
+    )
+    expect(html).toContain('data-tone="warning"')
+    expect(html).toContain('<span class="ui-opt-icon" aria-hidden="true">')
+    expect((html.match(/ui-opt-icon/g) ?? []).length).toBe(1)
   })
 })
