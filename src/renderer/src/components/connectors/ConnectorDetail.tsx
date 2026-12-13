@@ -6,7 +6,7 @@ import { mcpServersForRole } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
 import { Chip } from '../ui/Chip'
 import { Disclosure } from '../ui/Disclosure'
-import { CATEGORY_LABELS, stateChip, tileAction } from '../../lib/connectors'
+import { CATEGORY_LABELS, hasSignInVariant, noteForUser, stateChip, tileAction } from '../../lib/connectors'
 import { savedFailureWords } from '../../lib/connectorFlow'
 import { toolCapabilities, variantOf } from './toolCapabilities'
 
@@ -75,7 +75,9 @@ export function ConnectorDetail({ info }: { info: ConnectorInfo }): ReactElement
     return out
   }, [projects, libraryId])
 
-  // The service's notes are not repeated here: the connect dialog already lists them under the access choices.
+  // Before it is connected the connect dialog lists the service's notes with the access choices; once connected it
+  // does not, so they show here then (only the notes a user can act on for a service with a sign-in).
+  const notes = info.state !== 'connected' ? [] : hasSignInVariant(def) ? noteForUser(def.notes, def.name, { strict: true }) : (def.notes ?? [])
   const failureText = savedFailureWords(info.library?.auth, def.name) ?? info.library?.auth.error
   const scope = info.state === 'available' ? 'Not added' : caps.projects.length === 0 ? 'Added, no project uses it yet' : `Used in ${caps.projects.length} ${caps.projects.length === 1 ? 'project' : 'projects'}`
   const note =
@@ -105,6 +107,7 @@ export function ConnectorDetail({ info }: { info: ConnectorInfo }): ReactElement
               {info.state === 'available' ? 'Starts as' : 'Set up as'} "{variant.label}". {def.variants.length - 1} other {def.variants.length === 2 ? 'option' : 'options'} under {action.label}.
             </p>
           )}
+          <FactList title="Good to know" items={notes} testId="connector-detail-notes" />
           {info.state !== 'available' && <FactChips title="Projects that use it" chips={caps.projects} empty="None yet" />}
           {info.state !== 'available' && <FactChips title="Roles that use it" chips={roles} empty="None yet" />}
         </div>

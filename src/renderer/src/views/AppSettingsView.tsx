@@ -216,6 +216,8 @@ export default function AppSettingsView(): ReactElement {
     pendingKeys.current = new Set()
     if (timer.current) clearTimeout(timer.current)
     timer.current = null
+    // Show the change at once, so an edit made while this save runs builds on it rather than on the old value.
+    setInfo({ ...base, ...p, dataDir: info.dataDir, appVersion: info.appVersion })
     try {
       const result = await useAppStore.getState().trackSave(() => window.orgai.settings.set({ ...base, ...p }))
       if (!pending.current) setInfo(result)

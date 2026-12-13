@@ -199,9 +199,10 @@ export function AppGeneralPane({
   const [modelsOpen, setModelsOpen] = useState(false)
   const [providerError, setProviderError] = useState<string | null>(null)
   const [said, setSaid] = useState('')
-  // A default set elsewhere (a provider card, another window) makes an earlier refusal here stale.
+  // A default set elsewhere (a provider card here, or another window through the settings watcher) makes an earlier
+  // refusal here stale.
   const defaultChanges = useAppStore((s) => s.defaultConnectionChanges)
-  useEffect(() => setProviderError(null), [defaultChanges])
+  useEffect(() => setProviderError(null), [defaultChanges, chosen, stored])
   useEffect(() => {
     void loadConnections()
     void loadDefaultConnection()
