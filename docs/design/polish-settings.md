@@ -1,5 +1,7 @@
 # Settings polish pass
 
+> Screen note (app redesign, built 2026-12): App settings and Project settings sit in one settings frame (seven App panes, six project panes, search, a Saved note). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/F8.md` say what is built; the behaviour rules here still hold.
+
 Lead: ui-engineer (settings), 2026-11-24, base dev. Scope: every App and Project settings pane and the dialogs they
 open, in the built app on the mock adapter with a throwaway data dir seeded with worst-case data. Screenshots are
 gitignored (`e2e/shots/pol-*.png`, `srch-*`, `prov-*`, `mcp-*`, `upd-*`, `tour-*`, `open-*`); their names are given

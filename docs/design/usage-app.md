@@ -1,5 +1,7 @@
 # Usage page (app-wide): UI spec
 
+> Screen note (app redesign, built 2026-12): the Usage page was rebuilt on the chart kit (periods Today, Week, Month, Last month; Export as one menu). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P2.md` say what is built; the behaviour rules here still hold.
+
 Status: spec, 2026-11-07. Author: Product Designer. Builder: UI Lead. Contract: Runtime Lead (`runs:usageOverview`, `runs:usageOverviewCsv`; names may shift, section 14 lists what this spec needs from it).
 
 Inputs read: CLAUDE.md (Cost and usage, Dashboard, Renderer notes), `UsageTrends.tsx`, `lib/cost.ts` (re-export of `shared/view/cost.ts`), `outputs/token-efficiency-research.md`, `package.json` (no chart library is installed), `styles/tokens.css`.

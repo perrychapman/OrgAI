@@ -1,5 +1,7 @@
 # Dashboard, pass 2 (GitHub issue #36)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Supersedes `dashboard.md` sections 2-5, 7-9 for the home page. `dashboard.md` section 1 (naming), 6 (start paths: New
 project dialog, first launch radio group and inline form) and the delete / forget confirms of 5.1 stay as written.
 

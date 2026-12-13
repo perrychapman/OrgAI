@@ -1,5 +1,7 @@
 # Run header: implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Boards: Run, RunLight, Scale, Engagement. Code: `RunTabs`, `RunMeta`, `RunActions`, `FinishedList`, `DoneGroupNode`,
 `styles/run-tabs.css` (strip, tabs, actions) and `styles/run-header.css` (chips, fold menu, finished list).
 

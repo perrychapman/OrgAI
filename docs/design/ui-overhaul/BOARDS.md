@@ -1,5 +1,7 @@
 # Boards
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Generated from `project/canvas.json`. One `.dc.html` file per board.
 
 ## OrgAI redesign: core screens

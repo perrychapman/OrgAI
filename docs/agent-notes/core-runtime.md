@@ -1075,8 +1075,7 @@ is unverified.
   applied, a card's accept-edits grant, the retry's mode and effort) and the "F5 A2: a live root effort change never
   reaches a report ..." test; `runManager.effortChoice.test.ts` "a typed refusal ..." (both). Live Claude is unverified.
 - **Open.** Review L3 (pre-existing pattern shared with switchModel): an effort saved on an ended run while its
-  continuation is being created can miss that continuation. CLAUDE.md "UI overhaul runtime" still says 22 channels (not
-  edited by this change). A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live
+  continuation is being created can miss that continuation. CLAUDE.md "UI overhaul runtime" said 22 channels; C3 corrected it to 29. A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live
   (pre-existing for runs:start).
 
 ## App redesign F5 A3 and A5: draft spend and the caps (2026-12-11, issue #83)
@@ -1257,7 +1256,7 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
 - **Rule of the section:** every figure comes from recorded data; no basis is `null` / basis 'none', never 0. A run's cost
   is known only when `usage.costSource` is `provider` or `computed` (`estimate.ts knownRunCostUsd`). Tests: `estimate.test.ts`,
   `projectSpend.test.ts`, `schedules/scheduleCost.test.ts`.
-- **Desktop-only channels** (`overhaulIpc.ts`): 23 `OVERHAUL_IPC` channels (22 here plus the app redesign's `runs:setEffort`, 2026-12-11), app-window check on every handler, classified in
+- **Desktop-only channels** (`overhaulIpc.ts`): 29 `OVERHAUL_IPC` channels (22 here, the app redesign's `runs:setEffort` 2026-12-11 and the six of F5 A3 to A7: `drafts:schedule`, `drafts:todos`, `drafts:cancel`, `todos:suggestions`, `todos:acceptSuggestion`, `todos:dismissSuggestion`; counted in `src/shared/types.ts` `OVERHAUL_IPC`), app-window check on every handler, classified in
   `DESKTOP_CHANNEL_MUTATES` (`ipc.ts`). A channel missing from the map, or registered through the wrong helper, fails
   `overhaulIpc.test.ts`. None is on the dispatcher, so socket / CLI / agents cannot reach them.
 - **Holds** (`runHold.ts`, `runHold.test.ts`): six kinds; `actions` recomputed on each read; the `provider` hold's reason

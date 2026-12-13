@@ -83,7 +83,7 @@ On the board the steps advance every 750 ms (`../source/p-sched.mjs:75-77`). In 
 
 ### Created notice (state `created`)
 
-`<div class="og-notice og-arrive">`: success status "Scheduled", then "**Monday support summary** · first run Mon 15 Dec at 09:00", right ghost small "Undo". The new table row is first, with the tag "New" (`.og-chip.is-accent`) and `.og-newrow` (green wash, arrives). On the board the notice and the row clear after 6 s.
+`<div class="og-notice og-arrive">`: success status "Scheduled", then "**Monday support summary** · first run Mon 15 Dec at 09:00", right ghost small "Undo". The new table row is first, with the tag "New" (`.og-chip.is-accent`) and `.og-newrow` (green wash, arrives). On the board the notice and the row clear after 6 s. (as built: the notice and Undo last 10 s, `UNDO_MS` in `lib/scheduleDraft.ts`, `impl/P5.md`.)
 
 ### Table card (`c8`)
 
@@ -258,5 +258,5 @@ Not verified:
 
 - Whether Chat (ask) runs can load library MCP servers and skills at all today without a project; the code read shows run-only MCP installs for Chat but no run-start parameter for them. Read from types only, not run.
 - Whether `schedules.runNow` has a key-repeat guard in the renderer. `ScheduleRow.tsx` uses a plain `Button` `onClick`; none was found. Add one (the action spends).
-- The board's step timing, 6 s created-notice timeout and the Undo window are demo values.
+- The board's step timing, 6 s created-notice timeout and the Undo window are demo values. (as built: 10 s.)
 - Nothing here was built or run; screenshots were read, code was read, no test was run.

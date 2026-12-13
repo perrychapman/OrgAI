@@ -1,5 +1,7 @@
 # To-dos
 
+> Screen note (app redesign, built 2026-12): the To-dos page was rebuilt (ask box with Break it down, Drafted for you, Open, Done, Suggested by the team). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P6.md` say what is built; the behaviour rules here still hold.
+
 Status: the shared contract, the pure helpers, the main-process side, the renderer, the adapter prompt flag and the
 mock marker are built (see "Adapters (as built)").
 

@@ -5,6 +5,8 @@ assistant adds an item when the user asks, for example "mark that for later". Th
 starts a session from an item. Spec and behaviour rules: `docs/design/todos.md`. Each fact below says how it was
 checked. "Unverified" means no test or run confirmed it.
 
+History: the page was rebuilt by P6 (`docs/design/app-design-system/impl/P6.md`): a context sentence ("2 open · 3 done this week · 2 suggested by the team"), an ask box (Enter adds one free to-do, Ctrl+Enter or Break it down drafts through `drafts.todos` and may cost money, said before the press), cards Drafted for you / Open / Done / Suggested by the team / Ask in a conversation. The old head, flat list and "Done (N)" disclosure (`todo-done-toggle`) are gone. A draft lives in `store/todosStore.ts` per scope; one draft per scope in flight; a refusal shows main's sentence and adds nothing. Checked: e2e `todos`, `todos-edge`, unit `todoBoard.test.ts`, `todosStore.test.ts`. Open: which rows get "Open conversation" versus "Start session" is an owner question; dismissing a suggestion has no Undo (walk M7); live models choosing `propose` over `add` is unverified.
+
 ## Contract
 
 - `src/shared/types.ts` section "To-dos" (end of file) and `src/shared/todos.ts` (pure helpers). Unit-tested in

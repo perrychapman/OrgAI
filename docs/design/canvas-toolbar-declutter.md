@@ -1,5 +1,7 @@
 # Canvas toolbar declutter (live run view)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Owner, 2026-11-24: "top toolbar on a run in the canvas is also very cluttered. need to find some ways to remove that clutter".
 This is the design that came out of looking at it, what was built, and what is left for the owner. Renderer only: no
 shared contract, main-process, adapter or dependency change.

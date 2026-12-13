@@ -166,7 +166,7 @@ Board drawer: `.og-chip` "Org chart ▾", `.og-zoomgrp` (− / 100% / +), Fit, F
 | Element | Classes | Shows | States | Behaviour |
 | --- | --- | --- | --- | --- |
 | Stage | `.og-stage` > `.og-pan` | React Flow viewport (the board's `og-pan` transform stands in for it) | `is-panning` cursor grabbing | Pan, zoom, select: section 4. |
-| Agent card (up to about eight agents) | `.og-node` (184 px) | `.og-avatar` initials in the role hue; name (600); model (`og-row-meta`, friendly name); `.og-status` word; activity line `.og-node-act` (bare `.og-ico`, tool name `b`, target); running bar `.og-pulse`; foot: tokens ("8.1k tok") and time ("2m 48s") in mono | `is-working` (working ring, `--working` line, pulse on); `is-needs` (amber border, "Needs you", "Asked: npm install …"); `is-selected` (accent border); idle (no ring); done ("Finished", "Last: Bash npm test") | Click selects, double-click opens the one-agent view. Activity line rules: SPEC 6a. |
+| Agent card (up to about eight agents) | `.og-node` (184 px; as built 240 px, `impl/P12.md`) | `.og-avatar` initials in the role hue; name (600); model (`og-row-meta`, friendly name); `.og-status` word; activity line `.og-node-act` (bare `.og-ico`, tool name `b`, target); running bar `.og-pulse`; foot: tokens ("8.1k tok") and time ("2m 48s") in mono | `is-working` (working ring, `--working` line, pulse on); `is-needs` (amber border, "Needs you", "Asked: npm install …"); `is-selected` (accent border); idle (no ring); done ("Finished", "Last: Bash npm test") | Click selects, double-click opens the one-agent view. Activity line rules: SPEC 6a. |
 | Reporting line | `.og-tier` connectors, `.og-vflow` dot | Parent to child | working: `--working` with a moving dot; done and idle: `--border-strong` | Draws when the agent appears (N3). |
 | Volume: lead agent | `.og-vnode.is-root` (200 px) | Orchestrator, status dot, "Watching 4 leads" / "Planning the rename" / "Finished · merged to main" | `is-working`, `is-done` | |
 | Volume: lead | `.og-vcol` > `.og-vnode` (154 px) | name, dot, tally "2 of 5 working" / "5 of 5 finished" / "1 waiting on you" / "Planning its part" / "Wrapping up" | `is-working`, `is-needs` (amber, also when one report needs you), `is-done`; column `is-live` carries the line dot | See N5. |
@@ -374,7 +374,7 @@ the re-fit flag (N2) and the stream merge (N9).
 - [ ] Every interaction in section 4 works with mouse and keyboard; the six menu handlers still answer.
 - [ ] Pan and zoom match today's React Flow settings; Fit never exceeds 100%; agents do not drag.
 - [ ] After a user pan or zoom, a new agent does not move the view; Fit fits and re-arms automatic fitting (if N2 is approved).
-- [ ] The side panel drags between 360 and 720 px, starts at 448, resets on double-click, and is hidden under 1100 px.
+- [ ] The side panel drags between 360 and 720 px, starts at 448, resets on double-click, and is hidden under 1100 px. (as built: it stays a rail under 900 px with no saved choice, not hidden at 1100 px; open decision 11.1, `impl/P12.md`.)
 - [ ] Dock states open / hidden / rail behave as today; only the user's Hide hides the message box; drafts and the model switch survive every state.
 - [ ] Model switch confirmation rules hold (interrupt once, handoff confirm, next message when ended, never sends).
 - [ ] Every cue traces to a run event; reduced motion and Pause motion show end states.

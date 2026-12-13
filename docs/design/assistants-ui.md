@@ -1,5 +1,7 @@
 # Assistants (renderer): spec and notes
 
+> Screen note (app redesign, built 2026-12): Chat and the Tools and Skills helpers are one screen each (greeting, start box with Model, Effort and Permissions, Recent chats, the conversation in place). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P4.md` say what is built; the behaviour rules here still hold.
+
 Status: spec for the renderer side of the "Assistants" feature. Inputs: `ux-review-adhoc-runs.md` (F1 to F7 and its
 Recommendation), `quick-runs.md` (decisions), the contract in `src/shared/types.ts` ("Assistants" sections, merged at
 977f2eb). The decisions below are settled; this file records how the renderer realises them, the store API, the test

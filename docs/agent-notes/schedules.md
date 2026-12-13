@@ -51,6 +51,8 @@ confirmed it.
 
 ## Renderer
 
+History: the page described here (a row card per schedule with its own switch, a History disclosure under each row, a week strip) was replaced by P5 (`docs/design/app-design-system/impl/P5.md`): the TopBar and a context sentence, an ask box ("Describe a schedule", "Runs as", Draft schedule), one transient card (progress, "Drafted for you", or "Scheduled" with Undo for 10 s, `UNDO_MS` in `lib/scheduleDraft.ts`), a table card beside a detail card, and a library pop-up. `ScheduleRow.tsx`, `WeekStrip.tsx` and the schedule colours (`SCHEDULE_COLOURS`, `--chart-s6`) are deleted; every figure reads through `@shared/view/costFormat`. Checked: e2e `schedules`, unit `scheduleDraft.test.ts`; the progress card was not seen in the app (the mock answers at once). The rules below about what a schedule does still hold.
+
 - App view `'schedules'` (`views/SchedulesView.tsx`, `components/schedules/*`, view-model `src/shared/view/schedules.ts`),
   sidebar entry, View > Schedules (`show-schedules`), atlas surface `schedules`. Editor presets map to
   `ScheduleTiming`; a Chat target offers only the Chat permission modes; widening a mode asks with schedule wording.
@@ -76,7 +78,7 @@ confirmed it.
 - Cost and history reads (desktop only, `OVERHAUL_IPC`): `runInsights.scheduleCosts()` returns the per-schedule cost (the
   median of the newest 7 history entries that have a cost; none known = `null`, never $0) and a weekly total from the
   scheduler's own timing maths (`shared/schedule.ts compileScheduleTiming`); `runInsights.scheduleHistory(id)` reads the
-  history without clearing `unread`. Tests: `schedules/scheduleCost.test.ts`. The Schedules page (rows and detail) and the
+  history without clearing `unread`. Tests: `schedules/scheduleCost.test.ts`. The Schedules page (table and detail cards, P5) and the
   project Home read them; loading and failure read "Weekly cost…" / "Weekly cost unavailable", unknown stays unknown.
 - A scheduled run is a run start of a stored project, so the daily and monthly caps (`runtime/spendGuard.ts`) apply to it
   like any other start (checked by `spendGuard.test.ts`; a schedule firing under a reached cap is not driven end to end).

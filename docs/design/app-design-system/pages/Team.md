@@ -46,7 +46,7 @@ Regions, top to bottom:
 
 Scrolling: the canvas pans and zooms itself, the dock body scrolls on its own, the Team assistant bar and notice row never scroll (SPEC section 2: "each of the three regions scrolls on its own"). The tray no longer scrolls (the old tray scrolled at up to 46% of the column; the slim bar has `max-height: none`, `orgai.css:712`).
 
-Breakpoints: under 1100 px `.og-live` becomes one column (`orgai.css:275`) and the dock sits under the canvas; under 760 px the whole page scrolls as one and controls grow to 44 px. Under 800 px the context-row buttons keep only their icons (SPEC 6e; the current `TeamHeader` already has a `compact` mode, `TeamHeader.tsx:46-64`). "Hide panel" keeps today's rule: only the user's own Hide hides the panel (`components/layout/SidePanel.tsx:80`).
+Breakpoints: under 1100 px `.og-live` becomes one column (`orgai.css:275`) and the dock sits under the canvas; under 760 px the whole page scrolls as one and controls grow to 44 px. Under 800 px the context-row buttons keep only their icons (SPEC 6e; the current `TeamHeader` already has a `compact` mode, `TeamHeader.tsx:46-64`). (as built: the dock sits beside the chart down to 761 px, at most 360 px wide between 761 and 1100 px, and under the chart only at 760 px and below; the context-row buttons keep only icons under 1000 px of row width, not 800; the dock is resizable from 360 to 720 px, 448 by default, `impl/P10.md`.) "Hide panel" keeps today's rule: only the user's own Hide hides the panel (`components/layout/SidePanel.tsx:80`).
 
 ## 3. Elements
 

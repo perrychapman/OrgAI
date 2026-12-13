@@ -1,5 +1,7 @@
 # Dashboard
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 > Superseded by `dashboard-2.md` for sections 2-5 (and 7-9: keyboard, announcements, visual identity). Section 1
 > (naming), section 6 (start paths: New project dialog, first launch) and the delete / forget confirms still hold.
 
