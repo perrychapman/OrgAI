@@ -67,6 +67,7 @@ import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProf
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
 import { WorktreeIntegrator } from './integration'
+import { orphanedAgentCopy } from './worktreeGuard'
 import { StaffingBook } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
@@ -545,6 +546,10 @@ class CodexSession implements RuntimeSession {
   private nativeTag = new Map<string, { strike: number }>()
   /** Delegation gate: reports held back for 'wait' (parked) or 'correct' (still working), by agent id. */
   private heldReports = new Map<string, { result: string | undefined; waiting: boolean }>()
+  /** The folder each report's thread was started in (its own worktree, its isolated parent's, or the project folder). */
+  private agentCwd = new Map<string, string>()
+  /** Reports already told, in their running turn, that their tool calls are refused (integrator.toolRefusal): once each. */
+  private refusalSteered = new Set<string>()
   private restarting = false
   private pendingMcpPrefixes: string[] = []
   private reportChangeWaiters = new Map<string, Set<(reason: 'changed' | 'interrupted') => void>>()
@@ -610,7 +615,15 @@ class CodexSession implements RuntimeSession {
         a.worktree = info
         this.upsert(a)
       },
-      notify: (text) => this.notifyOrchestrator(text)
+      // After the session ended (a lead merged at session end) there is no turn to start: the run log keeps the notice.
+      notify: (text) => (this.ended ? this.log('info', text) : this.notifyOrchestrator(text)),
+      // A report whose turn ended with work of its own still going is not finished (integration.ts top comment).
+      busyWith: (id) => this.busyWith(id),
+      // deliverTo refuses a report whose copy is merged, removed or being merged, so this never restarts work there.
+      tellAgent: (id, text) => {
+        if (this.ending) return
+        this.deliverTo(id, text).catch((e: Error) => this.log('warn', `Could not tell ${this.agents.get(id)?.handle ?? id} about its report's branch: ${e.message}`))
+      }
     })
     const live = (): number => [...this.agents.values()].filter((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
     // The plan tools count free agent slots from ctx.liveReports; only this adapter knows its live threads, bridged ones included.
@@ -753,6 +766,7 @@ class CodexSession implements RuntimeSession {
         this.tellParentStopped(a)
         this.recheckParent(a)
       }
+      this.recheckLead(a.parentId)
     }
     this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
     return true
@@ -1170,9 +1184,89 @@ class CodexSession implements RuntimeSession {
     const tail = next.catch(() => undefined)
     this.queues.set(threadId, tail)
     void tail.then(() => {
-      if (this.queues.get(threadId) === tail) this.queues.delete(threadId)
+      if (this.queues.get(threadId) !== tail) return
+      this.queues.delete(threadId)
+      // A delivery to a report ended (its turn started, or it failed): busyWith counted it, so a waiting lead is looked at again.
+      this.recheckLead(this.agentOf(threadId))
     })
     return next
+  }
+
+  /**
+   * IntegratorHost.busyWith: what a report still has going, or null. Its live reports (isolated or not, bridged ones too),
+   * a turn of its own running, a message being delivered to it (its thread's queue), a report held for it until the user's
+   * next message, or its own report held by the delegation check. Each of these ends on its own (a report ends, a turn
+   * completes, a delivery settles, the session ends) and recheckLead is called then. The root is never asked; once the
+   * session has ended nothing is pending any more.
+   */
+  private busyWith(agentId: string): string | null {
+    if (agentId === ROOT_AGENT_ID || this.ended) return null
+    const parts: string[] = []
+    let reports = 0
+    for (const a of this.agents.values()) if (a.parentId === agentId && a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error') reports++
+    for (const b of this.bridgedLive.values()) if (b.parentId === agentId) reports++
+    if (reports) parts.push(`${reports} report${reports === 1 ? '' : 's'} still running`)
+    const threadId = this.agentThread.get(agentId)
+    if (threadId && this.activeTurn.has(threadId)) parts.push('a turn of its own running')
+    else if (threadId && this.queues.has(threadId)) parts.push('a message being delivered to it')
+    const held = this.heldBridged.filter((h) => h.parentId === agentId).length
+    if (held) parts.push(`${held} report${held === 1 ? '' : 's'} held for it until the user's next message`)
+    if (this.heldReports.has(agentId)) parts.push('its report held by the delegation check')
+    return parts.length ? parts.join(', ') : null
+  }
+
+  /** Something busyWith counted for `agentId` ended: a report of it waiting in 'waiting-children' that is now finished merges. */
+  private recheckLead(agentId: string | null | undefined): void {
+    if (!agentId || agentId === ROOT_AGENT_ID || !this.integrator.worktreeOf(agentId)) return
+    this.integrator.recheck(agentId).catch((e: Error) => this.log('warn', `Could not integrate ${this.agents.get(agentId)?.handle ?? agentId}: ${e?.message ?? String(e)}`))
+  }
+
+  /** A report starts a new turn (integration.ts agentResumed): never the root, never an untracked agent. */
+  private noteResumed(agentId: string | undefined): void {
+    if (!agentId || agentId === ROOT_AGENT_ID || !this.integrator.worktreeOf(agentId)) return
+    this.integrator.agentResumed(agentId)
+  }
+
+  /** The folder a report works in: its own worktree, else the folder its thread was started in, else the project folder. */
+  private cwdOf(agentId: string): string {
+    return this.integrator.worktreeOf(agentId)?.path ?? this.agentCwd.get(agentId) ?? this.ctx.project.path
+  }
+
+  /**
+   * The containment gate (integration.ts toolRefusal) for a report's command, file change, extra-permissions request or
+   * tool call: the refusal text when its copy is merged, removed or being merged, or its folder is an agent copy that is no
+   * longer a git worktree; null otherwise. Never for the root. The integrator tells the orchestrator (and the parent) once;
+   * here the agent gets one harness row and, once, the text steered into its running turn (an approval answer carries no
+   * text), without ever starting a new turn.
+   */
+  private toolRefused(agentId: string, threadId: string, cwd?: string): string | null {
+    if (agentId === ROOT_AGENT_ID) return null
+    // The folder the request names (a command's cwd) and the folder the agent works in: either one orphaned refuses.
+    const own = this.cwdOf(agentId)
+    const named = cwd && isAbsolute(cwd) && cwd !== own ? cwd : undefined
+    const text = this.integrator.toolRefusal(agentId, own) ?? (named ? this.integrator.toolRefusal(agentId, named) : null)
+    if (!text) return null
+    if (this.refusalSteered.has(agentId)) return text
+    this.refusalSteered.add(agentId)
+    this.transcript(agentId, { kind: 'system', text }, { source: 'harness' })
+    const turnId = this.activeTurn.get(threadId)
+    if (turnId && this.server) {
+      this.server.request(METHOD.turnSteer, { threadId, input: userInput(text), expectedTurnId: turnId }).catch((e: Error) => this.log('info', `Could not tell ${this.agents.get(agentId)?.handle ?? agentId} its tool calls are refused: ${e?.message ?? String(e)}`))
+    }
+    return text
+  }
+
+  /**
+   * Why a message must not reach this report, or null: its tracked copy is being merged or is gone, or its folder is an agent
+   * copy that is no longer a git worktree. A new turn there would run against another checkout (git walks up).
+   */
+  private copyGone(agentId: string): string | null {
+    if (agentId === ROOT_AGENT_ID) return null
+    const wt = this.integrator.worktreeOf(agentId)
+    if (wt && (wt.status === 'merging' || wt.status === 'review')) return `its branch ${wt.branch} is being merged`
+    if (wt && (wt.status === 'merged' || wt.status === 'empty' || wt.status === 'removed')) return `its copy (branch ${wt.branch}) was already ${wt.status === 'merged' ? 'merged and ' : ''}removed`
+    const orphan = orphanedAgentCopy(this.cwdOf(agentId))
+    return orphan ? `its working folder ${orphan} is no longer a git worktree` : null
   }
 
   /** Steer the running turn of a thread, or start a new one. */
@@ -1224,6 +1318,8 @@ class CodexSession implements RuntimeSession {
       if (pending && target) this.settlePolicy(threadId, target, sentMode)
       const id = parseTurnId(res)
       if (id && !this.completedTurns.has(id)) this.activeTurn.set(threadId, id)
+      // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
+      this.noteResumed(this.agentOf(threadId))
     })
   }
 
@@ -1582,6 +1678,8 @@ class CodexSession implements RuntimeSession {
     this.server?.close()
     if (this.toolGateway) void this.toolGateway.then(gateway => gateway.close(), () => {})
     this.closeSignal()
+    // Nothing is pending any more (busyWith answers null once ended): a lead left waiting on its own work is looked at again.
+    for (const a of this.agents.values()) if (this.integrator.worktreeOf(a.id)?.status === 'waiting-children') this.recheckLead(a.id)
   }
 
   private async run(): Promise<void> {
@@ -1756,6 +1854,8 @@ class CodexSession implements RuntimeSession {
         }
         return
       case 'turnStarted':
+        // Before any approval of this turn is decided (its requests come after this notification).
+        this.noteResumed(agentId)
         if (agent && (agent.state === 'idle' || agent.state === 'done')) {
           this.setState(agentId, 'thinking', 'Thinking…')
           if (agentId === ROOT_AGENT_ID) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
@@ -1887,6 +1987,8 @@ class CodexSession implements RuntimeSession {
     const text = reportMessage(agent, { status: 'failed', result, error: 'it used Codex\'s built-in multi-agent tools, which are not available in OrgAI' })
     this.deliverTo(agent.parentId ?? ROOT_AGENT_ID, text).catch((e) => this.log('warn', `Could not report the failure of ${agent.handle ?? agent.id}: ${(e as Error).message}`))
     this.recheckParent(agent)
+    // After the hand-off was queued: a waiting lead that gets it is busy with that delivery, one that does not merges now.
+    this.recheckLead(agent.parentId)
   }
 
   private noteArchitectureEdit(agentId: string, itemId: string): void {
@@ -1979,11 +2081,14 @@ class CodexSession implements RuntimeSession {
     if (u.status === 'interrupted') {
       if (stoppedByUser) this.tellParentStopped(child)
       this.recheckParent(child)
+      this.recheckLead(child.parentId)
       return
     }
     const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message === undefined ? undefined : this.redact(u.error.message) } : { status: 'completed', result: u.result })
     this.deliverTo(child.parentId ?? ROOT_AGENT_ID, text).catch((e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`))
     this.recheckParent(child)
+    // After the hand-off was queued (busyWith counts it), so a waiting lead is never merged ahead of its child's report.
+    this.recheckLead(child.parentId)
   }
 
   /** A child's completed turn, asked of the delegation gate (spec 5.5): wait, correct, or hand the report over. */
@@ -2030,6 +2135,7 @@ class CodexSession implements RuntimeSession {
       (e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`)
     )
     this.recheckParent(child)
+    this.recheckLead(parentId)
   }
 
   /** A child reached a terminal state: a waiting parent with no running child left is evaluated again with its held report. */
@@ -2065,6 +2171,16 @@ class CodexSession implements RuntimeSession {
     const threadId = this.agentThread.get(agentId)
     const target = this.agents.get(agentId)
     if (!threadId || !target) return Promise.reject(new Error(`${agentId} has no thread`))
+    // The report runs again: a lead waiting in 'waiting-children' (or whose merge has not reached git yet) is active again
+    // before this message can start its turn. A copy already merged, removed or being merged is never woken: a new turn
+    // there would run against another checkout.
+    this.noteResumed(agentId)
+    const gone = this.copyGone(agentId)
+    if (gone) {
+      const who = target.handle ?? target.name ?? agentId
+      this.log('warn', `Did not deliver a message to ${who}: ${gone}.`)
+      return Promise.reject(new Error(`${who} cannot take messages any more: ${gone}`))
+    }
     if (opts.transcript !== false) this.transcript(agentId, { kind: 'system', text }, opts.agentMessage ? undefined : { source: 'harness' })
     const held = this.heldReports.get(agentId)
     if (held && !opts.correction) {
@@ -2124,6 +2240,9 @@ class CodexSession implements RuntimeSession {
     if (!call) return toolResponse('Malformed tool call.', false)
     const agentId = await this.agentForRequest(call.threadId)
     if (agentId === undefined) return toolResponse("This thread is not part of this run's org chart.", false)
+    // Containment first (spawn_report and message tools included): a report whose copy is gone does nothing more.
+    const refused = this.toolRefused(agentId, call.threadId)
+    if (refused) return toolResponse(refused, false)
     const role = this.net.roleOf(agentId) ?? this.root
     const networkTool = canonicalNetworkTool(call.tool)
     if (networkTool) {
@@ -2307,6 +2426,9 @@ class CodexSession implements RuntimeSession {
     if (!req) return { decision: 'decline' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
+    // Containment first: a report whose copy is merged, removed or being merged, or whose folder is no longer a git
+    // worktree, is declined (git would walk up to another checkout). The root is never refused here.
+    if (this.toolRefused(agentId, req.threadId, typeof req.cwd === 'string' ? req.cwd : undefined)) return { decision: 'decline' }
     // Self-control gate first (cli-spec 3.4(1)): declined without a card before the policy, reference checks and rules.
     // A missing or relative approval cwd: the agent's worktree (else the project), a relative one resolved against it.
     const baseCwd = this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path
@@ -2418,6 +2540,8 @@ class CodexSession implements RuntimeSession {
     if (!req) return { decision: 'decline' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
+    // Containment first (see onCommandApproval).
+    if (this.toolRefused(agentId, req.threadId)) return { decision: 'decline' }
     const item = this.mapper.item(req.itemId)
     const changes = item ? fileChanges(item) : []
     // Every path the change writes: each source path and each move destination (`kind.move_path`, review H1). Every
@@ -2495,6 +2619,8 @@ class CodexSession implements RuntimeSession {
     if (!req) return { permissions: {}, scope: 'turn' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { permissions: {}, scope: 'turn' }
+    // Containment first (see onCommandApproval).
+    if (this.toolRefused(agentId, req.threadId)) return { permissions: {}, scope: 'turn' }
     const policy = this.threads.get(req.threadId)?.policy
     if (policy?.denyApprovals) return { permissions: {}, scope: 'turn' }
     // Self-control gate (cli-spec 3.4(1)): a requested folder at, under or above OrgAI's control files (the data dir,
@@ -2719,6 +2845,7 @@ class CodexSession implements RuntimeSession {
     this.deliverTo(parentId, text).catch((e) => this.log('warn', `Could not deliver the report of ${r.handle}: ${(e as Error).message}`))
     const parent = this.agents.get(parentId)
     if (parent && this.heldReports.get(parentId)?.waiting) this.recheckParent({ ...parent, id: r.agentId, parentId } as AgentInstance)
+    this.recheckLead(parentId)
   }
 
   /** A report's turn ended with any outcome: free its network slot and tell the staffing book whether it failed (not an interrupt). */
@@ -2809,6 +2936,7 @@ class CodexSession implements RuntimeSession {
       cwd = parentWt.path // a non-writing or non-isolated report works in its isolated parent's checkout
     }
     this.integrator.noteBrief(req.id, req.description ?? req.brief.slice(0, 100))
+    this.agentCwd.set(req.id, cwd)
     const parentLabel = req.parentId === ROOT_AGENT_ID ? 'the orchestrator' : (parent?.handle ?? parentRole.slug)
     const policy = this.policyFor(req.role)
     let registered = false
@@ -2850,6 +2978,9 @@ class CodexSession implements RuntimeSession {
       // An obligated writer's branch is held rather than merged (its report never came).
       const obligated = !!gate && (obligationsFor(this.ctx.roles, this.ctx.run.overrides?.strictDelegation === true)[req.role.id]?.length ?? 0) > 0
       if (worktree) void (obligated ? this.integrator.holdFailed(req.id, 'its first message could not be sent') : this.integrator.onSubagentFinished(req.id))
+      this.agentCwd.delete(req.id)
+      // A lead that ended its turn while this spawn was starting counted it as a live report.
+      this.recheckLead(req.parentId)
       throw e
     }
   }
@@ -3237,6 +3368,7 @@ class CodexSession implements RuntimeSession {
           if (info.agentId === ROOT_AGENT_ID) throw e
           this.log('warn', `Could not resume the thread of ${this.agents.get(info.agentId)?.name ?? info.agentId}: ${this.redact((e as Error)?.message ?? String(e))}`)
           this.setState(info.agentId, 'error', 'Lost its session in a restart')
+          this.recheckLead(this.agents.get(info.agentId)?.parentId)
         }
       }
       this.activeTurn.clear()
