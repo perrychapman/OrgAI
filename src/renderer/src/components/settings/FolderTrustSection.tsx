@@ -4,11 +4,11 @@ import type { FolderConfigFile, FolderConfigReview, Project } from '@shared/type
 import { FOLDER_CONFIG_FILE_TEXT_MAX } from '@shared/types'
 import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
 import '../../styles/onboarding.css'
 import { Dialog } from '../ui/Dialog'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
-import { SettingsCard } from './SettingsCard'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { showHidden } from '../../lib/hiddenChars'
@@ -47,7 +47,7 @@ function TrustText({ text, label, noClamp = false }: { text: string; label: stri
         {shown}
       </pre>
       {long && (
-        <button type="button" className="btn ghost sm" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className={buttonClass('ghost', 'sm')} aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
           {open ? 'Show less' : 'Show all'}
           <span className="sr-only"> of {label}</span>
         </button>
@@ -125,7 +125,7 @@ function FilesList({ files, team }: { files: FolderConfigFile[]; team: boolean }
   return (
     <>
       {hasText && (
-        <button type="button" className="btn ghost sm trust-files-toggle" aria-expanded={open} data-testid={team ? 'folder-trust-team-text-toggle' : 'folder-trust-text-toggle'} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className={buttonClass('ghost', 'sm', 'trust-files-toggle')} aria-expanded={open} data-testid={team ? 'folder-trust-team-text-toggle' : 'folder-trust-text-toggle'} onClick={() => setOpen((o) => !o)}>
           {open ? 'Hide all text' : 'Show all text'}
           <span className="sr-only">{team ? ' of the OrgAI team files' : ' of these files'}</span>
         </button>
@@ -347,24 +347,22 @@ export function FolderTrustSection({ project, trust }: { project: Project; trust
 
   return (
     <>
-      <div data-testid="folder-trust-section">
-        <SettingsCard>
-          <SettingRow
-            id={rowId}
-            title="This folder's own agent settings"
-            description={
-              <span data-testid="folder-trust-status" data-state={state}>
-                {sentence}
-              </span>
-            }
-            control={
-              <Button testId="folder-trust-review-open" ariaDescribedBy={settingDescId(rowId)} onClick={openDialog}>
-                Review
-              </Button>
-            }
-          />
-        </SettingsCard>
-      </div>
+      <SettingsRowsCard id="settings-section-folder-trust" title="This folder's own agent settings" testId="folder-trust-section">
+        <SettingRow
+          id={rowId}
+          title="This folder's own agent settings"
+          description={
+            <span data-testid="folder-trust-status" data-state={state}>
+              {sentence}
+            </span>
+          }
+          control={
+            <Button testId="folder-trust-review-open" ariaDescribedBy={settingDescId(rowId)} onClick={openDialog}>
+              Review
+            </Button>
+          }
+        />
+      </SettingsRowsCard>
       <Dialog
         open={open}
         onClose={() => setOpen(false)}

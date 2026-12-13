@@ -9,8 +9,8 @@ import { knowledgeSummaryLine } from '../../lib/knowledge'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 import { useAppStore } from '../../store/useAppStore'
 import { Banner } from '../ui/Banner'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { Button } from '../ui/Button'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 
 /**
  * Project settings > General > Context notes (engagements only; docs/design/knowledge.md section 9): one summary line
@@ -59,37 +59,38 @@ export function ContextNotesSection({ project }: { project: Project }): ReactEle
   }
 
   return (
-    <SettingsSection
+    <SettingsRowsCard
       id={PROJECT_SETTINGS_SECTIONS.contextNotes}
       title="Context notes"
       testId="context-notes-section"
-      description="Background agents look up and write. No passwords or keys."
+      hint="Background agents look up and write. No passwords or keys."
     >
       {error && (
         <Banner tone="danger" title="Context notes" onDismiss={() => setError(null)}>
           {error}
         </Banner>
       )}
-      <SettingsCard>
-        <p className="settings-card-note knowledge-summary-line">
-          <span data-testid="knowledge-summary">{error ? 'Could not read what the team recorded' : summary === null ? 'Looking…' : summary || 'Nothing recorded yet'}</span>
-          {' · '}
-          <button type="button" className="link-btn" data-testid="knowledge-open" onClick={() => useAppStore.getState().openKnowledgeItem({ projectId: project.id })}>
-            Open Knowledge
-          </button>
+      <SettingRow
+        id="knowledge-auto-context-title"
+        title="Add known items to what agents receive"
+        description="Adds a short note, costing a few tokens, when a message or brief names an item you added."
+        control={<Switch checked={knowledgeAutoContextOn(project)} onChange={setAutoContext} label="Add known items to what agents receive" describedBy={settingDescId('knowledge-auto-context-title')} testId="knowledge-auto-context" />}
+      />
+      {autoError && (
+        <p className="field-msg error" role="alert" data-testid="knowledge-auto-context-error">
+          {autoError}
         </p>
-        <SettingRow
-          id="knowledge-auto-context-title"
-          title="Add known items to what agents receive"
-          description="Adds a short note, costing a few tokens, when a message or brief names an item you added."
-          control={<Switch checked={knowledgeAutoContextOn(project)} onChange={setAutoContext} label="Add known items to what agents receive" describedBy={settingDescId('knowledge-auto-context-title')} testId="knowledge-auto-context" />}
-        />
-        {autoError && (
-          <p className="field-msg error" role="alert" data-testid="knowledge-auto-context-error">
-            {autoError}
-          </p>
-        )}
-      </SettingsCard>
-    </SettingsSection>
+      )}
+      <SettingRow
+        id="knowledge-summary-row"
+        title="What the team recorded"
+        description={<span data-testid="knowledge-summary">{error ? 'Could not read what the team recorded' : summary === null ? 'Looking…' : summary || 'Nothing recorded yet'}</span>}
+        control={
+          <Button testId="knowledge-open" ariaDescribedBy={settingDescId('knowledge-summary-row')} onClick={() => useAppStore.getState().openKnowledgeItem({ projectId: project.id })}>
+            Open Knowledge
+          </Button>
+        }
+      />
+    </SettingsRowsCard>
   )
 }

@@ -11,8 +11,8 @@ import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { Textarea } from '../ui/Textarea'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { SettingRow } from '../ui/SettingRow'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 
@@ -158,15 +158,12 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
   const busyId = `${uid}-busy`
 
   return (
-    <SettingsSection
+    <SettingsRowsCard
       id={PROJECT_SETTINGS_SECTIONS.engagementPlan}
       title="Engagement plan"
       testId="engagement-plan-section"
-      description="Agents read it at the start of every run."
+      hint="Agents read it at the start of every run."
     >
-      <span role="status" aria-live="polite" className="plan-status" data-testid="engagement-plan-status">
-        {status}
-      </span>
       {loadError && (
         <Banner
           tone="danger"
@@ -182,59 +179,68 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
       )}
       {!loadError && info === null && <p className="settings-quiet">Looking…</p>}
       {info !== null && mode === 'view' && !has && (
-        <SettingsCard>
-          <p className="settings-card-note" data-testid="engagement-plan-empty">
-            No plan yet.
-          </p>
-          <div className="plan-actions">
-            <Button
-              variant="primary"
-              inert={setupLive || starting}
-              ariaDescribedBy={setupLive ? busyId : undefined}
-              testId="engagement-plan-interview"
-              onClick={() => {
-                if (!setupLive && !starting) interview()
-              }}
-            >
-              {starting ? 'Starting…' : 'Start the setup interview'}
-            </Button>
-            <Button testId="engagement-plan-write" onClick={startEdit}>
-              Write it yourself
-            </Button>
-          </div>
-        </SettingsCard>
+        <div data-testid="engagement-plan-empty">
+          <SettingRow
+            title="No plan yet"
+            control={
+              <span className="settings-actions">
+                <Button
+                  variant="primary"
+                  inert={setupLive || starting}
+                  ariaDescribedBy={setupLive ? busyId : undefined}
+                  testId="engagement-plan-interview"
+                  onClick={() => {
+                    if (!setupLive && !starting) interview()
+                  }}
+                >
+                  {starting ? 'Starting…' : 'Start the setup interview'}
+                </Button>
+                <Button testId="engagement-plan-write" onClick={startEdit}>
+                  Write it yourself
+                </Button>
+              </span>
+            }
+          />
+        </div>
       )}
       {info !== null && mode === 'view' && has && (
-        <SettingsCard>
-          {revised && (
-            <p className="settings-card-note" data-testid="engagement-plan-revised" title={revised.title}>
-              {revised.text}
-            </p>
-          )}
+        <>
+          <SettingRow
+            title="Plan"
+            description={
+              revised ? (
+                <span data-testid="engagement-plan-revised" title={revised.title}>
+                  {revised.text}
+                </span>
+              ) : undefined
+            }
+            control={
+              <span className="settings-actions">
+                <Button
+                  inert={setupLive}
+                  ariaDescribedBy={setupLive ? busyId : undefined}
+                  testId="engagement-plan-edit"
+                  onClick={() => {
+                    if (!setupLive) startEdit()
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button
+                  inert={setupLive || starting}
+                  ariaDescribedBy={setupLive ? busyId : undefined}
+                  testId="engagement-plan-review"
+                  onClick={() => void review()}
+                >
+                  {starting ? 'Starting…' : 'Review in the setup interview'}
+                </Button>
+              </span>
+            }
+          />
           <div className="plan-view" role="region" aria-label="Engagement plan" tabIndex={0} data-testid="engagement-plan-view">
             <Markdown text={info.text} />
           </div>
-          <div className="plan-actions">
-            <Button
-              inert={setupLive}
-              ariaDescribedBy={setupLive ? busyId : undefined}
-              testId="engagement-plan-edit"
-              onClick={() => {
-                if (!setupLive) startEdit()
-              }}
-            >
-              Edit
-            </Button>
-            <Button
-              inert={setupLive || starting}
-              ariaDescribedBy={setupLive ? busyId : undefined}
-              testId="engagement-plan-review"
-              onClick={() => void review()}
-            >
-              {starting ? 'Starting…' : 'Review in the setup interview'}
-            </Button>
-          </div>
-        </SettingsCard>
+        </>
       )}
       {mode === 'view' && setupLive && info !== null && (
         <p id={busyId} className="settings-quiet" data-testid="engagement-plan-busy">
@@ -246,58 +252,57 @@ export function EngagementPlanSection({ project }: { project: Project }): ReactE
           {startError}
         </Banner>
       )}
-      {mode === 'edit' && (
-        <>
-          {stale && (
-            <Banner
-              tone="warning"
-              title="The plan changed while you were editing."
-              testId="engagement-plan-stale"
-              actions={
-                <>
-                  <CopyButton text={draft} label="Copy my text" />
-                  <Button size="sm" onClick={() => void loadNew()}>
-                    Load the new plan
-                  </Button>
-                </>
-              }
-            >
-              Your text is still here.
-            </Banner>
-          )}
-          <SettingsCard>
-            <div className="field plan-editor-field">
-              <label htmlFor={`${uid}-editor`} className="plan-editor-label">
-                Engagement plan
-              </label>
-              <Textarea
-                id={`${uid}-editor`}
-                rows={10}
-                value={draft}
-                invalid={over || !!saveError}
-                aria-describedby={`${uid}-count`}
-                data-testid="engagement-plan-editor"
-                onChange={(v) => {
-                  setDraft(v)
-                  setSaveError(null)
-                }}
-              />
-              <span id={`${uid}-count`} className={`field-msg${over || saveError ? ' error' : ''}`}>
-                {saveError ?? (over ? `Too long: ${count} characters.` : `${count} characters`)}
-              </span>
-            </div>
-            <div className="plan-actions">
-              <Button disabled={saving} onClick={() => void cancel()}>
-                Cancel
+      {mode === 'edit' && stale && (
+        <Banner
+          tone="warning"
+          title="The plan changed while you were editing."
+          testId="engagement-plan-stale"
+          actions={
+            <>
+              <CopyButton text={draft} label="Copy my text" />
+              <Button size="sm" onClick={() => void loadNew()}>
+                Load the new plan
               </Button>
-              <Button variant="primary" disabled={over} loading={saving} testId="engagement-plan-save" onClick={() => void save()}>
-                Save plan
-              </Button>
-            </div>
-          </SettingsCard>
-        </>
+            </>
+          }
+        >
+          Your text is still here.
+        </Banner>
       )}
+      {mode === 'edit' && (
+        <div className="field plan-editor-field">
+          <label htmlFor={`${uid}-editor`} className="plan-editor-label">
+            Engagement plan
+          </label>
+          <Textarea
+            id={`${uid}-editor`}
+            rows={10}
+            value={draft}
+            invalid={over || !!saveError}
+            aria-describedby={`${uid}-count`}
+            data-testid="engagement-plan-editor"
+            onChange={(v) => {
+              setDraft(v)
+              setSaveError(null)
+            }}
+          />
+          <span id={`${uid}-count`} className={`field-msg${over || saveError ? ' error' : ''}`}>
+            {saveError ?? (over ? `Too long: ${count} characters.` : `${count} characters`)}
+          </span>
+          <span className="settings-actions">
+            <Button disabled={saving} onClick={() => void cancel()}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={over} loading={saving} testId="engagement-plan-save" onClick={() => void save()}>
+              Save plan
+            </Button>
+          </span>
+        </div>
+      )}
+      <span role="status" aria-live="polite" className="plan-status" data-testid="engagement-plan-status">
+        {status}
+      </span>
       {dialog}
-    </SettingsSection>
+    </SettingsRowsCard>
   )
 }

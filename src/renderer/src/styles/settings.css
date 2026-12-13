@@ -481,26 +481,22 @@
 }
 
 /* "Learn more": native disclosure under the description. */
-.setting-row-more,
-.rule-examples {
+.setting-row-more {
   margin-top: var(--space-1);
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-.setting-row-more > summary,
-.rule-examples > summary {
+.setting-row-more > summary {
   display: inline-block;
   cursor: pointer;
   color: var(--accent-text);
   border-radius: var(--radius-xs);
 }
-.setting-row-more > summary:focus-visible,
-.rule-examples > summary:focus-visible {
+.setting-row-more > summary:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.setting-row-more-body,
-.rule-examples-body {
+.setting-row-more-body {
   margin-top: var(--space-1);
   color: var(--text-secondary);
 }
@@ -515,57 +511,6 @@
 .settings-group-title[tabindex]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-
-/* ---------- Pane Advanced disclosure (SettingsAdvanced; config-review spec 2) ---------- */
-/* Last in the pane, after the normal section gap, with a hairline above. Styled like the row "Learn more". */
-.settings-advanced {
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border-subtle);
-  min-width: 0;
-}
-.settings-advanced > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  list-style: none;
-  cursor: pointer;
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-  color: var(--text-secondary);
-  border-radius: var(--radius-xs);
-}
-.settings-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-.settings-advanced > summary:hover {
-  color: var(--accent-text);
-}
-.settings-advanced > summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.settings-advanced-chevron {
-  flex: none;
-  transition: rotate var(--dur-fast) var(--ease-out);
-}
-.settings-advanced[open] .settings-advanced-chevron {
-  rotate: 90deg;
-}
-.settings-advanced-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  margin-top: var(--space-4);
-  min-width: 0;
-}
-/* Inside Advanced every heading is one tier: a section title (Connections: Costs, Model prices) reads like the group
-   captions of General and Limits (ux-review-config-2 N12). Levels stay h3 under the pane h2. */
-.settings-advanced-body .settings-section-title {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
 }
 
 /* ---------- Legacy block helpers still used by sections not yet on SettingsCard ---------- */
@@ -654,79 +599,14 @@
   font-size: var(--text-small);
 }
 
-/* ---------- Project pane additions: quiet line, card list, add row, danger text ---------- */
-.settings-quiet {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-}
+/* Notes inside an older settings card (App settings sections not yet on F2 cards). */
 .settings-card > .settings-card-note {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
 }
-.rules-ignored-title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-.rules-ignored > .settings-card-note {
-  margin: 0 0 var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-}
-.rules-ignored > .settings-card-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.settings-card > .settings-card-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.settings-card-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-}
-.settings-card-item + .settings-card-item {
-  border-top: 1px solid var(--border-subtle);
-}
-.settings-card-add {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.settings-card-hint {
-  color: var(--text-tertiary);
-  font-size: var(--text-small);
-}
-.danger-zone-text {
-  margin: 0;
-  color: var(--text-primary);
-}
 
 /* ---------- Engagement plan and context notes (General, engagements only) ---------- */
-.settings-card > .plan-view {
-  max-height: var(--scroll-region-max);
-  overflow: auto;
-  border-radius: var(--radius-sm);
-}
-.plan-view:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.settings-card > .plan-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
 .plan-status {
   display: block;
   color: var(--text-secondary);
@@ -749,12 +629,6 @@
   .plan-editor-field .textarea {
     min-height: 16lh;
   }
-}
-/* Context notes summary (knowledge.md section 9): one quiet line with the "Open Knowledge" link. */
-.knowledge-summary-line {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
 }
 .notes-add {
   display: flex;
@@ -851,11 +725,6 @@
     background-color: transparent;
     box-shadow: inset 0 0 0 2px transparent;
   }
-}
-.rule-examples-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
 }
 
 /* Connections: the default-connection row under a card's header (badge, how it was picked, one action). */
@@ -978,281 +847,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* ---------- Project > Permissions: "How much the team asks you" (ui-overhaul Settings board) ---------- */
-.perm-mode-card > .perm-mode-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-3);
-}
-.perm-cards-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.perm-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-  gap: var(--space-3);
-}
-.perm-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-  padding: var(--space-3);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  background: var(--glass, var(--surface-2));
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-.perm-card:hover {
-  border-color: var(--border-strong);
-}
-.perm-card.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.perm-card.is-danger.is-on {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-/* Arrowed to, not saved yet: a dashed accent line (the saved card keeps its fill and "Current"). */
-.perm-card.is-pending {
-  border-style: dashed;
-  border-color: var(--accent);
-}
-.perm-pending {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--accent-soft);
-  font-size: var(--text-small);
-}
-.perm-pending-text {
-  flex: 1 1 200px;
-}
-.perm-effects-caption {
-  caption-side: top;
-  text-align: left;
-  padding-bottom: var(--space-1h);
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-secondary);
-}
-.perm-card-input {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.perm-card:has(.perm-card-input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.perm-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-height: 20px;
-}
-.perm-card-current {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  color: var(--accent-text);
-}
-.perm-card-desc {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1h);
-}
-/* Forced colours: the chosen card keeps a visible outline (the tint and border colour are dropped). */
-@media (forced-colors: active) {
-  .perm-card.is-on,
-  .appearance-mode.is-on {
-    outline: 3px solid Highlight;
-    outline-offset: 1px;
-  }
-}
-.perm-card-bars {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-1);
-  width: 72px;
-}
-.perm-card-bars > span {
-  height: 5px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.perm-card-bars > span.is-lit {
-  background: var(--working, var(--accent));
-}
-.perm-card.is-danger .perm-card-bars > span.is-lit {
-  background: var(--danger-text);
-}
-.perm-card-title {
-  font-weight: var(--weight-semibold);
-}
-.perm-card-mode {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.perm-card-text {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.perm-card-rec,
-.perm-card-danger {
-  align-self: flex-start;
-  padding: var(--space-0h) var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-}
-.perm-card-rec {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-.perm-card-danger {
-  color: var(--danger-text);
-  background: var(--danger-soft);
-}
-.perm-more-toggle {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-tertiary);
-  font: inherit;
-  font-size: var(--text-small);
-  cursor: pointer;
-  border-radius: var(--radius-xs);
-}
-.perm-more-toggle:hover {
-  color: var(--accent-text);
-}
-.perm-more-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.perm-more-chevron {
-  transition: rotate var(--dur-fast) var(--ease-out);
-}
-.perm-more-toggle[aria-expanded='true'] .perm-more-chevron {
-  rotate: 90deg;
-}
-.perm-effects {
-  padding: var(--space-1) var(--space-4);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--field-bg);
-}
-.perm-effects table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.perm-effects th,
-.perm-effects td {
-  padding: var(--space-2) 0;
-  text-align: left;
-  font-weight: var(--weight-regular);
-}
-.perm-effects tr + tr > * {
-  border-top: 1px solid var(--border-subtle);
-}
-.perm-effects td {
-  text-align: right;
-}
-.perm-outcome {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-full);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  background: var(--surface-3);
-  color: var(--text-secondary);
-}
-.perm-outcome.is-ask,
-.perm-outcome.is-askSafe {
-  background: var(--warning-soft);
-  color: var(--warning-text);
-}
-.perm-outcome.is-go {
-  background: var(--success-soft);
-  color: var(--success-text);
-}
-.perm-outcome.is-check,
-.perm-outcome.is-goOrCheck {
-  background: var(--working-soft, var(--surface-3));
-  color: var(--working-text, var(--text-secondary));
-}
-.perm-outcome.is-unchecked {
-  background: var(--danger-soft);
-  color: var(--danger-text);
-}
-.perm-effects-note {
-  margin: 0;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.perm-mode-now {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.perm-mode-default {
-  color: var(--text-tertiary);
-}
-
-/* ---------- Project > Spending limits: this month's spend (ui-overhaul Limits board hero) ---------- */
-.month-spend {
-  padding: var(--space-4);
-}
-.month-spend > .month-spend-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 0;
-}
-.month-spend-text {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.month-spend-title {
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-title);
-  line-height: var(--text-title-lh);
-  font-weight: var(--weight-semibold);
-}
-.month-spend-line {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
 }
 
 /* ---------- App settings > Appearance (ui-overhaul Appearance board) ---------- */
@@ -1957,4 +1551,392 @@
   .settings-gallery-tile.is-selected {
     outline: 2px solid Highlight;
   }
+}
+
+/* ---------- Project settings panes (P15, docs/design/app-design-system/impl/P15.md) ---------- */
+/* Each pane is a stack of F2 cards (SettingsRowsCard, ProjectCard). Lists run to the card edges like the boards. */
+.settings-quiet {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+/* Rows in a card of rows: the row padding already gives the board's 52 px, and the label is 600 (.og-strong). */
+.settings-rows > .setting-row {
+  min-height: 0;
+}
+.settings-rows .setting-row-title {
+  font-weight: var(--weight-semibold);
+}
+/* A live region or a closed confirm dialog inside a card of rows takes no row of its own. */
+.settings-rows > :is(:empty, dialog:not([open])) {
+  padding: 0;
+  border-top: 0;
+}
+.settings-bleed {
+  margin-inline: calc(-1 * var(--space-4));
+}
+.settings-plain-list {
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+fieldset.settings-plain-list,
+fieldset.pconn-list {
+  border: 0;
+  min-width: 0;
+}
+/* A plain value on the right of a row (Kind, finished copies) and a short mono note in a card head. */
+.settings-value {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.settings-head-note {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+}
+.settings-block-line {
+  margin: 0;
+  color: var(--text-primary);
+}
+.settings-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.settings-notes > .settings-block-hint,
+.settings-notes > .setting-row-more {
+  margin: 0;
+}
+.settings-pane-note,
+.settings-pane-foot {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.settings-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* The path of a project or a folder: plain text, wraps anywhere so its end is never cut; the full path is its title. */
+.settings-path-hint,
+.settings-path-title {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+.settings-path-title {
+  color: var(--text-primary);
+}
+.settings-model-id,
+.settings-rule-code {
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+/* An add row: field, then its buttons (they wrap under the field in a narrow card). */
+.settings-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.settings-add > .input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.settings-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Kept in the accessibility tree while empty, so the first notice is announced, but takes no space. */
+.settings-notices:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.settings-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.settings-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Two folder cards side by side (one column under 700 px of pane). */
+.settings-pair {
+  --min: 320px;
+  gap: var(--gutter);
+  align-items: start;
+}
+.folder-access {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* Rows whose text may wrap (folder paths, rules, branch subjects): no ellipsis. */
+.settings-plain-list .ui-row-title,
+.settings-plain-list .ui-row-meta {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.settings-rule-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  margin-top: var(--space-0h);
+}
+.settings-rule-warning {
+  display: block;
+  color: var(--warning-text);
+}
+.settings-examples {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.settings-examples[hidden] {
+  display: none;
+}
+.settings-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.settings-subgroup-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+}
+.settings-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.settings-foot-text {
+  flex: 1 1 240px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+
+/* Models: the connection radios are rows; more than PCONN_LIST_ROWS scroll inside their own region. */
+.pconn-list {
+  margin: 0;
+  padding: 0;
+}
+.pconn-list[data-scroll='true'] {
+  max-height: calc(5 * 56px);
+  overflow-y: auto;
+}
+.pconn-row {
+  cursor: pointer;
+}
+.pconn-row.is-unavailable {
+  cursor: default;
+}
+.pconn-row.is-unavailable .ui-row-title {
+  color: var(--text-secondary);
+}
+.pconn-row input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.pconn-row:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.pconn-list:disabled .pconn-row {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+/* "Apply this mapping?" per-tier lines (RemapPreviewDialog extra). */
+.remap-mapping {
+  margin-top: var(--space-3);
+}
+.remap-mapping-title {
+  margin: 0 0 var(--space-1);
+  font-weight: var(--weight-semibold);
+}
+.remap-mapping-list {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-4);
+}
+.remap-routes {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  list-style: none;
+  padding-left: 0;
+  color: var(--text-secondary);
+}
+
+/* Permissions: the mode tiles are one native radio group; the radio itself is visually hidden, its focus ring is the
+   tile's. Selected: the kit's accent edge (Tile is-selected); a mode arrowed to and not saved yet: a dashed edge. */
+.pmode-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pmode-radios {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pmode-tiles {
+  --min: 220px;
+}
+.pmode-tile {
+  position: relative;
+  cursor: pointer;
+}
+.pmode-tile:hover {
+  border-color: var(--border-strong);
+}
+.pmode-tile.is-pending {
+  border-style: dashed;
+  border-color: var(--accent-hover);
+}
+.pmode-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  inset: 0;
+  margin: 0;
+}
+.pmode-tile:has(.pmode-input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.pmode-title {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.pmode-name {
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.pmode-desc {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.pmode-danger {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--danger-border, var(--danger));
+  border-radius: var(--radius-full);
+  color: var(--danger-text);
+  font-size: var(--text-caption);
+}
+.pmode-more {
+  align-self: flex-start;
+}
+.pmode-more-chevron {
+  transition: rotate var(--dur-fast) var(--ease-out);
+}
+.pmode-more[aria-expanded='true'] .pmode-more-chevron {
+  rotate: 90deg;
+}
+.pmode-outcome {
+  color: var(--text-secondary);
+  text-align: right;
+}
+.pmode-outcome.is-go,
+.pmode-outcome.is-goOrCheck,
+.pmode-outcome.is-check {
+  color: var(--text-primary);
+}
+.pmode-outcome.is-unchecked {
+  color: var(--danger-text);
+  font-weight: var(--weight-semibold);
+}
+@media (forced-colors: active) {
+  .pmode-tile.ui-tile.is-selected {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* Spending limits: this month's figure, the run line, the monthly meter. */
+.settings-spend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+}
+.settings-spend-figure {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-spend-value {
+  font-family: var(--font-sans);
+  font-size: var(--text-stat, 24px);
+  line-height: 32px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.settings-spend-meter {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.settings-spend-meter-text {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+/* Branches: a report branch is a row, with its diff under it. */
+.settings-branch + .settings-branch {
+  border-top: 1px solid var(--border-subtle);
+}
+.settings-branch > .ui-row {
+  border-top: 0;
+  align-items: flex-start;
+}
+.settings-branch-diff {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.settings-notice-target:focus {
+  outline: none;
+}
+.settings-notice-target:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-lg);
+}
+
+/* Engagement plan (Basics, engagements only): the plan in a capped region, the editor across the card. */
+.plan-view {
+  max-height: var(--scroll-region-max);
+  overflow: auto;
+  border-radius: var(--radius-sm);
+}
+.plan-view:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
