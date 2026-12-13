@@ -1,5 +1,7 @@
 # UI polish pass: data views
 
+> Screen note (app redesign, built 2026-12): Files, Knowledge, Usage, History, Schedules and To-dos were rebuilt on the shared page kit. Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P8.md` say what is built; the behaviour rules here still hold.
+
 Scope: Files (outputs), Knowledge, Usage, Run history, Schedules and To-dos. Looked at in the built app on the mock
 adapter with a throwaway data dir, at 1024x640 and 1600x1000, in dark and light.
 

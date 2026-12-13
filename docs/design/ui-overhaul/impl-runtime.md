@@ -1,5 +1,7 @@
 # UI overhaul: runtime implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Status: 2026-11-22, Runtime Lead branch `worktree-agent-af7cf20682e2c8be9`. Main-process, shared-type and preload
 support for what the overhaul boards draw that the app did not have. The orchestrator folds what matters into
 `.orgai/ARCHITECTURE.md`, CLAUDE.md and `docs/agent-notes/`.

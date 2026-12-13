@@ -1,5 +1,7 @@
 # UI/UX overhaul: design mockups and handoff
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Status: the design is implemented on dev (2026-11-23); `STATUS.md` says, board by board, what is built, partly built or not
 built and what is unverified. This folder keeps the design handoff as written on 2026-11-22: mockups for a full redesign
 of the renderer, approved in direction by the owner ("Alright I like it"). The boards are the source of the design, not a

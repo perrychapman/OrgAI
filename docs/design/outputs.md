@@ -1,5 +1,7 @@
 # Outputs: deliverables agents make, shown inside OrgAI
 
+> Screen note (app redesign, built 2026-12): the project's Files page was rebuilt (a list beside the viewer, a toolbar per file type, Present for slides); the run's output pane keeps its layout. Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P8.md` say what is built; the behaviour rules here still hold.
+
 Spec for the renderer side of run outputs (ARCHITECTURE.md "Run outputs"; contract: the `// ---- Run outputs ----`
 section at the end of `src/shared/types.ts`: `RunOutput`, `OutputKind`, `OutputPreview`, `DocumentBlock`,
 `SheetPreview`, `OUTPUTS_IPC`, `window.orgai.outputs.{list, preview, open, reveal, saveAs, forget, delete}`,

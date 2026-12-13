@@ -1,5 +1,7 @@
 # UI overhaul: Team area implementation notes (ov-team)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Boards: `Team`, `EngagementTeam`, `Import`. Date: 2026-11-22. Lead: ov-team, with two UI Engineers (`team-import`,
 `team-inspector`). Renderer only; nothing in `src/main`, `src/shared` or `src/preload` was changed.
 

@@ -39,7 +39,7 @@ scripts/            SDK smoke tests (cost well under a cent each)
   **Scaffold the project**, a normal run of the approved org chart that builds the initial structure from the
   architecture document.
 - Every run is persisted: the summary in the run index, and agents, transcript and logs in a per-run record. The
-  **Runs** tab in the live view lists past runs and redraws any of them on the canvas after a restart.
+  project's **History** tab lists past runs, and opening one shows it in the live view on the canvas, also after a restart.
 
 ## How parallel work stays safe
 
@@ -104,7 +104,7 @@ scripts/            SDK smoke tests (cost well under a cent each)
 
 | Mode | What happens |
 | --- | --- |
-| `auto` (default, **unattended**) | A model classifier approves or denies each tool call; only calls it cannot decide become approval cards. The live toolbar shows an *unattended* pill. |
+| `auto` (default, **unattended**) | A model classifier approves or denies each tool call; only calls it cannot decide become approval cards. The run's Permissions selector names the mode. |
 | `acceptEdits` | File edits are approved; every shell command asks. |
 | `default` | Anything risky asks. |
 | `dontAsk` | Never asks: anything a saved rule does not pre-approve is denied. |
@@ -158,13 +158,12 @@ Work runs keep going until the job is done instead of stopping after each turn t
   It never nudges while reports are still running, while a permission, proposal, question or merge card waits for
   you, at a usage limit, or while the run is stopping. Each reminder counts as one automatic continue.
 - **Seeing it.** The side panel's **Plan** tab lists the goal and steps (○ pending, ● in progress, ✓ done,
-  ! blocked, – skipped) with notes and the automatic-continue count; the toolbar shows *3/7 steps* (click it for the
-  Plan tab) and the run strip shows the progress. A blocked plan shows its reason in an amber banner above the
-  composer; your reply goes to the orchestrator, which resumes the plan with `update_plan`. A plan that completes or
+  ! blocked, – skipped) with notes and the automatic-continue count; the plan strip along the bottom of the canvas shows the progress (click it for the
+  Plan tab) and the line above the canvas names the current step. A blocked plan shows its reason in a card under the
+  canvas; your reply goes to the orchestrator, which resumes the plan with `update_plan`. A plan that completes or
   blocks raises an OS notification like a finished run.
 - **Stopping it.** *Interrupt turn* pauses the loop until you send a message; *End session* stops the run. Turn
-  it off per project with **Keep the orchestrator going until the plan is complete** (project settings, *Unattended
-  execution*), and bound it with **Max automatic continues per run** (default 40). At the limit the orchestrator
+  it off per project with **Keep the orchestrator going until the plan is complete** (project Settings > Runs, *Keeping a run going*), and bound it with **Max automatic continues per run** (default 40). At the limit the orchestrator
   waits for you, and the transcript and logs say why. App settings hold the defaults for new projects, and the
   Architect proposes both in its settings card. Continuing a finished run carries its plan over with a fresh count.
 

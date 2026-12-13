@@ -1,5 +1,7 @@
 # Settings restructure spec (config review)
 
+> Screen note (app redesign, built 2026-12): App settings and Project settings sit in one settings frame (seven App panes, six project panes, search, a Saved note). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/F8.md` say what is built; the behaviour rules here still hold.
+
 Status: spec for the next implementation pass. Source: `ux-review-config.md` (audit at bbbbffe, H1-H3, M1-M6), refined by
 the orchestrator's decisions. Supersedes `spec.md` 2.3 (pane lists, the Defaults row table and the "shared settings"
 paragraph) wherever they differ. Conventions from `spec.md` 2.3 hold: `SettingsPage`, `SettingsNav`, `SettingsSection`

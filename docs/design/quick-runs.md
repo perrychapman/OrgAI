@@ -1,5 +1,7 @@
 # Quick runs (ad-hoc runs outside of projects): plan
 
+> Screen note (app redesign, built 2026-12): Chat is one screen (greeting, start box, Recent chats, the conversation in place). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P4.md` say what is built; the behaviour rules here still hold.
+
 Status: contract designed, NO code written. Input: `ux-review-adhoc-runs.md` (findings 1 to 7). Name chosen from its ranking: **Quick run** (button), **Quick runs** (sidebar row and page). Internal name: ad-hoc run.
 
 ## Decisions from the UX walk

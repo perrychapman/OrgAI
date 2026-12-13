@@ -1,5 +1,7 @@
 # UI overhaul: Settings implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Lead: ov-settings, 2026-11-22. Boards: SettingsGeneral, Appearance, Settings (Permissions), Limits, Branches, About,
 Providers, Tools, Skills, Templates. Renderer only; tokens from ov-foundation (merged at 5329de78).
 

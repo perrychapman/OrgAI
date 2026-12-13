@@ -1,5 +1,7 @@
 # UI overhaul: Project Home tab (implementation notes)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Area: the Home tab (`view === 'home'`) of a stored project. Boards: `project/ProjectHome.dc.html` (code),
 `project/EngagementHome.dc.html` (engagement). Not shown for Chat or the helpers (virtual projects; App.tsx).
 

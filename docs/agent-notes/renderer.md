@@ -1,5 +1,107 @@
 # Renderer (general)
 
+## App redesign (built 2026-12)
+
+Design: `docs/design/app-design-system/` (README, SPEC, `pages/`); one note per stream in its `impl/` folder (F1 to F8,
+P1 to P15, C1, C3) holds every prop, deviation and check, and `impl/C3.md` lists what is still open. This section says
+what is true now, shortly; each older section below that describes a screen the redesign replaced starts with a
+"History:" line. How each fact was checked is the stream's: unit tests beside the module, e2e scripts on the mock
+adapter, and looks at the built app on the mock adapter at 1024x640 and 1600x1000, dark and light (760 px as an emulated
+viewport only). Not verified anywhere: live providers, screen-reader speech, forced colours, macOS, a real login.
+
+- **Tokens and motion (F1, F4).** Chart series `--chart-s1` to `s5` recoloured, `--chart-gap`, `--tile`, `--shadow-pop`,
+  `--text-page-title`, `--text-hero`, `--text-key`, `--gutter` added, `--text-stat` is 24 px; `--chart-s6` and
+  `--text-on-role` were deleted by C1. Light `--chart-s2` measures 2.59:1 on the light surface (`tokens.test.ts` pins a
+  2.5 floor for it, 3:1 for the rest). Motion recipes in `motion.css`: `motion-draw-rise` (Columns), `motion-enter-fast`,
+  `motion-signal` (a dot travelling a working line), `motion-chevron`, `motion-grip`, `motion-reorder-*`; `lib/lineDraw.ts`
+  (at most 12 lines draw in, none under reduced motion), `lib/zoomMotion.ts`; every recipe is off under reduced motion
+  and Pause motion (`motionCss.test.ts`, `e2e/motion.mjs`).
+- **Kit (F2).** `styles/ui.css` and `controls.css` are gone: the kit is `styles/kit/*.css` and `components/ui/` (list and
+  props in `impl/F2.md`; `.orgai/ARCHITECTURE.md` "UI primitives"). `Card` is the only container, `Row`, `Tile`, `Table`,
+  `Selector` (choosing applies at once), `Status` (a word always), `Page` / `Grid`, `TopBar`, `PageContext`, `Field`,
+  `Stepper`, `ChoiceCards`, `AskBar`, `Disclosure`. Under 760 px controls grow to 44 px (36 for small ones). Old class
+  names e2e selects on (`.btn`, `.dialog`, `.seg-item`, `.ui-chip`, `.tabs-tab`) stayed. `kit/legacy.css` keeps `.chip`,
+  `.card-block`, `.card-sec` for a few components until they move.
+- **Chart kit (F3).** `components/charts/` (`StatTile`, `Sparkline`, `HeroTile`, `Meter`, `RankedBars`, `OutcomeStrip`,
+  `Columns`, `ActivityGrid`, `RunLanes`, `CostStrip`, tooltip, legend, `LaneKey`) and `@shared/view/costFormat`
+  (`costFigure`: unknown is "Not priced", nothing spent is "Nothing spent", a lower bound is "$0.84+", never $0). Every
+  chart has a Table view. Columns arrow keys under NVDA / JAWS browse mode are unverified.
+- **Shell (F6).** `#sidebar.ui-side`: two fixed project groups (Code projects, Engagements) with a + each, Chat and the
+  helpers, drag and Alt+Up / Alt+Down reorder (`lib/sidebarOrder.ts`, `sidebarDrag.ts`, key `orgai.sidebarOrder`), a
+  56 px rail (at 760 px it stays a rail; owner to confirm). The page top bar is `ui/TopBar` with Back and Forward
+  (`useNavButtons()`, `topbar-back` / `topbar-forward`): `lib/navHistory.ts` (pure stack) and `useNavHistory.ts` record a
+  place `{ view, projectId, runId or draft, settingsPane }` after the store has been quiet 220 ms, at most 50 per window,
+  in memory; a move only calls existing store actions, never sends, spends or reopens a closed run (a closed run is
+  skipped, "Skipped 1 closed."). Keys Alt+Left / Alt+Right (Cmd+[ / ] on a Mac) and mouse buttons 3 and 4, ignored in
+  text fields and while a dialog, menu or drag is up. Focus lands on `main h1` after a move. Checked: `e2e/nav-history.mjs`,
+  `e2e/sidebar-order.mjs`, unit tests. Unverified: Electron's own `app-command` navigation on Windows, Option+Left on
+  macOS, a pen drag. The visible name of the inbox is now "Needs you" (sidebar, palette, window title, page h1; route,
+  view id and test ids still say `inbox`).
+- **Message box and selectors (F7).** `components/Composer.tsx` is one component in three forms (`form` page / banner /
+  compact) with the selector bar in its foot row (`RunSettingsRow`, `LiveEffortControl`, `LiveModelSwitch`); a selector
+  is a kit `Selector` and choosing applies at once. `run-settings.css` and `live-model-switch.css` are deleted; the
+  styles are `message-box.css`, `model-picker.css`, `run-selectors.css`. `stop` is not wired by any page. The older
+  "Run settings row" sections below describe the same rules (what a choice does, what asks first); their chip and
+  popover markup is gone.
+- **Settings frame (F8, P13 to P15).** `components/settingsFrame/` (`SettingsFrame`, `SettingsBlocks`: `SettingsRowsCard`
+  / `SettingsTiles`, `SettingsSearch`, `SavedNote`, `frameModel.ts`). App settings (`AppSettingsView`): seven panes
+  (General, Appearance, AI providers, Tools and services, Skills, Templates, About and updates), no project group, the
+  `TopBar` titled Settings (its Back and Forward are App's interim buttons: the page does not call `useNavButtons()` yet). A project's Settings tab (`SettingsView`): six panes (Basics, Models,
+  Permissions, Spending limits, Runs, Branches; Maintenance on an engagement) on shared cards (`SettingsRowsCard`,
+  `ProjectCard`); old pane ids map through `normalizeProjectPane`. Between 761 and 1100 px the nav sits beside the pane (walk fix, `settings.css`; not re-walked).
+  `SettingsAdvanced` and `SettingsGallery` are deleted: "Warn me at" lives in App General > Spending, the assistant
+  models in a pop-up, Costs and Model prices at rest in AI providers. AI providers (P14): a tile per provider
+  (`components/connections/ProviderDialog.tsx` pop-up, `BuiltinProvider`, `ProxyProvider`, `providerModel.ts`); the old
+  `ConnectionCard`, `ProxyCard` and the proxy key's Clear route are removed (Delete key remains). Tools and services,
+  Skills, Templates, About (P13): tiles and rows on the frame; the Terminal row sits in About and updates. Checked:
+  e2e `connections`, `connectors`, `connectors-device`, `presets`, `skills`, `updates`, `install-row`, `permissions`,
+  `per-project`, `self-help`, `limits-checks`; the settings walk `docs/design/ux-review-app-redesign-settings.md`.
+- **Home and project homes (P1).** `views/DashboardView.tsx` (Home: context row, ask box, Needs you beside Working now,
+  then the arrangeable cards; "Review and start" never sends) and `ProjectHomeView` (`components/home/`, `homeModel.ts`
+  with `startGate`). Start run on a project home starts at once under the guards in CLAUDE.md. Health on a project home
+  reads the last 10 runs (wording is an owner question). Checked: `e2e/dashboard.mjs`, `home-checks.mjs`, `run-start.mjs` H.
+- **Usage and Trends (P2).** `views/UsageView.tsx` and `components/UsageTrends.tsx` on the chart kit only (cost hero and
+  monthly meter, plan limits card, four stat tiles, Spend over time, Where it went, Efficiency lanes); periods Today /
+  Week / Month / Last month; Export is one menu. Plan limits and caps with a real login are unverified (hidden on the mock
+  adapter). `lib/usageBoard.ts`, `usageCsv.ts`. Old panels, `lib/usageRibbon.ts`, `usageAreas.ts` and `usageDraw.ts` are deleted.
+- **Needs you (P3).** `views/InboxView.tsx` is a message client: context row (Show, search, project, Answer in order,
+  Mark all read), a list card and a message pane with the reply bar; answers use the same decision cards and
+  store calls as before (`impl/P3.md`).
+- **Chat and helpers (P4).** `views/ChatView.tsx` (`components/assistants/`): greeting, the start box with Model, Effort
+  and Permissions chosen before the first message (the helpers take model and effort only), Recent chats, and the
+  conversation opens in place; To-dos is a top bar button. The old start pages are deleted or stubs.
+- **Schedules, To-dos, History (P5, P6, P7).** Schedules: ask box, one draft card with a weekly cost, Create and a 10 s
+  Undo, library pop-up, table card beside the detail card. To-dos: ask box with Break it down (a spending press, guarded),
+  Drafted for you, Open, Done, Suggested by the team. History: day groups in one card with the detail card, Runs / Trends
+  switch. All three stack at 1100 px (kit grid) and one column under 760 px. Model text (summaries, titles, reasons) is
+  plain text and a draft's unknown cost reads "Not priced". e2e `schedules`, `todos`, `todos-edge`, `runs`.
+- **Files, Knowledge (P8, P9).** Files: list beside the viewer, a toolbar per file type, Present for slides; the page no
+  longer imports `CanvasFrame` or `SidePanel`; the run view's output pane keeps `OutputStepper` and its stylesheets.
+  Knowledge: kit cards (Items plus details in List, graph plus details in Graph); "Recorded by" is one choice;
+  "Show in graph" and hover cards; the neural look, drift and ambient pulses, `NeuralLegend` and `KnowledgeFilters` are gone.
+- **Team (P10).** `views/TeamView.tsx` no longer imports `CanvasFrame` or `SidePanel`: chart column, the Team files card,
+  a slim Team assistant bar (`AskBar`, Ask, Suggestions) and a dock (`TeamDock`, Role / Catalog, 448 px by default,
+  360 to 720, `orgai.teamDockW`; 360 px beside the chart under 1100 px, one column under 760 px, as built after the walk).
+  The role panel has four tabs (About, Model, Access, Teamwork). Undo for a field edit is not built.
+- **New run and New project (P11).** `components/NewRunPage.tsx`: one column, the banner-form message box with the
+  selector bar (Model, Effort, Permissions, Goal, Planning, Spending limit presets), the "who works" line, pick up list;
+  nothing is sent until Start. `NewProjectForm.tsx` on the shared form; the + per sidebar group preselects the kind
+  (`openNewProject(kind)`).
+- **Run view (P12).** See the "Live run view (UI overhaul)" history note below and `impl/P12.md`: session strip and
+  context row (`RunSentence`), `.live-split` with the canvas card, resizer and side panel (`components/live/LiveDock.tsx`,
+  `lib/liveDock.ts`, `orgai.liveDockW`), tabs Conversation, Agents, Plan, Usage, Files, Logs, Knowledge; one stream of every
+  agent (`lib/liveStream.ts`); decisions pinned under it; the limit named beside the cost. Checked by the e2e scripts listed
+  in `impl/P12.md` and looks on the mock adapter; not walked by a UX Researcher.
+- **Contracts the redesign added (F5, `impl/F5-*.md`).** Choices before the first message (`QuickRunInput` and the helper
+  inputs), `runs.setEffort`, `drafts.schedule` / `drafts.todos` / `drafts.cancel`, `todoSuggestions`, `TodoItem.origin`,
+  `AgentInstance.activityKind`, `RunRecord.usageSeries`, `PlanStep.startedAt` / `endedAt`, `WorktreeInfo.changedFileStats`.
+  29 desktop-only `OVERHAUL_IPC` channels. Fake adapters and unit tests only.
+- **Removed (history stays in the notes below).** Old shell and Sidebar markup, the Settings nav and Advanced
+  disclosure, SettingsGallery, ConnectionCard and ProxyCard, the Inbox header and chips, the Chat and helper start pages,
+  the old Usage panels and gauge, the old Files filters and stepper bar, the Knowledge toolbar, filters and legend, the
+  Team assistant tray, the run view's RunMeta folding and "more" menu, the canvas drawer's old stylesheet, `ui.css`,
+  `controls.css`, `instruments.css`, `new-run.css`, `project-connection.css`. Leftovers still on disk are in `impl/C1.md`.
+
 ## Performance rules from the renderer benchmark (2026-12-04)
 
 `npm run bench:renderer -- [appDir]` (`scripts/bench-renderer.mjs`, token-free, mock adapter) measures cold start, reload,
@@ -16,6 +118,8 @@ results against v0.1.8 / v0.1.6 and open candidates: `docs/design/perf-benchmark
   on the same machine doubled every number.
 
 ## Dashboard and Usage redesign (2026-11-21)
+
+History: the app redesign replaced Home (P1, `docs/design/app-design-system/impl/P1.md`) and Usage and Trends (P2, `docs/design/app-design-system/impl/P2.md`) built on the chart kit; `instruments.css`, `PlanGauge`, `lib/gauge.ts`, the old Usage panels, `lib/usageRibbon.ts`, `usageAreas.ts` and `usageDraw.ts` and the dashboard stylesheets named here are deleted. What stays: the arrival and count-up helpers, the Draw recipes in `motion.css` and the cost rules (unknown is never $0). See "App redesign (built 2026-12)" at the top.
 
 Spec: `docs/design/dashboard-usage-redesign/project/` (README, dashboard.md, usage.md, motion.md, components/*).
 As built, deviations and open items: `docs/design/dashboard-usage-redesign/implementation-notes.md`. Renderer only.
@@ -103,6 +207,8 @@ As built, deviations and open items: `docs/design/dashboard-usage-redesign/imple
   - macOS.
 
 ## UI overhaul: shell, Home and Inbox (2026-11-22)
+
+History: the glass foundation, Sound and First launch below still hold. Replaced by the app redesign: the Shell (F6), Home and Project Home (P1), Inbox, now named "Needs you" (P3), the data views (P2, P5 to P9), New run (P11) and the Settings notes (F8, P13 to P15). Read the bullets below as what the screen was; the current description is at the top of this file and in `docs/design/app-design-system/impl/`.
 
 Design: `docs/design/ui-overhaul/` (status per board in `STATUS.md`). Notes: `impl-foundation.md` (tokens, primitives,
 cards), `impl-shell.md`, `impl-project-home.md`, `impl-data.md`. Where a note and the code disagreed, the code wins and
@@ -195,6 +301,8 @@ fixes that change the notes above".
 
 ### Later fixes that change the notes above (read on dev 2026-11-23)
 
+History: most items name screens the app redesign replaced (Team assistant fold, Files, Knowledge "Recorded by" filter, Inbox); the permission-mode names and the spending limit rules still hold.
+
 - **Mode names.** The screens that name a permission mode (Home task box, run settings control, Settings mode cards and
   Permissions page, the settings proposal card, first launch step 3) read it from `lib/permissionWords.ts`
   (`PERMISSION_TITLE`, `permissionWords`): the first pass had four different names for the same modes (UX walk H3). The exact engine name is
@@ -235,6 +343,8 @@ fixes that change the notes above".
 
 ## Live run view (UI overhaul)
 
+History: the app redesign rebuilt the run view (P12, `docs/design/app-design-system/impl/P12.md`): the dock, stage, canvas drawer and run header bullets below are replaced and say so. Still true: the hold card, AgentFocus, the decision card focus rule, ProposalNextNote and the Composer key rules (bodies unchanged, `impl/P12.md` "Kept from before")..
+
 Spec and notes: `docs/design/ui-overhaul/impl-run.md` (dock, hold, focus), `impl-run-header.md` (strip, chips). Where an
 older line in those files disagrees with this section, the code was read and this section follows it. Checked on the mock
 adapter by `e2e/run-hold.mjs`, `runs.mjs`, `run-start.mjs`, `canvas.mjs`, `model-switch.mjs`, `live-changes.mjs`,
@@ -242,7 +352,7 @@ adapter by `e2e/run-hold.mjs`, `runs.mjs`, `run-start.mjs`, `canvas.mjs`, `model
 Not checked: screen-reader speech, a run with 121 agents (the mock's largest is 40, `[mock:factory-floor]`), forced colours,
 macOS, live providers.
 
-- **Dock.** `.run-body[data-dock]` is `open`, `hidden` or `rail` on canvas-layout runs. It is computed in `LiveRunView.tsx`
+- History (replaced by P12: `.live-split[data-layout][data-dock]`, `components/live/LiveDock.tsx`, `orgai.liveDockW`, 360 to 720 px, rail under 900 px with no saved choice, only the user's Hide hides the message box): **Dock.** `.run-body[data-dock]` is `open`, `hidden` or `rail` on canvas-layout runs. It is computed in `LiveRunView.tsx`
   from the `SidePanel` report (`noRoom`, `auto`, `collapsed`): `rail` when there is no room (about 560 px) or the panel is
   auto-folded, `hidden` only when `collapsed` is the user's own saved choice, else `open`. **Only the user's Hide hides the
   composer** (saved as `orgai.sidePanel.run`; an earlier rule that auto-hid it below 1100 px was removed). Under 900 px
@@ -253,12 +363,12 @@ macOS, live providers.
   survive. Hide moves focus to `dock-show`; keyboard show moves focus to the composer, a mouse click does not. A decision
   answer, History's Continue, the plan strip and Find an agent show a hidden dock first. Unread dot and "(new)" for a root
   reply or decision that arrived while hidden. Chat, setup, Tools helper and Skills helper keep the conversation-first layout.
-- **Stage.** What stays on the stage under the canvas: the decision tray and `RunHoldCard` (dock shown or not) and the
+- History (replaced by P12: decisions are pinned under the stream in the Conversation tab, a "Needs you" line under the canvas shows them on another tab or a hidden panel): **Stage.** What stays on the stage under the canvas: the decision tray and `RunHoldCard` (dock shown or not) and the
   `PlanStrip` floating over the stage's bottom edge (`FrameFloat`, `canvas-drawer.css`; 'over' the chart, 'above' a scene); compact tray threshold 570 px. The decision tray stays so a hidden dock never hides a card.
 - **CanvasThemeMenu.** Replaces the presentation radios (same `saveCanvas` setting), Live only. It is the scene switch of
   the canvas toolbar: swatch and the scene's name (the trigger's name is "Canvas theme: Org chart"), name dropped when the
   plan says compact, the whole group hidden under 320 (then App settings > Canvas).
-- **Canvas toolbar declutter (2026-11-24, `docs/design/canvas-toolbar-declutter.md`).** `lib/canvasToolbar.ts`
+- History (replaced by P12, `lib/canvasToolbar.ts` plans the new drawer): **Canvas toolbar declutter (2026-11-24, `docs/design/canvas-toolbar-declutter.md`).** `lib/canvasToolbar.ts`
   (`planToolbar`, pure, `canvasToolbar.test.ts`) decides which controls the 32 px row draws and in what form; LiveRunView
   measures the run frame (ResizeObserver, 8 px steps, read in a layout effect so no wrong form paints) and renders the plan.
   Row: scene switch (CanvasThemeMenu), Find (icon button, only with more than 5 agents), the Show filter and Zoom out / Zoom in
@@ -277,7 +387,7 @@ macOS, live providers.
   nodes with `.node-dim` (0.35 opacity), never hides. Find an agent opens the Agents tab (`openAgentFinder`): search, sort
   and the flat `AgentList` ("Showing 40 of 40" on the mock). Scenes keep their own Find and filter; the org-chart Show
   filter, Find and "Hide finished agents" render on the org chart only.
-- **PlanStrip.** Segments from the run plan; opens the Plan tab (shows a hidden dock first). Reporting edges carry
+- History (P12 draws it along the bottom of the canvas with the kit stepped Meter, test id `plan-strip`): **PlanStrip.** Segments from the run plan; opens the Plan tab (shows a hidden dock first). Reporting edges carry
   `edge-done` / `edge-live`. The coral segment of an engagement run is visible only while a step is in progress and was
   not seen.
 - **RunHoldCard.** Replaces the pause, plan-blocked and run-error banners (classes `pause-banner`, `plan-blocked-banner`,
@@ -289,7 +399,7 @@ macOS, live providers.
 - **AgentFocus.** One agent on the stage (org chart layout), from "Open agent view" or a double click; Escape or "Back to
   chart" closes and focus returns to the opener (found by test id after a re-mount). Shows Time (`formatElapsed`, "so far"
   while working); message and stop one agent go through `runActions` (live `stopTask` / `turn/interrupt` unverified).
-- **Canvas drawer and run details** (2026-12-04, spec `docs/design/ui-overhaul/impl-run-header.md` "Canvas drawer";
+- History (the drawer is still top-left with its collapse in `orgai.canvasDrawer`, rebuilt by P12 in `styles/live.css`; the run details are the Run details popover list `run-details-list`): **Canvas drawer and run details** (2026-12-04, spec `docs/design/ui-overhaul/impl-run-header.md` "Canvas drawer";
   `LiveRunView`, `FrameToolbar float`, `styles/canvas-drawer.css`, `lib/runDetails.ts`, `lib/canvasToolbar.ts`). The run
   view's canvas toolbar is a floating glass bar at the stage's top-left (`[data-testid=canvas-drawer]`, role toolbar
   "Canvas toolbar", `data-float` over | above, `data-collapsed`): toggle `canvas-drawer-toggle` (native button "Canvas
@@ -312,7 +422,7 @@ macOS, live providers.
   / 0); streaming unchanged. Details in `impl-run-header.md` "Canvas drawer".
   Checked by `e2e/canvas-drawer.mjs` (both sizes and themes, scenes, conversation, keyboard) and unit tests; screen reader
   speech, glass-off contrast over a busy chart and forced colors were not looked at.
-- **Run header** (`RunTabs`, `RunMeta`, `RunActions`; `run-header.css`, `run-tabs.css`). Since the canvas drawer the line
+- History (replaced by P12: the strip is `run-strip`, the details line is `RunSentence`, `data-prio` folding and the "more" menu are gone, `lib/runMetaFold.ts` is unused): **Run header** (`RunTabs`, `RunMeta`, `RunActions`; `run-header.css`, `run-tabs.css`). Since the canvas drawer the line
   lives in the dock header and wraps to two rows (`data-rows="2"`, overflow read downwards by `overflows()`; `stillHolds`
   always takes the full pass on a two-row line with anything folded, tabular figures keep the wall time's width) and status
   is the drawer's, not a chip of the line. **Fold order** (`useMetaFold`,
@@ -585,6 +695,8 @@ OutputsView, VersionsPanel, ExternalEditStatus, KitImportDialog, EngagementPlanS
 UpNextSection, ConnectorGallery, the three knowledge sections, LivePermissionMode, MaintenanceSection, TranscriptPanel.
 
 ## Unified proxy setup (2026-11-10)
+
+History: `ProxyCard` and `ConnectionCard` named below are deleted (P14); the proxy rules (what a test does, the saved choice from `litellmFeatures ?? (kind === 'litellm')`, what Delete key does) now live in `components/connections/ProxyProvider.tsx` and `providerModel.ts`.
 
 `AddProxyDialog` has one setup without a Kind selector. New records use
 `openai-compatible` with `litellmFeatures: false`; `proxy-litellm-features` is the
@@ -1011,6 +1123,8 @@ and the frontend-design skill is not vendored in `.claude/skills` (only `run-des
 
 ## Run settings row: Planning choice (2026-11-30)
 
+History: F7 replaced the chip and popover markup of the run settings row with kit selectors (`components/runSettings/`, `docs/design/app-design-system/impl/F7.md`); the choices and what each does are unchanged.
+
 Per-run `PlanningMode` ('quick' | 'thorough' | 'approve', `StartRunInput.planning`, `RunSummary.planning`), a start-surface
 chip after Permission (`runSettings/PlanningControl.tsx`, test ids `run-planning-change` / `run-planning-picker` /
 `run-planning-current`). Words: "Quick plan", "Plan first", "Plan first, then ask me"; never "plan mode" or "plan only"
@@ -1022,6 +1136,8 @@ Checked: typecheck, `runSettings.test.ts` (42 pass). `e2e/run-start.mjs` section
 the runtime side (`runs:start` accepting `planning`, `RunSummary.planning`). Not verified by eye: both themes, 1024x640.
 
 ## Run settings row: Model, Effort, Permission, Goal (2026-11-10)
+
+History: F7 replaced the chip and popover markup (`run-chip*`, `run-popover-*` and `run-settings.css` are deleted); a choice now applies at once from a kit `Selector`. The rules below about what each choice does, what asks first and what is saved still hold (`docs/design/app-design-system/impl/F7.md`, P11 for the New run page).
 
 Spec: `docs/design/ux-review-run-start-pre.md` (H1-H3, M1-M8). Contract: `StartRunInput.modelSelection` / `effort` /
 `permissionMode`, `RunSummary.rootEffort` / `permissionMode` / `permissionModeChosen` / `sessionPermissionMode`,
@@ -1205,6 +1321,8 @@ scenario 5 (root row names Roster Tester). Unverified: the added row's body at 1
 
 ## To-dos (2026-11-18)
 
+History: P6 rebuilt the page (`docs/design/app-design-system/impl/P6.md`: ask box with Break it down, Drafted for you, Open, Done, Suggested by the team; `TodoDraftCard`, `TodoAskBox`). The store, `todoStart.ts` and the Start session rules below still hold; the old head, flat list and "Done (N)" disclosure are gone.
+
 - A project section tab "To-dos" (`App.tsx`, view `'todos'`) on every stored project and on Chat, never on the MCP /
   Skill assistants (`todoScopeFor` in `src/shared/view/todos.ts`). Its quiet count is the open items; no dot, pulse or
   toast when an assistant adds one. Placement reasons, behaviour and test ids: `docs/design/todos.md` "Renderer (as
@@ -1287,6 +1405,8 @@ scenario 5 (root row names Roster Tester). Unverified: the added row's body at 1
 
 ## Team tab phase 2: header, Add role, Start from, team files chip, notice row, role editor (2026-11-19)
 
+History: P10 rebuilt the Team page (`docs/design/app-design-system/impl/P10.md`): the header is the context row, the role panel has four tabs in a dock (`TeamDock`), the Team assistant is a slim bar (`TeamAssistantBar`) and `TeamAssistantTray` is deleted. Rules about what a control does still hold.
+
 - Spec `docs/design/team-tab-overhaul.md` sections 0 and 1 ("As built" notes there list every deviation). `views/TeamView.tsx` is
   mount points and state wiring; the UI lives in `components/team/TeamHeader.tsx` (in `FrameToolbar`: h1, role count, static
   `team-problems-chip`, empty `team-view-switch`, Layout menu `team-layout`, `StartFromMenu`, `TeamFilesChip`, `AddRolePopover`
@@ -1323,6 +1443,8 @@ scenario 5 (root row names Roster Tester). Unverified: the added row's body at 1
 
 ## Team tab, UI overhaul (2026-11-22)
 
+History: P10 rebuilt the Team page (`docs/design/app-design-system/impl/P10.md`); the NodeToolbar (`role-node-toolbar`, in `RoleNode.tsx`) is still in the chart; the header and panel test ids below were checked against the older markup, re-check them before relying on them.
+
 - As built, deviations, review fixes and open items: `docs/design/ui-overhaul/impl-team.md`. Plain tier words come from
   `lib/tierWords.ts` (`TIER_LABEL` in `lib/roleModels.ts`): Fast, Standard, Advanced, Most capable; stored values unchanged.
 - New testids: `role-node-toolbar` (NodeToolbar on the selected role; buttons `role-node-add-report`, `-duplicate`, `-move`,
@@ -1352,6 +1474,8 @@ scenario 5 (root row names Roster Tester). Unverified: the added row's body at 1
   nameplates go; no Factory zoom percentage; the full-size live 3D floor in both themes was not looked at by eye).
 
 ## Settings, UI overhaul (2026-11-22)
+
+History: replaced by the settings frame (F8, `docs/design/app-design-system/impl/F8.md`) and the panes of P13 to P15: `SettingsNav`, `SettingsPage`, `SettingsGallery`, `SettingsAdvanced` and the Advanced disclosures are deleted; AI providers is a tile per provider with a pop-up; "Warn me at" is in App General > Spending. Read this section for what each setting does, not for where it sits.
 
 One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-settings.md`, corrected against the code).
 
@@ -1424,6 +1548,8 @@ One section for what two leads wrote in parts (`docs/design/ui-overhaul/impl-set
 
 ## AI providers detail panel responsive (2026-12-10)
 
+History: the detail panel was replaced by the provider pop-up (P14, `docs/design/app-design-system/impl/P14.md`); `ConnectionCard` and `ProxyCard` are deleted.
+
 The providers gallery (`[data-testid=providers-gallery]`, scoped in `settings.css`; the other `SettingsGallery` boards keep the
 shared rules) now sizes its panel by share: main `flex: 3 1 460px`, aside `flex: 2 1 300px; max-width: 540px` (it stayed at its
 300 px basis before because main grew 999 times faster), the aside is a named size container `provider-aside`, and the tile
@@ -1438,6 +1564,8 @@ panel's right edge and no page overflow (a probe script measured every descendan
 text sizes and compact density by eye (rules use tokens and wrap), screen readers.
 
 ## Sign in with GitHub, renderer (device sign-in, 2026-12-10; fix round 2026-12-11)
+
+History: the GitHub tile sits in Tools and services (P13) and the sign-in dialog's choices and the consent warning were reworded after the settings walk (`docs/design/ux-review-app-redesign-settings.md` M4); the device flow below is unchanged and covered by `e2e/connectors-device.mjs`.
 
 Main, contract and CLI: `docs/agent-notes/connections-mcp.md` "Sign in with GitHub". UX walk and its status list:
 `docs/design/ux-review-github-sign-in.md`. Renderer facts, each with its check.

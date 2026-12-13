@@ -1,5 +1,7 @@
 # Output pane: see a new file beside the chat, mark it up, ask the team
 
+> Screen note (app redesign, built 2026-12): the project's Files page was rebuilt (a list beside the viewer, a toolbar per file type, Present for slides); the run's output pane keeps its layout. Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P8.md` say what is built; the behaviour rules here still hold.
+
 Status: built in the renderer (2026-12-04); see "Implementation notes" at the end for what differs from this text.
 Owner request: "The current implementation of the outputs is not very user friendly. When an output is produced, maybe open a window with smooth animation and transition to the side of the chat window so we can immediately see the output. In that window we should be able to highlight or draw on it for follow-ups with the agent."
 

@@ -1,5 +1,7 @@
 # UI overhaul: status per board
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Checked 2026-11-23 against the code on dev (read, not run), with the implementation notes `impl-*.md` in this folder, and
 updated the same day for the fixes since the first pass (UX walk findings, the Live run view, review rounds). Where
 a note and the code disagreed, the code is what this file reports and the note carries a "Corrected" line. "Unverified"

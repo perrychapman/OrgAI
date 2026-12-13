@@ -1,5 +1,7 @@
 # Copy reduction (2026-11-30)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Owner request: remove wordiness from every page and consolidate text, to cut clutter. This file is the shared
 standard for that pass and for new copy afterwards. Status and what each group changed are appended under
 "Implementation notes" by the group that did it.

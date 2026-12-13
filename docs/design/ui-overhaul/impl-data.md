@@ -1,5 +1,7 @@
 # UI overhaul: data views implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Lead: ov-data. Boards: Files, Knowledge, Usage, History, Schedules; To-dos (no board) in the same look.
 Status: built; corrected against the code on dev 2026-11-23 (the corrections are marked "Corrected"). Unverified: screen
 reader speech, macOS and Linux, real data volumes, both themes and both sizes by eye for every screen.

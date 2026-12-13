@@ -92,7 +92,7 @@ the scene stays still when your system asks for reduced motion.
 
 ### Choose how each run runs
 
-Above the composer, a run settings row shows the model, effort, permission mode and goal for the run. Change them
+In the message box, a row of selectors shows the model, effort, permission mode and goal for the run. Change them
 before you start, or switch the model and the permission mode while the conversation goes on (a wider permission
 mode asks you to confirm first). Switching to a model on another connection asks you to end the session first; your next
 message then carries the conversation over to the new model. The orchestrator also picks a tier and effort for each report it starts, within the limits you set
@@ -117,8 +117,8 @@ reports to whom. Templates and team files in the repository let a team travel wi
 
 ### See what needs you
 
-The Dashboard collects every decision waiting on you across projects, the runs in progress, last week's cost and the
-state of your connections. Approvals come as cards (allow once, for the session, or for the project), so an unattended
+Home collects the runs in progress, the decisions waiting on you, last week's cost and your projects, and the Needs you page
+lists every decision waiting across projects and the runs that finished since you last looked. Approvals come as cards (allow once, for the session, or for the project), so an unattended
 run stops only when it should. The Usage page breaks cost and tokens down by project, run and model.
 
 <p align="center"><img src="docs/media/dashboard.png" alt="The Dashboard: two decisions waiting under Needs you, five runs, three projects and a cost summary." width="100%"></p>
@@ -132,7 +132,7 @@ organisations, decisions and risks as they work, and you can read, edit and reti
 
 ### Keep what a run produces
 
-Documents, workbooks, slide decks, diagrams and data files that agents produce appear in the project's Outputs tab
+Documents, workbooks, slide decks, diagrams and data files that agents produce appear in the project's Files tab
 and in the run's side panel. A revision adds a new version instead of replacing the old one, and notes you leave on an
 output are passed to the agents the next time they revise it.
 
@@ -146,7 +146,7 @@ forks it with `gh`). A repository's own agent settings stay switched off until y
 ### Chat without a project
 
 Chat is an assistant that needs no project and is read-only unless you allow edits. There are also an MCP assistant and a Skill assistant that help
-you add tools and skills to your library; you manage both under App settings > Connectors and Skill library.
+you add tools and skills to your library; you manage both under App settings > Tools and services and Skills.
 
 <p align="center"><img src="docs/media/chat.gif" alt="The Chat assistant: a question is typed and answered, then a follow-up." width="100%"></p>
 
@@ -166,7 +166,7 @@ Get the latest build from the [Releases page](https://github.com/perrychapman/Or
 ## Quick start
 
 1. **Install** OrgAI and start it.
-2. **Connect a provider** in App settings > Connections: sign in with Claude Code (`claude` then `/login`) or add an
+2. **Connect a provider** in App settings > AI providers: sign in with Claude Code (`claude` then `/login`) or add an
    Anthropic API key, or connect OpenAI (Codex) or a LiteLLM or OpenAI-compatible proxy. Claude is the most exercised
    connection; Codex and proxies are implemented but have seen less live use.
 3. **Create a project**: New project, point it at a repository folder, keep "Set up with the Architect" on, approve the

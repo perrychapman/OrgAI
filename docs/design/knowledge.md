@@ -1,5 +1,7 @@
 # Knowledge tab: what the team knows about an engagement
 
+> Screen note (app redesign, built 2026-12): the Knowledge page was rebuilt (an Items card beside a details card, a graph card in Graph view, Recorded by as one choice). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P9.md` say what is built; the behaviour rules here still hold.
+
 Spec for the renderer side of the engagement knowledge graph (ARCHITECTURE.md Shared contracts "Engagement knowledge
 graph"; runtime bullets in CLAUDE.md). It follows the 19 numbered recommendations of
 `docs/design/ux-review-knowledge.md` and cites them as "rec N". Deviations are listed in section 12 with a reason.
