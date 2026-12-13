@@ -20,7 +20,7 @@ built.
 | F2 Primitives | F1 | landed | #80 | `7d01b662` | CI run 49055497146 green. Kit in `styles/kit/`, `ui.css` and `controls.css` deleted; every primitive and its props in [impl/F2.md](impl/F2.md). Reviewer approved after fixes. Open: the new primitives have no page users yet; forced colours and screen-reader speech not tried; kit import order and brand lockup rules move with F6 |
 | F3 Chart kit | F1 | landed | #81 | `a242c75d` | CI run 48848626292 green on `58af3993`. 13 parts and `src/shared/view/costFormat.ts`; props in [impl/F3.md](impl/F3.md). Open: Columns arrow keys under NVDA / JAWS browse mode unverified (check before P2 relies on it); nothing seen in the running app, no page uses the kit yet |
 | F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
-| F6 Shell | F2 | in progress | #84 | | Built, reviewed, gated on top of the settings pages; pushed, CI pending |
+| F6 Shell | F2 | landed | #84 | `c6c4099c` | CI run 49075725971 green on `46e56b59`. Sidebar with two groups and reorder, top bar with back and forward; frame API and requests for other streams in [impl/F6.md](impl/F6.md). Reviewer: no Critical or High. Differs from the spec: at 760 px the sidebar stays a rail (owner to confirm). Open: the + per group cannot preselect the kind until P11; shortcuts list entries; screen-reader speech, forced colours, macOS keys, pen drag not checked |
 | F7 Message box and selectors | F2 | landed | #85 | `46d08ce9` | CI run 49065846378 green. One message box in three forms; props in [impl/F7.md](impl/F7.md). Reviewer: no Critical or High. Open: a selector can be opened while a live change is in flight and the choice does nothing; `stop` not wired by any page yet; dead rules left in `new-run.css` (P11) and `run.css` (P12) |
 | F8 Settings frame | F2 | landed | #86 | `c00d3938` | CI run 49061216401 green. Frame API for P13 to P15 in [impl/F8.md](impl/F8.md). Differs from the spec: project search also returns app settings; the context row stays in place. Open: help text in `atlas.ts` still says "General > Advanced"; `SearchField` needs `aria-controls` |
 
@@ -50,7 +50,7 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | P1 Home and project homes | F3, F6, F7 | not started | #87 | | |
 | P2 Usage and Trends | F3, F6 | not started | #88 | | |
 | P3 Needs you | F2, F6 | not started | #89 | | |
-| P4 Chat and helpers | F6, F7, A1 | not started | #90 | | |
+| P4 Chat and helpers | F6, F7, A1 | in progress | #90 | | Built, reviewed and gated; pushed, CI pending |
 | P5 Schedules | F2, F3, F6, A3, A4 | not started | #91 | | |
 | P6 To-dos | F2, F6, A5, A6, A7 | not started | #92 | | |
 | P7 History | F2, F6 | not started | #93 | | |
