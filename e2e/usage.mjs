@@ -92,7 +92,9 @@ try {
   // No figure on Trends reads $0 for the unpriced run.
   const ttext = await page.locator('[data-testid=usage-trends]').innerText()
   check(!/\$0(\.0+)?(?![\d.])/.test(ttext), 'Trends never shows $0 for an unpriced run', ttext.match(/.{0,20}\$0.{0,10}/)?.[0] ?? '')
-  check(/Not priced|\+/.test(await page.locator('[data-testid=trends-stat-cost]').innerText()), 'Trends cost tile says Not priced or a lower bound')
+  // Unknown cost is flagged in words ("Not priced", "At least", "1 run not priced") or by a lower-bound plus, never as a bare figure.
+  const tileText = await page.locator('[data-testid=trends-stat-cost]').innerText()
+  check(/not priced|at least|\+/i.test(tileText), 'Trends cost tile says Not priced or a lower bound', JSON.stringify(tileText))
   check((await page.locator('.trends-chart, .trends-col, .history-table, .share-fill').count()) === 0, 'no old Trends classes remain')
   await page.locator('[data-testid=trends-controls] .seg label', { hasText: 'Month' }).click()
   await page.locator('select[data-testid=trends-month]').waitFor({ timeout: t(5000) })
