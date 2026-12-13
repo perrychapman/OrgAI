@@ -1659,8 +1659,13 @@ fieldset.pconn-list {
   padding: 0;
   list-style: none;
 }
+/* Kept in the accessibility tree while empty, so the first notice is announced, but takes no space. */
 .settings-notices:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .settings-notice {
   display: flex;
@@ -1788,6 +1793,11 @@ fieldset.pconn-list {
 /* Permissions: the mode tiles are one native radio group; the radio itself is visually hidden, its focus ring is the
    tile's. Selected: the kit's accent edge (Tile is-selected); a mode arrowed to and not saved yet: a dashed edge. */
 .pmode-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pmode-radios {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);

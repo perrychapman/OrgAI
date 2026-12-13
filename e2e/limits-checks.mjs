@@ -61,8 +61,23 @@ export async function limitsChecks({ app, page, shot, name }) {
   }
   check((await page.locator('details[data-testid=settings-advanced]').count()) === 0, `${tag}: no Advanced disclosure on Spending limits`)
   check(await page.getByRole('radiogroup', { name: 'When a limit is reached' }).isVisible(), `${tag}: "When a limit is reached" is visible at rest`)
-  // "Warn me at" applies to every project: it lives in App settings and this pane links there.
-  check((await page.getByLabel('Warn me at', { exact: true }).count()) === 0 && (await visible('[data-testid=spend-warn-link]')), `${tag}: "Warn me at" is a link to App settings, not a control here`)
+  // "Warn me at" applies to every project: it moves to App settings (P13) and this pane then only links there. Until
+  // that card lands the row stays here (LimitsSection WARN_ME_AT_IN_APP_SETTINGS); either way it is reachable.
+  const warnHere = (await page.getByLabel('Warn me at', { exact: true }).count()) > 0
+  check(warnHere || (await visible('[data-testid=spend-warn-link]')), `${tag}: "Warn me at" is reachable (a row here or a link to App settings)`)
+  if (warnHere) {
+    const warn = page.getByLabel('Warn me at', { exact: true })
+    const opts = await warn.locator('option').evaluateAll((os) => os.map((o) => o.value))
+    check(opts.join(',') === 'off,50,80,90', `${tag}: "Warn me at" offers only off, 50, 80 and 90`, opts.join(','))
+    await warn.selectOption('80')
+    await sleep(800)
+    const warnNow = await page.evaluate(async () => (await window.orgai.settings.get()).spendWarnPercent)
+    check(warnNow === 80, `${tag}: "Warn me at" 80 saves`, String(warnNow))
+    await warn.selectOption('off')
+    await sleep(800)
+    const warnOff = await page.evaluate(async () => (await window.orgai.settings.get()).spendWarnPercent ?? null)
+    check(warnOff === null, `${tag}: "Warn me at" off clears it`, String(warnOff))
+  }
   const panel = clean(await page.locator('[role=tabpanel]').innerText())
   check(!/\$\d+\.\d{5}/.test(panel), `${tag}: no five-decimal money figure on the page`, panel.slice(0, 200))
   check(/Spent in \w+/.test(panel) && /Nothing spent|Not priced|\$\d|…/.test(clean(await page.locator('[data-testid=limits-month-figure]').innerText())), `${tag}: the hero says what was spent this month`, panel.slice(0, 120))

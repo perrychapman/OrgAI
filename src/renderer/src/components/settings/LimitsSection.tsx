@@ -65,6 +65,74 @@ function UsdInput({ id, label, describedBy, testId, value, onCommit }: { id: str
   )
 }
 
+/**
+ * "Warn me at" (AppSettings.spendWarnPercent) applies to every project, so the design moves it to App settings > General >
+ * Spending (stream P13, section 'appsettings-section-spending'). Until that card is on dev this pane keeps the row, so
+ * the setting is never unreachable (Reviewer H1). When P13 lands, set this to true: the row goes and the link shows.
+ */
+export const WARN_ME_AT_IN_APP_SETTINGS = false
+
+const WARN_OPTIONS = [
+  { value: 'off', label: 'Off' },
+  { value: '50', label: '50% of a limit' },
+  { value: '80', label: '80% of a limit' },
+  { value: '90', label: '90% of a limit' }
+]
+
+/**
+ * "Warn me at" (app-wide): read and written through settings directly, since this pane belongs to a project. One notice
+ * per run and limit once spending reaches the share. Desktop-only in main (desktopOnlySettingChanges).
+ */
+function SpendWarnRow(): ReactElement {
+  const [value, setValue] = useState<number | null | undefined>(undefined)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    window.orgai.settings
+      .get()
+      .then((s) => live && setValue(s.spendWarnPercent ?? null))
+      .catch(() => live && setValue(null))
+    const off = window.orgai.onSettingsChanged((s) => setValue(s.spendWarnPercent ?? null))
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+  const save = async (v: string): Promise<void> => {
+    const pct = v === 'off' ? null : Number(v)
+    const before = value
+    setValue(pct)
+    setError(null)
+    try {
+      const s = await window.orgai.settings.get()
+      const { dataDir: _d, appVersion: _v, ...settings } = s
+      await useAppStore.getState().trackSave(() => window.orgai.settings.set({ ...settings, spendWarnPercent: pct }))
+    } catch (e) {
+      setValue(before)
+      setError((e as Error).message)
+    }
+  }
+  const options = value != null && !WARN_OPTIONS.some((o) => o.value === String(value)) ? [...WARN_OPTIONS, { value: String(value), label: `${value}% of a limit` }] : WARN_OPTIONS
+  return (
+    <SettingRow
+      id="spend-warn-row"
+      title="Warn me at"
+      description={error ?? 'Applies to every project.'}
+      width="select"
+      control={
+        <Select
+          label="Warn me at"
+          describedBy={settingDescId('spend-warn-row')}
+          value={value == null ? 'off' : String(value)}
+          options={options}
+          disabled={value === undefined}
+          onChange={(v) => void save(v)}
+        />
+      }
+    />
+  )
+}
+
 /** App settings > General > Spending, where "Warn me at" lives (App settings stream P13). */
 const APP_SPENDING_SECTION = 'appsettings-section-spending'
 
@@ -72,7 +140,8 @@ const APP_SPENDING_SECTION = 'appsettings-section-spending'
  * Spending limits pane (ProjectSettings.md 3.4): this month's spend with the monthly meter, the limits a person sets
  * (per run, day, month, what happens at a cap), and on a subscription plan the plan guard. Raising or clearing a cap
  * is allowed here because this is the desktop window; main refuses it from any other surface (projectSaveGuard.ts).
- * "Warn me at" applies to every project, so it lives in App settings and this pane links there.
+ * "Warn me at" applies to every project: it moves to App settings and this pane links there once that card is on dev
+ * (WARN_ME_AT_IN_APP_SETTINGS); until then the row stays in the Limits card.
  */
 export function LimitsSection({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
   const uid = useId()
@@ -160,6 +229,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
             />
           }
         />
+        {!WARN_ME_AT_IN_APP_SETTINGS && <SpendWarnRow />}
         <details className="setting-row-more settings-learn-more" data-testid="limits-learn-more">
           <summary>Learn more</summary>
           <p id={leadId} className="setting-row-more-body">
@@ -219,6 +289,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
         </SettingsRowsCard>
       )}
 
+      {WARN_ME_AT_IN_APP_SETTINGS && (
       <p className="settings-pane-foot" data-testid="spend-warn-link-line">
         “Warn me at” applies to every project, so it lives in app settings.{' '}
         <Button
@@ -233,6 +304,7 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
           App settings
         </Button>
       </p>
+      )}
     </>
   )
 }

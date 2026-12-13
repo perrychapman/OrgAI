@@ -234,7 +234,12 @@ export default function ProjectConnection({ project }: { project: Project }): Re
   }
 
   const mock = project.provider.id === 'mock'
-  const disconnected = (id: ConnectionId): boolean => infoOf(id)?.status.state !== 'connected'
+  // While the project runs on the mock adapter the list is locked: drop a pick made before, so no "Review changes" stays.
+  const lockedNow = mock && !!appInfo?.mockAdapter
+  useEffect(() => {
+    if (lockedNow) setPending(null)
+  }, [lockedNow])
+  const disconnected =(id: ConnectionId): boolean => infoOf(id)?.status.state !== 'connected'
   const noRootModel = targetIsProxy && rootRole?.model === 'inherit' && !tierModels.top
   const connectedCount = connections?.filter((c) => c.status.state === 'connected').length ?? 0
   // Nothing to choose: one connected connection and the project is on it.

@@ -91,7 +91,7 @@ function ModeTile({
         value={mode}
         checked={mode === chosen}
         aria-labelledby={`${id}-t ${id}-m`}
-        aria-describedby={`${id}-d`}
+        aria-describedby={recommended || on || danger ? `${id}-g ${id}-d` : `${id}-d`}
         // Arrow keys move the checked radio (native radio group behaviour) without saving: the pick waits for Enter,
         // Space; Escape or leaving the group drops the preview. A pointer click (detail > 0) saves at once, as before.
         onChange={() => onFocusMode(mode)}
@@ -109,7 +109,7 @@ function ModeTile({
         {MODE_TITLE[mode]}
       </span>
       {(recommended || on || danger) && (
-        <span className="ui-line pmode-tags">
+        <span className="ui-line pmode-tags" id={`${id}-g`}>
           {recommended && (
             <Chip as="span" data-testid="permission-mode-recommended">
               Recommended
@@ -155,6 +155,7 @@ export function PermissionModeCards({
 }): ReactElement {
   const name = useId()
   const groupId = useId()
+  const moreId = useId()
   const inMore = MORE_MODES.includes(mode)
   const [moreOpen, setMoreOpen] = useState(inMore)
   const { confirm, dialog } = useConfirm()
@@ -202,27 +203,35 @@ export function PermissionModeCards({
         action={<span className="settings-head-note">applies to new runs</span>}
         testId="permission-mode-section"
       >
-        <div
-          id={groupId}
-          className="pmode-group"
-          role="radiogroup"
-          aria-label={label}
-          data-testid="permission-mode-cards"
-          // Escape, or focus leaving the group, drops a mode arrowed to but not saved: arrowing never lands on a wider mode.
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && pending) setPending(null)
-          }}
-          onBlur={(e) => {
-            if (pending && !e.currentTarget.contains(e.relatedTarget as Node | null)) setPending(null)
-          }}
-        >
-          <div className="ui-auto pmode-tiles">{PRIMARY_MODES.map(tile)}</div>
+        <div className="pmode-group">
+          <div
+            id={groupId}
+            className="pmode-radios"
+            role="radiogroup"
+            aria-label={label}
+            data-testid="permission-mode-cards"
+            // Escape, or focus leaving the group, drops a mode arrowed to but not saved: arrowing never lands on a wider mode.
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && pending) setPending(null)
+            }}
+            onBlur={(e) => {
+              if (pending && !e.currentTarget.contains(e.relatedTarget as Node | null)) setPending(null)
+            }}
+          >
+            <div className="ui-auto pmode-tiles">{PRIMARY_MODES.map(tile)}</div>
+            {showMore && (
+              <div id={moreId} className="ui-auto pmode-tiles">
+                {MORE_MODES.map(tile)}
+              </div>
+            )}
+          </div>
+          {/* After the group (a button is not allowed inside a radiogroup); it controls the extra tiles. */}
           {!inMore && (
             <button
               type="button"
               className={buttonClass('ghost', 'sm', 'pmode-more')}
               aria-expanded={showMore}
-              aria-controls={groupId}
+              aria-controls={moreId}
               data-testid="permission-mode-more"
               onClick={() => {
                 // Folding the extra modes away drops a preview of one of them, so no hidden mode stays "not saved".
@@ -234,7 +243,6 @@ export function PermissionModeCards({
               {showMore ? 'Fewer options' : 'More options: never ask, plan only, skip all checks'}
             </button>
           )}
-          {showMore && <div className="ui-auto pmode-tiles">{MORE_MODES.map(tile)}</div>}
         </div>
         {pending && (
           <p className="settings-block-line pmode-pending" data-testid="permission-mode-pending">

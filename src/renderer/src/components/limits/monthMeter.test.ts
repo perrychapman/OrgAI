@@ -29,6 +29,11 @@ describe('monthMeterView', () => {
     expect(v?.text).toBe('Share of the $100.00 monthly limit not known: 1 run has no known price.')
   })
 
+  it('a small known spend never reads as 0%', () => {
+    expect(monthMeterView(month(0.4), 150)?.text).toBe('Under 1% of the $150.00 monthly limit')
+    expect(monthMeterView(month(0.4, 1), 150)?.text).toBe('At least under 1% of the $150.00 monthly limit')
+  })
+
   it('over the limit reads above 100%', () => {
     expect(monthMeterView(month(120), 100)?.text).toBe('120% of the $100.00 monthly limit')
   })
