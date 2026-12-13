@@ -135,12 +135,15 @@ export default function TierEditor({
   affectedRef.current = affectedFor
   const saveRef = useRef(onSave)
   saveRef.current = onSave
+  // The connection as it is now: a save on unmount must never write back fields changed since the pop-up opened (re-review M).
+  const connRef = useRef(info.connection)
+  connRef.current = info.connection
   useEffect(
     () => () => {
       // Closing the pop-up right after a pick still saves it when no project role moves; one that needs the preview is dropped.
       clearTimeout(timer.current)
       const next = pendingPick.current
-      if (next && !inFlight.current && !affectedRef.current(next).some((a) => a.changes.length > 0)) void saveRef.current({ ...info.connection, tierModels: next } as ProviderConnection).catch(() => undefined)
+      if (next && !inFlight.current && !affectedRef.current(next).some((a) => a.changes.length > 0)) void saveRef.current({ ...connRef.current, tierModels: next } as ProviderConnection).catch(() => undefined)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
