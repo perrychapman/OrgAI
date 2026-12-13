@@ -33,6 +33,7 @@ import { Select } from '../ui/Select'
 import { Switch } from '../ui/Switch'
 import { AppliedRow, CapabilityCard, DismissedList, DismissedRow, type AppliedInfo } from './CapabilityCard'
 import { CapabilityGaps } from './CapabilityGaps'
+import { stopRepeat } from './NoRepeat'
 import { DEFAULT_CHECK_MODE, checkCall, checkedText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount, type CheckMode } from './suggestions'
 
 /** What the Team assistant is looking at: the whole team, or one role. Follows the chart's selection unless pinned. */
@@ -163,9 +164,15 @@ export default function TeamSuggestions({
     setMountReview(null)
   }, [project.id])
 
-  // Every opening starts on Quick check: the AI review is chosen each time (SPEC section 9 item 10).
+  // Every opening starts on Quick check: the AI review is chosen each time (SPEC section 9 item 10). A failed check's
+  // banner from an earlier opening goes too, so its Try again can never repeat a paid review the user did not choose now.
   useEffect(() => {
-    if (open) setMode(DEFAULT_CHECK_MODE)
+    if (!open) return
+    setMode(DEFAULT_CHECK_MODE)
+    if (!reqRef.current) {
+      setPhase((p) => (p === 'error' ? 'idle' : p))
+      setError(null)
+    }
   }, [open])
 
   // The Team page opens: show the last review at once, then re-check once per mount for free (main throttles an
@@ -240,10 +247,11 @@ export default function TeamSuggestions({
     setProgress([])
     setError(null)
     setAnnounce(kind === 'ai' ? 'Looking at this repo and your tools.' : 'Re-checking the setup.')
-    // Check again became Cancel under the keyboard: focus follows it (a held Enter is a repeat and does nothing there).
+    // Check again is disabled while the check runs: keyboard focus moves to Cancel beside it (a held Enter is a repeat
+    // and does nothing there).
     window.requestAnimationFrame(() => {
       const a = document.activeElement
-      if (!a || a === document.body || a.tagName === 'DIALOG') rootRef.current?.querySelector<HTMLElement>('[data-testid=team-cancel]')?.focus({ preventScroll: true })
+      if (!a || a === document.body || a.tagName === 'DIALOG' || (a as HTMLButtonElement).disabled) rootRef.current?.querySelector<HTMLElement>('[data-testid=team-cancel]')?.focus({ preventScroll: true })
     })
     try {
       const known = useTeamAssistantStore.getState().sessions[project.id] ?? EMPTY_SESSION
@@ -551,7 +559,7 @@ export default function TeamSuggestions({
               </label>
             ))}
           </div>
-          <span className="team-assist-switch">
+          <span className="team-assist-switch" onKeyDownCapture={stopRepeat}>
             <Switch
               checked={outside}
               disabled={working_}
@@ -574,24 +582,30 @@ export default function TeamSuggestions({
               Searches the internet (MCP Registry, anthropics/skills, GitHub). Unverified.
             </span>
           </span>
-          {working_ ? (
-            <button type="button" className={buttonClass('secondary', 'md', 'team-assist-go')} data-testid="team-cancel" onKeyDown={guardRepeat} onClick={cancel}>
-              Cancel
-            </button>
-          ) : (
+          {/* Check again keeps its place while a check runs (disabled, "Checking…") and Cancel sits beside it, so a quick
+              second click never lands on Cancel and a held Enter never starts a second check. */}
+          <span className="team-assist-go">
             <button
+              key="go"
               type="button"
-              className={buttonClass('primary', 'md', 'team-assist-go')}
+              className={buttonClass('primary', 'md')}
               data-testid="team-recommend"
               data-call={call.call}
-              data-autofocus={openRecs.length === 0 ? '' : undefined}
+              data-autofocus=""
               aria-describedby="team-mode-note"
+              aria-busy={working_ || undefined}
+              disabled={working_}
               onKeyDown={guardRepeat}
               onClick={() => void run(mode)}
             >
-              Check again
+              {working_ ? 'Checking…' : 'Check again'}
             </button>
-          )}
+            {working_ && (
+              <button key="cancel" type="button" className={buttonClass('secondary', 'md')} data-testid="team-cancel" onKeyDown={guardRepeat} onClick={cancel}>
+                Cancel
+              </button>
+            )}
+          </span>
         </div>
         <p className="team-assist-note" id="team-mode-note" data-testid="team-mode-note">
           {modeNote(mode)}
@@ -617,7 +631,8 @@ export default function TeamSuggestions({
                   title="Could not finish"
                   testId="team-error"
                   actions={
-                    <Button size="sm" onClick={() => void run(working)}>
+                    // Try again runs the check chosen now (the mode on screen), never the one that failed.
+                    <Button size="sm" onClick={() => void run(mode)}>
                       Try again
                     </Button>
                   }

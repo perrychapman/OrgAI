@@ -251,9 +251,16 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
       {rootLine}
       <div className="role-trow">
         <span className="role-trow-text">
-          <label className="role-trow-label" htmlFor={effortId} id={`${effortId}-label`}>
-            Effort
-          </label>
+          {choiceControl(effort.options.length) === 'segmented' ? (
+            // A radiogroup is named by aria-labelledby; a label element cannot point at it.
+            <span className="role-trow-label" id={`${effortId}-label`}>
+              Effort
+            </span>
+          ) : (
+            <label className="role-trow-label" htmlFor={effortId} id={`${effortId}-label`}>
+              Effort
+            </label>
+          )}
           <span className="ui-hint">How hard it thinks. Default lets OrgAI choose per task.</span>
         </span>
         {choiceControl(effort.options.length) === 'segmented' ? (

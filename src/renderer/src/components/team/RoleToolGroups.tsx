@@ -3,6 +3,7 @@ import type { ToolName } from '@shared/types'
 import { TOOL_CATALOG, TOOL_HINTS } from '@shared/types'
 import { Chip } from '../ui/Chip'
 import { Switch } from '../ui/Switch'
+import { NoRepeat } from './NoRepeat'
 import { groupState, resolveGroups, toggleGroup, type ToolGroup } from '../../lib/toolGroups'
 
 /** The words for a group's switch: its label, plus "some on" while only some of its tools are on. Pure. */
@@ -26,7 +27,9 @@ function GroupRow({ group, tools, onChange }: { group: ToolGroup; tools: readonl
           {group.description} <span className="mono">{group.members.join(', ')}</span>
         </span>
       </span>
-      <Switch checked={state === 'on'} onChange={() => onChange(toggleGroup(group, tools))} label={groupSwitchLabel(group, state)} describedBy={hintId} testId={`role-tool-group-${group.id}`} />
+      <NoRepeat>
+        <Switch checked={state === 'on'} onChange={() => onChange(toggleGroup(group, tools))} label={groupSwitchLabel(group, state)} describedBy={hintId} testId={`role-tool-group-${group.id}`} />
+      </NoRepeat>
     </li>
   )
 }
@@ -55,7 +58,9 @@ export default function RoleToolGroups({ tools, onChange, individual }: { tools:
                   {t}
                 </span>
               </span>
-              <Switch checked={tools.includes(t)} onChange={() => toggleTool(t)} label={t} title={TOOL_HINTS[t]} testId={`role-tool-${t}`} />
+              <NoRepeat>
+                <Switch checked={tools.includes(t)} onChange={() => toggleTool(t)} label={t} title={TOOL_HINTS[t]} testId={`role-tool-${t}`} />
+              </NoRepeat>
             </li>
           ))}
         </ul>

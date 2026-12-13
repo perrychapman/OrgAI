@@ -19,7 +19,7 @@ import {
   toolsAddedLine
 } from '../../lib/teamFiles'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
-import { useAnnounceOnce, useFrameCompact } from '../layout/CanvasFrame'
+import { useSayOnce, useShortWindow } from './teamFilesCues'
 import { Badge } from '../ui/Badge'
 import { Button, buttonClass } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
@@ -115,7 +115,7 @@ export default function TeamFilesCard({
   const ref = useRef<HTMLElement>(null)
   const bodyId = useId()
   const reasonId = useId()
-  const compact = useFrameCompact()
+  const compact = useShortWindow()
   const [expanded, setExpanded] = useState(false)
   useEffect(() => {
     if (!compact) setExpanded(false)
@@ -161,9 +161,10 @@ export default function TeamFilesCard({
   const blocked = approveBlockedReason(status) ?? (reviewed ? null : compact && !expanded ? READ_FIRST_COMPACT_TEXT : READ_FIRST_TEXT)
   const title = cardTitle(status)
   const omitted = status.omittedChanges ?? 0
-  useAnnounceOnce(`team-files:${status.projectId}`, `${title}. They need your approval in the tray below the chart.`)
-  // Approve unlocking after the list was scrolled to its end is said once (a list that fits never locked it).
-  useAnnounceOnce(`team-files-read:${readKey}`, readFor === readKey ? APPROVE_UNLOCKED_TEXT : null)
+  // The card says itself once, and Approve unlocking once (a list that fits never locked it), through its own polite
+  // region: the Team page has no frame announcer since the redesign (P10).
+  const arrival = useSayOnce(`team-files:${status.projectId}`, `${title}. They need your approval, under the chart.`)
+  const unlocked = useSayOnce(`team-files-read:${readKey}`, readFor === readKey ? APPROVE_UNLOCKED_TEXT : null)
   const problem = status.state === 'problem' ? status.problems[0] : undefined
   return (
     <article
@@ -175,6 +176,9 @@ export default function TeamFilesCard({
       data-expanded={expanded ? 'true' : 'false'}
       data-testid="team-files-card"
     >
+      <p className="sr-only" role="status" aria-live="polite" data-testid="team-files-announce">
+        {unlocked ?? arrival ?? ''}
+      </p>
       <header className="decision-head">
         <div className="decision-meta">
           <Badge tone="accent">Team files</Badge>

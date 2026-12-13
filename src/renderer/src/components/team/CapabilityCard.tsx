@@ -7,6 +7,7 @@ import { Chip } from '../ui/Chip'
 import { Icon } from '../ui/Icon'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { Status } from '../ui/Status'
+import { stopRepeat } from './NoRepeat'
 import {
   accessChoiceOffered,
   accessSentence,
@@ -179,7 +180,7 @@ export function CapabilityCard({
               <span className="ui-label" id={`${bodyId}-who`}>
                 Give it to
               </span>
-              <div className="team-sug-roles" role="group" aria-labelledby={`${bodyId}-who`}>
+              <div className="team-sug-roles" role="group" aria-labelledby={`${bodyId}-who`} onKeyDownCapture={stopRepeat}>
                 {roles.map((r) => (
                   <Chip key={r.id} selected={chosen.includes(r.id)} icon={chosen.includes(r.id) ? Check : undefined} onClick={() => toggle(r.id)} title={r.name}>
                     {clampText(r.name, 30)}
@@ -219,8 +220,9 @@ export function CapabilityCard({
                 {error}
               </p>
             )}
-            <div className="team-sug-actions">
-              <Button variant={primary ? 'primary' : 'secondary'} size="sm" loading={busy} disabled={disabled} ariaLabel={`Apply ${name}`} testId="capability-apply" autoFocusDialog={primary && open} onClick={() => onApply(chosen, access)}>
+            {/* A held Enter presses Apply or Dismiss once, never again on each key repeat. */}
+            <div className="team-sug-actions" onKeyDownCapture={stopRepeat}>
+              <Button variant={primary ? 'primary' : 'secondary'} size="sm" loading={busy} disabled={disabled} ariaLabel={`Apply ${name}`} testId="capability-apply" onClick={() => onApply(chosen, access)}>
                 Apply
               </Button>
               <Button variant="ghost" size="sm" disabled={busy} ariaLabel={`Dismiss ${name}`} testId="capability-dismiss" onClick={onDismiss}>
@@ -277,7 +279,7 @@ export function AppliedRow({
           {needs ? ` It stays off until you ${needs.signIn ? 'sign in' : info.connectorId ? 'add a token' : `add ${needs.secrets.map((s) => clampText(s, 40)).join(', ')}`}.` : ''}
         </span>
       </span>
-      <span className="team-sug-end">
+      <span className="team-sug-end" onKeyDownCapture={stopRepeat}>
         {needs && onSetup && (
           <Button size="sm" onClick={onSetup} testId="capability-setup">
             {setupLabel(info)}
@@ -316,7 +318,7 @@ export function DismissedRow({ name, recId, onUndo }: { name: string; recId?: st
           Dismissed <strong>{clampText(name, 60)}</strong>
         </span>
       </span>
-      <span className="team-sug-end">
+      <span className="team-sug-end" onKeyDownCapture={stopRepeat}>
         <Button size="sm" variant="ghost" icon={Undo2} ariaLabel={`Undo dismissing ${name}`} testId="capability-dismiss-undo" onClick={onUndo}>
           Undo
         </Button>

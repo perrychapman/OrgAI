@@ -17,6 +17,7 @@ import { Icon } from './ui/Icon'
 import { Input } from './ui/Input'
 import { Popover } from './ui/Popover'
 import { Switch } from './ui/Switch'
+import { NoRepeat } from './team/NoRepeat'
 import { TabPanel, Tabs } from './ui/Tabs'
 import { Textarea } from './ui/Textarea'
 import { initials } from '../lib/layout'
@@ -319,8 +320,18 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
             </h3>
             <ul className="role-list" aria-labelledby={id('resp-title')}>
               {role.responsibilities.map((r, i) => (
-                <li key={`${i}:${r}`} className="role-list-row" data-testid="role-responsibility">
-                  <span className="role-list-text">{r}</span>
+                // Keyed by place, so editing a line in place keeps its field (and focus).
+                <li key={i} className="role-list-row" data-testid="role-responsibility">
+                  <Input
+                    value={r}
+                    aria-label={`Responsibility ${i + 1}`}
+                    data-testid="role-responsibility-text"
+                    onChange={(v) => patch({ responsibilities: role.responsibilities.map((x, j) => (j === i ? v : x)) })}
+                    onBlur={() => {
+                      // A line emptied in place goes, as a blank line did in the old one-per-line field.
+                      if (!role.responsibilities[i]?.trim()) patch({ responsibilities: role.responsibilities.filter((_, j) => j !== i) })
+                    }}
+                  />
                   <button
                     type="button"
                     className={buttonClass('ghost', 'sm', 'role-x')}
@@ -449,11 +460,11 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
                   <Trow
                     label={manager ? `${manager.name} must always involve this role before finishing` : 'Its manager must always involve this role before finishing'}
                     hint={manager ? `Saved on ${manager.name}.` : undefined}
-                    control={<Switch checked={isRequiredByManager(project.roles, role)} onChange={setMustPass} testId="role-must-pass" label={manager ? `${manager.name} must always involve this role before finishing` : 'Its manager must always involve this role before finishing'} />}
+                    control={<NoRepeat><Switch checked={isRequiredByManager(project.roles, role)} onChange={setMustPass} testId="role-must-pass" label={manager ? `${manager.name} must always involve this role before finishing` : 'Its manager must always involve this role before finishing'} /></NoRepeat>}
                   />
                 )}
                 {engagement && ROLE_KNOWLEDGE_WRITE_SUPPORTED && (
-                  <Trow label="Records what it learns in Knowledge" control={<Switch checked={roleKnowledgeWrite(role)} onChange={(v) => patch(withKnowledgeWrite(v))} testId="role-knowledge-write" label="Records what it learns in Knowledge" />} />
+                  <Trow label="Records what it learns in Knowledge" control={<NoRepeat><Switch checked={roleKnowledgeWrite(role)} onChange={(v) => patch(withKnowledgeWrite(v))} testId="role-knowledge-write" label="Records what it learns in Knowledge" /></NoRepeat>} />
                 )}
               </div>
             </section>

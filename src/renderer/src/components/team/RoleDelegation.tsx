@@ -4,6 +4,7 @@ import { Avatar } from '../ui/Avatar'
 import { Button, buttonClass } from '../ui/Button'
 import { Chip } from '../ui/Chip'
 import { Switch } from '../ui/Switch'
+import { NoRepeat } from './NoRepeat'
 import { initials } from '../../lib/layout'
 import { delegationView } from '../../lib/delegation'
 import { withSpawnableToggled } from '../../lib/roleOps'
@@ -75,7 +76,9 @@ export default function RoleDelegation({
                 Off: it only does the work it is given.
               </span>
             </span>
-            <Switch checked={role.canSpawn} onChange={(v) => onChange({ canSpawn: v })} testId="role-can-delegate" label="Can hand work to other roles" describedBy={`${headingId}-can-hint`} />
+            <NoRepeat>
+              <Switch checked={role.canSpawn} onChange={(v) => onChange({ canSpawn: v })} testId="role-can-delegate" label="Can hand work to other roles" describedBy={`${headingId}-can-hint`} />
+            </NoRepeat>
           </div>
         </div>
       </section>

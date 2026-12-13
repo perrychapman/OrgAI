@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+// The page owns whether the pop-up is open (TeamView), so the bar's slot is never hidden under an open pop-up.
 import { Settings2 } from 'lucide-react'
 import type { Project } from '@shared/types'
 import { AskBar } from '../ui/AskBar'
@@ -26,18 +27,33 @@ export function suggestionsLabel(count: number): string {
  * proposal); Suggestions opens the pop-up with the count of open suggestions; the gear opens Project settings at the
  * Team assistant section. The pop-up stays mounted with the page so a running check keeps going while it is closed.
  */
-export default function TeamAssistantBar({ project, scope, onOpenArchitect }: { project: Project; scope?: TeamScope; onOpenArchitect: () => void }): ReactElement {
+export default function TeamAssistantBar({
+  project,
+  scope,
+  onOpenArchitect,
+  open,
+  onOpenChange
+}: {
+  project: Project
+  scope?: TeamScope
+  onOpenArchitect: () => void
+  /** The Suggestions pop-up is shown (the page keeps this, so a hidden bar never hides an open pop-up). */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}): ReactElement {
   const form = useArchitectForm(project)
   const text = form.revision.trim()
   const ask = (): void => {
     if (text && !form.busy) void form.submit()
   }
-  const [open, setOpen] = useState(false)
+  const setOpen = onOpenChange
   const [count, setCount] = useState(0)
   const onCount = useCallback((n: number) => setCount(n), [])
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const openRef = useRef(setOpen)
+  openRef.current = setOpen
   useEffect(() => {
-    const expand = (): void => setOpen(true)
+    const expand = (): void => openRef.current(true)
     window.addEventListener(TEAM_ASSISTANT_EXPAND, expand)
     return () => window.removeEventListener(TEAM_ASSISTANT_EXPAND, expand)
   }, [])

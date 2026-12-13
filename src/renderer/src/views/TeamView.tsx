@@ -294,6 +294,8 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const filesFocus = useAppStore((s) => s.teamFilesFocus)
   const [cardFocusN, setCardFocusN] = useState(0)
   const [assistantShown, setAssistantShown] = useState(false)
+  // The Team assistant's Suggestions pop-up (TeamAssistant.md): kept here so the bar's slot stays shown while it is open.
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const chipRef = useRef<HTMLButtonElement>(null)
   const [architectOpen, setArchitectOpen] = useState(false)
   const filesOn = !!filesStatus && filesStatus.state !== 'off'
@@ -1147,12 +1149,15 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
               onReject={() => void decide('reject')}
             />
           )}
-          {/* Mounted while the card is open (a check keeps running); shown under the card only when asked for. */}
-          <div className="team-assistant-slot" hidden={showCard && !assistantShown}>
+          {/* Mounted while the card is open (a check keeps running); shown under the card only when asked for, and never
+              hidden while its Suggestions pop-up is open (a modal dialog inside a hidden box would vanish). */}
+          <div className="team-assistant-slot" hidden={showCard && !assistantShown && !suggestionsOpen}>
             <TeamAssistantBar
               project={project}
               scope={selectedRole ? { kind: 'role', roleId: selectedRole.id } : { kind: 'team' }}
               onOpenArchitect={() => setArchitectOpen(true)}
+              open={suggestionsOpen}
+              onOpenChange={setSuggestionsOpen}
             />
           </div>
           <TeamNoticeRow
@@ -1184,7 +1189,9 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
               onAddReport={() => openAddRole(selectedRole.id)}
               onEscape={() => focusNode(selectedRole.id)}
               onAskAssistant={() => openAssistant()}
-              undo={headerUndo}
+              // The footer's Undo is the latest role change's own Undo (add, remove, move); an import's or a template's
+              // Undo stays in the notice row, where its words say what it takes back.
+              undo={undoNotice?.key === NOTICE_ROLE_EDIT ? headerUndo : null}
             />
           ) : (
             <p className="ui-empty team-no-role" data-testid="team-no-role">

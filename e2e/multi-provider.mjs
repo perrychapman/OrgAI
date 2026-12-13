@@ -69,9 +69,11 @@ async function pinReviewer(name, id) {
     const runs = pane?.querySelector('[data-testid=role-runs-on]')
     const exact = pane?.querySelector('[data-testid=role-exact-model]')
     const effort = pane?.querySelector('[data-testid=role-effort]')
-    return !!runs && !!exact && !!effort && !!(exact.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(runs.compareDocumentPosition(effort) & Node.DOCUMENT_POSITION_FOLLOWING)
+    // Connected: Model, Exact model, Runs on, Effort. Not connected (no login): Runs on leads, since it is the way to fix it.
+    if (!exact || !effort) return !!runs
+    return !!runs && !!(exact.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(runs.compareDocumentPosition(effort) & Node.DOCUMENT_POSITION_FOLLOWING)
   })
-  check(order, 'Runs on is a row of the Model tab, after Exact model and before Effort')
+  check(order, 'Runs on is a row of the Model tab (after Exact model and before Effort when the connection is connected)')
   await sel.selectOption(id)
   await sleep(900)
   const p = await findProject(page, name)

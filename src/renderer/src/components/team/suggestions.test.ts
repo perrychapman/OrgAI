@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_CHECK_MODE, checkCall, checkedText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount } from './suggestions'
 import { clampDockWidth, DOCK_W } from './dockWidth'
+import { firstTime } from './teamFilesCues'
+import { stopRepeat } from './NoRepeat'
 
 describe('Team assistant: which check spends', () => {
   it('opens on the free Quick check', () => {
@@ -63,6 +65,27 @@ describe('checkedText', () => {
   it('is null with no result or a bad date', () => {
     expect(checkedText(null, now, clock)).toBeNull()
     expect(checkedText({ origin: 'review', freeOnly: true, checkedAt: 'nope' }, now, clock)).toBeNull()
+  })
+})
+
+describe('the Team files card says each line once', () => {
+  it('a line is new once per key and text', () => {
+    expect(firstTime('k', 'Two changes need approval.')).toBe(true)
+    expect(firstTime('k', 'Two changes need approval.')).toBe(false)
+    expect(firstTime('k', 'Approve is unlocked.')).toBe(true)
+    expect(firstTime('k', null)).toBe(false)
+  })
+})
+
+describe('stopRepeat', () => {
+  it('cancels a held Enter or Space, nothing else', () => {
+    let prevented = 0
+    const ev = (key: string, repeat: boolean) => ({ key, repeat, preventDefault: () => void prevented++ }) as never
+    stopRepeat(ev('Enter', true))
+    stopRepeat(ev(' ', true))
+    stopRepeat(ev('Enter', false))
+    stopRepeat(ev('ArrowDown', true))
+    expect(prevented).toBe(2)
   })
 })
 
