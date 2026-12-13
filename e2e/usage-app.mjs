@@ -243,15 +243,10 @@ try {
   await settle()
   check(await visible('[data-testid=usage-view]'), 'entry: View > Usage (menu click) opens the page')
 
-  // Your week's "See usage" opens on 30 days
+  // Home (app redesign Main.md): the week's stat tiles are the one route to Usage; the activity card has no second link.
   await gotoProjects(page)
   await page.waitForSelector('[data-testid=dashboard]')
-  if (await T('dash-week-usage').count()) {
-    await T('dash-week-usage').click()
-    await settle()
-    check(await visible('[data-testid=usage-view]') && /30 days/.test(await T('usage-period-label').innerText()), 'entry: dash-week-usage opens Usage on the 30 days period')
-    check((await chips()).length === 0, 'entry: the See usage link adds no chip', JSON.stringify(await chips()))
-  } else skip('dash-week-usage', 'Your week is not rendered (no runs in the last 7 days)')
+  check((await T('dash-week-usage').count()) === 0, 'entry: Home has no second Usage link beside the stat tiles')
 
   // Trends link: Project chip
   await openProject(page, A)

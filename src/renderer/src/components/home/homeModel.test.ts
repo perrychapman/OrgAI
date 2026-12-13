@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ProjectSpend } from '@shared/types'
+import type { ProjectSpend, RunSummary } from '@shared/types'
 import {
   capReachedText,
   countDelta,
@@ -119,9 +119,9 @@ describe('spend this month', () => {
 describe('figures', () => {
   const now = new Date(2026, 11, 13, 12).getTime()
   it('counts this month and last month', () => {
-    const runs = [
+    const runs: Pick<RunSummary, 'startedAt' | 'kind'>[] = [
       { startedAt: new Date(2026, 11, 1, 9).getTime(), kind: 'work' as const },
-      { startedAt: new Date(2026, 11, 12, 9).getTime() },
+      { startedAt: new Date(2026, 11, 12, 9).getTime(), kind: 'work' as const },
       { startedAt: new Date(2026, 11, 12, 10).getTime(), kind: 'setup' as const },
       { startedAt: new Date(2026, 10, 20).getTime(), kind: 'work' as const }
     ]

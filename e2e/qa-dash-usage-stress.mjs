@@ -139,10 +139,10 @@ for (const id of ['dash-now', 'dash-needs-you']) {
   }
 }
 const rowClip = await page.evaluate(() =>
-  [...document.querySelectorAll('[data-testid=dash-now] .dash-agent-row')].slice(0, 3).map((r) => ({ w: r.clientWidth, sw: r.scrollWidth, kids: [...r.children].map((c) => `${c.className}:${Math.round(c.getBoundingClientRect().width)}`).join(' ') }))
+  [...document.querySelectorAll('[data-testid=dash-now] [data-testid=dash-running-row]')].slice(0, 3).map((r) => ({ w: r.clientWidth, sw: r.scrollWidth, kids: [...r.children].map((c) => `${c.className}:${Math.round(c.getBoundingClientRect().width)}`).join(' ') }))
 )
 log('agent rows', JSON.stringify(rowClip))
-const nowRows = await page.evaluate(() => document.querySelectorAll('[data-testid=dash-now] .dash-agent-row').length)
+const nowRows = await page.evaluate(() => document.querySelectorAll('[data-testid=dash-now] [data-testid=dash-running-row]').length)
 log('agent rows rendered in Right now', nowRows)
 // Keyboard: Tab from the top of the page; count stops before reaching the first project tile, and ensure Needs you buttons are reachable
 await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : 0))
