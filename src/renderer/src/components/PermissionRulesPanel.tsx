@@ -4,11 +4,10 @@ import { RefreshCw } from 'lucide-react'
 import type { IgnoredPermissionRule, Project } from '@shared/types'
 import { IGNORED_NOTE, IGNORED_REMOVED, IGNORED_TITLE, IGNORED_CUT_TEXT, cleanIgnored, ignoredDisplay, ignoredRemovable, ignoredRemoveLabel } from '../lib/ignoredRules'
 import { hasHidden } from '../lib/hiddenChars'
-import { Button } from './ui/Button'
-import { IconButton } from './ui/IconButton'
+import { Button, buttonClass } from './ui/Button'
+import { Chip } from './ui/Chip'
 import { Input } from './ui/Input'
-import { SettingsCard } from './settings/SettingsCard'
-import { SettingsSection } from './settings/SettingsSection'
+import { ProjectCard } from './settings/ProjectCard'
 import { checkRuleDraft, collapseRules, ruleInfo } from '../lib/permissionCopy'
 import { projectRulesLocation } from '@shared/defaults'
 import { rulePlaceholder, ruleExamples, rulesSavedIn } from '../lib/settingsCopy'
@@ -30,6 +29,8 @@ export default function PermissionRulesPanel({ project, onRulesChange }: { proje
   const inputId = useId()
   const errorId = `${inputId}-error`
   const kindId = `${inputId}-kind`
+  const examplesId = `${inputId}-examples`
+  const [examplesOpen, setExamplesOpen] = useState(false)
   const listRef = useRef<HTMLUListElement>(null)
   const ignoredRef = useRef<HTMLUListElement>(null)
   const pendingIgnoredFocus = useRef<number | undefined>(undefined)
@@ -184,42 +185,50 @@ export default function PermissionRulesPanel({ project, onRulesChange }: { proje
     }
   }
 
+  const collapsed = rules ? collapseRules(rules) : null
   return (
-    <SettingsSection
+    <ProjectCard
       id={PROJECT_SETTINGS_SECTIONS.rules}
       title="Saved permission rules"
-      description={rulesSavedIn(location)}
+      count={collapsed ? collapsed.length : undefined}
+      countTestId="rules-count"
       testId="rules-section"
-      actions={<IconButton icon={RefreshCw} label="Reload saved rules" size="sm" disabled={busy !== null} onClick={() => void refresh()} />}
+      action={
+        <Button variant="ghost" size="sm" icon={RefreshCw} ariaLabel="Reload saved rules" disabled={busy !== null} onClick={() => void refresh()}>
+          Reload saved rules
+        </Button>
+      }
     >
-      <SettingsCard>
-        {rules === null ? (
-          <p className="settings-card-note">Loading…</p>
-        ) : rules.length === 0 ? (
-          <p className="settings-card-note">No saved rules yet.</p>
-        ) : (
-          <ul className="settings-card-list" aria-label="Saved permission rules" ref={listRef}>
-            {collapseRules(rules).map(({ rule, count }, index) => {
-              const info = ruleInfo(rule)
-              return (
-                <li key={rule} className="settings-card-item" data-testid="rule-row" data-rule={rule}>
-                  <div className="rule-main">
-                    <div className="rule-main-line">
-                      <code className="rule-code">{rule}</code>
-                      <span className="chip rule-kind" data-testid="rule-kind" data-kind={info.kind}>
+      {collapsed === null ? (
+        <p className="settings-quiet">Loading…</p>
+      ) : collapsed.length === 0 ? (
+        <p className="settings-quiet">No saved rules yet.</p>
+      ) : (
+        <ul className="ui-list is-flush settings-bleed settings-plain-list" aria-label="Saved permission rules" ref={listRef}>
+          {collapsed.map(({ rule, count }, index) => {
+            const info = ruleInfo(rule)
+            return (
+              <li key={rule} className="ui-row" data-testid="rule-row" data-rule={rule} data-kind={info.kind}>
+                <span className="ui-row-main">
+                  <code className="ui-row-title mono settings-rule-code">{rule}</code>
+                  <span className="ui-row-meta settings-rule-meta">
+                    <span className="ui-line">
+                      <Chip as="span" data-testid="rule-kind" tone={info.kind === 'wholeTool' ? 'needs' : 'neutral'}>
                         {info.label}
-                      </span>
+                      </Chip>
                       {count > 1 && (
-                        <span className="chip" data-testid="rule-count" title={`Saved ${count} times in the rules file`}>
-                          saved {count} times
-                        </span>
+                        <Chip as="span" data-testid="rule-count" title={`Saved ${count} times in the rules file`}>
+                          {`saved ${count} times`}
+                        </Chip>
                       )}
-                    </div>
-                    <span className="rule-explain">{info.explain}</span>
-                  </div>
+                    </span>
+                    <span className="settings-rule-explain">{info.explain}</span>
+                  </span>
+                </span>
+                <span className="ui-row-end">
                   <Button
                     size="sm"
-                    variant="danger"
+                    variant="ghost"
                     testId="rule-remove"
                     ariaLabel={busy === rule ? `Removing rule ${rule}` : `Remove rule ${rule}`}
                     loading={busy === rule}
@@ -228,126 +237,134 @@ export default function PermissionRulesPanel({ project, onRulesChange }: { proje
                   >
                     {busy === rule ? 'Removing…' : 'Remove'}
                   </Button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {listError && (
-          <p className="field-error" role="alert">
-            {listError}
-          </p>
-        )}
-        <div className="settings-card-add">
-          <div className="row gap-2">
-            <div className="grow">
-              <Input
-                id={inputId}
-                aria-label="New permission rule"
-                mono
-                value={draft}
-                readOnly={busy !== null}
-                aria-busy={busy !== null || undefined}
-                placeholder={rulePlaceholder(location)}
-                spellCheck={false}
-                invalid={!!error}
-                aria-describedby={error ? errorId : check?.ok ? kindId : undefined}
-                data-testid="rule-input"
-                onChange={(v) => {
-                  setDraft(v)
-                  if (error) setError(null)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void add()
-                  }
-                }}
-              />
-            </div>
-            <Button size="sm" onClick={() => void add()} disabled={busy !== null} testId="rule-add">
-              Add rule
-            </Button>
-          </div>
-          {error && (
-            <span className="field-error" id={errorId} role="alert" data-testid="rule-draft-error">
-              {error}
-            </span>
-          )}
-          {!error && check?.ok && (
-            <span className="rule-draft-kind" id={kindId} data-testid="rule-draft-kind">
-              {check.info.live ? `${capitalize(check.info.label)}: ${check.info.explain} Takes effect in open runs too.` : `Pattern: ${check.info.explain}`}
-              {check.warning && (
-                <span className="rule-draft-warning" data-testid="rule-draft-warning">
-                  {check.warning}
                 </span>
-              )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {listError && (
+        <p className="field-error" role="alert">
+          {listError}
+        </p>
+      )}
+      <div className="settings-add">
+        <Input
+          id={inputId}
+          aria-label="New permission rule"
+          mono
+          value={draft}
+          readOnly={busy !== null}
+          aria-busy={busy !== null || undefined}
+          placeholder={rulePlaceholder(location)}
+          spellCheck={false}
+          invalid={!!error}
+          aria-describedby={error ? errorId : check?.ok ? kindId : undefined}
+          data-testid="rule-input"
+          onChange={(v) => {
+            setDraft(v)
+            if (error) setError(null)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void add()
+            }
+          }}
+        />
+        <span className="settings-actions">
+          <button
+            type="button"
+            className={buttonClass('ghost', 'sm')}
+            aria-expanded={examplesOpen}
+            aria-controls={examplesId}
+            data-testid="rule-examples-toggle"
+            onClick={() => setExamplesOpen((o) => !o)}
+          >
+            Examples
+          </button>
+          <Button size="sm" onClick={() => void add()} disabled={busy !== null} testId="rule-add">
+            Add rule
+          </Button>
+        </span>
+      </div>
+      {error && (
+        <span className="field-error" id={errorId} role="alert" data-testid="rule-draft-error">
+          {error}
+        </span>
+      )}
+      {!error && check?.ok && (
+        <span className="settings-block-hint" id={kindId} data-testid="rule-draft-kind">
+          {check.info.live ? `${capitalize(check.info.label)}: ${check.info.explain} Takes effect in open runs too.` : `Pattern: ${check.info.explain}`}
+          {check.warning && (
+            <span className="settings-rule-warning" data-testid="rule-draft-warning">
+              {check.warning}
             </span>
           )}
-          <details className="rule-examples">
-            <summary>Examples</summary>
-            <div className="rule-examples-body">
-              <span className="settings-card-hint">
-                {location === 'app'
-                  ? 'A whole tool or all tools of a connected server.'
-                  : 'A command prefix, an exact command, a whole tool or an MCP server. Each step of a && command must be covered.'}
-              </span>
-              <div className="chip-row" role="group" aria-label="Rule examples">
-                {ruleExamples(location).map((ex) => (
-                  <button
-                    key={ex}
-                    type="button"
-                    className="chip chip-btn"
-                    data-testid="rule-example"
-                    onClick={() => {
-                      setDraft(ex)
-                      setError(null)
-                    }}
-                    title="Use this example"
-                  >
-                    {ex}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </details>
-        </div>
-      </SettingsCard>
+        </span>
+      )}
+      <div id={examplesId} className="settings-examples" hidden={!examplesOpen} data-testid="rule-examples">
+        <span className="settings-block-hint">
+          {location === 'app'
+            ? 'A whole tool or all tools of a connected server.'
+            : 'A command prefix, an exact command, a whole tool or an MCP server. Each step of a && command must be covered.'}
+        </span>
+        <span className="ui-line" role="group" aria-label="Rule examples">
+          {ruleExamples(location).map((ex) => (
+            <Chip
+              key={ex}
+              data-testid="rule-example"
+              title="Use this example"
+              className="mono"
+              onClick={() => {
+                setDraft(ex)
+                setError(null)
+                document.getElementById(inputId)?.focus()
+              }}
+            >
+              {ex}
+            </Chip>
+          ))}
+        </span>
+      </div>
+      <p className="settings-block-hint" data-testid="rules-saved-in">
+        {rulesSavedIn(location)}
+      </p>
       <span className="sr-only" role="status" data-testid="rules-ignored-status">
         {removedNote}
       </span>
       {ignored.length > 0 && (
-        <SettingsCard>
-          <div className="rules-ignored" data-testid="rules-ignored">
-            <h4 className="rules-ignored-title">{IGNORED_TITLE}</h4>
-            <p className="settings-card-note" data-testid="rules-ignored-note">
-              {IGNORED_NOTE}
-            </p>
-            <ul className="settings-card-list" aria-label="Rules OrgAI does not use" ref={ignoredRef}>
-              {ignored.map((item, index) => (
-                <li key={`${index}:${item.rule}`} className="settings-card-item" data-testid="rule-ignored-row" data-rule={item.rule}>
-                  <div className="rule-main">
-                    <div className="rule-main-line">
-                      <code className="rule-code">{ignoredDisplay(item)}</code>
-                      {(item.hiddenChar || hasHidden(item.rule)) && (
-                        <span className="chip" data-testid="rule-ignored-hidden">
-                          Hidden characters shown
-                        </span>
-                      )}
-                    </div>
-                    <span className="rule-explain" data-testid="rule-ignored-reason">
-                      {item.reason}
-                    </span>
-                    {!ignoredRemovable(item) && (
-                      <span className="rule-explain" data-testid="rule-ignored-cut">
-                        {IGNORED_CUT_TEXT}
-                      </span>
+        <div className="settings-subgroup" data-testid="rules-ignored">
+          <h3 className="settings-subgroup-title">{IGNORED_TITLE}</h3>
+          <p className="settings-block-hint" data-testid="rules-ignored-note">
+            {IGNORED_NOTE}
+          </p>
+          <ul className="ui-list is-flush settings-bleed settings-plain-list" aria-label="Rules OrgAI does not use" ref={ignoredRef}>
+            {ignored.map((item, index) => (
+              <li key={`${index}:${item.rule}`} className="ui-row" data-testid="rule-ignored-row" data-rule={item.rule}>
+                <span className="ui-row-main">
+                  <span className="ui-line">
+                    <code className="ui-row-title mono settings-rule-code">{ignoredDisplay(item)}</code>
+                    {(item.hiddenChar || hasHidden(item.rule)) && (
+                      <Chip as="span" tone="needs" data-testid="rule-ignored-hidden">
+                        Hidden characters shown
+                      </Chip>
                     )}
-                  </div>
-                  {ignoredRemovable(item) && (
+                  </span>
+                  <span className="ui-row-meta settings-rule-explain" data-testid="rule-ignored-reason">
+                    {item.reason}
+                  </span>
+                  {!ignoredRemovable(item) && (
+                    <span className="ui-row-meta settings-rule-explain" data-testid="rule-ignored-cut">
+                      {IGNORED_CUT_TEXT}
+                    </span>
+                  )}
+                </span>
+                {ignoredRemovable(item) && (
+                  <span className="ui-row-end">
                     <Button
                       size="sm"
-                      variant="danger"
+                      variant="ghost"
                       testId="rule-ignored-remove"
                       ariaLabel={ignoredRemoveLabel(item, busy === item.rule)}
                       loading={busy === item.rule}
@@ -356,13 +373,13 @@ export default function PermissionRulesPanel({ project, onRulesChange }: { proje
                     >
                       {busy === item.rule ? 'Removing…' : 'Remove'}
                     </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </SettingsCard>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
-    </SettingsSection>
+    </ProjectCard>
   )
 }

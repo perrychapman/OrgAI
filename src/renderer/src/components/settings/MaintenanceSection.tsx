@@ -7,17 +7,17 @@ import { useForgetEngagement } from '../dashboard/useForgetEngagement'
 import DiffView from '../DiffView'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '../ui/Button'
-import { IconButton } from '../ui/IconButton'
-import { SettingRow } from '../ui/SettingRow'
-import { SettingsCard } from './SettingsCard'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
+import { ProjectCard } from './ProjectCard'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { isolateWritersOn, projectKindOf } from '@shared/defaults'
 import { cleanIpcError } from '../../lib/ipcError'
 import { clearCountsLine } from '../../lib/knowledge'
 import { MAINTENANCE_ENGAGEMENT_LINE } from '../../lib/settingsCopy'
 import { useOrgChange } from '../team/useOrgChange'
-import { SettingsGroup, SettingsSection } from './SettingsSection'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
+import { singleFlight } from './singleFlight'
 
 /** The Maintenance notice after knowledge:clear (docs/design/knowledge.md section 9). */
 export const KNOWLEDGE_CLEARED_NOTICE = 'Cleared everything the team recorded.'
@@ -175,11 +175,10 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       live = false
     }
   }, [project.id, project.mainBranch, worktrees])
-  const deleting = useRef(false)
-  const deleteBranch = async (w: PendingWorktree): Promise<void> => {
-    if (deleting.current) return
-    deleting.current = true
-    try {
+  // Key-repeat guard: a second call while the confirm or the delete is open is refused.
+  const deleting = useRef(singleFlight())
+  const deleteBranch = (w: PendingWorktree): Promise<void | undefined> =>
+    deleting.current.run(async () => {
       const ok = await confirm({
         title: `Delete the branch ${w.branch}?`,
         body: (
@@ -198,10 +197,7 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
       })
       if (!ok) return
       await act(w.branch, () => window.orgai.maintenanceExtra.deleteBranch({ projectId: project.id, branch: w.branch }))
-    } finally {
-      deleting.current = false
-    }
-  }
+    })
 
   const uninstall = async (): Promise<void> => {
     const ok = await confirm({
@@ -235,95 +231,121 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
     }
   }
 
+  const architectureLine =
+    project.setup?.architecturePath && project.setup.architectureUpdatedAt
+      ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
+      : ''
+  // The Home tile's "N branches waiting" link lands on the branch list; without one, on the org chart card.
+  const branchesId = showBranches ? 'settings-section-maintenance' : 'settings-section-report-branches'
+  const orgId = showBranches ? 'settings-section-org-review' : 'settings-section-maintenance'
+
   return (
-    <SettingsSection id="settings-section-maintenance" title={engagement ? 'Maintenance' : 'Branches'}>
+    <>
       {engagement && (
-        <p className="settings-card-note" data-testid="maintenance-engagement-line">
+        <p className="settings-pane-note" data-testid="maintenance-engagement-line">
           {isolating
             ? 'OrgAI keeps its notes for this engagement in its own data folder. Separate git copies are on, so it adds them and a .git/info/exclude line in the working folder.'
             : MAINTENANCE_ENGAGEMENT_LINE}
         </p>
       )}
-      {showBranches && <div className="field">
-        {worktrees === null ? (
-          <span className="settings-quiet">Looking…</span>
-        ) : worktrees.length === 0 ? (
-          <div className="settings-quiet">
-            <span>No report branches waiting</span>
-            <IconButton icon={RefreshCw} label="Refresh" size="sm" onClick={() => void refresh()} disabled={busy !== null} />
-          </div>
-        ) : (
-          <div className="maint-list">
-            {worktrees.map((w) => {
-              const diff = diffs[w.branch]
-              return (
-                <div key={w.branch} className="maint-row">
-                  <div className="row gap-2 wrap">
-                    <code>{w.branch}</code>
-                    {!w.exists && <span className="chip">directory missing</span>}
-                    {w.uncommittedFiles > 0 && <span className="chip warn">{w.uncommittedFiles} uncommitted</span>}
-                    <span className="chip">
-                      {w.commitsAhead} commit{w.commitsAhead === 1 ? '' : 's'} ahead
-                    </span>
-                    <span className="grow" />
-                    <span className="maint-when">{w.lastCommitAt ? new Date(w.lastCommitAt).toLocaleString() : ''}</span>
-                  </div>
-                  {w.lastSubject && <div className="maint-subject">{w.lastSubject}</div>}
-                  {w.changedFiles.length > 0 && (
-                    <div className="mono-dim">
-                      {w.changedFiles.slice(0, 10).join(', ')}
-                      {w.changedFiles.length > 10 ? `, +${w.changedFiles.length - 10} more` : ''}
-                    </div>
-                  )}
-                  <div className="row gap-2 wrap">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      disabled={busy !== null}
-                      onClick={() => void act(w.branch, () => window.orgai.maintenance.integrateWorktree({ projectId: project.id, branch: w.branch }))}
-                    >
-                      {busy === w.branch ? 'Merging…' : 'Merge into main checkout'}
-                    </Button>
-                    <Button variant="danger" size="sm" disabled={busy !== null} onClick={() => void discard(w)}>
-                      Discard
-                    </Button>
-                    {protectedBranches !== null && !protectedBranches.has(w.branch) && (
-                      <Button variant="danger" size="sm" disabled={busy !== null} testId="delete-branch" onClick={() => void deleteBranch(w)}>
-                        Delete branch…
-                      </Button>
-                    )}
-                    <Button variant="ghost" size="sm" disabled={diff === 'loading'} onClick={() => void toggleDiff(w.branch)}>
-                      {diff === 'loading' ? 'Loading…' : diff ? 'Hide diff' : 'View diff'}
-                    </Button>
-                  </div>
-                  {diff && diff !== 'loading' && <DiffView stat={diff.stat} patch={diff.patch} />}
-                </div>
-              )
-            })}
-          </div>
-        )}
-        {worktrees !== null && worktrees.length > 0 && (
-          <div className="row gap-2 wrap">
-            <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy !== null}>
+
+      {notice && (
+        <div ref={noticeRef} tabIndex={-1} className="settings-notice-target" data-testid="maintenance-notice" data-ok={notice.ok ? 'true' : 'false'}>
+          <Banner tone={notice.ok ? 'success' : 'danger'}>{notice.message}</Banner>
+        </div>
+      )}
+
+      {showBranches && (
+        <ProjectCard
+          id={branchesId}
+          title="Report branches waiting"
+          count={worktrees === null ? undefined : worktrees.length}
+          testId="report-branches"
+          action={
+            <Button variant="ghost" size="sm" icon={RefreshCw} onClick={() => void refresh()} disabled={busy !== null} testId="report-branches-refresh">
               Refresh
             </Button>
-            <span className="hint">Left by conflicts or interrupted runs. Merging commits leftovers first; conflicts keep the branch.</span>
-          </div>
-        )}
-      </div>}
+          }
+        >
+          {worktrees === null ? (
+            <p className="settings-quiet">Looking…</p>
+          ) : worktrees.length === 0 ? (
+            <p className="settings-quiet" data-testid="report-branches-empty">
+              No report branches waiting
+            </p>
+          ) : (
+            <ul className="ui-list is-flush settings-bleed settings-plain-list" aria-label="Report branches waiting">
+              {worktrees.map((w) => {
+                const diff = diffs[w.branch]
+                return (
+                  <li key={w.branch} className="settings-branch" data-testid="report-branch" data-branch={w.branch}>
+                    <div className="ui-row">
+                      <span className="ui-row-main">
+                        <code className="ui-row-title mono">{w.branch}</code>
+                        <span className="ui-row-meta settings-branch-meta">
+                          {[
+                            w.lastCommitAt ? new Date(w.lastCommitAt).toLocaleString() : '',
+                            `${w.commitsAhead} commit${w.commitsAhead === 1 ? '' : 's'} ahead`,
+                            w.uncommittedFiles > 0 ? `${w.uncommittedFiles} uncommitted` : '',
+                            w.exists ? '' : 'directory missing'
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                        {w.lastSubject && <span className="ui-row-meta settings-branch-subject">{w.lastSubject}</span>}
+                        {w.changedFiles.length > 0 && (
+                          <span className="ui-row-meta mono settings-branch-files">
+                            {w.changedFiles.slice(0, 10).join(', ')}
+                            {w.changedFiles.length > 10 ? `, +${w.changedFiles.length - 10} more` : ''}
+                          </span>
+                        )}
+                      </span>
+                      <span className="ui-row-end settings-actions">
+                        <Button variant="ghost" size="sm" disabled={diff === 'loading'} onClick={() => void toggleDiff(w.branch)}>
+                          {diff === 'loading' ? 'Loading…' : diff ? 'Hide diff' : 'View diff'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={busy !== null}
+                          onClick={() => void act(w.branch, () => window.orgai.maintenance.integrateWorktree({ projectId: project.id, branch: w.branch }))}
+                        >
+                          {busy === w.branch ? 'Merging…' : 'Merge into main checkout'}
+                        </Button>
+                        <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void discard(w)}>
+                          Discard
+                        </Button>
+                        {protectedBranches !== null && !protectedBranches.has(w.branch) && (
+                          <Button variant="danger" size="sm" disabled={busy !== null} testId="delete-branch" onClick={() => void deleteBranch(w)}>
+                            Delete branch…
+                          </Button>
+                        )}
+                      </span>
+                    </div>
+                    {diff && diff !== 'loading' && (
+                      <div className="settings-branch-diff">
+                        <DiffView stat={diff.stat} patch={diff.patch} />
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {worktrees !== null && worktrees.length > 0 && (
+            <p className="settings-block-hint">Left by conflicts or interrupted runs. Merging commits leftovers first; conflicts keep the branch.</p>
+          )}
+        </ProjectCard>
+      )}
 
-      <SettingsCard>
+      <SettingsRowsCard id={orgId} title="Org chart and setup" testId="org-review-section">
         <SettingRow
+          id="maintenance-org-row"
           title="Org chart and setup"
-          description={`The Architect proposes changes for you to approve.${
-            project.setup?.architecturePath && project.setup.architectureUpdatedAt
-              ? ` The ${engagement ? 'plan' : 'architecture document'} was updated ${new Date(project.setup.architectureUpdatedAt).toLocaleDateString()}.`
-              : ''
-          }`}
+          description={`The Architect proposes changes for you to approve.${architectureLine}`}
           control={
             <Button
-              size="sm"
               testId="maintenance-org-review"
+              ariaDescribedBy={settingDescId('maintenance-org-row')}
               disabled={busy !== null}
               onClick={() => {
                 setBusy('review')
@@ -338,70 +360,63 @@ export function MaintenanceSection({ project }: { project: Project }): ReactElem
             </Button>
           }
         />
-      </SettingsCard>
+      </SettingsRowsCard>
 
-      {notice && (
-        <div ref={noticeRef} tabIndex={-1} className={`draft-box${notice.ok ? '' : ' is-error'}`} role={notice.ok ? 'status' : 'alert'} data-testid="maintenance-notice">
-          {notice.message}
-        </div>
-      )}
-
-      {engagement && (
-        <SettingsGroup title="Danger zone">
-          <div className="danger-zone">
-            <p className="danger-zone-text" data-testid="danger-zone-text">
-              {ENGAGEMENT_DANGER_TEXT}
-            </p>
+      <SettingsRowsCard id="settings-section-danger-zone" title="Danger zone" testId="danger-zone">
+        {engagement ? (
+          <>
+            <SettingRow
+              id="forget-engagement-row"
+              title="Forget this engagement…"
+              description={<span data-testid="danger-zone-text">{ENGAGEMENT_DANGER_TEXT}</span>}
+              control={
+                <Button variant="danger" disabled={busy !== null} testId="forget-engagement" ariaDescribedBy={settingDescId('forget-engagement-row')} onClick={() => void forgetThis()}>
+                  {busy === 'forget' ? 'Forgetting…' : 'Forget this engagement…'}
+                </Button>
+              }
+            />
             {forgetError && (
               <Banner tone="danger" title="Could not forget this engagement" testId="forget-error">
                 {forgetError}
               </Banner>
             )}
-            <div className="row gap-2 wrap">
-              <Button variant="danger" size="sm" disabled={busy !== null} testId="forget-engagement" onClick={() => void forgetThis()}>
-                {busy === 'forget' ? 'Forgetting…' : 'Forget this engagement…'}
+            <SettingRow
+              id="knowledge-clear-row"
+              title="Clear everything the team recorded…"
+              description={graphEmpty ? <span data-testid="knowledge-clear-empty">Nothing recorded yet.</span> : 'Deletes what the team recorded. Context notes stay.'}
+              control={
+                <Button
+                  variant="danger"
+                  disabled={busy !== null || graph === null || graphEmpty}
+                  testId="knowledge-clear"
+                  ariaDescribedBy={settingDescId('knowledge-clear-row')}
+                  onClick={() => void clearKnowledge()}
+                >
+                  {busy === 'knowledge-clear' ? 'Clearing…' : 'Clear everything…'}
+                </Button>
+              }
+            />
+          </>
+        ) : (
+          <SettingRow
+            id="uninstall-row"
+            title="Remove OrgAI files from repository"
+            description="Deletes the files OrgAI created here. Your own files stay."
+            more={
+              hasFootprint
+                ? `${project.setup?.architecturePath} and a short section in CLAUDE.md, plus a .git/info/exclude entry for agent worktrees.`
+                : 'None recorded. Any leftover worktrees and the .git/info/exclude entry are still removed.'
+            }
+            control={
+              <Button variant="danger" disabled={busy !== null} ariaLabel="Remove OrgAI files from repository" ariaDescribedBy={settingDescId('uninstall-row')} onClick={() => void uninstall()}>
+                {busy === 'uninstall' ? 'Removing…' : 'Remove'}
               </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                disabled={busy !== null || graph === null || graphEmpty}
-                testId="knowledge-clear"
-                onClick={() => void clearKnowledge()}
-              >
-                {busy === 'knowledge-clear' ? 'Clearing…' : 'Clear everything…'}
-              </Button>
-              {graphEmpty && (
-                <span className="settings-quiet" data-testid="knowledge-clear-empty">
-                  Nothing recorded yet.
-                </span>
-              )}
-            </div>
-          </div>
-        </SettingsGroup>
-      )}
-
-      {!engagement && (
-        <SettingsGroup title="Danger zone">
-          <div className="danger-zone">
-            <p className="danger-zone-text">Deletes the files OrgAI created in this repository. Your own files stay.</p>
-            <details className="setting-row-more">
-              <summary>Learn more</summary>
-              <div className="setting-row-more-body">
-                {hasFootprint
-                  ? `${project.setup?.architecturePath} and a short section in CLAUDE.md, plus a .git/info/exclude entry for agent worktrees.`
-                  : 'None recorded. Any leftover worktrees and the .git/info/exclude entry are still removed.'}
-              </div>
-            </details>
-            <div className="row gap-2">
-              <Button variant="danger" size="sm" disabled={busy !== null} onClick={() => void uninstall()}>
-                {busy === 'uninstall' ? 'Removing…' : 'Remove OrgAI files from repository'}
-              </Button>
-            </div>
-          </div>
-        </SettingsGroup>
-      )}
+            }
+          />
+        )}
+      </SettingsRowsCard>
       {dialog}
       {forgetDialog}
-    </SettingsSection>
+    </>
   )
 }

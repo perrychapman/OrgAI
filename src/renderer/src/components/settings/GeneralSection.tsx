@@ -5,12 +5,13 @@ import { PROJECT_CLIENT_MAX_CHARS } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
-import { SettingRow } from '../ui/SettingRow'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Textarea } from '../ui/Textarea'
-import { projectKindLine } from '../../lib/settingsCopy'
 import { useAppStore } from '../../store/useAppStore'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
+
+/** "Code project" / "Engagement" (the value of the read-only Kind row). */
+export const projectKindWord = (kind: 'code' | 'engagement'): string => (kind === 'engagement' ? 'Engagement' : 'Code project')
 
 /**
  * "Who or what it is for" (engagements; stored as project.client). Typing saves through the pane's debounced path; leaving the field saves at once and
@@ -84,54 +85,54 @@ function ClientField({ id, project, patch }: { id: string; project: Project; pat
   )
 }
 
-/** General pane (config-review spec 4.1): name, working directory (picked, never typed) and the project brief. */
+/**
+ * Basics card (ProjectSettings.md 3.1): kind (read only), name, who it is for (engagements), the working directory
+ * (picked, never typed; the full path in its title) and the project brief. Paths and names are plain text.
+ */
 export function GeneralSection({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
   const uid = useId()
   const kind = projectKindOf(project)
   return (
-    <SettingsSection id="settings-section-general" title="Basics">
-      <SettingsCard>
-        <p className="settings-card-note project-kind-line" data-testid="project-kind-line" data-kind={kind}>
-          {projectKindLine(kind)}
-        </p>
-        <SettingRow
-          title="Name"
-          width="full"
-          control={<Input id={`${uid}-name`} aria-label="Name" value={project.name} onChange={(v) => patch({ name: v })} />}
-        />
-        {kind === 'engagement' && (
-          <SettingRow
-            title="Who or what it is for"
-            width="full"
-            control={<ClientField id={`${uid}-client`} project={project} patch={patch} />}
-          />
-        )}
-        <SettingRow
-          title="Working directory"
-          width="full"
-          control={
-            <div className="project-path-row">
-              <code className="project-path" data-testid="project-path" title={project.path}>
-                {project.path}
-              </code>
-              <Button
-                onClick={async () => {
-                  const dir = await window.orgai.projects.pickDirectory()
-                  if (dir) patch({ path: dir })
-                }}
-              >
-                Change folder
-              </Button>
-            </div>
-          }
-        />
-        <SettingRow
-          title="Project brief"
-          width="full"
-          hint="Added to every role's prompt."
-          control={<Textarea id={`${uid}-brief`} aria-label="Project brief" rows={4} value={project.brief} onChange={(v) => patch({ brief: v })} />}
-        />
-      </SettingsCard>
-    </SettingsSection>
+    <SettingsRowsCard id="settings-section-general" title="Basics">
+      <SettingRow
+        title="Kind"
+        control={
+          <span className="settings-value" data-testid="project-kind-line" data-kind={kind}>
+            {projectKindWord(kind)}
+          </span>
+        }
+      />
+      <SettingRow title="Name" width="select" control={<Input id={`${uid}-name`} aria-label="Name" value={project.name} onChange={(v) => patch({ name: v })} />} />
+      {kind === 'engagement' && (
+        <SettingRow title="Who or what it is for" width="select" control={<ClientField id={`${uid}-client`} project={project} patch={patch} />} />
+      )}
+      <SettingRow
+        id={`${uid}-path-row`}
+        title="Working directory"
+        description={
+          <code className="settings-path-hint" data-testid="project-path" title={project.path}>
+            {project.path}
+          </code>
+        }
+        control={
+          <Button
+            ariaDescribedBy={settingDescId(`${uid}-path-row`)}
+            onClick={async () => {
+              const dir = await window.orgai.projects.pickDirectory()
+              if (dir) patch({ path: dir })
+            }}
+          >
+            Change folder
+          </Button>
+        }
+      />
+      <SettingRow
+        id={`${uid}-brief-row`}
+        title="Project brief"
+        description="Added to every role's prompt."
+        width="full"
+        control={<Textarea id={`${uid}-brief`} aria-label="Project brief" aria-describedby={settingDescId(`${uid}-brief-row`)} rows={4} value={project.brief} onChange={(v) => patch({ brief: v })} />}
+      />
+    </SettingsRowsCard>
   )
 }

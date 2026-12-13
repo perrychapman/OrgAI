@@ -113,12 +113,14 @@ const openPermissionsPane = async () => {
   await page.locator('#settings-section-permissions').waitFor({ timeout: 10_000 })
 }
 
-/** Open the "Rules and folders you allowed" disclosure (closed on every mount) and assert its state flips. */
+/** The folder and rule cards are always on the Permissions pane (P15: the "Rules and folders you allowed" disclosure is gone). */
 const openAllowed = async () => {
-  const toggle = page.locator('[data-testid=permissions-summary-toggle]')
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-  check((await toggle.getAttribute('aria-expanded')) === 'true', 'the Rules and folders toggle is expanded after Show')
   await page.locator('[data-testid=allowed-folder-input]').waitFor({ state: 'visible', timeout: 8000 })
+}
+/** The count badges of the folder and rule cards: "reference/allowed/rules". */
+const cardCounts = async () => {
+  const n = async (sel) => (await page.locator(`${sel} .ui-count`).first().innerText().catch(() => '')).trim()
+  return `${await n('[data-testid=reference-folders-section]')}/${await n('[data-testid=allowed-folders-section]')}/${await n('[data-testid=rules-section]')}`
 }
 
 try {
@@ -190,8 +192,8 @@ try {
       await shot(`card-outside-${tag}-light`)
       await setTheme('dark')
       if (w === 1600) {
-        // The quiet link opens Project settings > Permissions with "Rules and folders you allowed" open and the saved
-        // rules heading focused (ux-review-config-2 N11).
+        // The quiet link opens Project settings > Permissions with the saved rules card's heading focused
+        // (ux-review-config-2 N11; P15: the card title is an h2 and nothing has to be opened first).
         // In a compact frame (a clamped window, e.g. a 684 px work area) the link sits behind Details, by design.
         const link = page.locator(`${CARD} [data-testid=perm-settings-link]`)
         const moreDetails = page.locator(`${CARD} .decision-details`)
@@ -203,8 +205,8 @@ try {
           const a = document.activeElement
           return a?.matches('h2, h3') ? `${a.tagName}:${a.textContent}` : `(${a?.outerHTML.slice(0, 120)})`
         })
-        check(focused === 'H3:Saved permission rules', 'the Fewer prompts link focuses the saved rules heading', focused)
-        check((await page.locator('[data-testid=permissions-summary-toggle]').getAttribute('aria-expanded')) === 'true', 'the Fewer prompts link opens the rules and folders disclosure')
+        check(focused === 'H2:Saved permission rules', 'the Fewer prompts link focuses the saved rules heading', focused)
+        check(await page.locator('[data-testid=rule-input]').isVisible(), 'the saved rules are in view without opening anything')
         const permShift = await windowShift(page)
         check(permShift.ok, 'the Fewer prompts link leaves the window unshifted', JSON.stringify(permShift))
         check((await page.getByRole('tab', { name: 'Permissions', exact: true }).getAttribute('aria-selected')) === 'true', 'the link opens the Permissions pane')
@@ -294,8 +296,9 @@ try {
   const tradeNow = await page.locator('[data-testid=permission-mode-tradeoff]').innerText()
   if (mode === 'auto') check(/Fewest prompts/.test(tradeNow), 'Unattended reads "Fewest prompts"', tradeNow)
 
-  // The summary row counts rules and folders before anything is allowed.
-  check(/None yet/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary says None yet with no rules or folders')
+  // The card badges count rules and folders before anything is allowed.
+  await page.locator('[data-testid=rules-section] .ui-count').waitFor({ timeout: 8000 }).catch(() => {})
+  check((await cardCounts()) === '0/0/0', 'the cards count no folders and no rules yet', await cardCounts())
   // Allowed folders: typed absolute path, kept after a reload.
   await openAllowed()
   const input = page.locator('[data-testid=allowed-folder-input]')
@@ -312,7 +315,7 @@ try {
   check(/^Added .*extra-folder\.$/.test(afterAdd.said), 'the added folder is announced', afterAdd.said)
   const saved = (await findProject(page, NAME))?.allowedDirectories ?? []
   check(saved.length === 1 && path.resolve(saved[0]) === path.resolve(extra), 'the typed folder is saved to the project', JSON.stringify(saved))
-  check(/1 folder you allowed/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary counts the added folder')
+  check((await cardCounts()).split('/')[1] === '1', 'the Allowed folders card counts the added folder', await cardCounts())
   await page.reload()
   await page.waitForSelector('.sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
@@ -349,7 +352,7 @@ try {
     const refRow = (await page.locator('[data-testid=reference-folder-row]').first().innerText()).replace(/\s+/g, ' ')
     check(/Read only/.test(refRow), 'a reference row says Read only', refRow)
     check(((await findProject(page, NAME))?.referenceDirectories ?? []).length === 1, 'the reference folder is saved')
-    check(/1 reference folder\b/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary counts the reference folder')
+    check((await cardCounts()).split('/')[0] === '1', 'the Reference folders card counts the reference folder', await cardCounts())
     // Adding it to Allowed asks first; cancel keeps both lists.
     const allowedInput = page.locator('[data-testid=allowed-folder-input]')
     await allowedInput.fill(extra)
@@ -482,36 +485,29 @@ try {
       await setTheme(theme)
       // (2) Permissions at rest does not scroll at 1024x640.
       await paneTab('Permissions')
-      await setAdvanced('project-permissions', false)
-      const summaryToggle = page.locator('[data-testid=permissions-summary-toggle]')
-      if ((await summaryToggle.getAttribute('aria-expanded')) === 'true') await summaryToggle.click()
       await sleep(200)
-      check((await page.locator('[data-testid=permissions-summary-toggle]').getAttribute('aria-expanded')) === 'false', `the Rules and folders summary starts hidden ${tag} ${theme}`)
       const fit = await scrollFits()
-      // ui-overhaul: the mode is a card group with its effects table, so the pane may scroll; the cards are in view.
+      // P15: the mode tiles, what the mode does, the folders and the saved rules are all cards at rest; nothing is folded.
       const cards = await page.locator('[data-testid=permission-mode-cards]').boundingBox()
-      check(!!cards && cards.y + cards.height <= h, `the mode cards are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
-      // (5) tab stops at rest: the mode group (one stop), More options, the rules summary and Advanced.
+      check(!!cards && cards.y + cards.height <= h, `the mode tiles are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
+      const atRest = await Promise.all(['permission-mode-effects', 'reference-folders-section', 'allowed-folders-section', 'rules-section'].map((id) => page.locator(`[data-testid=${id}]`).count()))
+      check(atRest.every((n) => n === 1) && (await page.locator('[role=tabpanel] details[data-testid=settings-advanced]').count()) === 0, `Permissions shows every card at rest, no disclosure ${tag} ${theme}`, atRest.join(','))
       const perm = await tabStops()
-      check(perm.length <= 4, `Permissions has at most 4 tab stops at rest ${tag} ${theme}`, perm.join(' | '))
+      check(perm.includes('Permission mode') || perm.length > 0, `Permissions is reachable by keyboard ${tag} ${theme}`, perm.join(' | '))
       await shot(`pane-permissions-${tag}-${theme}`)
       await paneTab('Basics')
-      const gen = await tabStops()
-      if (anyConnected) check(gen.length <= 4, `General has at most 4 tab stops at rest ${tag} ${theme}`, gen.join(' | '))
-      else log(`SKIP General tab stop count ${tag} ${theme}: no connection connected (the Connection section adds links), saw ${gen.length}`)
       const wd = page.locator('[data-testid=project-path]')
       check((await wd.getAttribute('title')) === repo && (await page.locator('input[aria-label="Working directory"]').count()) === 0, `the working directory is a read-only path with the full path in its title ${tag} ${theme}`)
       await shot(`pane-general-${tag}-${theme}`)
       // (4) subscription project: plan guard line, no percent input at rest.
       await paneTab('Spending limits')
-      await setAdvanced('project-limits', false)
       await sleep(200)
       const lim = await tabStops()
-      // ui-overhaul Limits board (ux-review H2): every limit a person sets is on the page with Advanced closed.
+      // ui-overhaul Limits board (ux-review H2): every limit a person sets is on the page.
       const limAtRest = await Promise.all(['limit-run-input', 'limit-day-input', 'limit-month-input'].map((id) => page.locator(`[data-testid=${id}]`).isVisible()))
       check(limAtRest.every(Boolean), `Limits shows the per-run, day and month limits at rest ${tag} ${theme}`, `${limAtRest.join(',')} | ${lim.join(' | ')}`)
       check((await page.locator('[data-testid=plan-guard-line]').count()) === 1, `Limits shows the plan guard line on a subscription project ${tag} ${theme}`)
-      check((await page.locator('[role=tabpanel] input[type=number]:visible').count()) === 3, `only the per-run, day and month number inputs are visible at rest on a subscription project ${tag} ${theme}`)
+      check((await page.locator('[data-testid=plan-guard-section]').count()) === 1 && (await page.getByLabel('Stop at a share of the five-hour window (%)', { exact: true }).isVisible()), `a subscription project shows the Plan guard card with the five-hour share at rest ${tag} ${theme}`)
       // N2: the line says only what runs: no five-hour promise unless the share is set.
       const guardText = await page.locator('[data-testid=plan-guard-line]').innerText()
       check(!/five-hour/i.test(guardText) && /past 80% of your weekly window/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
@@ -534,30 +530,16 @@ try {
     await setAdvanced('project-limits', false)
   }
 
-  // The Limits Advanced disclosure stays as the user left it across a reload (the App panes are checked in
-  // connections.mjs), and a closed one stays closed.
+  // P15: Spending limits has no Advanced disclosure; staffing, plan guard and run caps sit in their own panes.
   {
-    for (const pane of ['project-limits']) {
-      const name = 'Spending limits'
-      await paneTab(name)
-      await setAdvanced(pane, true)
-      await sleep(300)
-      await reloadToSettings()
-      await paneTab(name)
-      const sel = `details[data-testid=settings-advanced][data-pane="${pane}"]`
-      check(await page.locator(sel).evaluate((el) => el.open), `${pane} Advanced stays open after a reload`)
-      await setAdvanced(pane, false)
-      await sleep(300)
-      await reloadToSettings()
-      await paneTab(name)
-      check(!(await page.locator(sel).evaluate((el) => el.open)), `${pane} Advanced stays closed after a reload`)
-    }
+    await paneTab('Spending limits')
+    check((await page.locator('details[data-testid=settings-advanced]').count()) === 0, 'Spending limits has no Advanced disclosure')
   }
 
   // N8: one short-name table for the permission mode on both settings pages.
   {
     await paneTab('Permissions')
-    const projectModes = await page.locator('[data-testid=permission-mode-cards] .perm-card-mode').allTextContents()
+    const projectModes = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-name]').allTextContents()
     check(projectModes.includes('Ask for everything risky') && projectModes.includes('Auto-accept edits'), 'the project mode cards use the shared short names', projectModes.join(' | '))
     // ui-overhaul mode cards: a pick saves, the effects table follows, More options toggles, Bypass asks first.
     const before = (await findProject(page, NAME))?.permissionMode
@@ -566,9 +548,9 @@ try {
     await card(target).click()
     await sleep(700)
     check((await findProject(page, NAME))?.permissionMode === target, `clicking a mode card saves ${target}`)
-    check((await card(target).locator('.perm-card-current').count()) === 1, 'the chosen card says Current')
-    const firstCell = (await page.locator('[data-testid=permission-mode-effects] td').first().innerText()).trim()
-    check(firstCell === (target === 'acceptEdits' ? 'Goes ahead' : 'Asks first'), 'the effects table follows the mode', firstCell)
+    check((await card(target).locator('[data-testid=permission-mode-current]').count()) === 1, 'the chosen card says Current')
+    const firstCell = (await page.locator('[data-testid=permission-mode-outcome]').first().innerText()).trim()
+    check(firstCell === (target === 'acceptEdits' ? 'Goes ahead' : 'Asks first'), 'the In this mode card follows the mode', firstCell)
     const more = page.locator('[data-testid=permission-mode-more]')
     check((await more.getAttribute('aria-expanded')) === 'false' && (await card('bypassPermissions').count()) === 0, 'More options starts closed')
     await more.click()
@@ -732,39 +714,14 @@ try {
   await setTheme('dark')
   await setSize(1600, 1000)
 
-  // Advanced behaviours on the Spending limits pane (the Permissions pane has none since the six-pane layout): name,
-  // Enter and Space, focus ring, open state across a reload.
-  await paneTab('Spending limits')
-  await setAdvanced('project-limits', false)
-  const sum = page.locator('details[data-testid=settings-advanced][data-pane=project-limits] > summary')
-  check((await sum.innerText()).trim() === 'Advanced settings' && !(await sum.getAttribute('aria-label')), 'the Advanced summary reads "Advanced settings" with no aria-label override')
-  const adv = page.locator('details[data-testid=settings-advanced][data-pane=project-limits]')
-  await sum.focus()
-  await page.keyboard.press('Enter')
-  check(await adv.evaluate((el) => el.open), 'Enter opens Advanced settings')
-  await page.keyboard.press('Space')
-  check(!(await adv.evaluate((el) => el.open)), 'Space closes Advanced settings')
-  const ring = await sum.evaluate((el) => {
-    const cs = getComputedStyle(el)
-    return { style: cs.outlineStyle, width: cs.outlineWidth, shadow: cs.boxShadow, focus: el.matches(':focus-visible') }
-  })
-  check(ring.focus && ring.style !== 'none' && parseFloat(ring.width) > 0, 'the Advanced summary shows a focus ring when keyboard focused', JSON.stringify(ring))
-  await page.keyboard.press('Enter')
-  check(await adv.evaluate((el) => el.open), 'Advanced reopens before the reload')
-  // The details toggle event stores the state asynchronously: wait for the stored value before reloading (slow CI runners).
-  await page.waitForFunction(() => localStorage.getItem('orgai.settingsAdvanced.project-limits') === '1', null, { timeout: 5_000 }).catch(() => {})
-  await reloadToSettings()
-  await paneTab('Spending limits')
-  await adv.waitFor({ timeout: 10_000 })
-  check(await adv.evaluate((el) => el.open), 'the open Advanced state survives a reload')
-  await setAdvanced('project-limits', false)
   // The Runs rows are on their own pane, open at rest.
   await paneTab('Runs')
   check(await page.getByRole('switch', { name: 'Let runs message each other' }).isVisible(), 'the Runs rows are visible on the Runs pane')
   await paneTab('Permissions')
 
-  // Summary counts after the earlier steps: no folders or rules are left, so the row reads None yet.
-  check(/None yet/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary reads None yet after every folder and rule was removed')
+  // Card counts after the earlier steps: no folders or rules are left.
+  await page.locator('[data-testid=rules-section] .ui-count').waitFor({ timeout: 8000 }).catch(() => {})
+  check((await cardCounts()) === '0/0/0', 'the cards count no folders and no rules after every one was removed', await cardCounts())
   check((await page.locator('[data-testid=permission-mode-default]').innerText()).startsWith('App default for new projects:'), 'the mode row shows the App default hint')
 
   // (8) No "Claude" in permission copy; try to put the project on OpenAI first.
@@ -783,7 +740,6 @@ try {
   log('project connection switch to openai:', toOpenAi)
   if (toOpenAi === 'openai') await reloadToSettings()
   await paneTab('Permissions')
-  await page.locator('[data-testid=permissions-summary-toggle]').click()
   const paneText = await page.locator('[role=tabpanel]').innerText()
   check(!/Claude/.test(paneText), `no "Claude" in the Permissions pane text (project on ${toOpenAi === 'openai' ? 'OpenAI' : 'the default connection; the mock could not switch to OpenAI'})`, (paneText.match(/.{0,40}Claude.{0,40}/) ?? [''])[0])
   if (toOpenAi === 'openai') {

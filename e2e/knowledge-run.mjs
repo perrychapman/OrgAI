@@ -278,7 +278,7 @@ try {
   const wantSummary = summaryLine(graph, notes)
   check(await until(async () => clean(await summary.innerText()) === wantSummary), `Context notes summary reads "${wantSummary}"`, clean(await summary.innerText()))
   check((await page.locator('[data-testid=context-note-row]').count()) === 0 && (await page.locator('[data-testid=context-note-add]').count()) === 0, 'the inline notes list and "Add a note" are gone from Settings')
-  const lead = clean(await page.locator('[data-testid=context-notes-section] .settings-section-lead').innerText())
+  const lead = clean(await page.locator('[data-testid=context-notes-section] .settings-block-hint').innerText())
   check(/agents look up and write/i.test(lead), 'the description says agents read and write these notes', lead)
   // A note saved elsewhere refreshes the line through the push event.
   await page.evaluate((id) => window.orgai.engagement.saveNote({ projectId: id, title: 'Glossary', text: 'SAP = the ERP.' }), a.id)
@@ -343,7 +343,7 @@ try {
   await dlg.waitFor({ state: 'hidden' })
   const after = await page.evaluate((id) => window.orgai.knowledge.get(id), a.id)
   check(after.nodes.length === 0 && after.edges.length === 0, 'knowledge.get is empty after Clear everything')
-  const noticeText = await until(async () => /Cleared everything the team recorded\./.test(await page.locator('[data-testid=settings-section-maintenance], #settings-section-maintenance').innerText()))
+  const noticeText = await until(async () => /Cleared everything the team recorded\./.test(await page.locator('[data-testid=maintenance-notice]').innerText().catch(() => '')))
   check(noticeText, 'the Maintenance notice reads "Cleared everything the team recorded."')
   check(await until(async () => (await clearBtn.isDisabled()) && (await page.locator('[data-testid=knowledge-clear-empty]').count()) === 1), 'after clearing, the button greys with "Nothing recorded yet."')
   const notesAfter = await page.evaluate((id) => window.orgai.engagement.listNotes(id), a.id)

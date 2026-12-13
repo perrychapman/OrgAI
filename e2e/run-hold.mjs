@@ -185,7 +185,6 @@ try {
   await projectTab(page, 'Settings').click()
   await page.getByRole('tab', { name: 'Spending limits', exact: true }).click()
   await page.locator('.settings-pane-title').waitFor({ timeout: 10_000 })
-  await page.evaluate(() => { const d = document.querySelector('details[data-testid=settings-advanced][data-pane="project-limits"]'); if (d) d.open = true })
   const cap = page.locator('[data-testid=limit-run-input]')
   await cap.waitFor({ timeout: 10_000 })
   await cap.fill('1')

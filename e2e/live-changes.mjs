@@ -510,8 +510,6 @@ try {
     await projectTab(page, 'Settings').click()
     await page.getByRole('tab', { name: 'Permissions', exact: true }).click()
     await page.locator('#settings-section-permissions').waitFor({ timeout: 10_000 })
-    const toggle = page.locator('[data-testid=permissions-summary-toggle]')
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
     const finput = page.locator('[data-testid=allowed-folder-input]')
     await finput.waitFor({ state: 'visible', timeout: 8000 })
     await finput.fill(extraDir)

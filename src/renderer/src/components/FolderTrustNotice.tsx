@@ -78,9 +78,9 @@ export function FolderTrustCardLine({ project }: { project: Project }): ReactEle
   return (
     <p className="perm-trust-line" data-testid="perm-trust-line">
       {FOLDER_TRUST_CARD_LINE}{' '}
-      <button type="button" className="link-btn" data-testid="perm-trust-review" onClick={() => openFolderTrustReview(project.id)}>
+      <Button variant="link" size="sm" testId="perm-trust-review" onClick={() => openFolderTrustReview(project.id)}>
         Review
-      </button>
+      </Button>
     </p>
   )
 }

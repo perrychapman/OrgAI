@@ -33,11 +33,6 @@ export async function limitsChecks({ app, page, shot, name }) {
     await openProject(page, name)
     await reopen()
   }
-  const closeAdvanced = () =>
-    page.evaluate(() => {
-      const el = document.querySelector('details[data-testid=settings-advanced][data-pane="project-limits"]')
-      if (el) el.open = false
-    })
   const input = (k) => page.locator(`[data-testid=limit-${k}-input]`)
   const commit = async (k, v) => {
     await input(k).fill(v)
@@ -45,28 +40,41 @@ export async function limitsChecks({ app, page, shot, name }) {
     await sleep(800)
   }
   const proj = () => findProject(page, name)
+  const openPane = async (pane) => {
+    await projectTab(page, 'Settings').click()
+    await page.getByRole('tab', { name: pane, exact: true }).click()
+    await page.locator('.settings-pane-title').waitFor({ timeout: 10_000 })
+    await sleep(300)
+  }
 
   await reopen()
-  await closeAdvanced()
   await sleep(200)
 
-  // At rest, with Advanced closed: every limit a person sets is on the page.
+  // At rest: every limit a person sets is on the page; nothing is folded away (P15: no Advanced disclosure).
   const visible = async (sel) => page.locator(sel).first().isVisible().catch(() => false)
   for (const [sel, what] of [
     ['[data-testid=limit-run-input]', 'the per-run limit'],
     ['[data-testid=limit-day-input]', 'the day limit'],
-    ['[data-testid=limit-month-input]', 'the month limit'],
-    ['[data-testid=agents-per-run-switch]', 'the most-agents switch'],
-    ['[data-testid=ask-stronger-switch]', 'the ask-before-stronger-model switch']
+    ['[data-testid=limit-month-input]', 'the month limit']
   ]) {
-    check(await visible(sel), `${tag}: ${what} is visible at rest, Advanced closed`)
+    check(await visible(sel), `${tag}: ${what} is visible at rest`)
   }
+  check((await page.locator('details[data-testid=settings-advanced]').count()) === 0, `${tag}: no Advanced disclosure on Spending limits`)
   check(await page.getByRole('radiogroup', { name: 'When a limit is reached' }).isVisible(), `${tag}: "When a limit is reached" is visible at rest`)
-  check(await page.getByLabel('Warn me at', { exact: true }).isVisible(), `${tag}: "Warn me at" is visible at rest`)
+  // "Warn me at" applies to every project: it lives in App settings and this pane links there.
+  check((await page.getByLabel('Warn me at', { exact: true }).count()) === 0 && (await visible('[data-testid=spend-warn-link]')), `${tag}: "Warn me at" is a link to App settings, not a control here`)
   const panel = clean(await page.locator('[role=tabpanel]').innerText())
   check(!/\$\d+\.\d{5}/.test(panel), `${tag}: no five-decimal money figure on the page`, panel.slice(0, 200))
-  check(/Spent in \w+: |Nothing spent in \w+ yet|Loading this month/.test(panel), `${tag}: the hero says what was spent this month`, panel.slice(0, 120))
-  check(/does not start while a limit is set/.test(panel), `${tag}: the page says why an unpriced run cannot be limited`)
+  check(/Spent in \w+/.test(panel) && /Nothing spent|Not priced|\$\d|…/.test(clean(await page.locator('[data-testid=limits-month-figure]').innerText())), `${tag}: the hero says what was spent this month`, panel.slice(0, 120))
+  check((await page.locator('[data-testid=limits-month-figure]').innerText()).trim() !== '$0.00', `${tag}: the month figure is never a bare $0.00`)
+  const lead = clean(await page.locator('[data-testid=limits-learn-more]').textContent())
+  check(/does not start while a limit is set/.test(lead), `${tag}: "Learn more" says why an unpriced run cannot be limited`)
+  // The moved switches: the most-agents switch on Runs, ask-before-stronger on Models.
+  await openPane('Runs')
+  check(await visible('[data-testid=agents-per-run-switch]'), `${tag}: the most-agents switch is on the Runs pane`)
+  await openPane('Models')
+  check(await visible('[data-testid=ask-stronger-switch]'), `${tag}: the ask-before-stronger-model switch is on the Models pane`)
+  await reopen()
 
   // Spent so far: a figure or a stated unknown, never a bare $0.
   await page.waitForFunction(() => !/Measuring spent so far/.test(document.querySelector('[role=tabpanel]')?.textContent ?? ''), null, { timeout: 15_000 }).catch(() => {})
@@ -104,18 +112,14 @@ export async function limitsChecks({ app, page, shot, name }) {
   await sleep(800)
   check(['pause', undefined].includes((await proj())?.onSpendLimit), `${tag}: "Pause and ask me" saves`)
 
-  // Warn me at accepts only its allowed choices.
-  const warn = page.getByLabel('Warn me at', { exact: true })
-  const opts = await warn.locator('option').evaluateAll((os) => os.map((o) => o.value))
-  check(opts.join(',') === 'off,50,80,90', `${tag}: "Warn me at" offers only off, 50, 80 and 90`, opts.join(','))
-  await warn.selectOption('80')
-  await sleep(800)
-  const warnNow = await page.evaluate(async () => (await window.orgai.settings.get()).spendWarnPercent)
-  check(warnNow === 80, `${tag}: "Warn me at" 80 saves`, String(warnNow))
-  await warn.selectOption('off')
-  await sleep(800)
-  const warnOff = await page.evaluate(async () => (await window.orgai.settings.get()).spendWarnPercent ?? null)
-  check(warnOff === null, `${tag}: "Warn me at" off clears it`, String(warnOff))
+  // The monthly meter: with a monthly limit it shows the share (unknown cost never as 0%); without one, no meter.
+  await commit('month', '150')
+  await page.locator('[data-testid=limits-month-meter]').waitFor({ timeout: 8000 }).catch(() => {})
+  const meterText = clean(await page.locator('[data-testid=limits-month-meter]').innerText().catch(() => ''))
+  check(/^(At least )?\d+% of the \$150\.00 monthly limit$|^Share of the \$150\.00 monthly limit not known/.test(meterText), `${tag}: the monthly meter says its share of the limit`, meterText)
+  await commit('month', '')
+  await sleep(400)
+  check((await page.locator('[data-testid=limits-month-meter]').count()) === 0, `${tag}: no monthly limit, no meter`)
 
   // A limit lowered below what is already spent: main keeps the project as saved, refuses new runs and pauses or stops
   // live ones; the page says so. Needs some spend, which a fresh mock project does not have: checked only when there is some.

@@ -78,11 +78,12 @@ const waitForClient = async (expected, name = AUDIT) => {
   }
   return false
 }
+// The folder cards are always on the Permissions pane (P15: no "Rules and folders you allowed" disclosure).
 const openSummary = async () => {
-  const toggle = page.locator('[data-testid=permissions-summary-toggle]')
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await page.locator('[data-testid=reference-folder-input]').waitFor({ state: 'visible' })
 }
+/** The count badge of a folder card ("reference" or "allowed"). */
+const folderCount = async (kind) => clean(await page.locator(`[data-testid=${kind}-folders-section] .ui-count`).innerText().catch(() => ''))
 
 try {
   // ---- First launch: the kind choice is empty and the submit explains it ----
@@ -160,7 +161,7 @@ try {
   check(clean(await page.locator('[data-testid=project-client]').first().innerText()) === 'Acme Corp', 'topbar shows the client after the name')
   await openSettingsPane('Basics')
   const kindLine = page.locator('[data-testid=project-kind-line]')
-  check(clean(await kindLine.innerText()) === 'Kind: Engagement' && (await kindLine.getAttribute('data-kind')) === 'engagement', 'General: "Kind: Engagement"')
+  check(clean(await kindLine.innerText()) === 'Engagement' && (await kindLine.getAttribute('data-kind')) === 'engagement', 'General: "Kind: Engagement"')
   const clientInput = page.locator('[data-testid=project-client-input]')
   check((await clientInput.inputValue()) === 'Acme Corp', 'General: the client field holds the saved client')
   await clientInput.fill('Acme Corporation')
@@ -187,26 +188,28 @@ try {
   check((await page.locator('[data-testid=reference-folders-section]').count()) === 1, 'Permissions: Reference folders card present')
   const refCardTop = await page.evaluate(() => document.querySelector('[data-testid=reference-folders-section]').getBoundingClientRect().top)
   const allowedCardTop = await page.evaluate(() => document.querySelector('[data-testid=allowed-folders-section]').getBoundingClientRect().top)
-  check(refCardTop < allowedCardTop, 'Reference folders sits above Allowed folders')
+  const refCardLeft = await page.evaluate(() => document.querySelector('[data-testid=reference-folders-section]').getBoundingClientRect().left)
+  const allowedCardLeft = await page.evaluate(() => document.querySelector('[data-testid=allowed-folders-section]').getBoundingClientRect().left)
+  check(refCardTop < allowedCardTop || (refCardTop === allowedCardTop && refCardLeft < allowedCardLeft), 'Reference folders comes before Allowed folders')
   const row = page.locator('[data-testid=reference-folder-row]').first()
   await row.waitFor()
   check(clean(await row.locator('[data-testid=reference-folder-access]').innerText()) === 'Read only', 'the reference folder row says Read only')
   check(clean(await row.innerText()).includes('acme-shared-docs'), 'the reference folder created with the project is listed')
-  check(/1 reference folder\b/.test(clean(await page.locator('[data-testid=permissions-summary]').innerText())), 'summary counts 1 reference folder')
-  check(/Saved in OrgAI for this project\./.test(await page.locator('#settings-section-permissions').innerText()), 'rules panel says "Saved in OrgAI for this project."')
+  check((await folderCount('reference')) === '1', 'the Reference folders card counts 1 folder')
+  check(/Saved in OrgAI for this project\./.test(await page.locator('[data-testid=rules-section]').innerText()), 'rules panel says "Saved in OrgAI for this project."')
   await shot('settings-permissions-dark')
   await page.locator('[data-testid=reference-folder-allow-changes]').first().click()
   await page.locator('[data-testid=allowed-folder-row]').first().waitFor()
   const moved = await findProject(page, AUDIT)
   check((moved.referenceDirectories ?? []).length === 0 && (moved.allowedDirectories ?? []).length === 1, 'Allow changes moves the folder to Allowed')
   check(clean(await page.locator('[data-testid=allowed-folder-row] [data-testid=allowed-folder-access]').first().innerText()) === 'Can change', 'the moved row says Can change')
-  const summaryMoved = clean(await page.locator('[data-testid=permissions-summary]').innerText())
-  check(/1 folder you allowed/.test(summaryMoved) && !/reference folder/.test(summaryMoved), 'summary counts the allowed folder only', summaryMoved)
+  const countsMoved = `${await folderCount('reference')}/${await folderCount('allowed')}`
+  check(countsMoved === '0/1', 'the card counts follow the move: 0 reference, 1 allowed', countsMoved)
   await page.locator('[data-testid=allowed-folder-make-readonly]').first().click()
   await page.locator('[data-testid=reference-folder-row]').first().waitFor()
   const back = await findProject(page, AUDIT)
   check((back.referenceDirectories ?? []).length === 1 && (back.allowedDirectories ?? []).length === 0, 'Make read only moves it back')
-  check(/1 reference folder\b/.test(clean(await page.locator('[data-testid=permissions-summary]').innerText())), 'summary is back to 1 reference folder')
+  check((await folderCount('reference')) === '1' && (await folderCount('allowed')) === '0', 'the card counts are back to 1 reference folder')
 
   // The settings cards refuse a folder inside the working folder too.
   {
@@ -231,7 +234,7 @@ try {
   await openProject(page, CODE)
   check((await page.locator('[data-testid=project-client]').count()) === 0, 'code: no topbar client')
   await openSettingsPane('Basics')
-  check(clean(await page.locator('[data-testid=project-kind-line]').innerText()) === 'Kind: Code project', 'General: "Kind: Code project"')
+  check(clean(await page.locator('[data-testid=project-kind-line]').innerText()) === 'Code project', 'Basics: the Kind row reads "Code project"')
   check((await page.locator('[data-testid=project-client-input]').count()) === 0, 'code: no client field')
   await openSettingsPane('Maintenance')
   check((await page.locator('[data-testid=maintenance-engagement-line]').count()) === 0 && (await page.getByRole('button', { name: 'Remove OrgAI files from repository' }).count()) === 1, 'code: Maintenance keeps Remove OrgAI files and has no engagement line')
