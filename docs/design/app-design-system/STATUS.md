@@ -22,7 +22,7 @@ built.
 | F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
 | F6 Shell | F2 | not started | #84 | | |
 | F7 Message box and selectors | F2 | not started | #85 | | |
-| F8 Settings frame | F2 | not started | #86 | | |
+| F8 Settings frame | F2 | landed | #86 | `c00d3938` | CI run 49061216401 green. Frame API for P13 to P15 in [impl/F8.md](impl/F8.md). Differs from the spec: project search also returns app settings; the context row stays in place. Open: help text in `atlas.ts` still says "General > Advanced"; `SearchField` needs `aria-controls` |
 
 ### F5 Contracts, item by item
 
