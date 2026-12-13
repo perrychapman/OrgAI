@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { newProject } from '@shared/defaults'
 import type { Project } from '@shared/types'
+import { SETTINGS_COPY } from '@shared/view/settingsCopy'
 import { RunsSection } from './RunsSection'
 import { StaffingSettings } from './StaffingSettings'
 import { singleFlight } from './singleFlight'
@@ -21,6 +22,18 @@ describe('Runs pane', () => {
     expect(switchState(renderToStaticMarkup(<RunsSection project={project()} patch={noop} />), 'auto-continue-switch')).toBe('true')
     expect(switchState(renderToStaticMarkup(<RunsSection project={project({ autoContinue: true })} patch={noop} />), 'auto-continue-switch')).toBe('true')
     expect(switchState(renderToStaticMarkup(<RunsSection project={project({ autoContinue: false })} patch={noop} />), 'auto-continue-switch')).toBe('false')
+  })
+
+  it('shows the thinking switch with its stored state (unset is off) and the shared copy', () => {
+    const off = renderToStaticMarkup(<RunsSection project={project()} patch={noop} />)
+    expect(switchState(off, 'show-thinking-switch')).toBe('false')
+    const text = off.replace(/&#x27;/g, "'")
+    expect(text).toContain(SETTINGS_COPY.showThinking.label)
+    expect(text).toContain(SETTINGS_COPY.showThinking.description)
+    expect(switchState(renderToStaticMarkup(<RunsSection project={project({ showThinking: true })} patch={noop} />), 'show-thinking-switch')).toBe('true')
+    expect(switchState(renderToStaticMarkup(<RunsSection project={project({ showThinking: false })} patch={noop} />), 'show-thinking-switch')).toBe('false')
+    // An engagement carries the same row.
+    expect(switchState(renderToStaticMarkup(<RunsSection project={project({ kind: 'engagement', showThinking: true })} patch={noop} />), 'show-thinking-switch')).toBe('true')
   })
 
   it('shows "Most agents in one run" only while a limit is stored, with the stored number', () => {

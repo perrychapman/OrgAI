@@ -4,7 +4,7 @@ import type { Effort, PermissionMode, PlanningMode, ProviderId, StaffingGoal } f
 import { PLANNING_MODES } from '@shared/types'
 import type { SelectorGroup } from '../ui/Selector'
 import { EFFORT_LABEL, EFFORT_UNSET_LABEL, PLANNING_HELP, PLANNING_LABEL, effortChoices, permissionModeHelp, permissionTone } from '../../lib/runSettings'
-import { permissionTitle, permissionWords } from '../../lib/permissionWords'
+import { permissionTitle } from '../../lib/permissionWords'
 import { GOAL_OPTIONS } from '../../lib/runGoal'
 
 /**
@@ -20,13 +20,18 @@ export const EFFORT_DEFAULT_VALUE = ''
  * sets no effort: the pick then maps to null). A project default level is marked, so choosing it is choosing the default.
  * The live selector offers concrete levels only: main refuses "no effort" mid-session (F5 A2).
  */
-export function effortGroups(opts: { adapter: ProviderId | null | undefined; defaultEffort?: Effort; offerUnset: boolean }): SelectorGroup[] {
+export function effortGroups(opts: { adapter: ProviderId | null | undefined; defaultEffort?: Effort; offerUnset: boolean; currentUnset?: boolean }): SelectorGroup[] {
   const levels = effortChoices(opts.adapter).map((e) => ({
     value: e,
     label: EFFORT_LABEL[e],
     description: e === opts.defaultEffort ? 'Project default' : undefined
   }))
-  const unset = opts.offerUnset ? [{ value: EFFORT_DEFAULT_VALUE, label: EFFORT_UNSET_LABEL, description: 'The model decides how hard to think.' }] : []
+  // `currentUnset` (the live selector while no level is set): "Model default" is the current state, shown but never choosable.
+  const unset = opts.offerUnset
+    ? [{ value: EFFORT_DEFAULT_VALUE, label: EFFORT_UNSET_LABEL, description: 'The model decides how hard to think.' }]
+    : opts.currentUnset
+      ? [{ value: EFFORT_DEFAULT_VALUE, label: EFFORT_UNSET_LABEL, description: 'Current. Pick a level to change it.', disabled: true }]
+      : []
   return [{ options: [...unset, ...levels] }]
 }
 
@@ -36,9 +41,12 @@ export function permissionIcon(mode: PermissionMode): LucideIcon {
   return tone === 'danger' ? ShieldOff : tone ? ShieldAlert : Shield
 }
 
-/** The one-line description of a permission option: the trade-off, then the exact mode name as secondary text. */
+/**
+ * The one-line description of a permission option: the trade-off only. The exact mode name (Unattended, Strict ...) is a
+ * second name for the same mode, so it is not printed in the menu (walk M2); it stays in the trigger's tooltip and name.
+ */
 export function permissionOptionDescription(mode: PermissionMode): string {
-  return `${permissionModeHelp(mode)} Mode name: ${permissionWords(mode).engine}.`
+  return permissionModeHelp(mode)
 }
 
 /** Permission options in the order given: the full title, the project's mode marked, an icon and tone for a permissive mode. */

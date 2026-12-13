@@ -6,7 +6,7 @@ import { knowledgeUsageRows } from '../lib/runKnowledge'
 import { totalTokens } from '@shared/defaults'
 import { costFigure } from '@shared/view/costFormat'
 import { useAppStore, useProjectSummaries } from '../store/useAppStore'
-import { formatTokens, sumCosts, unpricedModels, type CostInput } from '../lib/cost'
+import { formatDuration, formatTokens, sumCosts, unpricedModels, type CostInput } from '../lib/cost'
 import { requestModelPrice } from '../lib/settingsTarget'
 import { agentRow, agentRows, agentSignals, formatHitRate, roleRows, runSignals, skillLoadsFromTranscript, skillRows, timeRows, tokenRows, type AgentRow } from '../lib/usageView'
 import { connectionLabel } from '../lib/connectionLabel'
@@ -340,6 +340,7 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
   const progress = plan ? planProgress(plan) : { done: 0, total: 0 }
   const pace = scoped ? null : onPace({ costUsd: fig.value, partial: fig.lowerBound, live, done: progress.done, total: progress.total })
   const wall = usage ? timeRows(usage).find((t) => t.id === 'wall') : undefined
+  const trailingWait = usage?.trailingIdleMs ?? 0
   const list = Object.values(agents ?? {})
   const working = list.filter((a) => isWorkingAgent(a.state)).length
   const top = [...rows].sort((a, b) => b.total - a.total)[0]
@@ -411,7 +412,21 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
             still={!draw}
             drawSeq={0}
           />
-          <StatTile label={wall?.label ?? 'Time'} value={wall?.text ?? '—'} state={wall ? 'known' : 'empty'} size="tile" arriving={draw} still={!draw} drawSeq={0} />
+          {/* Usage's wallMs runs from the start to the end of the agents' activity: it leaves out the quiet stretch at the end while the
+              session only waited for you. The run details time (the status sentence) keeps counting through that wait, so the two
+              differ by exactly that stretch (walk M9: 4 s here, 17 s there). Named for what it measures, with the difference said. */}
+          <StatTile
+            label="Working time"
+            value={wall?.text ?? '—'}
+            state={wall ? 'known' : 'empty'}
+            title="From the start to the agents' last activity. The time in Run details also counts the wait at the end."
+            delta={wall && !scoped && trailingWait > 0 ? { dir: 'same', text: `Without the last ${formatDuration(trailingWait)} of waiting` } : null}
+            size="tile"
+            arriving={draw}
+            still={!draw}
+            drawSeq={0}
+            testId="usage-stat-working-time"
+          />
           <StatTile label="Agents" value={String(list.length)} delta={{ dir: 'same', text: `${working} working now` }} size="tile" arriving={draw} still={!draw} drawSeq={0} />
         </div>
       </div>

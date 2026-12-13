@@ -435,6 +435,11 @@ try {
     // Show thinking: at the right end of the strip, on Conversation only.
     const thinkingBox = page.locator('[data-testid=run-stage-tabs] [data-testid=run-stage-show-thinking]')
     check((await thinkingBox.count()) === 1 && (await page.getByText('Show thinking', { exact: true }).count()) === 1, 'Show thinking is in the strip while Conversation is selected')
+    // Owner, 2026-12-13: Chat keeps the toggle but as the kit Switch, like every other on/off control, not a checkbox.
+    check((await thinkingBox.getAttribute('role')) === 'switch' && (await thinkingBox.getAttribute('aria-checked')) === 'false' && (await page.locator('[data-testid=run-stage-tabs] input[type=checkbox]').count()) === 0, 'Chat Show thinking is a switch (off), not a checkbox')
+    await thinkingBox.click()
+    check((await thinkingBox.getAttribute('aria-checked')) === 'true', 'the Chat Show thinking switch turns on')
+    await thinkingBox.click()
     await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-usage]').click()
     await sleep(200)
     check((await page.locator('[data-testid=run-stage-show-thinking]').count()) === 0, 'Show thinking is gone on the Usage tab')

@@ -198,6 +198,32 @@ try {
   await start('Work until the limit [mock:budget-stop]')
   await hold.waitFor({ timeout: 30_000 })
   check((await hold.getAttribute('data-kind')) === 'budget', 'the hold card names the spending limit', String(await hold.getAttribute('data-kind')))
+  // Walk M4: one word, from the run's real state (the session ended at its limit), in the card, the message box, the agent
+  // card and the run details sentence. It is never "Paused" (that is a usage-limit wait) and the agent is never "Failed".
+  check(/^Stopped\b/.test((await hold.locator('.run-hold-pill').innerText()).trim()), 'M4 the hold card says Stopped', await hold.locator('.run-hold-pill').innerText())
+  check(/^Stopped at the \$1\.00 limit/.test((await hold.locator('.run-hold-title').innerText()).trim()), 'M4 the hold title says Stopped at the limit', await hold.locator('.run-hold-title').innerText())
+  check(!/Paused/.test(await hold.innerText()), 'M4 the hold card never says Paused for a run that ended at its limit')
+  const modeLabel = (await page.locator('.composer .composer-mode-label').first().innerText().catch(() => '')) || ''
+  check(/^Stopped at its spending limit/.test(modeLabel.trim()), 'M4 the message box says Stopped, not Session ended', modeLabel)
+  const agentWords = await page.locator('.agent-node .ui-status, .agent-node [data-state]').allInnerTexts()
+  check(agentWords.length > 0 && agentWords.every((w) => !/Failed/.test(w)) && agentWords.some((w) => /Stopped/.test(w)), 'M4 the agent card says Stopped, not Failed', agentWords.join(' | '))
+  await page.locator('[data-testid=run-details]').click()
+  const sentence = (await page.locator('[data-testid=run-sentence]').innerText()) || ''
+  check(/Stopped/.test(sentence), 'M4 the run details sentence says Stopped', sentence)
+  await page.keyboard.press('Escape')
+  // Walk M5: at 1024x640 the card scrolls inside itself and its action stays on screen.
+  for (const [w, h] of [[1024, 640], [1600, 1000]]) {
+    await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
+    await sleep(900)
+    const m = await page.evaluate(() => {
+      const bb = (el) => { const b = el?.getBoundingClientRect(); return b && { t: Math.round(b.top), b: Math.round(b.bottom) } }
+      const act = document.querySelector('[data-testid=run-hold] .run-hold-actions .btn.primary')
+      return { primary: bb(act), card: bb(document.querySelector('[data-testid=run-hold]')), canvas: bb(document.querySelector('.live-canvas')), win: window.innerHeight }
+    })
+    check(!!m.primary && m.primary.b <= m.win && m.primary.t >= 0, `M5 "Add and continue" is inside the window at rest (${w}x${h})`, JSON.stringify(m))
+    check(!!m.canvas && m.canvas.b - m.canvas.t >= 230, `M5 the canvas keeps its minimum height beside the hold card (${w}x${h})`, JSON.stringify(m))
+    await shot(`budget-stop-${w}`)
+  }
   const choose = hold.getByRole('radio', { name: /Add to the limit/ })
   if (await choose.count()) await choose.check()
   const addBtn = hold.getByRole('button', { name: /^Add and continue/ })

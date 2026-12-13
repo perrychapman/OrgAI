@@ -8,18 +8,18 @@ import { useConfirm } from '../ui/ConfirmDialog'
 import { NoteSlot } from './RunSettingsRow'
 import { permissionGroups, permissionIcon } from './selectorOptions'
 import { isWideningMode, permissionModeHelp, permissionTone, wideningConfirmOptions } from '../../lib/runSettings'
-import { permissionChip, permissionTitle, permissionWords } from '../../lib/permissionWords'
+import { permissionTitle, permissionWords } from '../../lib/permissionWords'
 import { cleanIpcError } from '../../lib/ipcError'
 import '../../styles/run-selectors.css'
 
 /**
- * The text a permissions trigger shows. The full title ("Edit freely, ask for commands") where there is room (the start bar);
- * the one-word name (Ask, Edits, Auto, Strict, Plan, Bypass) in the dock, which is about 290 px beside the canvas at 1024 px
- * with Model, Effort, Permissions and Goal to fit. The trigger's title and accessible name carry the full title either way,
- * and the options list it, so nothing is hidden.
+ * The text a permissions trigger shows: the mode's title ("Edit freely, ask for commands"), the same words as the menu's
+ * option, in the start bar and in the narrow dock alike (walk M2: a one-word chip said "Auto" over a menu that said "Go ahead
+ * within the rules"). The dock bar wraps and a chip longer than the dock truncates with an ellipsis; the trigger's tooltip
+ * and accessible name carry the whole title.
  */
-export function permissionValueText(mode: PermissionMode, dock: boolean): string {
-  return dock ? permissionChip(mode) : permissionTitle(mode)
+export function permissionValueText(mode: PermissionMode): string {
+  return permissionTitle(mode)
 }
 
 /** The start page's footer lines: where the shown mode comes from. */
@@ -30,7 +30,7 @@ export const PERMISSION_FOOT_CHANGED = 'Changed for this run only.'
  * The permissions selector and its menu, shared by the New run page (a draft) and the live composer (the run's mode).
  *
  * - The trigger shows the label and the mode's full title (permissionTitle: "Ask before risky actions"); in the narrow
- *   dock it is compact: a shield icon and the one word (permissionValueText). The full title, the exact mode name and the help line are in the
+ *   dock it is compact: a shield icon and the same title, truncated if the dock is narrower. The full title, the exact mode name and the help line are in the
  *   trigger's title and accessible name and in each option.
  * - The menu is the shared Selector listbox: arrows, Home and End move focus only (a widening is never opened by passing
  *   over it), Enter or Space on an option applies it and closes the menu; there is no staged choice and no apply button.
@@ -148,7 +148,7 @@ export function PermissionModeControl({
           icon={permissionIcon(inForce ?? value)}
           compact={dock}
           value={value}
-          valueLabel={`${prefix}${permissionValueText(value, dock)}`}
+          valueLabel={`${prefix}${permissionValueText(value)}`}
           valueTestId="run-permission-current"
           note={changed ? 'Changed' : undefined}
           name={`Permissions: ${prefix}${title}, mode name ${engine}${valueSuffix ? `, ${valueSuffix}` : ''}${changed ? ', changed' : ''}`}

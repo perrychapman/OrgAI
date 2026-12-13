@@ -21,8 +21,8 @@ const LIVE_ROW = `${T('run-settings')}[data-surface=live]`
 // The Permissions selector shows the mode's full title (F7); the exact mode name and the help are in its title, its name and the options.
 const MODE_TITLE = { auto: 'Go ahead within the rules', acceptEdits: 'Edit freely, ask for commands', default: 'Ask before risky actions', dontAsk: 'Never ask', plan: 'Plan only', bypassPermissions: 'Skip all checks' }
 const MODE_NAME = MODE_TITLE
-// In the narrow live dock the trigger shows one word (the full title is in its name and tooltip): permissionValueText.
-const LIVE_MODE = { auto: 'Auto', acceptEdits: 'Edits', default: 'Ask', dontAsk: 'Strict', plan: 'Plan', bypassPermissions: 'Bypass' }
+// The live dock shows the same title as the menu (walk M2: one name per mode); a narrow chip truncates it with an ellipsis.
+const LIVE_MODE = MODE_TITLE
 // A selector's options (F7): the listbox options of its menu, picked by value.
 const OPT = (value) => `[role=option][data-value="${value}"]`
 const IDLE_MARK = '[mock:model-switch]'
@@ -329,7 +329,7 @@ try {
     check((await activeTestId(page)) === 'run-permission-change', '4 focus returns to the permission chip after Keep current', await activeTestId(page))
     await chooseMode(page, 'bypassPermissions')
     await page.locator(T('run-permission-confirm')).click()
-    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-current]')?.textContent === 'Bypass', null, { timeout: t(5000) }).catch(() => {})
+    await page.waitForFunction(() => document.querySelector('[data-testid=run-permission-current]')?.textContent === 'Skip all checks', null, { timeout: t(5000) }).catch(() => {})
     check((await text(page, T('run-permission-current'))) === MODE_NAME.bypassPermissions, '4 confirming sets Bypass', await text(page, T('run-permission-current')))
     const chip = page.locator(T('run-permission-change'))
     check((await chip.getAttribute('data-tone')) === 'danger' && (await chip.getAttribute('data-default')) === 'false', '4 Bypass shows data-tone=danger (not the warning amber) and data-default=false')
@@ -963,7 +963,7 @@ try {
     check(await v.locator(T('run-permission-picker')).waitFor({ state: 'hidden', timeout: t(5000) }).then(() => true, () => false), '5 the picker closes after one click')
     check((await activeTestId(v)) === 'run-permission-change', '5 focus returns to the permission chip', await activeTestId(v))
     check((await v.locator(T('run-permission-apply')).count()) === 0 && (await v.locator(T('run-permission-cancel')).count()) === 0, '5 there is no apply or cancel button')
-    check((await text(v, T('run-permission-current'))) === LIVE_MODE.plan, '5 the dock selector value is the mode\'s one word', await text(v, T('run-permission-current')))
+    check((await text(v, T('run-permission-current'))) === LIVE_MODE.plan, '5 the dock selector value is the mode\'s title, as in the menu', await text(v, T('run-permission-current')))
     const full = (await v.locator(T('run-permission-change')).getAttribute('title')) ?? ''
     const ariaName = (await v.locator(T('run-permission-change')).getAttribute('aria-label')) ?? ''
     check(full.includes(MODE_TITLE.plan) && ariaName.includes(MODE_TITLE.plan), '5 the full title stays in the chip title and accessible name', `${full} | ${ariaName}`)
@@ -1052,7 +1052,7 @@ try {
     await waitStatusText(v, /applies from your next message/)
     check((await statusText(v)).includes('Plan only applies from your next message.'), '7 (live row) the status region says "Plan only applies from your next message."', await statusText(v))
     check((await v.locator(T('run-permission-note')).count()) === 0, '7 a saved choice leaves no persistent note line')
-    check(/^Next message: Plan$/.test(await text(v, T('run-permission-change'))) && (await text(v, T('run-permission-current'))) === `Next message: ${LIVE_MODE.plan}`, '7 (live row) a saved choice reads "Next message: Plan"', await text(v, T('run-permission-change')))
+    check((await text(v, T('run-permission-change'))) === `Next message: ${LIVE_MODE.plan}` && (await text(v, T('run-permission-current'))) === `Next message: ${LIVE_MODE.plan}`, '7 (live row) a saved choice reads "Next message: Plan"', await text(v, T('run-permission-change')))
     check(((await v.locator(T('run-permission-change')).getAttribute('aria-label')) ?? '').startsWith(`Permissions: Next message: ${MODE_TITLE.plan}, mode name `), '7 (live row) its accessible name carries the full title', (await v.locator(T('run-permission-change')).getAttribute('aria-label')) ?? '')
     const rec = await getRun(run.id)
     check(rec.summary.permissionMode === 'plan' && rec.summary.permissionModeChosen === true, '7 runs.get permissionMode is plan and permissionModeChosen is true', `${rec.summary.permissionMode} ${rec.summary.permissionModeChosen}`)
@@ -1298,7 +1298,7 @@ try {
     await waitStatus(run.id, ['running'])
     await trigger.click()
     await v.locator(T('run-effort-picker')).waitFor({ state: 'visible' })
-    check((await menuText(v, `${T('run-effort-picker')} .ui-pop-foot`)).includes('interrupts the current reply'), '12 a replying run says that choosing a level interrupts it (after you confirm)')
+    check((await menuText(v, `${T('run-effort-picker')} .ui-pop-foot`)).includes('asks first, then stops the current reply'), '12 a replying run says that choosing a level asks first and then stops the reply (walk M1: the footer says what really happens)')
     await v.locator(`${T('run-effort-picker')} ${OPT('max')}`).click()
     await v.locator(T('run-effort-interrupt-confirm')).waitFor({ state: 'visible', timeout: t(10_000) })
     check((await v.locator(T('run-effort-interrupt-confirm')).count()) === 1 && (await v.locator('dialog[open]').count()) === 1, '12 choosing during a reply opens one interrupt confirmation')

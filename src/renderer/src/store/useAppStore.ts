@@ -624,6 +624,11 @@ interface AppState {
   /** Bumped to ask the live view's composer to take focus (e.g. "Continue" in the Runs tab). */
   composerFocusToken: number
   focusComposer(): void
+  /**
+   * When the user pressed Interrupt turn in this window, per run (epoch ms, oldest first, at most 20). Main's events do not
+   * say a turn was stopped by the user (the run just goes idle), so the stream's "You stopped this turn" line reads this.
+   */
+  interruptedAt: Record<string, number[]>
   interrupt(): Promise<void>
   stopRun(): Promise<void>
   decide(requestId: string, decision: PermissionDecision): Promise<void>
@@ -2200,9 +2205,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ composerFocusToken: s.composerFocusToken + 1 }))
   },
 
+  interruptedAt: {},
+
   async interrupt() {
     const run = activeRun(get())
-    if (run) await window.orgai.runs.interrupt(run.summary.id)
+    if (!run) return
+    const id = run.summary.id
+    await window.orgai.runs.interrupt(id)
+    // Recorded after main accepted it, so a failed call leaves no line saying the turn was stopped.
+    set((s) => ({ interruptedAt: { ...s.interruptedAt, [id]: [...(s.interruptedAt[id] ?? []), Date.now()].slice(-20) } }))
   },
 
   async stopRun() {

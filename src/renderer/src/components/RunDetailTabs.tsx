@@ -16,6 +16,7 @@ import { outputsCountLabel, outputsOfRuns } from '../lib/outputs'
 import { planProgress } from '../lib/layout'
 import { planHasGraph, stepViews, waitingOnText } from '../lib/planGraph'
 import { stepRanLabel } from '../lib/runStaffing'
+import { stoppedAtLimit } from '../lib/runHold'
 import { autoContinueLine } from '../lib/transcriptRows'
 import { formatDuration } from '../lib/cost'
 import { Meter } from './charts'
@@ -35,7 +36,7 @@ import RunOutputs from './outputs/RunOutputs'
 import UsagePanel from './UsagePanel'
 import { Markdown } from './Markdown'
 import { Badge } from './ui/Badge'
-import { Checkbox } from './ui/Checkbox'
+import { Switch } from './ui/Switch'
 import { Icon } from './ui/Icon'
 import { TabPanel, Tabs, panelDomId, tabDomId, type TabItem } from './ui/Tabs'
 
@@ -108,6 +109,7 @@ function AgentsPanel({ runId }: { runId: string }): ReactElement {
     ...(counts.waiting > 0 || filter === 'waiting' ? [{ value: 'waiting' as const, label: `Needs you ${counts.waiting}` }] : [])
   ]
   const { openAgentView, finished } = useLiveRun()
+  const atLimit = useAppStore((s) => stoppedAtLimit(s.runs[runId]?.summary))
   const selected = selectedId && byId ? byId[selectedId] : undefined
   return (
     <div className="live-agents">
@@ -118,6 +120,7 @@ function AgentsPanel({ runId }: { runId: string }): ReactElement {
         onSelect={onSelect}
         focusSearchKey={focusKey}
         filter={filter}
+        stoppedAtLimit={atLimit}
         filterBar={<SegmentedControl size="sm" label="Show agents" value={filter} options={options} onChange={setFilter} />}
       />
       {finished && <FinishedList group={finished} />}
@@ -143,6 +146,15 @@ export function stepDuration(step: Pick<PlanStep, 'startedAt' | 'endedAt' | 'sta
  */
 function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: RunStaffing }): ReactElement {
   const project = useAppStore(selectedProject)
+  // The running step's elapsed time moves while the tab is open (every 5 s is enough for "4m so far").
+  const running = !!plan?.steps.some((s) => s.status === 'in_progress' && typeof s.startedAt === 'number' && typeof s.endedAt !== 'number')
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return undefined
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 5000)
+    return () => clearInterval(t)
+  }, [running])
   if (!plan) {
     return (
       <div className="live-plan">
@@ -178,8 +190,10 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
           const view = views?.[i]
           const stateText =
             view?.state === 'running' ? 'Running now' : view?.state === 'ready' ? 'Ready to start' : view?.state === 'waiting' ? waitingOnText(plan, view.waitingOn) : ''
-          const duration = stepDuration(s)
-          const meta = [s.owner, duration].filter(Boolean).join(' · ')
+          // A finished step's duration from main's startedAt and endedAt, the running step's elapsed time; nothing at all when a
+          // time is missing (never "0s" for unknown). It sits beside the status word: "Done · 2m", "In progress · 4m so far".
+          const duration = stepDuration(s, now)
+          const meta = s.owner ?? ''
           return (
             <li key={s.id} className={`live-plan-step is-${s.status}`} aria-current={s.status === 'in_progress' ? 'step' : undefined}>
               <span className="live-plan-icon" title={STEP_LABELS[s.status]} role="img" aria-label={STEP_LABELS[s.status]}>
@@ -204,7 +218,10 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
                   </div>
                 )}
               </div>
-              <span className="live-plan-word">{STEP_LABELS[s.status]}</span>
+              <span className="live-plan-word" data-testid="plan-step-word">
+                {STEP_LABELS[s.status]}
+                {duration ? ` · ${duration}` : ''}
+              </span>
             </li>
           )
         })}
@@ -422,7 +439,10 @@ export function RunStageTabs({
   agent: AgentInstance | undefined
   logs: readonly LogLine[]
   conversation: ReactNode
-  /** The root agent's "Show thinking" control, shown at the right end of the strip while Conversation is selected. */
+  /**
+   * The "Show thinking" switch, shown at the right end of the strip while Conversation is selected. Only Chat and the
+   * helpers pass it (they have no stored project settings); a project run shows thinking by `Project.showThinking`.
+   */
   thinking?: { checked: boolean; onChange: (next: boolean) => void }
   /** Called once per new-reply cue, for the view's polite announcement. */
   onReply?: () => void
@@ -464,7 +484,11 @@ export function RunStageTabs({
       </div>
       {thinking && tab === 'transcript' && (
         <div className="live-tabs-tools">
-          <Checkbox checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId={dock ? 'dock-show-thinking' : 'run-stage-show-thinking'} />
+          {/* The kit Switch, like every other on/off setting (owner, 2026-12-13); a project run reads its stored setting instead. */}
+          <label className="live-thinking">
+            <Switch checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId={dock ? 'dock-show-thinking' : 'run-stage-show-thinking'} />
+            <span>Show thinking</span>
+          </label>
         </div>
       )}
       {/* The conversation stays mounted (hidden) under the other tabs: its scroll position, its follow state and the

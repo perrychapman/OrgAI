@@ -33,6 +33,8 @@ const setAppearance = async (patch, canvas = {}) => {
       const info = await window.orgai.settings.get()
       const { dataDir: _d, appVersion: _v, ...s } = info
       const a = s.appearance
+      // The minimap is on until the person chooses (lib/canvas.ts minimapWanted): a test that sets it stands for that choice.
+      if (typeof c.minimap === 'boolean') localStorage.setItem('orgai.minimapChosen', '1')
       await window.orgai.settings.set({ ...s, appearance: { ...a, ...p, canvas: { ...a.canvas, ...c } } })
     },
     [patch, canvas]

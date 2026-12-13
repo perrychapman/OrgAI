@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import { useEffect, useState } from 'react'
 import { MiniMap, useOptionsStore, type Node } from '@xyflow/react'
-import { minimapSize, useCanvasOptions } from '../../lib/canvas'
+import { minimapChosen, minimapSize, minimapWanted, useCanvasOptions } from '../../lib/canvas'
 import { useCssVar } from '../../lib/useCssVar'
 
 /**
@@ -59,7 +59,7 @@ export function CanvasMinimap({ ariaLabel }: { ariaLabel: string }): ReactElemen
     return () => ro.disconnect()
   }, [domNode])
 
-  if (!minimap || !stage) return null
+  if (!minimapWanted(minimap, minimapChosen()) || !stage) return null
   const size = minimapSize(stage.w, stage.h)
   if (!size) return null
   return (

@@ -73,6 +73,28 @@ export function stepMarkText(n: number, total: number, title: string): string {
   return `Step ${n} of ${total} · ${title}`
 }
 
+/**
+ * The line after the user pressed Interrupt turn (walk M3). Main's events do not say that a turn was stopped by the user and
+ * do not say whether an agent had read a message when it stopped, so the line says only what is known: the turn was stopped
+ * by you, and, when the newest thing in the conversation before the stop is your own message, that it was sent and that the
+ * log does not record whether it was read. It makes no claim about the session that could go stale (open, ended).
+ */
+export function interruptedText(lastWasYourMessage: boolean): string {
+  return lastWasYourMessage
+    ? 'You stopped this turn. Your last message was sent; the log does not say whether it was read before the stop. Send a message to carry on.'
+    : 'You stopped this turn. Send a message to carry on.'
+}
+
+/** True when the newest conversation entry at or before `at` (harness lines do not count) is the user's own message. */
+export function lastBeforeIsYours(entries: readonly { at: number; source?: string; block: { kind: string } }[], at: number): boolean {
+  let newest: { at: number; block: { kind: string } } | undefined
+  for (const e of entries) {
+    if (e.at > at || e.source === 'harness' || e.block.kind === 'system') continue
+    if (!newest || e.at >= newest.at) newest = e
+  }
+  return newest?.block.kind === 'user'
+}
+
 /** One mark to put in the stream at a time: a plan step that started or an agent that was handed work. */
 export interface StreamMark {
   key: string

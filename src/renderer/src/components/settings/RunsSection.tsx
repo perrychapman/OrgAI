@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 import { useId } from 'react'
 import type { Project, TeamReviewAuto } from '@shared/types'
 import { DEFAULT_KEEP_RUNS, DEFAULT_MAX_AUTO_CONTINUES, PROJECT_MAX_AGENTS_PER_RUN_LIMIT } from '@shared/types'
-import { MAX_AUTO_CONTINUES_LIMIT, MAX_SUBAGENT_DEPTH_LIMIT, effectiveSubagentLimits, projectKindOf, runMessagingOn, teamReviewOf } from '@shared/defaults'
+import { MAX_AUTO_CONTINUES_LIMIT, MAX_SUBAGENT_DEPTH_LIMIT, effectiveSubagentLimits, projectKindOf, runMessagingOn, showThinkingOn, teamReviewOf } from '@shared/defaults'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Select } from '../ui/Select'
 import { Switch } from '../ui/Switch'
@@ -19,7 +19,8 @@ export const AGENTS_PER_RUN_ON = 20
 
 /**
  * Runs pane (ProjectSettings.md 3.5): how big a run can get (subagent depth and concurrency, the most agents one run
- * starts), how it keeps going (automatic continues, run messaging), the Team assistant and how many runs to keep. Every
+ * starts), how it keeps going (automatic continues, run messaging), whether the conversation shows the agents' thinking
+ * (display only; the run view has no control for it), the Team assistant and how many runs to keep. Every
  * switch shows the stored value, including the default when unset. Raising a cap is allowed here (the desktop window);
  * main refuses it from any other surface (projectSaveGuard.ts). The Team tab's "Team assistant settings" lands on the
  * Team assistant select (ProjectSettingsPanes `landOnProjectSection`).
@@ -156,6 +157,23 @@ export function RunsSection({ project, patch }: { project: Project; patch: (p: P
               label={copy.runMessaging.label}
               describedBy={settingDescId(row('msg'))}
               onChange={(next) => patch({ runMessaging: next })}
+            />
+          }
+        />
+      </SettingsRowsCard>
+
+      <SettingsRowsCard id="settings-section-conversation" title="In the conversation">
+        <SettingRow
+          id={row('thinking')}
+          title={copy.showThinking.label}
+          description={copy.showThinking.description}
+          control={
+            <Switch
+              checked={showThinkingOn(project)}
+              label={copy.showThinking.label}
+              testId="show-thinking-switch"
+              describedBy={settingDescId(row('thinking'))}
+              onChange={(next) => patch({ showThinking: next })}
             />
           }
         />

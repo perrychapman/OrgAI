@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { DECISION_SETTLE_MS, decisionsShown, kindIcon, placeMarks, pressAllowed, showsWho, streamMarks } from './liveStream'
+import { DECISION_SETTLE_MS, decisionsShown, interruptedText, kindIcon, lastBeforeIsYours, placeMarks, pressAllowed, showsWho, streamMarks } from './liveStream'
+
+describe('the interrupted line (walk M3)', () => {
+  const user = (at: number) => ({ at, block: { kind: 'user' } })
+  const text = (at: number) => ({ at, block: { kind: 'text' } })
+  it('names what is known and no more', () => {
+    expect(interruptedText(false)).toBe('You stopped this turn. Send a message to carry on.')
+    const sent = interruptedText(true)
+    expect(sent).toMatch(/^You stopped this turn\./)
+    expect(sent).toMatch(/last message was sent/)
+    expect(sent).toMatch(/does not say whether it was read/)
+    expect(sent).not.toMatch(/ended|open/)
+  })
+  it('finds whether the newest thing before the stop is your own message', () => {
+    expect(lastBeforeIsYours([text(1), user(2)], 5)).toBe(true)
+    expect(lastBeforeIsYours([user(1), text(2)], 5)).toBe(false)
+    expect(lastBeforeIsYours([], 5)).toBe(false)
+    // After the stop does not count; harness and system lines do not count.
+    expect(lastBeforeIsYours([text(1), user(9)], 5)).toBe(false)
+    expect(lastBeforeIsYours([user(1), { at: 3, source: 'harness', block: { kind: 'text' } }, { at: 4, block: { kind: 'system' } }], 5)).toBe(true)
+  })
+})
 
 describe('decisionsShown', () => {
   it('needs the Conversation tab, and on the chart an open panel', () => {

@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 import { useRef, useState } from 'react'
 import type { CanvasEdgeStyle, CanvasLayout, CanvasNodeStyle, CanvasPattern } from '@shared/types'
 import { CANVAS_PATTERNS } from '@shared/types'
-import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, isScenePresentation, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
+import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, isScenePresentation, markMinimapChosen, minimapChosen, minimapWanted, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
 import { canvasAnnouncement, presentationLabel, SCENE_PALETTE_OPTIONS, type CanvasSettings } from '../../lib/canvasSettings'
 import { CanvasPresetGroup } from '../canvas/CanvasPresetGroup'
 import { CanvasPreview } from '../canvas/CanvasPreview'
@@ -156,7 +156,7 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                       id="canvas-minimap-row"
                       title="Minimap"
                       description="Hidden when the canvas is short."
-                      control={<Switch checked={canvas.minimap} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => change({ minimap })} />}
+                      control={<Switch checked={minimapWanted(canvas.minimap, minimapChosen())} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => { markMinimapChosen(); change({ minimap }) }} />}
                     />
                   </div>
             </Disclosure>

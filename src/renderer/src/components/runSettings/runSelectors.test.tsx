@@ -42,14 +42,14 @@ describe('effortGroups', () => {
 describe('permissionGroups', () => {
   const groups = permissionGroups(PERMISSION_MODES, 'default', 'Project default')
   const options = flattenGroups(groups)
-  it('lists every mode given, by its full title, with the exact mode name in the description', () => {
+  it('lists every mode given, by its full title, with the trade-off as description and no second name', () => {
     expect(options.map((o) => o.value)).toEqual([...PERMISSION_MODES])
     for (const mode of PERMISSION_MODES) {
       const o = options.find((x) => x.value === mode)!
       expect(o.label.startsWith(PERMISSION_TITLE[mode])).toBe(true)
       expect(o.description).toBe(permissionOptionDescription(mode))
       expect(o.description).toContain(permissionModeHelp(mode))
-      expect(o.description).toMatch(/Mode name: .+\.$/)
+      expect(o.description).not.toContain('Mode name')
       expect(o.testId).toBe('run-permission-choice')
     }
   })
@@ -149,18 +149,15 @@ describe('the start selectors render as Selectors with their test ids', () => {
     expect(html).toContain('>Next message: Plan only<')
     expect(html).toContain('>Changed<')
   })
-  it('permissions in the dock: one word on the trigger, the full title and the mode name in its name and tooltip', () => {
+  it('permissions in the dock: the same title as the menu on the trigger, and the accessible name contains the visible text (walk M2)', () => {
     const html = inBar(dock, <PermissionModeControl value="plan" choices={PERMISSION_MODES} baseline="default" isDefault showState={false} prefix="Next message: " onChoose={() => undefined} />)
-    expect(html).toContain('>Next message: Plan<')
+    expect(html).toContain('>Next message: Plan only<')
     expect(html).toContain('aria-label="Permissions: Next message: Plan only, mode name')
     expect(html).toContain('title="Plan only (')
     expect(html).toContain('ui-sel compact')
   })
-  it('permissionValueText is the title in a row and the one word in the dock, for every mode', () => {
-    for (const mode of PERMISSION_MODES) {
-      expect(permissionValueText(mode, false)).toBe(PERMISSION_TITLE[mode])
-      expect(permissionValueText(mode, true)).toMatch(/^\S+$/)
-    }
+  it('permissionValueText is the mode title for every mode, in a row and in the dock', () => {
+    for (const mode of PERMISSION_MODES) expect(permissionValueText(mode)).toBe(PERMISSION_TITLE[mode])
   })
   it('planning and goal keep their wrapper test ids', () => {
     expect(inBar(row, <PlanningControl value="thorough" onChange={() => undefined} />)).toContain('data-testid="new-run-planning"')

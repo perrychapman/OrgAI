@@ -42,10 +42,13 @@ interface RowProps {
   /** Position among the working rows when it may breathe (the first BREATHE_MAX_NODES), else undefined. */
   breathe: number | undefined
   onSelect: (id: string) => void
+  /** The run stopped at a spending limit: a failed agent reads Stopped, not Failed (walk M4). */
+  stoppedAtLimit?: boolean
 }
 
-const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breathe, onSelect }: RowProps): ReactElement {
-  const doing = nodeActivity(agent, { isRoot: agent.parentId === null })
+const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breathe, onSelect, stoppedAtLimit }: RowProps): ReactElement {
+  const stopped = stoppedAtLimit && bucket === 'failed'
+  const doing = stopped ? 'Stopped at its spending limit' : nodeActivity(agent, { isRoot: agent.parentId === null })
   const model = agent.model ? friendlyModelName(agent.model) : ''
   return (
     <button
@@ -63,13 +66,13 @@ const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breath
       </span>
       <span className="agent-row-text">
         <span className="agent-row-name">
-          <span className="sr-only">{BUCKET_WORD[bucket]}. </span>
+          <span className="sr-only">{stopped ? 'Stopped' : BUCKET_WORD[bucket]}. </span>
           {agentLabel(agent)}
         </span>
         <span className="agent-row-doing">{[model, doing, group && group !== agentLabel(agent) ? `under ${group}` : ''].filter(Boolean).join(' · ')}</span>
       </span>
       <span className="agent-row-end">
-        <Status state={BUCKET_STATE[bucket]} />
+        <Status state={stopped ? 'stopped' : BUCKET_STATE[bucket]} />
         <span className="agent-row-tokens">{formatTokens(agent.inputTokens + agent.outputTokens)}</span>
         <Cost value={agentCostInput(agent)} hideEmpty className="agent-row-cost" />
       </span>
@@ -96,8 +99,11 @@ export function AgentList({
   autoFocusSearch,
   focusSearchKey,
   filter = 'all',
-  filterBar
+  filterBar,
+  stoppedAtLimit
 }: {
+  /** The run stopped at a spending limit: its failed agents read Stopped. */
+  stoppedAtLimit?: boolean
   agents: readonly AgentInstance[]
   waitingIds: ReadonlySet<string>
   selectedId: string | null
@@ -136,7 +142,7 @@ export function AgentList({
   const items = rows.map((a) => {
     const bucket = agentBucket(a, waitingIds)
     const breathe = bucket === 'working' && breathing < BREATHE_MAX_NODES ? breathing++ : undefined
-    return <AgentRow key={a.id} agent={a} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} />
+    return <AgentRow key={a.id} agent={a} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} stoppedAtLimit={stoppedAtLimit} />
   })
 
   const onSearchKey = (e: KeyboardEvent<HTMLDivElement>): void => {

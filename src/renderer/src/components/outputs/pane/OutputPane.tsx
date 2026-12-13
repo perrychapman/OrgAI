@@ -235,6 +235,19 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     return (c.notes ?? []).some((n) => n.version === c.version && n.status === 'open')
   }, [])
 
+  // A pane that opened by itself belongs to the tab it opened beside: moving to another tab (Files, Agents, Plan ...) closes it
+  // and gives the canvas back (walk M7), unless the person has worked in it. A pane the user opened (the toggle, a row's Show,
+  // a transcript Show) stays: they chose it.
+  const sideTab = useAppStore((s) => s.sideTabByRun[runId])
+  const prevSideTab = useRef(sideTab)
+  useEffect(() => {
+    if (prevSideTab.current === sideTab) return
+    prevSideTab.current = sideTab
+    const st = useAppStore.getState()
+    const cur = st.outputPaneByChain[key]
+    if (cur?.open && cur.auto && !engaged()) st.closeOutputPane(runId, { by: 'system' })
+  }, [sideTab, key, runId, engaged])
+
   // ---- the stale banner (5.4) ----
   const [stale, setStale] = useState<PaneStale | null>(null)
   useOutputPaneAutoOpen({
@@ -244,6 +257,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     enabled: eligible,
     engaged,
     holdsShown: () => holdForMarks(),
+    onFilesTab: () => useAppStore.getState().sideTabByRun[runId] === 'outputs',
     openWouldMoveFocus: () => {
       if (modeRef.current !== 'takeover' || !stageRef.current) return false
       const a = document.activeElement

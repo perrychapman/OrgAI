@@ -67,6 +67,35 @@ export function effortBlockMessage(blocked: string): string {
   return blocked.replace('changing models', 'changing the effort')
 }
 
+/**
+ * What choosing a level will do right now, said in the picker's footer before the user chooses (walk M1). It reads the
+ * same facts the choose handler checks first (open decisions, reports still working) and the run's status, so the footer
+ * and the handler cannot disagree: the handler refuses with the same reason, and main's own refusal is shown as the note.
+ * Live effort takes a concrete level only, so an unset effort ("Model default") adds the one line saying a level can be chosen.
+ */
+export function liveEffortFooter(input: {
+  status: RunSummary['status']
+  /** Decision cards the run waits on (permissions, questions, rule requests, merge reviews, installs, proposals). */
+  openCards: number
+  /** Reports (agents with a lead) that are not done or failed. */
+  activeReports: number
+  /** A level saved for the next message of an ended run is showing. */
+  next: boolean
+  /** No level is set: the chip reads "Model default". */
+  unset: boolean
+}): string {
+  const { status, openCards, activeReports, next, unset } = input
+  const tail = unset ? ' It now uses the model default; pick a level to replace it.' : ''
+  if (next || effortSessionEnded(status)) return `Choosing a level saves it for your next message.${tail}`
+  if (status === 'starting' || status === 'stopping') return `The session is changing state. Wait a moment, then choose a level.${tail}`
+  if (status === 'running') {
+    if (openCards > 0) return `A decision is waiting. Answer it first: until then a change is refused.${tail}`
+    if (activeReports > 0) return `Reports are still working. A change is refused until they finish.${tail}`
+    return `Choosing a level asks first, then stops the current reply and applies the level once the session is idle.${tail}`
+  }
+  return `Choosing a level applies it from the next turn. Your draft stays unsent.${tail}`
+}
+
 /** The one confirmation before a reply in progress is interrupted. */
 export function effortInterruptConfirm(effort: Effort): { title: string; body: string; confirmLabel: string; confirmTestId: string } {
   return {
