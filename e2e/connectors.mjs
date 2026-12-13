@@ -174,7 +174,7 @@ try {
   check((await dialog().locator('[data-testid=connector-tools] li').count()) >= 1, 'Check connection lists tools')
   await closeDialog()
   check((await tile('notion').getAttribute('data-state')) === 'connected', 'Notion tile is connected')
-  check(/mock@example\.com/.test((await tile('notion').locator('[data-testid=connector-state]').textContent()) ?? ''), 'Notion tile shows the account')
+  check(/^Connected$/.test(((await tile('notion').locator('[data-testid=connector-state]').textContent()) ?? '').trim()) && /mock@example\.com/.test((await tile('notion').locator('.connector-desc').textContent()) ?? ''), 'Notion tile says Connected and shows the account on its line')
 
   // ---- oauthClient kind: Slack ----
   await openDialog('slack')
