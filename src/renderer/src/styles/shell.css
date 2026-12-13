@@ -52,6 +52,27 @@ html[data-resizing] .app {
   flex-direction: column;
 }
 
+.main {
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.main:focus {
+  outline: none;
+}
+
+/* The document never scrolls: only the view panes do, so a scrollIntoView can not push the topbar away. */
+html,
+#root {
+  overflow: hidden;
+}
+
+/* ===== F6 REGION BRAND (brand lockup, moved from kit/frame.css) ===== */
+
+/* ===== F6 REGION B1 (sidebar, owned by the sidebar engineer) ===== */
 /* The sidebar is a glass panel over the ambient ground: --glass fill, --glass-blur, a --glass-line edge. */
 .sidebar {
   position: relative;
@@ -663,19 +684,9 @@ html[data-resizing] .app {
 :root[data-reduce-motion='on'] .nav-item .dot.is-running {
   animation: none;
 }
+/* ===== END F6 REGION B1 ===== */
 
-.main {
-  container-type: inline-size;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.main:focus {
-  outline: none;
-}
-
+/* ===== F6 REGION C1 (top bar, owned by the top bar engineer) ===== */
 /* Base topbar, also used by App settings, Projects, the transcript panel and the editor. */
 .topbar {
   display: flex;
@@ -924,7 +935,9 @@ html[data-resizing] .app {
 .project-topbar .save-indicator {
   min-width: var(--space-5);
 }
+/* ===== END F6 REGION C1 ===== */
 
+/* ===== F6 REGION B2 (sidebar client groups, owned by the sidebar engineer) ===== */
 /* Engagement client: sidebar group headers and the topbar client text. */
 .nav-client-header {
   all: unset;
@@ -987,6 +1000,9 @@ html[data-resizing] .app {
   border: 0;
   border-top: 1px solid var(--border-subtle);
 }
+/* ===== END F6 REGION B2 ===== */
+
+/* ===== F6 REGION C2 (top bar client text, owned by the top bar engineer) ===== */
 .project-client {
   flex: 0 1 auto;
   min-width: 0;
@@ -998,9 +1014,4 @@ html[data-resizing] .app {
   line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
-
-/* The document never scrolls: only the view panes do, so a scrollIntoView can not push the topbar away. */
-html,
-#root {
-  overflow: hidden;
-}
+/* ===== END F6 REGION C2 ===== */
