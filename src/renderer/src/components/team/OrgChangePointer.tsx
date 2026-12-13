@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react'
+import { buttonClass } from '../ui/Button'
 import type { Project } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { needsYou } from '../../lib/runChains'
@@ -21,7 +22,7 @@ export function OrgChangePointer({ project }: { project: Project }): ReactElemen
       <span className="org-change-pointer-name">
         {name} is open · {word}.
       </span>
-      <button type="button" className="link-btn" data-testid="org-change-open" aria-label={`Open session: ${name}`} onClick={() => void open()}>
+      <button type="button" className={buttonClass('link', 'sm')} data-testid="org-change-open" aria-label={`Open session: ${name}`} onClick={() => void open()}>
         Open session
       </button>
     </p>

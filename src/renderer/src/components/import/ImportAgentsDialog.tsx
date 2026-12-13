@@ -33,6 +33,7 @@ import { kitApi, type KitImportPreview } from '../../lib/kitApi'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox } from '../ui/Checkbox'
+import { Chip } from '../ui/Chip'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { Dialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
@@ -136,12 +137,12 @@ function ImportRow({
         </div>
       </div>
       <div className="import-meta">
-        <span className="chip">{sourceLabel(item.source)}</span>
+        <Chip as="span">{sourceLabel(item.source)}</Chip>
         <span className="mono muted import-slug">{showHidden(item.slug)}</span>
         {elevated.map((label) => (
-          <span key={label} className="chip warn">
+          <Chip key={label} as="span" tone="warn-small">
             {label}
-          </span>
+          </Chip>
         ))}
         <span className="import-model">
           <span className="remap-from mono" title="Model in the source file">
@@ -187,9 +188,9 @@ function ImportRow({
           <span>
             <span className="muted">Granted: </span>
             {item.tools.map((t) => (
-              <span key={t} className="chip mono">
+              <Chip key={t} as="span" className="mono">
                 {showHidden(t)}
-              </span>
+              </Chip>
             ))}
           </span>
         ) : (
@@ -229,11 +230,13 @@ function GroupCard({ group }: { group: ImportGroup }): ReactElement {
       </div>
       <ul className="import-chips" aria-label={`Roles in ${showHidden(group.name)}`}>
         {group.roles.map((r) => (
-          <li key={r.id} className={`import-chip is-${r.state}`}>
-            {r.state === 'new' && <span aria-hidden="true">+ </span>}
-            {showHidden(r.name)}
-            {r.state === 'new' && <span className="sr-only"> (new)</span>}
-            {r.state === 'replaces' && <span className="import-chip-note"> replaces the old one</span>}
+          <li key={r.id} data-state={r.state}>
+            <Chip as="span" tone={r.state === 'new' ? 'accent' : r.state === 'replaces' ? 'needs' : 'neutral'}>
+              {r.state === 'new' && <span aria-hidden="true">+ </span>}
+              {showHidden(r.name)}
+              {r.state === 'new' && <span className="sr-only"> (new)</span>}
+              {r.state === 'replaces' && <span> replaces the old one</span>}
+            </Chip>
           </li>
         ))}
       </ul>
@@ -570,11 +573,11 @@ export default function ImportAgentsDialog({
   )
   return (
     <>
-      <Dialog open onClose={onClose} title={`Import agents into ${projectName}`} description={`Nothing changes until you press ${mode === 'replace' ? 'Replace' : 'Add'}`} size="lg" footer={footer} testId="import-dialog">
+      <Dialog open onClose={onClose} title={`Import agents into ${projectName}`} description={`Nothing changes until you press ${mode === 'replace' ? 'Replace' : 'Add'}`} size="wide" footer={footer} testId="import-dialog">
         <div className="import-root" data-kind={kind}>
           {kind === 'engagement' && (
             <p className="import-kind">
-              <span className="import-kind-badge">{projectKindLabel(kind)}</span>
+              <Chip as="span">{projectKindLabel(kind)}</Chip>
             </p>
           )}
           {!scan ? (

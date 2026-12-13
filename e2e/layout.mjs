@@ -118,16 +118,18 @@ try {
   check(!!project, 'existing-repo project created')
   check(project?.setup === undefined, 'skip AI setup leaves no setup record')
   check(project?.roles?.length === 4, 'default org chart has 4 roles', String(project?.roles?.length))
-  check((await page.locator('.editor').count()) > 0, 'lands on the Team tab after create')
+  check((await page.locator('.team-page').count()) > 0, 'lands on the Team tab after create')
   check((await page.locator('[data-testid=tab-team]').getAttribute('aria-selected')) === 'true', 'the Team tab is selected after create')
   check((await teamPanelTab(page, 'Role').count()) === 1 && (await teamPanelTab(page, 'Catalog').count()) === 1, 'the side panel has Role and Catalog tabs')
   check((await teamPanelTab(page, 'Catalog').getAttribute('aria-selected')) === 'true', 'Catalog is selected while no role is selected')
-  check((await page.locator('.editor .frame-tray [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
+  check((await page.locator('.team-page .team-bar [data-testid=team-suggestions-open]').count()) === 1 && (await page.locator('[data-testid=team-recommend]').count()) === 0, 'the Team assistant is one slim bar with a Suggestions button')
   check((await page.locator('.role-node [data-testid=role-node-caps]').count()) === 4, 'every role node shows its capability line')
   await page.locator('.react-flow__node').first().click()
   await sleep(300)
   check((await teamPanelTab(page, 'Role').getAttribute('aria-selected')) === 'true', 'selecting a role switches the panel to Role')
-  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Role pane has the What it can use block')
+  check((await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab').count()) === 4, 'the role panel has its four tabs')
+  await page.locator('[data-testid=role-tab-access]').click()
+  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Access tab has the What it can use block')
   // The Architect is reached from Start from (docs/design/team-tab-overhaul.md 1.3), not from the tray. The menu and its
   // dialog are another engineer's component: the step runs when the menu is mounted.
   const startFrom = page.locator('[data-testid=team-start-from]')
@@ -137,7 +139,7 @@ try {
     await page.locator('[data-testid=start-from-architect]').click()
     // The tray's Design pane still holds the same form until phase 3: scope to the dialog.
     await page.locator('[data-testid=architect-dialog] [data-testid=org-change-start]').waitFor({ state: 'visible', timeout: 5000 })
-    check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Architect dialog does not replace the role inspector')
+    check((await page.locator('[data-testid=role-panel]').count()) === 1, 'the Architect dialog does not replace the role panel')
     await shot('team-architect')
     await page.keyboard.press('Escape')
     await sleep(300)
@@ -148,7 +150,7 @@ try {
 
   // The Team header: one row, no overlap, no hint sentence, the notice row reserves its 32 px and the stage never moves
   // (docs/design/team-tab-overhaul.md 1.1, 1.5 and 1.10). Both window sizes, both themes.
-  const frameSlots = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer']
+  const frameSlots = ['.team-page .team-ctx', '.team-page .team-canvas', '.team-page .team-bar', '.team-page .team-notice-row']
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
@@ -158,17 +160,17 @@ try {
       const tag = `${w}x${h} ${theme}`
       const m = await page.evaluate((slots) => {
         const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        const header = document.querySelector('.editor [data-testid=team-header]')
-        const parts = header ? [...header.querySelectorAll('[data-testid=team-title], [data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
-        const primary = [...document.querySelectorAll('.editor .frame-toolbar .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
+        const header = document.querySelector('.team-page [data-testid=team-header]')
+        const parts = header ? [...header.querySelectorAll('[data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
+        const primary = [...document.querySelectorAll('.team-page .team-ctx .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
         return {
           header: header && box(header),
           parts,
           primary,
           slots: Object.fromEntries(slots.map((s) => [s, document.querySelectorAll(s).length])),
-          stage: box(document.querySelector('.frame-stage')),
-          footer: box(document.querySelector('.frame-footer')),
-          footerText: document.querySelector('.frame-footer')?.textContent ?? '',
+          stage: box(document.querySelector('.team-canvas')),
+          footer: box(document.querySelector('.team-notice-row')),
+          footerText: document.querySelector('.team-notice-row')?.textContent ?? '',
           iw: window.innerWidth,
           sw: document.documentElement.scrollWidth
         }
@@ -180,10 +182,10 @@ try {
       check(!overlap, `no two Team header controls overlap at ${tag}`, JSON.stringify(m.parts))
       check(m.parts.every((p) => p.l >= m.header.l - 0.5 && p.r <= m.header.r + 0.5), `the Team header controls stay inside the header at ${tag}`, JSON.stringify([m.header, m.parts]))
       check(m.primary === 1, `the header has exactly one primary button (Add role) at ${tag}`, String(m.primary))
-      check(Object.values(m.slots).every((n) => n === 1), `the frame slots toolbar, stage, tray and footer exist at ${tag}`, JSON.stringify(m.slots))
+      check(Object.values(m.slots).every((n) => n === 1), `the page has one context row, chart, assistant bar and notice row at ${tag}`, JSON.stringify(m.slots))
       check(Math.abs(m.footer.b - m.footer.t - 32) <= 1.5, `the notice row is 32 px high at ${tag}`, JSON.stringify(m.footer))
       check(!/Drag from a node|Shift\+F10/.test(m.footerText), `the footer hint sentence is gone at ${tag}`, m.footerText)
-      check((await page.locator('[data-testid=team-title]').innerText()) === 'Team' && /^\d+ roles?$/.test(await page.locator('[data-testid=team-role-count]').innerText()), `the Team title and role count show at ${tag}`)
+      check((await page.locator('[data-testid=team-title]').count()) === 0 && (await page.locator('main .team-page h1').count()) === 0 && /^\d+ roles?$/.test(await page.locator('[data-testid=team-role-count]').innerText()), `no second h1 on Team and the role count shows at ${tag}`)
       check(m.sw <= m.iw, `the Team tab has no horizontal page scroll at ${tag}`)
       await shot(`team-header-${w}x${h}-${theme}`)
     }
@@ -191,7 +193,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   {
     // Adding a role posts a notice with Undo: the stage's top and bottom edges are the same before, during and after.
-    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.frame-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
+    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.team-canvas').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
     await page.locator('[data-testid=team-hint-dismiss]').click().catch(() => {})
     await sleep(300)
     const still = await stageEdges()

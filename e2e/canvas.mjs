@@ -640,7 +640,7 @@ try {
   await openProject(page, NAME)
   await setCanvas({ pattern: 'dots', tint: true, edges: 'curved', layout: 'top-down', nodeStyle: 'card', minimap: true })
   await openTeam(page)
-  const TEAM = '.editor .frame-stage'
+  const TEAM = '.team-page .team-canvas'
   await page.locator(`${TEAM} .react-flow__node`).first().waitFor({ timeout: 10_000 })
   await sleep(600)
   for (const pattern of ['grid', 'circuit', 'none']) {
@@ -648,17 +648,17 @@ try {
     const drawn = await page.locator(`${TEAM} [data-testid=canvas-backdrop]`).getAttribute('data-pattern').catch(() => null)
     check(drawn === pattern, `the Team editor follows the ${pattern} backdrop`, String(drawn))
   }
-  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.editor .frame-stage')).backgroundColor)
+  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.team-page .team-canvas')).backgroundColor)
   check(!/rgba\(0, 0, 0, 0\)/.test(teamBg), 'the Team stage paints a backdrop colour', teamBg)
   mm = await minimapCounts(TEAM)
   check(mm.nodes > 1 && mm.mini === mm.nodes, 'Team minimap draws one shape per role', JSON.stringify(mm))
-  const teamMini = await page.locator('.editor .react-flow__minimap').boundingBox()
+  const teamMini = await page.locator('.team-page .react-flow__minimap').boundingBox()
   const teamStage = await page.locator(TEAM).boundingBox()
   check(!!teamMini && !!teamStage && teamMini.height <= 0.34 * teamStage.height + 1, 'at 1024x640 the Team minimap is at most about a third of the stage height', JSON.stringify({ teamMini, teamStage }))
   // Team tab overhaul (docs/design/team-tab-overhaul.md 0.1, 1.1, 4.4): the Team editor no longer follows the app-wide
   // Canvas style (Canvas style button, edge style, node style, presentation) and has no Canvas style button. Its look is
   // fixed: card nodes, the Default style's curved reporting lines, and the Team's own layout direction.
-  check((await page.locator('.editor [data-testid=canvas-style-button]').count()) === 0, 'the Team tab has no Canvas style button')
+  check((await page.locator('.team-page [data-testid=canvas-style-button]').count()) === 0, 'the Team tab has no Canvas style button')
   const pathKinds = async () => page.locator(`${TEAM} .react-flow__edge path.react-flow__edge-path`).evaluateAll((ps) => ps.map((p) => (/[CQ]/.test(p.getAttribute('d') ?? '') ? 'curve' : 'line')))
   const teamHandles = async (kind) => page.locator(`${TEAM} .react-flow__node .react-flow__handle.${kind}`).evaluateAll((hs) => hs.map((h) => (h.className.match(/react-flow__handle-(top|bottom|left|right)/) ?? [])[1]))
   const teamLook = async () => page.locator(`${TEAM} .role-node`).evaluateAll((els) => els.map((e) => ({ s: e.getAttribute('data-style'), w: e.offsetWidth, h: e.offsetHeight })))
@@ -672,7 +672,7 @@ try {
     await setCanvas(canvas)
     await sleep(600)
     const look = await teamLook()
-    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 220) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
+    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 224) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
     const kinds = await pathKinds()
     check(kinds.length > 0 && kinds.every((k) => k === 'curve'), `Team reporting lines stay the Default style's curves when the app look is ${label}`, JSON.stringify(kinds))
     const sources = await teamHandles('source')

@@ -299,9 +299,9 @@ try {
       // Role inspector model picker
       await projectTab(page, 'Team').click()
       await page.locator('.react-flow__node').first().click()
-      // The Model and effort section is folded behind its sentence when the inspector is not roomy; open it first.
+      // The role panel's Model tab holds the tier cards, the sentence and the Model rows (TeamRole.md 3.3).
+      await page.locator('[data-testid=role-tab-model]').click()
       await page.waitForSelector('[data-testid=role-section-model]', { timeout: 5000 })
-      await page.evaluate(() => { const d = document.querySelector('[data-testid=role-model-advanced]'); if (d) d.open = true })
       await page.waitForSelector('[data-testid=role-model]', { timeout: 5000 })
       const roleLabel = ((await page.locator('[data-testid=role-model]').evaluate((el) => (el.matches('select') ? el : el.querySelector('select'))?.selectedOptions[0]?.textContent ?? '')) || '').trim()
       // Spec 5: tier options read "Everyday (sonnet)" (tier word first); Inherit / the connection default otherwise.
@@ -314,7 +314,7 @@ try {
       check(bareIds.length === 0, `role Model select lists only tiers and Inherit at ${w}x${h} ${theme}`, bareIds.join(', '))
       // N4 (phase 2): the section is "Model and effort", one sentence says what the role runs on, and the select's own label
       // "Model" is visible exactly once. Visible words only: text in .sr-only, select options and hidden elements does not count.
-      const sectionText = await page.locator('[data-testid=role-section-model]').evaluate((root) => {
+      const sectionText = await page.locator('#role-tabs-panel-model').evaluate((root) => {
         const labels = []
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
         for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -325,18 +325,16 @@ try {
         return { labels: labels.length, sentence: root.querySelector('[data-testid=role-model-sentence]')?.textContent ?? '', title: root.querySelector('h3')?.textContent ?? '' }
       })
       check(sectionText.labels === 1, `the select's label "Model" is visible once in Model and effort at ${w}x${h} ${theme}`, String(sectionText.labels))
-      check(sectionText.title === 'Model', `the section is titled Model at ${w}x${h} ${theme}`, sectionText.title)
+      check(sectionText.title === 'How strong a model', `the Model tab opens with How strong a model at ${w}x${h} ${theme}`, sectionText.title)
       check(/^(Runs on|Always runs on|Uses the same model as|Uses the connection)/.test(sectionText.sentence), `the section opens with a sentence at ${w}x${h} ${theme}`, sectionText.sentence)
-      const staffing = await page.locator('[data-testid=role-section-model]').evaluate((root) => root.textContent ?? '')
+      const staffing = await page.locator('#role-tabs-panel-model').evaluate((root) => root.textContent ?? '')
       check(!/Tier and effort|Follow the project|Lowest tier|Always as configured/.test(staffing), `no retired staffing wording in Model and effort at ${w}x${h} ${theme}`)
-      const advancedCount = await page.locator('[data-testid=role-model-advanced] > summary').count()
-      if (w === 1024 && theme === 'dark' && (advancedCount === 0 || !connected)) console.log('SKIP role-model-advanced absent: no connected connection')
+      if (w === 1024 && theme === 'dark' && !connected) console.log('SKIP the Exact model round trip: no connected connection')
       else if (w === 1024 && theme === 'dark') {
         // N3: a tier role's Exact model reads "Not set"; picking Not set on a custom role returns to a tier, never Inherit.
         const roleSel = page.locator('[data-testid=role-model]')
         const exactSel = page.locator('[data-testid=role-exact-model]')
         const startChoice = await roleSel.inputValue()
-        // "Choose an exact model" was opened above.
         await exactSel.waitFor({ timeout: 5000 }).catch(() => {})
         if (/^(top|deep|everyday|fast)$/.test(startChoice)) check((await exactSel.inputValue()) === '', `a ${startChoice} role's Exact model reads Not set`, await exactSel.inputValue())
         const ids = await exactSel.locator('option:not([disabled])').evaluateAll((os) => os.map((o) => o.value).filter(Boolean))
@@ -358,7 +356,6 @@ try {
         } else check(true, `no catalog id outside the tiers on this connection (${ids.join(', ')}); the custom round trip was skipped`)
         await roleSel.selectOption(startChoice).catch(() => {})
         await sleep(300)
-        await page.locator('[data-testid=role-model-advanced] > summary').click()
       }
       await shot(`role-model-${w}x${h}-${theme}`)
     }

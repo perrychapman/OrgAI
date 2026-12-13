@@ -39,10 +39,7 @@
 @import './model-prices.css';
 @import './skill-library.css';
 @import './team.css';
-@import './teamFiles.css';
-@import './teamHeader.css';
-@import './teamStartFrom.css';
-@import './roleEditor.css';
+@import './teamShared.css';
 @import './permissions.css';
 
 /* Space Grotesk (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: never fetched. Headings only, via --font-display. */

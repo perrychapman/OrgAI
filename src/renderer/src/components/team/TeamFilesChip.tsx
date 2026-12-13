@@ -14,6 +14,7 @@ import {
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { chipClass } from '../ui/Chip'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
 import { useConfirm } from '../ui/ConfirmDialog'
@@ -124,15 +125,15 @@ export default function TeamFilesChip({ status, busy, message, chipRef, compact,
   }
 
   return (
-    <span className="team-files-chip-wrap" ref={wrapRef} data-testid="team-files-line" data-state={status.state} data-tone={chip.tone}>
+    <span className="team-files-pick-wrap" ref={wrapRef} data-testid="team-files-line" data-state={status.state} data-tone={chip.tone}>
       <Popover
         trigger={
           <>
             <Icon icon={ICONS[chip.icon]} size="sm" />
-            {!compact && <span className="team-files-chip-text">{chip.text}</span>}
+            {!compact && <span className="team-files-pick-text">{chip.text}</span>}
           </>
         }
-        triggerClassName="btn ghost sm team-files-chip"
+        triggerClassName={chipClass('neutral', false, 'chip-btn team-ctx-pick team-files-pick')}
         triggerLabel={compact ? chip.text : undefined}
         triggerTitle={compact ? chip.text : undefined}
         triggerTestId="team-files-chip"

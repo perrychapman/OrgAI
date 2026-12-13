@@ -3,6 +3,7 @@ import { ChevronDown, LayoutTemplate } from 'lucide-react'
 import type { Project } from '@shared/types'
 import { Popover } from '../ui/Popover'
 import { Icon } from '../ui/Icon'
+import { chipClass } from '../ui/Chip'
 import { useOrgChange } from './useOrgChange'
 import { startFromItems, startFromLabel, type StartFromItemId } from '../../lib/startFrom'
 
@@ -62,7 +63,7 @@ export default function StartFromMenu(props: StartFromMenuProps): ReactElement {
       role="menu"
       placement="bottom-start"
       className="start-from-popover"
-      triggerClassName={compact ? 'btn sm start-from-trigger is-compact' : 'btn sm start-from-trigger'}
+      triggerClassName={chipClass('neutral', false, `chip-btn team-ctx-pick start-from-trigger${compact ? ' is-compact' : ''}`)}
       triggerTestId="team-start-from"
       testId="team-start-from-menu"
       triggerLabel={label}
@@ -74,7 +75,7 @@ export default function StartFromMenu(props: StartFromMenuProps): ReactElement {
         <>
           <Icon icon={LayoutTemplate} size="sm" />
           {!compact && <span>Start from</span>}
-          {!compact && <Icon icon={ChevronDown} size="sm" />}
+          {!compact && <Icon icon={ChevronDown} size="xs" />}
           {dot && <span className="start-from-dot" aria-hidden="true" data-testid="team-start-from-dot" />}
         </>
       }

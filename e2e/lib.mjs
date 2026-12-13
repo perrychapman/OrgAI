@@ -477,7 +477,7 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
     }
   }
   // A relaunch on existing data may open on the dashboard or a run.
-  if (clearPrefs) await page.waitForSelector('[data-testid=dashboard], .editor', { timeout: t(60_000) })
+  if (clearPrefs) await page.waitForSelector('[data-testid=dashboard], .team-page', { timeout: t(60_000) })
   let n = 0
   const shot = (name) => screenshot(page, `${shotPrefix}-${String(++n).padStart(2, '0')}-${name}`)
   return { app, page, shot }
@@ -879,7 +879,7 @@ export function projectTab(page, name) {
 /** Open the project's Team tab (`tab-team`). */
 export async function openTeam(page) {
   await page.locator('[data-testid=tab-team]').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
 }
 
 /** The Role | Catalog tab of the Team side panel. */

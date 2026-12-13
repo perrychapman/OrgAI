@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ROLE_COLORS } from '@shared/defaults'
@@ -54,8 +54,11 @@ const status = css('status.css')
 
 describe('role avatar contrast', () => {
   it('the node and panel avatars moved out of editor.css and roleEditor.css and share one mix', () => {
-    for (const name of ['editor.css', 'roleEditor.css']) {
-      expect(readFileSync(resolve(__dirname, '../styles', name), 'utf8')).not.toMatch(/^\.(avatar|ri-avatar)\b/m)
+    // roleEditor.css was deleted with the old role inspector (app redesign P10); team.css holds the new role panel.
+    for (const name of ['editor.css', 'team.css', 'roleEditor.css']) {
+      const file = resolve(__dirname, '../styles', name)
+      if (!existsSync(file)) continue
+      expect(readFileSync(file, 'utf8')).not.toMatch(/^\.(avatar|ri-avatar)\b/m)
     }
     const shares = [...status.matchAll(/color-mix\(in oklab, var\(--role\) (\d+)%, var\(--role-shade/g)].map((m) => m[1])
     expect(shares.length).toBeGreaterThanOrEqual(2)
