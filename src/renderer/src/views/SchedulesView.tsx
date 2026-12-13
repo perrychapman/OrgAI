@@ -266,7 +266,12 @@ export default function SchedulesView(): ReactElement {
     setSelectedId(saved.id)
     say(`${saved.name} created.${saved.nextRunAt ? ` Next run ${formatDateTime(saved.nextRunAt)}.` : ''} Undo is offered for ${UNDO_MS / 1000} seconds.`)
     focusRowId.current = saved.id
-    void data.reload()
+    // One attempt: if the reload fails or the row never shows, a later list change must not pull focus there.
+    void data.reload().finally(() =>
+      setTimeout(() => {
+        if (focusRowId.current === saved.id) focusRowId.current = null
+      }, 1500)
+    )
   }
   useEffect(() => {
     if (flow.phase !== 'drafted' || !focusName.current) return
