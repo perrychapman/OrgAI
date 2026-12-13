@@ -732,7 +732,7 @@ try {
   // ---------------------------------------------------------------- Runs: a permission card, a deep tree, a schedule proposal
   await openProject(page, WAIT)
   await startRun('First task')
-  await page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
+  await page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
   await openProject(page, BUSY)
   // The deep tree plays 12 steps at the script's pace (400 ms: about 5 s end to end). A slow runner needs longer than that
   // between "Send" and the Home page drawing its rows, and the band then shows the tree already settled and folded
@@ -837,7 +837,7 @@ try {
   check(!!schedProject, 'fourth project created for the schedule proposal')
   await openProject(page, SCHED)
   await startRun('Please schedule a check [mock:schedule]')
-  await page.locator('section.frame-tray article.decision-card').first().waitFor({ timeout: t(20_000) })
+  await page.locator('[data-testid=decisions] article.decision-card').first().waitFor({ timeout: t(20_000) })
 
   // Today's data: a schedule due later, open and done to-dos, one assistant to-do from a Chat run.
   const later = await page.evaluate(() => {
@@ -1180,7 +1180,7 @@ try {
   await sleep(300)
   // A Waiting row opens the card.
   await page.locator('[data-testid=dash-needs-row]').first().locator('[data-row-main]').click()
-  await page.locator('section.frame-tray article.decision-card').first().waitFor({ timeout: t(10_000) })
+  await page.locator('[data-testid=decisions] article.decision-card').first().waitFor({ timeout: t(10_000) })
   check(true, 'the Waiting on you row opens the decision card')
   await gotoProjects(page)
   // New run from the tile menu: a draft with focus on the page, not on the body.
@@ -1329,7 +1329,7 @@ try {
   check(!!inline, 'fifth project created for the inline answer')
   await openProject(page, INLINE)
   await startRun('Inline task')
-  await page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
+  await page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
   await gotoProjects(page)
   const inlineRow = page.locator('[data-testid=dash-needs-row][data-kind=permission]', { hasText: INLINE })
   await inlineRow.first().waitFor({ timeout: t(15_000) })
@@ -1352,7 +1352,7 @@ try {
   check((await liveMatch(/Allowed once: /)), 'A8 dashboard-live reads "Allowed once: ..."', await live())
   await openProject(page, INLINE)
   await sleep(800)
-  check((await page.locator('section.frame-tray article.decision-card[data-kind="permission"]').count()) === 0, 'the run no longer shows the permission card')
+  check((await page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').count()) === 0, 'the run no longer shows the permission card')
   await endSession(page)
 
   // A compound command answered inline ([mock:fatigue]: `cd <worktree> && npm test`).
@@ -1360,7 +1360,7 @@ try {
   check(!!compound, 'sixth project created for the compound command')
   await openProject(page, COMPOUND)
   await startRun('Compound [mock:fatigue]')
-  await page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
+  await page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first().waitFor({ timeout: t(20_000) })
   await gotoProjects(page)
   const cRow = page.locator('[data-testid=dash-needs-row][data-kind=permission]', { hasText: 'agent-x' })
   await cRow.first().waitFor({ timeout: t(15_000) })
@@ -1387,11 +1387,11 @@ try {
   }
   const heldOnRow = await page.evaluate(() => {
     const a = document.activeElement
-    return { onButton: !!a?.closest?.('button'), card: document.querySelectorAll('section.frame-tray article.decision-card[data-kind="permission"]').length }
+    return { onButton: !!a?.closest?.('button'), card: document.querySelectorAll('[data-testid=decisions] article.decision-card[data-kind="permission"]').length }
   })
   await page.keyboard.up('Enter')
   await sleep(400)
-  const releasedOnRow = await page.evaluate(() => ({ onPrimary: !!document.activeElement?.matches?.('.decision-footer .btn.primary'), card: document.querySelectorAll('section.frame-tray article.decision-card[data-kind="permission"]').length }))
+  const releasedOnRow = await page.evaluate(() => ({ onPrimary: !!document.activeElement?.matches?.('.decision-footer .btn.primary'), card: document.querySelectorAll('[data-testid=decisions] article.decision-card[data-kind="permission"]').length }))
   check(!heldOnRow.onButton && heldOnRow.card === 1 && releasedOnRow.onPrimary && releasedOnRow.card === 1, 'A12 a held Enter on the Waiting-on-you row opens the decision without answering it: no button has focus until key-up, then the primary does', JSON.stringify({ heldOnRow, releasedOnRow }))
   await gotoProjects(page)
   await cRow.first().waitFor({ timeout: t(15_000) })

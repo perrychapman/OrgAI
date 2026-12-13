@@ -125,19 +125,19 @@ try {
     await sleep(700)
     const tm = await page.evaluate(() => {
       const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-      const btn = document.querySelector('section.frame-tray .decision-footer .btn')?.getBoundingClientRect()
-      return { stage: r('.frame-stage'), tray: r('section.frame-tray'), frame: r('.canvas-frame'), compact: document.querySelector('section.frame-tray')?.getAttribute('data-compact'), ih: window.innerHeight, btnBottom: btn?.bottom, strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), topbar: r('main .topbar') }
+      const btn = document.querySelector('[data-testid=decisions] .decision-footer .btn')?.getBoundingClientRect()
+      return { stage: r('.live-stage'), tray: r('[data-testid=decisions]'), frame: r('.live-canvas'), compact: document.querySelector('[data-testid=decisions]')?.getAttribute('data-compact'), ih: window.innerHeight, btnBottom: btn?.bottom, strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), topbar: r('main .topbar') }
     })
-    check(!!tm.tray && !!tm.stage && tm.tray.t >= tm.stage.b - 0.5 && tm.tray.l <= tm.stage.l + 0.5, 'the tray sits under the stage at 1024x640', JSON.stringify(tm))
+    // P12 (Live.md N7): the decisions sit at the end of the conversation in the side panel, beside the canvas.
+    check(!!tm.tray && !!tm.stage && tm.tray.l >= tm.stage.r - 0.5, 'the decisions sit in the side panel beside the canvas at 1024x640', JSON.stringify(tm))
     check(!!tm.frame && !!tm.stage && (tm.stage.b - tm.stage.t) >= 0.55 * (tm.frame.b - tm.frame.t) - 1, 'the stage keeps at least 55 percent of the frame with the tray open', JSON.stringify(tm))
-    check(tm.compact === 'true', 'the tray is compact (data-compact) in a frame under 570 px high', String(tm.compact))
     check(tm.btnBottom === undefined || tm.btnBottom <= tm.ih + 0.5, 'the card action row is reachable inside the window at 1024x640', String(tm.btnBottom))
     log('chrome above the canvas at 1024x640 (px from window top to stage):', Math.round(tm.stage?.t ?? 0), 'stage', `${Math.round((tm.stage?.r ?? 0) - (tm.stage?.l ?? 0))}x${Math.round((tm.stage?.b ?? 0) - (tm.stage?.t ?? 0))}`)
     await shot('tray-1024x640')
     // The action row is fully inside the tray's visible box and clear of the card body text.
     const am = await page.evaluate(() => {
       const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-      const tray = document.querySelector('section.frame-tray')
+      const tray = document.querySelector('[data-testid=decisions]')
       const card = tray?.querySelector('article.decision-card')
       if (!tray || !card) return null
       const tb = box(tray)
@@ -187,12 +187,12 @@ try {
       // The side header stays pinned: overflow the transcript body, scroll it, and the tab must not move.
       const pin = await page.evaluate(async () => {
         const tab = document.querySelector('[data-testid=side-tab-transcript]')
-        const body = document.querySelector('.side-run > [role=tabpanel]')
+        const body = document.querySelector('.live-dock .live-stream')
         if (!tab || !body) return null
         for (let i = 0; i < 80; i++) {
           const p = document.createElement('p')
           p.textContent = 'filler line ' + i
-          body.insertBefore(p, body.lastElementChild)
+          body.querySelector('.conversation-newest')?.append(p)
         }
         const y0 = tab.getBoundingClientRect().top
         body.scrollTop = body.scrollHeight
@@ -377,7 +377,7 @@ try {
   // Put the run side panel in a known state (open or collapsed) whatever the width left it in.
   const setPanel = async (open) => {
     for (let i = 0; i < 3; i++) {
-      const isOpen = (await page.locator('.side-panel').first().getAttribute('data-collapsed')) === 'false'
+      const isOpen = (await page.locator('.live-dock').first().getAttribute('data-collapsed')) === 'false'
       if (isOpen === open) break
       if (open) await page.locator('[data-testid=dock-show]').click().catch(() => {})
       else await page.getByRole('button', { name: /^Hide run panel/ }).click().catch(() => {})
@@ -389,19 +389,19 @@ try {
     ls: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('orgai.')).map((k) => [k, localStorage.getItem(k)])),
     dataSidebar: document.querySelector('.app')?.getAttribute('data-sidebar')
   }))
-  const panelToggle = () => page.locator('.side-panel').getByRole('button').first()
+  const panelToggle = () => page.locator('.live-dock').getByRole('button').first()
   const trayState = () => page.evaluate(() => {
     const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
     const list = document.querySelector('.decision-list')
     const chips = [...document.querySelectorAll('.decision-chip')]
-    const card = document.querySelector('section.frame-tray article.decision-card')
-    const tray = box('section.frame-tray')
+    const card = document.querySelector('[data-testid=decisions] article.decision-card')
+    const tray = box('[data-testid=decisions]')
     const radios = card ? [...card.querySelectorAll('input[type=radio]')].map((r) => { const b = (r.closest('label') ?? r).getBoundingClientRect(); return { t: b.top, b: b.bottom } }) : []
     const body = card?.querySelector('.decision-body')?.getBoundingClientRect()
     const footer = card?.querySelector('.decision-footer')?.getBoundingClientRect()
     const submit = card?.querySelector('.decision-footer .btn.primary')?.getBoundingClientRect()
-    const end = [...document.querySelectorAll('.run-actions button')].find((b) => /End session/.test(b.getAttribute('aria-label') ?? ''))
-    const label = end?.querySelector('.run-act-label')?.getBoundingClientRect()
+    const end = [...document.querySelectorAll('.live-actions button')].find((b) => /End session/.test(b.getAttribute('aria-label') ?? ''))
+    const label = end?.querySelector('.live-act-label')?.getBoundingClientRect()
     return {
       kind: card?.getAttribute('data-kind'),
       chips: chips.length,
@@ -410,7 +410,7 @@ try {
       numbered: chips.length > 0 && getComputedStyle(chips[0].querySelector('.decision-chip-label')).display === 'none',
       overlap: chips.some((c, i) => i > 0 && c.getBoundingClientRect().left < chips[i - 1].getBoundingClientRect().right - 0.5),
       tray,
-      stage: box('.frame-stage'),
+      stage: box('.live-stage'),
       radios, body: body && { t: body.top, b: body.bottom }, footer: footer && { t: footer.top, b: footer.bottom },
       radiosInside: radios.length >= 3 && tray && body && footer ? radios.every((r) => r.t >= Math.max(tray.t, body.top) - 0.5 && r.b <= Math.min(tray.b, body.bottom, footer.top) + 0.5) : false,
       submitInside: !!submit && !!tray && submit.bottom <= tray.b - 1 && submit.top >= tray.t,
@@ -424,7 +424,8 @@ try {
   check(ts.radiosInside && ts.submitInside, 'the question options and Submit are visible inside the tray at 1024x640 (side panel closed)', JSON.stringify(ts))
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'decision chips do not overflow or overlap and are one Tab stop (1024)', JSON.stringify(ts))
   check(ts.endLabelW > 20, 'End session keeps its text label at 1024', String(ts.endLabelW))
-  check(ts.composerH <= 100, 'the composer is at most 100 px tall', String(ts.composerH))
+  // P12: the box sits in the side panel's foot now (the stream above it scrolls); it stays low.
+  check(ts.composerH <= 120, 'the composer is at most 120 px tall', String(ts.composerH))
   await shot('three-decisions-1024')
   // Side panel open: a narrower tray (numbered chips), options still visible, End session still labelled.
   await setPanel(true)
@@ -452,10 +453,11 @@ try {
   {
     const handle = page.locator('[data-testid=side-panel-resize]').first()
     const geo = () => page.evaluate(() => ({
-      panel: Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0),
-      stage: Math.round(document.querySelector('.frame-stage')?.getBoundingClientRect().width ?? 0),
-      gap: Math.round((document.querySelector('.side-panel')?.getBoundingClientRect().left ?? 0) - (document.querySelector('.run-body .react-flow')?.getBoundingClientRect().right ?? 0)),
-      composerInPanel: (() => { const c = document.querySelector('.run-body > .live-composer-region')?.getBoundingClientRect(); const p = document.querySelector('.side-panel')?.getBoundingClientRect(); return !!c && !!p && c.left >= p.left - 1 && c.top >= p.bottom - 1 })(),
+      panel: Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0),
+      stage: Math.round(document.querySelector('.live-stage')?.getBoundingClientRect().width ?? 0),
+      // P12: the canvas and the panel sit either side of the 16 px gutter that holds the resizer (Live.md 2); gap is measured past it.
+      gap: Math.round((document.querySelector('.live-dock')?.getBoundingClientRect().left ?? 0) - (document.querySelector('.live-canvas')?.getBoundingClientRect().right ?? 0)) - 16,
+      composerInPanel: (() => { const c = document.querySelector('.live-split > .live-composer-region')?.getBoundingClientRect(); const p = document.querySelector('.live-dock')?.getBoundingClientRect(); return !!c && !!p && c.left >= p.left - 1 && c.top >= p.bottom - 1 })(),
       sidebar: Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0)
     }))
     check((await page.locator('[data-testid=sidebar-resize]').count()) === 0 && (await geo()).sidebar <= 60, 'no sidebar resize handle while the sidebar is a rail (1024)', JSON.stringify({ explicitSidebarChoice: await page.evaluate(() => localStorage.getItem('orgai.sidebar')), ...(await geo()), ...(await envDiag()) }))
@@ -500,7 +502,7 @@ try {
         check(g3.panel > 640, 'the panel can be dragged wider than 640 px in a large window', JSON.stringify(g3))
         check(Math.abs(g3.gap) <= 2 && g3.stage >= 279 && g3.composerInPanel, 'a wide panel: canvas meets it, keeps 280 px, composer sits under the panel content', JSON.stringify(g3))
         // The toolbar is now a floating drawer (its own scrollWidth reads 2 px over its clientWidth): it must stay inside the canvas frame.
-        const tb = await page.evaluate(() => { const t = document.querySelector('.frame-toolbar')?.getBoundingClientRect(); const f = document.querySelector('.frame-grid')?.getBoundingClientRect(); return t && f ? Math.max(0, t.right - f.right, f.left - t.left) : 0 })
+        const tb = await page.evaluate(() => { const t = document.querySelector('[data-testid=canvas-drawer]')?.getBoundingClientRect(); const f = document.querySelector('.live-canvas')?.getBoundingClientRect(); return t && f ? Math.max(0, t.right - f.right, f.left - t.left) : 0 })
         check(tb <= 1, 'the canvas toolbar does not overflow at a narrow canvas width', String(tb))
         await shot('side-panel-wide-1800')
         await handle.dblclick()
@@ -554,15 +556,22 @@ try {
   await page.keyboard.press('ArrowRight')
   const rovedTo = await page.evaluate(() => document.activeElement?.textContent ?? '')
   check(/^2/.test(rovedTo), 'ArrowRight moves focus to the next decision chip', rovedTo)
-  // 1424: labelled chips, no overflow, the tray stays under the stage when the panel collapses.
+  // 1424: labelled chips, no overflow; the decisions sit in the side panel (P12, Live.md N7). With the panel hidden a one-line
+  // "Needs you" under the canvas shows how many wait and takes the user to them.
   await setSize(1424, 881)
   ts = await trayState()
   check(ts.overflow <= 0 && !ts.overlap, 'chips do not overflow at 1424x881 (panel open)', JSON.stringify(ts))
-  check(!!ts.tray && !!ts.stage && ts.tray.t >= ts.stage.b - 0.5, 'the tray is under the stage at 1424 with the panel open', JSON.stringify(ts))
+  check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'the decisions sit in the side panel beside the canvas at 1424', JSON.stringify(ts))
   await setPanel(false)
   await sleep(600)
-  ts = await trayState()
-  check(!!ts.tray && !!ts.stage && ts.tray.t >= ts.stage.b - 0.5, 'collapsing the side panel at 1424 keeps the tray under the stage', JSON.stringify(ts))
+  const bar = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid=decisions-bar]')?.getBoundingClientRect()
+    const s = document.querySelector('.live-stage')?.getBoundingClientRect()
+    return b && s ? { t: b.top, sb: s.bottom, text: document.querySelector('[data-testid=decisions-bar]')?.textContent ?? '' } : null
+  })
+  check(!!bar && bar.t >= bar.sb - 0.5 && /Needs you · 3/.test(bar.text), 'with the side panel hidden a "Needs you · 3" line sits under the canvas', JSON.stringify(bar))
+  await setPanel(true)
+  await sleep(300)
   // Needs you counts decisions at every level (an older run may hold one more) and the list names the ask first.
   const needs = (await page.locator('[data-testid=needs-you-row]').innerText()).replace(/\s+/g, ' ')
   const needsN = Number(/Needs you · (\d+)/.exec(needs)?.[1] ?? 0)
@@ -578,64 +587,20 @@ try {
   check(navBadge === String(needsN), 'the project row badge counts decisions, like the Needs you row', `${navBadge} vs ${needsN}`)
   const navTip = (await page.locator('[data-testid=nav-project][data-name="' + NAME + '"]').getAttribute('title').catch(() => '')) ?? ''
   check(new RegExp(`${needsN} decisions · \\d+ runs?`).test(navTip), 'the project row subtitle reads "n decisions · m runs"', navTip)
-  // Open the Bash permission: the tray shows that card, not the default one.
+  // Open the Bash permission: the decisions show that card, not the default one.
   await items.filter({ hasText: 'Allow: Run npm test' }).first().click()
   await sleep(500)
-  const opened = await page.evaluate(() => document.querySelector('section.frame-tray article.decision-card')?.getAttribute('aria-label') ?? '')
+  const opened = await page.evaluate(() => document.querySelector('[data-testid=decisions] article.decision-card')?.getAttribute('aria-label') ?? '')
   check(/^Permission: Run npm test/.test(opened), 'clicking a Needs you item opens that decision', opened)
-  // Beside only in a frame of 1500 px or more.
+  // A wide window: the decisions stay in the panel beside the canvas (no tray column of their own any more).
   await setSize(2400, 1000)
   await sleep(300)
   ts = await trayState()
-  // The OS may clamp the window to the screen (a small CI display). Measure the frame we actually got; the docking rule
-  // needs a frame of 1500 x 560 or more, so with a smaller one the two docking checks are skipped, with the reason logged.
-  const got = await app.evaluate(({ BrowserWindow, screen }) => {
-    const w = BrowserWindow.getAllWindows()[0]
-    return { content: w.getContentSize(), workArea: screen.getPrimaryDisplay().workAreaSize }
-  })
-  const frameBox = await page.evaluate(() => {
-    const r = document.querySelector('.frame-grid')?.getBoundingClientRect()
-    return r ? { w: Math.round(r.width), h: Math.round(r.height) } : null
-  })
-  log('window after setSize(2400, 1000):', JSON.stringify({ ...got, frame: frameBox }))
-  const dockFits = !!frameBox && frameBox.w >= 1500 && frameBox.h >= 560
-  if (!dockFits) {
-    log(`SKIP tray docking checks at 2400: the window got a ${frameBox ? frameBox.w + 'x' + frameBox.h : 'unknown'} frame (content ${got.content.join('x')}, screen work area ${got.workArea.width}x${got.workArea.height}); docking needs 1500x560`)
-  } else {
-    check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'the tray docks beside the stage in a frame of 1500 px or more', JSON.stringify(ts))
-  }
+  check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'at 2400 the decisions stay in the side panel beside the canvas', JSON.stringify(ts))
   await shot('three-decisions-2400')
-  // Docked tray: the canvas pane meets the tray (no blank strip between them).
-  const dockGap = await page.evaluate(() => {
-    const pane = document.querySelector('.frame-stage .react-flow')?.getBoundingClientRect()
-    const tray = document.querySelector('section.frame-tray')?.getBoundingClientRect()
-    return pane && tray ? Math.round(tray.left - pane.right) : null
-  })
-  if (dockFits) check(dockGap !== null && Math.abs(dockGap) <= 2, 'with an open decision at 2400 the canvas pane meets the docked tray', String(dockGap))
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), prev3)
   await sleep(400)
   await endSession(page)
-  // Regression: a frame of 1500 x 560 or more with no open decision must not reserve a blank tray column. The pane
-  // meets the side panel (or the frame edge) and no frame-tray takes width.
-  await setSize(2400, 1000)
-  await setPanel(true)
-  await sleep(300)
-  const emptyTray = await page.evaluate(() => {
-    const pane = document.querySelector('.frame-stage .react-flow')?.getBoundingClientRect()
-    const panel = document.querySelector('.side-panel')?.getBoundingClientRect()
-    const frame = document.querySelector('.frame-grid')?.getBoundingClientRect()
-    const tray = document.querySelector('section.frame-tray')
-    const trayW = tray ? tray.getBoundingClientRect().width : 0
-    return {
-      frameW: frame ? Math.round(frame.width) : 0,
-      trayW: Math.round(trayW),
-      gap: pane && panel ? Math.round(panel.left - pane.right) : null
-    }
-  })
-  check(emptyTray.frameW >= 1500, 'the frame is 1500 px wide or more for the empty-tray check', JSON.stringify(emptyTray))
-  check(emptyTray.trayW === 0 && emptyTray.gap !== null && Math.abs(emptyTray.gap) <= 2, 'with no open decision at 2400 no blank tray column is reserved: the canvas pane meets the side panel', JSON.stringify(emptyTray))
-  await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), prev3)
-  await sleep(400)
 
   // AI run titles (mock adapter: the title is the first 4 words of the prompt, capitalised).
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 400 }))
@@ -663,25 +628,17 @@ try {
   const head = ((await page.locator('[data-testid=run-strip] .run-tab[aria-selected=true] .run-tab-title').first().innerText()) || '').replace(/\s+/g, ' ').trim()
   check(head === TITLE, 'the active run tab shows the title', head)
   check((await page.locator('.run-header').count()) === 0, 'the 44 px run header is gone (strip + toolbar)')
-  // The facts are the row's visible chips plus the ones folded into its "more" menu (RunMeta folds what does not fit; the
-  // agent count shows when there is room, and the status always shows).
+  // P12 (Live.md 3.2, 3.3): the context row's sentence names the status, run, step, time and cost; every other fact is a
+  // row of the Run details popover next to it.
   const metaRow = ((await page.locator('[data-testid=run-meta]').innerText()) || '').toLowerCase()
-  const moreBtn = page.locator('[data-testid=run-meta-more]')
-  let metaFolded = ''
-  let moreName = ''
-  if (await moreBtn.isVisible().catch(() => false)) {
-    moreName = (await moreBtn.getAttribute('aria-label').catch(() => '')) ?? ''
-    await moreBtn.click()
-    // The panel element is always in the page but its content mounts a render after the toggle event: reading it at once
-    // returns '' (CI Windows 2026-12-04, run 47395245764: the output-pane toggle narrowed the line, the agent count folded).
-    await page.locator('[data-testid=run-meta-more-panel] .run-meta-more-list').waitFor({ timeout: t(5000) }).catch(() => {})
-    metaFolded = ((await page.locator('[data-testid=run-meta-more-panel]').innerText().catch(() => '')) || '').toLowerCase()
-    await page.keyboard.press('Escape')
-    await page.locator('[data-testid=run-meta-more-panel]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
-  }
+  await page.locator('[data-testid=run-details]').click()
+  await page.locator('[data-testid=run-details-list]').waitFor({ timeout: t(5000) }).catch(() => {})
+  const metaFolded = ((await page.locator('[data-testid=run-details-panel]').innerText().catch(() => '')) || '').toLowerCase()
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=run-details-list]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
   const metaText = `${metaRow} ${metaFolded}`
-  check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the metadata line shows facts (row plus its "more" menu), not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${moreName} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
-  check((await page.locator('[data-testid=run-meta-status]').isVisible()) && (/^\d+ more details? about this run$/.test(moreName) || !moreName), 'the row keeps the status visible and names how many facts the "more" menu holds', moreName)
+  check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the status sentence and the Run details popover show facts, not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
+  check(await page.locator('[data-testid=run-meta-status]').isVisible(), 'the context row keeps the status visible')
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
   const sbToggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await sbToggle.getAttribute('aria-expanded')) !== 'true') await sbToggle.click()
@@ -957,7 +914,7 @@ try {
   await page.locator('[data-testid=done-group]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   await sleep(800)
   const f1 = await foldShape()
-  check(f1.agents === 1 && f1.groups === 1 && f1.counts[0] === '3' && /3 done/.test(f1.text), 'a finished subtree folds into one "3 done" group under the root', JSON.stringify(f1))
+  check(f1.agents === 1 && f1.groups === 1 && f1.counts[0] === '3' && /\+ 3 finished/.test(f1.text), 'a finished subtree folds into one "+ 3 finished" group under the root', JSON.stringify(f1))
   check(f1.edges >= 1, 'the folded group has an edge to the root', String(f1.edges))
   // The Hide finished switch and its count are a row of the toolbar's View menu.
   await openViewMenu(page)
@@ -981,11 +938,8 @@ try {
   const focusAfter = await page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? document.activeElement?.tagName ?? '')
   check(focusAfter !== '' && focusAfter !== 'BODY' && !focusAfter.startsWith('group:'), 'focus moves to the agent the expanded group hung under', focusAfter)
   const f2 = await foldShape()
-  const leadBox = await nodeBox('.react-flow__node[data-id="mock-lead"]')
-  const leadGroupBox = await nodeBox('.react-flow__node[data-id="group:mock-lead"]')
-  check(f2.agents === 2 && f2.groups === 1 && f2.counts[0] === '2' && /2 done/.test(f2.text), 'expanding shows mock-lead with one "2 done" group', JSON.stringify(f2))
-  check(!!leadBox && !!leadGroupBox && leadGroupBox.y >= leadBox.y + leadBox.height - 1, 'the lead\'s group sits below the lead', JSON.stringify({ leadBox, leadGroupBox }))
-  check((await page.locator('[data-testid="rf__edge-e-mock-lead-group:mock-lead"]').count()) === 1, 'the lead\'s group has an edge from the lead')
+  // P12 (Live.md N4): only three or more finished under one lead fold, so the lead's two reports stay on the chart, quiet.
+  check(f2.agents === 4 && f2.groups === 0, 'expanding shows mock-lead and its two finished reports (two never fold)', JSON.stringify(f2))
   await shot('fold-expanded')
   // Fold back: Hide finished off shows all 4 agents; on again folds everything into the one root group.
   const foldSwitch = { click: async () => { await (await openViewMenu(page)).getByRole('switch', { name: 'Hide finished agents' }).click(); await page.keyboard.press('Escape') } }
@@ -1007,7 +961,7 @@ try {
       const g = await page.evaluate(() => {
         const r = (sel) => document.querySelector(sel)?.getBoundingClientRect() ?? null
         const label = document.querySelector('[data-testid=done-group] .done-count')
-        return { stage: r('.frame-stage'), group: r('[data-testid=done-group]'), labelPx: label ? label.getBoundingClientRect().height : 0 }
+        return { stage: r('.live-stage'), group: r('[data-testid=done-group]'), labelPx: label ? label.getBoundingClientRect().height : 0 }
       })
       const inside = !!g.stage && !!g.group && g.group.top >= g.stage.top - 1 && g.group.bottom <= g.stage.bottom + 1 && g.group.left >= g.stage.left - 1 && g.group.right <= g.stage.right + 1
       check(inside && g.labelPx >= 12, `the folded group is inside the stage and readable at ${w}x${h} ${theme}`, JSON.stringify(g))
@@ -1079,7 +1033,7 @@ try {
     // Away to the Plan stage tab while rows keep arriving, then back: already at the end in the painted frame.
     await page.getByText('Paragraph 3.').first().waitFor({ timeout: t(30_000) })
     await page.locator('[data-testid=run-stage-tabs] [role=tab]').nth(1).click()
-    await page.waitForFunction(() => document.querySelectorAll('.run-stage-conversation .entry').length >= 12, null, { timeout: t(30_000) })
+    await page.waitForFunction(() => document.querySelectorAll('.live-tabs-conversation .entry').length >= 12, null, { timeout: t(30_000) })
     const backDist = await clickThenDist('run-tab-conversation')
     check(backDist !== null && backDist <= 2, 'returning to the Conversation stage tab lands on the newest message', String(backDist))
     await page.locator('.entry.streaming').first().waitFor({ timeout: t(30_000) })
@@ -1144,7 +1098,7 @@ try {
     // The side panel transcript (canvas layout, an agent selected) opens at the end and a scroll up holds there too.
     await page.locator('[data-testid=run-layout-toggle]').click()
     await page.locator('.react-flow__node').first().click()
-    const PANEL = '.side-run [role=tabpanel].transcript'
+    const PANEL = '.live-dock .live-stream'
     const panelDist = () => page.evaluate((sel) => { const el = document.querySelector(sel); return el ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : null }, PANEL)
     await page.locator(PANEL).waitFor({ timeout: t(10_000) })
     // The run is still streaming here (the panel's list grows by a line about every 150 ms), and the follow glides to a moving
@@ -1338,7 +1292,7 @@ try {
   await heldCard.waitFor({ timeout: t(10_000) })
   const heldFocus = await page.evaluate(() => {
     const a = document.activeElement
-    return { tag: a?.tagName ?? '', onPrimary: !!a?.matches?.('.decision-footer .btn.primary'), inButton: !!a?.closest?.('button'), inTray: !!a?.closest?.('.frame-tray') }
+    return { tag: a?.tagName ?? '', onPrimary: !!a?.matches?.('.decision-footer .btn.primary'), inButton: !!a?.closest?.('button'), inTray: !!a?.closest?.('[data-testid=decisions]') }
   })
   check(!heldFocus.onPrimary && !heldFocus.inButton, 'a held Enter on the Needs-you jump: no button in the decision has focus while the key is down', JSON.stringify(heldFocus))
   check(heldFocus.inTray, 'a held Enter on the Needs-you jump: focus rests on the decisions tray so the user sees where they landed', JSON.stringify(heldFocus))

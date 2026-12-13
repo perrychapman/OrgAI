@@ -122,7 +122,7 @@ try {
   check((await page.locator('[data-testid=tab-team]').getAttribute('aria-selected')) === 'true', 'the Team tab is selected after create')
   check((await teamPanelTab(page, 'Role').count()) === 1 && (await teamPanelTab(page, 'Catalog').count()) === 1, 'the side panel has Role and Catalog tabs')
   check((await teamPanelTab(page, 'Catalog').getAttribute('aria-selected')) === 'true', 'Catalog is selected while no role is selected')
-  check((await page.locator('.editor .frame-tray [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
+  check((await page.locator('.editor [data-testid=decisions] [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
   check((await page.locator('.role-node [data-testid=role-node-caps]').count()) === 4, 'every role node shows its capability line')
   await page.locator('.react-flow__node').first().click()
   await sleep(300)
@@ -148,7 +148,7 @@ try {
 
   // The Team header: one row, no overlap, no hint sentence, the notice row reserves its 32 px and the stage never moves
   // (docs/design/team-tab-overhaul.md 1.1, 1.5 and 1.10). Both window sizes, both themes.
-  const frameSlots = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer']
+  const frameSlots = ['[data-testid=canvas-drawer]', '.live-stage', '[data-testid=decisions]', '.frame-footer']
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
@@ -160,13 +160,13 @@ try {
         const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
         const header = document.querySelector('.editor [data-testid=team-header]')
         const parts = header ? [...header.querySelectorAll('[data-testid=team-title], [data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
-        const primary = [...document.querySelectorAll('.editor .frame-toolbar .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
+        const primary = [...document.querySelectorAll('.editor [data-testid=canvas-drawer] .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
         return {
           header: header && box(header),
           parts,
           primary,
           slots: Object.fromEntries(slots.map((s) => [s, document.querySelectorAll(s).length])),
-          stage: box(document.querySelector('.frame-stage')),
+          stage: box(document.querySelector('.live-stage')),
           footer: box(document.querySelector('.frame-footer')),
           footerText: document.querySelector('.frame-footer')?.textContent ?? '',
           iw: window.innerWidth,
@@ -191,7 +191,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   {
     // Adding a role posts a notice with Undo: the stage's top and bottom edges are the same before, during and after.
-    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.frame-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
+    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.live-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
     await page.locator('[data-testid=team-hint-dismiss]').click().catch(() => {})
     await sleep(300)
     const still = await stageEdges()
@@ -354,7 +354,7 @@ try {
       await sleep(300)
       const m = await page.evaluate(() => {
         const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), stage: r('.frame-stage'), frame: r('.canvas-frame'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.side-panel')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.run-body > .side-panel').length, layout: document.querySelector('.run-body')?.getAttribute('data-layout'), flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') }
+        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), stage: r('.live-stage'), frame: r('.live-canvas'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.live-dock')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.live-split > .live-dock').length, layout: document.querySelector('.live-split')?.getAttribute('data-layout'), flag: document.querySelector('.live-split')?.getAttribute('data-side-panel') }
       })
       const inside = (b) => !!b && b.l >= -0.5 && b.r <= m.iw + 0.5 && b.t >= -0.5 && b.b <= m.ih + 0.5
       const shellM = await page.evaluate(() => {
@@ -431,7 +431,7 @@ try {
       log(`chrome above canvas at ${w}x${h} ${theme}:`, m.stage ? Math.round(m.stage.t) : '?', 'px; stage', m.stage ? `${Math.round(m.stage.r - m.stage.l)}x${Math.round(m.stage.b - m.stage.t)}` : '?')
       // The legend lives in the toolbar's View menu: a shape plus a word per state.
       // An ended single-agent run opens as the conversation under 1100 px; the legend belongs to the agents layout.
-      if ((await page.locator('.run-body [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
+      if ((await page.locator('.live-split [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
       await openViewMenu(page)
       const legendBtn = page.locator('[data-testid=canvas-legend-trigger]')
       await legendBtn.click()
@@ -447,7 +447,7 @@ try {
       check((await page.locator('.frame-footer').count()) === 0, `no legend row under the canvas at ${w}x${h} ${theme}`)
       const zoomBefore = await page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '')
       // Zoom in is in the row in a roomy frame and in the View menu in a narrow one; it is one control either way.
-      const rowZoomIn = page.locator('.frame-toolbar').getByRole('button', { name: 'Zoom in', exact: true })
+      const rowZoomIn = page.locator('[data-testid=canvas-drawer]').getByRole('button', { name: 'Zoom in', exact: true })
       if (await rowZoomIn.count()) await rowZoomIn.click()
       else {
         await (await openViewMenu(page)).getByRole('button', { name: 'Zoom in', exact: true }).click()
@@ -644,7 +644,7 @@ try {
   await sleep(600)
   log('side panel handles:', await spHandle.count())
   if (await spHandle.count()) {
-    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0))
+    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0))
     const before = await panelW()
     await spHandle.focus()
     await page.keyboard.press('ArrowLeft')

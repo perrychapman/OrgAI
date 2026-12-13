@@ -5,7 +5,7 @@
  */
 export const DOCK_W = { min: 360, max: 720, def: 448 } as const
 /** The canvas next to the dock never gets narrower than this. */
-export const LIVE_CANVAS_MIN_PX = 280
+export const LIVE_CANVAS_MIN_PX = 282
 /** The gutter column between the canvas and the dock (the resizer sits in it). */
 export const LIVE_GUTTER_PX = 16
 /** Below this run view width, with no saved choice, the dock starts as the rail (CLAUDE.md "Live run view"; OPEN-QUESTIONS 7). */

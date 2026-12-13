@@ -43,9 +43,9 @@ const geometry = () =>
       const b = el.getBoundingClientRect()
       return { t: b.top, b: b.bottom, l: b.left, r: b.right, h: b.height }
     }
-    const tray = document.querySelector('section.frame-tray')
-    const stage = document.querySelector('.frame-stage')
-    const frame = document.querySelector('.canvas-frame')
+    const tray = document.querySelector('[data-testid=decisions]')
+    const stage = document.querySelector('.live-stage')
+    const frame = document.querySelector('.live-canvas')
     const card = tray?.querySelector('.decision-card.kind-proposal')
     const body = card?.querySelector('.decision-body')
     const server = card?.querySelector('[data-testid=mcp-proposal-server]')
@@ -126,7 +126,7 @@ try {
   })
   await projectTab(page, 'Live').click()
   await page.evaluate((id) => window.orgai.mcp.startAssist({ projectId: id, scope: 'project', instruction: 'Tighten access' }), pid)
-  const card = page.locator('section.frame-tray .decision-card.kind-proposal')
+  const card = page.locator('[data-testid=decisions] .decision-card.kind-proposal')
   await page.locator('.run-tablist [role="tab"]', { hasText: 'R1' }).click()
   await card.waitFor({ timeout: t(30_000) })
   await sleep(500)
@@ -189,29 +189,29 @@ try {
   await sleep(700)
   g = await geometry()
   check(!!g.stage && g.stage.h > 40 && g.expanded === 'false', 'collapsing Details restores the stage', JSON.stringify(g.stage))
-  const stageChild = await page.evaluate(() => document.querySelector('.frame-stage > *')?.getBoundingClientRect().height ?? -1)
+  const stageChild = await page.evaluate(() => document.querySelector('.live-stage > *')?.getBoundingClientRect().height ?? -1)
   check(stageChild > 40, 'the stage content is back at a usable height', String(stageChild))
 
   // A single-agent run opens in the conversation layout; switch to the graph layout and expand again: same result.
-  const layout0 = await page.locator('.run-body').getAttribute('data-layout')
+  const layout0 = await page.locator('.live-split').getAttribute('data-layout')
   await page.locator('[data-testid=run-layout-toggle]').click()
   await sleep(500)
   await details().click()
   await sleep(600)
   g = await geometry()
-  const layout1 = await page.locator('.run-body').getAttribute('data-layout')
+  const layout1 = await page.locator('.live-split').getAttribute('data-layout')
   check(layout0 !== layout1 && g.expanded === 'true' && !!g.body && g.body.h >= 200 && !!g.stage && g.stage.h < 2, `the ${layout1} layout gives the expanded card the frame too (was ${layout0})`, JSON.stringify({ body: g.body, stage: g.stage }))
   await shot('mcp-expanded-graph-layout-1024')
   check(g.stageVisibility === 'hidden', 'the collapsed stage is visibility: hidden', String(g.stageVisibility))
   check(
-    (await page.locator('[aria-label="Zoom in"]:visible, [aria-label="Fit to view"]:visible, [data-testid=canvas-legend-trigger]:visible, .run-body [data-testid=canvas-style-button]:visible').count()) === 0,
+    (await page.locator('[aria-label="Zoom in"]:visible, [aria-label="Fit to view"]:visible, [data-testid=canvas-legend-trigger]:visible, .live-split [data-testid=canvas-style-button]:visible').count()) === 0,
     'zoom, fit, canvas style and legend controls are out of reach while the stage is collapsed'
   )
   await details().focus()
   const tabbed = []
   for (let i = 0; i < 14; i++) {
     await page.keyboard.press('Tab')
-    tabbed.push(await page.evaluate(() => !!document.activeElement?.closest('.frame-stage')))
+    tabbed.push(await page.evaluate(() => !!document.activeElement?.closest('.live-stage')))
   }
   check(!tabbed.some(Boolean), 'Tab from Details never lands inside the collapsed stage', tabbed.join(','))
   await details().click()
@@ -324,7 +324,7 @@ try {
   check((await page.locator('.decision-stepper').isVisible()) && !!g.stage && g.stage.h < 2, 'the stepper still shows while the stage is collapsed')
   const firstChild = await page.evaluate(() => {
     const body = document.querySelector('.decision-card.kind-proposal .decision-body')
-    const tray = document.querySelector('section.frame-tray')
+    const tray = document.querySelector('[data-testid=decisions]')
     const first = body?.firstElementChild?.getBoundingClientRect()
     const t = tray?.getBoundingClientRect()
     return first && t ? { ok: first.top >= t.top - 0.5 && first.bottom <= t.bottom + 0.5, first: [first.top, first.bottom], tray: [t.top, t.bottom] } : null
@@ -407,7 +407,7 @@ try {
   await page.keyboard.press('Escape').catch(() => {})
   const arrivalLine = ((await page.locator('[data-testid=tray-announce]').innerText().catch(() => '')) || '').trim()
   check(/^New decision: MCP servers/.test(arrivalLine), 'the tray announces the arrival with one short polite line', arrivalLine)
-  check((await page.locator('section.frame-tray').getAttribute('aria-live')) === null, 'the tray itself is not a live region')
+  check((await page.locator('[data-testid=decisions]').getAttribute('aria-live')) === null, 'the tray itself is not a live region')
   const effect1 = ((await page.locator('[data-testid=proposal-effect]').first().innerText().catch(() => '')) || '').trim()
   check(/^Takes effect/.test(effect1), 'the MCP card states when it takes effect', effect1)
   const secrets = await page.locator('[data-testid=mcp-proposal-secret]').count()
@@ -538,7 +538,7 @@ try {
     await setSize(w, h)
     for (const theme of ['dark', 'light']) {
       await setTheme(theme)
-      await checkLong('section.frame-tray .decision-card.kind-proposal', `in the Live tray at ${w}x${h} ${theme}`)
+      await checkLong('[data-testid=decisions] .decision-card.kind-proposal', `in the Live tray at ${w}x${h} ${theme}`)
       await shot(`long-org-live-${w}-${theme}`)
     }
   }
@@ -556,7 +556,7 @@ try {
   await archDlg.waitFor({ timeout: t(10_000) })
   await archDlg.getByLabel('What should change').fill('Grow the team')
   await archDlg.locator('[data-testid=org-change-start]').click()
-  const setupCard = 'section.frame-tray .decision-card.kind-proposal'
+  const setupCard = '[data-testid=decisions] .decision-card.kind-proposal'
   await page.locator(setupCard).first().waitFor({ timeout: t(30_000) })
   await sleep(600)
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {

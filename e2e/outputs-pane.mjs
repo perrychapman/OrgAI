@@ -163,14 +163,14 @@ const measure = () =>
       return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }
     }
     return {
-      stage: rect('.frame-stage'),
-      stageW: document.querySelector('.frame-stage')?.clientWidth ?? 0,
+      stage: rect('.live-stage'),
+      stageW: document.querySelector('.live-stage')?.clientWidth ?? 0,
       pane: rect('[data-testid=output-pane]'),
       mode: document.querySelector('[data-testid=output-pane]')?.getAttribute('data-mode') ?? null,
-      tray: rect('.frame-tray'),
+      tray: rect('[data-testid=decisions]'),
       composer: rect('.live-composer-region'),
       dock: rect('[data-testid=run-dock]'),
-      toolbar: rect('.frame-toolbar'),
+      toolbar: rect('[data-testid=canvas-drawer]'),
       // The canvas drawer (canvas-drawer.css): its rect and whether each of its controls is the topmost element at its centre.
       drawer: rect('[data-testid=canvas-drawer]'),
       drawerHits: [...document.querySelectorAll('[data-testid=canvas-drawer] button, [data-testid=canvas-drawer] [role=switch], [data-testid=canvas-drawer] a')]
@@ -180,7 +180,7 @@ const measure = () =>
           const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
           return { id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 20), ok: !!top && (top === el || el.contains(top) || top.contains(el)) }
         }),
-      dockState: document.querySelector('.run-body')?.getAttribute('data-dock') ?? null,
+      dockState: document.querySelector('.live-split')?.getAttribute('data-dock') ?? null,
       preview: rect('[data-testid=output-pane] [data-testid=output-pane-body] [data-testid=output-preview]')
     }
   })
@@ -222,7 +222,7 @@ async function geometry(what) {
 }
 
 // ---------- the dock ----------
-const dockState = () => page.locator('.run-body').first().getAttribute('data-dock')
+const dockState = () => page.locator('.live-split').first().getAttribute('data-dock')
 async function dockSet(want) {
   const cur = await dockState()
   if (cur === want) return true
@@ -244,12 +244,12 @@ async function dockWiden(under = 540) {
   if (!(await handle.count())) return null
   await handle.focus()
   for (let i = 0; i < 60; i++) {
-    const w = await page.evaluate(() => document.querySelector('.frame-stage')?.clientWidth ?? 0)
+    const w = await page.evaluate(() => document.querySelector('.live-stage')?.clientWidth ?? 0)
     if (w && w < under) return w
     await page.keyboard.press('ArrowLeft')
     await sleep(30)
   }
-  return await page.evaluate(() => document.querySelector('.frame-stage')?.clientWidth ?? 0)
+  return await page.evaluate(() => document.querySelector('.live-stage')?.clientWidth ?? 0)
 }
 async function dockReset() {
   const handle = page.locator('[data-testid=side-panel-resize]')
@@ -270,7 +270,7 @@ async function ensureOpen() {
   await waitPaneOpen(5000)
 }
 async function openFilesTab() {
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await dockSet('open')
   }
@@ -399,7 +399,7 @@ async function runA() {
     const tick = () => {
       if (out.stop) return
       const ta = document.querySelector('.live-composer-region .composer textarea')
-      const stage = document.querySelector('.frame-stage')
+      const stage = document.querySelector('.live-stage')
       const p = document.querySelector('[data-testid=output-pane]')
       const cs = p ? getComputedStyle(p) : null
       out.frames.push({
@@ -558,12 +558,12 @@ async function runD() {
   const wide = await dockWiden(540)
   if (wide !== null && wide < 560) {
     const m = await geometry('dock widened (takeover)')
-    const covered = await page.evaluate(() => [...document.querySelector('.frame-stage').children].filter((c) => !c.classList.contains('frame-stage-overlay')).map((c) => [c.hasAttribute('inert'), c.getAttribute('aria-hidden'), c.hasAttribute('data-output-pane-covered')]))
+    const covered = await page.evaluate(() => [...document.querySelector('.live-stage').children].filter((c) => !c.classList.contains('frame-stage-overlay')).map((c) => [c.hasAttribute('inert'), c.getAttribute('aria-hidden'), c.hasAttribute('data-output-pane-covered')]))
     check(covered.length > 0 && covered.every((c) => c[0] && c[1] === 'true' && c[2]), `${tag}: D: in takeover the covered stage content is inert and aria-hidden`, JSON.stringify(covered))
     check(m.mode === 'takeover', `${tag}: D: the widened dock gives takeover`)
     await dockReset()
     await geometry('dock reset')
-    const back = await page.evaluate(() => [...document.querySelector('.frame-stage').children].some((c) => c.hasAttribute('inert') || c.hasAttribute('data-output-pane-covered')))
+    const back = await page.evaluate(() => [...document.querySelector('.live-stage').children].some((c) => c.hasAttribute('inert') || c.hasAttribute('data-output-pane-covered')))
     check(!back, `${tag}: D: leaving takeover removes inert and aria-hidden`)
   } else skip(`${tag}: D takeover`, `could not widen the dock below 560 px of stage (stage ${wide})`)
   // Rail dock: only when the window is under 900 px of run body, which the supported sizes never are; measured at a narrow window.
@@ -705,10 +705,10 @@ async function runDAsk() {
   // With the default script's decision card open the stage is short: where do the preview and the Ask button end up?
   const fit = await page.evaluate(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect()
-    const stage = r('.frame-stage')
+    const stage = r('.live-stage')
     const ask = r('[data-testid=output-pane] [data-testid=ask-team]')
     const prev = r('[data-testid=output-pane] [data-testid=output-preview]')
-    const tray = r('.frame-tray')
+    const tray = r('[data-testid=decisions]')
     const hit = ask ? document.elementFromPoint(ask.left + ask.width / 2, ask.top + ask.height / 2) : null
     return { stageBottom: stage?.bottom, askBottom: ask?.bottom, askTop: ask?.top, previewH: prev?.height, trayH: tray?.height, stageH: stage?.height, clickable: !!hit?.closest('[data-testid=ask-team]') }
   })
@@ -719,7 +719,7 @@ async function runDAsk() {
   await inPane('ask-team-text').fill('Make the shapes bolder')
   const revisionsOf = () => page.evaluate(([pid, oid]) => window.orgai.outputs.revisions({ projectId: pid, outputId: oid }), [project.id, svg.id])
   // ---- 14: the run waits on its Edit card, so the first ask is refused and nothing is lost ----
-  const trayCard = await page.locator('.frame-tray button').count()
+  const trayCard = await page.locator('[data-testid=decisions] button').count()
   if (trayCard > 0) {
     const rowBottom = () => inPane('ask-team-row').evaluate((el) => el.getBoundingClientRect().bottom)
     const rowBefore = await rowBottom()
@@ -741,15 +741,15 @@ async function runDAsk() {
     check((await inPane('ask-team').getAttribute('aria-disabled')) !== 'true' && (await inPane('ask-team').isEnabled()), `${tag}: D: the Ask button is enabled again`)
     check((await revisionsOf()).length === 0, `${tag}: D: a held run is refused without a revision request being recorded`)
     await inPane('ask-team-goto').click()
-    check(await until(async () => page.evaluate(() => !!document.activeElement?.closest('.frame-tray') && document.activeElement?.tagName === 'BUTTON'), 4000), `${tag}: D: "Go to the question" focuses a decision button`, await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.textContent?.slice(0, 20)}`))
+    check(await until(async () => page.evaluate(() => !!document.activeElement?.closest('[data-testid=decisions]') && document.activeElement?.tagName === 'BUTTON'), 4000), `${tag}: D: "Go to the question" focuses a decision button`, await page.evaluate(() => `${document.activeElement?.tagName}.${document.activeElement?.textContent?.slice(0, 20)}`))
     // Answer the card(s) so the run can go on.
     for (let i = 0; i < 8; i++) {
-      const allow = page.locator('.frame-tray button', { hasText: /^Allow once$/ }).first()
+      const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
       if (!(await allow.count())) break
       await allow.click().catch(() => {})
       await sleep(1200)
     }
-    check(await until(async () => (await page.locator('.frame-tray button').count()) === 0, 20_000), `${tag}: D: the decision card was answered`)
+    check(await until(async () => (await page.locator('[data-testid=decisions] button').count()) === 0, 20_000), `${tag}: D: the decision card was answered`)
     check(await until(runIdle, 40_000), `${tag}: D: the run went idle and can take the request`, await drawerStatus())
     await ensureOpen()
     await showFile(svg.id)
@@ -1152,7 +1152,7 @@ async function runStale() {
   await startRun('[mock:outputs] Make the outputs')
   const dia = await waitOutput('Architecture diagram', 60_000)
   for (let i = 0; i < 8; i++) {
-    const allow = page.locator('.frame-tray button', { hasText: /^Allow once$/ }).first()
+    const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
     if (await allow.count()) {
       await allow.click().catch(() => {})
       await sleep(1000)
@@ -1176,8 +1176,8 @@ async function runStale() {
   // A new draft on version 1 while the team works.
   await strokeOn(line(0.3, 0.6, 0.7, 0.8))
   check(await until(async () => (await inPane('mark-draft').count()) === 1, 4000), `${tag}: S: a draft is held on version 1`)
-  check(await until(async () => (await page.locator('.frame-tray button', { hasText: /^Allow once$/ }).count()) > 0, 30_000), `${tag}: S: the held mock asks its card`)
-  await page.locator('.frame-tray button', { hasText: /^Allow once$/ }).first().click()
+  check(await until(async () => (await page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).count()) > 0, 30_000), `${tag}: S: the held mock asks its card`)
+  await page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first().click()
   const v2 = await until(async () => ((await outputByTitle('Architecture diagram'))?.version ?? 1) >= 2, 40_000)
   check(v2, `${tag}: S: the team wrote version 2`)
   if (!v2) return
@@ -1218,7 +1218,7 @@ async function runLimit() {
   await until(async () => (await notesOf(svg.id)).length === 1, 5000)
   await inPane('ask-team-text').fill('Please redo this')
   // Wait for the usage limit to hold the run (its chip or notice says so).
-  const held = await until(async () => /limit/i.test(await page.locator('.run-body').first().innerText().catch(() => '')), 30_000)
+  const held = await until(async () => /limit/i.test(await page.locator('.live-split').first().innerText().catch(() => '')), 30_000)
   if (!held) {
     skip(`${tag}: usage limit refusal`, 'the run never showed a usage-limit state in the mock')
     return
@@ -1312,12 +1312,12 @@ async function runBackground() {
 const SVG_BODY = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" width="200" height="120"><rect x="10" y="10" width="120" height="80" fill="#4477aa"/></svg>'
 async function answerCards() {
   for (let i = 0; i < 8; i++) {
-    const allow = page.locator('.frame-tray button', { hasText: /^Allow once$/ }).first()
+    const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
     if (!(await allow.count())) break
     await allow.click().catch(() => {})
     await sleep(1200)
   }
-  return until(async () => (await page.locator('.frame-tray button').count()) === 0, 20_000)
+  return until(async () => (await page.locator('[data-testid=decisions] button').count()) === 0, 20_000)
 }
 /** Rects (and hit tests at their centres) of the pane's parts, for the layout checks. */
 const layoutFacts = () =>
@@ -1340,8 +1340,8 @@ const layoutFacts = () =>
     const listShown = list && !list.hasAttribute('hidden') ? list : null
     const els = { keep: q('mark-draft-keep'), discard: q('mark-draft-discard'), toggle: q('marks-tray-toggle'), askText: q('ask-team-text'), ask: q('ask-team') }
     return {
-      stage: R(document.querySelector('.frame-stage')),
-      tray: R(document.querySelector('.frame-tray')),
+      stage: R(document.querySelector('.live-stage')),
+      tray: R(document.querySelector('[data-testid=decisions]')),
       pane: R(root),
       db: R(root?.querySelector('.output-detail-body')),
       bar: R(q('pane-marks-bar')),
@@ -1391,7 +1391,7 @@ async function runLayout() {
   for (const k of KINDS) ids[k.title] = (await waitOutput(k.title, 60_000))?.id
   await sleep(1500)
   if (!(await pane().count())) await ensureOpen()
-  check(await until(async () => (await page.locator('.frame-tray button').count()) > 0, 30_000), `${tag}: X: the default script has a decision card open`)
+  check(await until(async () => (await page.locator('[data-testid=decisions] button').count()) > 0, 30_000), `${tag}: X: the default script has a decision card open`)
   // ---- H1 and H2 with the card open ----
   await showFile(ids['Logo drawing'])
   await previewReady()
@@ -1420,7 +1420,7 @@ async function runLayout() {
   f = await layoutFacts()
   layoutChecks('card open, the Marks list expanded, no draft', f, { card: true, list: true, kept: true })
   // The smallest stage the grid gives a pane: the tray squeezes it to its floor (a very tall card). The action rows stay reachable.
-  const squeeze = await page.addStyleTag({ content: '.frame-grid{--stage-min:96px !important} .frame-tray{min-height:380px !important;max-height:none !important}' })
+  const squeeze = await page.addStyleTag({ content: '.frame-grid{--stage-min:96px !important} [data-testid=decisions]{min-height:380px !important;max-height:none !important}' })
   await sleep(600)
   await strokeOn(line(0.3, 0.2, 0.6, 0.5)).catch(() => {})
   await sleep(400)
@@ -1574,7 +1574,7 @@ async function runAskDraft() {
   const svg = await waitOutput('Logo drawing', 60_000)
   // Like flow D: the script makes every kind, asks its Edit card, and only then can the run take a request.
   for (const k of KINDS) await waitOutput(k.title, 60_000)
-  check(await until(async () => (await page.locator('.frame-tray button').count()) > 0, 60_000), `${tag}: X3: the script's decision card is open`)
+  check(await until(async () => (await page.locator('[data-testid=decisions] button').count()) > 0, 60_000), `${tag}: X3: the script's decision card is open`)
   check(await answerCards(), `${tag}: X3: the decision card was answered`)
   check(await until(runIdle, 90_000), `${tag}: X3: the run is idle and can take a request`, await drawerStatus())
   await ensureOpen()
@@ -1614,7 +1614,7 @@ const RESIZE = tid('output-pane-resize')
 const lookPrev = () => page.locator(`${PANE} ${tid('output-preview')}`)
 const paneWidthNow = () => page.evaluate(() => document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0)
 const savedPaneWidth = () => page.evaluate(() => localStorage.getItem('orgai.outputPane.width'))
-const stageWidthNow = () => page.evaluate(() => document.querySelector('.frame-stage')?.clientWidth ?? 0)
+const stageWidthNow = () => page.evaluate(() => document.querySelector('.live-stage')?.clientWidth ?? 0)
 /** Drag the pane's edge with the real mouse until the pane is about `target` px wide; returns the width reached. */
 async function dragPaneTo(target) {
   const box = await page.locator(RESIZE).boundingBox()
@@ -1758,7 +1758,7 @@ async function lookResize(ids) {
     const big = await paneWidthNow()
     await setWindowSize(app, page, 1100, 720, 600)
     await sleep(500)
-    const small = await page.evaluate(() => ({ stage: document.querySelector('.frame-stage')?.clientWidth ?? 0, w: document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0, mode: document.querySelector('[data-testid=output-pane]')?.getAttribute('data-mode') }))
+    const small = await page.evaluate(() => ({ stage: document.querySelector('.live-stage')?.clientWidth ?? 0, w: document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0, mode: document.querySelector('[data-testid=output-pane]')?.getAttribute('data-mode') }))
     check(small.w <= small.stage - 120 + 1.5 && small.w <= big - 20 && (small.mode === 'takeover' || small.w >= 319), `${tag}: Look: a saved ${Math.round(big)} px width is clamped when the window shrinks (stage ${small.stage}, pane ${Math.round(small.w)}, ${small.mode})`, JSON.stringify(small))
     await setSize(sizeNow[0], sizeNow[1])
     await sleep(500)

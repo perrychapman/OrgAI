@@ -22,8 +22,8 @@ describe('dockBudget', () => {
     expect(dockBudget(2400, 9000).width).toBe(720)
   })
   it('keeps the canvas minimum and the gutter beside the dock', () => {
-    // 900 - 280 - 16 = 604 px of room
-    expect(dockBudget(900, 700)).toEqual({ fits: true, max: 604, width: 604 })
+    // 900 - 282 (280 of canvas and its border) - 16 = 602 px of room
+    expect(dockBudget(900, 700)).toEqual({ fits: true, max: 602, width: 602 })
   })
   it('does not fit when even 360 px leaves no canvas', () => {
     const b = dockBudget(600, null)

@@ -184,7 +184,7 @@ try {
   check(answered, 'the bridged report\'s answer ("Mock bridged report done.") is in the run record')
   // The side panel inspector of the bridged agent says where it runs.
   await bridgedNode.click()
-  const meta = page.locator('[data-testid=agent-meta] [data-testid=agent-connection], .side-panel [data-testid=agent-connection]').first()
+  const meta = page.locator('[data-testid=agent-meta] [data-testid=agent-connection], .live-dock [data-testid=agent-connection]').first()
   await meta.waitFor({ timeout: t(5000) }).catch(() => {})
   check((await meta.count()) === 1, 'the agent inspector names the provider')
   await shot('bridged-run')

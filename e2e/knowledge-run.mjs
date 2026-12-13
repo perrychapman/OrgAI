@@ -92,18 +92,18 @@ const showRootTranscript = async () => {
   await page.locator('.react-flow__node').first().waitFor({ state: 'visible', timeout: 15_000 })
   await page.locator('.react-flow__node:has(.agent-node.is-root)').first().click()
   await sleep(300)
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)
   }
   const tTab = page.locator('[data-testid=side-tab-transcript]')
   if ((await tTab.count()) && (await tTab.getAttribute('aria-selected')) !== 'true') await tTab.click()
-  await page.locator('.side-run .transcript .entry').first().waitFor({ state: 'visible', timeout: 10_000 })
+  await page.locator('.live-dock .transcript .entry').first().waitFor({ state: 'visible', timeout: 10_000 })
 }
 /** The visible headline of every transcript row, in order (tool rows, result rows, harness rows). */
 const rowTexts = () =>
-  page.locator('.side-run .transcript .entry').evaluateAll((els) =>
+  page.locator('.live-dock .transcript .entry').evaluateAll((els) =>
     els.map((el) => {
       const head = el.querySelector('.tool-label, .entry-plain, .md')
       return (head ? head.textContent : el.textContent).replace(/\s+/g, ' ').trim()
@@ -184,7 +184,7 @@ try {
   // The root writes the graph first, then the default script's report asks for an edit; allow it so the run goes idle.
   const tabStatus = () => page.locator('.run-tab[aria-selected=true]').first().innerText().catch(() => '')
   const settled = await until(async () => {
-    const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first()
+    const card = page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first()
     if (await card.count()) await card.getByRole('button', { name: 'Allow once', exact: true }).click().catch(() => {})
     return /Idle/.test(await tabStatus())
   }, 60_000)
@@ -205,7 +205,7 @@ try {
   check(!rows.some((t) => /^(Created|Merged into existing) /.test(t)), 'the write results are folded into their harness rows (no "Created ..." row)', JSON.stringify(rows))
   const kRows = page.locator('[data-testid=knowledge-write-row]')
   check((await kRows.count()) === RECORDING_ROWS.length, `${RECORDING_ROWS.length} harness write rows carry data-testid=knowledge-write-row`, String(await kRows.count()))
-  check((await page.locator('.side-run [data-testid=knowledge-row]').count()) === 0, 'no transcript row uses the Knowledge list row testid')
+  check((await page.locator('.live-dock [data-testid=knowledge-row]').count()) === 0, 'no transcript row uses the Knowledge list row testid')
   const opens = page.locator('[data-testid=knowledge-row-open]')
   check((await opens.count()) === RECORDING_ROWS.length, 'every recording row has an "Open" link', String(await opens.count()))
   const openNames = await opens.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
@@ -398,7 +398,7 @@ try {
   await openProject(page, B)
   await startRun(PROMPT)
   const settledB = await until(async () => {
-    const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first()
+    const card = page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first()
     if (await card.count()) await card.getByRole('button', { name: 'Allow once', exact: true }).click().catch(() => {})
     return /Idle/.test(await tabStatus())
   }, 60_000)
@@ -432,7 +432,7 @@ try {
   await page.evaluate((id) => window.orgai.knowledge.saveNode({ projectId: id, kind: 'person', name: 'Jane Doe' }), c.id)
   await startRun('Check the billing wording [mock:knowledge-recall]')
   const settledC = await until(async () => {
-    const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first()
+    const card = page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first()
     if (await card.count()) await card.getByRole('button', { name: 'Allow once', exact: true }).click().catch(() => {})
     return /Idle/.test(await tabStatus())
   }, 60_000)
@@ -457,7 +457,7 @@ try {
   const liveSelected = async () => (await projectTab(page, 'Live').getAttribute('aria-selected')) === 'true'
 
   await openKnowledgeTab()
-  const tabOrder = await page.locator('.side-header [role=tab]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
+  const tabOrder = await page.locator('.live-dock .live-tabs-row [role=tab]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
   check(tabOrder.indexOf('side-tab-knowledge') > tabOrder.indexOf('side-tab-usage') && tabOrder.indexOf('side-tab-knowledge') === tabOrder.indexOf('side-tab-logs') - 1, 'the Knowledge tab sits before Logs', JSON.stringify(tabOrder))
   check((await kTab.innerText()).trim() === 'Knowledge', 'the tab reads "Knowledge"')
 
@@ -561,7 +561,7 @@ try {
 
   // Transcript rows (3.4).
   await page.locator('[data-testid=side-tab-transcript]').click()
-  await page.locator('.side-run .transcript .entry').first().waitFor({ state: 'visible' })
+  await page.locator('.live-dock .transcript .entry').first().waitFor({ state: 'visible' })
   const reads = page.locator('[data-testid=knowledge-read-row]')
   const readTexts = (await reads.evaluateAll((els) => els.map((e) => e.querySelector('.entry-plain')?.textContent?.trim() ?? ''))).filter(Boolean)
   check(readTexts.filter((t) => /^Recalled \d+ items? about Acme billing \(2 times\)$/.test(t)).length === 1, 'the same recall twice in a row is one row with a count', JSON.stringify(readTexts))
@@ -681,7 +681,7 @@ try {
     await openKnowledgeTab()
     check(await until(async () => (await rrows.count()) >= 2), `${tag}: Recalled shows`)
     await fitsWindow(`${tag} Knowledge tab`)
-    const tl = await page.locator('.side-header [role=tablist]').evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
+    const tl = await page.locator('.live-dock .live-tabs-row [role=tablist]').evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
     const kb = await kTab.boundingBox()
     check(tl.sw <= tl.cw + 1 || (!!kb && kb.width > 0), `${tag}: the tab bar fits or scrolls`, JSON.stringify(tl))
     await snap(`run/kr-recalled-${w}-${theme}`)
@@ -701,14 +701,14 @@ try {
   // 280 px panel: does "Knowledge" fit or scroll?
   await setSize(1600, 1000)
   const narrow = await page.evaluate(() => {
-    const body = document.querySelector('.run-body') ?? document.querySelector('.live')
-    const list = document.querySelector('.side-header [role=tablist]')
+    const body = document.querySelector('.live-split') ?? document.querySelector('.live')
+    const list = document.querySelector('.live-dock .live-tabs-row [role=tablist]')
     if (!body || !list) return null
-    const prev = body.style.getPropertyValue('--side-panel-w')
-    body.style.setProperty('--side-panel-w', '280px')
-    const r = { cw: list.clientWidth, sw: list.scrollWidth, panel: document.querySelector('aside.side-panel')?.getBoundingClientRect().width ?? 0 }
-    if (prev) body.style.setProperty('--side-panel-w', prev)
-    else body.style.removeProperty('--side-panel-w')
+    const prev = body.style.getPropertyValue('--live-dock-w')
+    body.style.setProperty('--live-dock-w', '280px')
+    const r = { cw: list.clientWidth, sw: list.scrollWidth, panel: document.querySelector('aside.live-dock')?.getBoundingClientRect().width ?? 0 }
+    if (prev) body.style.setProperty('--live-dock-w', prev)
+    else body.style.removeProperty('--live-dock-w')
     return r
   })
   check(!!narrow, 'measured the tab bar at a 280 px panel', JSON.stringify(narrow))

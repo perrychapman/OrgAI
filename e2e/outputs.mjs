@@ -174,7 +174,7 @@ async function startRun(prompt = USE_SCRIPT ? 'Produce the deliverables' : 'Prod
 async function openRunOutputsTab() {
   await projectTab(page, 'Live').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)
@@ -430,14 +430,14 @@ async function transcriptChecks(label) {
   }
   await page.locator('.react-flow__node:has(.agent-node.is-root)').first().click()
   await sleep(300)
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)
   }
   const tTab = page.locator('[data-testid=side-tab-transcript]')
   if ((await tTab.getAttribute('aria-selected')) !== 'true') await tTab.click()
-  await page.locator('.side-run .transcript .entry').first().waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.live-dock .transcript .entry').first().waitFor({ state: 'visible', timeout: t(10_000) })
   const rows = page.locator('[data-testid=output-write-row]')
   check(await until(async () => (await rows.count()) >= 5), `${label}: the transcript folds each produce / register call into one row`, String(await rows.count()))
   const states = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))
@@ -477,7 +477,7 @@ async function projectTabChecks(label) {
   const metas = await rows.evaluateAll((els) => els.map((e) => e.querySelector('[data-testid=output-row-meta]')?.textContent ?? ''))
   check(metas.some((m) => /^Word document · v1 · /.test(m)) && metas.some((m) => /^Excel workbook · v1 · /.test(m)), `${label}: list rows say "kind · version · fact"`, metas.join(' | ').slice(0, 200))
   // The old frame is gone: no side panel, no stepper, no kind chips on this page.
-  const gone = await page.evaluate(() => ['[data-testid=outputs-view] aside', '[data-testid=outputs-view] .side-panel', '[data-testid=outputs-view] [data-testid=output-stepper]', '[data-testid=outputs-kinds]', '.outputs-toolbar-title'].filter((s) => document.querySelector(s)))
+  const gone = await page.evaluate(() => ['[data-testid=outputs-view] aside', '[data-testid=outputs-view] .live-dock', '[data-testid=outputs-view] [data-testid=output-stepper]', '[data-testid=outputs-kinds]', '.outputs-toolbar-title'].filter((s) => document.querySelector(s)))
   check(gone.length === 0, `${label}: no side panel, stepper, kind chips or toolbar title on the Files page`, gone.join(','))
   // M2: entering the tab selects the newest output without moving focus.
   const paneDetail = page.locator('[data-testid=outputs-detail] [data-testid=output-detail]')
@@ -515,7 +515,7 @@ async function filesLookChecks(label) {
   const box = await page.evaluate(() => {
     const l = document.querySelector('[data-testid=outputs-list-card]')?.getBoundingClientRect()
     const v = document.querySelector('[data-testid=outputs-detail]')?.getBoundingClientRect()
-    return { w: innerWidth, lw: l?.width ?? 0, lx: l?.x ?? 0, vx: v?.x ?? 0, ly: l?.y ?? 0, vy: v?.y ?? 0, handles: document.querySelectorAll('[data-testid=outputs-view] [data-testid=side-panel-resize], [data-testid=outputs-view] .side-rail').length }
+    return { w: innerWidth, lw: l?.width ?? 0, lx: l?.x ?? 0, vx: v?.x ?? 0, ly: l?.y ?? 0, vy: v?.y ?? 0, handles: document.querySelectorAll('[data-testid=outputs-view] [data-testid=side-panel-resize], [data-testid=outputs-view] .live-dock-rail').length }
   })
   if (box.w > 1100) check(Math.abs(box.lw - 340) <= 1.5 && box.vx > box.lx + box.lw, `${label}: the list card is 340 px and the viewer sits beside it`, JSON.stringify(box))
   else check(box.vy > box.ly, `${label}: under 1100 px the viewer drops below the list`, JSON.stringify(box))

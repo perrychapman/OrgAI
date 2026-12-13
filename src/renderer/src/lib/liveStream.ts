@@ -48,6 +48,19 @@ export function showsWho(prevAgentId: string | null | undefined, agentId: string
   return prevAgentId !== agentId
 }
 
+/** A press that began within this long after the decision under the pointer changed is not taken as meant for it. */
+export const DECISION_SETTLE_MS = 350
+
+/**
+ * Whether a pointer click on a decision card may answer: the shown card and the list around it must not have changed
+ * between the press and the click, nor in the DECISION_SETTLE_MS before the press (the pointer was aiming at what was
+ * there before). A keyboard click is the caller's to allow (focus already sits on the button meant).
+ */
+export function pressAllowed(pressedAt: number, changedAt: number, clickAt: number): boolean {
+  if (changedAt > pressedAt || changedAt > clickAt) return false
+  return pressedAt - changedAt >= DECISION_SETTLE_MS
+}
+
 /** A hand-off line: "<Lead> handed work to <Agent>". */
 export function handoffText(lead: string, agent: string): string {
   return `${lead} handed work to ${agent}`

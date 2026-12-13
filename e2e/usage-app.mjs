@@ -273,7 +273,7 @@ try {
     await tabs.first().click()
     await sleep(500)
   }
-  const showPanel = page.locator('aside.side-panel[data-collapsed=true]').getByRole('button', { name: /^Show / })
+  const showPanel = page.locator('aside.live-dock[data-collapsed=true]').getByRole('button', { name: /^Show / })
   if (await showPanel.count()) await showPanel.first().click()
   if (await T('side-tab-usage').count()) {
     await T('side-tab-usage').click()
@@ -402,8 +402,8 @@ try {
     check(sel === 'true', 'drilldown: usage-run-open lands on the run with the Usage side tab selected', String(sel))
     // An ended work run opens as the conversation under 1100 px: no side panel there, the Usage tab sits in the stage strip.
     const shape = await page.evaluate(() => ({
-      layout: document.querySelector('.run-body')?.getAttribute('data-layout'),
-      w: document.querySelector('aside.side-panel')?.getBoundingClientRect().width ?? 0,
+      layout: document.querySelector('.live-split')?.getAttribute('data-layout'),
+      w: document.querySelector('aside.live-dock')?.getBoundingClientRect().width ?? 0,
       strip: !!document.querySelector('[data-testid=run-stage-tabs] [data-testid=side-tab-usage][aria-selected=true]'),
       usage: !!document.querySelector('[data-testid=run-stage-tabs] [role=tabpanel][id*=usage]')
     }))

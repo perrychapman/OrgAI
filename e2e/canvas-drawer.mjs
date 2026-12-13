@@ -54,7 +54,7 @@ try {
   const drawer = page.locator(T('canvas-drawer'))
   const geo = await page.evaluate(() => {
     const d = document.querySelector('[data-testid=canvas-drawer]')
-    const f = document.querySelector('.run-body .canvas-frame')
+    const f = document.querySelector('.live-split .live-canvas')
     const s = getComputedStyle(d)
     const db = d.getBoundingClientRect()
     const fb = f.getBoundingClientRect()
@@ -72,11 +72,11 @@ try {
 
   // ---- The plan strip floats over the stage's bottom edge like the drawer over its top: in the stage's box, with a shadow, no band.
   await page.locator(T('plan-strip')).waitFor({ timeout: t(15_000) })
-  const stageBox = await box('.run-body .frame-stage')
+  const stageBox = await box('.live-split .live-stage')
   const stripBox = await box(T('plan-strip'))
   const stripCss = await page.evaluate(() => {
     const s = getComputedStyle(document.querySelector('[data-testid=plan-strip]'))
-    return { shadow: s.boxShadow, radius: parseFloat(s.borderTopLeftRadius), footer: document.querySelectorAll('.run-body .frame-footer').length }
+    return { shadow: s.boxShadow, radius: parseFloat(s.borderTopLeftRadius), footer: document.querySelectorAll('.live-split .frame-footer').length }
   })
   check(overlaps(stageBox, stripBox) && stripBox.b <= stageBox.b && stripBox.l > stageBox.l, 'the plan strip floats inside the stage box, inset from its edges', JSON.stringify({ stageBox, stripBox }))
   check(stripCss.shadow !== 'none' && stripCss.radius > 0 && stripCss.footer === 0, 'the plan strip carries a shadow and rounding with no footer band', JSON.stringify(stripCss))
@@ -143,7 +143,7 @@ try {
   check((await page.locator(T('canvas-drawer-toggle')).getAttribute('aria-expanded')) === 'true', 'Space expands the drawer again')
 
   // ---- Dock hidden: the Run details popover lists every fact with a label; status stays in the drawer.
-  const hide = page.locator('[data-testid=run-dock] .side-panel-bar button').first()
+  const hide = page.locator('[data-testid=run-dock] .live-tabs-end button').first()
   if ((await hide.count()) > 0) {
     await hide.click()
     await page.locator(T('run-details')).waitFor({ timeout: t(5000) }).catch(() => {})
@@ -172,9 +172,9 @@ try {
   // ---- 1024x640: the dock is a rail; Run details reaches the facts; nothing in the drawer overflows.
   await size(1024, 640)
   check(await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).isVisible(), 'status shows at 1024x640')
-  const over = await page.evaluate(() => { const d = document.querySelector('[data-testid=canvas-drawer]'); const f = document.querySelector('.run-body .canvas-frame').getBoundingClientRect(); const b = d.getBoundingClientRect(); return { r: b.right, fr: f.right, sw: d.scrollWidth, cw: d.clientWidth } })
+  const over = await page.evaluate(() => { const d = document.querySelector('[data-testid=canvas-drawer]'); const f = document.querySelector('.live-split .live-canvas').getBoundingClientRect(); const b = d.getBoundingClientRect(); return { r: b.right, fr: f.right, sw: d.scrollWidth, cw: d.clientWidth } })
   check(over.r <= over.fr && over.sw <= over.cw + 1, 'the drawer fits inside the frame and clips no control at 1024x640', JSON.stringify(over))
-  const dockState = await page.locator('.run-body').getAttribute('data-dock')
+  const dockState = await page.locator('.live-split').getAttribute('data-dock')
   if (dockState !== 'open') check(await page.locator(T('run-details')).isVisible(), `with the dock as ${dockState} the drawer offers Run details`)
   for (const th of ['dark', 'light']) {
     await theme(th)
@@ -194,7 +194,7 @@ try {
     // The plan strip floats over the stage's bottom edge; a scene ends above it, so its bottom controls stay clear.
     const sceneEnd = await page.evaluate(() => {
       const strip = document.querySelector('[data-testid=plan-strip]')?.getBoundingClientRect()
-      const kids = [...document.querySelectorAll('.frame-stage > :not(.frame-stage-overlay)')].map((e) => e.getBoundingClientRect().bottom)
+      const kids = [...document.querySelectorAll('.live-stage > :not(.live-stage-overlay)')].map((e) => e.getBoundingClientRect().bottom)
       return strip ? { strip: Math.round(strip.top), lowest: Math.round(Math.max(0, ...kids)) } : null
     })
     check(!!sceneEnd && sceneEnd.lowest <= sceneEnd.strip + 1, `${presentation}: the plan strip does not cover the scene`, JSON.stringify(sceneEnd))

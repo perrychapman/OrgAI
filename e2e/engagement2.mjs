@@ -369,9 +369,9 @@ try {
   check(true, 'an Ask run opens in the conversation layout')
   // No panel in the conversation layout of any run: the stage strip carries the panel's tabs, Outputs and Knowledge included (an engagement).
   const askShape = await page.evaluate(() => ({
-    flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') ?? null,
-    panels: document.querySelectorAll('.run-body aside.side-panel, aside[aria-label="run panel"]').length,
-    rails: document.querySelectorAll('.run-body .side-rail').length,
+    flag: document.querySelector('.live-split')?.getAttribute('data-side-panel') ?? null,
+    panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
+    rails: document.querySelectorAll('.live-split .live-dock-rail').length,
     handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
     tabs: [...document.querySelectorAll('[data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
   }))
@@ -452,7 +452,7 @@ try {
       await fitsWindow(`${tag} Trends`)
       await shot(`trends-${w}-${theme}`)
       await projectTab(page, 'Live').click()
-      await page.locator('.new-run, [data-testid=run-conversation], .run-body').first().waitFor()
+      await page.locator('.new-run, [data-testid=run-conversation], .live-split').first().waitFor()
       await fitsWindow(`${tag} Live`)
     }
   }

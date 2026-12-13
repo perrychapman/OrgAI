@@ -58,7 +58,7 @@ async function startChecks(tag, full) {
   await page.waitForFunction(() => !!document.activeElement?.closest('.composer'), null, { timeout: 5000 }).catch(() => {})
   check(await page.evaluate(() => !!document.activeElement?.closest('.composer') || document.activeElement?.tagName === 'TEXTAREA'), `focus is in the composer at ${tag}`)
   check(/Org change session/.test(await page.locator('[data-testid=run-meta-kind]').innerText().catch(() => '')), `RunMeta names the kind at ${tag}`)
-  const card = page.locator('.frame-tray .decision-card').first()
+  const card = page.locator('[data-testid=decisions] .decision-card').first()
   await card.waitFor({ timeout: 25_000 }).catch(() => {})
   check((await card.count()) === 1, `the Architect's card shows in the Live tray at ${tag}`)
   const chrome = await page.locator('#sidebar, .run-tabs-notice, .run-tablist, [data-testid=dashboard]').allInnerTexts()
@@ -151,8 +151,8 @@ async function fullFlow(w, h, theme) {
   const pill = page.locator('[data-testid=topbar-needs-you]')
   await pill.waitFor({ timeout: 10_000 })
   await pill.click()
-  await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 10_000 }).catch(() => {})
-  check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true' && (await page.locator('.frame-tray .decision-card').count()) >= 1, `the Needs-you pill lands on the card in Live at ${tag}`)
+  await page.locator('[data-testid=decisions] .decision-card').first().waitFor({ timeout: 10_000 }).catch(() => {})
+  check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true' && (await page.locator('[data-testid=decisions] .decision-card').count()) >= 1, `the Needs-you pill lands on the card in Live at ${tag}`)
 
   // End the session and check History.
   await endSession(page)
@@ -201,7 +201,7 @@ try {
 
   // Relaunch: a session waiting on its card when OrgAI quits comes back as "Ended when OrgAI closed".
   await startFromTeam('Add a QA lead.', 'relaunch')
-  await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 25_000 })
+  await page.locator('[data-testid=decisions] .decision-card').first().waitFor({ timeout: 25_000 })
   const cutTitle = 'Org chart: add a qa lead'
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'org-change-relaunch' }))
   await page.waitForSelector('#sidebar', { timeout: 30_000 })

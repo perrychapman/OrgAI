@@ -562,7 +562,7 @@ html[data-resizing] .live-split {
 }
 .live-zoom-figure {
   min-width: 40px;
-  font: 500 11px/1 var(--font-mono);
+  font: 500 12px/1 var(--font-mono);
   color: var(--text-secondary);
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -724,6 +724,7 @@ html[data-resizing] .live-split {
 
 /* ---------- Decisions at the end of the conversation (N7) ---------- */
 .live-decisions {
+  container: tray / inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -807,7 +808,7 @@ html[data-resizing] .live-split {
   border-radius: 8px;
   background: color-mix(in oklab, var(--role) 26%, var(--surface-1));
   color: var(--text-primary);
-  font: 600 11px/1 var(--font-sans);
+  font: 600 12px/1 var(--font-sans);
 }
 .agent-node .node-name {
   min-width: 0;
@@ -850,7 +851,7 @@ html[data-resizing] .live-split {
   gap: 6px;
   min-width: 0;
   min-height: 16px;
-  font: 400 11px/16px var(--font-mono);
+  font: 400 12px/16px var(--font-mono);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -890,7 +891,7 @@ html[data-resizing] .live-split {
   justify-content: space-between;
   gap: 8px;
   margin-top: 2px;
-  font: 400 11px/16px var(--font-mono);
+  font: 400 12px/16px var(--font-mono);
   color: var(--text-tertiary);
 }
 .agent-node[data-style='card'].is-working {
@@ -933,7 +934,7 @@ html[data-resizing] .live-split {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  font-size: 9px;
+  font-size: 12px;
 }
 .agent-node[data-volume='report'] .node-mark {
   grid-row: auto;
@@ -946,7 +947,7 @@ html[data-resizing] .live-split {
 }
 .agent-node[data-volume] .node-act {
   grid-column: 2 / -1;
-  font-size: 10px;
+  font-size: 12px;
 }
 .agent-node[data-volume='report'] .node-act {
   display: none;
@@ -1104,7 +1105,7 @@ html[data-resizing] .live-split {
   border-radius: 7px;
   background: color-mix(in oklab, var(--role, var(--accent)) 26%, var(--surface-1));
   color: var(--text-primary);
-  font: 600 10px/1 var(--font-sans);
+  font: 600 12px/1 var(--font-sans);
 }
 .stream-who-name {
   min-width: 0;
@@ -1206,7 +1207,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   border-radius: var(--radius-md);
   background: var(--surface-1);
   border: 1px solid var(--border-subtle);
-  font: 400 11px/16px var(--font-mono);
+  font: 400 12px/16px var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1394,7 +1395,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border-default);
-  font: 600 11px/1 var(--font-sans);
+  font: 600 12px/1 var(--font-sans);
 }
 .agent-row-text {
   min-width: 0;
@@ -1423,11 +1424,11 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   font-size: 12px;
 }
 .agent-row-tokens {
-  font: 400 11px/14px var(--font-mono);
+  font: 400 12px/14px var(--font-mono);
   color: var(--text-tertiary);
 }
 .agent-row-cost {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-tertiary);
 }
 .agent-list-empty,
@@ -1789,7 +1790,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .usage-fact dt {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .usage-fact dd {
   margin: 0;
@@ -1808,8 +1809,96 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .usage-sub,
 .usage-nr-tag {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
 }
 .usage-more {
   margin-top: 12px;
+}
+
+/* ---------- The message box region (moved from message-box.css, where F7 left it for P12) ---------- */
+/* F7's compact form: the region is the box; the composer and the live settings bar inside it are one glass surface. */
+.live-composer-region {
+  min-width: 0;
+  min-height: 0;
+  max-height: 45vh;
+  overflow-y: auto;
+  overflow-x: hidden; /* rows inside shrink themselves; the box never grows a sideways scrollbar */
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.live-composer-region > .composer {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+/* The one focus highlight of the box sits on the region: border colour on focus in the field, the ring for keyboard
+   focus. A focused selector in the settings bar keeps its own ring and does not also colour the region. */
+.live-composer-region.live-composer-region:has(.composer:focus-within) {
+  border-color: var(--accent-hover);
+}
+.live-composer-region.live-composer-region:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* The live settings bar sits under the box in the same region, mounted at one stable position (after the composer or
+   the superseded line) so the model picker never remounts mid-switch. It shrinks to the region: never a sideways scroll. */
+.live-composer-bar {
+  min-width: 0;
+  margin: 0 var(--space-3);
+  padding: 10px 0 var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.live-composer-bar:empty {
+  display: none;
+}
+.live-composer-bar .ui-setbar {
+  min-width: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+/* The bar wraps (run-selectors.css); an item wider than the region shrinks and ends in an ellipsis. */
+.live-composer-bar .ui-setbar.dock > * {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* ---------- The stream's earlier sessions and "Jump to latest" (moved from layout.css) ---------- */
+.conversation-earlier {
+  margin-bottom: var(--space-3);
+}
+.conversation-jump {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-1h) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+/* The conversation layout and Chat: the stream reads in one 90ch column. */
+.live-conversation-stage .live-stream > *,
+.live-tabs[data-variant='stage'] .live-stream > * {
+  max-width: 90ch;
+  margin-inline: auto;
+}
+.live-tabs[data-variant='stage'] .live-tabs-panel > * {
+  max-width: 90ch;
+  margin-inline: auto;
+}
+
+/* In the side panel the list of open decisions takes its own line under "N waiting on you" and its steps. */
+.live-decisions .decision-stepper {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.live-decisions .decision-list {
+  order: 3;
+  flex: 1 1 100%;
 }

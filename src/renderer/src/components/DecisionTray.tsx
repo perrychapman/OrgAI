@@ -15,6 +15,8 @@ import { abbreviatePath } from '../lib/paths'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
 import { Icon } from './ui/Icon'
+import { buttonClass } from './ui/Button'
+import { pressAllowed } from '../lib/liveStream'
 
 export interface DecisionItem {
   key: string
@@ -62,10 +64,10 @@ function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactEleme
           <code className="decision-receipt-rule" title={receipt.folder}>{abbreviatePath(receipt.folder, 56)}</code>
           {folderReceiptText(receipt.saved).tail}
         </p>
-        <button type="button" className="btn ghost sm" data-testid="decision-receipt-folders" onClick={() => openProjectSettings(receipt.projectId, PROJECT_SETTINGS_SECTIONS.allowedFolders)}>
+        <button type="button" className={buttonClass('ghost', 'sm')} data-testid="decision-receipt-folders" onClick={() => openProjectSettings(receipt.projectId, PROJECT_SETTINGS_SECTIONS.allowedFolders)}>
           Allowed folders
         </button>
-        <button type="button" className="btn ghost sm" data-testid="decision-receipt-dismiss" onClick={() => setAlwaysAllowReceipt(null)}>
+        <button type="button" className={buttonClass('ghost', 'sm')} data-testid="decision-receipt-dismiss" onClick={() => setAlwaysAllowReceipt(null)}>
           Dismiss
         </button>
       </div>
@@ -96,11 +98,11 @@ function AlwaysAllowReceiptLine({ runId }: { runId: string | null }): ReactEleme
         )}
       </p>
       {(phase === 'idle' || phase === 'busy') && (
-        <button type="button" className="btn ghost sm" data-testid="decision-receipt-undo" disabled={phase === 'busy'} onClick={() => void undo()}>
+        <button type="button" className={buttonClass('ghost', 'sm')} data-testid="decision-receipt-undo" disabled={phase === 'busy'} onClick={() => void undo()}>
           Undo
         </button>
       )}
-      <button type="button" className="btn ghost sm" data-testid="decision-receipt-dismiss" onClick={() => setAlwaysAllowReceipt(null)}>
+      <button type="button" className={buttonClass('ghost', 'sm')} data-testid="decision-receipt-dismiss" onClick={() => setAlwaysAllowReceipt(null)}>
         Dismiss
       </button>
     </div>
@@ -124,6 +126,8 @@ export default function DecisionTray({
   onPin: () => void
 }): ReactElement | null {
   const listRef = useRef<HTMLUListElement>(null)
+  const pressedAt = useRef(0)
+  const layout = useRef({ sig: '', at: 0 })
   // Keep the selected chip in view when stepping with Previous/Next.
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
@@ -165,6 +169,10 @@ export default function DecisionTray({
     onSelect(to)
   }
   const current = items[selected] ?? items[items.length - 1]
+  // A press on a card that changed under the pointer answers nothing (lib/liveStream.ts pressAllowed): a new decision, a
+  // switch of the shown card or the list appearing above it moves the buttons, so the click would land on another one.
+  const layoutSig = `${current.key}|${items.length}`
+  if (layout.current.sig !== layoutSig) layout.current = { sig: layoutSig, at: Date.now() }
   return (
     <>
       {items.length > 1 && (
@@ -235,7 +243,21 @@ export default function DecisionTray({
           </span>
         </div>
       )}
-      <div key={current.key} className={motion.current.cls ? `decision ${motion.current.cls}` : 'decision'} onPointerDownCapture={onPin} onKeyDownCapture={onPin}>
+      <div
+        key={current.key}
+        className={motion.current.cls ? `decision ${motion.current.cls}` : 'decision'}
+        onPointerDownCapture={() => {
+          pressedAt.current = Date.now()
+          onPin()
+        }}
+        onClickCapture={(e) => {
+          // A keyboard click (detail 0) is never blocked: focus already sits on the button the user means.
+          if (e.detail === 0 || pressAllowed(pressedAt.current, layout.current.at, Date.now())) return
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        onKeyDownCapture={onPin}
+      >
         {current.node}
       </div>
       <AlwaysAllowReceiptLine runId={lastRun.current} />

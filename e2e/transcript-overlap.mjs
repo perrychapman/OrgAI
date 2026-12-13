@@ -48,7 +48,7 @@ async function resize(app, page, w, h) {
 /** Rows of every visible feed (the dock's tab panel, a Chat list) with their geometry, measured in the page. */
 function measure(page) {
   return page.evaluate(() => {
-    const feeds = [...document.querySelectorAll('.run-body > .side-panel [role=tabpanel].transcript, .conversation-newest')].filter((el) => el.offsetParent !== null)
+    const feeds = [...document.querySelectorAll('.live-split > .live-dock [role=tabpanel].transcript, .conversation-newest')].filter((el) => el.offsetParent !== null)
     const composer = [...document.querySelectorAll('.composer')].find((el) => el.offsetParent !== null)?.getBoundingClientRect()
     return feeds.map((feed) => {
       const scroller = feed.classList.contains('conversation-newest') ? feed.closest('.conversation-list') : feed
@@ -143,7 +143,7 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
   await start.fill('Overlap check: start the work')
   await page.locator('.new-run .composer .btn.primary').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
-  await page.locator('.run-body > .side-panel [role=tabpanel].transcript .entry').first().waitFor({ timeout: 15_000 })
+  await page.locator('.live-split > .live-dock [role=tabpanel].transcript .entry').first().waitFor({ timeout: 15_000 })
   await sendAll(app, page, 'dock 1600x1000', 'dock')
   await shot('overlap-dock-1600')
   for (const [w, h] of [...SIZES].reverse()) {
@@ -162,7 +162,7 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
     }
   }
   // Hidden, then shown: the feed stays mounted, so its rows are re-measured by the layout, not remembered.
-  const hide = page.locator('.run-body > .side-panel').getByRole('button', { name: /^Hide / })
+  const hide = page.locator('.live-split > .live-dock').getByRole('button', { name: /^Hide / })
   if ((await hide.count()) > 0) {
     await hide.first().click()
     await sleep(300)

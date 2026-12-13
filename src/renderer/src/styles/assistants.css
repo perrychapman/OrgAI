@@ -398,18 +398,3 @@
     line-height: 30px;
   }
 }
-
-/* ---------- Kept for the run view (P12 moves these with views/LiveRunView.tsx) ---------- */
-/* An ended session there: a line and one button replace the composer (composer-superseded on any run). */
-.composer-ended {
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
-}
-.composer-ended-text {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-}

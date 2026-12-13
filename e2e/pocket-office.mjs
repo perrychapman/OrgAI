@@ -196,7 +196,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   check(!(await scene().evaluate(el => /\bfloors?\b/i.test(el.textContent) || el.hasAttribute('data-floor') || !!el.querySelector('[data-floor], [data-office-floor]'))), 'Live has no floor text or attribute')
   // The Canvas style popover (moved here from the Team tab, which no longer has one): Office offers palettes, never Graph presets.
   // It is the View menu's panel now: the same button (test id canvas-style-button, named "View options") opens it.
-  const styleTrigger = page.locator('.run-body [data-testid=canvas-style-button]')
+  const styleTrigger = page.locator('.live-split [data-testid=canvas-style-button]')
   await styleTrigger.click()
   const stylePanel = page.locator('[data-testid=canvas-style-popover]')
   await stylePanel.waitFor()
@@ -209,7 +209,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   // Pocket Office is a Live and App settings presentation only: with it on app-wide the Team tab still draws its chart.
   await openTeam(page)
   check((await page.locator('.editor [data-testid=office-scene], .editor [data-testid=canvas-style-button], .editor [data-testid=office-role-back]').count()) === 0, 'with Pocket Office on, the Team tab has no office scene, Canvas style button or Back to office')
-  check((await page.locator('.editor .frame-stage .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
+  check((await page.locator('.editor .live-stage .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
   await projectTab(page, 'Live').click()
   await scene().waitFor()
   // Reduced motion: the app setting stops the clock and every cue.
@@ -227,7 +227,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await setAppearance({ theme: 'light' })
   check((await snapshot()).active === 0, 'theme changes do not replay retained messages')
   await setCanvas({ presentation: 'graph' })
-  await page.locator('.run-body .frame-stage .react-flow').waitFor()
+  await page.locator('.live-split .live-stage .react-flow').waitFor()
   await setCanvas({ presentation: 'pocket-office' })
   await scene().waitFor()
   check((await snapshot()).active === 0 && await scene().locator('[data-testid=office-bubble]').count() === 0, 'reopening office establishes a message baseline without replay')
@@ -571,7 +571,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await resizeTo(1024, 640)
   await setAppearance({ reduceMotion: 'system', theme: 'dark' }, { presentation: 'pocket-office', scenePalette: 'color' })
   await startRun('Office permission')
-  const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first()
+  const card = page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first()
   await card.waitFor({ timeout: 20_000 })
   await sleep(600)
   // Name the input first: a static scene here is either reduced motion (OS, Settings or Pause) or a stopped clock, and the two need different fixes.
