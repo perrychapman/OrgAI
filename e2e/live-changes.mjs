@@ -54,7 +54,7 @@ const noHScroll = async (what) => {
 }
 
 /** Boxes of the regions around the org chart note: the stage, the Team assistant tray, the footer, the side panel and the inspector. */
-const LAYOUT_SELECTORS = ['[data-testid=canvas-drawer]', '.live-stage', '[data-testid=decisions]', '.frame-footer', '[data-testid=team-panel-tabs]', '[data-testid=role-capabilities]']
+const LAYOUT_SELECTORS = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer', '[data-testid=team-panel-tabs]', '[data-testid=role-capabilities]']
 const layoutRects = () =>
   page.evaluate((sels) => Object.fromEntries(sels.map((s) => {
     const r = document.querySelector(s)?.getBoundingClientRect()
@@ -203,7 +203,7 @@ try {
       await setTheme(theme)
       await sleep(150)
       const box = await ocLine.first().boundingBox()
-      const stage = await page.locator('.live-stage').first().boundingBox()
+      const stage = await page.locator('.frame-stage').first().boundingBox()
       check(!!box && !!stage && box.x >= stage.x - 1 && box.x + box.width <= stage.x + stage.width + 1 && box.y >= stage.y - 1 && box.y + box.height <= stage.y + stage.height + 1, `the org chart line stays inside the canvas stage at ${w}x${h} ${theme}`, JSON.stringify({ box, stage }))
       check((await page.locator('.frame-footer [data-testid=live-change-note]').count()) === 0, 'the org chart note is not in the footer')
       await noHScroll(`org chart ${w}x${h} ${theme}`)
@@ -392,10 +392,10 @@ try {
   check((await page.locator('[data-testid=live-change-summary]').count()) === 1, 'one summary on the page')
   const withFour = await layoutRects()
   check(sameRects(quiet, withFour), 'four live runs move nothing around the note (the Team assistant keeps its height)', JSON.stringify({ quiet, withFour }))
-  check(quiet['[data-testid=decisions]'][3] === withFour['[data-testid=decisions]'][3] && withFour['.frame-footer'][3] === quiet['.frame-footer'][3], 'the Team assistant and the footer keep their height', JSON.stringify([quiet['[data-testid=decisions]'], withFour['[data-testid=decisions]']]))
+  check(quiet['.frame-tray'][3] === withFour['.frame-tray'][3] && withFour['.frame-footer'][3] === quiet['.frame-footer'][3], 'the Team assistant and the footer keep their height', JSON.stringify([quiet['.frame-tray'], withFour['.frame-tray']]))
   const bounded = async (what) => {
     const nb = await ocNote.boundingBox()
-    const st = await page.locator('.live-stage').first().boundingBox()
+    const st = await page.locator('.frame-stage').first().boundingBox()
     const win = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))
     check(!!nb && !!st && nb.height <= 11 * 16 + 1 && nb.y >= st.y && nb.y + nb.height <= st.y + st.height + 1 && nb.y + nb.height <= win.h && nb.x + nb.width <= win.w, `the note stays within its maximum height and the stage ${what}`, JSON.stringify({ nb, st }))
   }
@@ -485,7 +485,7 @@ try {
         await sleep(150)
         const nb = await note3.boundingBox()
         const cb = await card2.boundingBox()
-        const stage = await page.locator('.live-stage').first().boundingBox()
+        const stage = await page.locator('.frame-stage').first().boundingBox()
         check(await note3.isVisible(), `the org chart note is visible with the approval card open at ${w}x${h} ${theme}`)
         check(!!nb && !!cb && !!stage && nb.y + nb.height <= cb.y + 1 && nb.y >= stage.y && nb.y + nb.height <= stage.y + stage.height + 1, `the note does not overlap the approval card at ${w}x${h} ${theme}`, JSON.stringify({ nb, cb, stage }))
         await shot(`card-note-${w}x${h}-${theme}`)

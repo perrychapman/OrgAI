@@ -1891,3 +1891,21 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   order: 3;
   flex: 1 1 100%;
 }
+
+/* The live cue (motion.md 3.18, Live.md 7 "Working: card pulses"): one period, phase by --i, on the first 12 working cards
+   only (data-breathe). Reduced motion and Pause motion show the end state: no animation. */
+.agent-node[data-breathe].is-working .node-mark {
+  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
+  animation-delay: calc(var(--i, 0) * 150ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-node[data-breathe].is-working .node-mark,
+  .agent-node .node-pulse.is-on {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .agent-node[data-breathe].is-working .node-mark,
+:root[data-reduce-motion='on'] .agent-node .node-pulse.is-on,
+[data-motion-paused] .agent-node[data-breathe].is-working .node-mark {
+  animation: none;
+}
