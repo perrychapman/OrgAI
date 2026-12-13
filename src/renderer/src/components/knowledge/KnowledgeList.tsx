@@ -28,6 +28,7 @@ export function KnowledgeList({
   domId,
   items,
   links,
+  inferredLinks,
   now,
   selectedId,
   onSelect,
@@ -47,6 +48,8 @@ export function KnowledgeList({
   items: readonly KnowledgeItem[]
   /** Live links per item id (lib/knowledgeBoard.ts `linkCounts`). */
   links: ReadonlyMap<string, number>
+  /** Inferred links per item id (lib/knowledgePossible.ts `inferredCounts`); absent while they are loading. */
+  inferredLinks?: ReadonlyMap<string, number>
   /** The page's minute clock, for the row ages. */
   now: number
   selectedId: string | null
@@ -258,7 +261,7 @@ export function KnowledgeList({
       >
         {range.topPad > 0 && <li role="presentation" className="knowledge-spacer" style={{ height: range.topPad }} aria-hidden="true" />}
         {slice.map((e) => (
-          <KnowledgeRow key={e.item.id} item={e.item} links={links.get(e.item.id) ?? 0} now={now} selected={e.item.id === selectedId} domId={rowDomId(e.item.id)} arrive={isNew(e.item.id)} onOpen={onOpen} />
+          <KnowledgeRow key={e.item.id} item={e.item} links={links.get(e.item.id) ?? 0} inferred={inferredLinks?.get(e.item.id) ?? 0} now={now} selected={e.item.id === selectedId} domId={rowDomId(e.item.id)} arrive={isNew(e.item.id)} onOpen={onOpen} />
         ))}
         {range.bottomPad > 0 && <li role="presentation" className="knowledge-spacer" style={{ height: range.bottomPad }} aria-hidden="true" />}
       </ul>

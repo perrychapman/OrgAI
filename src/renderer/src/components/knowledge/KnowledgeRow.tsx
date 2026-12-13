@@ -14,6 +14,7 @@ import { KindMark } from './KindMark'
 export function KnowledgeRow({
   item,
   links,
+  inferred = 0,
   now,
   selected,
   domId,
@@ -23,7 +24,9 @@ export function KnowledgeRow({
   /** The row was appended while the user is looking (motion-enter). */
   arrive?: boolean
   item: KnowledgeItem
-  /** Live links of the item (0 = none said). */
+  /** Inferred links of the item (found by matching names; 0 = none). */
+  inferred?: number
+  /** Recorded live links of the item (0 = none said). */
   links: number
   /** The page's clock for the age (a minute tick). */
   now: number
@@ -56,8 +59,8 @@ export function KnowledgeRow({
         <span className="ui-row-title" data-testid="knowledge-row-name" title={name}>
           {name}
         </span>
-        <span className="ui-row-meta" data-testid="knowledge-row-prov">
-          {rowMeta(item, links)}
+        <span className="ui-row-meta" data-testid="knowledge-row-prov" title={rowMeta(item, links, inferred)}>
+          {rowMeta(item, links, inferred)}
         </span>
       </span>
       {age && (

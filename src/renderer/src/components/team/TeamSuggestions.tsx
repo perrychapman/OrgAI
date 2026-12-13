@@ -28,13 +28,14 @@ import { openConnectorSetup } from './openConnectorSetup'
 import { Banner } from '../ui/Banner'
 import { Button, buttonClass } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
+import { EmptyState } from '../ui/EmptyState'
 import { ProgressSteps, type ProgressStep } from '../ui/ProgressSteps'
 import { Select } from '../ui/Select'
 import { Switch } from '../ui/Switch'
 import { AppliedRow, CapabilityCard, DismissedList, DismissedRow, type AppliedInfo } from './CapabilityCard'
 import { CapabilityGaps } from './CapabilityGaps'
 import { stopRepeat } from './NoRepeat'
-import { DEFAULT_CHECK_MODE, checkCall, checkedText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount, type CheckMode } from './suggestions'
+import { DEFAULT_CHECK_MODE, checkButtonLabel, checkCall, checkedText, emptyCheckText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount, outsideNote, type CheckMode } from './suggestions'
 
 /** What the Team assistant is looking at: the whole team, or one role. Follows the chart's selection unless pinned. */
 export type TeamScope = { kind: 'team' } | { kind: 'role'; roleId: string }
@@ -503,6 +504,9 @@ export default function TeamSuggestions({
 
   const status = working_ ? 'Checking…' : checkedText(result, Date.now(), clock)
   const call = checkCall(mode)
+  const emptyText = emptyCheckText(mode, clampText(scopeName, 40))
+  /** A quick check that found nothing to change and nothing was dismissed here: say so, and what to do next (walk 5 M4). */
+  const nothingFound = !!result && phase !== 'error' && empty && dismissedEntries.length === 0
   const guardRepeat = (e: KeyboardEvent<HTMLButtonElement>): void => {
     if (isRepeatActivation(e)) e.preventDefault()
   }
@@ -578,9 +582,6 @@ export default function TeamSuggestions({
             <span className="team-assist-switch-text" aria-hidden="true">
               Also look outside your library
             </span>
-            <span className="sr-only" id="team-outside-hint">
-              Searches the internet (MCP Registry, anthropics/skills, GitHub). Unverified.
-            </span>
           </span>
           {/* Check again keeps its place while a check runs (disabled, "Checking…") and Cancel sits beside it, so a quick
               second click never lands on Cancel and a held Enter never starts a second check. */}
@@ -598,7 +599,7 @@ export default function TeamSuggestions({
               onKeyDown={guardRepeat}
               onClick={() => void run(mode)}
             >
-              {working_ ? 'Checking…' : 'Check again'}
+              {checkButtonLabel(mode, working_)}
             </button>
             {working_ && (
               <button key="cancel" type="button" className={buttonClass('secondary', 'md')} data-testid="team-cancel" onKeyDown={guardRepeat} onClick={cancel}>
@@ -609,6 +610,9 @@ export default function TeamSuggestions({
         </div>
         <p className="team-assist-note" id="team-mode-note" data-testid="team-mode-note">
           {modeNote(mode)}
+        </p>
+        <p className="team-assist-note team-assist-note-outside" id="team-outside-hint" data-testid="team-outside-note">
+          {outsideNote(mode)}
         </p>
 
         {working_ ? (
@@ -655,7 +659,7 @@ export default function TeamSuggestions({
                   {p.text}
                 </p>
               ))}
-              {empty && summary && summary.evidenceCount > 0 && (
+              {!result && empty && summary && summary.evidenceCount > 0 && (
                 <p className="ui-empty" data-testid="team-empty">
                   {summary.evidenceCount} signal{summary.evidenceCount === 1 ? '' : 's'} from past runs will inform the choice.
                 </p>
@@ -671,11 +675,13 @@ export default function TeamSuggestions({
               {result && phase !== 'error' && (
                 <div className="team-results-row">
                   <h3 className="ui-sect-h" ref={resultRef} tabIndex={-1} data-testid="team-results-head">
-                    {openRecs.length === 0
-                      ? 'Nothing left to review'
-                      : hiddenCount > 0
-                        ? `Top ${PROACTIVE_VISIBLE} to review${roleId ? ` for ${clampText(scopeName, 40)}` : ''}`
-                        : resultsHeadText(openRecs.length, clampText(scopeName, 40), summary?.pendingCount, !!roleId)}
+                    {nothingFound
+                      ? emptyText.heading
+                      : openRecs.length === 0
+                        ? 'Nothing left to review'
+                        : hiddenCount > 0
+                          ? `Top ${PROACTIVE_VISIBLE} to review${roleId ? ` for ${clampText(scopeName, 40)}` : ''}`
+                          : resultsHeadText(openRecs.length, clampText(scopeName, 40), summary?.pendingCount, !!roleId)}
                   </h3>
                   {line && (
                     <span className="ui-hint" data-testid="team-since">
@@ -697,6 +703,28 @@ export default function TeamSuggestions({
                     </Button>
                   )}
                 </div>
+              )}
+              {nothingFound && (
+                <EmptyState
+                  inline
+                  testId="team-nothing-found"
+                  title={emptyText.title}
+                  description={emptyText.description}
+                  actions={
+                    emptyText.canChooseAi ? (
+                      <Button
+                        size="sm"
+                        testId="team-choose-ai"
+                        onClick={() => {
+                          setMode('ai')
+                          focusPrimary()
+                        }}
+                      >
+                        Choose AI review
+                      </Button>
+                    ) : undefined
+                  }
+                />
               )}
               <div className="team-sug-list" data-testid="capability-list">
                 {shown.map((rec) => {

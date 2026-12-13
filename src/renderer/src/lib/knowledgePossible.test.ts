@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { KnowledgeInferredLink, KnowledgeNode } from '@shared/types'
-import { POSSIBLE_WORD_PLACEHOLDER, confirmWord, dismissLabel, inferredStatus, initialWord, linkWhy, linkedStatus, possiblePartialNote, possibleRows, rowAfterRemoval, splitEvidence, visibleLinkCount, whyText } from './knowledgePossible'
+import { POSSIBLE_WORD_PLACEHOLDER, confirmWord, dismissLabel, inferredCounts, inferredStatus, initialWord, linkWhy, linkedStatus, possiblePartialNote, possibleRows, rowAfterRemoval, splitEvidence, visibleLinkCount, whyText } from './knowledgePossible'
 
 const node = (id: string, name: string, extra: Partial<KnowledgeNode> = {}): KnowledgeNode => ({ id, name, kind: 'person', aliases: [], facts: [], noteIds: [], createdAt: 1, updatedAt: 1, ...extra }) as unknown as KnowledgeNode
 const link = (id: string, from: string, to: string, extra: Partial<KnowledgeInferredLink> = {}): KnowledgeInferredLink => ({ id, from, to, basis: 'mention', evidence: 'Fact: "Works at Acme"', strength: 0.5, count: 1, ...extra })
@@ -102,6 +102,22 @@ describe('words and texts', () => {
   })
   it('counts drawn links', () => {
     expect(visibleLinkCount([{ from: 'a', to: 'b' }, { from: 'a', to: 'z' }], new Set(['a', 'b']))).toBe(1)
+  })
+})
+
+describe('inferredCounts', () => {
+  const nodes = [node('a', 'Jane'), node('b', 'Acme'), node('c', 'Legacy'), node('d', 'Old', { retired: true } as Partial<KnowledgeNode>)]
+  it('counts, per item, the inferred links the details card lists (both ends live, no recorded edge between them)', () => {
+    const links = [link('l1', 'a', 'b'), link('l2', 'b', 'c'), link('l3', 'a', 'd'), link('l4', 'a', 'a')]
+    const counts = inferredCounts(links, nodes, [])
+    expect(counts.get('a')).toBe(1)
+    expect(counts.get('b')).toBe(2)
+    expect(counts.get('c')).toBe(1)
+    expect(counts.has('d')).toBe(false)
+  })
+  it('leaves out a pair that already has a recorded edge, either way round', () => {
+    const counts = inferredCounts([link('l1', 'a', 'b')], nodes, [{ from: 'b', to: 'a' }])
+    expect(counts.size).toBe(0)
   })
 })
 

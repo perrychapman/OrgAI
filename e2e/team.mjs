@@ -11,6 +11,7 @@ log('fixture at', repo)
 
 const SIZES = [[1024, 640], [1600, 1000]]
 const THEMES = ['dark', 'light']
+const clean = (s) => String(s).replace(/\s+/g, ' ').trim()
 
 /** Seed one skill and two connections (none granted to any role) straight through the main-process APIs. */
 async function seed(page) {
@@ -529,6 +530,14 @@ async function sectionAssistant(page, shot) {
   const aiNote = await page.locator('[data-testid=team-mode-note]').innerText()
   check(/Counts toward your usage/.test(aiNote) && !/\$/.test(aiNote), 'the AI review note states the cost in words, with no figure', aiNote)
   check((await page.locator('[data-testid=team-recommend]').getAttribute('data-call')) === 'recommend', 'AI review makes the recommend call')
+  // Walk 5 M3: the press that spends says so; the free press keeps its words; the toggle says what it does to the cost.
+  check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Run AI review', 'with AI review chosen the main button reads Run AI review')
+  check(/uses the model/.test(aiNote), 'the AI review note names that it uses the model', aiNote)
+  check(/no cost/.test(await page.locator('[data-testid=team-outside-note]').innerText()), 'the outside-sources note says it adds no cost to the AI review')
+  await page.locator('[data-testid=team-mode-quick]').check()
+  check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Check again', 'with Quick check chosen the main button reads Check again')
+  check(/free/.test(await page.locator('[data-testid=team-outside-note]').innerText()), 'the outside-sources note says looking outside stays free for the Quick check')
+  await page.locator('[data-testid=team-mode-ai]').check()
   // The AI choice is not remembered: closing and opening again is back on Quick check.
   await closeAssistant(page)
   await expandAssistant(page)
@@ -1485,6 +1494,19 @@ const { app, page, shot } = await launch({ shotPrefix: 'team' })
 try {
   await createProject(page, { path: repo, name: NAME })
   await openTeam(page)
+  // Walk 5 M3 / M4: with nothing seeded yet the quick check finds nothing to change: the pop-up says what was checked and what to do
+  // next, opens on the free check's button, and "Choose AI review" turns the main button into the one that says it spends.
+  await quickCheck(page)
+  if ((await page.locator('[data-testid=team-nothing-found]').count()) === 1) {
+    const heading = clean(await page.locator('[data-testid=team-results-head]').innerText())
+    const body = clean(await page.locator('[data-testid=team-nothing-found]').innerText())
+    check(/^Nothing needs changing for the whole team\.$/.test(heading) && /matched your library/.test(body) && /Close this window, or choose AI review/.test(body), 'the empty quick result says what was checked, that nothing needs changing and what to do next', `${heading} | ${body}`)
+    await page.locator('[data-testid=team-choose-ai]').click()
+    check(await page.locator('[data-testid=team-mode-ai]').isChecked(), 'Choose AI review selects the AI check')
+    check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Run AI review', 'and the main button then reads Run AI review')
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend'), 'focus lands on the main button, which does not run anything by itself')
+  } else log('info: the first quick check found suggestions here, so the empty result was not shown')
+  await closeAssistant(page)
   for (const [w, h] of SIZES) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
@@ -1509,15 +1531,25 @@ try {
         }
       })
       check(!scroll.outerScrollable, `the dock has no scrollbar of its own around its body at ${w}x${h} ${theme}`, JSON.stringify(scroll))
-      if (w >= 1100) {
-        check(scroll.moved && scroll.atBottom && scroll.tabsFixed, `Catalog scrolls to the end with fixed tabs at ${w}x${h} ${theme}`, JSON.stringify(scroll))
-      } else {
-        // Team.md 2: under 1100 px the dock sits under the chart and the page scrolls as one.
-        const stacked = await page.evaluate(() => document.querySelector('.team-dock').getBoundingClientRect().top >= document.querySelector('.team-canvas').getBoundingClientRect().bottom)
-        check(stacked, `under 1100 px the dock sits under the chart at ${w}x${h} ${theme}`)
-      }
+      // The window is never under 1024 px wide, so the dock stays beside the chart (at its minimum width under 1100 px);
+      // only under 760 px does it sit under the chart (not reachable in a real window).
+      check(scroll.moved && scroll.atBottom && scroll.tabsFixed, `Catalog scrolls to the end with fixed tabs at ${w}x${h} ${theme}`, JSON.stringify(scroll))
+      const beside = await page.evaluate(() => {
+        const d = document.querySelector('.team-dock').getBoundingClientRect()
+        const c = document.querySelector('.team-canvas').getBoundingClientRect()
+        return { dockLeft: d.left, canvasRight: c.right, dockW: d.width }
+      })
+      check(beside.dockLeft >= beside.canvasRight && beside.dockW >= 359, `the dock sits beside the chart at ${w}x${h} ${theme}`, JSON.stringify(beside))
       await shot(`catalog-scroll-${w}x${h}-${theme}`)
     }
+    // Walk 5 H1: a mouse click on a role must visibly open its panel (beside the chart, so it is already on screen).
+    await page.locator('.react-flow__node').nth(1).click()
+    await sleep(500)
+    const opened = await page.evaluate(() => {
+      const head = document.querySelector('.team-dock .role-head')?.getBoundingClientRect()
+      return head ? { top: head.top, bottom: head.bottom, vh: window.innerHeight } : null
+    })
+    check(!!opened && opened.top >= 0 && opened.bottom <= opened.vh, `after a mouse click on a role its panel heading is inside the window at ${w}x${h}`, JSON.stringify(opened))
   }
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   await sectionFirstConnection(page, shot)

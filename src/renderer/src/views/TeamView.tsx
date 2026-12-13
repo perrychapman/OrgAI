@@ -81,6 +81,7 @@ import { projectKindOf } from '@shared/defaults'
 import { Icon } from '../components/ui/Icon'
 import { duplicateName } from '../lib/roleOps'
 import { focusLaterUnlessMoved } from '../lib/laterFocus'
+import { scrollWithin } from '../lib/scrollWithin'
 import { serverGranted, teamGroupCount } from '../lib/roleCapabilities'
 
 const nodeTypes = { role: RoleNode }
@@ -308,6 +309,8 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const [addRequest, setAddRequest] = useState<AddRoleRequest | null>(null)
   /** Which inspector field takes focus once the new selection's editor is mounted. */
   const focusTarget = useRef<'role-name-input' | 'role-description' | 'role-reports-to' | null>(null)
+  /** Set by a mouse or touch select while the panel sits under the chart: the panel's heading is scrolled into view. */
+  const revealPanel = useRef(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const templates = useAppStore((s) => s.templates)
   const [templateDialog, setTemplateDialog] = useState<'save' | 'apply' | null>(null)
@@ -430,12 +433,17 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     const want = focusTarget.current
     if (!want || !selectedRole) return undefined
     focusTarget.current = null
+    const reveal = revealPanel.current
+    revealPanel.current = false
     let frame = 0
     let tries = 0
     const land = (): void => {
       const field = document.getElementById(want) as HTMLInputElement | HTMLTextAreaElement | null
       if (field) {
-        field.focus()
+        // Stacked under the chart (a narrow window): the panel's heading is brought into view first, as an instant jump
+        // (so reduced motion needs no other path), then focused without a second scroll.
+        if (reveal) scrollWithin(field.closest('.role-head') ?? field, 'start')
+        field.focus({ preventScroll: reveal })
         if (want === 'role-name-input') field.select()
         return
       }
@@ -684,6 +692,15 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
       setPanelOpen(true)
       setPanelTab('role')
       selectRole(node.id)
+      // Only where the dock sits under the chart (under 760 px): the panel is off screen after a click there, so its
+      // heading is scrolled into view and takes focus, as Enter does. Beside the chart a click leaves focus on the node.
+      const dock = rootRef.current?.querySelector<HTMLElement>('.team-dock')
+      const canvas = rootRef.current?.querySelector<HTMLElement>('.team-canvas')
+      if (dock && canvas && dock.getBoundingClientRect().top >= canvas.getBoundingClientRect().bottom - 1) {
+        focusTarget.current = 'role-name-input'
+        revealPanel.current = true
+        setFocusTick((t) => t + 1)
+      }
     },
     [selectRole]
   )

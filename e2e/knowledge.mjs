@@ -638,10 +638,14 @@ try {
   await openKnowledge()
   await switchTo('List')
   check((await page.locator('select[data-testid=knowledge-kind] option[value=note]').count()) === 1, 'the list\'s Kind select keeps Notes')
+  // Walk 5 M6: a row's number counts recorded links and says so when inferred ones exist; the chips carry a drawn label.
+  check(await until(async () => /inferred link/.test(clean(await row('Priya Nair').locator('[data-testid=knowledge-row-prov]').innerText()))), 'a row with only an inferred link says "inferred", not a bare link count', clean(await row('Priya Nair').locator('[data-testid=knowledge-row-prov]').innerText()))
+  check(clean(await page.locator('.knowledge-chips-label').first().innerText()) === 'Recorded by' && (await page.getByRole('group', { name: 'Recorded by' }).count()) === 1, 'the Everyone / You / Team chips carry a visible "Recorded by" label and a group name')
   await switchTo('Graph')
   const g0 = await graph(pid)
   const live = g0.nodes.filter((n) => !n.retired)
   check(await until(async () => (await lead()) === `${live.length} items`), 'the Graph sentence counts nodes only', await lead())
+  check(/notes? (is|are) only in the list/.test(clean(await page.locator('[data-testid=knowledge-count]').innerText())), 'the Graph sentence says the notes it leaves out are only in the list', clean(await page.locator('[data-testid=knowledge-count]').innerText()))
   const persons = live.filter((n) => n.kind === 'person').length
   await page.locator('[data-testid=knowledge-filters] [data-testid=knowledge-kind][data-kind=person]').click()
   check(await until(async () => (await lead()) === `${persons} of ${live.length} items`), 'pressing a kind chip filters the count', await lead())

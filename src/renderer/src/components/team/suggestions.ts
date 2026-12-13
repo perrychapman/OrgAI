@@ -15,11 +15,47 @@ export function checkCall(mode: CheckMode): { call: 'review' | 'recommend'; spen
   return mode === 'ai' ? { call: 'recommend', spends: true } : { call: 'review', spends: false }
 }
 
-/** The note under the options. The AI line states the cost in words only: no figure exists, so none is shown. */
+/**
+ * The main button's words. The press that spends says so ("Run AI review"); the free check keeps "Check again" (walk 5 M3).
+ * While a check runs the button is disabled and reads "Checking…" in both modes.
+ */
+export function checkButtonLabel(mode: CheckMode, working: boolean): string {
+  if (working) return 'Checking…'
+  return mode === 'ai' ? 'Run AI review' : 'Check again'
+}
+
+/** The note under the options, which the main button is described by. The AI line states the cost in words only: no figure exists, so none is shown. */
 export function modeNote(mode: CheckMode): string {
   return mode === 'ai'
-    ? 'AI review reads the repository and past runs to choose. Counts toward your usage.'
+    ? 'AI review uses the model: it reads the repository and past runs to choose. Counts toward your usage.'
     : 'Quick check matches your library to each role by what the role does. Free, takes a few seconds.'
+}
+
+/**
+ * The empty result of a quick check (walk 5 M4): what was checked, that nothing needs changing, and what to do next. The
+ * words follow the mode on screen: with AI review already chosen the next step is the main button, else choosing it.
+ * `scope` is "the whole team" or a role name. Pure.
+ */
+export function emptyCheckText(mode: CheckMode, scope: string): { heading: string; title: string; description: string; canChooseAi: boolean } {
+  return {
+    heading: `Nothing needs changing for ${scope}.`,
+    title: 'The quick check matched your library to what each role does and found nothing missing.',
+    description: mode === 'ai' ? 'Close this window, or press Run AI review for a closer look.' : 'Close this window, or choose AI review for a closer look.',
+    canChooseAi: mode !== 'ai'
+  }
+}
+
+/**
+ * One line under "Also look outside your library" saying whether it changes what the chosen check costs. What the code
+ * does (main/capabilities/service.ts `discoverSnap`, recommend.ts `RECOMMEND_PROMPT_MAX_CANDIDATES`): outside sources are
+ * plain network fetches of public listings (MCP Registry, anthropics/skills, GitHub), never a model call, and an AI
+ * review sends the model a capped list of candidates either way. So the toggle adds no charge to either check. What it
+ * finds is unchecked by OrgAI.
+ */
+export function outsideNote(mode: CheckMode): string {
+  return mode === 'ai'
+    ? 'Looking outside adds no cost: it only reads public listings (MCP Registry, anthropics/skills, GitHub), and the AI review reads a capped list either way. What it finds is unverified.'
+    : 'Looking outside stays free: it only reads public listings (MCP Registry, anthropics/skills, GitHub), no model. What it finds is unverified.'
 }
 
 /**

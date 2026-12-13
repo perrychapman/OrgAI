@@ -484,6 +484,9 @@ try {
     check((await T('schedules-draft-card').count()) === 1 && (await list()).length === countBefore, '10 cancelling the editor keeps the draft and stores nothing')
 
     // Create: the same schedules.save; the notice, the New row, the stored uses.
+    // Walk 5 M5: a per-run figure on the draft is the project's estimate; the schedule made from it shows an estimate, not "unknown".
+    await until(async () => !/Estimating/.test(clean(await T('schedules-draft-estimate').innerText().catch(() => 'Estimating'))), 8000, 150)
+    const draftEstimate = clean(await T('schedules-draft-estimate').innerText().catch(() => ''))
     await T('schedules-draft-create').click()
     await T('schedules-created').waitFor({ timeout: t(10_000) }).catch(() => {})
     const made = (await list()).find((s) => s.name === 'Monday support summary')
@@ -499,6 +502,12 @@ try {
     check((await detNew.count()) === 1 && /skill/.test(await detNew.locator('[data-testid=schedule-detail-uses]').innerText()), '10 the detail card shows the uses with their kind')
     await until(async () => page.evaluate((id) => document.activeElement?.closest('[data-testid=schedule-row]')?.getAttribute('data-schedule-id') === id, made?.id), 3000, 50)
     check(await page.evaluate((id) => document.activeElement?.closest('[data-testid=schedule-row]')?.getAttribute('data-schedule-id') === id, made?.id), '10 focus lands on the new row')
+    if (/ a run/.test(draftEstimate)) {
+      const newCost = newRow.locator('[data-testid=schedule-cost]')
+      await until(async () => (await newCost.getAttribute('data-known')) === 'true', 8000, 150)
+      check((await newCost.getAttribute('data-known')) === 'true' && /^~\$/.test(clean(await newCost.innerText())), '10 a draft that quoted a per-run estimate gives a schedule that shows an estimated weekly cost', clean(await newCost.innerText()))
+      check(/Estimated/.test(clean(await detNew.locator('[data-testid=schedule-detail-cost-note]').innerText().catch(() => ''))), '10 the detail card says the figure is an estimate', draftEstimate)
+    } else log('info: the draft had no per-run estimate here (' + draftEstimate + '), so the created schedule keeps Unknown')
     await shot('draft-created')
     // Undo removes exactly the schedule just created.
     await T('schedules-undo').click()

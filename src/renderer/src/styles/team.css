@@ -1622,6 +1622,10 @@
   line-height: 18px;
   color: var(--text-tertiary);
 }
+/* The outside-sources note sits right under the check note: one block, the gap after it only. */
+.team-assist-note + .team-assist-note-outside {
+  margin-top: -8px;
+}
 .team-assist-work {
   flex: none;
   display: flex;
@@ -1978,12 +1982,22 @@
   transition: none;
 }
 
-/* ---------- Sizes: under 1100 px the dock sits under the chart; under 760 px the page scrolls as one ---------- */
+/* ---------- Sizes: under 1100 px the dock keeps its minimum width beside the chart (the window is never under 1024 px
+   wide); only under 760 px does the dock sit under the chart and the page scrolls as one ---------- */
 @media (max-width: 1100px) {
   .team-page {
     overflow-y: auto;
   }
-  .team-layout,
+  /* The dock stays beside the chart at its minimum width whatever width was saved; the drag handle goes with the choice. */
+  .team-layout:not([data-panel='hidden']) {
+    grid-template-columns: minmax(0, 1fr) min(var(--team-dock-w), 360px);
+  }
+  .team-dock > .resize-handle {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .team-layout:not([data-panel='hidden']),
   .team-layout[data-panel='hidden'] {
     flex: none;
     grid-template-columns: minmax(0, 1fr);

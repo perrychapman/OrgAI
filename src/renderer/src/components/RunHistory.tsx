@@ -23,6 +23,7 @@ import { Select } from './ui/Select'
 import { Table } from './ui/Table'
 import UsageTrends from './UsageTrends'
 import { outputsOfRuns } from '../lib/outputs'
+import { revealDetailUnderList } from '../lib/revealDetail'
 import SaveAsProjectDialog from './assistants/SaveAsProjectDialog'
 import { canPromote, offersRetro, offersSaveAsProject, SCRATCH_PROMOTE_REASON } from '../lib/assistants'
 import {
@@ -242,6 +243,14 @@ export default function RunHistory(): ReactElement {
       onChange={setView}
     />
   )
+  /** Select a row. When the detail card sits under the list (a narrow window) its heading is brought into view (M2);
+   * focus stays where it is. The card is keyed by the group, so the scroll waits for the new card to be drawn. */
+  const selectRow = (key: string): void => {
+    setSelectedKey(key)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => revealDetailUnderList(listRef.current, document.querySelector('[data-testid=history-detail-title]')))
+    })
+  }
   const sum = historySummary(shown.length, scopeCount.running, noRuns)
   const cols = isChat ? 7 : 6
 
@@ -395,7 +404,7 @@ export default function RunHistory(): ReactElement {
                                   loop={looping.has(e.group.key)}
                                   isExpanded={!!expanded[e.group.key]}
                                   onToggle={() => setExpanded((x) => ({ ...x, [e.group.key]: !x[e.group.key] }))}
-                                  onSelect={() => setSelectedKey(e.group.key)}
+                                  onSelect={() => selectRow(e.group.key)}
                                   onOpen={(id) => openRun(id)}
                                   chat={isChat}
                                   outputsPhase={outputsPhase}

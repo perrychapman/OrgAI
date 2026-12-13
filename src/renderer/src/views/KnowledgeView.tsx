@@ -9,7 +9,7 @@ import { EMPTY_FILTER, NOTE_KIND, countLine, idAfterRemoval, isFilterActive, ite
 import { addedThisWeek, boardSummary, kindOptions, linkCounts, liveLinkCount, moreFiltersLabel } from '../lib/knowledgeBoard'
 import type { RecordedBatch } from '../lib/knowledgeList'
 import { EMPTY_BATCH, NOTICE_MS, addRecorded, emptyKind, eventItemIds, flushRecorded, hiddenNewIds, isOwnEvent, itemsCapText, notesCapText, restoreReady, retireNoticeText } from '../lib/knowledgeList'
-import { inferredStatus, possiblePartialNote, visibleLinkCount } from '../lib/knowledgePossible'
+import { inferredCounts, inferredStatus, possiblePartialNote, visibleLinkCount } from '../lib/knowledgePossible'
 import { KNOWLEDGE_INFERRED_KEY, KNOWLEDGE_LIMIT_KEY, KNOWLEDGE_RETIRED_KEY, KNOWLEDGE_VIEW_KEY } from '../lib/knowledgePrefs'
 import { CONNECTED_LIMIT, limitNote, mostConnected, restrictGraph } from '../lib/knowledgeLimit'
 import { recordingNow, recordingText } from '../lib/knowledgeRecording'
@@ -248,6 +248,8 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
   )
   const items = useMemo(() => itemsOf(graph ?? emptyKnowledgeGraph(), notes ?? []), [graph, notes])
   const links = useMemo(() => linkCounts(graph ?? emptyKnowledgeGraph()), [graph])
+  /** Inferred links per item, for the list rows' "1 recorded · 1 inferred" (the details card lists both kinds). */
+  const inferredPerItem = useMemo(() => (graph && inferred ? inferredCounts(inferred.links, graph.nodes, graph.edges) : undefined), [graph, inferred])
   /** Real data only: runs of this project working now and the live items they recorded (nothing is shown with no working run). */
   const recording = useMemo(() => recordingText(recordingNow(items, summaries)), [items, summaries])
 
@@ -296,7 +298,16 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
   const shownCount = graphView ? shown.filter((i) => i.type === 'node').length : shown.length
   const countTotal = graphView ? nodeTotal : total
   const countText = countLine(shownCount, countTotal)
-  const summary = boardSummary({ shown: shownCount, total: countTotal, filtered: isFilterActive(filter) || shownCount !== countTotal, links: liveLinkCount(graph ?? emptyKnowledgeGraph()), week: addedThisWeek(items, now) })
+  // The graph draws items, not notes: its sentence says how many notes only the list shows (walk 5 M6).
+  const notesOnlyInList = graphView ? items.filter((i) => i.type === 'note' && (filter.showRetired || !i.note.retired)).length : 0
+  const summary = boardSummary({
+    shown: shownCount,
+    total: countTotal,
+    filtered: isFilterActive(filter) || shownCount !== countTotal,
+    links: liveLinkCount(graph ?? emptyKnowledgeGraph()),
+    week: addedThisWeek(items, now),
+    notesOnlyInList
+  })
   const empty = loaded ? emptyKind(total, shown.length, isFilterActive(filter), hasWorkRun) : null
   /** Graph view with nothing to draw but notes. */
   const onlyNotes = graphView && loaded && empty !== 'none' && empty !== 'none-runs' && empty !== 'retired' && nodeTotal === 0
@@ -705,6 +716,10 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
         )}
       </span>
       <span className="knowledge-chips" role="group" aria-label="Recorded by">
+        {/* The group's name, drawn: the group already carries it as its accessible name. */}
+        <span className="knowledge-chips-label" aria-hidden="true">
+          Recorded by
+        </span>
         {origins.map((o) => (
           <FilterChip key={o.value} selected={originValue === o.value} testId="knowledge-origin" data={{ origin: o.value }} onClick={() => pickOrigin(o.value)}>
             {o.label}
@@ -822,6 +837,7 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
             domId={listDomId}
             items={shown}
             links={links}
+            inferredLinks={inferredPerItem}
             now={now}
             selectedId={selectedId}
             onSelect={selectItem}

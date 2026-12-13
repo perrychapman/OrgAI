@@ -9,7 +9,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as zlib from 'node:zlib'
-import { APP_DIR, TMP, check, cleanup, createProject, deleteProject, finish, launch, makeFixtureRepo, projectTab, screenshot, setThemeAndWait, setWindowSize, settleMotion, sleep, t, errDetail } from './lib.mjs'
+import { APP_DIR, TMP, check, cleanup, createProject, deleteProject, finish, launch, log, makeFixtureRepo, projectTab, screenshot, setThemeAndWait, setWindowSize, settleMotion, sleep, t, errDetail } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const USE_SCRIPT = process.env.E2E_OUTPUTS_SCRIPT === '1'
@@ -521,8 +521,21 @@ async function filesLookChecks(label) {
   else check(box.vy > box.ly, `${label}: under 1100 px the viewer drops below the list`, JSON.stringify(box))
   check(box.handles === 0, `${label}: the Files page has no split handle and no rail`, JSON.stringify(box))
   // The header shows Edit and Ask the team to revise and Open together on a Markdown file (pages/Files.md section 5).
+  // Walk 5 M2: with the page scrolled to the top, a click on a row brings the viewer's heading into the window (stacked under the list at 1024).
+  await page.evaluate(() => {
+    const s = document.querySelector('.outputs-page')
+    if (s) s.scrollTop = 0
+  })
+  const headTopBefore = await page.evaluate(() => Math.round(document.querySelector('[data-testid=outputs-detail]')?.getBoundingClientRect().top ?? -1))
   await page.locator(`[data-testid=output-row][data-kind=markdown]`).click()
   await viewer.locator('[data-testid=output-md-rendered]').waitFor({ timeout: t(8000) })
+  await sleep(500)
+  const headBox = await page.evaluate(() => {
+    const h = (document.getElementById('output-detail-heading') ?? document.querySelector('[data-testid=outputs-detail]'))?.getBoundingClientRect()
+    return h ? { top: Math.round(h.top), bottom: Math.round(h.bottom), vh: innerHeight } : null
+  })
+  log(label + ': the Files viewer top before the click and the heading after (px from the window top)', headTopBefore, JSON.stringify(headBox))
+  check(!!headBox && headBox.top >= 0 && headBox.bottom <= headBox.vh && (headBox.top < headTopBefore || headTopBefore <= headBox.vh / 2), `${label}: after a click on a file row the viewer heading is inside the window (and brought up when the viewer sat in the lower half)`, JSON.stringify({ headBox, headTopBefore }))
   const head = await viewer.locator('[data-testid=output-detail-toolbar]').evaluate((bar) => ['output-edit', 'output-revise', 'output-detail-open', 'output-detail-expand', 'output-more'].map((id) => [id, !!bar.querySelector(`[data-testid=${id}]`)]))
   check(head.every(([, on]) => on), `${label}: the Markdown header shows Edit, Ask the team to revise, Open, Larger view and More`, JSON.stringify(head))
   await viewer.locator('[data-testid=output-more]').click()
