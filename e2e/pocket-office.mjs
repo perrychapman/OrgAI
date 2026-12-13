@@ -417,7 +417,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await setAppearance({ theme: 'dark' }, { scenePalette: 'neutral' })
   // Reload: the saved palette survives and the log is not replayed.
   await page.reload()
-  await page.locator('.sidebar').waitFor()
+  await page.locator('#sidebar').waitFor()
   await openProject(page, name)
   await projectTab(page, 'Live').click()
   const reloaded = await scene().waitFor({ timeout: 15_000 }).then(() => true, () => false)

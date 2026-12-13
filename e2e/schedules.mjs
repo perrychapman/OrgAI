@@ -468,7 +468,7 @@ try {
       await window.orgai.projects.save({ ...p, permissionMode: 'acceptEdits' })
     }, PROJECT)
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
     await openProject(page, PROJECT)
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')

@@ -73,51 +73,47 @@ html,
 /* ===== F6 REGION BRAND (brand lockup, moved from kit/frame.css) ===== */
 
 /* ===== F6 REGION B1 (sidebar, owned by the sidebar engineer) ===== */
-/* The sidebar is a glass panel over the ambient ground: --glass fill, --glass-blur, a --glass-line edge. */
-.sidebar {
+/*
+ * The sidebar (components/Sidebar.tsx): glass over the ambient ground, one flex column. The two project groups scroll on
+ * their own (.ui-side-groups) so the app nav and the account row stay in view. Names: ui- classes; state from ARIA
+ * ([aria-current], [aria-expanded]). At 1180 px or less (or by choice) data-collapsed="true" draws the 56 px rail.
+ */
+.ui-side {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  min-width: 0;
+  padding: var(--space-3) var(--space-2);
   background: var(--glass, var(--surface-1));
   -webkit-backdrop-filter: var(--glass-blur, none);
   backdrop-filter: var(--glass-blur, none);
   border-right: 1px solid var(--glass-line, var(--border-default));
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
+  color: var(--text-secondary);
 }
-.sidebar:focus {
+.ui-side:focus {
   outline: none;
 }
-
-.sidebar-section {
-  padding: var(--space-1) var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-}
-
-.sidebar-label {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-tertiary);
-  font-weight: var(--weight-semibold);
-  padding: var(--space-3) var(--space-4) var(--space-1);
+/* While a project row is dragged (lib/sidebarDrag.ts): no text selection, the whole sidebar shows the grab cursor. */
+.ui-side[data-dragging='true'],
+.ui-side[data-dragging='true'] * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 /* "Search or jump to  Ctrl K": a field-looking button that opens the command palette. */
-.sidebar-search {
-  padding: var(--space-1) var(--space-2);
-}
-.sidebar-search-btn {
+.ui-jump {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
   height: var(--control-md);
+  flex: none;
   padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--glass-line, var(--border-subtle));
   border-radius: var(--radius-md);
-  background: var(--field-bg);
+  background: transparent;
   color: var(--text-tertiary);
   font: inherit;
   font-size: var(--text-small);
@@ -127,90 +123,142 @@ html,
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.sidebar-search-btn:hover {
+.ui-jump:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
-.sidebar-search-btn:focus-visible {
+.ui-jump:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.sidebar-search-btn .nav-text {
-  /* .nav-text is a flex column elsewhere; text-overflow only works on a block, so the narrowest sidebar ends in an ellipsis. */
-  display: block;
-  white-space: nowrap;
+.ui-jump > svg {
+  flex: none;
+}
+.ui-jump-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.sidebar-search-kbd {
+.ui-kbd {
   flex: none;
-  padding: 0 var(--space-1h);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-family: inherit;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
   color: var(--text-tertiary);
 }
-.sidebar[data-collapsed='true'] .sidebar-search {
-  display: flex;
-  justify-content: center;
-  padding: var(--space-1) var(--space-1h);
-}
-.sidebar[data-collapsed='true'] .sidebar-search-btn {
-  justify-content: center;
-  padding: 0;
-}
 
-/* "Projects" heading with its + button. */
-.sidebar-heading {
+/* One group of rows: a label (optional), then the rows. */
+.ui-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 0;
+}
+.ui-nav-label {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding-right: var(--space-2);
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
 }
-.sidebar-heading-text {
+.ui-nav-label-text {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.sidebar[data-collapsed='true'] .sidebar-heading {
-  justify-content: center;
-  padding: var(--space-1) 0;
+.ui-nav-label .icon-btn {
+  margin-right: calc(-1 * var(--space-1));
 }
 
-.nav-item {
+/* A row: 32 px, icon or dot, name, count. The active place carries aria-current. */
+.ui-nav-item,
+.update-notice-open {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  width: 100%;
   min-height: var(--control-md);
   padding: 0 var(--space-2);
+  border: 0;
   border-radius: var(--radius-md);
-  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  cursor: pointer;
   text-align: left;
-  width: 100%;
+  white-space: nowrap;
+  cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.nav-item:hover {
-  background: var(--glass, var(--surface-2));
+.ui-nav-item > svg {
+  flex: none;
+}
+.ui-nav-item:hover,
+.update-notice-open:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-item.active {
-  background: var(--field-bg);
+.ui-nav-item[aria-current] {
+  background: color-mix(in oklab, var(--text-primary) 9%, transparent);
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
 }
+.ui-nav-item:focus-visible,
+.ui-account-btn:focus-visible,
+.needs-item:focus-visible,
+.ui-sub:focus-visible,
+.ui-nav-toggle:focus-visible,
+.ui-nav-client-header:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ui-nav-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-nav-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-nav-counts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+  color: var(--text-tertiary);
+}
+.ui-nav-kind {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
 /* The mark of Chat and the helpers; their status dot rides on its corner. */
-.nav-icon {
+.ui-nav-icon {
   position: relative;
   display: inline-flex;
   flex: none;
 }
-.nav-icon > .dot {
+.ui-nav-icon > .ui-dot {
   position: absolute;
   top: -3px;
   right: -3px;
@@ -218,115 +266,127 @@ html,
   height: 7px;
   box-shadow: 0 0 0 2px var(--surface-1);
 }
-/* Inbox: the row navigates, the bell beside it lists what waits. */
-.nav-split {
+/* A project row's dot leads, with the board's 4 px of air either side. */
+.ui-nav-project-btn > .ui-dot {
+  margin: 0 var(--space-1);
+}
+
+/* Inbox: the row navigates, the bell beside it lists what waits. One compact row: the only orange is the bell and count. */
+.ui-nav-split {
   display: flex;
   align-items: center;
   gap: var(--space-0h);
 }
-.nav-split > .nav-item:first-child {
+.ui-nav-split > .ui-nav-item:first-child {
   flex: 1;
   min-width: 0;
 }
-.nav-split .nav-item.needs-row {
+.ui-nav-split > .popover-wrap {
+  flex: none;
+}
+.ui-nav-split .ui-nav-item.needs-row {
   flex: none;
   width: var(--control-md);
   justify-content: center;
   padding: 0;
   color: var(--warning-text);
 }
-.nav-split .needs-count {
+.ui-nav-split .needs-count {
   align-self: center;
 }
-.nav-item:focus-visible,
-.account-row:focus-visible,
-.needs-item:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.nav-item .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-  flex: none;
-}
-/* A live run is cyan and pulses (--working); something that needs you is amber; the rest is quiet. */
-.nav-item .dot.is-running {
-  background: var(--working, var(--success));
-  box-shadow: var(--glow-working, var(--halo-dot-live));
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
-.nav-item .dot.warn {
-  background: var(--warning);
-  box-shadow: var(--halo-dot-warning);
-}
-.nav-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-.nav-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nav-kind {
-  display: inline-flex;
-  flex: none;
-  color: var(--text-tertiary);
-}
-.nav-counts {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ui-nav-rail-count {
   font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-tertiary);
-}
-/* One compact "Needs you · n" row: the only orange in the sidebar is its icon and count. */
-.nav-item.needs-row {
-  color: var(--text-primary);
-}
-.nav-item.needs-row > .needs-bell {
   color: var(--warning-text);
 }
-.nav-rail-count {
-  display: none;
-}
 
-.sidebar-projects {
-  flex: 1;
+/* The two project groups: their own scroller, only down (a wide row is clipped and ellipsised, never a sideways bar). */
+.ui-side-groups {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
   min-height: 0;
-  /* Only down: a row that is wider than the list is clipped and ellipsised, never a sideways scrollbar (the rail showed one). */
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: thin;
 }
-.sidebar-empty {
-  padding: var(--space-1h) var(--space-3);
-  color: var(--text-faint);
+.ui-nav-rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
 }
-/* A project row: disclosure chevron, the row button, then (when expanded) its open runs. */
-.nav-row {
+.ui-nav-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-0h);
+  padding: 0 var(--space-2);
+}
+.ui-nav-empty-text {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+}
+.ui-nav-divider {
+  flex: none;
+  width: var(--space-5);
+  margin: var(--space-1) auto;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* A project: its row, then its open sessions. The wrapper is what drag moves (motion.css .motion-reorder-item). */
+.ui-nav-project {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+}
+.ui-nav-row {
   display: flex;
   align-items: center;
   gap: var(--space-0h);
 }
-.nav-row .nav-item {
+.ui-nav-row .ui-nav-item {
   flex: 1;
   min-width: 0;
 }
-/* The open-runs disclosure trails the row (the dot leads, like the board). */
-.nav-chevron {
+/* Decorative grip: shows on hover; the keyboard way is Alt+Up and Alt+Down. */
+.ui-grip {
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 6px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: radial-gradient(circle, currentColor 1px, transparent 1.3px) 0 0 / 3px 4px;
+  color: var(--text-tertiary);
+  visibility: hidden;
+  cursor: grab;
+  pointer-events: none;
+}
+.ui-nav-project-btn:hover > .ui-grip,
+.ui-nav-project[data-dragging='true'] .ui-grip {
+  visibility: visible;
+}
+/* The drop line: 2 px, where the dragged row lands (motion.css .motion-reorder-line scales it in). */
+.ui-dropline {
+  position: absolute;
+  left: var(--space-1h);
+  right: var(--space-1h);
+  top: 0;
+  margin-top: -1px;
+  z-index: 3;
+  pointer-events: none;
+}
+/* The open-sessions disclosure trails the row. */
+.ui-nav-toggle {
+  display: inline-grid;
   flex: none;
-  /* 24 px wide, the minimum pointer target (it was 20). */
+  place-items: center;
   width: max(var(--space-6), 24px);
   height: var(--control-sm);
-}
-.nav-chevron {
-  display: inline-grid;
-  place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -334,59 +394,68 @@ html,
   color: var(--text-tertiary);
   cursor: pointer;
 }
-.nav-chevron:hover {
-  background: var(--surface-2);
+.ui-nav-toggle:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-chevron:focus-visible,
-.nav-run:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: calc(-1 * var(--space-0h));
-}
-.nav-runs {
-  list-style: none;
-  margin: 0 0 var(--space-1) var(--space-6);
-  padding: 0;
+
+/* Sessions: one quiet line under their project, R15 · Run name. Not drawn in the rail. */
+.ui-subs {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0h);
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  list-style: none;
 }
-.nav-run {
+.ui-sub {
   display: flex;
   align-items: center;
   gap: var(--space-1h);
-  width: 100%;
+  width: calc(100% - 14px);
   min-width: 0;
-  min-height: var(--control-sm);
-  padding: 0 var(--space-2);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  min-height: 26px;
+  margin-left: 14px;
+  padding: 0 var(--space-2) 0 10px;
+  border: 0;
+  border-left: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font: inherit;
   font-size: var(--text-small);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.nav-run:hover {
-  background: var(--surface-2);
+.ui-sub:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-run.active {
-  background: var(--surface-3);
+.ui-sub[aria-current] {
+  background: color-mix(in oklab, var(--text-primary) 7%, transparent);
   color: var(--text-primary);
+  font-weight: var(--weight-semibold);
 }
-.nav-run-title {
+.ui-sub .run-dot {
+  margin: 0 var(--space-0h);
+}
+.ui-sub-tag {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.ui-sub-title {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Needs-you popover list. */
+/* Needs-you popover list (not on the board: kept as it was). */
 .needs-popover {
   width: min(22rem, calc(100vw - 16px));
 }
@@ -433,27 +502,41 @@ html,
   line-height: var(--text-caption-lh);
   color: var(--text-secondary);
 }
+.ui-nav-item.needs-row > .needs-bell {
+  color: var(--warning-text);
+}
 
-/* Footer nav (Usage, Schedules, Settings) then the plan-limit row: caption and figures over a thin bar. */
-.sidebar-foot-nav {
-  margin-top: auto;
-}
-.update-notice-slot ~ .sidebar-foot-nav {
-  margin-top: 0;
-}
-.sidebar-footer {
+/* The "+" menu of the rail (one button for both kinds). */
+.ui-nav-add-items {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 180px;
+  padding: var(--space-1);
+}
+.ui-nav-add-items .btn {
+  justify-content: flex-start;
+}
+
+/* App nav (Usage, Schedules, Settings), then the account row. */
+.ui-side-foot {
+  flex: none;
+}
+.ui-account {
+  container: sidebar-footer / inline-size;
+  display: flex;
+  flex: none;
   align-items: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  border-top: 1px solid var(--border-subtle);
+  padding: var(--space-2) var(--space-1) 0;
+  border-top: 1px solid var(--glass-line, var(--border-subtle));
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-.sidebar-footer .popover-wrap {
+.ui-account .popover-wrap {
   flex: 1;
   min-width: 0;
 }
-.account-row {
+.ui-account-btn {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -463,7 +546,7 @@ html,
   min-width: 0;
   min-height: var(--control-lg);
   padding: var(--space-1h) var(--space-2);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
@@ -475,17 +558,17 @@ html,
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.account-row:hover {
-  background: var(--glass, var(--surface-2));
+.ui-account-btn:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.account-top {
+.ui-account-top {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
-.account-caption {
+.ui-account-caption {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -495,27 +578,11 @@ html,
   font-size: var(--text-caption);
 }
 /* The thin bar spans the row (usage.css gives it a 4 px height and a gradient fill). */
-.account-row > .usage-mini {
+.ui-account-btn > .usage-mini {
   flex: none;
   width: 100%;
   max-width: none;
   min-width: 0;
-}
-.account-row .dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.account-row .dot.ok {
-  background: var(--success);
-}
-.account-row .dot.warn {
-  background: var(--warning);
-}
-.account-row .dot.danger {
-  background: var(--danger);
 }
 .account-label {
   min-width: 0;
@@ -523,18 +590,6 @@ html,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.account-pct {
-  flex: none;
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.account-pct + .usage-mini {
-  flex: 0 0 var(--space-6);
-  min-width: 0;
-}
-/* Account popover. */
 .account-popover {
   width: min(20rem, calc(100vw - 16px));
 }
@@ -554,40 +609,44 @@ html,
   line-height: var(--text-caption-lh);
 }
 
-/* ---------- Rail (56 px): mark, icons, initials chips ---------- */
-.sidebar[data-collapsed='true'] .sidebar-section {
-  align-items: center;
-  padding: var(--space-1) var(--space-1h);
+/* Update notice (components/updates/UpdateNotice.tsx): its row looks like a nav item; the slot sits above the app nav. */
+.ui-side .update-notice-open {
+  color: var(--accent-text);
 }
-.sidebar[data-collapsed='true'] .nav-item {
+
+/* ---------- Rail (56 px): icons, initials marks, no labels, counts, kbd hint or sessions ---------- */
+.ui-side[data-collapsed='true'] {
+  padding-inline: var(--space-1h);
+}
+.ui-side[data-collapsed='true'] .ui-nav-item {
   justify-content: center;
   padding: 0;
-  width: 100%;
 }
-.sidebar[data-collapsed='true'] .nav-item.needs-row {
+.ui-side[data-collapsed='true'] .ui-jump {
+  justify-content: center;
+  padding: 0;
+}
+.ui-side[data-collapsed='true'] .ui-nav-item.needs-row {
   gap: var(--space-1);
 }
-.sidebar[data-collapsed='true'] .nav-rail-count {
-  display: inline;
-  font-size: var(--text-caption);
-  color: var(--warning-text);
-}
-.sidebar[data-collapsed='true'] .nav-row {
-  width: 100%;
-}
-.sidebar[data-collapsed='true'] .nav-split {
+.ui-side[data-collapsed='true'] .ui-nav-split {
   flex-direction: column;
   width: 100%;
 }
-.sidebar[data-collapsed='true'] .nav-split .nav-item.needs-row {
+.ui-side[data-collapsed='true'] .ui-nav-split .ui-nav-item.needs-row {
   width: 100%;
 }
-/* The bell button lives in the Popover's wrapper; the wrapper is the one that must fill the rail, else the button is 16 px wide. */
-.sidebar[data-collapsed='true'] .nav-split > .popover-wrap {
-  width: 100%;
+/* The bell button lives in the Popover's wrapper; the wrapper is the one that must fill the rail. */
+.ui-side[data-collapsed='true'] .ui-nav-split > .popover-wrap {
   display: flex;
+  width: 100%;
 }
-.nav-initials {
+.ui-nav-rail-add {
+  display: flex;
+  flex: none;
+  justify-content: center;
+}
+.ui-nav-initials {
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -599,34 +658,30 @@ html,
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
 }
-.nav-initials .dot {
+.ui-nav-initials > .ui-dot {
   position: absolute;
   top: -2px;
   right: -2px;
   box-shadow: 0 0 0 2px var(--surface-1);
 }
-.sidebar[data-collapsed='true'] .nav-item.active .nav-initials {
+.ui-side[data-collapsed='true'] .ui-nav-item[aria-current] .ui-nav-initials {
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
-.sidebar[data-collapsed='true'] .sidebar-footer {
-  flex-direction: column;
-  height: auto;
-  padding: var(--space-2) var(--space-1h);
-  gap: var(--space-1);
+.ui-side[data-collapsed='true'] .ui-account {
+  padding: var(--space-2) 0 0;
 }
-.sidebar[data-collapsed='true'] .sidebar-footer .popover-wrap {
+.ui-side[data-collapsed='true'] .ui-account .popover-wrap {
   flex: none;
   width: 100%;
 }
-.sidebar[data-collapsed='true'] .account-row {
+.ui-side[data-collapsed='true'] .ui-account-btn {
   align-items: center;
-  justify-content: center;
   padding: 0;
 }
-.sidebar[data-collapsed='true'] .account-top {
+.ui-side[data-collapsed='true'] .ui-account-top {
   justify-content: center;
 }
-.sidebar[data-collapsed='true'] :is(.account-label, .account-caption) {
+.ui-side[data-collapsed='true'] :is(.account-label, .ui-account-caption) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -634,55 +689,16 @@ html,
   overflow: hidden;
   clip-path: inset(50%);
 }
-
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-2);
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  white-space: nowrap;
+.ui-side[data-collapsed='true'] .update-notice-slot {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--space-1);
 }
-.pill .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
+.ui-side[data-collapsed='true'] .update-notice-slot:not(:has(.icon-btn)) {
+  padding: 0;
 }
-.pill.ok .dot {
-  background: var(--success);
-}
-.pill.warn .dot {
-  background: var(--warning);
-}
-.pill.danger .dot {
-  background: var(--danger);
-}
-.pill.is-running .dot {
-  background: var(--success);
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
-.pill.idle .dot {
-  background: var(--info);
-}
-.pill.paused .dot {
-  background: var(--warning);
-}
-@media (prefers-reduced-motion: reduce) {
-  .pill.live .dot,
-  .pill.is-running .dot,
-  .nav-item .dot.is-running {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='on'] .pill.live .dot,
-:root[data-reduce-motion='on'] .pill.is-running .dot,
-:root[data-reduce-motion='on'] .nav-item .dot.is-running {
-  animation: none;
+.ui-side[data-collapsed='true'] .update-notice-slot .icon-btn {
+  color: var(--accent-text);
 }
 /* ===== END F6 REGION B1 ===== */
 
@@ -938,8 +954,13 @@ html,
 /* ===== END F6 REGION C1 ===== */
 
 /* ===== F6 REGION B2 (sidebar client groups, owned by the sidebar engineer) ===== */
-/* Engagement client: sidebar group headers and the topbar client text. */
-.nav-client-header {
+/* Client sub-groups inside Engagements (two or more clients): a collapsible header, then the rows. */
+.ui-nav-client {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-nav-client-header {
   all: unset;
   box-sizing: border-box;
   display: flex;
@@ -947,7 +968,7 @@ html,
   gap: var(--space-1);
   width: 100%;
   min-height: var(--control-sm);
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   cursor: pointer;
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
@@ -955,50 +976,38 @@ html,
   color: var(--text-tertiary);
   border-radius: var(--radius-sm);
 }
-.nav-client-header:hover {
-  background: var(--surface-2);
+.ui-nav-client-header:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-client-header:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.nav-client-header > svg {
+.ui-nav-client-header > svg {
   flex: none;
 }
 /* One chevron that turns (Down open, Right closed); the rows stay mounted inside .motion-collapse. */
-.nav-client-header > svg:first-child {
+.ui-nav-client-header > svg:first-child {
   transition: rotate var(--dur-fast) var(--ease-out);
 }
-.nav-client-header[aria-expanded='false'] > svg:first-child {
+.ui-nav-client-header[aria-expanded='false'] > svg:first-child {
   rotate: -90deg;
 }
-.nav-client-count {
+.ui-nav-client-count {
   flex: none;
   white-space: pre;
 }
-.nav-client-fill {
+.ui-nav-client-fill {
   flex: 1;
 }
-.nav-client-name {
+.ui-nav-client-name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nav-client-label {
-  padding: var(--space-1) var(--space-3) 0;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
-}
-.nav-client-divider {
-  width: var(--space-5);
-  margin: var(--space-1) auto;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
+/* In the rail the clients are told apart by a thin divider only (no labels). */
+.ui-nav-client-rail {
+  display: flex;
+  flex-direction: column;
 }
 /* ===== END F6 REGION B2 ===== */
 

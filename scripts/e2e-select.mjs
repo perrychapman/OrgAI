@@ -120,6 +120,7 @@ export const RULES = [
   { match: [`${C}dashboard/SecretNotices.tsx`], scripts: ['secrets-notices'], why: 'secure storage notices' },
   { match: [`${C}dashboard/RepoStartPanel.tsx`, `${L}repoStart.ts`, `${L}repoCloneSession.ts`], scripts: ['clone-start'], why: 'From GitHub start' },
   { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
+  { match: [`${C}Sidebar.tsx`, `${L}sidebarOrder*.ts`, `${L}sidebarDrag*.ts`, `${L}clientGroups*.ts`], scripts: ['sidebar-order', 'engagement', 'context-menus', 'runs', 'assistants'], why: 'sidebar (F6): project groups, drag and keyboard reorder, client groups, session rows, project and run menus' },
   { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
   { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
   { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`, `${S}banners.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },

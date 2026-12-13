@@ -162,7 +162,7 @@ try {
           await sm().selectOption(smWant)
           await sleep(600)
           await page.reload()
-          await page.waitForSelector('.nav-item', { timeout: 15_000 })
+          await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
           await openAppSettings(page)
           await page.getByRole('tab', { name: 'General', exact: true }).click()
           await page.locator('[data-testid=new-projects-section]').waitFor({ timeout: 10_000 })
@@ -200,7 +200,7 @@ try {
           // The toggle event that stores the state is queued by the browser; wait for the stored value before reloading.
           await page.waitForFunction((k) => localStorage.getItem(k) === '1', `orgai.settingsAdvanced.${pane}`, { timeout: 5_000 }).catch(() => {})
           await page.reload()
-          await page.waitForSelector('.nav-item', { timeout: 15_000 })
+          await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
           await openAppSettings(page)
           await page.getByRole('tab', { name: pane === 'app-general' ? 'General' : 'AI providers', exact: true }).click()
           await page.locator(`[data-testid=settings-advanced][data-pane=${pane}]`).waitFor({ timeout: 10_000 })
@@ -621,7 +621,7 @@ try {
   await page.evaluate(({ p }) => window.orgai.projects.remapModels({ projectId: p, connection: 'anthropic' }), { p: pid })
   await page.evaluate(() => window.orgai.connections.list())
   await page.reload()
-  await page.waitForSelector('.nav-item', { timeout: 15_000 })
+  await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await pickProxy('Mock gateway')
@@ -635,7 +635,7 @@ try {
   // A legacy LiteLLM record defaults reporting on; editing it retains its identity and key.
   const legacyId = await page.evaluate(async () => (await window.orgai.connections.createProxy({ name: 'Legacy gateway', kind: 'litellm', anthropicBaseUrl: 'https://mock-proxy.example.com', apiKey: 'good-key' })).connection.id)
   await page.reload()
-  await page.waitForSelector('.nav-item', { timeout: 15000 })
+  await page.waitForSelector('.ui-nav-item', { timeout: 15000 })
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   const legacyCard = proxyCard('Legacy gateway')
@@ -655,7 +655,7 @@ try {
   }
   await page.evaluate(() => window.orgai.connections.list())
   await page.reload()
-  await page.waitForSelector('.nav-item', { timeout: 15_000 })
+  await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
   for (const [w, h] of sizes) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(300)
@@ -692,7 +692,7 @@ try {
     const savedAppearance = (await page.evaluate(() => window.orgai.settings.get())).appearance
     check(savedAppearance.glass === false && savedAppearance.textSize === 'large' && savedAppearance.density === 'compact' && savedAppearance.sidebarActivityDots === false, 'Appearance choices are saved by main', JSON.stringify(savedAppearance))
     await page.reload()
-    await page.waitForSelector('.nav-item', { timeout: 15_000 })
+    await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
     await sleep(800)
     a = await attrs()
     check(a.glass === 'off' && a.textSize === 'large' && a.density === 'compact' && a.activityDots === 'off', 'Appearance choices survive a reload', JSON.stringify(a))
@@ -777,7 +777,7 @@ try {
     for (let i = 0; i < 16; i++) await window.orgai.connections.createProxy({ name: `Bulk ${i}`, anthropicBaseUrl: 'https://mock-proxy.example.com' }).catch(() => null)
   })
   await page.reload()
-  await page.waitForSelector('.nav-item', { timeout: 15_000 })
+  await page.waitForSelector('.ui-nav-item', { timeout: 15_000 })
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await addBtn.waitFor({ timeout: 10_000 })

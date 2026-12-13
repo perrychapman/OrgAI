@@ -24,7 +24,7 @@ const setTheme = async (theme) => {
   }, theme)
   await sleep(600)
 }
-const sidebarWidth = () => page.evaluate(() => Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0))
+const sidebarWidth = () => page.evaluate(() => Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0))
 const row = (id) => page.locator(`[data-testid=nav-assistant][data-id=${id}]`)
 const visible = async (sel) => (await page.locator(sel).count()) > 0 && (await page.locator(sel).first().isVisible())
 /** State of a switch whatever its markup (input, button role=switch, or a wrapper holding one). */
@@ -299,7 +299,7 @@ try {
   check(!!proxyId, 'a mock proxy was created and connected through IPC', String(proxyId))
   try {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(30_000) })
     for (const [w, h] of [[1024, 640], [1600, 1000]]) {
       await setSize(w, h)
       for (const theme of ['dark', 'light']) {

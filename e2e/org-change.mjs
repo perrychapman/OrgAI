@@ -61,7 +61,7 @@ async function startChecks(tag, full) {
   const card = page.locator('.frame-tray .decision-card').first()
   await card.waitFor({ timeout: 25_000 }).catch(() => {})
   check((await card.count()) === 1, `the Architect's card shows in the Live tray at ${tag}`)
-  const chrome = await page.locator('.sidebar, .run-tabs-notice, .run-tablist, [data-testid=dashboard]').allInnerTexts()
+  const chrome = await page.locator('#sidebar, .run-tabs-notice, .run-tablist, [data-testid=dashboard]').allInnerTexts()
   check(!chrome.some((t) => /\bR\?/.test(t)), `no "R?" in the sidebar or run strip at ${tag}`)
   if (!full) return
   await shot(`live-${tag}`)
@@ -76,22 +76,22 @@ async function fullFlow(w, h, theme) {
   const runId = await selectedTab().evaluate((el) => el.closest('.run-tab-wrap')?.getAttribute('data-run'))
 
   // Sidebar row (full sidebar only).
-  const row = page.locator(`.sidebar [data-testid=nav-run][data-kind=org-change]`)
+  const row = page.locator(`#sidebar [data-testid=nav-run][data-kind=org-change]`)
   if (wide) {
     await row.first().waitFor({ timeout: 10_000 }).catch(() => {})
     check((await row.count()) >= 1, `the sidebar lists the org change session at ${tag}`)
-    check((await row.first().locator('.nav-run-title').innerText()).includes(TITLE), 'the sidebar row carries the display title')
+    check((await row.first().locator('.ui-sub-title').innerText()).includes(TITLE), 'the sidebar row carries the display title')
     check((await row.first().locator('[data-testid=nav-run-kind-mark]').count()) === 1, 'the sidebar row has the kind mark')
   } else {
-    check((await page.locator('.sidebar [data-testid=nav-run]').count()) === 0, `the rail shows no run list at ${tag}`)
+    check((await page.locator('#sidebar [data-testid=nav-run]').count()) === 0, `the rail shows no run list at ${tag}`)
   }
 
   // Dashboard: rows carry the title and never "R?".
   // Home (data-testid nav-home) after the shell overhaul; the old Dashboard / Projects entry before it.
   await page
     .locator('[data-testid=nav-home]')
-    .or(page.locator('.sidebar .nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
-    .or(page.locator('.sidebar [aria-label="Home"], .sidebar [aria-label="Dashboard"]'))
+    .or(page.locator('#sidebar .ui-nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
+    .or(page.locator('#sidebar [aria-label="Home"], #sidebar [aria-label="Dashboard"]'))
     .first()
     .click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: 10_000 })
@@ -204,7 +204,7 @@ try {
   await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 25_000 })
   const cutTitle = 'Org chart: add a qa lead'
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'org-change-relaunch' }))
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await page.locator('[data-testid=tab-live]').click()
   const cut = page.locator('.run-tablist [role="tab"]', { hasText: /Org chart: add a qa lead/i }).first()

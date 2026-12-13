@@ -314,7 +314,7 @@ try {
   check(saved.length === 1 && path.resolve(saved[0]) === path.resolve(extra), 'the typed folder is saved to the project', JSON.stringify(saved))
   check(/1 folder you allowed/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary counts the added folder')
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openPermissionsPane()
   await openAllowed()
@@ -465,7 +465,7 @@ try {
     }, kind)
   const reloadToSettings = async () => {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
   }
   const originalAuth = await page.evaluate(async () => (await window.orgai.connections.list()).find((c) => c.connection.id === 'anthropic').connection.auth)
