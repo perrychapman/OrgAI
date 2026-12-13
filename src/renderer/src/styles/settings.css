@@ -1122,8 +1122,7 @@ ul.settings-plain-ul {
 }
 /* Forced colours: the chosen card keeps a visible outline (the tint and border colour are dropped). */
 @media (forced-colors: active) {
-  .perm-card.is-on,
-  .appearance-mode.is-on {
+  .perm-card.is-on {
     outline: 3px solid Highlight;
     outline-offset: 1px;
   }

@@ -475,17 +475,17 @@ export default function ConnectorDialog({
           </p>
         )}
         {form && auth.kind === 'oauthClient' && !haveClient && (
-          <button
-            type="button"
-            className="link-btn connector-have"
-            data-testid="connector-have-client"
+          <Button
+            variant="link"
+            className="connector-have"
+            testId="connector-have-client"
             onClick={() => {
               setHaveClient(true)
               document.getElementById(`${ids}-cid`)?.focus()
             }}
           >
             I already have a client ID
-          </button>
+          </Button>
         )}
         {/* One slot at the top, in this order: the code step while a sign-in waits, the failure and its way out when one
             ended (so neither is below the access list at 1024x640), and, once connected, who is signed in and with what

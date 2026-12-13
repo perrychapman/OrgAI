@@ -148,7 +148,7 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
           control={<SegmentedControl label="Motion" value={appearance.reduceMotion} options={MOTION_OPTIONS} onChange={(reduceMotion) => onChange({ reduceMotion })} />}
         />
         <SettingRow
-          id="appearance-preview-row"
+          id="appearance-sample-row"
           title="Preview"
           description="Drawn with the colours above."
           control={
