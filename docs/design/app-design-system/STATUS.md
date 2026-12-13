@@ -59,9 +59,9 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | P10 Team | F2, F6 | not started | #96 | | |
 | P11 New run and New project | F6, F7 | not started | #97 | | |
 | P12 Run view | F3, F4, F6, F7, P3, A2, A9 to A12. Its last deletions wait for P4, P8, P9 and P10 | not started | #98 | | |
-| P13 App settings | F8 | not started | #99 | | |
-| P14 AI providers | F8 | in progress | #100 | | Built and gated; pushed at `22375d17`, CI pending |
-| P15 Project settings | F8, A8 | not started | #101 | | |
+| P13 App settings | F8 | in progress | #99 | | Built, reviewed and gated with P14 and P15; pushed at `cdd5b5b3`, CI pending |
+| P14 AI providers | F8 | landed | #100 | `22375d17` | CI run 49068240422 green on `9cc68ea2`. A tile per provider with a pop-up each; [impl/P14.md](impl/P14.md). Reviewer: no Critical or High (last Medium fix not re-reviewed). Not walked yet. Open: Costs card not built (lives in the App settings view); the old proxy key "Clear" route is gone (owner to confirm); timed test steps seen only in unit tests |
+| P15 Project settings | F8, A8 | landed | #101 | `665fc9d3` | CI run 49069730713 green. Six panes on the shared cards, monthly meter, switches always shown; [impl/P15.md](impl/P15.md). Security review not blocked. "Warn me at" moved to App settings at `cdd5b5b3`. Not walked yet. Open: atlas entries for moved controls (listed in the note); only "Skip all checks" confirms a wider mode (owner question 9) |
 
 ## Wave 2: close-out
 
