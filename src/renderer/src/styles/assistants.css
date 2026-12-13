@@ -188,6 +188,9 @@
   background: var(--tile);
   min-width: 0;
 }
+.chat-options-panel[hidden] {
+  display: none;
+}
 .chat-folder {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -277,6 +280,7 @@
   margin-left: calc(-1 * var(--space-2));
 }
 .chat-title {
+  margin: 0;
   min-width: 0;
   max-width: 40ch;
   overflow: hidden;

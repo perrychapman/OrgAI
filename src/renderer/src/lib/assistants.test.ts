@@ -101,6 +101,7 @@ describe('assistants', () => {
     expect(chatSummaryLine({ scratch: true, team: 'single' })).toBe('Scratch area. One assistant. Counts toward your usage.')
     const line = chatSummaryLine({ scratch: false, folderName: 'api', team: 'default', mock: true })
     expect(line).toBe('Works in api. The app’s default team. Mock run, no tokens.')
+    expect(chatSummaryLine({ scratch: true, team: 'single', allowEdits: true })).toBe('Scratch area. One assistant. Can make changes, each asks first. Counts toward your usage.')
   })
   it('names the new-session button', () => {
     expect(newSessionLabel('quick')).toBe('New chat')

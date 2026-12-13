@@ -60,7 +60,6 @@ export default function AssistantHome({ id, fresh }: { id: VirtualProjectId; fre
                 tone={fresh === row.runId ? 'new' : undefined}
                 className={fresh === row.runId ? 'chat-recent-new' : undefined}
                 testId="assistant-recent-row"
-                label={`${row.title}, ${row.word}, ${row.meta}`}
                 onClick={() => void openRun(row.runId).then(() => focusComposer())}
                 end={
                   <>

@@ -73,7 +73,8 @@ export default function ChatStartOptions({ value, onChange, extra }: { value: Ch
   const folder = typed && !blocked ? typed : null
   const scratch = folder === null
   const existing = current?.existingProjectId ? { id: current.existingProjectId, name: current.existingProjectName ?? folderName(typed) } : null
-  const forced = !!typed || !!blocked || !!pickError
+  // Held open while a choice that changes the run is set (a folder, an error, edits allowed), so it is never hidden at Send.
+  const forced = !!typed || !!blocked || !!pickError || value.allowEdits
   const open = userOpen || forced
 
   const browse = async (): Promise<void> => {
@@ -95,7 +96,7 @@ export default function ChatStartOptions({ value, onChange, extra }: { value: Ch
     <div className="chat-options" data-testid="chat-options">
       <div className="chat-options-line">
         <p className="chat-summary" data-testid="chat-summary">
-          {chatSummaryLine({ scratch, folderName: folder ? folderName(folder) : undefined, team: value.team, mock })}
+          {chatSummaryLine({ scratch, folderName: folder ? folderName(folder) : undefined, team: value.team, allowEdits: value.allowEdits, mock })}
         </p>
         <button
           type="button"
@@ -111,11 +112,14 @@ export default function ChatStartOptions({ value, onChange, extra }: { value: Ch
           }}
         >
           Folder, team and changes
+          {forced && <span className="sr-only"> (kept open while a folder or changes are chosen)</span>}
         </button>
         {extra}
       </div>
-      {open && (
-        <div className="chat-options-panel" id={panelId}>
+      {/* Always in the DOM (hidden when closed) so aria-controls names a real element. */}
+      <div className="chat-options-panel" id={panelId} hidden={!open}>
+        {open && (
+          <>
           <div className="chat-folder" data-testid="chat-folder">
             <label className="chat-folder-label" htmlFor={folderId}>
               Work in a folder
@@ -180,8 +184,9 @@ export default function ChatStartOptions({ value, onChange, extra }: { value: Ch
             </div>
             <Switch checked={value.allowEdits} onChange={(on) => set({ allowEdits: on })} label={CHAT_CHANGES_SWITCH} describedBy={editsHint} testId="chat-allow-edits" />
           </div>
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   )
 }

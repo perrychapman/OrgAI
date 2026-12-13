@@ -132,7 +132,9 @@ export default function AssistantStartBox({ id, project }: { id: VirtualProjectI
   const choicesToSend = (): ReturnType<typeof startChoicesToSend> =>
     startChoicesToSend(
       { ...EMPTY_RUN_SETTINGS, model: pickedModel ? { model: pickedModel.model, connection: pickedModel.connection } : null, effort: pickedEffort, permissionMode: chat ? pickedMode : null },
-      { model: defaultModel, effort: undefined, permissionMode: CHAT_BASELINE },
+      // An explicit model pick is always sent (Reviewer M4): the renderer's idea of the default may differ from what main
+      // resolves, and a dropped pick would run another model. Main validates the pick (catalog, price under a cap).
+      { model: pickedModel ? null : defaultModel, effort: undefined, permissionMode: CHAT_BASELINE },
       adapter
     )
 

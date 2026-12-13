@@ -37,7 +37,13 @@ export default function ChatView({ project }: { project: Project }): ReactElemen
   const openTodos = useOpenTodoCount(todoScope) ?? 0
   // The session the user just left with "‹ Chats": its row arrives washed at the top of the list.
   const [fresh, setFresh] = useState<string | null>(null)
-  const chainKey = runId ? chainKeyOf(summaries, runId) : null
+  // A successor run (a continue, a provider handoff) can be shown a moment before its summary joins the chain: keep the last
+  // known chain's key until then, so the conversation does not remount twice (Reviewer M3).
+  const lastChain = useRef<{ runId: string; key: string } | null>(null)
+  const known = !!runId && summaries.some((s) => s.id === runId)
+  const chainKey = !runId ? null : known || !lastChain.current ? chainKeyOf(summaries, runId) : lastChain.current.key
+  if (!runId) lastChain.current = null
+  else if (chainKey && known) lastChain.current = { runId, key: chainKey }
 
   useEffect(() => {
     if (!hasWorkspace) void ensureWorkspace()

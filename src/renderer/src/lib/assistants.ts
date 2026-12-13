@@ -88,6 +88,8 @@ export interface ChatSummaryInput {
   scratch: boolean
   folderName?: string
   team: QuickRunTeam
+  /** "Let it make changes": said whenever it is on, so the choice is never hidden at Send (Reviewer M1). */
+  allowEdits?: boolean
   mock?: boolean
 }
 
@@ -98,7 +100,8 @@ export interface ChatSummaryInput {
 export function chatSummaryLine(i: ChatSummaryInput): string {
   const where = i.scratch || !i.folderName ? 'Scratch area' : `Works in ${showHidden(i.folderName)}`
   const who = i.team === 'default' ? 'The app’s default team' : 'One assistant'
-  return [where, who, i.mock ? 'Mock run, no tokens' : 'Counts toward your usage'].map((s) => `${s}.`).join(' ')
+  const edits = i.allowEdits ? ['Can make changes, each asks first'] : []
+  return [where, who, ...edits, i.mock ? 'Mock run, no tokens' : 'Counts toward your usage'].map((s) => `${s}.`).join(' ')
 }
 
 /** Button label of the ended-run replacement: "New chat" for Chat, else "New session". */

@@ -207,7 +207,9 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
   // takes it after the key-up, and only when focus is still on the opener or the region (never out of a text field).
   const cancelLateFocus = useRef<(() => void) | null>(null)
   useEffect(() => () => cancelLateFocus.current?.(), [])
-  const focusDecision = useCallback((): void => {
+  // `explicit`: the user asked for it (Ctrl+. / Alt+D, the menu's Go to decision), so it may leave the box; the automatic
+  // jump (a Needs you request) never takes focus from a field the user is typing in (Reviewer M2).
+  const focusDecision = useCallback((explicit = false): void => {
     const region = decisionsRef.current
     if (!region) return
     cancelLateFocus.current?.()
@@ -220,7 +222,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
       target.scrollIntoView?.({ block: 'nearest' })
     }
     if (!keysAreHeld()) {
-      if (typingElsewhere(region)) return
+      if (!explicit && typingElsewhere(region)) return
       take()
       return
     }
@@ -252,13 +254,13 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
       const jump = (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key === '.') || (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'd')
       if (!jump || e.repeat) return
       e.preventDefault()
-      if (hasDecisionRef.current) focusDecision()
+      if (hasDecisionRef.current) focusDecision(true)
       else say('No decision is waiting on this run.')
     }
     window.addEventListener('keydown', onKey)
     const off = registerMenuHandler('go-to-decision', () => {
       if (!hasDecisionRef.current) return 'No decision is waiting on this run.'
-      focusDecision()
+      focusDecision(true)
     })
     return () => {
       window.removeEventListener('keydown', onKey)
@@ -343,13 +345,13 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
   return (
     <div className="chat-col chat-thread-col" data-testid="chat-thread" data-run={runId} data-chain={chainKeyOf(summaries, runId)}>
       <header className="chat-head">
-        <button type="button" className="btn ghost sm chat-back" data-testid="assistant-back" onClick={() => onBack(runId)}>
+        <button type="button" className={buttonClass('ghost', 'sm', 'chat-back')} data-testid="assistant-back" onClick={() => onBack(runId)}>
           <Icon icon={ChevronLeft} size="sm" />
           {copy.backLabel}
         </button>
-        <b className="chat-title" title={displayRunName(first)}>
+        <h2 className="chat-title" title={displayRunName(first)}>
           {displayRunName(first)}
-        </b>
+        </h2>
         <Status state={state.state} testId="chat-status">
           {state.word}
         </Status>
@@ -422,7 +424,8 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
       </div>
 
       <ProposalNextNote runId={summary.id} />
-      <section className="chat-decisions" ref={decisionsRef} tabIndex={-1} aria-label="Decisions" data-testid="chat-decisions">
+      {/* Named (a region) only while it holds a decision, so an empty landmark is never announced. */}
+      <section className="chat-decisions" ref={decisionsRef} tabIndex={-1} aria-label={hasDecision ? 'Decisions' : undefined} data-testid="chat-decisions">
         <RunHoldCard runId={runId} canContinue={canContinue} sessionOpen={sessionOpen} onAnswer={() => focusComposer()} onShowPlan={() => setSideTab('plan')} onSwitchModel={() => document.querySelector<HTMLElement>('[data-testid="live-settings-bar"] button')?.focus()} />
         <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
       </section>
@@ -476,7 +479,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
                 {sessionBlock && (
                   <div className="composer-notice" role="alert">
                     {sessionBlock.message}
-                    <button type="button" className="link-btn" onClick={() => void openRun(sessionBlock.runId)}>
+                    <button type="button" className={buttonClass('link', 'sm')} onClick={() => void openRun(sessionBlock.runId)}>
                       Open that run
                     </button>
                   </div>

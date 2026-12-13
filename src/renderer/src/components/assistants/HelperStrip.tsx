@@ -93,7 +93,8 @@ export default function HelperStrip({ id }: { id: 'harness' | 'skills' }): React
                     size="sm"
                     testId="helper-improve"
                     ariaLabel={`Improve ${name}`}
-                    onClick={() => window.dispatchEvent(new CustomEvent(ASSISTANT_FILL_EVENT, { detail: { id: 'skills', text: improveSkillText(name) } }))}
+                    // The full name (one line) goes into the box, never the clipped display name (Reviewer L5).
+                    onClick={() => window.dispatchEvent(new CustomEvent(ASSISTANT_FILL_EVENT, { detail: { id: 'skills', text: improveSkillText(oneLine(info.entry.name, 200)) } }))}
                   >
                     Improve
                   </Button>

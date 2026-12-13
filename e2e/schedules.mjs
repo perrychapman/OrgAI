@@ -480,7 +480,8 @@ try {
     const chooseMode = async (mode) => {
       await NRT('run-permission-change').click()
       await NRT('run-permission-picker').waitFor({ state: 'visible' })
-      await page.locator(`[data-testid=run-permission-choice][value="${mode}"]`).click()
+      // F7's Selector options carry the mode in data-value (impl/F7.md).
+      await page.locator(`[data-testid=run-permission-choice][data-value="${mode}"]`).click()
       if (await NRT('run-permission-confirm').isVisible().catch(() => false)) await NRT('run-permission-confirm').click()
     }
     await chooseMode('plan')
