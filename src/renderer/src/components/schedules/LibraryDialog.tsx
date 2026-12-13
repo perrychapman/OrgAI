@@ -32,7 +32,8 @@ export default function LibraryDialog({
   items,
   failed,
   uses,
-  onChange
+  onChange,
+  canManage = true
 }: {
   open: boolean
   onClose: () => void
@@ -43,6 +44,8 @@ export default function LibraryDialog({
   failed: boolean
   uses: readonly ScheduleUse[]
   onChange: (next: ScheduleUse[]) => void
+  /** False inside the editor: going to Settings would close the editor and lose the form. */
+  canManage?: boolean
 }): ReactElement {
   const [group, setGroup] = useState<LibraryGroup | 'all'>('all')
   const [query, setQuery] = useState('')
@@ -140,9 +143,13 @@ export default function LibraryDialog({
           {navItem('all', 'Everything', counts.all)}
           {LIBRARY_GROUPS.map((g) => navItem(g.id, g.label, counts[g.id]))}
           <span className="sched-lib-nav-gap" />
-          <Button variant="link" size="sm" onClick={manage} testId="schedule-library-manage">
-            Manage library
-          </Button>
+          {canManage ? (
+            <Button variant="link" size="sm" onClick={manage} testId="schedule-library-manage">
+              Manage library
+            </Button>
+          ) : (
+            <span className="sched-lib-note">Manage your library in Settings › Tools and services and Settings › Skills.</span>
+          )}
         </div>
       }
       footer={

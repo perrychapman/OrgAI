@@ -176,9 +176,10 @@ export function permissionText(s: Pick<Schedule, 'target' | 'permissionMode'>): 
   return s.target.kind === 'team' ? "The project's mode" : 'Chat default'
 }
 
-export function spendingLimit(s: Pick<Schedule, 'budgetUsd'>): string {
+export function spendingLimit(s: Pick<Schedule, 'budgetUsd'> & Partial<Pick<Schedule, 'target'>>): string {
   const b = s.budgetUsd
-  return typeof b === 'number' && Number.isFinite(b) && b > 0 ? `${costFrameText(b)} a run` : "The project's own limit"
+  if (typeof b === 'number' && Number.isFinite(b) && b > 0) return `${costFrameText(b)} a run`
+  return s.target?.kind === 'ask' ? 'No limit of its own' : "The project's own limit"
 }
 
 export function whoText(s: Pick<Schedule, 'target'>): string {

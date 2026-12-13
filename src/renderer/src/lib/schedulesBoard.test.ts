@@ -83,6 +83,7 @@ describe('facts', () => {
     expect(spendingLimit({ budgetUsd: 0.5 })).toBe('$0.500 a run')
     expect(spendingLimit({ budgetUsd: 3 })).toBe('$3.00 a run')
     expect(spendingLimit({})).toBe("The project's own limit")
+    expect(spendingLimit({ target: { kind: 'ask' } })).toBe('No limit of its own')
     expect(detailFacts(sched({ target: { kind: 'team', projectId: 'p', team: 'single' } }), 'Every day').map((f) => f.value)[1]).toBe('One assistant')
   })
   it('shows the permission mode as stored', () => {

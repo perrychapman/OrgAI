@@ -615,6 +615,7 @@ export default function ScheduleEditor({
         failed={library.failed}
         uses={uses}
         onChange={setUses}
+        canManage={false}
       />
       {confirmDialog}
     </>

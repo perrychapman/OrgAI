@@ -67,8 +67,8 @@ export default function ScheduleAsk({
           <Button onClick={onWrite} testId="schedules-write">
             Write it myself
           </Button>
-          <Button variant="primary" icon={Sparkles} loading={drafting} disabled={empty || drafting} onClick={onDraft} testId="schedules-draft" className="sched-spends" title="Uses the model: it costs a little. Ctrl+Enter in the box does the same.">
-            Draft schedule
+          <Button variant="primary" icon={Sparkles} disabled={empty} inert={drafting} onClick={onDraft} testId="schedules-draft" className="sched-spends" title="Uses the model: it costs a little. Ctrl+Enter in the box does the same.">
+            {drafting ? 'Drafting…' : 'Draft schedule'}
           </Button>
         </div>
       </div>

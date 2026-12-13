@@ -94,6 +94,12 @@
 .sched-draft-summary {
   overflow-wrap: anywhere;
 }
+.sched-draft-summary.is-stale {
+  color: var(--text-secondary);
+}
+.sched-left-out {
+  color: var(--warning-text);
+}
 .sched-time-pop {
   display: flex;
   flex-direction: column;
@@ -631,11 +637,14 @@
   .sched-ask-actions > * {
     flex: 1 1 auto;
   }
-  .sched-ask-actions .btn,
-  .sched-actions .btn,
-  .sched-draft-actions .btn,
+  .sched-view .btn,
+  .sched-view .ui-chip:is(button),
+  .sched-view .ui-inl,
   .sched-name,
-  .sched-lib-nav-item {
+  .sched-lib-nav-item,
+  .sched-lib-tile,
+  [data-testid='schedule-library'] .btn,
+  [data-testid='schedule-library'] .ui-chip:is(button) {
     min-height: 44px;
   }
   .sched-tiles {

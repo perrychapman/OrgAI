@@ -122,7 +122,7 @@ export function SchedulesTable({
                 >
                   <th scope="row" className="sched-name-cell">
                     <span className="sched-name-line">
-                      <button type="button" className="sched-name" aria-pressed={selected} onClick={() => onSelect(row.id)} data-testid="schedule-select" title={showHidden(row.name)}>
+                      <button type="button" className="sched-name" aria-current={selected ? 'true' : undefined} onClick={() => onSelect(row.id)} data-testid="schedule-select" title={showHidden(row.name)}>
                         {showHidden(row.name)}
                       </button>
                       {isNew && (

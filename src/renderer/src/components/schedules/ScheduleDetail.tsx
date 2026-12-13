@@ -120,14 +120,14 @@ export default function ScheduleDetail({
           </div>
         </div>
         <div className="ui-line sched-actions" role="group" aria-label={`Actions for ${showHidden(schedule.name)}`}>
-          <Button variant="primary" size="sm" icon={Zap} inert={busy} title={why ?? 'Starts a run now. It spends like any run.'} onClick={onRunNow} testId="schedule-run-now" ariaLabel={`Run ${showHidden(schedule.name)} now`} className="sched-spends">
+          <Button variant="primary" size="sm" icon={Zap} inert={busy} title={why ?? 'Starts a run now. It spends like any run.'} onClick={onRunNow} testId="schedule-run-now" ariaLabel={`Run now: ${showHidden(schedule.name)}`} className="sched-spends">
             Run now
           </Button>
-          <Button size="sm" icon={Pencil} inert={busy} title={why} onClick={onEdit} testId="schedule-edit" ariaLabel={`Edit ${showHidden(schedule.name)}`}>
+          <Button size="sm" icon={Pencil} inert={busy} title={why} onClick={onEdit} testId="schedule-edit" ariaLabel={`Edit: ${showHidden(schedule.name)}`}>
             Edit
           </Button>
           <span className="sched-gap" />
-          <Button size="sm" variant="ghost" icon={Trash2} inert={busy} title={why} onClick={onDelete} testId="schedule-delete" ariaLabel={`Delete ${showHidden(schedule.name)}`} className="sched-delete">
+          <Button size="sm" variant="ghost" icon={Trash2} inert={busy} title={why} onClick={onDelete} testId="schedule-delete" ariaLabel={`Delete: ${showHidden(schedule.name)}`} className="sched-delete">
             Delete
           </Button>
         </div>

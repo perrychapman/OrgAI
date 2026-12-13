@@ -83,6 +83,9 @@ export default function SchedulesView(): ReactElement {
   const [created, setCreated] = useState<CreatedNotice | null>(null)
   const inFlight = useRef<string | null>(null)
   const noticeHeld = useRef(false)
+  /** Focus moves after the DOM is there: to the draft's name when it arrives, to a new row once the list has it. */
+  const focusName = useRef(false)
+  const focusRowId = useRef<string | null>(null)
 
   // Keep the sentence, target and a waiting draft across a trip to Settings; stop a draft in flight when the page goes.
   const flowRef = useRef(flow)
@@ -224,10 +227,9 @@ export default function SchedulesView(): ReactElement {
       // "Estimating…" until it answers.
       const drafted: Drafted = { result, draft: { ...result.draft }, text: clean }
       inFlight.current = null
-      const moveFocus = focusWasAsk()
+      focusName.current = focusWasAsk()
       setFlow({ phase: 'drafted', drafted })
       say('Draft ready. Nothing is scheduled until you create it.')
-      if (moveFocus) requestAnimationFrame(() => nameRef.current?.focus())
     } catch (e) {
       if (inFlight.current !== requestId) return
       inFlight.current = null
@@ -262,16 +264,36 @@ export default function SchedulesView(): ReactElement {
     const until = Date.now() + UNDO_MS
     setCreated({ id: saved.id, name: saved.name, firstRun: typeof saved.nextRunAt === 'number' ? saved.nextRunAt : null, until })
     setSelectedId(saved.id)
-    say(`${saved.name} created.${saved.nextRunAt ? ` Next run ${formatDateTime(saved.nextRunAt)}.` : ''}`)
-    void data.reload().then(() => focusRow(saved.id))
+    say(`${saved.name} created.${saved.nextRunAt ? ` Next run ${formatDateTime(saved.nextRunAt)}.` : ''} Undo is offered for ${UNDO_MS / 1000} seconds.`)
+    focusRowId.current = saved.id
+    void data.reload()
   }
+  useEffect(() => {
+    if (flow.phase !== 'drafted' || !focusName.current) return
+    focusName.current = false
+    // Only when focus is still in the ask box or the progress card (it fell to the page when they changed).
+    const a = document.activeElement
+    if (!a || a === document.body || a.closest('[data-testid=schedules-ask], [data-testid=schedules-drafting]')) nameRef.current?.focus()
+  }, [flow.phase])
+  useEffect(() => {
+    const id = focusRowId.current
+    if (!id || !rows.some((r) => r.id === id)) return
+    focusRowId.current = null
+    focusRow(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the list has the new row
+  }, [rows])
   useEffect(() => {
     if (!created) return undefined
     const tick = setInterval(() => {
-      if (noticeHeld.current) return
-      if (Date.now() >= created.until) setCreated(null)
+      // Pointing at or focusing the notice keeps its Undo offered: its time moves on with the hold.
+      if (noticeHeld.current) setCreated((c) => (c && c.until < Date.now() + 1000 ? { ...c, until: Date.now() + 1000 } : c))
+      else if (Date.now() >= created.until) setCreated(null)
     }, 250)
     return () => clearInterval(tick)
+  }, [created])
+  // The notice can go while hovered or focused (Undo itself, a new draft): no leave event follows, so drop the hold.
+  useEffect(() => {
+    if (!created) noticeHeld.current = false
   }, [created])
   const holdNotice = (held: boolean): void => {
     noticeHeld.current = held
@@ -285,7 +307,8 @@ export default function SchedulesView(): ReactElement {
     setSaveError(null)
     try {
       // The same schedules.save and its checks as a hand-made schedule; main's refusal is shown as written.
-      const saved = await window.orgai.schedules.save(flow.drafted.draft)
+      const { id: _id, expectedUpdatedAt: _stale, ...input } = flow.drafted.draft
+      const saved = await window.orgai.schedules.save(input)
       setFlow({ phase: 'idle' })
       setText('')
       afterCreate(saved)
@@ -318,6 +341,7 @@ export default function SchedulesView(): ReactElement {
     const n = created
     if (!n || !canUndo(n, n.id, Date.now())) {
       setCreated(null)
+      say('Undo time is up. Use Delete in the details to remove the schedule.')
       return
     }
     const s = byId.get(n.id)
@@ -492,7 +516,8 @@ export default function SchedulesView(): ReactElement {
           </p>
           {draftError && (
             <Banner tone="danger" onDismiss={() => setDraftError(null)} testId="schedules-draft-error">
-              {draftError} Nothing was drafted.
+              {draftError}
+              {flow.phase === 'drafted' ? ' Your earlier draft is kept.' : ' Nothing was drafted.'}
             </Banner>
           )}
           {flow.phase === 'drafting' && (
@@ -514,6 +539,7 @@ export default function SchedulesView(): ReactElement {
             <DraftCard
               draft={flow.drafted.draft}
               result={flow.drafted.result}
+              original={flow.drafted.result.draft}
               projects={targets}
               items={library.items}
               libFailed={library.failed}
@@ -524,6 +550,7 @@ export default function SchedulesView(): ReactElement {
               saveError={saveError}
               nameRef={nameRef}
               onChange={setDrafted}
+              announce={say}
               onCreate={() => void create()}
               onAgain={() => void startDraft(flow.drafted.text, flow.drafted.draft.target)}
               onEdit={() => setEditor({ open: true, editing: null, draft: flow.drafted.draft })}
@@ -600,7 +627,11 @@ export default function SchedulesView(): ReactElement {
                     histories={insights.histories}
                     items={library.items}
                     now={now}
-                    onSelect={setSelectedId}
+                    onSelect={(id) => {
+                      setSelectedId(id)
+                      const s = byId.get(id)
+                      if (s && id !== selectedId) say(`Showing ${s.name}.`)
+                    }}
                     actions={{ runNow, toggle, edit: (s) => setEditor({ open: true, editing: s }), remove: (s) => void remove(s) }}
                   />
                 </div>

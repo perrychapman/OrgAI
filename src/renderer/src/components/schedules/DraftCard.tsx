@@ -30,7 +30,7 @@ import {
   type EstimateState,
   type TargetProject
 } from '../../lib/scheduleDraft'
-import { CHAT_NO_USES, useLabels, type LibraryItem } from '../../lib/scheduleLibrary'
+import { CHAT_NO_USES, inTargetProject, useLabels, type LibraryItem } from '../../lib/scheduleLibrary'
 import { costFrameText } from '@shared/view/costFormat'
 import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -47,6 +47,7 @@ import { UsesChips } from './UsesChips'
 export default function DraftCard({
   draft,
   result,
+  original,
   projects,
   items,
   libFailed,
@@ -60,10 +61,13 @@ export default function DraftCard({
   onCreate,
   onAgain,
   onEdit,
-  onDiscard
+  onDiscard,
+  announce
 }: {
   draft: ScheduleSaveInput
   result: Pick<ScheduleDraftResult, 'summary' | 'notes' | 'costUsd' | 'model'>
+  /** The draft as main returned it, to tell whether the user changed the timing or the target. */
+  original: Pick<ScheduleSaveInput, 'timing' | 'target'>
   projects: readonly TargetProject[]
   items: LibraryItem[] | null
   libFailed: boolean
@@ -79,6 +83,7 @@ export default function DraftCard({
   onAgain: () => void
   onEdit: () => void
   onDiscard: () => void
+  announce: (text: string) => void
 }): ReactElement {
   const uid = useId()
   const [libOpen, setLibOpen] = useState(false)
@@ -93,6 +98,10 @@ export default function DraftCard({
   const mode = draftModeKey(draft)
   const modeText = mode ? permissionModeName(mode) : team ? `The project's mode${project?.permissionMode ? ` (${permissionModeName(project.permissionMode)})` : ''}` : 'Chat default'
   const notConnected = useLabels(uses, items).filter((l) => l.notConnected)
+  // The summary sentence is the model's, written for the drafted day, time and target.
+  const changed = JSON.stringify(draft.timing) !== JSON.stringify(original.timing) || targetValue(draft.target) !== targetValue(original.target)
+  // L3: uses the target project does not give to its team are left out when it runs; say so on the card too.
+  const leftOut = team ? (items ?? []).filter((i) => uses.some((u) => u.kind === i.use.kind && u.libraryId === i.use.libraryId) && inTargetProject(i, draft.target) === false) : []
   const busy = creating || drafting
   const targetGroups = [
     {
@@ -189,14 +198,23 @@ export default function DraftCard({
             groups={targetGroups}
             onChange={(v) => {
               const t = targetFromValue(v, draft.target)
-              if (t) onChange(withTarget(draft, t, projects))
+              if (!t) return
+              const next = withTarget(draft, t, projects)
+              onChange(next)
+              if (next !== draft) {
+                const p = t.kind === 'team' ? projects.find((x) => x.id === t.projectId) : undefined
+                const m = draftModeKey(next)
+                const words = m ? permissionModeName(m) : t.kind === 'team' ? `the project's own${p?.permissionMode ? ` (${permissionModeName(p.permissionMode)})` : ''}` : 'the Chat default'
+                announce(`Runs as ${targetWords(t, projects)}. Permission mode: ${words}.`)
+              }
             }}
             testId="schedules-draft-target"
             disabled={busy}
           />{' '}
-          <span className="sched-draft-summary" data-testid="schedules-draft-summary">
+          <span className={`sched-draft-summary${changed ? ' is-stale' : ''}`} data-testid="schedules-draft-summary">
             {showHidden(result.summary)}
           </span>
+          {changed && <span className="sched-hint sched-draft-stale"> (the assistant wrote this before your changes; the buttons show what is saved)</span>}
         </Sentence>
         {day === null && <p className="sched-hint">Change the timing with Edit details.</p>}
         <div className="sched-draft-facts">
@@ -219,8 +237,13 @@ export default function DraftCard({
             {team ? (
               <>
                 <UsesChips uses={uses} items={items} icons empty="Nothing from your library" testId="schedules-draft-uses" />
+                {leftOut.length > 0 && (
+                  <span className="sched-hint sched-left-out" data-testid="schedules-draft-left-out">
+                    {leftOut.length === uses.length ? 'None of these is' : `${leftOut.length} of these ${leftOut.length === 1 ? 'is' : 'are'}`} in {project ? showHidden(project.name) : 'this project'}, so {leftOut.length === 1 ? 'it is' : 'they are'} left out when it runs.
+                  </span>
+                )}
                 <span>
-                  <Button size="sm" onClick={() => setLibOpen(true)} testId="schedules-draft-add" disabled={busy}>
+                  <Button size="sm" onClick={() => setLibOpen(true)} testId="schedules-draft-add" inert={busy}>
                     Add from library
                   </Button>
                 </span>
@@ -277,17 +300,20 @@ export default function DraftCard({
           </p>
         )}
         <div className="ui-line sched-draft-actions">
-          <Button variant="primary" loading={creating} disabled={busy} onClick={onCreate} testId="schedules-draft-create" className="sched-spends">
-            Create schedule
+          <Button variant="primary" inert={busy} onClick={onCreate} testId="schedules-draft-create" className="sched-spends">
+            {creating ? 'Creating…' : 'Create schedule'}
           </Button>
-          <Button icon={Sparkles} loading={drafting} disabled={busy} onClick={onAgain} testId="schedules-draft-again" className="sched-spends" title="Asks the assistant again. It uses the model, so it costs a little.">
+          <Button icon={Sparkles} inert={busy} onClick={onAgain} testId="schedules-draft-again" className="sched-spends" ariaDescribedBy={`${uid}-again`}>
             Draft again
           </Button>
-          <Button disabled={busy} onClick={onEdit} testId="schedules-draft-edit">
+          <span id={`${uid}-again`} className="sr-only">
+            Asks the assistant again with the same sentence. It uses the model, and the new draft replaces your changes.
+          </span>
+          <Button inert={busy} onClick={onEdit} testId="schedules-draft-edit">
             Edit details
           </Button>
           <span className="sched-gap" />
-          <Button variant="ghost" disabled={creating} onClick={onDiscard} testId="schedules-draft-discard">
+          <Button variant="ghost" inert={creating} onClick={onDiscard} testId="schedules-draft-discard">
             Discard
           </Button>
         </div>
