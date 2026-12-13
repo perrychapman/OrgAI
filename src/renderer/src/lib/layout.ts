@@ -203,6 +203,110 @@ export function layoutCanvas(
   return { positions: treeLayout(items, { nodesep: opts?.nodesep, ranksep: opts?.ranksep, rankdir: layout === 'left-right' ? 'LR' : 'TB' }) }
 }
 
+/**
+ * The many-agents layout (docs/design/app-design-system/pages/Live.md N5, orgai.css .og-vol): the lead agent on top,
+ * its leads in one row, each lead's whole subtree stacked as rows in a column under it. Sizes are the compact forms.
+ */
+export const VOLUME = { rootW: 200, leadW: 160, rowW: 148, cardH: 48, rowH: 30, colGap: 14, rowGap: 6, tierGap: 44, indent: 12 } as const
+/** OPEN-QUESTIONS 41: more than eight agents, or more than four under one lead. */
+export const VOLUME_MIN_AGENTS = 9
+export const VOLUME_MIN_UNDER_LEAD = 5
+
+/** Whether a set of agents takes the many-agents layout (top-down chart, card style only; the caller checks those). */
+export function usesVolumeLayout(items: readonly { id: string; parentId: string | null }[]): boolean {
+  if (items.length >= VOLUME_MIN_AGENTS) return true
+  const parents = new Map(items.map((i) => [i.id, i.parentId]))
+  const root = items.find((i) => i.parentId === null)?.id
+  // Count every descendant under each lead (a child of the root).
+  const under = new Map<string, number>()
+  for (const i of items) {
+    let lead: string | null = i.parentId
+    let cur: string | null = i.id
+    const seen = new Set<string>()
+    while (lead && lead !== root && !seen.has(lead)) {
+      seen.add(lead)
+      cur = lead
+      lead = parents.get(lead) ?? null
+    }
+    if (lead === root && cur !== i.id) under.set(cur as string, (under.get(cur as string) ?? 0) + 1)
+  }
+  return [...under.values()].some((n) => n >= VOLUME_MIN_UNDER_LEAD)
+}
+
+/** Which compact form each item takes in the many-agents layout: the root, a lead (a child of the root), or a row. */
+export function volumeRoles(items: readonly LayoutItem[]): Map<string, 'root' | 'lead' | 'report'> {
+  const parents = acyclicParents(items as LayoutItem[])
+  const roots = items.filter((i) => !parents.get(i.id))
+  const rootId = roots[0]?.id
+  const out = new Map<string, 'root' | 'lead' | 'report'>()
+  for (const i of items) out.set(i.id, i.id === rootId ? 'root' : parents.get(i.id) === rootId ? 'lead' : 'report')
+  // Other parentless items (a detached cycle) stand as leads.
+  for (const r of roots.slice(1)) out.set(r.id, 'lead')
+  return out
+}
+
+/**
+ * Positions for the many-agents layout. Each lead's column lists its subtree depth first (a report's own reports follow
+ * it), so nothing is lost; widths and heights come from the items (the compact sizes above).
+ */
+export function volumeLayout(items: readonly LayoutItem[]): Record<string, { x: number; y: number }> {
+  const parents = acyclicParents(items as LayoutItem[])
+  const roles = volumeRoles(items)
+  const kids = new Map<string, LayoutItem[]>()
+  for (const i of items) {
+    const p = parents.get(i.id)
+    if (p) kids.set(p, [...(kids.get(p) ?? []), i])
+  }
+  const root = items.find((i) => roles.get(i.id) === 'root')
+  const leads = items.filter((i) => roles.get(i.id) === 'lead')
+  const out: Record<string, { x: number; y: number }> = {}
+  const colW = VOLUME.leadW + VOLUME.colGap
+  const rowTop = root ? root.height + VOLUME.tierGap : 0
+  leads.forEach((lead, col) => {
+    const x = col * colW
+    out[lead.id] = { x, y: rowTop }
+    let y = rowTop + lead.height + VOLUME.rowGap + 8
+    const walk = (id: string): void => {
+      for (const k of kids.get(id) ?? []) {
+        if (roles.get(k.id) !== 'report') continue
+        out[k.id] = { x: x + VOLUME.indent, y }
+        y += k.height + VOLUME.rowGap
+        walk(k.id)
+      }
+    }
+    walk(lead.id)
+  })
+  if (root) {
+    const span = leads.length > 0 ? leads.length * colW - VOLUME.colGap : root.width
+    out[root.id] = { x: Math.max(0, span / 2 - root.width / 2), y: 0 }
+  }
+  // Anything left (a report under nobody placed): a last column.
+  let extraY = rowTop
+  for (const i of items) {
+    if (out[i.id]) continue
+    out[i.id] = { x: leads.length * colW, y: extraY }
+    extraY += i.height + VOLUME.rowGap
+  }
+  return out
+}
+
+/**
+ * A lead's tally line (Live.md 6): "1 waiting on you", "2 of 5 working", "5 of 5 finished", "Planning its part" (no
+ * reports yet, working), "Wrapping up" (every report finished, the lead still working).
+ */
+export function leadTally(lead: { state: string }, reports: readonly { state: string; needs?: boolean }[]): string {
+  const waiting = reports.filter((r) => r.needs).length
+  if (waiting > 0) return `${waiting} waiting on you`
+  const total = reports.length
+  const working = (s: string): boolean => s === 'starting' || s === 'thinking' || s === 'tool' || s === 'delegating' || s === 'waiting'
+  if (total === 0) return working(lead.state) ? 'Planning its part' : ''
+  const done = reports.filter((r) => r.state === 'done').length
+  const busy = reports.filter((r) => working(r.state)).length
+  if (done === total && working(lead.state)) return 'Wrapping up'
+  if (busy > 0) return `${busy} of ${total} working`
+  return `${done} of ${total} finished`
+}
+
 /** Tree layout, top-down ('TB', default) or left to right ('LR'). Returns top-left positions keyed by id. */
 export function treeLayout(items: LayoutItem[], opts?: { nodesep?: number; ranksep?: number; rankdir?: 'TB' | 'LR' }): Record<string, { x: number; y: number }> {
   const g = new dagre.graphlib.Graph()

@@ -18,7 +18,7 @@ import { activeRun, useAppStore } from '../store/useAppStore'
  * many delegations. Counts and cost cover the subtree.
  */
 export type DoneGroupFlowNode = Node<
-  { parentId: string; parentName: string; agents: AgentInstance[]; color: string; onToggle: (parentId: string) => void; label?: string; earlier?: boolean; arrived?: boolean },
+  { parentId: string; parentName: string; agents: AgentInstance[]; color: string; onToggle: (parentId: string) => void; label?: string; earlier?: boolean; arrived?: boolean; volume?: boolean; refold?: number },
   'done-group'
 >
 
@@ -30,7 +30,7 @@ export function groupId(parentId: string): string {
 }
 
 function DoneGroupNodeView({ id, data, selected }: NodeProps<DoneGroupFlowNode>): ReactElement {
-  const { agents, color, parentId, parentName, onToggle, label, earlier, arrived } = data
+  const { agents, color, parentId, parentName, onToggle, label, earlier, arrived, volume, refold } = data
   const failed = agents.filter((a) => a.state === 'error').length
   const done = agents.length - failed
   const cost = sumCosts(agents.map(agentCostInput))
@@ -74,7 +74,7 @@ function DoneGroupNodeView({ id, data, selected }: NodeProps<DoneGroupFlowNode>)
   const main = (
     <div className="done-group-main">
       <span className="done-count">
-        <i aria-hidden="true" /> {label ?? `${done} done`}
+        <i aria-hidden="true" /> {label ?? `+ ${agents.length} finished`}
       </span>
       {failed > 0 && <span className="done-failed">{compact ? `· ${failed} failed` : `${failed} failed`}</span>}
       {!compact && conflicts > 0 && <span className="done-conflict">{conflicts} unmerged</span>}
@@ -82,6 +82,59 @@ function DoneGroupNodeView({ id, data, selected }: NodeProps<DoneGroupFlowNode>)
     </div>
   )
 
+  // A lead the user unfolded (Live.md N4): one pill that folds its finished reports again.
+  if (refold !== undefined) {
+    return (
+      <div className={`done-group done-refold${volume ? ' is-volume' : ''}`} data-testid="done-refold" data-style={nodeStyle} style={{ ['--role' as string]: color }}>
+        <Handle type="target" position={(volume ? 'left' : sides.target) as Position} {...hs(sides.target)} />
+        <button
+          type="button"
+          className="done-pill"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggle(parentId)
+          }}
+        >
+          Fold {refold} finished
+        </button>
+        <Handle type="source" position={sides.source as Position} {...hs(sides.source)} />
+      </div>
+    )
+  }
+  // The many-agents layout (N5): a "+ N finished" row in the lead's column; the node is still selectable for its list.
+  if (volume && !earlier) {
+    return (
+      <div
+        data-testid="done-group"
+        data-count={agents.length}
+        data-style={nodeStyle}
+        className={`done-group is-volume ${selected ? 'selected' : ''} ${arrived ? 'motion-pop' : ''}`}
+        style={{ ['--role' as string]: color }}
+        title={tip}
+      >
+        <Handle type="target" position={'left' as Position} />
+        <MessageHandles hs={hs} />
+        <button
+          type="button"
+          className="done-pill"
+          aria-label={`Show ${agents.length} finished under ${parentName}`}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggle(parentId)
+          }}
+        >
+          <span className="done-count">+ {agents.length} finished</span>
+          {failed > 0 && <span className="done-failed"> · {failed} failed</span>}
+        </button>
+      </div>
+    )
+  }
   return (
     <div
       data-testid="done-group"

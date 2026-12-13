@@ -89,7 +89,9 @@ import { LiveEffortControl } from '../components/runSettings/LiveEffortControl'
 import { GoalReadOnly } from '../components/runSettings/GoalControl'
 import { LivePermissionMode } from '../components/runSettings/LivePermissionMode'
 import { liveGoal } from '../lib/runSettings'
-import { layoutCanvas } from '../lib/layout'
+import { VOLUME, layoutCanvas, leadTally, usesVolumeLayout, volumeLayout, volumeRoles, type LayoutItem } from '../lib/layout'
+import { drawingEdgeIds } from '../lib/lineDraw'
+import { foldAtLeast, refoldable } from '../lib/liveFold'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
 import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
 
@@ -135,6 +137,9 @@ function fitCanvas(rf: { fitView: (o?: FitViewOptions) => unknown }, reduced: bo
 const MESSAGE_FRESH_MS = 1500
 
 type CanvasNode = AgentFlowNode | DoneGroupFlowNode
+
+/** The "Fold N finished" pill under a lead the user unfolded. */
+const refoldId = (key: string): string => `refold:${key}`
 
 /** The fold's name for an agent (handle first, as its node shows it), or undefined when it is not known. */
 function lookupLabel(a: AgentInstance | undefined): string | undefined {
@@ -233,7 +238,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const edgeInk = useCssVar('--canvas-edge-ink')
   const edgeDoneOpacity = Number.parseFloat(useCssVar('--canvas-edge-done-opacity')) || 0.8
   const groupEdgeColor = useCssVar('--canvas-edge-group')
-  const liveDash = useCssVar('--canvas-edge-live-dash') || '6 4'
   const messageDash = useCssVar('--canvas-edge-message-dash') || '2 5'
   const options = useCanvasOptions()
   const officeRef = useRef<OfficeSceneHandle>(null)
@@ -511,10 +515,29 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Finished agents fold into one group per visible ancestor (lib/foldFinished.ts): a settled subtree is one group
   // under the agent still shown above it. Earlier sessions are one dashed "Earlier: N agents" group each, under the root.
   // `expandedGroups` is keyed by the group's key: the visible ancestor's id, or an earlier-session key.
+  // N4: only three or more finished under one lead fold ("+ N finished"); smaller sets stay on the chart, quiet.
   const { visibleAgents, groups } = useMemo(
-    () => foldFinished({ agents, isSettled: (a) => isSettledAt(a, now), expanded: expandedGroups, earlier: chain.earlier, collapse: collapseFinished }),
+    () => foldAtLeast(foldFinished({ agents, isSettled: (a) => isSettledAt(a, now), expanded: expandedGroups, earlier: chain.earlier, collapse: collapseFinished }), isEarlierKey),
     [agents, chain.earlier, collapseFinished, expandedGroups, now]
   )
+  // A lead the user unfolded offers "Fold N finished" while it still has three or more finished reports shown.
+  const refolds = useMemo(
+    () => (collapseFinished ? refoldable(visibleAgents, expandedGroups, (a) => isSettledAt(a, now), isEarlierKey) : new Map<string, number>()),
+    [collapseFinished, visibleAgents, expandedGroups, now]
+  )
+  const foldAgain = useCallback((key: string): void => {
+    setExpandedGroups((g) => {
+      const next = { ...g }
+      delete next[key]
+      return next
+    })
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(groupId(key))}"]`)?.focus({ preventScroll: true }))
+    )
+  }, [])
+  // N5: the many-agents layout on the top-down chart with the card style, decided on every current agent so a fold
+  // never flips it.
+  const volume = !isScenePresentation(options.presentation) && options.layout === 'top-down' && options.nodeStyle === 'card' && usesVolumeLayout(agents)
 
   // Pop-in only for nodes that arrive while the canvas is shown (motion.md 3.12, 2.2). A group is a node too (3.13).
   // The scope includes the loaded member count so earlier sessions loading in lazily are seen, not new.
@@ -571,26 +594,44 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Recompute the tree layout only when the set of shown nodes or their parent links change.
   const topologyKey = [
     ...visibleAgents.map((a) => `${a.id}>${a.parentId ?? ''}`),
-    ...[...groups.keys()].map((p) => `${groupId(p)}>${p}`)
+    ...[...groups.keys()].map((p) => `${groupId(p)}>${p}`),
+    ...[...refolds.keys()].map((p) => `${refoldId(p)}>${p}`)
   ]
     .sort()
     .join('|')
   // The layout, node style and topology decide where nodes sit and when to refit.
-  const layoutKey = `${topologyKey}#${options.layout}#${options.nodeStyle}`
+  const layoutKey = `${topologyKey}#${options.layout}#${options.nodeStyle}#${volume ? 'v' : ''}`
+  // The items laid out: agents, folded groups and the "Fold N finished" pills, with the many-agents sizes when on.
+  const layoutItems = useMemo((): LayoutItem[] => {
+    const base: LayoutItem[] = [
+      ...visibleAgents.map((a) => ({ id: a.id, parentId: a.parentId, width: agentSize.width, height: agentSize.height })),
+      ...[...groups.keys()].map((p) => ({ id: groupId(p), parentId: groupParent(p), width: groupSize.width, height: groupSize.height })),
+      ...[...refolds.keys()].map((p) => ({ id: refoldId(p), parentId: p, width: groupSize.width, height: groupSize.height }))
+    ]
+    if (!volume) return base
+    const roles = volumeRoles(base)
+    return base.map((i) => {
+      const role = roles.get(i.id)
+      return { ...i, width: role === 'root' ? VOLUME.rootW : role === 'lead' ? VOLUME.leadW : VOLUME.rowW, height: role === 'report' ? VOLUME.rowH : VOLUME.cardH }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey])
+  const volumeRole = useMemo(() => (volume ? volumeRoles(layoutItems) : new Map<string, 'root' | 'lead' | 'report'>()), [volume, layoutItems])
   const placed = useMemo(
     () =>
-      isScenePresentation(options.presentation) ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined } : layoutCanvas(
-        options.layout,
-        [
-          ...visibleAgents.map((a) => ({ id: a.id, parentId: a.parentId, width: agentSize.width, height: agentSize.height })),
-          ...[...groups.keys()].map((p) => ({ id: groupId(p), parentId: groupParent(p), width: groupSize.width, height: groupSize.height }))
-        ],
-        { ringStep: ringStepFor(options.nodeStyle), ...(options.nodeStyle === 'hex' ? { honeycomb: { width: HEX_TILE.width, height: HEX_TILE.height, gap: HEX_GAP } } : {}) }
-      ),
+      isScenePresentation(options.presentation)
+        ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined }
+        : volume
+          ? { positions: volumeLayout(layoutItems), rings: undefined }
+          : layoutCanvas(options.layout, layoutItems, { ringStep: ringStepFor(options.nodeStyle), ...(options.nodeStyle === 'hex' ? { honeycomb: { width: HEX_TILE.width, height: HEX_TILE.height, gap: HEX_GAP } } : {}) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [layoutKey, options.presentation]
   )
   const positions = placed.positions
+  const sizeOf = (id: string): { width: number; height: number } => {
+    const it = layoutItems.find((i) => i.id === id)
+    return it ? { width: it.width, height: it.height } : agentSize
+  }
 
   // Switching back to the canvas mounts a fresh React Flow: fit it once it has a size.
   const stageKey = `${layout}:${focusAgentId ? 'focus' : 'stage'}`
@@ -653,37 +694,84 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }
 
   const nodes: CanvasNode[] = useMemo(() => {
-    const agentNodes: CanvasNode[] = visibleAgents.map((agent) => ({
-      id: agent.id,
-      type: 'agent' as const,
-      position: positions[agent.id] ?? { x: 0, y: 0 },
-      selected: agent.id === selectedAgentId,
-      draggable: false,
-      ...(filterOn && !matchesAgentFilter(agent, agentFilter, waitingIds) ? { className: 'node-dim' } : {}),
-      initialWidth: agentSize.width,
-      initialHeight: agentSize.height,
-      ...(nodeDims.dims[agent.id] ? { measured: nodeDims.dims[agent.id] } : {}),
-      // Name tags, stations and hexes: the accessible name leads with the label the node shows (handle, then role name).
-      ...(options.nodeStyle !== 'card' ? { ariaLabel: agentLabel(agent) === agent.name ? agent.name : `${agentLabel(agent)}, ${agent.name}` } : {}),
-      data: { agent, color: roleColor(agent.roleId, agent.roleSlug), isRoot: agent.parentId === null, ...(nodeArrival.isNew(agent.id) ? { arrived: true } : {}), ...(breathing.has(agent.id) ? { breathe: breathing.get(agent.id) } : {}) }
-    }))
+    // Each lead's reports as the volume tally counts them (its direct reports that are agents on the chart).
+    const childrenOf = new Map<string, AgentInstance[]>()
+    for (const a of visibleAgents) if (a.parentId) childrenOf.set(a.parentId, [...(childrenOf.get(a.parentId) ?? []), a])
+    const agentNodes: CanvasNode[] = visibleAgents.map((agent) => {
+      const role = volume ? volumeRole.get(agent.id) : undefined
+      const size = sizeOf(agent.id)
+      const kids = childrenOf.get(agent.id) ?? []
+      const foldedUnder = groups.get(agent.id) ?? []
+      const tally =
+        role === 'lead'
+          ? leadTally(agent, [...kids, ...foldedUnder].map((k) => ({ state: k.state, needs: waitingIds.has(k.id) })))
+          : role === 'root'
+            ? agent.state === 'done'
+              ? 'Finished'
+              : kids.length > 0 && isWorkingAgent(agent.state)
+                ? `Watching ${kids.length} lead${kids.length === 1 ? '' : 's'}`
+                : undefined
+            : undefined
+      return {
+        id: agent.id,
+        type: 'agent' as const,
+        position: positions[agent.id] ?? { x: 0, y: 0 },
+        selected: agent.id === selectedAgentId,
+        draggable: false,
+        ...(filterOn && !matchesAgentFilter(agent, agentFilter, waitingIds) ? { className: 'node-dim' } : {}),
+        initialWidth: size.width,
+        initialHeight: size.height,
+        ...(nodeDims.dims[agent.id] ? { measured: nodeDims.dims[agent.id] } : {}),
+        // Name tags, stations and hexes: the accessible name leads with the label the node shows (handle, then role name).
+        ...(options.nodeStyle !== 'card' ? { ariaLabel: agentLabel(agent) === agent.name ? agent.name : `${agentLabel(agent)}, ${agent.name}` } : {}),
+        data: {
+          agent,
+          color: roleColor(agent.roleId, agent.roleSlug),
+          isRoot: agent.parentId === null,
+          ...(nodeArrival.isNew(agent.id) ? { arrived: true } : {}),
+          ...(breathing.has(agent.id) ? { breathe: breathing.get(agent.id) } : {}),
+          ...(waitingIds.has(agent.id) ? { needs: true } : {}),
+          ...(role ? { volume: role } : {}),
+          ...(tally ? { tally } : {})
+        }
+      }
+    })
     const groupNodes: CanvasNode[] = [...groups.entries()].map(([parentId, members]) => {
       const parent = agentLookup.get(groupParent(parentId) ?? '')
       const earlier = isEarlierKey(parentId)
+      const size = sizeOf(groupId(parentId))
       return {
         id: groupId(parentId),
         type: 'done-group' as const,
         position: positions[groupId(parentId)] ?? { x: 0, y: 0 },
         selected: selectedAgentId === groupId(parentId) || members.some((m) => m.id === selectedAgentId),
         draggable: false,
-        initialWidth: groupSize.width,
-        initialHeight: groupSize.height,
+        initialWidth: size.width,
+        initialHeight: size.height,
         ...(nodeDims.dims[groupId(parentId)] ? { measured: nodeDims.dims[groupId(parentId)] } : {}),
-        data: { parentId, parentName: groupParentName(parentId), agents: members, color: parent ? roleColor(parent.roleId, parent.roleSlug) : neutralRoleColor, onToggle: expandGroup, ...(nodeArrival.isNew(groupId(parentId)) ? { arrived: true } : {}), ...(earlier ? { label: earlierLabel(members.length), earlier: true } : {}) }
+        data: { parentId, parentName: groupParentName(parentId), agents: members, color: parent ? roleColor(parent.roleId, parent.roleSlug) : neutralRoleColor, onToggle: expandGroup, ...(volume ? { volume: true } : {}), ...(nodeArrival.isNew(groupId(parentId)) ? { arrived: true } : {}), ...(earlier ? { label: earlierLabel(members.length), earlier: true } : {}) }
       }
     })
-    return [...agentNodes, ...groupNodes]
-  }, [visibleAgents, groups, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, neutralRoleColor, agentSize, groupSize, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
+    // "Fold N finished" under a lead the user unfolded (N4).
+    const refoldNodes: CanvasNode[] = [...refolds.entries()].map(([key, count]) => {
+      const lead = agentLookup.get(key)
+      const size = sizeOf(refoldId(key))
+      return {
+        id: refoldId(key),
+        type: 'done-group' as const,
+        position: positions[refoldId(key)] ?? { x: 0, y: 0 },
+        selectable: false,
+        draggable: false,
+        initialWidth: size.width,
+        initialHeight: size.height,
+        ...(nodeDims.dims[refoldId(key)] ? { measured: nodeDims.dims[refoldId(key)] } : {}),
+        data: { parentId: key, parentName: groupParentName(key), agents: [], color: lead ? roleColor(lead.roleId, lead.roleSlug) : neutralRoleColor, onToggle: foldAgain, refold: count, ...(volume ? { volume: true } : {}) }
+      }
+    })
+    return [...agentNodes, ...groupNodes, ...refoldNodes]
+    // sizeOf reads layoutItems, listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleAgents, groups, refolds, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, foldAgain, neutralRoleColor, layoutItems, volume, volumeRole, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
 
   // Controlled nodes: keep React Flow's measured sizes so the minimap draws every node (H1).
   // Enter or Space on a focused node arrives as a 'select' change (React Flow's own key handler); it selects like a click.
@@ -693,13 +781,19 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       const changes = changeset.toArray()
       nodeDims.apply(changes as NodeChange[])
       const picked = changes.find((c) => c.type === 'select' && c.selected)
-      if (picked && picked.type === 'select' && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
+      if (picked && picked.type === 'select' && !picked.id.startsWith('refold:') && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
     },
     [nodeDims.apply, selectAgent]
   )
 
+  // N3: a line to a newly started agent draws in (at most 12, none under reduced motion); a line to a working agent turns
+  // --working and carries the signal dot (at most 12, none under reduced motion or Pause motion), instead of a moving dash.
+  const workingColor = useCssVar('--working')
+  const motionPaused = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-motion-paused')
   const edges: Edge[] = useMemo(() => {
     const shown = new Set(visibleAgents.map((a) => a.id))
+    const liveShape = volume ? 'smoothstep' : EDGE_TYPE[options.edges]
+    let signals = 0
     const agentEdges: Edge[] = visibleAgents
       .filter((a) => a.parentId && shown.has(a.parentId))
       .map((a) => {
@@ -719,31 +813,35 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             ...roundedCorners
           }
         }
+        const stroke = live && workingColor ? workingColor : color
+        const signal = live && !reducedMotion && !motionPaused && signals < 12
+        if (signal) signals++
         return {
           id: `e-${a.parentId}-${a.id}`,
           className: finished ? 'edge-done' : live ? 'edge-live' : undefined,
           source: a.parentId as string,
           target: a.id,
-          type: edgeType,
-          animated: live && !reducedMotion,
-          style: {
-            stroke: color,
-            strokeWidth: live ? 2.2 : finished ? 1.4 : 1.6,
-            opacity: finished ? edgeDoneOpacity : 1,
-            ...(live ? { strokeDasharray: liveDash } : {})
-          },
-          markerEnd: { type: MarkerType.ArrowClosed, color }
+          type: radial ? edgeType : 'live',
+          ...(radial ? {} : { data: { shape: volumeRole.get(a.id) === 'report' ? 'smoothstep' : liveShape, signal } }),
+          style: { stroke, strokeWidth: live ? 2 : finished ? 1.4 : 1.6, opacity: finished ? edgeDoneOpacity : 1 },
+          ...(volumeRole.get(a.id) === 'report' ? {} : { markerEnd: { type: MarkerType.ArrowClosed, color: stroke } })
         }
       })
-    const groupEdges: Edge[] = [...groups.keys()]
-      .filter((p) => shown.has(groupParent(p) ?? ''))
+    const groupEdges: Edge[] = [...groups.keys(), ...[...refolds.keys()].map((k) => `refold|${k}`)]
+      .filter((p) => (p.startsWith('refold|') ? shown.has(p.slice(7)) : shown.has(groupParent(p) ?? '')))
       .map((p) => {
-        const base = { id: `e-${p}-${groupId(p)}`, source: groupParent(p) as string, target: groupId(p), type: edgeType }
+        const refold = p.startsWith('refold|')
+        const source = refold ? p.slice(7) : (groupParent(p) as string)
+        const target = refold ? refoldId(p.slice(7)) : groupId(p)
+        const base = { id: `e-${source}-${target}`, source, target, type: radial || station ? edgeType : 'live', ...(radial || station ? {} : { data: { shape: volume ? 'smoothstep' : liveShape } }) }
         if (!station) return { ...base, style: { stroke: groupEdgeColor, strokeWidth: 1.4, strokeDasharray: '4 4' } }
-        const lead = agentLookup.get(groupParent(p) ?? '')
+        const lead = agentLookup.get(source)
         const color = edgeStroke(lead ? roleColor(lead.roleId, lead.roleSlug) : neutralRoleColor, edgeMix, edgeInk)
         return { ...base, style: { stroke: color, strokeWidth: STATION_LINE_WIDTH, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, opacity: edgeDoneOpacity }, ...roundedCorners }
       })
+    // Lines to agents that just appeared draw in (lib/lineDraw.ts: at most 12, none under reduced motion).
+    const drawing = drawingEdgeIds(agentEdges, nodeArrival.isNew, { reduced: reducedMotion })
+    for (const e of agentEdges) if (drawing.has(e.id) && e.type === 'live') e.data = { ...(e.data ?? {}), draw: true }
     // Recent messages: a dashed, animated side-to-side edge. A folded agent's end attaches to its group node;
     // a message whose ends are not on the canvas (or land on the same node) is skipped.
     const groupOf = new Map<string, string>()
@@ -797,7 +895,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       })
     }
     return [...agentEdges, ...groupEdges, ...messageEdges.values()]
-  }, [visibleAgents, groups, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, roundedCorners, options.nodeStyle, reducedMotion, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, liveDash, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
+  }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
   const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => selectAgent(node.id), [selectAgent])
   /** Takes one agent onto the stage; focus goes back to what opened it when the view closes. */
@@ -1317,8 +1415,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // The decisions live at the end of the conversation (Live.md N7, OPEN-QUESTIONS 10): the same cards and answer paths as
   // before, one shown at a time (DecisionTray), after the newest item and outside its live log. Nothing here takes focus
   // by itself; the jump (Ctrl+. or Alt+D, Needs you, the line under the canvas) waits for key-up as before.
-  // N5: the many-agents layout (top-down chart, card style, more than eight agents or more than four under one lead).
-  const volume = false
   const decisionsRegion = (
     <section className="live-decisions" data-testid="decisions" aria-label="Decisions" tabIndex={-1} title="Ctrl+. or Alt+D jumps to the first decision button" aria-keyshortcuts="Control+Period Alt+D">
       <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
