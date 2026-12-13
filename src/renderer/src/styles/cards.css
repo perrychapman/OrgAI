@@ -80,20 +80,6 @@
   flex-direction: column;
   gap: var(--space-1);
 }
-.decision-rule-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-}
-.decision-rule-chips code {
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  word-break: break-all;
-}
 
 /* ---------- Proposals (setup sessions) ---------- */
 
@@ -110,15 +96,11 @@
   font-weight: var(--weight-semibold);
   color: var(--text-tertiary);
 }
-.proposal-chips,
+.proposal-tags,
 .proposal-rules {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-}
-.proposal-chip {
-  text-transform: none;
-  letter-spacing: 0;
 }
 .proposal-kv {
   display: grid;
@@ -402,10 +384,11 @@
   max-height: 100%;
   overflow: hidden;
   position: relative;
-  /* UI overhaul "waiting on you": every decision is amber (Components board). A near-opaque panel so the scroll cue
-     below can match it; the amber line and the 3 px stripe carry the state with the kind word. */
-  --decision-bg: var(--surface-2);
-  background: color-mix(in oklab, var(--decision-bg) 94%, transparent);
+  /* The redesign's Needs you surface (SPEC 3, `.og-card.is-needs` / `.og-item.is-ask`): the only amber surface, an amber
+     edge and a 7 % amber wash over a near-opaque panel (so the scroll cue below can match it). The kind word carries the
+     state too. */
+  --decision-bg: color-mix(in oklab, var(--warning) 7%, var(--surface-2));
+  background: color-mix(in oklab, var(--decision-bg) 96%, transparent);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--warning-border);
@@ -413,14 +396,172 @@
   box-shadow: var(--elev-2);
   font-size: var(--text-small);
 }
-.decision-card::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  background: var(--warning);
-  pointer-events: none;
-  z-index: 1;
+
+/* ---------- A decision drawn as a message (Inbox, `DecisionSurfaceProvider` 'message') and the Inbox's own messages ----------
+   Header "<who> to you" with project and run, a body that is the one scroller (subject, then the card's content), and the
+   reply bar fixed at the bottom: primary first, Deny / Discard set apart at the right. orgai.css 23 (`og-mailpane`,
+   `og-read-h`, `og-read-b`, `og-reply`). */
+.msg-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.decision-card.is-message {
+  /* Inside the Inbox's message card: no second card around it. */
+  max-height: none;
+  overflow: visible;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  --decision-bg: transparent;
+}
+.msg-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 18px 20px 0;
+}
+article.decision-card.is-message .msg-head {
+  flex-direction: row;
+  padding: 18px 20px 0;
+}
+.msg-from {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.msg-who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.msg-to {
+  font-weight: var(--weight-regular, 400);
+  color: var(--text-tertiary);
+}
+.msg-where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.msg-where .run-label {
+  color: inherit;
+}
+.msg-when {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+/* The body: the one scroller, indented under the sender (68 px = 20 + 36 avatar + 12). */
+.msg-body,
+article.decision-card.is-message .msg-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 14px 20px 20px 68px;
+  background: none;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.msg-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.msg-sub,
+article.decision-card.is-message .msg-sub {
+  margin: 0 0 2px;
+  overflow: visible;
+  white-space: normal;
+  display: block;
+  -webkit-line-clamp: unset;
+  font-family: var(--font-display);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+.msg-p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.msg-facts {
+  color: var(--text-tertiary);
+}
+.msg-code {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg-code-inline {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+/* The reply bar never scrolls away: primary leftmost, Deny / Discard / Mark as read at the right. */
+.msg-reply,
+article.decision-card.is-message .msg-reply {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--surface-0) 40%, transparent);
+}
+.msg-reply.is-done {
+  padding-top: 10px;
+  padding-bottom: 12px;
+}
+.msg-spacer {
+  flex: 1;
+}
+.msg-status {
+  min-width: 0;
+  color: var(--success-text);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.decision-card.is-message .decision-error {
+  padding: 0;
+}
+@media (max-width: 900px) {
+  .msg-body,
+  article.decision-card.is-message .msg-body {
+    padding-left: 20px;
+  }
 }
 .decision-head {
   flex: none;

@@ -138,6 +138,12 @@ export function setAlwaysAllowReceipt(r: AlwaysAllowReceipt | null): void {
   receipt = r
   receiptListeners.forEach((l) => l())
 }
+/** Called with every receipt change (the Inbox's answered journal attaches the saved rules to its entry). */
+export function subscribeAlwaysAllowReceipt(cb: (r: AlwaysAllowReceipt | null) => void): () => void {
+  const l = (): void => cb(receipt)
+  receiptListeners.add(l)
+  return () => receiptListeners.delete(l)
+}
 export function useAlwaysAllowReceipt(): AlwaysAllowReceipt | null {
   return useSyncExternalStore(
     (cb) => {

@@ -20,6 +20,7 @@ import { oneLine, proposalTitle } from '../lib/decisionTitle'
 import { hasHidden, showHidden } from '../lib/hiddenChars'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
+import { Chip } from './ui/Chip'
 import { Textarea } from './ui/Textarea'
 import { McpProposalBody, type SecretValues } from './proposals/McpProposalBody'
 import { SkillsProposalBody } from './proposals/SkillsProposalBody'
@@ -317,11 +318,11 @@ function ArchitectureBody({ payload, headings }: { payload: Extract<Proposal, { 
       )}
       {payload.stack.length > 0 && (
         <Section title={headings.stack}>
-          <div className="proposal-chips">
+          <div className="proposal-tags">
             {payload.stack.map((s, i) => (
-              <span key={i} className="chip proposal-chip">
+              <Chip key={i} as="span">
                 {s}
-              </span>
+              </Chip>
             ))}
           </div>
         </Section>
