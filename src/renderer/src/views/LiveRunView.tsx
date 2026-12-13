@@ -71,7 +71,7 @@ import { messageSides, msgHandleId, type PlacedBox } from '../lib/canvasShapes'
 import { fitOptions, legacyFitPadding } from '../lib/canvasFit'
 import { DoneGroupNode, groupId, type DoneGroupFlowNode } from '../components/DoneGroupNode'
 import type { FinishedGroup } from '../components/FinishedList'
-import TranscriptPanel from '../components/TranscriptPanel'
+import TranscriptPanel, { type StreamLine } from '../components/TranscriptPanel'
 import ProposalCard from '../components/ProposalCard'
 import QuestionCard from '../components/QuestionCard'
 import RuleRequestCard from '../components/RuleRequestCard'
@@ -79,7 +79,8 @@ import MergeReviewCard from '../components/MergeReviewCard'
 import { FrameProvider } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
 import { dockStateOf } from '../lib/liveDock'
-import { decisionsShown } from '../lib/liveStream'
+import { decisionsShown, streamMarks } from '../lib/liveStream'
+import { useAnsweredEntries } from '../lib/inboxAnswered'
 import RunTabs from '../components/RunTabs'
 import NewRunPage from '../components/NewRunPage'
 import Composer from '../components/Composer'
@@ -89,7 +90,7 @@ import { LiveEffortControl } from '../components/runSettings/LiveEffortControl'
 import { GoalReadOnly } from '../components/runSettings/GoalControl'
 import { LivePermissionMode } from '../components/runSettings/LivePermissionMode'
 import { liveGoal } from '../lib/runSettings'
-import { VOLUME, layoutCanvas, leadTally, usesVolumeLayout, volumeLayout, volumeRoles, type LayoutItem } from '../lib/layout'
+import { VOLUME, initials, layoutCanvas, leadTally, usesVolumeLayout, volumeLayout, volumeRoles, type LayoutItem } from '../lib/layout'
 import { drawingEdgeIds } from '../lib/lineDraw'
 import { foldAtLeast, refoldable } from '../lib/liveFold'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
@@ -1228,18 +1229,31 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     () => (factoryOn ? [...agentLookup.values()].map((agent) => factoryAgent(agent, { session: chain.origin.has(agent.id) ? 'earlier' : 'current' })) : []),
     [factoryOn, agentLookup, chain.origin]
   )
-  // The root's transcript is the whole conversation: every session's root entries with a divider where each
-  // continuation starts (model 2). Another agent's transcript is that one session's entries.
-  const feed = useMemo(
-    () =>
-      mergeChainFeed(
-        upto.map((m) => ({
-          summary: m.summary,
-          entries: m.transcript.filter((e) => e.agentId === (Object.values(m.agents).find((a) => a.parentId === null)?.id ?? 'root'))
-        }))
-      ),
-    [upto]
+  // One stream for the whole run (Live.md N9): every session's entries of every agent, in order, with a divider where each
+  // continuation starts (model 2). Each item carries its agent's mark.
+  const feed = useMemo(() => mergeChainFeed(upto.map((m) => ({ summary: m.summary, entries: m.transcript }))), [upto])
+  const whoOf = useCallback(
+    (memberId: string, agentId: string) => {
+      const a = (useAppStore.getState().runs[memberId] ?? run).agents[agentId]
+      if (!a) return undefined
+      return { name: agentLabel(a), mark: initials(a.name), color: roleColor(a.roleId, a.roleSlug) }
+    },
+    [roleColor, run]
   )
+  // Quiet lines by time (never invented): plan steps that started (main-owned startedAt), agents handed work, and
+  // decisions answered in this app session (P3's journal of *.resolved events).
+  const answered = useAnsweredEntries()
+  const streamLines = useMemo((): StreamLine[] => {
+    const marks = streamMarks({
+      steps: run.plan?.steps,
+      agents: Object.values(run.agents).map((a) => ({ id: a.id, parentId: a.parentId, startedAt: a.startedAt, label: agentLabel(a) })),
+      labelOf: (id) => (run.agents[id] ? agentLabel(run.agents[id]) : undefined)
+    })
+    const answers = answered
+      .filter((x) => x.item.runId === runId && x.item.answer)
+      .map((x) => ({ key: `answered:${x.item.id}`, at: x.item.answer!.at, kind: 'answered' as const, text: `${x.item.answer!.text}${x.item.answer!.by ? ` (${x.item.answer!.by})` : ''} · ${x.item.title}` }))
+    return [...marks.map((m) => ({ key: m.key, at: m.at, kind: m.kind, text: m.text })), ...answers]
+  }, [run.plan?.steps, run.agents, answered, runId])
   // M-3: a feed already at its cap would cut what an earlier load adds, so the button is not offered then.
   const loadEarlierRow =
     earlierToLoad > 0 && feed[0]?.kind !== 'omitted' ? (
@@ -1420,7 +1434,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
     </section>
   )
-  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} logs={[]} showThinking={stageThinking} tail={decisionsRegion} />
+  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
   // A hidden panel, a rail or another tab never hides a decision: a one-line "Needs you" under the canvas shows it.
   const decisionsVisible = decisionsShown({ layout, dockState, tab: storedTab })
 
