@@ -297,6 +297,9 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** Denial text when the harness could not check whether a report's copy is still its own (the check threw). */
+export const TOOL_REFUSAL_CHECK_FAILED =
+  'Refused by the harness: it could not check that this copy is still yours. End your turn now and say in your report what is left to do.'
 /** The harness row after a reply the CLI kept although it was cut short (SDKAssistantMessage.aborted). */
 export const ABORTED_REPLY_NOTE = 'This reply was cut off before it finished.'
 /** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
@@ -2954,6 +2957,8 @@ export class ClaudeSession implements RuntimeSession {
       if (next.size >= OWNED_TASKS_MAX) break
       if (!raw || typeof raw !== 'object') continue
       const t = raw as { task_id?: unknown; task_type?: unknown; parent_task_id?: unknown; ambient?: unknown }
+      // background_tasks_changed entries carry no skip_transcript field; the typings define ambient as "every skip_transcript
+      // task plus every live-update watcher", so this is the same notion of activity as task_started's (ambient || skip_transcript).
       if (typeof t.task_id !== 'string' || !t.task_id || t.ambient === true) continue
       if (typeof t.parent_task_id !== 'string' || !t.parent_task_id || t.parent_task_id === ROOT_ID || t.parent_task_id === t.task_id) continue
       next.set(t.task_id, { owner: t.parent_task_id, agent: t.task_type === 'local_agent' })
@@ -4402,7 +4407,14 @@ export class ClaudeSession implements RuntimeSession {
       // through, so it can end and report what is left. A report the harness stopped is denied further down. Never the root.
       if (input.agent_id && input.tool_name !== HANDBACK_TOOL && !this.stoppedBackground.has(input.agent_id)) {
         // The folder test reads only the hook's own cwd (where the CLI runs this agent), never a guessed worktree path.
-        const refusal = this.integrator.toolRefusal(input.agent_id, typeof input.cwd === 'string' && input.cwd ? input.cwd : undefined)
+        // SDK hook errors are non-blocking, so a throwing check must deny, never fall through to an allow path.
+        let refusal: string | null | undefined
+        try {
+          refusal = this.integrator.toolRefusal(input.agent_id, typeof input.cwd === 'string' && input.cwd ? input.cwd : undefined)
+        } catch {
+          this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): the copy check failed.`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: TOOL_REFUSAL_CHECK_FAILED } }
+        }
         if (refusal) {
           this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): its copy is no longer its own.`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal } }

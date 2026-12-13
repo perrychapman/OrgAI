@@ -98,7 +98,7 @@ vi.mock('./worktrees', async (importOriginal) => {
   }
 })
 
-import { BACKGROUND_HANDBACK_WAIT_MS, ClaudeSession } from './claude'
+import { BACKGROUND_HANDBACK_WAIT_MS, ClaudeSession, TOOL_REFUSAL_CHECK_FAILED } from './claude'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
 
 type Fake = InstanceType<typeof sdk.FakeQuery>
@@ -361,6 +361,25 @@ describe('Claude: tool calls of a report whose copy is gone are refused', () => 
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain('no longer a git worktree')
     const handback = await pre(q, { agent_id: 'E', agent_type: 'engineer', tool_name: 'SubagentHandback', tool_input: { message: 'what is left' }, tool_use_id: 'tu-g2', cwd: gutted })
     expect(handback.hookSpecificOutput?.permissionDecision).not.toBe('deny')
+  })
+
+  it('a copy check that throws denies the call with a fixed text and logs no error text', async () => {
+    const t = await start()
+    const { q, ctx } = t
+    await spawn(q, undefined, 'engineer', 'tu-E', t.dir)
+    await started(ctx, q, 'E', 'tu-E', 'engineer')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const integrator = (t.session as any).integrator as { toolRefusal(...a: unknown[]): string | null }
+    const spy = vi.spyOn(integrator, 'toolRefusal').mockImplementation(() => {
+      throw new Error('C:\\secret\\repo exploded')
+    })
+    const out = await pre(q, { agent_id: 'E', agent_type: 'engineer', tool_name: 'Read', tool_input: { file_path: 'a.ts' }, tool_use_id: 'tu-t1', cwd: t.engCopy })
+    expect(spy).toHaveBeenCalled()
+    expect(out.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: TOOL_REFUSAL_CHECK_FAILED })
+    const warns = () => ctx.events.filter((e) => e.type === 'log' && e.level === 'warn' && e.message.includes('Refused a tool call'))
+    await vi.waitFor(() => expect(warns().length).toBeGreaterThan(0))
+    expect(warns().every((e) => (e as { message: string }).message.includes('the copy check failed'))).toBe(true)
+    expect(JSON.stringify(warns())).not.toContain('exploded')
   })
 })
 
