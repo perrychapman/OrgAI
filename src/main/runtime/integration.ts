@@ -482,7 +482,8 @@ export class WorktreeIntegrator {
 
   /**
    * A nested report's parent hears what happened to its child's branch directly (it is the one building on it). Fixed
-   * sentences with harness-made branch names only: integrateWorktree's message can carry git's output and file names chosen
+   * sentences with branch names only (as git lists them: a report can rename its branch, but a ref name holds no spaces or
+   * control characters): integrateWorktree's message can carry git's output and file names chosen
    * by the child, which reach the orchestrator but never a lead as a harness note (review M1).
    */
   private tellParent(parent: NonNullable<MergeTarget['parent']>, text: string): void {
