@@ -221,7 +221,7 @@ try {
   // History tab lists both runs.
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
   await sleep(500)
-  const rows = await page.locator('.run-row').count()
+  const rows = await page.locator('[data-testid=history-row]').count()
   check(rows === 2, 'History tab lists both runs', String(rows))
   await shot('history')
   // The History board's scope switch: All runs (default) shows both finished runs; Running now is empty with a way back.
@@ -231,9 +231,9 @@ try {
   if (/Running now\s*·\s*0/.test(scopeText)) {
     await scopeBox.getByText('Running now', { exact: false }).click()
     await page.locator('[data-testid=history-scope-empty]').waitFor({ timeout: t(5000) })
-    check((await page.locator('.run-row').count()) === 0, 'Running now shows no rows when nothing is running')
+    check((await page.locator('[data-testid=history-row]').count()) === 0, 'Running now shows no rows when nothing is running')
     await page.locator('[data-testid=history-scope-clear]').click()
-    check((await page.locator('.run-row').count()) === 2, 'Show all runs brings both rows back')
+    check((await page.locator('[data-testid=history-row]').count()) === 2, 'Show all runs brings both rows back')
   }
   // The scope counts follow the filters: a search that matches nothing leaves both at 0, clearing it brings the 2 back.
   await page.locator('[data-testid=history-search]').fill('zzz-no-such-run')
@@ -251,7 +251,7 @@ try {
   // The row agent strip is loaded lazily and never draws an empty strip as an answer: each row shows a strip, a loading
   // or failed note, or nothing (no agents recorded).
   await sleep(800)
-  const stripStates = await page.evaluate(() => [...document.querySelectorAll('tr.run-row')].map((r) => ({ strip: !!r.querySelector('[data-testid=history-row-strip]'), note: !!r.querySelector('[data-testid=history-row-strip-loading],[data-testid=history-row-strip-failed]') })))
+  const stripStates = await page.evaluate(() => [...document.querySelectorAll('[data-testid=history-row]')].map((r) => ({ strip: !!r.querySelector('[data-testid=history-row-strip]'), note: !!r.querySelector('[data-testid=history-row-strip-loading],[data-testid=history-row-strip-failed]') })))
   check(stripStates.every((s) => !(s.strip && s.note)), 'a row never shows a strip and a loading note together', JSON.stringify(stripStates))
   const stripLabels = await page.locator('[data-testid=history-row-strip]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
   check(stripLabels.every((l) => /^Final state of \d+ agents?/.test(l ?? '')), 'row agent strips are named with the final state in words', JSON.stringify(stripLabels))
@@ -262,12 +262,12 @@ try {
   check((await page.locator('[data-testid=history-detail-retry]').count()) === 0, 'no Try again on a finished run')
 
   // Keyboard path: a row's title button selects it, Open opens it on the Live tab (the mouse shortcuts are extras).
-  const titleBtns = page.locator('button.hb-main')
+  const titleBtns = page.locator('[data-testid=history-row-title]')
   await titleBtns.nth(1).focus()
   await page.keyboard.press('Enter')
   await sleep(300)
   check((await titleBtns.nth(1).getAttribute('aria-current')) === 'true' && (await page.locator('[data-testid=history-detail]').count()) === 1, 'Enter on a row title button selects that run (keyboard path)')
-  await page.locator('.run-row .run-open').nth(1).focus()
+  await page.locator('[data-testid=history-row-open]').nth(1).focus()
   await page.keyboard.press('Enter')
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('[data-testid=run-meta]').count()) > 0 && (await page.locator('[data-testid=history]').count()) === 0, 'Enter on a row Open button opens the run on Live (keyboard path)')
@@ -279,7 +279,7 @@ try {
   const runCount = () => page.evaluate((id) => window.orgai.runs.list(id).then((r) => r.length), proj.id)
   const runsBefore = await runCount()
   const againNote = (await page.locator('[data-testid=history-again-note]').innerText()).replace(/\s+/g, ' ')
-  const detailTitle = (await page.locator('[data-testid=history-detail] .hb-detail-title').innerText()).replace(/\s+/g, ' ')
+  const detailTitle = (await page.locator('[data-testid=history-detail-title]').innerText()).replace(/\s+/g, ' ')
   const requestWord = /First concurrent task/.test(detailTitle) ? 'First concurrent task' : 'Second concurrent task'
   check(/Opens New run with the same request/.test(await page.locator('[data-testid=history-again-sub]').innerText()), 'Run it again says it opens New run with the same request', requestWord)
   check(/not carried over/.test(againNote) && /model/i.test(againNote) && /permission mode/.test(againNote), 'Run it again says what is not carried over', againNote.slice(-160))
@@ -875,7 +875,7 @@ try {
   // History lists the chain as one row (two sessions), named by its first turn, and one row per chain overall.
   const projectId = (await findProject(page, NAME)).id
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
-  const chainRow = page.locator('tr.run-row[data-sessions="2"]')
+  const chainRow = page.locator('[data-testid=history-row][data-sessions="2"]')
   await chainRow.first().waitFor({ timeout: t(10_000) })
   check((await chainRow.count()) === 1, 'History shows the continued chain as one row with data-sessions=2', String(await chainRow.count()))
   check(/Chain first turn/.test(await chainRow.first().innerText()), 'the chain row is named by its first turn')
@@ -896,7 +896,7 @@ try {
     }
     return new Set(rows.map((r) => find(r.id))).size
   }, projectId)
-  const historyRows = await page.locator('tr.run-row').count()
+  const historyRows = await page.locator('[data-testid=history-row]').count()
   check(historyRows === chainTotal, 'History has one row per chain', `${historyRows} rows, ${chainTotal} chains`)
   await shot('history-chain')
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
@@ -1242,7 +1242,7 @@ try {
   check(/Ended when OrgAI closed/.test((await cut.getAttribute('aria-label').catch(() => '')) + (await cut.innerText().catch(() => '')) + (await cut.getAttribute('title').catch(() => ''))), 'the tab reads Ended when OrgAI closed')
   // History reads the cut run the same way.
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
-  const cutRow = page.locator('tr.run-row', { hasText: 'Cut by quitting' }).first()
+  const cutRow = page.locator('[data-testid=history-row]', { hasText: 'Cut by quitting' }).first()
   await cutRow.waitFor({ timeout: t(10_000) })
   const cutRowText = (await cutRow.innerText()) + ' ' + (await cutRow.locator('[title]').evaluateAll((els) => els.map((e) => e.getAttribute('title') || '').join(' ')))
   check(/Ended when OrgAI closed/.test(cutRowText), 'the History row of the cut run reads Ended when OrgAI closed', cutRowText.replace(/\s+/g, ' ').slice(0, 300))

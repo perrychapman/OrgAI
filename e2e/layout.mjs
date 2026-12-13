@@ -300,9 +300,9 @@ try {
   await page.locator('.run-tab[aria-selected="true"]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.new-run').count()) === 0 && (await page.locator('.run-tab[aria-selected="true"]').count()) === 1, 'a project with history opens on its newest run, not the empty state')
   await projectTab(page, 'History').click()
-  await page.locator('.run-row').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-  check((await page.locator('.run-row').count()) >= 1, 'run appears in the History tab after reload')
-  if ((await page.locator('.run-row button.run-open').count()) > 0) await page.locator('.run-row button.run-open').first().click()
+  await page.locator('[data-testid=history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
+  check((await page.locator('[data-testid=history-row]').count()) >= 1, 'run appears in the History tab after reload')
+  if ((await page.locator('[data-testid=history-row-open]').count()) > 0) await page.locator('[data-testid=history-row-open]').first().click()
   else await projectTab(page, 'Live').click()
   await sleep(1500)
   await page.locator('[data-testid=side-tab-transcript], .side .tabs button:has-text("Transcript")').first().click()
@@ -475,7 +475,7 @@ try {
       await projectTab(page, 'History').click()
       await sleep(300)
       const hm = await page.evaluate(() => {
-        const b = document.querySelector('.run-row')?.getBoundingClientRect()
+        const b = document.querySelector('[data-testid=history-row]')?.getBoundingClientRect()
         return { iw: window.innerWidth, ih: window.innerHeight, row: b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
       })
       check(!!hm.row && hm.row.l >= -0.5 && hm.row.r <= hm.iw + 0.5 && hm.row.b <= hm.ih + 0.5, `History row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(hm))
