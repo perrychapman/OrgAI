@@ -231,11 +231,11 @@ try {
         }
       }
 
-      // chat-model-change lands on App settings > General with Advanced open and the "Assistant models" heading focused
+      // chat-model-change lands on App settings > General (rows always visible) and the "Assistant models" heading focused
       await openAssistant('quick')
       await page.locator('[data-testid=chat-model-change]').click().catch(() => {})
       await sleep(700)
-      check(await visible('[data-testid=settings-advanced][data-pane=app-general] [data-testid=skill-assist-model-row-select]'), `chat-model-change opens General with Advanced open (${tag})`)
+      check(await visible('[data-testid=skill-assist-model-row-select]'), `chat-model-change opens General with the assistant model rows visible (${tag})`)
       const focusedHeading = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
       check(/Assistant models/i.test(focusedHeading), `focus is on the Assistant models group heading ${tag}`, focusedHeading)
       // N1: the deep link scrolls only the settings scroller, never the window or the app shell (checked after the
@@ -275,15 +275,12 @@ try {
         check(shift.ok, `MCP assist dialog link leaves the window unshifted ${tag}`, JSON.stringify(shift))
       }
 
-      // App settings > General > Advanced: the assistant model rows
+      // App settings > General: the assistant model rows
       await openAppSettings(page)
       await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
-      await sleep(400)
-      const adv = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-      if ((await adv.count()) && !(await adv.evaluate((d) => d.open).catch(() => false))) await adv.locator('summary').click().catch(() => {})
-      await sleep(300)
-      check(await visible('[data-testid=skill-assist-model-row-select]'), `General > Advanced has the Skill assistant model row ${tag}`)
-      check(await visible('[data-testid=quick-run-model-row-select]'), `General > Advanced has the Chat model row ${tag}`)
+      await sleep(700)
+      check(await visible('[data-testid=skill-assist-model-row-select]'), `General has the Skill assistant model row ${tag}`)
+      check(await visible('[data-testid=quick-run-model-row-select]'), `General has the Chat model row ${tag}`)
       await shot(`general-advanced-${w}x${h}-${theme}`)
     }
   }
@@ -307,10 +304,7 @@ try {
         const tag = `at ${w}x${h} ${theme}`
         await openAppSettings(page)
         await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
-        await sleep(400)
-        const adv = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-        if ((await adv.count()) && !(await adv.evaluate((d) => d.open).catch(() => false))) await adv.locator('summary').click().catch(() => {})
-        await sleep(600)
+        await sleep(1000)
         for (const rowId of ['setup-model-row', 'mcp-assist-model-row', 'skill-assist-model-row', 'quick-run-model-row']) {
           const sel = page.locator(`[data-testid=${rowId}-select]`)
           if (!(await sel.count())) {
