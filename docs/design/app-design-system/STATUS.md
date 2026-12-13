@@ -50,7 +50,7 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | P1 Home and project homes | F3, F6, F7 | not started | #87 | | |
 | P2 Usage and Trends | F3, F6 | not started | #88 | | |
 | P3 Needs you | F2, F6 | not started | #89 | | |
-| P4 Chat and helpers | F6, F7, A1 | in progress | #90 | | Built, reviewed and gated; pushed, CI pending |
+| P4 Chat and helpers | F6, F7, A1 | landed | #90 | `a9149129` | CI run 49079263263 green on `07163894`. One-screen Chat and helpers in `views/ChatView.tsx`; [impl/P4.md](impl/P4.md) lists what P12 may now delete from `LiveRunView.tsx`. Reviewer: no Critical or High. Not walked yet. Open: a second Send can start a second paid session if the screen fails to show one main already started (older store pattern); helpers now send on Enter (owner to confirm) |
 | P5 Schedules | F2, F3, F6, A3, A4 | not started | #91 | | |
 | P6 To-dos | F2, F6, A5, A6, A7 | not started | #92 | | |
 | P7 History | F2, F6 | not started | #93 | | |
