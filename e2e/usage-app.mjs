@@ -271,10 +271,10 @@ try {
   check(/Not compared with the same days last month: some usage is not priced\.|No runs in the same days last month to compare\./.test(hero), 'hero: a lower bound is not compared; the line says why', hero)
   check(/On pace for|Projection/.test(hero), 'hero: a pace line (projection or the reason it is missing) is shown', hero)
   check((await T('usage-plan-limits').count()) === 0, 'plan limits: hidden under the mock adapter (the hero takes the row)')
-  for (const id of ['usage-stat-tokens', 'usage-stat-runs', 'usage-stat-wall', 'usage-stat-cost-per-run']) check(await visible(`[data-testid=${id}]`), `stat cards: ${id} is shown`)
-  const statTag = await T('usage-stat-tokens').evaluate((e) => e.tagName)
+  for (const id of ['usage-tile-tokens', 'usage-tile-runs', 'usage-tile-wall', 'usage-tile-cost-per-run']) check(await visible(`[data-testid=${id}]`), `stat cards: ${id} is shown`)
+  const statTag = await T('usage-tile-tokens').evaluate((e) => e.tagName)
   check(statTag === 'DIV', 'stat cards: a stat card is not a button (it switches nothing)', statTag)
-  check(/Wall time/.test(await T('usage-stat-wall').innerText()), 'stat cards: the code\'s label "Wall time" is kept')
+  check(/Wall time/.test(await T('usage-tile-wall').innerText()), 'stat cards: the code\'s label "Wall time" is kept')
 
   // ---------- 3. Periods: Today by the hour, Week, Month, Last month; the row never moves ----------
   const xsMonth = await ctxXs()
@@ -291,7 +291,7 @@ try {
   const xsWeek = await ctxXs()
   check(Number(await plot().getAttribute('data-count')) === 7, 'week: seven day slots (the last 7 days, today included)', await plot().getAttribute('data-count'))
   check(/the last 7 days/.test(await T('usage-hero').innerText()), 'week: the hero says "the last 7 days"')
-  const weekDelta = clean(await T('usage-stat-runs').innerText())
+  const weekDelta = clean(await T('usage-tile-runs').innerText())
   check(/vs the 7 days before|Level with the 7 days before/.test(weekDelta), 'week: the Runs card has a change line against the 7 days before', weekDelta)
   await pickPeriod('Last month')
   const xsLast = await ctxXs()
@@ -496,8 +496,8 @@ try {
   const ov7 = await overflow()
   check(ov7.sw <= ov7.cw, 'layout 760: no page-level horizontal scroll', JSON.stringify(ov7))
   const one = await page.evaluate(() => {
-    const a = document.querySelector('[data-testid=usage-stat-tokens]')?.getBoundingClientRect()
-    const b = document.querySelector('[data-testid=usage-stat-runs]')?.getBoundingClientRect()
+    const a = document.querySelector('[data-testid=usage-tile-tokens]')?.getBoundingClientRect()
+    const b = document.querySelector('[data-testid=usage-tile-runs]')?.getBoundingClientRect()
     return a && b ? b.y > a.y + 10 : false
   })
   check(one, 'layout 760: the stat cards stack in one column')
@@ -521,7 +521,7 @@ try {
 
   // ---------- 11. Live ----------
   await goUsage()
-  const runsBefore = clean(await T('usage-stat-runs').innerText())
+  const runsBefore = clean(await T('usage-tile-runs').innerText())
   const liveRun = await page.evaluate((i) => window.orgai.runs.start(i), { projectId: pa.id, prompt: 'Live work [mock:computed-cost]' })
   const liveId = liveRun.id ?? liveRun.runId ?? liveRun.summary?.id
   await plot().focus()
@@ -539,7 +539,7 @@ try {
   else skip('live note', 'the live run did not show in 40 s')
   await page.evaluate((r) => window.orgai.runs.stop(r), liveId)
   await sleep(7500)
-  const runsAfter = clean(await T('usage-stat-runs').innerText())
+  const runsAfter = clean(await T('usage-tile-runs').innerText())
   check(runsAfter !== runsBefore, 'live: figures update within a few seconds of the run ending', `${runsBefore} -> ${runsAfter}`)
   const focusEnd = await focusInfo()
   check(focusEnd.testid === focusBefore.testid, 'live: focus does not move when the data refreshes', JSON.stringify({ focusBefore, focusEnd }))

@@ -4,9 +4,11 @@
  * connection, "no price", Ask / Chat inside work runs, a model or role) are applied here by keeping only the records of
  * the runs the page lists. Records are kept byte for byte; nothing is re-quoted. Pure.
  *
- * A record is matched to a run by its `started_utc` and `project` cells, counted as a multiset, so two runs that started
- * in the same millisecond in the same project are both kept or both dropped together with their twins. Unknown cost
- * stays as main wrote it: an empty `cost_usd` (never 0) and `cost_partial` true for a lower bound.
+ * A record is matched to a run by its `started_utc` and `project` cells, counted as a multiset: as many records are kept
+ * for a (start, project) pair as the page lists runs for it. Two runs of one project that started in the same millisecond
+ * are told apart by nothing else, so when the page lists only one of them the first record is kept, which may be the
+ * other run (the count is still right). Unknown cost stays as main wrote it: an empty `cost_usd` (never 0) and
+ * `cost_partial` true for a lower bound.
  */
 import type { UsageOverviewRow } from '@shared/types'
 
@@ -70,7 +72,9 @@ export function narrowCsv(csv: string, rows: readonly Pick<UsageOverviewRow, 'st
   if (iStart < 0 || iProject < 0) return { csv, kept: records.length - 1 }
   const want = new Map<string, number>()
   for (const r of rows) {
-    const k = `${new Date(r.startedAt).toISOString()}\u0000${csvText(r.projectName)}`
+    // Main writes an empty started_utc for a time it cannot format; so does this key (never a RangeError).
+    const valid = Number.isFinite(r.startedAt) && Math.abs(r.startedAt) <= 8.64e15
+    const k = `${valid ? new Date(r.startedAt).toISOString() : ''}\u0000${csvText(r.projectName)}`
     want.set(k, (want.get(k) ?? 0) + 1)
   }
   const kept: string[] = [records[0]!]

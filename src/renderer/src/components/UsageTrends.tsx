@@ -50,9 +50,12 @@ type RangeChoice = '7' | '30' | '90' | 'month'
 
 const ALL_KINDS: RunKind[] = ['work', 'setup', 'mcp-assist', 'skill-assist']
 
-/** The runs:usageStats / usageCsv query of a range; every run kind is counted. */
+/**
+ * The runs:usageStats / usageCsv query of a range; every run kind is counted. The same row limit for the page and the
+ * CSV (the most main allows), so Export writes the runs the page counts.
+ */
 function queryFor(projectId: string, range: TrendsRange, now: number): UsageStatsQuery {
-  const base = { projectId, kinds: ALL_KINDS }
+  const base = { projectId, kinds: ALL_KINDS, limit: USAGE_STATS_MAX_LIMIT }
   return range.kind === 'month' ? { ...base, range: { month: range.month } } : { ...base, since: rangeSince(now, range.days) }
 }
 
@@ -195,7 +198,7 @@ export default function UsageTrends({ projectId }: { projectId: string }): React
     setError(null)
     const now = Date.now()
     window.orgai.runs
-      .usageStats({ ...queryFor(projectId, range, now), bucket, limit: USAGE_STATS_MAX_LIMIT })
+      .usageStats({ ...queryFor(projectId, range, now), bucket })
       .then((s) => {
         if (live) setStats(s)
       })
@@ -356,7 +359,7 @@ function TrendsBody({
   const roles = useMemo(() => mergeRoleRows(stats.roles).sort((a, b) => totalTokens(b.tokens) - totalTokens(a.tokens)), [stats.roles])
   const roleShares = useMemo(() => shares(roles.map((r) => totalTokens(r.tokens))), [roles])
   const kindShares = useMemo(() => shares(kinds.map((k) => totalTokens(k.tokens))), [kinds])
-  const words = trendsPreviousWords(range)
+  const words = trendsPreviousWords(range, stats.generatedAt)
   const changes = useMemo(() => trendsChanges(stats, prev, words), [stats, prev, words])
   const lb = !!stats.truncated
   const unpriced = unpricedRunsOf(stats)
@@ -388,14 +391,21 @@ function TrendsBody({
         const band = (slot: number): { className?: string; style?: CSSProperties } => (arriving ? { className: 'motion-arrive-band', style: { '--i': slot } as CSSProperties } : {})
         const sp = (k: 'runs' | 'tokens' | 'cost', id: string) => ({ points: sparkOf(points, k), draw, drawKey: drawSeq, testId: id })
         return (
-          <div className="ui-grid ut-grid" data-testid="trends-totals" aria-label="Totals for this range" role="group">
-            <div className={`c3 ui-card usage-stat-card is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
+          <div className="ui-grid ut-grid" data-testid="trends-totals">
+            {lb && (
+              <div>
+                <Banner tone="warning" variant="notice" testId="trends-truncated">
+                  More runs matched than the list holds: every figure counts only the newest 2,000 runs, so it is a lower bound. Pick a shorter range to see all.
+                </Banner>
+              </div>
+            )}
+            <div className={`c3 ui-card usage-tilecard is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
               <StatTile {...common} label="Runs" value={`${stats.runs.length}${lb ? '+' : ''}`} valueNumber={stats.runs.length} format={(n) => `${Math.round(n)}${lb ? '+' : ''}`} state={lb ? 'lower-bound' : 'known'} {...(lb ? { title: lbTitle } : {})} delta={changes.runs} sparkline={sp('runs', 'trends-spark-runs')} testId="trends-stat-runs" />
             </div>
-            <div className={`c3 ui-card usage-stat-card is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
+            <div className={`c3 ui-card usage-tilecard is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
               <StatTile {...common} label="Tokens" value={`${formatTokens(totalTokens(totals.tokens))}${lb ? '+' : ''}`} valueNumber={totalTokens(totals.tokens)} format={(n) => `${formatTokens(Math.round(n))}${lb ? '+' : ''}`} state={lb ? 'lower-bound' : 'known'} title={lb ? lbTitle : tokenTitle} delta={changes.tokens} sparkline={sp('tokens', 'trends-spark-tokens')} testId="trends-stat-tokens" />
             </div>
-            <div className={`c3 ui-card usage-stat-card is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
+            <div className={`c3 ui-card usage-tilecard is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
               <StatTile
                 {...common}
                 label="Estimated cost"
@@ -409,8 +419,17 @@ function TrendsBody({
                 testId="trends-stat-cost"
               />
             </div>
-            <div className={`c3 ui-card usage-stat-card is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
-              <StatTile {...common} label="Run time" value={formatDuration(totals.wallMs)} valueNumber={totals.wallMs} format={(n) => formatDuration(Math.round(n))} delta={{ dir: 'same', text: `${formatDuration(totals.waitingMs)} waiting on you` }} testId="trends-stat-time" />
+            <div className={`c3 ui-card usage-tilecard is-bare ${band(1).className ?? ''}`.trim()} style={band(1).style}>
+              <StatTile
+                {...common}
+                label="Run time"
+                value={`${formatDuration(totals.wallMs)}${lb ? '+' : ''}`}
+                valueNumber={totals.wallMs}
+                format={(n) => `${formatDuration(Math.round(n))}${lb ? '+' : ''}`}
+                {...(lb ? { title: lbTitle } : {})}
+                delta={{ dir: 'same', text: `${formatDuration(totals.waitingMs)}${lb ? '+' : ''} waiting on you` }}
+                testId="trends-stat-time"
+              />
             </div>
             <div {...band(2)}>
               <Card
@@ -480,7 +499,7 @@ function TrendsBody({
                           <th scope="row">{r.roleName}</th>
                           <td className="is-num">{formatTokens(totalTokens(r.tokens))}</td>
                           <td className="is-num">
-                            <CostValue value={{ ...r, sourceMixed: true }} />
+                            <CostValue value={{ ...r, sourceMixed: true, ...(lb && r.costUsd !== null ? { costPartial: true } : {}) }} />
                           </td>
                           <td className="is-num">{r.runs}</td>
                           <td className="ut-share">
@@ -519,7 +538,7 @@ function TrendsBody({
                           <td className="is-num">{formatTokens(totalTokens(k.tokens))}</td>
                           <td className="is-num">
                             <CostValue
-                              value={k.costUsd === null ? { costUsd: null, costSource: 'unknown' } : { costUsd: k.costUsd, costSource: 'provider', sourceMixed: true, ...(k.costUnknownRuns > 0 ? { costPartial: true } : {}) }}
+                              value={k.costUsd === null ? { costUsd: null, costSource: 'unknown' } : { costUsd: k.costUsd, costSource: 'provider', sourceMixed: true, ...(k.costUnknownRuns > 0 || lb ? { costPartial: true } : {}) }}
                             />
                           </td>
                           <td className="is-num">{k.runs}</td>

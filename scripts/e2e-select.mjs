@@ -135,6 +135,8 @@ export const RULES = [
   { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
   { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
   { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`, `${S}output-*.css`], scripts: OUTPUTS, why: 'Outputs' },
+  // The old usage Sparkline is still drawn by Home's Your week (dashboard/StatCards.tsx) until P1 moves onto the kit.
+  { match: [`${C}usage/Sparkline.tsx`], scripts: ['dashboard', ...USAGE], why: 'usage Sparkline (still on Home)' },
   // History > Trends (app redesign P2): its Export menu and scope sentence are also driven by engagement2. Narrow, before the Usage rule.
   { match: [`${C}UsageTrends.tsx`, `${L}trends.ts`, `${S}history-trends.css`], scripts: [...USAGE, 'engagement2'], why: 'History > Trends' },
   { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}modelPrices.ts`, `${S}usage*.css`], scripts: USAGE, why: 'Usage pages' },

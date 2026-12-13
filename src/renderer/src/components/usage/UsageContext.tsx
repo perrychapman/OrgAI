@@ -127,9 +127,11 @@ function ConnectionSelect({ filters, connections, onChange }: { filters: UsageFi
   )
 }
 
-function Trigger({ children }: { children: string }): ReactElement {
+/** A select-like trigger: "Projects: All projects" to assistive tech, the value alone on screen. */
+function Trigger({ name, children }: { name: string; children: string }): ReactElement {
   return (
     <>
+      <span className="sr-only">{name}: </span>
       <span className="usage-trigger-text">{children}</span>
       <Icon icon={ChevronDown} size="sm" />
     </>
@@ -184,10 +186,10 @@ export function UsageContext(p: UsageContextProps): ReactElement {
               onChange={(c) => set({ period: periodOfChoice(c), bucketPick: null })}
             />
           </div>
-          <Popover trigger={<Trigger>{projectsButtonText(filters, p.projectName)}</Trigger>} triggerClassName="btn sm" triggerTestId="usage-projects" triggerTitle="Projects" label="Projects" className="usage-pick-panel" testId="usage-projects-popover">
+          <Popover trigger={<Trigger name="Projects">{projectsButtonText(filters, p.projectName)}</Trigger>} triggerClassName="btn sm" triggerTestId="usage-projects" triggerTitle="Projects" label="Projects" className="usage-pick-panel" testId="usage-projects-popover">
             <ProjectsPicker groups={p.groups} filters={filters} onChange={(projectIds) => set({ projectIds })} />
           </Popover>
-          <Popover trigger={<Trigger>{kindsButtonText(filters)}</Trigger>} triggerClassName="btn sm" triggerTestId="usage-kinds" triggerTitle="Kinds" label="Kinds" className="usage-pick-panel" testId="usage-kinds-panel">
+          <Popover trigger={<Trigger name="Kinds">{kindsButtonText(filters)}</Trigger>} triggerClassName="btn sm" triggerTestId="usage-kinds" triggerTitle="Kinds" label="Kinds" className="usage-pick-panel" testId="usage-kinds-panel">
             <KindsPicker filters={filters} onChange={(kinds) => set({ kinds })} />
           </Popover>
           <ConnectionSelect filters={filters} connections={p.connections} onChange={(connection) => set({ connection })} />

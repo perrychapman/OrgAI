@@ -43,7 +43,8 @@ export function CostHero({
       cost={cost}
       delta={change ? { dir: change.dir, text: change.text } : null}
       deltaNote={change ? null : changeNote}
-      meter={meter ? { value: meter.value, text: meter.text } : null}
+      // A share of the projection is the share of the month gone, not a limit: it never turns amber.
+      meter={meter ? { value: meter.value, text: meter.text, level: meter.kind === 'projection' ? '' : 'auto' } : null}
       pace={pace}
       arriving={arriving}
       still={still}

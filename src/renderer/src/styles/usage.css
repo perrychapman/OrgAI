@@ -275,13 +275,13 @@
   font-weight: var(--weight-regular);
 }
 /* A stat tile sits in a title-less card (Usage.md: `.og-card.c3`, body padding-top 14 from the tile itself). */
-.usage-stat-card {
+.usage-tilecard {
   height: 100%;
 }
-.usage-stat-card > .ui-card-b {
+.usage-tilecard > .ui-card-b {
   padding-top: 0;
 }
-.usage-stat-card.is-bare {
+.usage-tilecard.is-bare {
   padding: 0 var(--space-4) var(--space-4);
 }
 .usage-card-tools {
@@ -406,8 +406,8 @@
 .usage-chip-remove {
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: var(--radius-full);
   background: transparent;
@@ -481,7 +481,7 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
 }
-.seg-item.is-inert {
+.usage-opts .seg-item.is-inert {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -559,13 +559,13 @@
 .usage-chart-table {
   min-width: 360px;
 }
-.ui-table .is-sticky {
+:is(.usage-page, .ut) .ui-table .is-sticky {
   position: sticky;
   left: 0;
   z-index: 1;
   background: var(--surface-1);
 }
-.ui-table .is-opt {
+:is(.usage-page, .ut) .ui-table .is-opt {
   white-space: nowrap;
 }
 .usage-sort {
@@ -588,7 +588,7 @@
 .usage-sort-mark {
   display: inline-block;
   min-width: 10px;
-  font-size: 9px;
+  font-size: var(--text-caption);
 }
 .usage-details > summary {
   cursor: pointer;
@@ -799,7 +799,7 @@
   color: var(--text-primary);
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
-  font-weight: var(--weight-regular, 400);
+  font-weight: var(--weight-regular);
   text-align: start;
   text-decoration: none;
   white-space: normal;

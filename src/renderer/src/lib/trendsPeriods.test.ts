@@ -4,16 +4,20 @@ import { previousTrendsSpan, rangeSince, trendsPeriodWords, trendsPreviousWords,
 const NOW = new Date(2026, 11, 10, 14, 0).getTime()
 
 describe('Trends change lines and the Usage link (P2)', () => {
-  it('the period before has the same length and ends where the range starts', () => {
+  it('the period before starts the same length earlier and is cut at the same point while the range runs', () => {
     const p = previousTrendsSpan({ kind: 'days', days: 30 }, NOW)
-    expect(p.until).toBe(rangeSince(NOW, 30))
-    // 30 days from 11 Nov to 10 Dec; the 30 before run from 12 Oct to 10 Nov.
+    // 30 days from 11 Nov to 10 Dec 14:00; the 30 before start on 12 Oct and stop at the same point, 10 Nov 14:00.
     expect(p.since).toBe(new Date(2026, 9, 12).getTime())
+    expect(p.until).toBe(new Date(2026, 10, 10, 14, 0).getTime())
+    expect(p.until).toBeLessThanOrEqual(rangeSince(NOW, 30))
+    // A running month compares with the same days of the month before; a closed month with all of it.
+    expect(previousTrendsSpan({ kind: 'month', month: '2026-12' }, NOW)).toEqual({ since: new Date(2026, 10, 1).getTime(), until: new Date(2026, 10, 10, 14, 0).getTime() })
     expect(previousTrendsSpan({ kind: 'month', month: '2026-03' }, NOW)).toEqual({ since: new Date(2026, 1, 1).getTime(), until: new Date(2026, 2, 1).getTime() })
+    expect(trendsPreviousWords({ kind: 'month', month: '2026-12' }, NOW)).toBe('the same days last month')
   })
   it('words', () => {
     expect(trendsPreviousWords({ kind: 'days', days: 7 })).toBe('the 7 days before')
-    expect(trendsPreviousWords({ kind: 'month', month: '2026-11' })).toBe('the month before')
+    expect(trendsPreviousWords({ kind: 'month', month: '2026-11' }, NOW)).toBe('the month before')
     expect(trendsPeriodWords({ kind: 'days', days: 90 })).toBe('in the last 90 days')
   })
   it('opens Usage on one of its four periods', () => {

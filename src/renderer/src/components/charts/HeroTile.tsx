@@ -18,7 +18,8 @@ export interface HeroTileProps {
    * never compared): "Not compared with the same days last month: some usage is not priced."
    */
   deltaNote?: string | null
-  meter?: { value: number | null; level?: 'auto' | 'warn' | 'over'; text: string } | null
+  /** `level: ''` (added by P2) keeps the meter neutral, for a share that is not a limit (spend against a projection). */
+  meter?: { value: number | null; level?: 'auto' | '' | 'warn' | 'over'; text: string } | null
   /** "On pace for $222", "Month closed", or the reason a projection is missing. */
   pace?: string | null
   variant: 'card' | 'tile'

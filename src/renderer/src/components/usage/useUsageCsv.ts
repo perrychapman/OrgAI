@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import type { UsageOverviewRow } from '@shared/types'
 import { cleanIpcError } from '../../lib/ipcError'
 import { copiedText, csvRowCount } from '../../lib/trends'
-import { needsClientFold, overviewQuery, type UsageFilters } from '../../lib/usageOverview'
+import { overviewQuery, type UsageFilters } from '../../lib/usageOverview'
 import { narrowCsv } from '../../lib/usageCsv'
 import { usageCsvFileName } from '../../lib/usagePage'
 
@@ -23,19 +23,21 @@ export interface UsageCsv {
  * (runs:usageOverviewCsv); when the page narrows further (chips), only the runs the page lists are kept
  * (lib/usageCsv.ts narrowCsv), so the file holds what the page shows.
  */
-export function useUsageCsv(filters: UsageFilters, rows: readonly UsageOverviewRow[] | null): UsageCsv {
+export function useUsageCsv(filters: UsageFilters, rows: readonly UsageOverviewRow[] | null, shownAt: number | null): UsageCsv {
   const [status, setStatus] = useState<UsageCsv['status']>(null)
   const [busy, setBusy] = useState(false)
-  const ref = useRef({ filters, rows })
-  ref.current = { filters, rows }
+  const ref = useRef({ filters, rows, shownAt })
+  ref.current = { filters, rows, shownAt }
 
   const fetchCsv = useCallback(async (): Promise<{ csv: string; now: number; rows: number; note: string }> => {
     const now = Date.now()
-    const { filters: f, rows: shown } = ref.current
-    const raw = await window.orgai.runs.usageOverviewCsv(overviewQuery(f, now))
+    const { filters: f, rows: shown, shownAt: at } = ref.current
+    // The span the page's data was fetched for, so a run that started since is not written (it is not on the page yet).
+    const raw = await window.orgai.runs.usageOverviewCsv(overviewQuery(f, at ?? now))
     const notes = [CSV_UNKNOWN_NOTE]
     if (f.model || f.role) notes.push(CSV_WHOLE_RUNS_NOTE)
-    if (!needsClientFold(f) || !shown) return { csv: raw, now, rows: csvRowCount(raw), note: notes.join(' ') }
+    if (!shown) return { csv: raw, now, rows: csvRowCount(raw), note: notes.join(' ') }
+    // Keep only the runs the page lists (every chip applied; main applies only period, kinds and projects).
     const n = narrowCsv(raw, shown)
     return { csv: n.csv, now, rows: n.kept, note: notes.join(' ') }
   }, [])

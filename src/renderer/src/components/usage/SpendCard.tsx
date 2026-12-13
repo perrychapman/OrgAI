@@ -82,6 +82,8 @@ export interface SpendCardProps {
   draw: boolean
   drawKey: number
   announce: (text: string) => void
+  /** A line under the chart when its figures are a lower bound (Today folded from cut-short rows). */
+  note?: string | null
 }
 
 /**
@@ -193,6 +195,11 @@ export function SpendCard(p: SpendCardProps): ReactElement {
         onHighlight={p.onHighlight}
         testId="usage-spend-legend"
       />
+      {p.note && (
+        <p className="usage-muted" data-testid="usage-spend-note">
+          {p.note}
+        </p>
+      )}
       <ChartTable open={table} id={tableId} testId="usage-spend-table" caption={tableData.caption} columns={tableData.columns} rows={tableData.rows} announce={p.announce} />
     </Card>
   )

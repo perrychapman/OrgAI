@@ -66,7 +66,7 @@ export function UsageStats({
         title={lb ? lbTitle : `${t.tokens.input.toLocaleString('en-GB')} in, ${t.tokens.output.toLocaleString('en-GB')} out, ${t.tokens.cacheRead.toLocaleString('en-GB')} cache read, ${t.tokens.cacheWrite.toLocaleString('en-GB')} cache write`}
         delta={changes.tokens}
         sparkline={sparkOf(spark.tokens, 'tokens')}
-        testId="usage-stat-tokens"
+        testId="usage-tile-tokens"
         key="tokens"
       />,
       <StatTile
@@ -79,7 +79,7 @@ export function UsageStats({
         {...(lb ? { title: lbTitle } : {})}
         delta={changes.runs}
         sparkline={sparkOf(spark.runs, 'runs')}
-        testId="usage-stat-runs"
+        testId="usage-tile-runs"
         key="runs"
       />,
       <StatTile
@@ -92,7 +92,7 @@ export function UsageStats({
         title={lb ? lbTitle : WALL_TITLE}
         delta={changes.wall}
         sparkline={sparkOf(spark.wall, 'wall')}
-        testId="usage-stat-wall"
+        testId="usage-tile-wall"
         key="wall"
       />,
       <StatTile
@@ -105,7 +105,7 @@ export function UsageStats({
         {...(perRunTitle ? { title: perRunTitle } : {})}
         delta={changes.perRun}
         sparkline={sparkOf(spark.cost, 'cost')}
-        testId="usage-stat-cost-per-run"
+        testId="usage-tile-cost-per-run"
         key="cost-per-run"
       />,
     ].map((tile, i) => (cell ? cell(tile, i) : tile))}</>

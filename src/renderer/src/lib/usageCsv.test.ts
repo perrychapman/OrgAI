@@ -34,6 +34,10 @@ describe('usage CSV narrowing (Export writes what the page shows)', () => {
     expect(out.csv).toMatch(/,0,0,,\r\n/)
     expect(out.csv.endsWith(',1.000000,true')).toBe(true)
   })
+  it('a run with no usable start time matches the empty started_utc main writes, never throws', () => {
+    const bad = [HEAD, `A,,,,,work,finished,x,0,1,1,0,0,,`].join('\r\n')
+    expect(narrowCsv(bad, [{ startedAt: Number.NaN, projectName: 'A' }]).kept).toBe(1)
+  })
   it('counts twins: two runs in one millisecond in one project keep two records', () => {
     const twin = [HEAD, `A,,x,${iso(t1)},,work,finished,one,0,1,1,0,0,,`, `A,,x,${iso(t1)},,work,finished,two,0,1,1,0,0,,`].join('\r\n')
     expect(narrowCsv(twin, [{ startedAt: t1, projectName: 'A' }]).kept).toBe(1)

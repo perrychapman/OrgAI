@@ -4,8 +4,7 @@
  */
 import type { ProjectKind, RunStatus, TokenUsage, UsageOverviewRow, UsageProjectKind, UsageProjectRollup } from '@shared/types'
 import { VIRTUAL_PROJECT_LABELS, isVirtualProjectId } from '@shared/types'
-import { projectKindOf } from '@shared/defaults'
-import { costView, formatDuration, formatTokens, type CostInput } from './cost'
+import { costView, type CostInput } from './cost'
 import { ASSISTANT_ORDER } from './assistants'
 import { groupProjects } from './clientGroups'
 import {
@@ -87,148 +86,12 @@ export function runCosts(rows: readonly UsageOverviewRow[], model: string | null
   return { known, unknown }
 }
 
-/** "up 12% on the previous 30 days"; null when the earlier figure is zero or unusable (never a made-up zero). */
-export function percentDelta(cur: number, prev: number, words: string): string | null {
-  if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev <= 0) return null
-  const pct = Math.round((Math.abs(cur - prev) / prev) * 100)
-  if (pct === 0) return `about the same as ${words}`
-  return `${cur > prev ? 'up' : 'down'} ${pct}% on ${words}`
-}
-
-/** Percentage-point change of a share ("up 4 points on ..."). */
-export function pointsDelta(cur: number, prev: number, words: string): string | null {
-  const pts = Math.round(Math.abs(cur - prev) * 100)
-  if (pts === 0) return `about the same as ${words}`
-  return `${cur > prev ? 'up' : 'down'} ${pts} ${pts === 1 ? 'point' : 'points'} on ${words}`
-}
-
+/** The figures a page names (lib/usageDashboard.ts maps them to chart metrics and sparklines). */
 export type SummarySignal = 'cost' | 'tokens' | 'runs' | 'cost-per-run' | 'cache' | 'wall'
-
-export interface SummaryItemModel {
-  signal: SummarySignal
-  label: string
-  /** The figure: a cost (through costView page) ... */
-  cost?: CostInput
-  /** ... or plain text. */
-  text?: string
-  /** "At least " shown before a cost that is a lower bound over folded or truncated data. */
-  atLeast?: boolean
-  /** Text for a cost with no price at all ("Not priced"). */
-  noPriceText?: string
-  title?: string
-  delta: string | null
-  /** Why there is no delta although a previous span exists ("not compared: runs without a price"). */
-  deltaNote?: string
-}
-
-export interface CostCoverage {
-  line: string
-  noPrice: number
-  /** "1 run has no price". */
-  noPriceLabel: string
-}
-
-/** "from 3 of 4 runs" plus the no-price link text whenever any run is partial or unknown (4.3); null when all are known. */
-export function costCoverage(t: { runs: number; costKnownRuns: number; costUnknownRuns: number }): CostCoverage | null {
-  if (t.costUnknownRuns <= 0 || t.runs <= 0) return null
-  const n = t.costUnknownRuns
-  return { line: `from ${t.costKnownRuns} of ${t.runs} runs`, noPrice: n, noPriceLabel: `${n} ${n === 1 ? 'run has' : 'runs have'} no price` }
-}
 
 export function liveNote(n: number): string | null {
   if (n <= 0) return null
   return n === 1 ? '1 run is still going; its figures will grow.' : `${n} runs are still going; their figures will grow.`
-}
-
-export const PARTIAL_COST_TITLE = 'A lower bound. Runs with no known price are left out of the sum.'
-export const MODEL_COST_TITLE = 'Cost of this model only, not of the whole runs.'
-
-/** One earlier span's data for the deltas. */
-export interface PreviousSpan {
-  data: UsageData
-  truncated: boolean
-}
-
-const tokenTotal = (t: TokenUsage): number => t.input + t.output + t.cacheRead + t.cacheWrite
-
-function costExact(c: CostInput): c is CostInput & { costUsd: number } {
-  return c.costUsd !== null && !c.costPartial && c.costSource !== 'unknown' && c.costSource !== 'none'
-}
-
-/**
- * The five summary figures (4.3) with their deltas against the previous equal span. A delta is null (the line is
- * omitted) whenever either side is a lower bound, unknown, truncated where it needs rows, or zero.
- */
-export function summaryModel(data: UsageData, prev: PreviousSpan | null, o: { truncated: boolean; words: string; model: string | null }): SummaryItemModel[] {
-  const t = data.totals
-  const model = data.modelCost
-  const lowerBound = data.lowerBound
-  const cost: CostInput = lowerBound && t.cost.costUsd !== null ? { ...t.cost, costPartial: true } : t.cost
-  const view = costView(cost, { precision: 'page' })
-  const p = prev && !prev.data.lowerBound ? prev.data : null
-
-  // Cost per run: the median of the rows' known costs.
-  const { known, unknown } = runCosts(data.rows, o.model)
-  const med = median(known)
-  const mean = known.length > 0 ? known.reduce((a, b) => a + b, 0) / known.length : null
-  const rowsAreAll = !o.truncated || data.folded
-  let perRunTitle = mean !== null ? `Mean ${costView({ costUsd: mean, costSource: 'computed', sourceMixed: true }, { precision: 'page' }).text}.` : ''
-  if (unknown > 0) perRunTitle += ` ${runsPhrase(unknown)} with no price ${unknown === 1 ? 'is' : 'are'} left out.`
-  if (o.truncated) perRunTitle += ` Median of the newest ${TRUNCATED_LIMIT_LABEL} runs.`
-  const prevRows = p && !prev?.truncated ? runCosts(p.rows, o.model) : null
-  const prevMed = prevRows ? median(prevRows.known) : null
-
-  const cur = cacheHit(t.tokens)
-  const prevCache = p ? cacheHit(p.totals.tokens) : null
-
-  return [
-    {
-      signal: 'cost',
-      label: model ? 'Model cost' : 'Estimated cost',
-      cost,
-      atLeast: lowerBound && t.cost.costUsd !== null,
-      ...(view.kind === 'unknown' ? { noPriceText: 'Not priced' } : {}),
-      ...(model ? { title: MODEL_COST_TITLE } : {}),
-      delta: p && costExact(cost) && costExact(p.totals.cost) && !lowerBound ? percentDelta(cost.costUsd, p.totals.cost.costUsd, o.words) : null,
-      // A lower bound on either side is not compared; say so instead of "no prior data" (post-rebuild walk H2).
-      ...(p && p.totals.runs > 0 && !(costExact(cost) && costExact(p.totals.cost) && !lowerBound)
-        ? { deltaNote: p.totals.cost.costUsd === null ? `No priced runs in ${o.words}` : 'not compared: some runs have no price' }
-        : {})
-    },
-    {
-      signal: 'tokens',
-      label: model ? 'Model tokens' : 'Tokens',
-      text: formatTokens(tokenTotal(t.tokens)),
-      ...(lowerBound ? { atLeast: true } : {}),
-      delta: p && !lowerBound ? percentDelta(tokenTotal(t.tokens), tokenTotal(p.totals.tokens), o.words) : null
-    },
-    {
-      signal: 'runs',
-      label: 'Runs',
-      text: String(t.runs),
-      ...(lowerBound ? { atLeast: true } : {}),
-      delta: p && !lowerBound ? percentDelta(t.runs, p.totals.runs, o.words) : null
-    },
-    {
-      signal: 'cost-per-run',
-      label: model ? 'Model cost per run' : 'Cost per run',
-      ...(med !== null ? { cost: { costUsd: med, costSource: 'computed' as const, sourceMixed: true } } : { noPriceText: t.runs > 0 ? 'Not priced' : '—' }),
-      ...(perRunTitle ? { title: perRunTitle.trim() } : {}),
-      delta: rowsAreAll && med !== null && prevMed !== null ? percentDelta(med, prevMed, o.words) : null
-    },
-    {
-      signal: 'cache',
-      label: 'Cache hit',
-      text: cur === null ? 'Not reported' : percentText(cur),
-      delta: cur !== null && prevCache !== null ? pointsDelta(cur, prevCache, o.words) : null
-    },
-    {
-      signal: 'wall',
-      label: 'Wall time',
-      text: formatDuration(t.wallMs),
-      delta: p && !lowerBound && t.wallMs > 0 ? percentDelta(t.wallMs, p.totals.wallMs, o.words) : null
-    }
-  ]
 }
 
 // ---------- notes ----------

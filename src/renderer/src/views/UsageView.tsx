@@ -92,6 +92,9 @@ function Cell({ span, slot, arriving, children, testId }: { span: 3 | 4 | 8 | 12
 
 const connectionName = (id: string | null): string => (id ? connectionLabel(id) : 'Unknown connection')
 
+/** The cost the page says and announces: a total folded from cut-short rows is a lower bound ("at least"). */
+const spokenCost = (d: { lowerBound: boolean; totals: { cost: CostInput } }): CostInput => (d.lowerBound && d.totals.cost.costUsd !== null ? { ...d.totals.cost, costPartial: true } : d.totals.cost)
+
 interface Pending {
   /** queryKey the change waits for. */
   key: string
@@ -201,7 +204,8 @@ export default function UsageView(): ReactElement {
   const now = useMemo(() => context?.now ?? Date.now(), [context])
   const barNow = useMemo(() => Date.now(), [filters.period, filters.bucket])
   const data = useMemo(() => (overview ? usageData(overview, filters, connectionName) : null), [overview, filters])
-  const csv = useUsageCsv(filters, data?.rows ?? null)
+  // With the overview cut at 2,000 rows and no narrowing, main's CSV (also the newest 2,000) is what the page lists.
+  const csv = useUsageCsv(filters, data && !(overview?.truncated && !data.folded) ? data.rows : null, context?.now ?? null)
   const previousData = useMemo(
     () => (state.previous ? { data: usageData(state.previous.overview, { ...filters, bucketPick: null }, connectionName), truncated: !!state.previous.overview.truncated, overview: state.previous.overview } : null),
     [state.previous, filters]
@@ -338,7 +342,7 @@ export default function UsageView(): ReactElement {
     const p = pending.current
     if (!p || !data || state.settledKey !== p.key) return
     pending.current = null
-    if (p.lead) say(filterAnnouncement(p.lead.kind, p.lead.chip, data.matchedRuns, data.totals.cost))
+    if (p.lead) say(filterAnnouncement(p.lead.kind, p.lead.chip, data.matchedRuns, spokenCost(data)))
     if (p.chipKey && p.focusEl && !p.focusEl.isConnected) {
       rootRef.current?.querySelector<HTMLElement>(`[data-testid="usage-chip-remove"][data-chip="${CSS.escape(p.chipKey)}"]`)?.focus({ preventScroll: true })
     }
@@ -348,7 +352,7 @@ export default function UsageView(): ReactElement {
   useEffect(() => {
     if (data && !loadedSaid.current) {
       loadedSaid.current = true
-      say(loadedAnnouncement(data.matchedRuns, data.totals.cost))
+      say(loadedAnnouncement(data.matchedRuns, spokenCost(data)))
     }
   }, [data, say])
   useEffect(() => {
@@ -402,7 +406,8 @@ export default function UsageView(): ReactElement {
   const colSlots = useMemo(() => columnSlots(slots, series, metric, bucket), [slots, series, metric, bucket])
   const prevSpan = useMemo(() => (context ? previousSpan(filters.period, context.now) : null), [context, filters.period])
   const previousCols = useMemo(() => {
-    if (!overlay || !previousData || previousData.data.lowerBound || !prevSpan) return null
+    // The hour chart folds listed rows: a cut-short earlier day would draw a short outline, so it is not drawn.
+    if (!overlay || !previousData || previousData.data.lowerBound || !prevSpan || (bucket === 'hour' && previousData.truncated)) return null
     const trend = bucket === 'hour' ? hourTrend(previousData.overview.runs, filters, connectionName) : previousData.data.trend
     const prev = columnSlots(chartSlots(trend, prevSpan, bucket), series, metric, bucket)
     return colSlots.map((_, i) => prev[i] ?? null)
@@ -479,9 +484,11 @@ export default function UsageView(): ReactElement {
       projectedUsd: pacing.state === 'shown' ? pacing.projectedUsd : null,
       closed
     })
-    return { meter, pace }
+    // On Today and Week the meter still describes the calendar month: it says so.
+    const monthOnly = filters.period.kind === 'today' || filters.period.kind === 'days'
+    return { meter: meter && monthOnly ? { ...meter, text: `This month: ${meter.text}` } : meter, pace }
   }, [monthData, context, filters, projects, words])
-  const heroCost: CostInput | null = data ? (data.lowerBound && data.totals.cost.costUsd !== null ? { ...data.totals.cost, costPartial: true } : data.totals.cost) : null
+  const heroCost: CostInput | null = data ? spokenCost(data) : null
 
   // ---- chart interactions ----
   const onMetric = useCallback(
@@ -521,7 +528,9 @@ export default function UsageView(): ReactElement {
     },
     [say]
   )
-  const overlayWhy = previousData && !previousData.data.lowerBound ? null : overlayDisabledReason(false)
+  const overlayWhy = previousData && !previousData.data.lowerBound && !(bucket === 'hour' && previousData.truncated) ? null : overlayDisabledReason(false)
+  // Today's hour chart is folded from the listed rows: with more than 2,000 runs today it is a lower bound and says so.
+  const chartNote = bucket === 'hour' && overview?.truncated ? 'More runs today than the list holds: the chart counts the newest 2,000, so it shows at least these figures.' : null
   const lanesReady = useMemo(() => (data ? lanesFromMedians(data.rows) !== null : false), [data])
 
   const range = filters.period.kind === 'today' ? periodLabel(filters.period, barNow) : periodDates(filters.period, barNow)
@@ -603,7 +612,7 @@ export default function UsageView(): ReactElement {
                           truncated={!!overview.truncated}
                           cell={(child, i) => (
                             <Cell key={i} span={3} slot={2} arriving={arriving}>
-                              <div className="ui-card usage-stat-card">
+                              <div className="ui-card usage-tilecard">
                                 <div className="ui-card-b">{child}</div>
                               </div>
                             </Cell>
@@ -637,6 +646,7 @@ export default function UsageView(): ReactElement {
                             draw={draw}
                             drawKey={drawSeq}
                             announce={say}
+                            note={chartNote}
                           />
                         </Cell>
                         <Cell span={4} slot={3} arriving={arriving}>

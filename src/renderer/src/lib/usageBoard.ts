@@ -22,6 +22,7 @@ import {
   type UsagePeriod
 } from './usageOverview'
 import { periodBounds } from './usagePacing'
+import { samePointIn } from './trends'
 
 const tokenTotal = (t: { input: number; output: number; cacheRead: number; cacheWrite: number }): number => t.input + t.output + t.cacheRead + t.cacheWrite
 
@@ -149,8 +150,8 @@ export function pointFigures(rows: readonly UsageOverviewRow[], model: string | 
 export function previousCut(period: UsagePeriod, prev: Pick<PeriodSpan, 'since' | 'until'>, now: number): { since: number; until: number } {
   const b = periodBounds(period, now)
   const ended = now >= b.end
-  const elapsed = Math.max(0, Math.min(now, b.end) - b.since)
-  return { since: prev.since, until: ended ? prev.until : Math.min(prev.until, prev.since + elapsed) }
+  // By the calendar (same day number, same time of day), so a daylight saving change does not shift the cut an hour.
+  return { since: prev.since, until: ended ? prev.until : Math.min(prev.until, samePointIn(prev.since, b.since, now)) }
 }
 
 export type ChangeDir = 'up' | 'down' | 'same'

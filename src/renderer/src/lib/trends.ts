@@ -241,24 +241,48 @@ export function chartSpan(r: TrendsRange, now: number): { since: number; until: 
 // ---------- app redesign P2: the period before, change words, the Usage link ----------
 
 /**
- * The equal span just before a range, for the change lines: the N days before a days range (same length, ending where it
- * starts), the month before a month. [since, until) in epoch ms.
+ * The span just before a range, for the change lines, cut at the same point: the N days before a days range, the month
+ * before a month. While the range still runs (it ends now), the earlier span stops at the same elapsed time, so 13 days
+ * of December are compared with the first 13 days of November, never with all of it. [since, until) in epoch ms.
  */
 export function previousTrendsSpan(r: TrendsRange, now: number): { since: number; until: number } {
+  let since: number
+  let until: number
+  let curSince: number
   if (r.kind === 'month') {
     const { start } = monthBounds(r.month)
     const d = new Date(start)
-    return { since: new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), until: start }
+    since = new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime()
+    until = start
+    curSince = start
+  } else {
+    curSince = rangeSince(now, r.days)
+    const d = new Date(curSince)
+    d.setDate(d.getDate() - r.days)
+    since = d.getTime()
+    until = curSince
   }
-  const since = rangeSince(now, r.days)
-  const d = new Date(since)
-  d.setDate(d.getDate() - r.days)
-  return { since: d.getTime(), until: since }
+  if (trendsRunning(r, now)) until = Math.min(until, samePointIn(since, curSince, now))
+  return { since, until }
 }
 
-/** What a change line compares with: "the 30 days before", "the month before". */
-export function trendsPreviousWords(r: TrendsRange): string {
-  return r.kind === 'month' ? 'the month before' : `the ${r.days} days before`
+/**
+ * The instant in an earlier period that matches `now` in the current one, by the calendar: as many whole local days after
+ * `prevSince` as `now` is after `curSince`, at `now`'s time of day. Never by elapsed milliseconds, so a daylight saving
+ * change between the two periods does not move the cut by an hour. Both starts are local midnights.
+ */
+export function samePointIn(prevSince: number, curSince: number, now: number): number {
+  if (now <= curSince) return prevSince
+  const n = new Date(now)
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime() - curSince) / 86_400_000)
+  const p = new Date(prevSince)
+  return new Date(p.getFullYear(), p.getMonth(), p.getDate() + days, n.getHours(), n.getMinutes(), n.getSeconds(), n.getMilliseconds()).getTime()
+}
+
+/** What a change line compares with: "the 30 days before", "the same days last month", "the month before". */
+export function trendsPreviousWords(r: TrendsRange, now: number = Date.now()): string {
+  if (r.kind === 'days') return `the ${r.days} days before`
+  return trendsRunning(r, now) ? 'the same days last month' : 'the month before'
 }
 
 /** The summary's period words: "in the last 30 days", "in November 2026". */
