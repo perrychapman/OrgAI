@@ -82,7 +82,7 @@ async function openAbout() {
 const noOverflow = () =>
   page.evaluate(() => {
     const block = document.querySelector('[data-testid=updates-block]')
-    const scroller = block?.closest('.settings-col') ?? document.documentElement
+    const scroller = block?.closest('.settings-scroll') ?? document.documentElement
     return !!block && block.scrollWidth <= block.clientWidth + 1 && scroller.scrollWidth <= scroller.clientWidth + 1
   })
 

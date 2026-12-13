@@ -16,14 +16,6 @@ const repo = path.join(base, 'repo')
 makeFixtureRepo('conn', { at: repo })
 
 const { app, page, shot } = await launch({ shotPrefix: 'conn' })
-const details = (pane) => page.locator(`[data-testid=settings-advanced][data-pane=${pane}]`)
-const advSummary = (pane) => page.locator(`[data-testid=settings-advanced][data-pane=${pane}] > summary`)
-const openAdvanced = async (pane) => {
-  if (!(await details(pane).evaluate((el) => el.open))) await advSummary(pane).click()
-}
-const closeAdvanced = async (pane) => {
-  if (await details(pane).evaluate((el) => el.open)) await advSummary(pane).click()
-}
 
 try {
   // The built renderer no longer names the removed Defaults pane (spec 8.1).
@@ -90,29 +82,13 @@ try {
         [...root.querySelectorAll('[role=status], [aria-live=polite]')].filter((el) => !el.matches('[data-testid=connections-live]') && !el.matches('.banner')).length
       )
       check(strayLive === 0, `no polite region in the Connections pane besides connections-live and Banners at ${w}x${h} ${theme}`, String(strayLive))
-      // Costs live in the pane's Advanced
-      await closeAdvanced('app-connections')
-      check(!(await page.locator('[data-testid=model-prices]').isVisible()) && !(await page.locator('#community-prices-row').isVisible()), `Costs and Model prices are hidden while Connections Advanced is closed at ${w}x${h} ${theme}`)
-      await openAdvanced('app-connections')
-      check((await page.locator('[data-testid=model-prices]').isVisible()) && (await page.locator('#community-prices-row').isVisible()), `Costs and Model prices show with Connections Advanced open at ${w}x${h} ${theme}`)
+      // Costs and Model prices are always visible in the pane (the Advanced disclosure is gone)
+      check((await page.locator('[data-testid=model-prices]').isVisible()) && (await page.locator('#community-prices-row').isVisible()), `Costs and Model prices are visible in AI providers at ${w}x${h} ${theme}`)
       await shot(`connections-advanced-${w}x${h}-${theme}`)
-      await closeAdvanced('app-connections')
 
-      // General: at rest no model select (spec 8.3); Advanced holds the model rows
+      // General: the model rows are always visible (the Advanced disclosure is gone)
       await page.getByRole('tab', { name: 'General', exact: true }).click()
       await page.locator('[data-testid=new-projects-section]').waitFor({ timeout: 10_000 })
-      await closeAdvanced('app-general')
-      const restSelects = page.locator('select')
-      const rest = { modelSelects: 0, labels: [] }
-      for (let i = 0; i < (await restSelects.count()); i++) {
-        const sel = restSelects.nth(i)
-        if (!(await sel.isVisible())) continue
-        if (/-model-row-select$/.test((await sel.getAttribute('data-testid')) ?? '')) rest.modelSelects++
-        rest.labels.push(...(await sel.locator('option').allTextContents()).map((t) => t.trim()))
-      }
-      const concrete = rest.labels.filter((t) => !/\s/.test(t) && /[-.\d]/.test(t) && !/\b(top|deep|everyday|fast)\b/i.test(t))
-      check(rest.modelSelects === 0, `App General at rest shows no model select at ${w}x${h} ${theme}`, String(rest.modelSelects))
-      check(concrete.length === 0, `no visible select option at rest is a concrete model id at ${w}x${h} ${theme}`, concrete.join(', '))
       const modeSel = page.locator('[data-testid=default-mode-select]')
       check((await modeSel.count()) === 1, 'Permission mode select (default-mode-select) is in New projects')
       const mb = await modeSel.boundingBox()
@@ -122,9 +98,8 @@ try {
       check(JSON.stringify(appModes) === JSON.stringify(['Go ahead within the rules', 'Edit freely, ask for commands', 'Ask before risky actions', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
       check(/Projects can override these\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
       await shot(`general-${w}x${h}-${theme}`)
-      await openAdvanced('app-general')
       for (const name of ['Setup model', 'Tools helper model', 'Skills helper model', 'Chat model', 'Orchestrator starting tier', 'Report starting tier']) {
-        check((await page.getByRole('combobox', { name, exact: true }).count()) === 1, `${name} select in General Advanced at ${w}x${h} ${theme}`)
+        check((await page.getByRole('combobox', { name, exact: true }).count()) === 1, `${name} select in General at ${w}x${h} ${theme}`)
       }
       const note = page.locator('[data-testid=assistant-models-note]')
       check((await note.count()) === 1, `Assistant models note present at ${w}x${h} ${theme}`)
@@ -151,9 +126,9 @@ try {
           return / tier( \(.+\))?$/i.test(label) && c.measureText(label).width > avail ? [`${label} ${Math.round(c.measureText(label).width)}>${Math.round(avail)}`] : []
         })
       })
-      check(clipped.length === 0, `tier labels are not clipped in General Advanced selects at ${w}x${h} ${theme}`, clipped.join(', '))
+      check(clipped.length === 0, `tier labels are not clipped in General selects at ${w}x${h} ${theme}`, clipped.join(', '))
       if (w === 1024 && theme === 'dark') {
-        // Setup model persists across reopening App settings, and Advanced is remembered open
+        // Setup model persists across reopening App settings
         const sm = () => page.getByRole('combobox', { name: 'Setup model', exact: true })
         const smOpts = await sm().locator('option').evaluateAll((os) => os.map((o) => o.value))
         const smBefore = await sm().inputValue()
@@ -166,7 +141,6 @@ try {
           await openAppSettings(page)
           await page.getByRole('tab', { name: 'General', exact: true }).click()
           await page.locator('[data-testid=new-projects-section]').waitFor({ timeout: 10_000 })
-          check(await page.locator('[data-testid=settings-advanced][data-pane=app-general]').evaluate((el) => el.open), 'General Advanced is still open after reopening App settings')
           check((await sm().inputValue()) === smWant, 'Setup model persists after reopening App settings', smWant)
           // Restore only a listed value (temp data dir; the leftover is harmless).
           if ((await sm().locator('option').evaluateAll((os) => os.map((o) => o.value))).includes(smBefore)) await sm().selectOption(smBefore)
@@ -174,42 +148,9 @@ try {
           await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
         }
 
-        // Spec 8.6: the Advanced summary's name, keys, focus ring and per-pane persistence
-        for (const pane of ['app-general', 'app-connections']) {
-          if (pane === 'app-connections') {
-            await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
-            await page.waitForSelector('#connections-title', { timeout: 10_000 })
-          }
-          const sum = advSummary(pane)
-          check(((await sum.innerText()) ?? '').trim() === 'Advanced settings' && (await sum.getAttribute('aria-label')) === null, `${pane} Advanced summary is named exactly "Advanced settings"`)
-          await closeAdvanced(pane)
-          await sum.focus()
-          await page.keyboard.press('Enter')
-          check(await details(pane).evaluate((el) => el.open), `${pane} Advanced opens with Enter`)
-          await page.keyboard.press('Space')
-          check(!(await details(pane).evaluate((el) => el.open)), `${pane} Advanced closes with Space`)
-          await page.keyboard.press('Space')
-          check(await details(pane).evaluate((el) => el.open), `${pane} Advanced opens with Space`)
-          await page.keyboard.press('Shift+Tab')
-          await page.keyboard.press('Tab')
-          const ring = await sum.evaluate((el) => {
-            const cs = getComputedStyle(el)
-            return { fv: el.matches(':focus-visible'), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) }
-          })
-          check(ring.fv && ring.style !== 'none' && ring.width > 0, `${pane} Advanced summary shows a focus ring`, JSON.stringify(ring))
-          // The toggle event that stores the state is queued by the browser; wait for the stored value before reloading.
-          await page.waitForFunction((k) => localStorage.getItem(k) === '1', `orgai.settingsAdvanced.${pane}`, { timeout: 5_000 }).catch(() => {})
-          await page.reload()
-          await page.waitForSelector('.nav-item', { timeout: 15_000 })
-          await openAppSettings(page)
-          await page.getByRole('tab', { name: pane === 'app-general' ? 'General' : 'AI providers', exact: true }).click()
-          await page.locator(`[data-testid=settings-advanced][data-pane=${pane}]`).waitFor({ timeout: 10_000 })
-          check(await details(pane).evaluate((el) => el.open), `${pane} Advanced stays open after a reload`)
-          await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
-        }
         await page.getByRole('tab', { name: 'General', exact: true }).click()
 
-        // Spec 8.7: deep links land on the right pane with Advanced open and focus on the heading
+        // Spec 8.7: deep links land on the right pane and focus on the heading
         const deepLink = async (section) => {
           await page.evaluate((s) => {
             sessionStorage.setItem('orgai.pendingSettingsSection', s)
@@ -220,13 +161,11 @@ try {
           const shift = await windowShift(page)
           check(shift.ok, `${section} deep link leaves the window unshifted at ${w}x${h} ${theme}`, JSON.stringify(shift))
         }
-        await closeAdvanced('app-general')
         await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
-        await closeAdvanced('app-connections')
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-model-prices')
         check((await page.getByRole('tab', { name: 'AI providers', exact: true }).getAttribute('aria-selected')) === 'true', 'model-price deep link lands on Connections')
-        check(await details('app-connections').evaluate((el) => el.open), 'model-price deep link opens Connections Advanced')
+        check(await page.locator('#appsettings-section-model-prices').isVisible(), 'model-price deep link shows the Model prices section')
         const priceFocus = await page.evaluate(() => {
           const a = document.activeElement
           return { inSection: !!a?.closest('#appsettings-section-model-prices'), text: (a?.textContent ?? '').trim().slice(0, 40) }
@@ -236,7 +175,7 @@ try {
         check(await page.evaluate(() => document.activeElement?.closest('#appsettings-section-costs') !== null), 'costs deep link focuses the Costs section title')
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-assistant-models')
-        check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true' && (await details('app-general').evaluate((el) => el.open)), 'assistant-models deep link lands on General with Advanced open')
+        check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true' && (await page.locator('#appsettings-section-assistant-models').isVisible()), 'assistant-models deep link lands on General with the assistant models visible')
         check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models .settings-group-title') === true), 'assistant-models deep link focuses the group heading')
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-defaults')
