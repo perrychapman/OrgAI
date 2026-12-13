@@ -25,7 +25,7 @@ async function seed(page) {
     })
   }, project)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
 }
@@ -169,7 +169,7 @@ async function sectionRequiredReports(page) {
   }
   check(saved?.requiredReports?.includes(reportId) === true, 'ticking Required saves requiredReports on the role', JSON.stringify(saved?.requiredReports))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await page.locator('.react-flow__node', { hasText: lead.name }).first().click()
@@ -304,7 +304,7 @@ async function sectionProxyExactModel(page, app, shot) {
     await page.waitForSelector('[data-testid=save-indicator].is-saving', { state: 'detached', timeout: 10_000 })
     await page.evaluate(([pid, id]) => window.orgai.projects.remapModels({ projectId: pid, connection: id }), [project.id, proxyId])
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
     await openTeam(page)
     await selectReviewer(page)
@@ -347,7 +347,7 @@ async function sectionProxyExactModel(page, app, shot) {
       [project.id, proxyId]
     )
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
     await openTeam(page)
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
@@ -619,7 +619,7 @@ async function sectionFirstConnection(page, shot) {
   // N1: clear the token; the role row's Sign in goes to the tile, and Back returns to Team with Reviewer selected.
   await page.evaluate(() => window.orgai.connectors.setToken({ connectorId: 'github', token: null }))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await selectReviewer(page)
@@ -648,7 +648,7 @@ async function sectionFirstConnection(page, shot) {
   // through mcp.upsert (linkLibrary would refuse "already linked").
   await page.evaluate(([pid, spec]) => window.orgai.mcp.upsert({ projectId: pid, spec: { ...spec, roles: [] } }), [project.id, gh.spec ?? gh])
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await selectReviewer(page)

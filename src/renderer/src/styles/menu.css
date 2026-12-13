@@ -59,7 +59,12 @@
 /* An agent opened this place (open_in_app): one in-flow banner under the topbar, never over the content. */
 .app-navigate-banner {
   flex: none;
-  padding: var(--space-2) var(--space-4) 0;
+  padding: var(--space-2) var(--space-6) 0;
+}
+@media (max-width: 760px) {
+  .app-navigate-banner {
+    padding: var(--space-2) 14px 0;
+  }
 }
 .app-navigate-banner .banner {
   align-items: center;
@@ -92,13 +97,14 @@
 .shortcuts kbd {
   display: inline-block;
   min-width: var(--space-5);
-  padding: 0 var(--space-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xs);
-  background: var(--field-bg);
-  color: var(--text-primary);
+  /* The kit's key cap (.og-kbd): mono 11/16, 4 px corners; a little taller here, where keys are the content. */
+  padding: 2px 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: var(--space-5);
+  font-size: 11px;
+  line-height: 16px;
   text-align: center;
 }

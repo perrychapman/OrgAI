@@ -109,11 +109,6 @@
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-/* On a project's Settings tab the note lives in the context row; the project top bar's indicator steps aside (F6 also
-   stops rendering it there; this keeps one live region whichever stream lands first). */
-:root:has(.settings-frame[data-area='project']) .topbar .save-indicator:not(.settings-saved) {
-  display: none;
-}
 /* "Saved": a failure keeps its whole message, wrapped, instead of running off the row. */
 .settings-saved.is-error {
   white-space: normal;

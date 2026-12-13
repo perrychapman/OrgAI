@@ -114,6 +114,8 @@ export function Tabs({
   }, [signature])
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    // Modified arrows belong to the app (Alt+Left / Alt+Right is Back / Forward), as in every other roving control.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const i = enabled.findIndex((t) => t.id === value)
     let next = -1
     if (e.key === 'ArrowRight') next = (i + 1) % enabled.length

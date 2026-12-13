@@ -312,7 +312,7 @@ try {
   check(Object.values(data1).some((r) => r.name === 'Financial Conduct Authority'), 'the new node is drawn')
   check((await num('data-fired')) >= 1, 'a new node fires', String(await attr('data-fired')))
   await page.reload()
-  await page.waitForSelector('.sidebar')
+  await page.waitForSelector('#sidebar')
   await openProject(page, NAME)
   await openKnowledgeTab()
   await openGraph()

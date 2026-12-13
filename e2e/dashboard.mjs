@@ -670,7 +670,7 @@ try {
   await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? '{}'), focus: 'decisions' })), LAYOUT_KEY)
   await sleep(300)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   await gotoProjects(page)
   await T('dash-customise').click()
   await T('dash-customise-bar').waitFor({ timeout: t(5000) })
@@ -709,7 +709,7 @@ try {
   for (const [label, raw, want] of corrupt) {
     await page.evaluate(([k, v]) => localStorage.setItem(k, v), [LAYOUT_KEY, raw])
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
     await gotoProjects(page)
     await T('dash-customise').click()
     await T('dash-customise-bar').waitFor({ timeout: t(5000) })
@@ -721,7 +721,7 @@ try {
   check(pageErrors.length === errorsBefore, 'A21 corrupt storage raises no page error', pageErrors.slice(errorsBefore).join(' | '))
   await page.evaluate((k) => localStorage.removeItem(k), LAYOUT_KEY)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   await gotoProjects(page)
   // Re-pin: the default layout held no pins; the rest of the run needs the pinned project first.
   await tileOf(PINNED).locator('[data-testid=project-tile-more]').click()
@@ -2131,7 +2131,7 @@ async function setName(name) {
     {
       // M4: the team count in the empty state is the sidebar's own count of project rows with a working dot.
       const said = /(\d+) teams? (?:has|have) a run going/.exec(ibClean(await I('inbox-empty').innerText()))
-      const sidebarWorking = await ip.locator('.sidebar .dot.is-running').count()
+      const sidebarWorking = await ip.locator('#sidebar .ui-dot.is-working').count()
       check(sidebarWorking === (said ? Number(said[1]) : 0), 'IB M4 the empty Inbox names the same number of working teams as the sidebar dots', `${said?.[0] ?? 'no teams'} / ${sidebarWorking} sidebar dots`)
     }
     await launched.shot('empty-dark-1440')

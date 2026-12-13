@@ -107,7 +107,7 @@ async function tabTo(page, selector, max = 14) {
 
 export async function codeHomeChecks({ app, page, shot, pid, name, folderName }) {
   const tag = 'code home'
-  const nav = () => page.locator(`.sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first()
+  const nav = () => page.locator(`#sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first()
   // Not for the assistants.
   const helper = page.locator('[data-testid=nav-assistant]').first()
   if (await helper.count()) {

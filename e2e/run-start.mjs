@@ -70,7 +70,7 @@ const setTheme = (theme) =>
 /** Reload the renderer (the store re-reads projects), open the project's New run page. */
 async function reopen() {
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   await openProject(page, NAME)
   await projectTab(page, 'Live').click()
   if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')

@@ -622,7 +622,7 @@ try {
 
   // After a reload the finished run still names the agent.
   await page.reload()
-  await page.locator('.sidebar').waitFor({ timeout: t(20_000) })
+  await page.locator('#sidebar').waitFor({ timeout: t(20_000) })
   await sleep(1000)
   // The app reopens on the dashboard; the ended run is a "Pick up where you left off" row.
   const runRow = page.locator(`[data-testid=dash-resume-row][data-run="${rosterRunId}"] [data-testid=dash-resume-main]`)
