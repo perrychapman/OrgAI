@@ -42,7 +42,7 @@ export function useScheduleEstimates(list: readonly Schedule[] | null, report: S
     for (const [key, q] of needed) {
       api.estimate(q).then(
         (e) => {
-          const m = e && e.basis === 'history' && e.costUsd && Number.isFinite(e.costUsd.median) ? e.costUsd.median : null
+          const m = e && e.basis === 'history' && e.costUsd && Number.isFinite(e.costUsd.median) && e.costUsd.median > 0 ? e.costUsd.median : null
           if (live) setByKey((b) => ({ ...b, [key]: m === null ? null : { median: m, sampleRuns: e.sampleRuns } }))
         },
         () => live && setByKey((b) => ({ ...b, [key]: null }))

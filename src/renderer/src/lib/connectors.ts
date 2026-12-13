@@ -125,6 +125,23 @@ export function variantExplain(v: Pick<ConnectorVariant, 'readOnly'>): string {
     : 'Agents can also create, edit or delete things in your account.'
 }
 
+/** A requested scope that is read-only by its name ("x.readonly", "read:org"); anything else may write. */
+function scopeCanWrite(scope: string): boolean {
+  return !/(^read$|^read:|readonly$)/i.test(scope)
+}
+
+/**
+ * For a sign-in choice the catalogue marks read-only whose requested scopes can write: the one sentence the user must see
+ * before the service's consent screen. Null when the choice asks for nothing that writes (or has no scopes).
+ */
+export function variantConsentNotice(v: Pick<ConnectorVariant, 'readOnly' | 'auth'>, serviceName: string): string | null {
+  if (!v.readOnly) return null
+  const a = v.auth
+  const scopes = a.kind === 'oauthDevice' || a.kind === 'oauthClient' || a.kind === 'oauth' ? (a.scopes ?? []) : []
+  if (!scopes.some(scopeCanWrite)) return null
+  return `${serviceName}'s sign-in screen will say OrgAI can write. OrgAI turns the write tools off for this connection.`
+}
+
 /** The variant to preselect: the connector's default. */
 export function defaultVariantId(def: ConnectorDef): string {
   return connectorVariant(def, def.defaultVariant).id

@@ -246,7 +246,7 @@ export function estimatedCostFigure(
   c: Partial<Pick<ScheduleCost, 'perRunUsd' | 'runsPerWeek'>> | undefined,
   est: RunEstimateFigure | null | undefined
 ): CostFigure {
-  if (own.known || !c || isNum(c.perRunUsd) || !est || !isNum(est.median) || !isNum(c.runsPerWeek) || c.runsPerWeek <= 0) return own
+  if (own.known || !c || isNum(c.perRunUsd) || !est || !isNum(est.median) || est.median <= 0 || !isNum(c.runsPerWeek) || c.runsPerWeek <= 0) return own
   const n = est.sampleRuns
   const runs = c.runsPerWeek
   return {

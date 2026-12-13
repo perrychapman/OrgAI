@@ -127,6 +127,7 @@ describe('cost and last runs', () => {
     const measured = { perRunUsd: 0.2, sampleRuns: 5, runsPerWeek: 7, weeklyUsd: 1.4 }
     expect(estimatedCostFigure(scheduleCostFigure(measured), measured, { median: 9, sampleRuns: 5 }).estimated).toBeUndefined()
     const own = { perRunUsd: null, sampleRuns: 0, runsPerWeek: 7, weeklyUsd: null }
+    expect(estimatedCostFigure(scheduleCostFigure(own), own, { median: 0, sampleRuns: 5 }).known).toBe(false)
     expect(estimatedCostFigure(scheduleCostFigure(own), own, null).known).toBe(false)
     const off = { perRunUsd: null, sampleRuns: 0, runsPerWeek: 0, weeklyUsd: null }
     expect(estimatedCostFigure(scheduleCostFigure(off), off, { median: 0.2, sampleRuns: 5 }).known).toBe(false)

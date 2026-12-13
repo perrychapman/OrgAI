@@ -31,6 +31,7 @@ import {
   splitVariantText,
   variantCommandLine,
   variantExplain,
+  variantConsentNotice,
   variantGroups,
   variantShortLabel
 } from '../../lib/connectors'
@@ -334,6 +335,7 @@ export default function ConnectorDialog({
   const grouped = groups !== null
   const renderVariant = (v: ConnectorVariant): ReactElement => {
     const text = splitVariantText(v.description)
+    const consent = variantConsentNotice(v, def.name)
     return (
       <label key={v.id} data-testid="connector-variant" data-variant={v.id} className={`connector-variant${v.id === variant.id ? ' on' : ''}`}>
         <input type="radio" name={`${ids}-variant`} value={v.id} checked={v.id === variant.id} onChange={() => pickVariant(v.id)} />
@@ -351,6 +353,11 @@ export default function ConnectorDialog({
             {!grouped && text.main ? `${text.main} ` : ''}
             {variantExplain(v)}
           </span>
+          {consent && (
+            <span className="muted" data-testid="connector-consent-notice">
+              {consent}
+            </span>
+          )}
           {!grouped && text.detail && (
             <span className="muted connector-variant-detail" data-testid="connector-variant-detail">
               {text.detail}
@@ -381,7 +388,7 @@ export default function ConnectorDialog({
         : def.variants.map(renderVariant)}
       {technical.length > 0 && (
         <details className="connector-tech" data-testid="connector-tech">
-          <summary>Technical details</summary>
+          <summary>Technical details and what {def.name} will ask</summary>
           <ul className="connector-tech-list">
             {technical.map(({ v, text }) => (
               <li key={v.id} data-variant={v.id}>

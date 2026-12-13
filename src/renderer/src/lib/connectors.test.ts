@@ -10,6 +10,7 @@ import {
   signOutConsequence,
   splitVariantText,
   variantGroups,
+  variantConsentNotice,
   canAddPreset,
   clampText,
   customNote,
@@ -448,5 +449,19 @@ describe('preset draft', () => {
     const errs = validatePreset(d)
     const order = presetErrorOrder(d)
     expect(order.find((k) => errs[k])).toBe('name')
+  })
+})
+
+describe('variantConsentNotice', () => {
+  const gh = githubConnector('Ov23liAbCdEf123')
+  const v = (id: string) => gh.variants.find((x) => x.id === id)!
+  it('says so for a read-only choice whose scopes can write, from the catalogue data', () => {
+    expect(variantConsentNotice(v('signin-readonly'), 'GitHub')).toBe("GitHub's sign-in screen will say OrgAI can write. OrgAI turns the write tools off for this connection.")
+    expect(variantConsentNotice(v('app-readonly'), 'GitHub')).not.toBeNull()
+  })
+  it('says nothing for a full-access choice, a token, or read-only scopes', () => {
+    expect(variantConsentNotice(v('signin-full'), 'GitHub')).toBeNull()
+    expect(variantConsentNotice(v('readonly'), 'GitHub')).toBeNull()
+    for (const c of CONNECTORS) for (const x of c.variants) if (x.readOnly && x.auth.kind === 'oauthClient' && x.auth.scopes?.every((s) => /readonly$/.test(s))) expect(variantConsentNotice(x, c.name)).toBeNull()
   })
 })
