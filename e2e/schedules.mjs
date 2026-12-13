@@ -31,7 +31,8 @@ const visible = async (sel) => (await page.locator(sel).count()) > 0 && (await p
 // nothing. The menu is opened once; a second click would close it again.
 const metaChip = async (id) => {
   const chip = page.locator(`[data-testid=${id}]:visible`)
-  const more = T('run-meta-more')
+  // Live.md 3.3: the Scheduled fact is a row of the Run details popover (opens Schedules); open it once when it is not shown.
+  const more = T('run-details')
   const end = Date.now() + t(8000)
   while (Date.now() < end) {
     if ((await chip.count()) > 0) break
@@ -41,7 +42,7 @@ const metaChip = async (id) => {
   return chip.first()
 }
 const closeMetaMenu = async () => {
-  if (await T('run-meta-more-panel').isVisible().catch(() => false)) await page.keyboard.press('Escape')
+  if (await T('run-details-panel').isVisible().catch(() => false)) await page.keyboard.press('Escape')
 }
 const row = (name) => T('schedule-row').filter({ has: page.locator('[data-testid=schedule-select]', { hasText: name }) })
 /** Select a schedule's row and return the detail card showing it (the row's actions live there). */
