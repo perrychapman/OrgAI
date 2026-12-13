@@ -1583,3 +1583,7 @@ Stated plainly; the same list is in `docs/design/ui-overhaul/impl-runtime.md`.
 - `projects/gitInfo.ts`: independent git reads start together (origin/HEAD and the filter-driver question beside the
   branch listing, both `git config` reads at once); `status` still waits for the filter-driver answer. Measured
   gitInfo.summary 115 to 76 ms; Reviewer approved.
+
+## Project.showThinking (2026-12-13)
+
+- `Project.showThinking?: boolean` (types.ts), default hidden: only an explicit `true` shows the agents' thinking in that project's conversations; read it with `showThinkingOn(project)` (defaults.ts). `ProjectStore` drops a non-boolean on load and save (`withCleanAllowedDirectories`) and never fills it in; it is clearable by a JSON client (`jsonCodec` PROJECT_CLEARABLE). Display preference only: it changes nothing a run does, no provider input and no permission, so `projectSaveGuard.ts` does not list it and any surface may set it through `projects:save`. Atlas doc `showThinking` (pane project-settings-runs) and `SETTINGS_COPY.showThinking`. The old renderer value was component state (`LiveRunView` `stageThinking`, a checkbox in `RunDetailTabs`), never stored, so nothing migrates. Chat and helper projects are virtual and cannot be stored (`isVirtualProjectId`), so they have no value. Checked by `projects.test.ts` (default, junk, round trip) and the atlas tests; no live check.

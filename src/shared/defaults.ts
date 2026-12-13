@@ -61,6 +61,11 @@ export function runMessagingOn(project: { runMessaging?: boolean; kind?: unknown
   return projectKindOf(project) === 'engagement' ? false : DEFAULT_RUN_MESSAGING
 }
 
+/** Whether the conversation shows the agents' thinking (Project.showThinking): only an explicit true; anything else is hidden. */
+export function showThinkingOn(project: { showThinking?: unknown } | null | undefined): boolean {
+  return project?.showThinking === true
+}
+
 /** The project's kind: Project.kind when it is a ProjectKind, else 'code' (missing, junk, null project). */
 export function projectKindOf(project: { kind?: unknown } | null | undefined): ProjectKind {
   return isProjectKind(project?.kind) ? project.kind : 'code'

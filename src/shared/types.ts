@@ -792,6 +792,14 @@ export interface Project {
    */
   runMessaging?: boolean
   /**
+   * Display preference ("Show the agents' thinking in the conversation", project Settings > Runs). Only an explicit
+   * true shows the agents' thinking entries in this project's run conversations; unset, false and any other stored
+   * value mean hidden (ProjectStore drops a non-boolean; read it with showThinkingOn() from defaults.ts, never fill a
+   * default in a store). It changes what the conversation shows only: never what a run does, what a provider is
+   * sent or any permission, so any surface may set it. Saved through projects:save.
+   */
+  showThinking?: boolean
+  /**
    * Engagements: add known knowledge-graph items to what an agent receives (RuntimeContext.knowledgeContext, no model
    * call). Unset = on; only an explicit false turns it off. Read it with knowledgeAutoContextOn() from
    * shared/knowledge.ts; never fill a default in a store or newProject. Saved through projects:save.

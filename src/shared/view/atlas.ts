@@ -824,6 +824,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
       'project.maxAgentsPerRun',
       'project.keepRuns',
       'project.runMessaging',
+      'project.showThinking',
       'project.autoContinue',
       'project.maxAutoContinues',
       'project.teamReview',
@@ -1604,6 +1605,11 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
   },
   runMessaging: {
     summary: 'Let this project\'s runs message other runs; on for code projects, off for engagements unless set.',
+    surface: 'project-settings-runs',
+    control: 'user'
+  },
+  showThinking: {
+    summary: 'Show the agents\' thinking in the conversation (reasoning entries); hidden unless turned on. Display only: it changes nothing a run does.',
     surface: 'project-settings-runs',
     control: 'user'
   },
