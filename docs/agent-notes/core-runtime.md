@@ -1094,6 +1094,33 @@ is unverified.
   the desktop window, one per kind in flight, 120 s each, refused once a cap is reached. Details:
   `docs/agent-notes/schedules.md` "App redesign F5 A3 and A4".
 
+## App redesign F5 A9 to A12: run view data (2026-12-12, issue #83)
+
+- A9 activity kind: RunManager writes `AgentInstance.activityKind` on every agent.upsert from `activityKindFor` in
+  `activity.ts` (the adapter's value is replaced). Adapters keep passing strings only: the kind is the one activity.ts recorded
+  when it wrote that exact string (bounded memo). An adapter's own sentence ("Needs approval: ...", a settled "Finished") is
+  'other'; Codex's "Editing 3 files" now comes from `describeFileChanges`. The transcript reads the same table
+  (`src/shared/view/activityKind.ts`); `delegate_agent` and `todo_list` rows now show the agent and plan icons instead of
+  the neutral one. Checked by `activityKind.test.ts`, `codexEvents.test.ts`, `runManager.f5RunData.test.ts`.
+- A10 usage series: `RunRecord.usageSeries`, sampled every 30 s while the run's usage changes (no point while nothing
+  moves), one last point on finished / error / paused and teardown, none after project removal (no record is written back).
+  Interval unref'd, re-armed by the next usage change after a resume. Unknown cost stays null at run, agent and `other`
+  level. A full series (120 x 8 agents with 64-character ids) is about 146 KB of JSON at worst (`usageSeries.test.ts`).
+  Checked by `usageSeries.test.ts` and `runManager.f5RunData.test.ts` (fake timers; no interval left after the end).
+- A11 step times: `stampPlanStepTimes` in `storePlan` (every plan tool, the approval and the continuation driver). Rule: a
+  step is the same step when id and title match; startedAt = when main first saw it go in_progress, kept through a reopen;
+  endedAt = when it last went done / skipped, removed on reopen; a step stored before times existed or first seen already
+  done gets no invented time. The carried plan of a continuation keeps its times. Checked by `planTimes.test.ts` and
+  `runManager.f5RunData.test.ts`.
+- A12 line counts: `integrateWorktree` reads `git diff --no-ext-diff --no-textconv --numstat -z` once (it replaced
+  `--name-only`; changedFiles are now unquoted git paths, which `mergeAttributeRefusal` and `attributeDirsOf` also get).
+  If counting fails it falls back to `--name-only -z` (no stats); with neither the branch is kept as a conflict instead of
+  merging with an empty list. The review card's list (`diffWorktree`) is read with `-z` too. Paths written into the merge
+  message and the attribute refusal go through `displayPath` (control, bidi and zero-width characters escaped). Stored
+  agents' `activityKind`, `changedFileStats` and step times are checked on read (`normalizeRunRecord`). Checked by
+  `numstat.test.ts`, `worktrees.test.ts` (a real temporary repository), `mockChangedFileStats.test.ts`; renames and binary
+  files through real git, and a numstat failure, are not exercised.
+
 ## Factory Floor mock (`[mock:factory-floor]`)
 
 Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
