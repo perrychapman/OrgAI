@@ -1,0 +1,789 @@
+/* ==========================================================================================================================
+   The run view (docs/design/app-design-system/pages/Live.md, RunTabs.md; stream P12). Replaces the run view parts of
+   run.css, run-header.css, run-tabs.css, canvas-drawer.css, canvas-chrome.css, layout.css, transcript.css, usage-tab.css and
+   knowledge-run.css. Reference: orgai.css .og-runtabs, .og-ctx, .og-live.has-split, .og-canvas, .og-drawer, .og-dock,
+   .og-resizer, .og-item, .og-log. The scenes (Pocket Office, Factory Floor) keep their own styles; only the chrome is here.
+   ========================================================================================================================== */
+
+/* ---------- Page frame: session tabs, the context row, then the split ---------- */
+.live-page {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+.live-head {
+  flex: none;
+  min-width: 0;
+}
+.live-panel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---------- Session tabs (Live.md 3.1; orgai.css .og-runtabs). RunTabs keeps its class names (e2e selects them). ---------- */
+.run-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  min-width: 0;
+}
+.run-tablist {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.run-tab-wrap,
+.run-tab-ghost {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  max-width: 260px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.run-tab-wrap:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+.run-tab-wrap.selected {
+  background: var(--glass);
+  border-color: var(--glass-line);
+  color: var(--text-primary);
+}
+.run-tab-ghost {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.run-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+.run-tab-wrap.selected .run-tab {
+  font-weight: 600;
+}
+.run-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.run-tab-index {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.run-tab-index:not(:empty)::after {
+  content: ' ·';
+}
+.run-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-tab-glyph {
+  display: inline-flex;
+}
+.run-tab-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.run-tab-close:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+/* The selected tab's accent line: one element that slides (motion.md 3.4) under the tab, inside its border. */
+.run-tab-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: calc(var(--bar-w) * 1px);
+  border-radius: 2px;
+  background: var(--accent-hover);
+  transform: translateX(var(--bar-x));
+  pointer-events: none;
+}
+.run-tab-bar[data-ready] {
+  transition: transform 260ms var(--ease-out), width 260ms var(--ease-out);
+}
+.run-tab-new,
+.run-tab-more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.run-tab-new:hover,
+.run-tab-more:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+.run-tab-more.waiting {
+  color: var(--warning-text);
+}
+.run-tab-more-wrap {
+  position: relative;
+}
+.run-tab-more-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-hover);
+}
+.run-tab-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--z-popover, 50);
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: 360px;
+  padding: 4px;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+}
+.run-tab-menuitem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.run-tab-menuitem:hover,
+.run-tab-menuitem:focus-visible {
+  background: var(--tile);
+}
+.run-tabs-summary {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.run-tabs-notice {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.run-tabs-notice:empty {
+  display: none;
+}
+
+/* ---------- Context row (Live.md 3.2): the status sentence and Run details, the actions at the right ---------- */
+.live-ctx {
+  flex: none;
+  min-height: 40px;
+}
+.live-sum {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.live-sum-text {
+  min-width: 0;
+}
+.live-sum-text b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.live-details-panel {
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(520px, 70vh);
+  overflow-y: auto;
+}
+.live-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.live-act-end {
+  display: inline-flex;
+}
+.live-act-disabled {
+  display: inline-flex;
+}
+
+/* Run details: every fact as a row with its label (RunMeta). */
+.live-details-panel .run-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.live-details-panel .run-meta-item,
+.live-details-panel .run-meta-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.live-details-panel button.run-meta-item {
+  cursor: pointer;
+  color: var(--text-primary);
+}
+.live-details-panel button.run-meta-item:hover {
+  background: var(--tile);
+}
+.live-details-panel .run-meta-key {
+  flex: none;
+  min-width: 84px;
+  color: var(--text-tertiary);
+}
+.live-details-panel .run-meta-key::after {
+  content: '';
+}
+
+/* ---------- The split (Live.md 2, N6): canvas column | gutter with the resizer | side panel ---------- */
+.live-split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--gutter, 16px) var(--live-dock-w, 448px);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+/* The canvas column holds the canvas card, then the hold card and the "Needs you" line under it. */
+.live-main {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.live-resizer {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+.live-resizer > .resize-handle {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+/* The side panel card: its tabs and scroller on top, the message box under them, one surface. */
+.live-dock {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+}
+.live-dock-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-dock-body[hidden] {
+  display: none;
+}
+.live-dock-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The panel card is drawn behind its two grid items (the panel and the message box), so they read as one surface while
+   staying separate elements (the box must never remount: F7, e2e/model-switch.mjs). */
+.live-split[data-dock='open']::before {
+  content: '';
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  z-index: 0;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  pointer-events: none;
+}
+.live-split[data-dock='open'] > .live-dock {
+  position: relative;
+  z-index: 1;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* The message box (F7's compact form): the region is the box, inset in the card's foot. */
+.live-split > .live-composer-region.live-composer-region {
+  position: relative;
+  z-index: 1;
+  grid-column: 3;
+  grid-row: 2;
+  margin: var(--space-2) var(--space-3) var(--space-3);
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+.live-split > .live-composer-region > .live-composer-bar {
+  margin: 0 var(--space-3);
+}
+
+/* Hidden (only the user's own Hide): the canvas takes the whole width; the panel and the message box stay mounted, unseen. */
+.live-split[data-dock='hidden'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-split[data-dock='hidden'] > .live-dock,
+.live-split[data-dock='hidden'] > .live-composer-region {
+  display: none;
+}
+/* The rail (a run view under 900 px with no saved choice, or no room): a 40 px column with Show; the message box under the canvas. */
+.live-split[data-dock='rail'] {
+  grid-template-columns: minmax(0, 1fr) var(--space-2) 40px;
+}
+.live-split[data-dock='rail'] > .live-main {
+  grid-row: 1;
+}
+.live-split[data-dock='rail'] > .live-dock {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  border-bottom: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.live-split[data-dock='rail'] > .live-composer-region.live-composer-region,
+.live-split:not([data-dock]) > .live-composer-region.live-composer-region {
+  grid-column: 1;
+  grid-row: 2;
+  margin: var(--space-2) 0 0;
+}
+.live-dock-rail {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) 0;
+}
+/* The conversation layout (no side panel): the stage is the conversation; the box under it on the same column. */
+.live-split:not([data-dock]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-split:not([data-dock]) > .live-main {
+  grid-row: 1;
+}
+.live-split:not([data-dock]) > .live-composer-region > * {
+  max-width: 90ch;
+  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+html[data-resizing] .live-split {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* ---------- The canvas card (Live.md 3.4, 3.5): drawer, stage, minimap, plan strip ---------- */
+.live-canvas {
+  container: frame / inline-size;
+  position: relative;
+  flex: 1;
+  min-height: 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  --live-drawer-h: calc(var(--control-sm) + 10px);
+  --live-drawer-clear: calc(var(--live-drawer-h) + 24px);
+}
+.live-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+  background:
+    radial-gradient(circle, var(--border-default) 1px, transparent 1.2px) 0 0 / 22px 22px,
+    radial-gradient(1200px 600px at 50% -10%, color-mix(in oklab, var(--accent) calc(var(--canvas-wash-opacity, 0) * 100%), transparent), transparent 60%),
+    var(--canvas-bg);
+}
+.live-stage > .react-flow,
+.live-stage > .empty {
+  position: absolute;
+  inset: 0;
+}
+/* Over a scene, the conversation or the one-agent view the stage starts under the drawer (their controls run along it). */
+.live-canvas[data-place='above'] > .live-stage {
+  border-top: var(--live-drawer-clear) solid transparent;
+}
+.live-canvas[data-place='over'] > .live-stage > .live-stage-overlay {
+  top: var(--live-drawer-clear);
+}
+.live-drawer {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px - 120px);
+  min-height: var(--live-drawer-h);
+  padding: 4px 6px;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elev-1);
+}
+.live-canvas[data-place='above'] > .live-drawer {
+  max-width: calc(100% - 24px);
+}
+.live-drawer-body {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.live-drawer-body[hidden] {
+  display: none;
+}
+.live-drawer .dock-show {
+  position: relative;
+  flex: none;
+}
+.dock-unread {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.live-drawer-counts {
+  display: inline-flex;
+  gap: 6px;
+}
+/* Zoom out, the figure, zoom in, Fit (N1). */
+.live-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.live-zoom-figure {
+  min-width: 40px;
+  font: 500 11px/1 var(--font-mono);
+  color: var(--text-secondary);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* The minimap sits top-right (Live.md 3.5). */
+.live-stage .react-flow__minimap {
+  top: 12px;
+  right: 12px;
+  bottom: auto;
+  left: auto;
+  margin: 0;
+}
+/* The plan strip: a glass bar over the stage's bottom edge (12 px in). */
+.live-planstrip {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+}
+.live-canvas:has(> .live-planstrip[data-float='above']) > .live-stage {
+  border-bottom: 64px solid transparent;
+}
+.live-stage-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.live-stage-overlay > * {
+  pointer-events: auto;
+}
+/* Light theme with the terminal pattern: the stage keeps the dark app tokens (tokens.css 7c names the old stage class). */
+:root[data-theme='light'][data-canvas-pattern='terminal'] .live-stage {
+  color-scheme: dark;
+  --surface-0: #0b0d12;
+  --surface-1: #12161f;
+  --surface-2: #181c27;
+  --surface-3: #20263a;
+  --border-subtle: #1d2332;
+  --border-default: #283045;
+  --border-strong: #39435b;
+}
+
+/* ---------- Under the canvas: the hold card and the "Needs you" line (N7) ---------- */
+.live-below {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.live-below:empty {
+  display: none;
+}
+.live-needs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--warning) 8%, var(--surface-1));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.live-needs-bar:hover {
+  background: color-mix(in oklab, var(--warning) 14%, var(--surface-1));
+}
+.live-needs-bar b {
+  flex: none;
+  color: var(--warning-text);
+  font-weight: 600;
+}
+.live-needs-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--warning);
+}
+.live-needs-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.live-needs-go {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* ---------- The side panel's tabs (Live.md 3.6) and the conversation stage strip (same component) ---------- */
+.live-tabs {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-tabs-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-tabs-row > .tabs-list {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.live-tabs-end {
+  flex: none;
+  padding: 0 8px;
+}
+.live-tabs-tools {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 16px 0;
+}
+.live-tabs-conversation {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-tabs-conversation[hidden] {
+  display: none;
+}
+/* Every other tab body is the one scroller under the row; it never stretches its cards (RunTabs.md shared rules). */
+.live-tabs-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.live-conversation-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-conversation-stage .live-tabs-row,
+.live-conversation-stage .live-tabs-tools {
+  width: 100%;
+  max-width: 90ch;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+/* ---------- Decisions at the end of the conversation (N7) ---------- */
+.live-decisions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.live-decisions:empty {
+  display: none;
+}
+.live-decisions:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-lg);
+}
+
+/* ---------- The superseded line in place of the box ---------- */
+.live-superseded {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.live-superseded-text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+/* ---------- Scene inspector strip (Pocket Office, Factory Floor) at the top of the panel ---------- */
+.live-inspector {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-inspector-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+/* ---------- Narrow pages (760 px and under): the page scrolls as one ---------- */
+@media (max-width: 760px) {
+  .live-page {
+    padding-inline: var(--space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-tab-bar[data-ready],
+  .run-tab-ghost {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] :is(.run-tab-bar[data-ready], .run-tab-ghost) {
+  transition: none;
+}

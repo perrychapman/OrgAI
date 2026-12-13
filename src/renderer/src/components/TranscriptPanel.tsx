@@ -82,6 +82,8 @@ interface Props {
   fallback?: { agent: AgentInstance | undefined; feed: FeedItem[] }
   /** The run details line (RunMeta), drawn in the header under the title on every tab; panel variant only. */
   details?: ReactNode
+  /** Drawn after the newest items, outside the live log (the run view's decisions); conversation variant only. */
+  tail?: ReactNode
 }
 
 const TOOL_ICONS: Record<ToolKind, LucideIcon> = {
@@ -329,7 +331,7 @@ function SelfHelpRowView({ row, arrive }: { row: SelfHelpRow; arrive?: boolean }
   )
 }
 
-export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback, details }: Props): ReactElement {
+export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback, details, tail }: Props): ReactElement {
   const usingFallback = !agentProp && !finished && !!fallback
   const agent = usingFallback ? fallback.agent : agentProp
   const feed = usingFallback ? fallback.feed : feedProp
@@ -535,6 +537,7 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
               </div>
             )}
           </div>
+          {tail}
         </div>
         {follow.away && (
           <div className="conversation-jump motion-enter">

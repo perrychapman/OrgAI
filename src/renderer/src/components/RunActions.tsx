@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { FolderPlus, Pause, RotateCcw, Square } from 'lucide-react'
 import { useAppStore, useProjectSummaries } from '../store/useAppStore'
@@ -9,6 +9,14 @@ import { canPromote, offersRetro, offersSaveAsProject } from '../lib/assistants'
 import { registerMenuHandler } from '../lib/menuRegistry'
 import SaveAsProjectDialog from './assistants/SaveAsProjectDialog'
 
+/**
+ * A held Enter or Space never presses a run action twice (End session, Interrupt turn, Org retrospective, which spends):
+ * a repeated key press is stopped before the button turns it into a click.
+ */
+export function swallowRepeat(e: KeyboardEvent): void {
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+}
+
 /** Wraps one control and points its aria-describedby at a helper text; the primitives take no such prop. */
 function Described({ text, children }: { text: string; children: ReactNode }): ReactElement {
   const id = useId()
@@ -17,7 +25,7 @@ function Described({ text, children }: { text: string; children: ReactNode }): R
     ref.current?.querySelector('button')?.setAttribute('aria-describedby', id)
   })
   return (
-    <span className="run-act" ref={ref}>
+    <span className="live-act" onKeyDownCapture={swallowRepeat} ref={ref}>
       {children}
       <span id={id} className="sr-only">
         {text}
@@ -27,9 +35,9 @@ function Described({ text, children }: { text: string; children: ReactNode }): R
 }
 
 /**
- * The viewed run's actions, at the trailing edge of the run strip: Interrupt turn and End session while the session is
- * open (a gap before the destructive one; ending is optional: hiding the tab of an idle run with nothing pending ends it too), Org retrospective once a work run has ended. The words collapse to icons
- * in a narrow strip (the label stays the accessible name); End session is destructive and always keeps its words. It carries no status: the active tab is the run's status.
+ * The viewed run's actions, at the right of the context row (Live.md 3.2): Interrupt turn and End session while the
+ * session is open (ending is optional: hiding the tab of an idle run with nothing pending ends it too), Save as project
+ * after an ended chat, Org retrospective once a work run has ended. The status sentence on the left carries the status.
  */
 export default function RunActions({ runId }: { runId: string }): ReactElement | null {
   const summary = useAppStore((s) => s.runs[runId]?.summary)
@@ -69,18 +77,18 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
   const endHelp = 'Optional. Stops the session and all its agents.'
   const retroHelp = `The Architect (${setupModel}) reviews this run and revises the org chart. ${mock ? 'Mock, no tokens.' : 'Spends tokens.'}`
   return (
-    <div className="run-actions" role="group" aria-label="Run actions" data-testid="run-actions">
+    <div className="live-actions" role="group" aria-label="Run actions" data-testid="run-actions">
       {sessionOpen && (
         <>
           <Described text={interruptHelp}>
             <Button size="sm" icon={Pause} ariaLabel="Interrupt turn" onClick={() => void interrupt()} disabled={summary.status !== 'running'} title={interruptHelp}>
-              <span className="run-act-label run-act-collapse">Interrupt turn</span>
+              <span className="live-act-label">Interrupt turn</span>
             </Button>
           </Described>
-          <span className="run-act-end">
+          <span className="live-act-end">
             <Described text={endHelp}>
-              <Button size="sm" variant="ghost" className="run-act-quiet-danger" icon={Square} ariaLabel="End session" onClick={() => void stopRun()} title={endHelp}>
-                <span className="run-act-label">End session</span>
+              <Button size="sm" variant="ghost" className="live-act-end-btn" icon={Square} ariaLabel="End session" onClick={() => void stopRun()} title={endHelp}>
+                <span className="live-act-label">End session</span>
               </Button>
             </Described>
           </span>
@@ -90,12 +98,12 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
         <Described text={promote.ok ? 'Saves this chat as a project in its folder.' :(promote.reason ?? '')}>
           {promote.ok ? (
             <Button size="sm" variant="primary" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" title="Save this chat as a project in its folder" onClick={() => setSaving(true)}>
-              <span className="run-act-label run-act-collapse">Save as project</span>
+              <span className="live-act-label">Save as project</span>
             </Button>
           ) : (
-            <span className="run-act-disabled" title={promote.reason}>
+            <span className="live-act-disabled" title={promote.reason}>
               <Button size="sm" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" disabled>
-                <span className="run-act-label run-act-collapse">Save as project</span>
+                <span className="live-act-label">Save as project</span>
               </Button>
             </span>
           )}
@@ -104,7 +112,7 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
       {canRetro && (
         <Described text={retroHelp}>
           <Button size="sm" variant={canSave ? 'secondary' : 'primary'} icon={RotateCcw} ariaLabel="Org retrospective" title={retroHelp} onClick={() => void startRetro(summary.id)}>
-            <span className="run-act-label run-act-collapse">Org retrospective</span>
+            <span className="live-act-label">Org retrospective</span>
           </Button>
         </Described>
       )}

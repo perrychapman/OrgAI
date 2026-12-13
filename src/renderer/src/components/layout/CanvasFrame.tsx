@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode, Ref } from 'react'
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { FrameProvider, useFrameCompact, type FrameAnnouncement } from './frameAnnounce'
 import { beginLayoutMotion } from '../../lib/layoutMotion'
 import { exitProps, tokenMs, useExitPresence } from '../../lib/useExitPresence'
 
@@ -13,53 +14,9 @@ export const COMPACT_FRAME_HEIGHT = 570
 export const COMPACT_EXIT_MARGIN = 64
 /** A tray that opens this soon after the frame mounted is treated as present at first paint (no arrival motion). */
 const TRAY_ARRIVAL_GRACE_MS = 1000
-const FrameContext = createContext<{ compact: boolean; announce: ((text: string) => void) | null }>({ compact: false, announce: null })
 
-/** True while the surrounding CanvasFrame is under the compact height (cards fold their body, a proposal may take the stage). */
-export function useFrameCompact(): boolean {
-  return useContext(FrameContext).compact
-}
-
-/**
- * Says a line through the frame's one polite announcer (`tray-announce`), so a card never adds a live region of its
- * own. null outside a CanvasFrame: the caller then keeps its own status role. The function is stable.
- */
-export function useFrameAnnounce(): ((text: string) => void) | null {
-  return useContext(FrameContext).announce
-}
-
-/** Lines already said, keyed by owner (a proposal id) and text, so a remounted card does not say them again (review L-b). */
-const saidOnce = new Set<string>()
-const SAID_ONCE_MAX = 500
-
-/** Says `text` through the frame's announcer once per `key` and text for the life of the window; null says nothing. */
-export function useAnnounceOnce(key: string, text: string | null): void {
-  const announce = useFrameAnnounce()
-  useEffect(() => {
-    if (!text || !announce) return
-    const k = JSON.stringify([key, text])
-    if (saidOnce.has(k)) return
-    // Evict the oldest line only, so cards still mounted do not repeat theirs.
-    if (saidOnce.size >= SAID_ONCE_MAX) saidOnce.delete(saidOnce.values().next().value as string)
-    saidOnce.add(k)
-    announce(text)
-  }, [key, text, announce])
-}
-
-/** Within this long of the previous line a new one is appended to it, so two lines said together are both heard (review L-a). */
-const JOIN_WINDOW_MS = 1000
-const JOIN_MAX_CHARS = 600
-
-/** The line to say: `text` alone, or appended to a previous line younger than JOIN_WINDOW_MS. Pure. */
-export function joinAnnouncement(prev: { text: string; at: number } | null, text: string, now: number): string {
-  if (!prev || !prev.text || now - prev.at >= JOIN_WINDOW_MS) return text
-  const before = prev.text.trimEnd()
-  if (before === text || before.endsWith(` ${text}`)) return before
-  // A full stop between lines that end without one, so a screen reader does not run two sentences together.
-  // Not after a stop, an ellipsis or a closing quote or bracket, which already end the line.
-  const joined = `${before}${/[.!?:;…)\]}"'”’»]$/.test(before) ? '' : '.'} ${text.trimStart()}`
-  return joined.length > JOIN_MAX_CHARS ? text : joined
-}
+/** The announcer and the compact flag live in frameAnnounce.tsx (the run view uses them without this frame); re-exported here. */
+export { FrameProvider, joinAnnouncement, useAnnounceOnce, useFrameAnnounce, useFrameCompact, type FrameAnnouncement } from './frameAnnounce'
 
 
 /**
@@ -76,33 +33,6 @@ export function joinAnnouncement(prev: { text: string; at: number } | null, text
  * Every slot is optional. FrameTray and FrameToolbar render nothing (no gap) when they have no children.
  * The frame is a container (name "frame"), so layout follows its own width, not the window.
  */
-/** An arrival line for assistive tech. `n` changes on every arrival so an identical line is announced again. */
-export interface FrameAnnouncement {
-  text: string
-  n: number
-}
-
-/**
- * One persistent, visually hidden polite status region (always mounted, empty when idle). For each announcement the text
- * is cleared and set on the next animation frame, so screen readers see a change in an existing region.
- */
-function FrameAnnouncer({ announcement }: { announcement?: FrameAnnouncement }): ReactElement {
-  const [text, setText] = useState('')
-  const key = announcement ? announcement.n : 0
-  useEffect(() => {
-    setText('')
-    if (!announcement?.text) return undefined
-    const id = requestAnimationFrame(() => setText(announcement.text))
-    return () => cancelAnimationFrame(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
-  return (
-    <p className="sr-only" role="status" aria-live="polite" data-testid="tray-announce">
-      {text}
-    </p>
-  )
-}
-
 export function CanvasFrame({
   children,
   frameRef,
@@ -116,27 +46,6 @@ export function CanvasFrame({
 }): ReactElement {
   const inner = useRef<HTMLDivElement | null>(null)
   const [compact, setCompact] = useState(false)
-  // The arrival line from the view and lines cards say through useFrameAnnounce share the one announcer: a line said
-  // within a second of the previous one is appended to it, otherwise the newest replaces it.
-  const seq = useRef(0)
-  const [said, setSaid] = useState<FrameAnnouncement | undefined>(undefined)
-  const last = useRef<{ text: string; at: number } | null>(null)
-  const announce = useCallback((text: string) => {
-    if (!text) return
-    const now = Date.now()
-    const line = joinAnnouncement(last.current, text, now)
-    // A line already said within the window is not said again.
-    if (last.current && line === last.current.text && now - last.current.at < JOIN_WINDOW_MS) return
-    last.current = { text: line, at: now }
-    seq.current += 1
-    setSaid({ text: line, n: seq.current })
-  }, [])
-  const arrivalKey = announcement ? announcement.n : 0
-  useEffect(() => {
-    if (announcement?.text) announce(announcement.text)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [arrivalKey])
-  const ctx = useMemo(() => ({ compact, announce }), [compact, announce])
   const setRef = useCallback(
     (el: HTMLDivElement | null) => {
       inner.current = el
@@ -155,12 +64,11 @@ export function CanvasFrame({
     return () => ro.disconnect()
   }, [])
   return (
-    <FrameContext.Provider value={ctx}>
+    <FrameProvider compact={compact} announcement={announcement}>
       <div className="canvas canvas-frame" ref={setRef} data-testid={testId}>
         <div className="frame-grid">{children}</div>
-        <FrameAnnouncer announcement={said} />
       </div>
-    </FrameContext.Provider>
+    </FrameProvider>
   )
 }
 
@@ -226,7 +134,7 @@ export function FrameTray({
   /** `aria-keyshortcuts` value for that shortcut. */
   shortcutKeys?: string
 }): ReactElement | null {
-  const { compact } = useContext(FrameContext)
+  const compact = useFrameCompact()
   const has = hasContent(children)
   // Resolve: the emptied tray stays one --dur-fast (fade and fold, inert) with its last cards, then goes. An empty tray
   // that has finished leaving still renders nothing, so the docking selector (.frame-tray:not(:empty)) and the blank-column

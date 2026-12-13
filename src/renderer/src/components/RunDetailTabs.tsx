@@ -290,10 +290,20 @@ export function RunStageTabs({
   conversation,
   thinking,
   onReply,
-  details
+  details,
+  variant = 'stage',
+  end
 }: {
-  /** The run details line (RunMeta), above the tabs: in the conversation layout this strip is the transcript's toolbar. */
+  /** A line above the tabs (unused by the run view since the context row carries the run's facts; kept for callers). */
   details?: ReactNode
+  /**
+   * 'stage': the strip above the conversation (the conversation layout, Chat). 'dock': the run view's side panel
+   * (Live.md 3.6): the first tab keeps the side panel's test id `side-tab-transcript`, and `end` (the Hide button)
+   * sits at the right of the tab row.
+   */
+  variant?: 'stage' | 'dock'
+  /** Drawn at the right end of the tab row (the panel's Hide button). */
+  end?: ReactNode
   runId: string
   agent: AgentInstance | undefined
   logs: readonly LogLine[]
@@ -307,7 +317,8 @@ export function RunStageTabs({
   const selected = useAppStore((s) => s.sideTabByRun[runId])
   const replies = useAppStore((s) => countReplies(s.runs[runId]?.transcript ?? []))
   const idle = useAppStore((s) => s.runs[runId]?.summary.status === 'idle')
-  const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Conversation', testId: 'run-tab-conversation' }, { stage: true, newReply: cue })
+  const dock = variant === 'dock'
+  const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Conversation', testId: dock ? 'side-tab-transcript' : 'run-tab-conversation' }, { stage: !dock, newReply: cue })
   // A reply that lands (or "your turn") while another tab is open marks Conversation; selecting it clears the mark.
   const prev = useRef<{ runId: string } & ReplyMark>({ runId, replies, idle })
   const tabNow = useRef(tab)
@@ -329,25 +340,25 @@ export function RunStageTabs({
   useEffect(() => {
     if (tab === 'transcript') setCue(false)
   }, [tab, selected])
-  const idPrefix = `stage-${runId}`
+  const idPrefix = `${dock ? 'side' : 'stage'}-${runId}`
   return (
-    <div className="run-stage-tabs" data-testid="run-stage-tabs">
-      <div className="run-stage-tabs-bar">
-        {details && <div className="run-stage-details">{details}</div>}
-        <div className="run-stage-tabs-row">
-          <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label="Session details" idPrefix={idPrefix} compact />
-          {thinking && tab === 'transcript' && (
-            <div className="run-stage-thinking">
-              <Checkbox checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId="run-stage-show-thinking" />
-            </div>
-          )}
-        </div>
+    <div className="live-tabs" data-variant={variant} data-testid={dock ? 'run-panel-tabs' : 'run-stage-tabs'}>
+      {details && <div className="live-tabs-details">{details}</div>}
+      <div className="live-tabs-row">
+        <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label={dock ? 'Run panel' : 'Session details'} idPrefix={idPrefix} variant="inset" />
+        {end && <span className="live-tabs-end">{end}</span>}
       </div>
-      {/* The conversation stays mounted (hidden) under the other tabs: its scroll position and follow state survive. */}
-      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} className="run-stage-conversation" hidden={tab !== 'transcript'}>
+      {thinking && tab === 'transcript' && (
+        <div className="live-tabs-tools">
+          <Checkbox checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId={dock ? 'dock-show-thinking' : 'run-stage-show-thinking'} />
+        </div>
+      )}
+      {/* The conversation stays mounted (hidden) under the other tabs: its scroll position, its follow state and the
+          decisions at its end survive a tab switch. */}
+      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} className="live-tabs-conversation" hidden={tab !== 'transcript'}>
         {conversation}
       </div>
-      {tab !== 'transcript' && <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} className="run-stage-panel" />}
+      {tab !== 'transcript' && <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} className="live-tabs-panel motion-view" />}
     </div>
   )
 }
