@@ -522,10 +522,18 @@ html[data-resizing] .live-split {
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  box-shadow: var(--elev-1);
 }
 .live-canvas[data-place='above'] > .live-drawer {
   max-width: calc(100% - 24px);
+}
+/* A canvas under 480 px (lib/canvasToolbar.ts NARROW_FRAME) draws no minimap; the drawer may use the width. */
+@container frame (max-width: 479px) {
+  .live-drawer {
+    max-width: calc(100% - 24px);
+  }
+  .live-stage .react-flow__minimap {
+    display: none;
+  }
 }
 .live-drawer-body {
   flex: 0 1 auto;
@@ -680,6 +688,12 @@ html[data-resizing] .live-split {
   flex: none;
   padding: 0 8px;
 }
+/* The panel's tab row is tighter than the kit's inset row, so six tabs and Hide fit at 448 px (the row still scrolls when
+   a run has all seven). */
+.live-tabs[data-variant='dock'] .live-tabs-row > .tabs-list.is-inset {
+  gap: var(--space-2);
+  padding-inline: var(--space-3) var(--space-1);
+}
 .live-tabs-tools {
   flex: none;
   display: flex;
@@ -824,9 +838,36 @@ html[data-resizing] .live-split {
   font-size: var(--text-small);
   line-height: 16px;
 }
-.agent-node .node-model > span:first-child {
+/* Shrink order on the model line (after run.css .sub, on the 240 px card): the model first (it can vanish), then the
+   staffing chip; the handle keeps up to about half the line (ellipsis past that, the full handle in its tooltip) and the
+   provider tag is never cut below 5ch. */
+.agent-node .node-model > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.agent-node .node-model > span:first-child {
+  flex: 0 0 auto;
+  max-width: 55%;
+}
+.agent-node .node-model > span:not(:first-child):not(.agent-connection):not(.agent-staffing-chip) {
+  flex: 0 1000000 auto;
+}
+.agent-node .node-model > .agent-staffing-chip {
+  flex: 0 1 auto;
+  color: var(--canvas-node-text-muted);
+  font-size: var(--text-caption);
+}
+.agent-node .node-model > .agent-connection {
+  flex: 0 0 auto;
+  min-width: 5ch;
+  max-width: 45%;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--canvas-node-text-muted);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
 }
 .agent-node .node-status,
 .agent-node .node-act,
@@ -1125,6 +1166,13 @@ html[data-resizing] .live-split {
   border: 0;
   border-radius: var(--radius-lg);
   color: var(--text-primary);
+}
+/* A report's brief from its lead: on the agents' side, quiet, never the person's bubble. */
+.live-stream .entry.user.stream-item.is-brief {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
 }
 /* A tool call: one line (kind icon, what it did, its state), its input and output behind it. */
 .live-stream .entry.tool.stream-item {

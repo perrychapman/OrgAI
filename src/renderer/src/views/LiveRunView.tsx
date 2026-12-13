@@ -64,7 +64,7 @@ import RunMeta, { RunMetaAnnouncer, RunSentence } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
 import { activeRun, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClass } from '../components/ui/Button'
 import { CHAIN_EAGER_MEMBERS, canContinueIn, chainKeyOf, chainOf, continuedByIn, earlierMembersToLoad, endedComposerCopy, sessionOpenRunId } from '../lib/runChains'
 import { AgentNode, type AgentFlowNode } from '../components/AgentNode'
 import { messageSides, msgHandleId, type PlacedBox } from '../lib/canvasShapes'
@@ -1167,6 +1167,27 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  // What sits under the drawer (a scene's or the conversation's stage, the output pane) clears the drawer's real height:
+  // in a narrow canvas its controls can wrap onto a second line.
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const drawer = drawerRef.current
+    const canvas = canvasRef.current
+    if (!drawer || !canvas) return undefined
+    const apply = (): void => {
+      const h = drawer.offsetHeight
+      if (h > 0) canvas.style.setProperty('--live-drawer-clear', `${h + 24}px`)
+      else canvas.style.removeProperty('--live-drawer-clear')
+    }
+    apply()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(apply)
+    ro.observe(drawer)
+    return () => {
+      ro.disconnect()
+      canvas.style.removeProperty('--live-drawer-clear')
+    }
+  }, [])
   const autoFitRef = useRef(autoFit)
   autoFitRef.current = autoFit
   useEffect(() => {
@@ -1592,7 +1613,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         <div className="live-main">
           <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas">
             <RunMetaAnnouncer run={run} />
-            <div className="live-drawer" role="toolbar" aria-label="Canvas toolbar" data-testid="canvas-drawer" data-float={drawerPlace} data-collapsed={drawerCollapsed ? 'true' : 'false'}>
+            <div ref={drawerRef} className="live-drawer" role="toolbar" aria-label="Canvas toolbar" data-testid="canvas-drawer" data-float={drawerPlace} data-collapsed={drawerCollapsed ? 'true' : 'false'}>
               <button
                 type="button"
                 className="icon-btn size-sm live-drawer-toggle"
@@ -1657,7 +1678,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               {toolbar.dockShow !== 'none' && (
                 <button
                   type="button"
-                  className="btn sm ghost dock-show"
+                  className={buttonClass('ghost', 'sm', 'dock-show')}
                   data-testid="dock-show"
                   data-unread={dockUnread ? 'true' : undefined}
                   data-form={toolbar.dockShow}

@@ -388,7 +388,14 @@ try {
   check(askKnowledge.open && askKnowledge.over <= 1 && askKnowledge.inside, 'the Knowledge tab opens in the Ask stage without horizontal overflow', JSON.stringify(askKnowledge))
   await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').click()
   check(await until(async () => /Mock reply to: What does the plan say\?/.test(await page.locator('[data-testid=conversation-transcript]').innerText()), 20_000), 'the conversation shows the mock reply', clean(await page.locator('[data-testid=conversation-transcript]').innerText().catch(() => '')).slice(0, 200))
-  check(/Ask/.test(await page.locator('[data-testid=run-meta-ask]').innerText().catch(() => '')), 'the run meta says Ask · one assistant')
+  // P12: the run facts list lives in the context row's Run details popover.
+  const openedDetails = !(await page.locator('[data-testid=run-meta-ask]:visible').count())
+  if (openedDetails) {
+    await page.locator('[data-testid=run-details]').click().catch(() => {})
+    await page.locator('[data-testid=run-meta-ask]').first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
+  }
+  check(/Ask/.test(await page.locator('[data-testid=run-meta-ask]').first().innerText().catch(() => '')), 'the run meta says Ask · one assistant')
+  if (openedDetails) await page.locator('[data-testid=run-details]').click().catch(() => {})
   await fitsWindow('Ask run (1600x1000 dark)')
   await shot('ask-run')
   const end = page.getByRole('button', { name: 'End session' })

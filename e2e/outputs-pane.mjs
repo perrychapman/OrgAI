@@ -94,9 +94,21 @@ const pane = () => page.locator(PANE)
 const tid = (id) => `[data-testid=${id}]`
 // The run's status chip lives in the canvas drawer (always on screen, even collapsed or with the dock hidden); the facts
 // line (run-meta) exists only while the dock is open. `data-run-status` carries the run's status (running, idle, ...).
-const STATUS_CHIP = '[data-testid=canvas-drawer] [data-testid=run-meta-status]'
+// P12: the run's status word sits in the context row's sentence (Live.md 3.2), no longer in the canvas drawer.
+const STATUS_CHIP = '[data-testid=run-meta] [data-testid=run-meta-status]'
 const runIdle = async () => (await page.locator(STATUS_CHIP).getAttribute('data-run-status', { timeout: 500 }).catch(() => null)) === 'idle'
 const drawerStatus = async () => clean(await page.locator(STATUS_CHIP).innerText().catch(() => ''))
+/**
+ * P12 (Live.md N7): the decisions sit at the end of the Conversation tab; while the panel shows another tab (the pane can
+ * open Files) a "Needs you" line under the canvas brings them back, as a person would use it.
+ */
+async function showDecisions() {
+  const bar = page.locator('[data-testid=decisions-bar]')
+  if (await bar.isVisible().catch(() => false)) {
+    await bar.click().catch(() => {})
+    await sleep(500)
+  }
+}
 const inPane = (id) => page.locator(`${PANE} ${tid(id)}`)
 
 let project
@@ -558,13 +570,16 @@ async function runD() {
   const wide = await dockWiden(540)
   if (wide !== null && wide < 560) {
     const m = await geometry('dock widened (takeover)')
-    const covered = await page.evaluate(() => [...document.querySelector('.live-stage').children].filter((c) => !c.classList.contains('frame-stage-overlay')).map((c) => [c.hasAttribute('inert'), c.getAttribute('aria-hidden'), c.hasAttribute('data-output-pane-covered')]))
+    const covered = await page.evaluate(() => [...document.querySelector('.live-stage').children].filter((c) => !c.classList.contains('live-stage-overlay')).map((c) => [c.hasAttribute('inert'), c.getAttribute('aria-hidden'), c.hasAttribute('data-output-pane-covered')]))
     check(covered.length > 0 && covered.every((c) => c[0] && c[1] === 'true' && c[2]), `${tag}: D: in takeover the covered stage content is inert and aria-hidden`, JSON.stringify(covered))
     check(m.mode === 'takeover', `${tag}: D: the widened dock gives takeover`)
     await dockReset()
-    await geometry('dock reset')
+    const reset = await geometry('dock reset')
     const back = await page.evaluate(() => [...document.querySelector('.live-stage').children].some((c) => c.hasAttribute('inert') || c.hasAttribute('data-output-pane-covered')))
-    check(!back, `${tag}: D: leaving takeover removes inert and aria-hidden`)
+    // P12: at 1024 the panel's default 448 px leaves a 480 px stage, still under the pane's 560 px: takeover stays (and so
+    // does inert); wider, leaving takeover must clear it.
+    if (reset.mode === 'takeover') check(back, `${tag}: D: a reset dock that still leaves under 560 px keeps takeover and inert`)
+    else check(!back, `${tag}: D: leaving takeover removes inert and aria-hidden`)
   } else skip(`${tag}: D takeover`, `could not widen the dock below 560 px of stage (stage ${wide})`)
   // Rail dock: only when the window is under 900 px of run body, which the supported sizes never are; measured at a narrow window.
   if (sizeNow[0] === 1024) {
@@ -746,6 +761,7 @@ async function runDAsk() {
     for (let i = 0; i < 8; i++) {
       const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
       if (!(await allow.count())) break
+      await showDecisions()
       await allow.click().catch(() => {})
       await sleep(1200)
     }
@@ -1154,6 +1170,7 @@ async function runStale() {
   for (let i = 0; i < 8; i++) {
     const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
     if (await allow.count()) {
+      await showDecisions()
       await allow.click().catch(() => {})
       await sleep(1000)
     } else if (await until(runIdle, 1500)) break
@@ -1177,6 +1194,7 @@ async function runStale() {
   await strokeOn(line(0.3, 0.6, 0.7, 0.8))
   check(await until(async () => (await inPane('mark-draft').count()) === 1, 4000), `${tag}: S: a draft is held on version 1`)
   check(await until(async () => (await page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).count()) > 0, 30_000), `${tag}: S: the held mock asks its card`)
+  await showDecisions()
   await page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first().click()
   const v2 = await until(async () => ((await outputByTitle('Architecture diagram'))?.version ?? 1) >= 2, 40_000)
   check(v2, `${tag}: S: the team wrote version 2`)
@@ -1314,6 +1332,7 @@ async function answerCards() {
   for (let i = 0; i < 8; i++) {
     const allow = page.locator('[data-testid=decisions] button', { hasText: /^Allow once$/ }).first()
     if (!(await allow.count())) break
+    await showDecisions()
     await allow.click().catch(() => {})
     await sleep(1200)
   }
@@ -1759,7 +1778,9 @@ async function lookResize(ids) {
     await setWindowSize(app, page, 1100, 720, 600)
     await sleep(500)
     const small = await page.evaluate(() => ({ stage: document.querySelector('.live-stage')?.clientWidth ?? 0, w: document.querySelector('[data-testid=output-pane]')?.getBoundingClientRect().width ?? 0, mode: document.querySelector('[data-testid=output-pane]')?.getAttribute('data-mode') }))
-    check(small.w <= small.stage - 120 + 1.5 && small.w <= big - 20 && (small.mode === 'takeover' || small.w >= 319), `${tag}: Look: a saved ${Math.round(big)} px width is clamped when the window shrinks (stage ${small.stage}, pane ${Math.round(small.w)}, ${small.mode})`, JSON.stringify(small))
+    // P12: beside the run panel the stage can be at its 280 px floor at 1100 px, where the pane takes the stage over
+    // (its own narrow mode); otherwise it is clamped short of the stage, as before.
+    check(small.w <= big - 20 && (small.mode === 'takeover' ? small.w <= small.stage + 1.5 : small.w <= small.stage - 120 + 1.5 && small.w >= 319), `${tag}: Look: a saved ${Math.round(big)} px width is clamped when the window shrinks (stage ${small.stage}, pane ${Math.round(small.w)}, ${small.mode})`, JSON.stringify(small))
     await setSize(sizeNow[0], sizeNow[1])
     await sleep(500)
     if (!(await pane().count())) await ensureOpen()

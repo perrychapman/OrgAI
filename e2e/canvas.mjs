@@ -530,7 +530,11 @@ try {
   {
     const menu = page.locator('[data-testid=canvas-theme-menu]')
     check((await themeTrigger.getAttribute('aria-haspopup')) === 'menu' && (await themeTrigger.getAttribute('aria-expanded')) === 'false', 'the Theme button is a menu button, closed')
-    check((await themeTrigger.innerText()).trim() === 'Org chart' && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Org chart', 'the scene button shows the current scene (Org chart) and its name says what it is')
+    // P12: in a narrow canvas the drawer plan (lib/canvasToolbar.ts) shows the scene as its swatch only; the name stays in
+    // the button's accessible name and its title.
+    const themeText = (await themeTrigger.innerText()).trim()
+    const themeCompact = (await themeTrigger.locator('.canvas-theme-current').count()) === 0
+    check((themeCompact ? themeText === '' : themeText === 'Org chart') && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Org chart', 'the scene button shows the current scene (Org chart, or its swatch in a narrow canvas) and its name says what it is', JSON.stringify({ themeText, themeCompact }))
     await themeTrigger.click()
     await menu.waitFor({ timeout: 5000 })
     await sleep(400)

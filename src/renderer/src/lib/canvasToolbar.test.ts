@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_HANDFUL, DRAWER_FIXED, DRAWER_INSET, drawerRoom, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
+import { AGENT_HANDFUL, DRAWER_FIXED, DRAWER_INSET, DRAWER_INSET_NARROW, NARROW_FRAME, drawerInset, drawerRoom, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
 
 const base: ToolbarInput = {
   scene: false,
@@ -134,8 +134,9 @@ describe('planToolbar: narrow frames', () => {
   it('the inline controls always fit in the drawer beside its collapse button and status, down to the narrowest plan', () => {
     for (const frameWidth of [360, 420, 480, 560, 640, 688, 760, 800, 900, 985, 1100, 1368]) {
       const p = planToolbar(input({ agentCount: 40, canFold: true, dockClosed: true, frameWidth }))
-      if (p.level < 7) expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
-      expect(drawerRoom(frameWidth)).toBe(frameWidth - DRAWER_INSET - DRAWER_FIXED)
+      if (p.level < 7) expect(planWidth(p) + drawerInset(frameWidth) + DRAWER_FIXED, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
+      expect(drawerRoom(frameWidth)).toBe(frameWidth - drawerInset(frameWidth) - DRAWER_FIXED)
+      expect(drawerInset(frameWidth)).toBe(frameWidth < NARROW_FRAME ? DRAWER_INSET_NARROW : DRAWER_INSET)
     }
   })
 

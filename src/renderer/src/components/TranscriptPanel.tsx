@@ -480,11 +480,13 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     const head = b.kind !== 'user' && who && showsWho(prevWho, whoKey) ? <WhoHead who={who} /> : null
     prevWho = b.kind === 'user' ? null : whoKey
     switch (b.kind) {
-      case 'user':
+      case 'user': {
+        // In the one stream a report's first "user" message is the brief its lead wrote, not the person's words.
+        const brief = e.agentId !== 'root'
         rows.push(
-          <div key={e.id} className={`entry user stream-item is-user${arriveClass(arrive(e.id))}`}>
+          <div key={e.id} className={`entry user stream-item ${brief ? 'is-brief' : 'is-user'}${arriveClass(arrive(e.id))}`}>
             <div className="tag">
-              <span>You</span>
+              <span>{brief ? `Brief to ${who?.name ?? 'an agent'}` : 'You'}</span>
               <span>{new Date(e.at).toLocaleTimeString()}</span>
             </div>
             {b.text.trim() && <Markdown text={b.text} />}
@@ -492,6 +494,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           </div>
         )
         return
+      }
       case 'text':
         rows.push(
           <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>

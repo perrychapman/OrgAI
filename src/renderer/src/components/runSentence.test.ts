@@ -25,4 +25,13 @@ describe('the context row sentence cost', () => {
     expect(limitFor({ runBudgetUsd: 1 }, 'chain', true)).toBeNull()
     expect(limitFor({ conversationBudgetUsd: 9 }, 'session', true)).toBeNull()
   })
+  it("falls back to the project's per-run cap when the run carries none (the $1.00 limit set in Settings)", () => {
+    expect(sentenceLimit({}, 1)).toBe(1)
+    expect(sentenceLimit({ runBudgetUsd: 0.5 }, 1)).toBe(0.5)
+    expect(sentenceLimit({ conversationBudgetUsd: 9 }, 1)).toBe(1)
+    expect(sentenceLimit({}, null)).toBeNull()
+    expect(limitFor({}, 'session', true, 1)).toBe(1)
+    expect(limitFor({}, 'chain', true, 1)).toBeNull()
+    expect(sentenceCost({ costUsd: 0.0014, costSource: 'computed' }, sentenceLimit({}, 1))).toMatch(/ of \$1$/)
+  })
 })

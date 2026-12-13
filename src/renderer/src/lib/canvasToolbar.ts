@@ -23,6 +23,16 @@ export const DRAWER_FIXED = 28 + 4 + 72
  * the right for the minimap (live.css `.live-drawer` max-width).
  */
 export const DRAWER_INSET = 12 + 2 * 7 + 124
+/**
+ * Under this canvas width the minimap is not drawn (live.css container query), so the drawer may run to 12 px from the
+ * right edge.
+ */
+export const NARROW_FRAME = 480
+export const DRAWER_INSET_NARROW = 12 + 2 * 7 + 12
+/** The inset that applies to a frame this wide. */
+export function drawerInset(frameWidth: number): number {
+  return frameWidth < NARROW_FRAME ? DRAWER_INSET_NARROW : DRAWER_INSET
+}
 /** Zoom out / Zoom in are drawn in the row only in a frame this wide (the 1100 px the earlier container query used); below it they sit in the View menu. */
 export const FILTER_MIN_FRAME = 1100
 /** The drawer's gap between controls (live.css `.live-drawer`, `.live-drawer-body`). */
@@ -141,7 +151,7 @@ export function planWidth(p: ToolbarPlan): number {
 
 /** The room the drawer's optional controls have in a frame this wide (after its inset, collapse button and status). */
 export function drawerRoom(frameWidth: number): number {
-  return frameWidth - DRAWER_INSET - DRAWER_FIXED
+  return frameWidth - drawerInset(frameWidth) - DRAWER_FIXED
 }
 
 /** The plan for a run state: the richest form whose controls fit in the drawer beside its status. */

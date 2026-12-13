@@ -297,6 +297,7 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
   // This tab shows this session's cost: a continuation reads it against its own cap only (lib: limitFor).
   const summaries = useProjectSummaries()
   const hasEarlier = !!summary && chainOf(summaries, summary.id).some((m) => m.id !== summary.id && m.startedAt <= summary.startedAt)
+  const projectRunCap = useAppStore((s) => (summary ? s.projects.find((p) => p.id === summary.projectId)?.maxBudgetUsd : undefined))
   const reduced = useReducedMotion()
   const [metric, setMetric] = useState<UsageMetric>('cost')
   const rows = useMemo(() => (agents ? agentRows(agents) : []), [agents])
@@ -334,7 +335,7 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
   const cost: CostInput = scopedRow ? scopedRow.cost : (usage ?? fallbackCost)
   const tokens = scopedRow ? scopedRow.total : usage ? totalTokens(usage.tokens) : rows.reduce((n, r) => n + r.total, 0)
   const fig = costFigure(cost)
-  const limit = scoped ? null : limitFor(summary, 'session', hasEarlier)
+  const limit = scoped ? null : limitFor(summary, 'session', hasEarlier, projectRunCap)
   const share = limit !== null && fig.value !== null ? fig.value / limit : null
   const progress = plan ? planProgress(plan) : { done: 0, total: 0 }
   const pace = scoped ? null : onPace({ costUsd: fig.value, partial: fig.lowerBound, live, done: progress.done, total: progress.total })

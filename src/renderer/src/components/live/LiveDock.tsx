@@ -77,20 +77,11 @@ export function LiveDock({
   const [inner, setInner] = useState(() => readPref() === 'closed')
   const [autoNarrow, setAutoNarrow] = useState(false)
   const [saved, setSavedState] = useState<number | null>(() => readDockWidth(widthStore()))
-  // A drag changes the width on every pointer move: the state follows at once, storage once the drag rests (and on unmount).
-  const pendingWrite = useRef<{ w: number | null; timer: ReturnType<typeof setTimeout> } | null>(null)
-  const flushWrite = (): void => {
-    const p = pendingWrite.current
-    if (!p) return
-    clearTimeout(p.timer)
-    pendingWrite.current = null
-    writeDockWidth(widthStore(), p.w)
-  }
-  useEffect(() => flushWrite, [])
+  // Written at once, also during a drag (a small synchronous write): a deferred write is lost when the window closes
+  // before it runs, and the next launch would open at a width the user had already reset.
   const setSaved = (w: number | null): void => {
     setSavedState(w)
-    if (pendingWrite.current) clearTimeout(pendingWrite.current.timer)
-    pendingWrite.current = { w, timer: setTimeout(flushWrite, 200) }
+    writeDockWidth(widthStore(), w)
   }
   const [parentW, setParentW] = useState(0)
   const [arrivedFor, setArrivedFor] = useState<string | null>(null)
