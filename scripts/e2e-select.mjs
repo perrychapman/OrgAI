@@ -79,7 +79,7 @@ export const RULES = [
   { match: ['scripts/ci-jobs.mjs'], kind: 'none', scripts: [], why: 'CI job-decision script (the plan job); no e2e runs it, its node:test runs in test:scripts' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
-  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
+  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`, `${L}scheduleDraft.ts`, `${L}scheduleLibrary.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
 
   // ---- To-dos: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
   { match: ['src/shared/todos.ts', 'src/shared/view/todos.ts', 'src/main/todos/**', `${C}todos/**`, `${R}views/TodosView.tsx`, `${S}todos.css`, `${R}store/todosStore.ts`, `${L}todoStart.ts`], scripts: ['todos', 'todos-edge'], why: 'To-dos (list, start session, chat tool)' },
