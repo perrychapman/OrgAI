@@ -297,7 +297,7 @@ try {
   check((await page.locator(`[data-testid=project-tile][data-name="${CODE}"] [data-testid=tile-client]`).count()) === 0, 'a code tile has no client line')
 
   // ---- Reference folders in a run: shell card (Allow once and Deny only) and the edit refusal row ----
-  const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+  const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
   const startRun = async (text) => {
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) {
@@ -345,7 +345,7 @@ try {
     await page.locator('[data-testid=done-group]').first().waitFor({ timeout: 15_000 }).catch(() => {})
     await page.locator('[data-testid=done-group]').first().click().catch(() => {})
     await sleep(400)
-    await page.locator('.side-panel, aside').getByText('specialist-1', { exact: true }).first().click().catch(() => {})
+    await page.locator('.live-dock, aside').getByText('specialist-1', { exact: true }).first().click().catch(() => {})
     await sleep(400)
     const refused = await page.getByText(/Refused: .* is in a reference folder \(read only\)/).first().waitFor({ state: 'attached', timeout: 15_000 }).then(() => true).catch(() => false)
     check(refused, `${tag}: an edit under a reference folder leaves a "Refused:" harness row`)

@@ -109,7 +109,7 @@ async function startRun() {
 async function openRunOutputsTab() {
   await projectTab(page, 'Live').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)

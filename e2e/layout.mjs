@@ -358,7 +358,7 @@ try {
       await sleep(300)
       const m = await page.evaluate(() => {
         const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), stage: r('.frame-stage'), frame: r('.canvas-frame'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.side-panel')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.run-body > .side-panel').length, layout: document.querySelector('.run-body')?.getAttribute('data-layout'), flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') }
+        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), stage: r('.live-stage'), frame: r('.live-canvas'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.live-dock')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.live-split > .live-dock').length, layout: document.querySelector('.live-split')?.getAttribute('data-layout'), flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none' }
       })
       const inside = (b) => !!b && b.l >= -0.5 && b.r <= m.iw + 0.5 && b.t >= -0.5 && b.b <= m.ih + 0.5
       const shellM = await page.evaluate(() => {
@@ -389,7 +389,8 @@ try {
       check(inside(m.tabs), `run tabs inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.tabs))
       check(inside(m.strip), `run strip inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.strip))
       check(inside(m.composer), `composer with mode row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.composer))
-      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && Math.abs(m.strip.b - m.strip.t - 40) <= 1.5, `run strip is 40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
+      // P12 (Live.md 2.2): the session tabs row is at least 36 px (.og-runtabs), never a tall header.
+      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && m.strip.b - m.strip.t >= 35.5 && m.strip.b - m.strip.t <= 41.5, `run strip is 36-40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
       // The project header (name, kind chip, folder, section tabs, settings button) never overlaps itself, leaves the
       // topbar or reaches the run strip; clipped text ends in an ellipsis (or is the icon-only chip with its full name as title).
       const headerFit = async () =>
@@ -435,7 +436,7 @@ try {
       log(`chrome above canvas at ${w}x${h} ${theme}:`, m.stage ? Math.round(m.stage.t) : '?', 'px; stage', m.stage ? `${Math.round(m.stage.r - m.stage.l)}x${Math.round(m.stage.b - m.stage.t)}` : '?')
       // The legend lives in the toolbar's View menu: a shape plus a word per state.
       // An ended single-agent run opens as the conversation under 1100 px; the legend belongs to the agents layout.
-      if ((await page.locator('.run-body [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
+      if ((await page.locator('.live-split [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
       await openViewMenu(page)
       const legendBtn = page.locator('[data-testid=canvas-legend-trigger]')
       await legendBtn.click()
@@ -451,7 +452,7 @@ try {
       check((await page.locator('.frame-footer').count()) === 0, `no legend row under the canvas at ${w}x${h} ${theme}`)
       const zoomBefore = await page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '')
       // Zoom in is in the row in a roomy frame and in the View menu in a narrow one; it is one control either way.
-      const rowZoomIn = page.locator('.frame-toolbar').getByRole('button', { name: 'Zoom in', exact: true })
+      const rowZoomIn = page.locator('[data-testid=canvas-drawer]').getByRole('button', { name: 'Zoom in', exact: true })
       if (await rowZoomIn.count()) await rowZoomIn.click()
       else {
         await (await openViewMenu(page)).getByRole('button', { name: 'Zoom in', exact: true }).click()

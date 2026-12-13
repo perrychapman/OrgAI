@@ -1,54 +1,24 @@
 import type { ReactElement, ReactNode } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  AlertTriangle,
-  Files,
-  Bot,
-  CheckCircle2,
-  Database,
-  ExternalLink,
-  FileText,
-  HelpCircle,
-  BookOpen,
-  Info,
-  ArrowDown,
-  ListChecks,
-  MessageSquare,
-  Search,
-  ShieldQuestion,
-  Sparkles,
-  SquareTerminal,
-  Wrench,
-  XCircle,
-  type LucideIcon
-} from 'lucide-react'
+import { AlertTriangle, ArrowDown, BookOpen, CheckCircle2, Database, ExternalLink, Files, Info, MessageSquare, XCircle } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
-import { friendlyModelName } from '@shared/modelNames'
 import { isRunWindow } from '../lib/runKnowledge'
-import '../styles/knowledge-run.css'
-import { useAppStore, useRunIndexes, type LogLine, type SideTab } from '../store/useAppStore'
+import { useAppStore, useRunIndexes, type LogLine } from '../store/useAppStore'
 import { runTag } from '../lib/runLabels'
 import { parsePeerNote, type PeerNote } from '../lib/peerNotes'
-import { formatElapsed, formatTokens } from '../lib/layout'
-import { agentStaffingView, assignmentOf } from '../lib/runStaffing'
-import { Cost } from './ui/Cost'
-import { agentCostInput, costView } from '../lib/cost'
-import { agentStateWord, tokensLabel, wallTimeLabel } from '../lib/runDetails'
-import { connectionTag, connectionTagTitle } from '../lib/roleConnection'
-import { RunTabBody, useRunTabs } from './RunDetailTabs'
+import { initials } from '../lib/layout'
 import { Markdown } from './Markdown'
 import { TranscriptImages } from './ImageAttachments'
 import { usableTranscriptImage } from '../lib/transcriptMedia'
-import FinishedList, { type FinishedGroup } from './FinishedList'
-import { Button } from './ui/Button'
-import { Checkbox } from './ui/Checkbox'
+import { Button, buttonClass } from './ui/Button'
 import { Icon } from './ui/Icon'
-import { TabPanel, Tabs } from './ui/Tabs'
-import { bareToolName, humanizeToolResult, humanizeToolUse, omittedLabel, type FeedItem, type ToolKind } from '../lib/transcriptRows'
+import { ActivityIcon } from './ui/ActivityIcon'
+import { bareToolName, humanizeToolResult, humanizeToolUse, omittedLabel, type FeedItem } from '../lib/transcriptRows'
 import { arriveClass } from '../lib/transcriptFollow'
 import { useTranscriptFollow } from '../lib/useTranscriptFollow'
 import { useArrival } from '../lib/useArrival'
 import { useReducedMotion } from '../lib/canvas'
+import { kindIcon, showsWho } from '../lib/liveStream'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
 import { openOutputInPane } from './outputs/pane/openOutputPane'
@@ -58,45 +28,31 @@ import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentenc
 import { focusLaterUnlessMoved } from '../lib/laterFocus'
 
 interface Props {
-  /** The run this panel shows. */
+  /** The run this stream shows (its newest session). */
   runId: string
+  /** The run's lead agent, or the one agent (the one-agent view); its streamed text shows at the end. */
   agent: AgentInstance | undefined
+  /** This run's entries, when there is no merged feed (the one-agent view). */
   entries: TranscriptEntry[]
-  /** The chain's merged feed (entries of every member with dividers); replaces `entries` for the root agent. */
+  /** The chain's merged feed: every session's entries (every agent's, Live.md N9) with dividers. Replaces `entries`. */
   feed?: FeedItem[]
-  logs: LogLine[]
-  /** When a folded "done" group is selected on the chart, list its reports instead of a transcript. */
-  finished?: FinishedGroup
-  /** 'conversation' renders only the entry list as the Live view's stage (no header or tabs, stick to the bottom). */
-  variant?: 'panel' | 'conversation'
-  /** The chain's first member: its index is the header tag (the conversation keeps one name). Defaults to `runId`. */
+  logs?: readonly LogLine[]
+  /** Kept for callers; the stream is the only form. */
+  variant?: 'conversation'
+  /** The chain's first member: its index names the scroll area. Defaults to `runId`. */
   tagRunId?: string
   /** Shown above the feed (the chain's "Load earlier sessions" row); only with `feed`. */
   lead?: ReactNode
-  /** Held by the caller when the "Show thinking" control sits outside this component (the assistant stage strip). */
+  /** Thinking entries show (the "Show thinking" toggle at the top of the Conversation tab). */
   showThinking?: boolean
-  /**
-   * The root conversation, shown when the chart has no selection: with no `agent`, no `finished` group and this prop,
-   * the panel renders as if `agent` and `feed` were these (header "Conversation").
-   */
-  fallback?: { agent: AgentInstance | undefined; feed: FeedItem[] }
-  /** The run details line (RunMeta), drawn in the header under the title on every tab; panel variant only. */
-  details?: ReactNode
-}
-
-const TOOL_ICONS: Record<ToolKind, LucideIcon> = {
-  ask: HelpCircle,
-  plan: ListChecks,
-  propose: Sparkles,
-  permission: ShieldQuestion,
-  edit: FileText,
-  read: FileText,
-  run: SquareTerminal,
-  search: Search,
-  agent: Bot,
-  message: MessageSquare,
-  knowledge: Database,
-  other: Wrench
+  /** Drawn at the end of the conversation, under the stream and outside its scroller and live log (the run view's decisions). */
+  tail?: ReactNode
+  /** Changes when the tail changes (a decision arrived): the stream follows its end to show it. */
+  tailKey?: string
+  /** Who an entry belongs to (its agent's name, mark and role colour); without it every item is the lead agent's. */
+  whoOf?: (runId: string, agentId: string) => StreamWho | undefined
+  /** Quiet lines placed by time among the newest session's items: plan steps, hand-offs, answered decisions. */
+  lines?: readonly StreamLine[]
 }
 
 /**
@@ -119,22 +75,57 @@ function PeerNoteRow({ note, at, arrive }: { note: PeerNote; at: number; arrive?
   )
 }
 
-// The tool rows are memoised like Markdown: their props come from the stored entry (stable references), so a streamed event
-// renders only the new row instead of every row of a long transcript (docs/design/perf-benchmark-renderer.md F3).
-const ToolUseRow = memo(function ToolUseRow({ name, input, label, arrive }: { name: string; input: unknown; arrive?: boolean; /** A sentence that needed the result (lib/knowledgeRun.ts labels). */ label?: string }): ReactElement {
+/**
+ * One tool call (Live.md 3.8, N10, N11): the kind's icon, what it did, then "Running" while the agent is in it or
+ * "Failed" when the result says so. Selecting the row opens its input and output (a native disclosure). Commands, paths
+ * and output are plain text. Memoised: its props come from stored entries, so a streamed event renders the new row only.
+ */
+const ToolRow = memo(function ToolRow({
+  name,
+  input,
+  label,
+  result,
+  running,
+  arrive,
+  head
+}: {
+  name: string
+  input: unknown
+  /** A sentence that needed the result (lib/knowledgeRun.ts labels). */
+  label?: string
+  result?: { content: string; isError: boolean }
+  running: boolean
+  arrive?: boolean
+  head?: ReactNode
+}): ReactElement {
   const row = humanizeToolUse(name, input)
+  const out = result ? humanizeToolResult(name, result.content, result.isError) : null
+  const failed = !!result && (result.isError || !!out?.failed)
+  const hasDetail = (row.details && row.details !== '{}') || !!result
+  const state = running ? 'running' : failed ? 'failed' : result ? 'done' : 'called'
+  const line = (
+    <>
+      <ActivityIcon kind={kindIcon(row.kind)} failed={failed} />
+      <span className="tool-label stream-tool-label">{label ?? row.label}</span>
+      {out?.label && !failed && <span className="tool-label stream-tool-result">{out.label}</span>}
+      {running && <span className="stream-tool-state is-running">Running</span>}
+      {failed && <span className="stream-tool-state is-failed">Failed</span>}
+    </>
+  )
   return (
-    <div className={`entry tool_use${arriveClass(arrive)}`}>
-      <Icon icon={TOOL_ICONS[row.kind]} size="sm" />
-      <div className="tool-main">
-        <div className="tool-label">{label ?? row.label}</div>
-        {row.details && row.details !== '{}' && (
-          <details className="entry-detail">
-            <summary>Show details</summary>
-            <pre>{row.details}</pre>
-          </details>
-        )}
-      </div>
+    <div className={`entry tool stream-item is-tool${arriveClass(arrive)}`} data-state={state}>
+      {head}
+      {hasDetail ? (
+        <details className="entry-detail stream-tool">
+          <summary className="stream-tool-line">{line}</summary>
+          <div className="stream-tool-body">
+            {row.details && row.details !== '{}' && <pre>{row.details}</pre>}
+            {result && <pre className={failed ? 'is-failed' : undefined}>{out?.full ?? result.content}</pre>}
+          </div>
+        </details>
+      ) : (
+        <div className="stream-tool-line">{line}</div>
+      )}
     </div>
   )
 })
@@ -216,7 +207,7 @@ function KnowledgeWriteRow({ row, body, projectId, runId, arrive }: { arrive?: b
         <div className="knowledge-row-head">
           <span className="entry-plain">{row.text}</span>
           {row.focus && projectId && (
-            <button type="button" className="link-btn knowledge-row-open" data-testid="knowledge-row-open" aria-label={`Open ${row.name || 'this item'} in Knowledge`} onClick={open}>
+            <button type="button" className={buttonClass('link', 'sm', 'knowledge-row-open')} data-testid="knowledge-row-open" aria-label={`Open ${row.name || 'this item'} in Knowledge`} onClick={open}>
               Open
             </button>
           )}
@@ -256,7 +247,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
         {id && (
           <>
             {' '}
-            <button type="button" className="link-btn output-write-show" data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
+            <button type="button" className={buttonClass('link', 'sm', 'output-write-show')} data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
             >
               Show
             </button>
@@ -265,7 +256,7 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
         {revisable && matched && (
           <>
             {' '}
-            <button ref={reviseBtn} type="button" className="link-btn output-write-revise" data-testid="output-write-revise" aria-label={`Ask the team to revise ${row.title}`} onClick={() => setRevising(true)}>
+            <button ref={reviseBtn} type="button" className={buttonClass('link', 'sm', 'output-write-revise')} data-testid="output-write-revise" aria-label={`Ask the team to revise ${row.title}`} onClick={() => setRevising(true)}>
               Revise
             </button>
             {revising && (
@@ -329,42 +320,56 @@ function SelfHelpRowView({ row, arrive }: { row: SelfHelpRow; arrive?: boolean }
   )
 }
 
-export default function TranscriptPanel({ runId, agent: agentProp, entries: ownEntries, feed: feedProp, logs, finished, variant = 'panel', tagRunId, lead, showThinking: heldThinking, fallback, details }: Props): ReactElement {
-  const usingFallback = !agentProp && !finished && !!fallback
-  const agent = usingFallback ? fallback.agent : agentProp
-  const feed = usingFallback ? fallback.feed : feedProp
-  // The root's conversation (a merged feed) is titled "Conversation" and gets a small avatar on assistant text.
-  const isConversation = variant === 'conversation' || usingFallback || (!!agent && feed !== undefined)
-  const avatar = isConversation ? { 'data-initial': (agent?.name ?? 'A').trim().charAt(0).toUpperCase() || 'A' } : undefined
+/** Who an item belongs to, as the stream draws it: the name, the two-letter mark and the role colour. */
+export interface StreamWho {
+  name: string
+  mark: string
+  color: string
+}
+
+/** A quiet line the stream places by time among the newest session's items: a step, a hand-off, an answered decision. */
+export interface StreamLine {
+  key: string
+  at: number
+  kind: 'step' | 'handoff' | 'answered'
+  text: string
+}
+
+const LINE_ICON: Record<StreamLine['kind'], 'step' | 'handoff' | 'decision'> = { step: 'step', handoff: 'handoff', answered: 'decision' }
+
+/** One agent's mark and name over a run of its items (Live.md 3.8 "Agent message"). */
+function WhoHead({ who }: { who: StreamWho }): ReactElement {
+  return (
+    <div className="stream-who">
+      <span className="stream-mark" aria-hidden="true" style={{ ['--role' as string]: who.color }}>
+        {who.mark}
+      </span>
+      <span className="stream-who-name">{who.name}</span>
+    </div>
+  )
+}
+
+export default function TranscriptPanel({ runId, agent, entries: ownEntries, feed, tagRunId, lead, showThinking = false, tail, tailKey, whoOf, lines }: Props): ReactElement {
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
-  const [ownThinking, setShowThinking] = useState(false)
-  const showThinking = heldThinking ?? ownThinking
-  const bottom = useRef<HTMLDivElement>(null)
   const partial = useAppStore((s) => (agent ? s.runs[runId]?.partial[agent.id] : undefined))
-  const agentAssignment = useAppStore((s) => (agent ? assignmentOf(s.runs[runId]?.staffing, agent.id) : undefined))
-  const agentStaffing = agentStaffingView(agentAssignment)
-  const runConnection = useAppStore((s) => s.runs[runId]?.summary.connection)
-  const index = useRunIndexes().get(tagRunId ?? runId)
-  // The tab list and the fallback for a stored tab this run does not have: lib/runTabs.ts (shared with RunStageTabs).
-  const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Transcript', testId: 'side-tab-transcript' })
+  const runAgents = useAppStore((s) => s.runs[runId]?.agents)
 
   // One list for both shapes: the merged feed, or this run's entries as feed items.
   const items = useMemo<FeedItem[]>(() => feed ?? ownEntries.map((entry) => ({ kind: 'entry' as const, runId, entry })), [feed, ownEntries, runId])
   const entries = useMemo(() => items.flatMap((i) => (i.kind === 'entry' ? [i.entry] : [])), [items])
   const lastEntryId = entries[entries.length - 1]?.id
 
-  // Both shapes follow their end through one hook (docs/design/motion.md 3.11): opens at the end, releases on any user
-  // scroll, resumes after a quiet spell. It scrolls only the list itself (the sentinel's parent in the panel);
-  // scrollIntoView would also scroll every ancestor. Keyed by the last entry, not the count: entries prepended by
-  // "Load earlier sessions" must not jump to the end.
+  // The stream follows its end (docs/design/motion.md 3.11): opens at the end, releases on any user scroll, resumes after
+  // a quiet spell. Keyed by the last entry and the decisions at the tail, never by the count: entries prepended by "Load
+  // earlier sessions" must not jump to the end. A decision arriving while the user follows is scrolled into view; one
+  // already shown is never scrolled away (nothing is added after it).
   const listRef = useRef<HTMLDivElement>(null)
   const reduced = useReducedMotion()
-  const panelListShown = tab === 'transcript' && !(finished && !agent)
   const follow = useTranscriptFollow({
-    find: () => (variant === 'conversation' ? listRef.current : bottom.current?.parentElement ?? null),
-    attachKey: `${variant}:${variant === 'conversation' || panelListShown ? 'on' : 'off'}`,
-    resetKey: `${runId}|${variant}|${agent?.id ?? ''}|${finished ? 'finished' : ''}`,
-    contentKey: `${lastEntryId ?? ''}|${partial?.length ?? 0}`,
+    find: () => listRef.current,
+    attachKey: 'stream',
+    resetKey: `${runId}|${agent?.id ?? ''}`,
+    contentKey: `${lastEntryId ?? ''}|${partial?.length ?? 0}|${tailKey ?? ''}`,
     reducedMotion: reduced
   })
   const firstEntryId = entries[0]?.id
@@ -382,98 +387,204 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
     for (const e of entries) if (e.block.kind === 'tool_use') m.set(e.block.id, e.block.name)
     return m
   }, [entries])
-  // One skill load is one row: the harness "Loaded skill <name>" row stands for the load_skill call and its result, and
-  // carries SKILL.md under "Show instructions". Calls without a matching row (refused, resource files) stay visible.
+  // A tool call and its plain result are one row (N10): the result's output sits inside the call's disclosure.
+  const results = useMemo(() => {
+    const m = new Map<string, TranscriptEntry>()
+    for (const e of entries) if (e.block.kind === 'tool_result') m.set(e.block.toolUseId, e)
+    return m
+  }, [entries])
+  // One skill load is one row: the harness "Loaded skill <name>" row stands for the load_skill call and its result.
   const skillLoads = useMemo(() => collapseSkillLoads(entries), [entries])
-  // One knowledge write is one row too: the harness "Recorded <kind> <name>" row stands for the engagement_knowledge /
-  // engagement_context call and its result (docs/design/knowledge.md section 7).
+  // One knowledge write is one row too (docs/design/knowledge.md section 7).
   const knowledge = useMemo(() => collapseKnowledgeWrites(entries), [entries])
   // Self-help tools (app_reference, open_in_app, propose_*): one quiet row or a sentence each (lib/selfHelpRows.ts).
   const projects = useAppStore((s) => s.projects)
   const selfHelp = useMemo(() => collapseSelfHelp(entries, (id) => projects.find((p) => p.id === id)?.name), [entries, projects])
   const outputCalls = useMemo(() => collapseOutputCalls(entries), [entries])
+  // A result drawn inside its call's row: plain text (no media), not a row of its own (output, self-help, knowledge).
+  const merged = (e: TranscriptEntry): boolean =>
+    e.block.kind === 'tool_result' &&
+    !e.block.parts?.some((part) => part.type === 'media') &&
+    toolNames.has(e.block.toolUseId) &&
+    !outputCalls.rows.has(e.id) &&
+    !outputCalls.hidden.has(e.id)
   const shown = (e: TranscriptEntry): boolean =>
-    (e.block.kind === 'tool_result' && !!e.block.parts?.some((part) => part.type === 'media')) || ((showThinking || e.block.kind !== 'thinking') && !skillLoads.hidden.has(e.id) && !knowledge.hidden.has(e.id) && !selfHelp.hidden.has(e.id) && !outputCalls.hidden.has(e.id))
+    (e.block.kind === 'tool_result' && !!e.block.parts?.some((part) => part.type === 'media')) ||
+    ((showThinking || e.block.kind !== 'thinking') && !skillLoads.hidden.has(e.id) && !knowledge.hidden.has(e.id) && !selfHelp.hidden.has(e.id) && !outputCalls.hidden.has(e.id) && !merged(e))
   const visible = entries.filter(shown)
 
-  // Arrival (motion.md 2.2, 3.11): only rows appended to the newest session while the user follows the end fade in; bursts of more than 6, chain loads, run switches and the first paint never do.
+  // Arrival (motion.md 2.2, 3.11): only rows appended to the newest session while the user follows the end rise in; bursts of more than 6, chain loads, run switches and the first paint never do.
   const newestStart = items.findIndex((i) => i.kind === 'divider' && i.divider.runId === runId)
   const arrivalIds = useMemo(() => items.slice(Math.max(newestStart, 0)).flatMap((i) => (i.kind === 'entry' ? [i.entry.id] : [])), [items, newestStart])
   const isNew = useArrival(arrivalIds, `${runId}:${arrivalIds.length > 0}`, { maxPerBatch: 6 })
   const arrive = (id: string): boolean => follow.isFollowing() && isNew(id)
 
-  const rows = items.map((item) => {
+  const whoFor = (item: FeedItem & { kind: 'entry' }): StreamWho | undefined => {
+    if (whoOf) return whoOf(item.runId, item.entry.agentId)
+    if (!agent) return undefined
+    return { name: agent.name, mark: initials(agent.name), color: 'var(--accent)' }
+  }
+  // The newest session's lines (steps, hand-offs, answers) go before the first item at or after their time.
+  const newestTimes: number[] = []
+  const newestIdx: number[] = []
+  items.forEach((it, i) => {
+    if (i >= Math.max(newestStart, 0) && it.kind === 'entry') {
+      newestTimes.push(it.entry.at)
+      newestIdx.push(i)
+    }
+  })
+  const lineAt = new Map<number, StreamLine[]>()
+  let k = 0
+  for (const l of [...(lines ?? [])].sort((a, b) => a.at - b.at)) {
+    while (k < newestTimes.length && newestTimes[k] < l.at) k++
+    const at = k < newestIdx.length ? newestIdx[k] : items.length
+    lineAt.set(at, [...(lineAt.get(at) ?? []), l])
+  }
+  const lineRow = (l: StreamLine): ReactElement => (
+    <div key={l.key} className={`entry stream-line is-${l.kind}`} data-testid={`stream-${l.kind}`}>
+      <ActivityIcon kind={LINE_ICON[l.kind]} bare />
+      <span className="stream-line-text">{l.text}</span>
+    </div>
+  )
+
+  let prevWho: string | null = null
+  const rows: ReactNode[] = []
+  items.forEach((item, idx) => {
+    for (const l of lineAt.get(idx) ?? []) {
+      rows.push(lineRow(l))
+      prevWho = null
+    }
     if (item.kind === 'omitted') {
-      return (
+      rows.push(
         <p key="feed-omitted" className="chain-omitted" data-testid="chain-omitted">
           {omittedLabel(item.count)}
         </p>
       )
+      return
     }
     if (item.kind === 'divider') {
-      return (
+      prevWho = null
+      rows.push(
         <div key={`divider-${item.divider.runId}`} className="chain-divider" data-testid="chain-divider" data-run={item.divider.runId} title={item.divider.title}>
           <span>{item.divider.label}</span>
           <span className="sr-only"> ({item.divider.title})</span>
         </div>
       )
+      return
     }
     const e = item.entry
-    if (!shown(e)) return null
+    if (!shown(e)) return
     const b = e.block
+    const who = whoFor(item)
+    const whoKey = `${item.runId}/${e.agentId}`
+    const head = b.kind !== 'user' && who && showsWho(prevWho, whoKey) ? <WhoHead who={who} /> : null
+    prevWho = b.kind === 'user' ? null : whoKey
     switch (b.kind) {
-      case 'user':
-        return (
-          <div key={e.id} className={`entry user${arriveClass(arrive(e.id))}`}>
+      case 'user': {
+        // In the one stream a report's first "user" message is the brief its lead wrote, not the person's words.
+        const brief = e.agentId !== 'root'
+        rows.push(
+          <div key={e.id} className={`entry user stream-item ${brief ? 'is-brief' : 'is-user'}${arriveClass(arrive(e.id))}`}>
             <div className="tag">
-              <span>You</span>
+              <span>{brief ? `Brief to ${who?.name ?? 'an agent'}` : 'You'}</span>
               <span>{new Date(e.at).toLocaleTimeString()}</span>
             </div>
             {b.text.trim() && <Markdown text={b.text} />}
             {b.images && b.images.length > 0 && <TranscriptImages images={b.images} />}
           </div>
         )
+        return
+      }
       case 'text':
-        return (
-          <div key={e.id} className={`entry text${avatar ? ' has-avatar' : ''}${arriveClass(arrive(e.id))}`} {...avatar}>
+        rows.push(
+          <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
+            {head}
             <Markdown text={b.text} />
           </div>
         )
+        return
       case 'media':
-        return <div key={e.id} className={`entry text${arriveClass(arrive(e.id))}`}><MediaView media={b.media} /></div>
+        rows.push(
+          <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
+            {head}
+            <MediaView media={b.media} />
+          </div>
+        )
+        return
       case 'thinking':
-        return (
-          <div key={e.id} className={`entry thinking${arriveClass(arrive(e.id))}`}>
+        rows.push(
+          <div key={e.id} className={`entry thinking stream-item${arriveClass(arrive(e.id))}`}>
+            {head}
             {b.text}
           </div>
         )
+        return
       case 'tool_use': {
         const sRow = selfHelp.rows.get(e.id)
-        if (sRow) return <SelfHelpRowView key={e.id} row={sRow} arrive={arrive(e.id)} />
-        return <ToolUseRow key={e.id} arrive={arrive(e.id)} name={b.name} input={b.input} label={knowledge.labels.get(e.id) ?? selfHelp.labels.get(e.id)} />
+        if (sRow) {
+          rows.push(<SelfHelpRowView key={e.id} row={sRow} arrive={arrive(e.id)} />)
+          return
+        }
+        const result = results.get(b.id)
+        const running = !result && runAgents?.[e.agentId]?.state === 'tool' && item.runId === runId
+        rows.push(
+          <ToolRow
+            key={e.id}
+            arrive={arrive(e.id)}
+            name={b.name}
+            input={b.input}
+            label={knowledge.labels.get(e.id) ?? selfHelp.labels.get(e.id)}
+            result={result && result.block.kind === 'tool_result' && merged(result) ? result.block : undefined}
+            running={running}
+            head={head}
+          />
+        )
+        return
       }
       case 'tool_result': {
-        if (b.parts?.some((part) => part.type === 'media')) return <ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />
+        if (b.parts?.some((part) => part.type === 'media')) {
+          rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />)
+          return
+        }
         const oRow = outputCalls.rows.get(e.id)
-        if (oRow) return <OutputWriteRowView key={e.id} arrive={arrive(e.id)} row={oRow} body={outputCalls.body.get(e.id)} runId={item.runId} tabRunId={runId} />
-        return <ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />
+        if (oRow) {
+          rows.push(<OutputWriteRowView key={e.id} arrive={arrive(e.id)} row={oRow} body={outputCalls.body.get(e.id)} runId={item.runId} tabRunId={runId} />)
+          return
+        }
+        rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />)
+        return
       }
       case 'system': {
         const peer = parsePeerNote(b.text)
-        if (peer) return <PeerNoteRow key={e.id} arrive={arrive(e.id)} note={peer} at={e.at} />
+        if (peer) {
+          rows.push(<PeerNoteRow key={e.id} arrive={arrive(e.id)} note={peer} at={e.at} />)
+          return
+        }
         const oRow = e.source === 'harness' ? outputCalls.rows.get(e.id) : undefined
-        if (oRow) return <OutputWriteRowView key={e.id} arrive={arrive(e.id)} row={oRow} body={outputCalls.body.get(e.id)} runId={item.runId} tabRunId={runId} />
+        if (oRow) {
+          rows.push(<OutputWriteRowView key={e.id} arrive={arrive(e.id)} row={oRow} body={outputCalls.body.get(e.id)} runId={item.runId} tabRunId={runId} />)
+          return
+        }
         const harness = e.source === 'harness'
         const sRow = harness ? selfHelp.rows.get(e.id) : undefined
-        if (sRow) return <SelfHelpRowView key={e.id} row={sRow} arrive={arrive(e.id)} />
+        if (sRow) {
+          rows.push(<SelfHelpRowView key={e.id} row={sRow} arrive={arrive(e.id)} />)
+          return
+        }
         const kRow = harness ? knowledge.rows.get(e.id) : undefined
-        if (kRow) return <KnowledgeWriteRow key={e.id} arrive={arrive(e.id)} row={kRow} body={knowledge.body.get(e.id)} projectId={projectId} runId={runId} />
-        if (harness && knowledge.reads.has(e.id)) return <KnowledgeReadRow key={e.id} arrive={arrive(e.id)} text={readRowText(b.text, knowledge.repeats.get(e.id))} body={knowledge.body.get(e.id)} />
+        if (kRow) {
+          rows.push(<KnowledgeWriteRow key={e.id} arrive={arrive(e.id)} row={kRow} body={knowledge.body.get(e.id)} projectId={projectId} runId={runId} />)
+          return
+        }
+        if (harness && knowledge.reads.has(e.id)) {
+          rows.push(<KnowledgeReadRow key={e.id} arrive={arrive(e.id)} text={readRowText(b.text, knowledge.repeats.get(e.id))} body={knowledge.body.get(e.id)} />)
+          return
+        }
         const skillName = harness ? b.text.match(/^Loaded skill (.+)$/)?.[1] : undefined
         const skillBody = skillName ? skillLoads.body.get(e.id) : undefined
         // Harness lines (nudges, hand-offs, limit notices) and in-run agent messages are quiet rows; the full text sits behind a disclosure.
-        return (
-          <div key={e.id} className={`entry system${harness ? ' harness' : ''}${arriveClass(arrive(e.id))}`}>
+        rows.push(
+          <div key={e.id} className={`entry system stream-line${harness ? ' harness' : ''}${arriveClass(arrive(e.id))}`}>
             <Icon icon={skillName ? BookOpen : harness ? Info : MessageSquare} size="sm" />
             <div className="tool-main">
               {skillName ? <span className="entry-plain">{b.text}</span> : <Markdown text={b.text} />}
@@ -486,22 +597,26 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
             </div>
           </div>
         )
+        return
       }
     }
   })
+  for (const l of lineAt.get(items.length) ?? []) rows.push(lineRow(l))
 
   // The newest member's items are the live region; everything before its divider is history and must not be re-announced when a chain load inserts it.
   const newestAt = items.findIndex((i) => i.kind === 'divider' && i.divider.runId === runId)
   // The "N earlier entries not shown" row never sits in the live log, so its changing count is not re-announced.
   const splitAt = Math.max(newestAt < 0 ? 0 : newestAt, items[0]?.kind === 'omitted' ? 1 : 0)
-  const earlierRows = rows.slice(0, splitAt)
-  const newestRows = rows.slice(splitAt)
+  // Rows carry their own keys; the split point counts the items before it (lines placed there go with the newest).
+  const earlierCount = items.slice(0, splitAt).filter((it) => it.kind !== 'entry' || shown(it.entry)).length
+  const earlierRows = rows.slice(0, earlierCount)
+  const newestRows = rows.slice(earlierCount)
 
   // The user asked to see a chain member (History, a link, after Send): put its divider at the top once, then let go.
   const focusRun = useAppStore((s) => s.chainFocusRun)
   useEffect(() => {
     if (!focusRun) return
-    const body = variant === 'conversation' ? listRef.current : bottom.current?.parentElement
+    const body = listRef.current
     if (!body) return
     const target = body.querySelector<HTMLElement>(`.chain-divider[data-run="${CSS.escape(focusRun)}"]`)
     // The chain's first member has no divider: its start is the top of the feed.
@@ -512,133 +627,35 @@ export default function TranscriptPanel({ runId, agent: agentProp, entries: ownE
     // A position the app chose counts as the user's scroll: nothing moves it for FOLLOW_RESUME_IDLE_MS.
     follow.holdHere()
     useAppStore.setState({ chainFocusRun: null })
-  }, [focusRun, items, variant, tab])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRun, items])
 
-  if (variant === 'conversation') {
-    return (
-      <div className="conversation-body" data-testid="conversation-transcript">
-        <div
-          ref={listRef}
-          className="transcript conversation-list"
-          role="region"
-          tabIndex={0}
-          aria-label="Conversation scroll area"
-        >
-          {feed && lead}
-          {splitAt > 0 && <div className="conversation-earlier">{earlierRows}</div>}
-          <div className="conversation-newest" role="log" aria-label="Conversation">
-            {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
-            {newestRows}
-            {partial && (
-              <div className={`entry text streaming${avatar ? ' has-avatar' : ''}`} {...avatar}>
-                <Markdown text={partial} />
-              </div>
-            )}
-          </div>
-        </div>
-        {follow.away && (
-          <div className="conversation-jump motion-enter">
-            <Button size="sm" variant="secondary" onClick={follow.jumpToEnd} testId="conversation-jump">
-              <Icon icon={ArrowDown} size="sm" /> Jump to latest
-            </Button>
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  const headerTitle = isConversation ? 'Conversation' : agent ? agent.name : finished ? 'Finished reports' : 'Transcript'
-  const idPrefix = `side-${runId}`
+  const index = useRunIndexes().get(tagRunId ?? runId)
   return (
-    <div className="side-run">
-      <div className="side-header side-header-col">
-        <div className="side-title">
-          <span className="run-index" title="The run this panel belongs to">
-            {runTag(index)}
-          </span>
-          <h2 title={headerTitle}>{headerTitle}</h2>
-          {agent && !isConversation && (
-            <span className="side-role" title={`Role: ${agent.roleSlug}`}>
-              {agent.roleSlug}
-            </span>
-          )}
-          {agent && tab === 'transcript' && (
-            <span className="side-title-end">
-              <Checkbox checked={showThinking} onChange={setShowThinking} label="Show thinking" />
-            </span>
-          )}
-        </div>
-        {details && <div className="side-run-details">{details}</div>}
-        <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label={`Run ${runTag(index)} details`} idPrefix={idPrefix} compact />
-      </div>
-      <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} />
-      {tab === 'transcript' && finished && !agent && (
-        <TabPanel idPrefix={idPrefix} id="transcript" value={tab}>
-          <FinishedList group={finished} />
-        </TabPanel>
-      )}
-      {agent && tab === 'transcript' && (
-        // Plain words with a label each (impl-run-header.md "Canvas drawer"). For the conversation (the lead agent) the run
-        // details line above already has the model (composer), cost and time for the whole conversation, so this row
-        // keeps what only the lead agent has: its tokens and what it is doing now.
-        <div className="agent-meta" data-testid="agent-meta" role="group" aria-label={isConversation ? 'Lead agent' : 'Agent details'}>
-          {!isConversation && (
-            <span data-testid="agent-meta-model" title={agent.model ? `Model ${agent.model}` : undefined}>
-              Model: {agent.model ? friendlyModelName(agent.model) : 'unknown'}
-              {agent.model && friendlyModelName(agent.model) !== agent.model && <span className="sr-only"> ({agent.model})</span>}
-            </span>
-          )}
-          {connectionTag(agent.connection, runConnection) && (
-            <span data-testid="agent-connection" data-connection={agent.connection} title={connectionTagTitle(agent.connection!, runConnection!, 'run')}>
-              Runs on {connectionTag(agent.connection, runConnection)}
-            </span>
-          )}
-          <span data-testid="agent-meta-tokens" title={isConversation ? 'Input and output tokens of the lead agent' : 'Input and output tokens'}>
-            Tokens: {tokensLabel(formatTokens(agent.inputTokens), formatTokens(agent.outputTokens))}
-          </span>
-          {!isConversation && !costView(agentCostInput(agent)).empty && (
-            <span data-testid="agent-meta-cost">
-              {/* "Cost $0.12"; unpriced reads "Cost unknown", never $0. */}
-              {costView(agentCostInput(agent)).kind !== 'unknown' && 'Cost '}
-              <Cost value={agentCostInput(agent)} labelled />
-            </span>
-          )}
-          {!isConversation && formatElapsed(agent.startedAt, agent.endedAt) && <span data-testid="agent-meta-time">{wallTimeLabel(formatElapsed(agent.startedAt, agent.endedAt), !agent.endedAt)}</span>}
-          <span data-testid="agent-meta-state" data-state={agent.state}>
-            Status: {agentStateWord(agent.state)}
-          </span>
-          {agent.worktree && (
-            <span title={agent.worktree.path}>
-              Branch: {agent.worktree.branch} · {agent.worktree.status}
-            </span>
-          )}
-        </div>
-      )}
-      {agent && tab === 'transcript' && agentStaffing && (
-        <details className="agent-staffing" data-testid="agent-staffing-detail">
-          <summary data-testid="agent-staffing-summary" title={agentStaffing.reason}>
-            {agentStaffing.label}
-          </summary>
-          <div className="agent-staffing-body">
-            <div data-testid="agent-staffing-reason">{agentStaffing.reason}</div>
-            <div data-testid="agent-staffing-model">Model: {agentStaffing.model}</div>
-          </div>
-        </details>
-      )}
-      {tab === 'transcript' && !(finished && !agent) && (
-        <TabPanel idPrefix={idPrefix} id="transcript" value={tab} className={`transcript${agent && !isConversation ? ' timeline' : ''}`}>
-          {!agent && !usingFallback && <p className="panel-note">Select an agent to read its transcript.</p>}
-          {(agent || usingFallback) && visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
-          {feed && lead}
-          {rows}
-          {agent && partial && (
-            <div className={`entry text streaming${avatar ? ' has-avatar' : ''}`} {...avatar}>
+    <div className="conversation-body" data-testid="conversation-transcript">
+      <div ref={listRef} className="transcript conversation-list live-stream" role="region" tabIndex={0} aria-label={`Conversation ${runTag(index)} scroll area`}>
+        {feed && lead}
+        {splitAt > 0 && <div className="conversation-earlier">{earlierRows}</div>}
+        <div className="conversation-newest" role="log" aria-label="Conversation">
+          {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
+          {newestRows}
+          {partial && agent && (
+            <div className="entry text streaming stream-item is-say">
+              {prevWho !== `${runId}/${agent.id}` && <WhoHead who={whoOf?.(runId, agent.id) ?? { name: agent.name, mark: initials(agent.name), color: 'var(--accent)' }} />}
               <Markdown text={partial} />
             </div>
           )}
-          <div ref={bottom} />
-        </TabPanel>
+        </div>
+      </div>
+      {follow.away && (
+        <div className="conversation-jump motion-enter">
+          <Button size="sm" variant="secondary" onClick={follow.jumpToEnd} testId="conversation-jump">
+            <Icon icon={ArrowDown} size="sm" /> Jump to latest
+          </Button>
+        </div>
       )}
+      {/* The decisions sit at the end of the conversation, pinned under the stream (never scrolled away by new items). */}
+      {tail}
     </div>
   )
 }

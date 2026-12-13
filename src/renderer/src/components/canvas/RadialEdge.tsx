@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { BaseEdge, useInternalNode, type EdgeProps, type InternalNode } from '@xyflow/react'
 import type { CanvasLayout, CanvasNodeStyle } from '@shared/types'
 import { stationGeometry, useCanvasOptions } from '../../lib/canvas'
+import { LiveEdge } from './LiveEdge'
 import { exitPoint, type NodeShape } from '../../lib/canvasShapes'
 
 /** Reporting lines bow clockwise by this share of their length in the "Curved" style; message edges counter-clockwise. */
@@ -75,4 +76,4 @@ export function RadialEdge(props: EdgeProps): ReactElement {
 }
 
 /** Custom edge types shared by every canvas (pass as <ReactFlow edgeTypes>). Keep this object stable. */
-export const CANVAS_EDGE_TYPES = { radial: RadialEdge }
+export const CANVAS_EDGE_TYPES = { radial: RadialEdge, live: LiveEdge }

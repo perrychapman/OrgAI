@@ -125,8 +125,8 @@ const rowGeometry = () => view.evaluate(() => {
       offsetHeight: row.offsetHeight,
       clientHeight: row.clientHeight,
       scrollbar: row.offsetHeight - row.clientHeight > 0,
-      layout: document.querySelector('.run-body')?.getAttribute('data-layout'),
-      dock: document.querySelector('.run-body')?.getAttribute('data-dock'),
+      layout: document.querySelector('.live-split')?.getAttribute('data-layout'),
+      dock: document.querySelector('.live-split')?.getAttribute('data-dock'),
       viewport: `${innerWidth}x${innerHeight}`
     }
   }

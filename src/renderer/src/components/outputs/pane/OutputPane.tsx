@@ -74,12 +74,12 @@ export function OutputPaneToggle({ runId, projectId }: { runId: string; projectI
   )
 }
 
-/** Measures the stage (`.frame-stage`) and the run body around a sentinel inside the overlay. */
+/** Measures the stage (`.live-stage`) and the run body around a sentinel inside the overlay. */
 function useStageSize(anchor: React.RefObject<HTMLElement | null>): { stage: number; body: number; el: HTMLElement | null } {
   const [size, setSize] = useState<{ stage: number; body: number; el: HTMLElement | null }>({ stage: 0, body: 0, el: null })
   useLayoutEffect(() => {
-    const stage = anchor.current?.closest<HTMLElement>('.frame-stage') ?? null
-    const body = anchor.current?.closest<HTMLElement>('.run-body') ?? null
+    const stage = anchor.current?.closest<HTMLElement>('.live-stage') ?? null
+    const body = anchor.current?.closest<HTMLElement>('.live-split') ?? null
     if (!stage) return undefined
     const read = (): void => setSize({ stage: stage.clientWidth, body: body?.clientWidth ?? stage.clientWidth, el: stage })
     read()
@@ -247,7 +247,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     openWouldMoveFocus: () => {
       if (modeRef.current !== 'takeover' || !stageRef.current) return false
       const a = document.activeElement
-      return a instanceof HTMLElement && stageRef.current.contains(a) && !a.closest('.frame-stage-overlay')
+      return a instanceof HTMLElement && stageRef.current.contains(a) && !a.closest('.live-stage-overlay')
     },
     onStatus: (text) => say(text === AUTO_OPEN_STATUS && modeRef.current === 'takeover' ? AUTO_OPEN_STATUS_TAKEOVER : text)
   })
@@ -351,13 +351,13 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     // Focus inside what is about to be covered would fall to the page when it goes inert: move it to the pane's heading
     // instead (the one case where an opening moves focus; it would be lost otherwise) and say where it went.
     const active = document.activeElement
-    if (active instanceof HTMLElement && stageEl.contains(active) && !active.closest('.frame-stage-overlay')) {
+    if (active instanceof HTMLElement && stageEl.contains(active) && !active.closest('.live-stage-overlay')) {
       root.current?.querySelector<HTMLElement>('[data-testid=output-pane-title], [data-testid=output-pane-empty-title]')?.focus({ preventScroll: true })
       say('The file covers the canvas here. Focus moved to it. Press Escape to close it.')
     }
     const apply = (): void => {
       for (const child of Array.from(stageEl.children)) {
-        if (child.classList.contains('frame-stage-overlay') || marked.has(child)) continue
+        if (child.classList.contains('live-stage-overlay') || marked.has(child)) continue
         child.setAttribute('inert', '')
         child.setAttribute('aria-hidden', 'true')
         child.setAttribute('data-output-pane-covered', 'true')

@@ -37,7 +37,7 @@ async function size(w, h, theme) {
   await sleep(200)
 }
 
-const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
 const newRunPage = async () => {
   await projectTab(page, 'Live').click()
   if (!(await page.locator('.new-run').count())) {

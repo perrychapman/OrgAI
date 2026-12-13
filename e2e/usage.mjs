@@ -21,7 +21,7 @@ try {
 
   // Usage side tab
   // Under about 1100 px the side panel starts as its rail.
-  const showPanel = page.locator('aside.side-panel[data-collapsed=true]').getByRole('button', { name: /^Show / })
+  const showPanel = page.locator('aside.live-dock[data-collapsed=true]').getByRole('button', { name: /^Show / })
   if (await showPanel.count()) await showPanel.first().click()
   const tab = page.locator('[data-testid=side-tab-usage]')
   await tab.waitFor({ timeout: t(10_000) })
@@ -30,7 +30,7 @@ try {
   await panel.waitFor({ timeout: t(10_000) })
   await page.locator('[data-testid=usage-unpriced]').waitFor({ timeout: t(30_000) })
   const text = await panel.innerText()
-  check(/Cost unknown/.test(text), 'the Usage tab says "Cost unknown" for an unpriced model')
+  check(/Not priced|Cost unknown/.test(text), 'the Usage tab says "Not priced" for an unpriced model')
   check(!/\$0(\.0+)?(?![\d.])/.test(text), 'the Usage tab never shows $0 for an unpriced model', text.match(/.{0,20}\$0.{0,10}/)?.[0] ?? '')
   check(/mock-unpriced/.test(await page.locator('[data-testid=usage-unpriced]').innerText()), 'the unpriced note names the model')
   const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))

@@ -155,7 +155,7 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
       if (plan.kind === 'direct') await send(plan.runId, plan.noteIds, kept !== null)
       else if (plan.kind === 'held') {
         // With a decision waiting, point to it. With none (a usage limit holds the run) main's own sentence is the answer.
-        if (document.querySelector('.frame-tray button')) say({ kind: 'held', text: plan.sentence, goto: true }, plan.sentence)
+        if (document.querySelector('[data-testid="decisions"] .decision-card button')) say({ kind: 'held', text: plan.sentence, goto: true }, plan.sentence)
         else await send(runId, planNotes.map((n) => n.id), kept !== null)
       } else if (plan.kind === 'dialog') {
         ctx.openRevise({ scope: 'notes', noteIds: plan.noteIds, instruction: text.trim() })

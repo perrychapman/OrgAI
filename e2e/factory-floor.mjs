@@ -262,7 +262,7 @@ const startLiveRun = async (prompt, metaTimeout = 60_000) => {
             metas: [...document.querySelectorAll('[data-testid=run-meta]')].map((x) => (x.getClientRects().length ? 'shown' : 'hidden')),
             metaBox: box ? [Math.round(box.width), Math.round(box.height)] : null,
             metaVisibility: m ? getComputedStyle(m).visibility : null,
-            frameWidth: Math.round(document.querySelector('.canvas-frame')?.getBoundingClientRect().width ?? 0),
+            frameWidth: Math.round(document.querySelector('.live-canvas')?.getBoundingClientRect().width ?? 0),
             window: [innerWidth, innerHeight],
             hidden: document.hidden,
             workers: document.querySelectorAll('[data-testid=factory-worker]').length,

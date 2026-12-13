@@ -4,6 +4,7 @@ import {
   ReactFlow,
   MarkerType,
   useReactFlow,
+  useViewportStore,
   ReactFlowProvider,
   type Edge,
   type FitViewOptions,
@@ -21,40 +22,37 @@ import { officeAgentView } from '../lib/office/agentView'
 import { runRoleColor } from '../lib/runRoster'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
-import { planToolbar, type ToolbarInput } from '../lib/canvasToolbar'
+import { planToolbar, type ToolbarInput, type ToolbarPlan } from '../lib/canvasToolbar'
 import { CanvasThemeMenu } from '../components/canvas/CanvasThemeMenu'
-import { AgentFilter } from '../components/canvas/AgentFilter'
 import { PlanStrip } from '../components/canvas/PlanStrip'
 import { RunHoldCard } from '../components/canvas/RunHoldCard'
 import AgentFocus from '../components/canvas/AgentFocus'
 import { agentCounts, matchesAgentFilter, waitingAgentIds, type AgentFilterValue } from '../lib/canvasAgents'
-import { onAgentFinder, openAgentFinder } from '../components/RunDetailTabs'
+import { onAgentFinder, openAgentFinder, RunStageTabs } from '../components/RunDetailTabs'
+import { LiveRunContext } from '../components/live/liveRunContext'
 import { saveCanvas } from '../lib/canvasSettings'
 import { CANVAS_EDGE_TYPES } from '../components/canvas/RadialEdge'
 import { STATION_CORNER_RADIUS, STATION_LINE_WIDTH } from '../lib/canvasShapes'
 import { EDGE_TYPE, HEX_GAP, HEX_TILE, agentNodeSize, beginCanvasGlide, breatheIndex, edgeStroke, fitMs, groupNodeSize, handlesFor, isScenePresentation, reportingLineRole, ringStepFor, useCanvasOptions, useNodeArrival, useNodeDims, usesScenePalette, useReducedMotion } from '../lib/canvas'
+import { zoomEaseMs } from '../lib/zoomMotion'
 import { isLayoutMoving, onLayoutSettled } from '../lib/layoutMotion'
 import { isWorkingAgent } from '../lib/agentActivity'
 import type { AgentInstance, CanvasNodeStyle, McpInstallOutcome, McpInstallRequest, Project, Proposal, ProposalDecision, ProposalKind, RunSummary } from '@shared/types'
-import { isVirtualProjectId } from '@shared/types'
-import type { VirtualProjectId } from '@shared/types'
-import { ASSISTANT_REPLY_LABEL, assistantModeLabel, hasRunSidePanel, newSessionLabel, runLayoutFor, speaksAsAssistant } from '../lib/assistants'
+import { assistantModeLabel, ASSISTANT_REPLY_LABEL, hasRunSidePanel, runLayoutFor, speaksAsAssistant } from '../lib/assistants'
 import { chainCanvas, earlierLabel, isEarlierKey } from '../lib/chainView'
 import { foldFinished, groupParentOf, isSettledAt, nextSettleAt, settleTimerDelay } from '../lib/foldFinished'
 import { mergeChainFeed } from '../lib/transcriptRows'
 import { displayRunName, isOrgChangeRun, orgChangeBannerTitle, setupBannerShows } from '../lib/orgChange'
 import { registerMenuHandler, runMenuAction } from '../lib/menuRegistry'
-import ChatStartPage from '../components/assistants/ChatStartPage'
-import McpAssistantStartPage from '../components/assistants/McpAssistantStartPage'
-import SkillAssistantStartPage from '../components/assistants/SkillAssistantStartPage'
 import McpInstallCard from '../components/McpInstallCard'
-import { ChevronLeft, ChevronRight, Info, Maximize, MessageSquare, Network, Search, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Info, MessageSquare, Minus, Network, PanelRightClose, Plus } from 'lucide-react'
 import { Icon } from '../components/ui/Icon'
 import { Popover } from '../components/ui/Popover'
-import { detailsOmit, readDrawerCollapsed, writeDrawerCollapsed } from '../lib/runDetails'
-import '../styles/canvas-drawer.css'
+import { readDrawerCollapsed, writeDrawerCollapsed, detailsOmit } from '../lib/runDetails'
+import '../styles/live.css'
 import { Banner } from '../components/ui/Banner'
 import { IconButton } from '../components/ui/IconButton'
+import { Chip } from '../components/ui/Chip'
 import PermissionCard from '../components/PermissionCard'
 import { focusIsFree, keysAreHeld, typingElsewhere, whenKeysReleased } from '../components/DecisionCard'
 import DecisionTray, { type DecisionItem } from '../components/DecisionTray'
@@ -62,25 +60,28 @@ import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitl
 import { projectKindOf } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
 import RunActions from '../components/RunActions'
-import RunMeta, { RunMetaAnnouncer, RunStatusChip } from '../components/RunMeta'
+import RunMeta, { RunMetaAnnouncer, RunSentence } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
 import { activeRun, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
-import { Button } from '../components/ui/Button'
+import { Button, buttonClass } from '../components/ui/Button'
 import { CHAIN_EAGER_MEMBERS, canContinueIn, chainKeyOf, chainOf, continuedByIn, earlierMembersToLoad, endedComposerCopy, sessionOpenRunId } from '../lib/runChains'
 import { AgentNode, type AgentFlowNode } from '../components/AgentNode'
 import { messageSides, msgHandleId, type PlacedBox } from '../lib/canvasShapes'
 import { fitOptions, legacyFitPadding } from '../lib/canvasFit'
 import { DoneGroupNode, groupId, type DoneGroupFlowNode } from '../components/DoneGroupNode'
 import type { FinishedGroup } from '../components/FinishedList'
-import TranscriptPanel from '../components/TranscriptPanel'
-import { RunStageTabs } from '../components/RunDetailTabs'
+import TranscriptPanel, { type StreamLine } from '../components/TranscriptPanel'
 import ProposalCard from '../components/ProposalCard'
 import QuestionCard from '../components/QuestionCard'
 import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
-import { SidePanel } from '../components/layout/SidePanel'
-import { CanvasFrame, FrameFloat, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
+import { FrameProvider } from '../components/layout/frameAnnounce'
+import { LiveDock, type DockReport } from '../components/live/LiveDock'
+import { DECISIONS_COMPACT_BELOW, DECISIONS_COMPACT_MARGIN, dockStateOf } from '../lib/liveDock'
+import { decisionsShown, streamMarks } from '../lib/liveStream'
+import { showsAgentsTab } from '../lib/runTabs'
+import { useAnsweredEntries } from '../lib/inboxAnswered'
 import RunTabs from '../components/RunTabs'
 import NewRunPage from '../components/NewRunPage'
 import Composer from '../components/Composer'
@@ -90,47 +91,45 @@ import { LiveEffortControl } from '../components/runSettings/LiveEffortControl'
 import { GoalReadOnly } from '../components/runSettings/GoalControl'
 import { LivePermissionMode } from '../components/runSettings/LivePermissionMode'
 import { liveGoal } from '../lib/runSettings'
-import { formatUntil, layoutCanvas } from '../lib/layout'
+import { VOLUME, initials, layoutCanvas, leadTally, usesVolumeLayout, volumeLayout, volumeRoles, type LayoutItem } from '../lib/layout'
+import { drawingEdgeIds } from '../lib/lineDraw'
+import { foldAtLeast, refoldable } from '../lib/liveFold'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
 import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
 
 const nodeTypes = { agent: AgentNode, 'done-group': DoneGroupNode }
 const LIVE_STATES = new Set(['starting', 'thinking', 'tool', 'delegating', 'waiting'])
-/** A finished report keeps its own node this long before folding into its parent's "done" group. */
+/** The "Hide finished agents" switch (View menu); on by default. */
 const COLLAPSE_KEY = 'orgai.collapseFinished'
-/** Below this run view width (px) the dock starts as the rail, composer under the canvas, never hidden; the user's own choice wins from then on. */
-const DOCK_AUTO_HIDE_BELOW = 900
 /** An agent-to-agent message stays drawn this long. */
 const MESSAGE_EDGE_MS = 12_000
 /** Neutral role colour used when a role has none; resolved from a token at render time (React Flow cannot take var()). */
 const NEUTRAL_ROLE_TOKEN = '--text-tertiary'
 
 /**
- * Fit-to-view options. A stage under 300 px tall (1024x640 with several decisions) keeps nodes readable: zoom stays at
- * 0.8 or more and the chart pans. The radial layout fits with less padding (spec section 3).
+ * Fit-to-view options. A stage under 300 px tall keeps nodes readable: zoom stays at 0.8 or more and the chart pans.
+ * The radial layout fits with less padding. The drawer floats over the chart's top-left: the fit keeps the chart below it.
  */
 function fitOpts(o: { duration: number }): FitViewOptions {
-  const style = document.querySelector('.frame-stage .agent-node[data-style]')?.getAttribute('data-style') as CanvasNodeStyle | null | undefined
-  const stage = document.querySelector('.frame-stage')
-  // The canvas drawer floats over the chart's top-left ('over'): the fit keeps the chart below it (read on demand, at fit time).
-  const drawer = document.querySelector('.frame-toolbar-float[data-float="over"]')
+  const style = document.querySelector('.live-stage .agent-node[data-style]')?.getAttribute('data-style') as CanvasNodeStyle | null | undefined
+  const stage = document.querySelector('.live-stage')
+  const drawer = document.querySelector('.live-drawer[data-float="over"]')
   const topInset = stage && drawer ? drawer.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + 8 : 0
   return fitOptions({
     stageHeight: stage?.clientHeight ?? 1000,
-    radial: !!document.querySelector('.frame-stage .react-flow[data-layout="radial"]'),
+    radial: !!document.querySelector('.live-stage .react-flow[data-layout="radial"]'),
     nodeStyle: style ?? undefined,
     duration: o.duration,
     topInset
   })
 }
 
-/** The canvas controls, shared by the toolbar buttons and the application menu handlers. */
-const ZOOM_MS = 150
+/** The canvas controls, shared by the drawer's buttons, the canvas keys and the application menu handlers. */
 function zoomInCanvas(rf: { zoomIn: (o?: { duration: number }) => unknown }, reduced: boolean): void {
-  void rf.zoomIn({ duration: reduced ? 0 : ZOOM_MS })
+  void rf.zoomIn({ duration: zoomEaseMs(reduced) })
 }
 function zoomOutCanvas(rf: { zoomOut: (o?: { duration: number }) => unknown }, reduced: boolean): void {
-  void rf.zoomOut({ duration: reduced ? 0 : ZOOM_MS })
+  void rf.zoomOut({ duration: zoomEaseMs(reduced) })
 }
 function fitCanvas(rf: { fitView: (o?: FitViewOptions) => unknown }, reduced: boolean): void {
   void rf.fitView(fitOpts({ duration: fitMs(reduced) }))
@@ -140,6 +139,9 @@ function fitCanvas(rf: { fitView: (o?: FitViewOptions) => unknown }, reduced: bo
 const MESSAGE_FRESH_MS = 1500
 
 type CanvasNode = AgentFlowNode | DoneGroupFlowNode
+
+/** The "Fold N finished" pill under a lead the user unfolded. */
+const refoldId = (key: string): string => `refold:${key}`
 
 /** The fold's name for an agent (handle first, as its node shows it), or undefined when it is not known. */
 function lookupLabel(a: AgentInstance | undefined): string | undefined {
@@ -155,9 +157,10 @@ function readCollapsePref(): boolean {
 }
 
 /**
- * The project's run workspace: the run strip on top (tabs and the viewed run's actions), then either one run (canvas
- * toolbar, decisions, canvas, composer, side panel) or the blank New run page. The view is keyed by the run's session chain, so
- * a continue keeps it mounted; per-run local state (picked decision, the session block, approved kinds) resets when the viewed run changes.
+ * The project's run workspace (docs/design/app-design-system/pages/Live.md): the session tabs on top, then either one
+ * run (context row, canvas, side panel, message box) or the blank New run page. The view is keyed by the run's session
+ * chain, so a continue keeps it mounted; per-run local state resets when the viewed run changes. Chat and the helpers
+ * have their own view (views/ChatView.tsx); a project-scope helper session still opens here.
  */
 export default function LiveRunView({ project }: { project: Project }): ReactElement {
   const runId = useAppStore((s) => activeRun(s)?.summary.id)
@@ -173,31 +176,22 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
   }, [project.id, hasWorkspace, ensureWorkspace])
 
   return (
-    <div className="run-workspace">
-      <div className="run-strip" data-testid="run-strip">
+    <div className="live-page">
+      <div className="live-head" data-testid="run-strip">
         <RunTabs project={project} />
-        {runId && <RunActions runId={runId} />}
       </div>
-      <div className="run-panel" id="run-panel" role="tabpanel" aria-labelledby={`run-tab-${runId ?? 'new'}`}>
+      {/* Named, not labelled by a tab id: the tab carries the newest run of a chain, the view may show an earlier one. */}
+      <div className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
         {runId ? (
           <ReactFlowProvider key={`${project.id}:${chainKey}`}>
             <RunView project={project} runId={runId} />
           </ReactFlowProvider>
-        ) : isVirtualProjectId(project.id) ? (
-          <AssistantStart key={`assistant:${project.id}`} id={project.id} project={project} />
         ) : (
           <NewRunPage key={`new:${project.id}`} project={project} />
         )}
       </div>
     </div>
   )
-}
-
-/** The start page of an assistant (virtual project): Chat, MCP assistant or Skill assistant. */
-function AssistantStart({ id, project }: { id: VirtualProjectId; project: Project }): ReactElement {
-  if (id === 'quick') return <ChatStartPage project={project} />
-  if (id === 'harness') return <McpAssistantStartPage project={project} />
-  return <SkillAssistantStartPage project={project} />
 }
 
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
@@ -247,7 +241,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const edgeInk = useCssVar('--canvas-edge-ink')
   const edgeDoneOpacity = Number.parseFloat(useCssVar('--canvas-edge-done-opacity')) || 0.8
   const groupEdgeColor = useCssVar('--canvas-edge-group')
-  const liveDash = useCssVar('--canvas-edge-live-dash') || '6 4'
   const messageDash = useCssVar('--canvas-edge-message-dash') || '2 5'
   const options = useCanvasOptions()
   const officeRef = useRef<OfficeSceneHandle>(null)
@@ -260,8 +253,25 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   sceneModeRef.current = isScenePresentation(options.presentation)
   const reducedMotion = useReducedMotion()
   const nodeDims = useNodeDims()
-  // The stage collapses to height 0 while an expanded proposal takes a compact frame: nothing to fit then.
-  const stageHidden = (): boolean => sceneModeRef.current || (canvasRef.current?.querySelector('.frame-stage')?.clientHeight ?? 1) < 8
+  // A scene or a collapsed stage has nothing to fit.
+  const stageHidden = (): boolean => sceneModeRef.current || (canvasRef.current?.querySelector('.live-stage')?.clientHeight ?? 1) < 8
+  // N2 (Live.md 5): once the user has panned, zoomed (wheel, pinch, drag, keys, buttons) or used the minimap, nothing fits
+  // the view again by itself (new agents, decisions, resizes) until Fit (button, `0`, the menu). A new run view, a run
+  // switch or a layout switch starts fitted again.
+  const userMoved = useRef(false)
+  const markMoved = useCallback((): void => {
+    userMoved.current = true
+  }, [])
+  /** An automatic fit: only while the user has not moved the view. */
+  const autoFit = (duration: number): void => {
+    if (userMoved.current || stageHidden()) return
+    void fitView(fitOpts({ duration }))
+  }
+  /** The user's own Fit: fits and re-arms automatic fitting. */
+  const userFit = (): void => {
+    userMoved.current = false
+    if (!stageHidden()) fitCanvas({ fitView }, reducedMotion)
+  }
   const radial = options.layout === 'radial'
   const edgeType = radial ? 'radial' : EDGE_TYPE[options.edges]
   const agentSize = useMemo(() => agentNodeSize(options.nodeStyle, options.layout), [options.nodeStyle, options.layout])
@@ -310,6 +320,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   useEffect(() => {
     setFocusAgentId(null)
     focusOpener.current = null
+    // A run switch starts fitted again (N2).
+    userMoved.current = false
   }, [runId])
 
   // Turning "Hide finished agents" back on folds every expanded group again (the way back after expanding).
@@ -358,11 +370,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const canContinue = canContinueIn(chainSummaries, runId)
   const newestRun = chainSummaries[chainSummaries.length - 1]
   const successor = !sessionOpen ? continuedByIn(chainSummaries, runId) : undefined
-  const virtualId = isVirtualProjectId(project.id) ? project.id : undefined
   // M6: an ended, continuable work run opened in a window under 1100 px starts as the conversation (decided once, at
   // open, so a live run that ends or a continue never flips the layout under the user). A saved choice always wins.
   const [endedNarrow] = useState(
-    () => !sessionOpen && canContinue && run.summary.kind === 'work' && !virtualId && window.matchMedia('(max-width: 1099px)').matches
+    () => !sessionOpen && canContinue && run.summary.kind === 'work' && window.matchMedia('(max-width: 1099px)').matches
   )
   // Single-agent runs open as a conversation (the root agent's transcript is the stage); team runs open on the canvas.
   // Every run can switch, the choice is kept per conversation in the store.
@@ -379,25 +390,25 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     hadSidePanel.current = sidePanel
     const active = document.activeElement
     if (active && active !== document.body && active.isConnected) return
-    const strip = sidePanel ? '.side-panel [role=tab][aria-selected=true], .side-rail button' : '[data-testid=run-stage-tabs] [role=tab][aria-selected=true]'
+    const strip = sidePanel ? '.live-dock [role=tab][aria-selected=true], .live-dock-rail button' : '[data-testid=run-stage-tabs] [role=tab][aria-selected=true]'
     bodyRef.current?.querySelector<HTMLElement>(strip)?.focus({ preventScroll: true })
   }, [sidePanel])
 
-  // Conversation dock: the run panel and the composer. SidePanel reports whether it is hidden; the stage button below shows
-  // it again. Everything inside stays mounted while hidden, so the draft, the model switch and its pending state survive.
-  const [dockReport, setDockReport] = useState<{ collapsed: boolean; noRoom: boolean; auto: boolean }>(() => {
+  // The side panel and the message box. LiveDock reports whether it is hidden; the drawer's Conversation button shows it
+  // again. Everything inside stays mounted while hidden, so the draft, the model switch and its pending state survive.
+  const [dockReport, setDockReport] = useState<DockReport>(() => {
     let closed = false
     try {
       closed = localStorage.getItem('orgai.sidePanel.run') === 'closed'
     } catch {
       /* storage unavailable */
     }
-    return { collapsed: closed, noRoom: false, auto: false }
+    return { collapsed: closed, noRoom: false, auto: false, fits: true }
   })
   // Only the user's own Hide (saved choice) is 'hidden', with the composer hidden too. A window too narrow for the dock
   // (no saved choice) or with no room at all is 'rail': the old layout, the composer and its settings row stay under the
   // canvas and the feed is behind the rail's Show button and the toolbar's Conversation button.
-  const dockState: 'open' | 'hidden' | 'rail' | undefined = !sidePanel ? undefined : dockReport.noRoom || dockReport.auto ? 'rail' : dockReport.collapsed ? 'hidden' : 'open'
+  const dockState: 'open' | 'hidden' | 'rail' | undefined = !sidePanel ? undefined : dockStateOf(dockReport)
   const dockHidden = dockState === 'hidden'
   // The feed is off screen (hidden, or the narrow-window rail that the toolbar button can still open).
   const dockClosed = dockHidden || (dockState === 'rail' && dockReport.auto && !dockReport.noRoom)
@@ -407,18 +418,26 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const drawerBodyId = `canvas-drawer-${useId().replace(/:/g, '')}`
   // Focus follows a show only when the user asked by keyboard (the button was activated with Enter or Space).
   const focusAfterShow = useRef(false)
+  // No room for a 360 px panel beside a 280 px canvas: a request to see the conversation (the rail's Show, the
+  // "Needs you" line, Ctrl+. / Alt+D) shows it on the stage instead, the conversation layout ("Show agents" goes back).
+  const dockCannotOpen = !!sidePanel && !dockReport.fits
+  const showConversationOnStage = (): void => setRunLayout(runId, 'conversation')
   const showDock = (byKeyboard: boolean): void => {
+    if (dockCannotOpen) {
+      showConversationOnStage()
+      return
+    }
     if (!dockClosed) return
     focusAfterShow.current = byKeyboard
     setDockShowRequest((n) => n + 1)
   }
   const onDockState = useCallback(
-    (s: { collapsed: boolean; noRoom: boolean; auto: boolean }) => setDockReport((was) => (was.collapsed === s.collapsed && was.noRoom === s.noRoom && was.auto === s.auto ? was : s)),
+    (s: DockReport) => setDockReport((was) => (was.collapsed === s.collapsed && was.noRoom === s.noRoom && was.auto === s.auto && was.fits === s.fits ? was : s)),
     []
   )
   const focusDockComposer = useCallback((): void => {
     const region = bodyRef.current?.querySelector<HTMLElement>('.live-composer-region')
-    const field = region?.querySelector<HTMLElement>('.composer textarea') ?? region?.querySelector<HTMLElement>('button, input, textarea, select') ?? bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')
+    const field = region?.querySelector<HTMLElement>('.composer textarea') ?? region?.querySelector<HTMLElement>('button, input, textarea, select') ?? bodyRef.current?.querySelector<HTMLElement>('.live-dock [role=tab][aria-selected=true]')
     field?.focus({ preventScroll: true })
   }, [])
   const focusDockButton = useCallback((): void => {
@@ -445,6 +464,16 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     showDock(false)
     setSideTab(tab)
   }
+  // A tab asked for from elsewhere (a knowledge item opened in a run window, a file shown in the Files tab) shows the
+  // panel first; the dock's own tab clicks happen while it is open, so they change nothing here.
+  const storedTab = useAppStore((s) => s.sideTabByRun[runId])
+  const seenTab = useRef(storedTab)
+  useEffect(() => {
+    if (storedTab === seenTab.current) return
+    seenTab.current = storedTab
+    if (storedTab) showDock(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedTab])
 
   // The chain up to the viewed run, oldest first (the viewed run is the newest in practice).
   const upto = useMemo(() => {
@@ -497,10 +526,29 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Finished agents fold into one group per visible ancestor (lib/foldFinished.ts): a settled subtree is one group
   // under the agent still shown above it. Earlier sessions are one dashed "Earlier: N agents" group each, under the root.
   // `expandedGroups` is keyed by the group's key: the visible ancestor's id, or an earlier-session key.
+  // N4: only three or more finished under one lead fold ("+ N finished"); smaller sets stay on the chart, quiet.
   const { visibleAgents, groups } = useMemo(
-    () => foldFinished({ agents, isSettled: (a) => isSettledAt(a, now), expanded: expandedGroups, earlier: chain.earlier, collapse: collapseFinished }),
+    () => foldAtLeast(foldFinished({ agents, isSettled: (a) => isSettledAt(a, now), expanded: expandedGroups, earlier: chain.earlier, collapse: collapseFinished }), isEarlierKey),
     [agents, chain.earlier, collapseFinished, expandedGroups, now]
   )
+  // A lead the user unfolded offers "Fold N finished" while it still has three or more finished reports shown.
+  const refolds = useMemo(
+    () => (collapseFinished ? refoldable(visibleAgents, expandedGroups, (a) => isSettledAt(a, now), isEarlierKey) : new Map<string, number>()),
+    [collapseFinished, visibleAgents, expandedGroups, now]
+  )
+  const foldAgain = useCallback((key: string): void => {
+    setExpandedGroups((g) => {
+      const next = { ...g }
+      delete next[key]
+      return next
+    })
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(groupId(key))}"]`)?.focus({ preventScroll: true }))
+    )
+  }, [])
+  // N5: the many-agents layout on the top-down chart with the card style, decided on every current agent so a fold
+  // never flips it.
+  const volume = !isScenePresentation(options.presentation) && options.layout === 'top-down' && options.nodeStyle === 'card' && usesVolumeLayout(agents)
 
   // Pop-in only for nodes that arrive while the canvas is shown (motion.md 3.12, 2.2). A group is a node too (3.13).
   // The scope includes the loaded member count so earlier sessions loading in lazily are seen, not new.
@@ -557,26 +605,44 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Recompute the tree layout only when the set of shown nodes or their parent links change.
   const topologyKey = [
     ...visibleAgents.map((a) => `${a.id}>${a.parentId ?? ''}`),
-    ...[...groups.keys()].map((p) => `${groupId(p)}>${p}`)
+    ...[...groups.keys()].map((p) => `${groupId(p)}>${p}`),
+    ...[...refolds.keys()].map((p) => `${refoldId(p)}>${p}`)
   ]
     .sort()
     .join('|')
   // The layout, node style and topology decide where nodes sit and when to refit.
-  const layoutKey = `${topologyKey}#${options.layout}#${options.nodeStyle}`
+  const layoutKey = `${topologyKey}#${options.layout}#${options.nodeStyle}#${volume ? 'v' : ''}`
+  // The items laid out: agents, folded groups and the "Fold N finished" pills, with the many-agents sizes when on.
+  const layoutItems = useMemo((): LayoutItem[] => {
+    const base: LayoutItem[] = [
+      ...visibleAgents.map((a) => ({ id: a.id, parentId: a.parentId, width: agentSize.width, height: agentSize.height })),
+      ...[...groups.keys()].map((p) => ({ id: groupId(p), parentId: groupParent(p), width: groupSize.width, height: groupSize.height })),
+      ...[...refolds.keys()].map((p) => ({ id: refoldId(p), parentId: p, width: groupSize.width, height: groupSize.height }))
+    ]
+    if (!volume) return base
+    const roles = volumeRoles(base)
+    return base.map((i) => {
+      const role = roles.get(i.id)
+      return { ...i, width: role === 'root' ? VOLUME.rootW : role === 'lead' ? VOLUME.leadW : VOLUME.rowW, height: role === 'report' ? VOLUME.rowH : VOLUME.cardH }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey])
+  const volumeRole = useMemo(() => (volume ? volumeRoles(layoutItems) : new Map<string, 'root' | 'lead' | 'report'>()), [volume, layoutItems])
   const placed = useMemo(
     () =>
-      isScenePresentation(options.presentation) ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined } : layoutCanvas(
-        options.layout,
-        [
-          ...visibleAgents.map((a) => ({ id: a.id, parentId: a.parentId, width: agentSize.width, height: agentSize.height })),
-          ...[...groups.keys()].map((p) => ({ id: groupId(p), parentId: groupParent(p), width: groupSize.width, height: groupSize.height }))
-        ],
-        { ringStep: ringStepFor(options.nodeStyle), ...(options.nodeStyle === 'hex' ? { honeycomb: { width: HEX_TILE.width, height: HEX_TILE.height, gap: HEX_GAP } } : {}) }
-      ),
+      isScenePresentation(options.presentation)
+        ? { positions: {} as Record<string, { x: number; y: number }>, rings: undefined }
+        : volume
+          ? { positions: volumeLayout(layoutItems), rings: undefined }
+          : layoutCanvas(options.layout, layoutItems, { ringStep: ringStepFor(options.nodeStyle), ...(options.nodeStyle === 'hex' ? { honeycomb: { width: HEX_TILE.width, height: HEX_TILE.height, gap: HEX_GAP } } : {}) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [layoutKey, options.presentation]
   )
   const positions = placed.positions
+  const sizeOf = (id: string): { width: number; height: number } => {
+    const it = layoutItems.find((i) => i.id === id)
+    return it ? { width: it.width, height: it.height } : agentSize
+  }
 
   // Switching back to the canvas mounts a fresh React Flow: fit it once it has a size.
   const stageKey = `${layout}:${focusAgentId ? 'focus' : 'stage'}`
@@ -585,12 +651,19 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     if (prevLayout.current === stageKey) return undefined
     prevLayout.current = stageKey
     if (layout !== 'canvas' || focusAgentId) return undefined
-    const t = setTimeout(() => {
-      if (stageHidden()) return
-      void fitView(fitOpts({ duration: 0 }))
-    }, 80)
+    // A fresh stage starts fitted again (N2).
+    userMoved.current = false
+    const t = setTimeout(() => autoFit(0), 80)
     return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stageKey, fitView])
+  // A layout or node-style switch starts fitted again (N2); a new agent alone does not.
+  const shapeKey = `${options.layout}#${options.nodeStyle}`
+  const prevShape = useRef(shapeKey)
+  if (prevShape.current !== shapeKey) {
+    prevShape.current = shapeKey
+    userMoved.current = false
+  }
 
   // Glide (motion.md 3.12): a change of layout, node style or topology moves the nodes with a transform transition
   // while the canvas carries data-canvas-gliding. The first layout of a canvas never glides; above 60 nodes it snaps.
@@ -614,13 +687,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       lastTopology.current = layoutKey
       // One refit, after the glide has ended (immediately when nothing glides).
       const left = glideUntil.current - Date.now()
-      const t = setTimeout(() => {
-        if (stageHidden()) return
-        void fitView(fitOpts({ duration: fitMs(reducedMotion) }))
-      }, left > 0 ? left + 10 : 60)
+      const t = setTimeout(() => autoFit(fitMs(reducedMotion)), left > 0 ? left + 10 : 60)
       return () => clearTimeout(t)
     }
     return undefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey, fitView])
 
   const waitingIds = useMemo(() => waitingAgentIds(run), [run.permissions, run.questions, run.ruleRequests, run.mergeReviews, run.mcpInstalls])
@@ -634,37 +705,84 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }
 
   const nodes: CanvasNode[] = useMemo(() => {
-    const agentNodes: CanvasNode[] = visibleAgents.map((agent) => ({
-      id: agent.id,
-      type: 'agent' as const,
-      position: positions[agent.id] ?? { x: 0, y: 0 },
-      selected: agent.id === selectedAgentId,
-      draggable: false,
-      ...(filterOn && !matchesAgentFilter(agent, agentFilter, waitingIds) ? { className: 'node-dim' } : {}),
-      initialWidth: agentSize.width,
-      initialHeight: agentSize.height,
-      ...(nodeDims.dims[agent.id] ? { measured: nodeDims.dims[agent.id] } : {}),
-      // Name tags, stations and hexes: the accessible name leads with the label the node shows (handle, then role name).
-      ...(options.nodeStyle !== 'card' ? { ariaLabel: agentLabel(agent) === agent.name ? agent.name : `${agentLabel(agent)}, ${agent.name}` } : {}),
-      data: { agent, color: roleColor(agent.roleId, agent.roleSlug), isRoot: agent.parentId === null, ...(nodeArrival.isNew(agent.id) ? { arrived: true } : {}), ...(breathing.has(agent.id) ? { breathe: breathing.get(agent.id) } : {}) }
-    }))
+    // Each lead's reports as the volume tally counts them (its direct reports that are agents on the chart).
+    const childrenOf = new Map<string, AgentInstance[]>()
+    for (const a of visibleAgents) if (a.parentId) childrenOf.set(a.parentId, [...(childrenOf.get(a.parentId) ?? []), a])
+    const agentNodes: CanvasNode[] = visibleAgents.map((agent) => {
+      const role = volume ? volumeRole.get(agent.id) : undefined
+      const size = sizeOf(agent.id)
+      const kids = childrenOf.get(agent.id) ?? []
+      const foldedUnder = groups.get(agent.id) ?? []
+      const tally =
+        role === 'lead'
+          ? leadTally(agent, [...kids, ...foldedUnder].map((k) => ({ state: k.state, needs: waitingIds.has(k.id) })))
+          : role === 'root'
+            ? agent.state === 'done'
+              ? 'Finished'
+              : kids.length > 0 && isWorkingAgent(agent.state)
+                ? `Watching ${kids.length} lead${kids.length === 1 ? '' : 's'}`
+                : undefined
+            : undefined
+      return {
+        id: agent.id,
+        type: 'agent' as const,
+        position: positions[agent.id] ?? { x: 0, y: 0 },
+        selected: agent.id === selectedAgentId,
+        draggable: false,
+        ...(filterOn && !matchesAgentFilter(agent, agentFilter, waitingIds) ? { className: 'node-dim' } : {}),
+        initialWidth: size.width,
+        initialHeight: size.height,
+        ...(nodeDims.dims[agent.id] ? { measured: nodeDims.dims[agent.id] } : {}),
+        // Name tags, stations and hexes: the accessible name leads with the label the node shows (handle, then role name).
+        ...(options.nodeStyle !== 'card' ? { ariaLabel: agentLabel(agent) === agent.name ? agent.name : `${agentLabel(agent)}, ${agent.name}` } : {}),
+        data: {
+          agent,
+          color: roleColor(agent.roleId, agent.roleSlug),
+          isRoot: agent.parentId === null,
+          ...(nodeArrival.isNew(agent.id) ? { arrived: true } : {}),
+          ...(breathing.has(agent.id) ? { breathe: breathing.get(agent.id) } : {}),
+          ...(waitingIds.has(agent.id) ? { needs: true } : {}),
+          ...(role ? { volume: role } : {}),
+          ...(tally ? { tally } : {})
+        }
+      }
+    })
     const groupNodes: CanvasNode[] = [...groups.entries()].map(([parentId, members]) => {
       const parent = agentLookup.get(groupParent(parentId) ?? '')
       const earlier = isEarlierKey(parentId)
+      const size = sizeOf(groupId(parentId))
       return {
         id: groupId(parentId),
         type: 'done-group' as const,
         position: positions[groupId(parentId)] ?? { x: 0, y: 0 },
         selected: selectedAgentId === groupId(parentId) || members.some((m) => m.id === selectedAgentId),
         draggable: false,
-        initialWidth: groupSize.width,
-        initialHeight: groupSize.height,
+        initialWidth: size.width,
+        initialHeight: size.height,
         ...(nodeDims.dims[groupId(parentId)] ? { measured: nodeDims.dims[groupId(parentId)] } : {}),
-        data: { parentId, parentName: groupParentName(parentId), agents: members, color: parent ? roleColor(parent.roleId, parent.roleSlug) : neutralRoleColor, onToggle: expandGroup, ...(nodeArrival.isNew(groupId(parentId)) ? { arrived: true } : {}), ...(earlier ? { label: earlierLabel(members.length), earlier: true } : {}) }
+        data: { parentId, parentName: groupParentName(parentId), agents: members, color: parent ? roleColor(parent.roleId, parent.roleSlug) : neutralRoleColor, onToggle: expandGroup, ...(volume ? { volume: true } : {}), ...(nodeArrival.isNew(groupId(parentId)) ? { arrived: true } : {}), ...(earlier ? { label: earlierLabel(members.length), earlier: true } : {}) }
       }
     })
-    return [...agentNodes, ...groupNodes]
-  }, [visibleAgents, groups, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, neutralRoleColor, agentSize, groupSize, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
+    // "Fold N finished" under a lead the user unfolded (N4).
+    const refoldNodes: CanvasNode[] = [...refolds.entries()].map(([key, count]) => {
+      const lead = agentLookup.get(key)
+      const size = sizeOf(refoldId(key))
+      return {
+        id: refoldId(key),
+        type: 'done-group' as const,
+        position: positions[refoldId(key)] ?? { x: 0, y: 0 },
+        selectable: false,
+        draggable: false,
+        initialWidth: size.width,
+        initialHeight: size.height,
+        ...(nodeDims.dims[refoldId(key)] ? { measured: nodeDims.dims[refoldId(key)] } : {}),
+        data: { parentId: key, parentName: groupParentName(key), agents: [], color: lead ? roleColor(lead.roleId, lead.roleSlug) : neutralRoleColor, onToggle: foldAgain, refold: count, ...(volume ? { volume: true } : {}) }
+      }
+    })
+    return [...agentNodes, ...groupNodes, ...refoldNodes]
+    // sizeOf reads layoutItems, listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleAgents, groups, refolds, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, foldAgain, neutralRoleColor, layoutItems, volume, volumeRole, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
 
   // Controlled nodes: keep React Flow's measured sizes so the minimap draws every node (H1).
   // Enter or Space on a focused node arrives as a 'select' change (React Flow's own key handler); it selects like a click.
@@ -674,13 +792,20 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       const changes = changeset.toArray()
       nodeDims.apply(changes as NodeChange[])
       const picked = changes.find((c) => c.type === 'select' && c.selected)
-      if (picked && picked.type === 'select' && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
+      if (picked && picked.type === 'select' && !picked.id.startsWith('refold:') && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
     },
     [nodeDims.apply, selectAgent]
   )
 
+  // N3: a line to a newly started agent draws in (at most 12, none under reduced motion); a line to a working agent turns
+  // --working and carries the signal dot (at most 12, none under reduced motion or Pause motion), instead of a moving dash.
+  const workingColor = useCssVar('--working')
+  const motionPaused = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-motion-paused')
+  const runMoving = status === 'running' && !run.summary.hold
   const edges: Edge[] = useMemo(() => {
     const shown = new Set(visibleAgents.map((a) => a.id))
+    const liveShape = volume ? 'smoothstep' : EDGE_TYPE[options.edges]
+    let signals = 0
     const agentEdges: Edge[] = visibleAgents
       .filter((a) => a.parentId && shown.has(a.parentId))
       .map((a) => {
@@ -700,31 +825,38 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             ...roundedCorners
           }
         }
+        // Only an agent that is working in a run that is moving gets the working colour and the dot: a waiting agent or a
+        // held, paused or ended run shows what it is (Review M2).
+        const working = isWorkingAgent(a.state) && runMoving
+        const stroke = working && workingColor ? workingColor : color
+        const signal = working && !reducedMotion && !motionPaused && signals < 12
+        if (signal) signals++
         return {
           id: `e-${a.parentId}-${a.id}`,
           className: finished ? 'edge-done' : live ? 'edge-live' : undefined,
           source: a.parentId as string,
           target: a.id,
-          type: edgeType,
-          animated: live && !reducedMotion,
-          style: {
-            stroke: color,
-            strokeWidth: live ? 2.2 : finished ? 1.4 : 1.6,
-            opacity: finished ? edgeDoneOpacity : 1,
-            ...(live ? { strokeDasharray: liveDash } : {})
-          },
-          markerEnd: { type: MarkerType.ArrowClosed, color }
+          type: radial ? edgeType : 'live',
+          ...(radial ? {} : { data: { shape: volumeRole.get(a.id) === 'report' ? 'smoothstep' : liveShape, signal } }),
+          style: { stroke, strokeWidth: live ? 2 : finished ? 1.4 : 1.6, opacity: finished ? edgeDoneOpacity : 1 },
+          ...(volumeRole.get(a.id) === 'report' ? {} : { markerEnd: { type: MarkerType.ArrowClosed, color: stroke } })
         }
       })
-    const groupEdges: Edge[] = [...groups.keys()]
-      .filter((p) => shown.has(groupParent(p) ?? ''))
+    const groupEdges: Edge[] = [...groups.keys(), ...[...refolds.keys()].map((k) => `refold|${k}`)]
+      .filter((p) => (p.startsWith('refold|') ? shown.has(p.slice(7)) : shown.has(groupParent(p) ?? '')))
       .map((p) => {
-        const base = { id: `e-${p}-${groupId(p)}`, source: groupParent(p) as string, target: groupId(p), type: edgeType }
+        const refold = p.startsWith('refold|')
+        const source = refold ? p.slice(7) : (groupParent(p) as string)
+        const target = refold ? refoldId(p.slice(7)) : groupId(p)
+        const base = { id: `e-${source}-${target}`, source, target, type: radial || station ? edgeType : 'live', ...(radial || station ? {} : { data: { shape: volume ? 'smoothstep' : liveShape } }) }
         if (!station) return { ...base, style: { stroke: groupEdgeColor, strokeWidth: 1.4, strokeDasharray: '4 4' } }
-        const lead = agentLookup.get(groupParent(p) ?? '')
+        const lead = agentLookup.get(source)
         const color = edgeStroke(lead ? roleColor(lead.roleId, lead.roleSlug) : neutralRoleColor, edgeMix, edgeInk)
         return { ...base, style: { stroke: color, strokeWidth: STATION_LINE_WIDTH, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, opacity: edgeDoneOpacity }, ...roundedCorners }
       })
+    // Lines to agents that just appeared draw in (lib/lineDraw.ts: at most 12, none under reduced motion).
+    const drawing = drawingEdgeIds(agentEdges, nodeArrival.isNew, { reduced: reducedMotion })
+    for (const e of agentEdges) if (drawing.has(e.id) && e.type === 'live') e.data = { ...(e.data ?? {}), draw: true }
     // Recent messages: a dashed, animated side-to-side edge. A folded agent's end attaches to its group node;
     // a message whose ends are not on the canvas (or land on the same node) is skipped.
     const groupOf = new Map<string, string>()
@@ -778,9 +910,21 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       })
     }
     return [...agentEdges, ...groupEdges, ...messageEdges.values()]
-  }, [visibleAgents, groups, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, roundedCorners, options.nodeStyle, reducedMotion, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, liveDash, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
+  }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, runMoving, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
-  const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => selectAgent(node.id), [selectAgent])
+  // Live.md 4: a click selects (canvas, Agents tab, Usage scope). From the Conversation tab it also shows the Agents tab, where
+  // the selected agent's details now live (they used to be the panel's header); any other tab keeps the user's choice.
+  const agentsTabShown = showsAgentsTab(run.summary, Object.keys(run.agents).length)
+  const pickAgent = useCallback(
+    (id: string): void => {
+      selectAgent(id)
+      if (!agentsTabShown || id.startsWith('refold:')) return
+      const tab = useAppStore.getState().sideTabByRun[runId]
+      if (tab === undefined || tab === 'transcript') setSideTab('agents')
+    },
+    [selectAgent, agentsTabShown, runId, setSideTab]
+  )
+  const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => pickAgent(node.id), [pickAgent])
   /** Takes one agent onto the stage; focus goes back to what opened it when the view closes. */
   const openAgentView = useCallback((id: string): void => {
     const from = document.activeElement
@@ -799,7 +943,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         const again = opener?.el.isConnected ? opener.el : opener?.testId ? bodyRef.current?.querySelector<HTMLElement>(`[data-testid="${opener.testId}"]`) : null
         if (again) return again.focus({ preventScroll: true })
         const node = id ? document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`) : null
-        ;(node ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="agent-focus-open"], .frame-stage button'))?.focus({ preventScroll: true })
+        ;(node ?? bodyRef.current?.querySelector<HTMLElement>('[data-testid="agent-focus-open"], .live-stage button'))?.focus({ preventScroll: true })
       })
     )
   }, [focusAgentId])
@@ -823,8 +967,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const finishedCount = [...groups.values()].reduce((n, g) => n + g.length, 0)
 
   // What Send does (model 3): reply while the session is open; on the chain's newest ended run it continues the
-  // conversation; a run with no saved session can only start a new run. An assistant (virtual project) that cannot
-  // continue is over and a new session starts from the start page.
+  // conversation; a run with no saved session can only start a new run.
   const sendMode: 'reply' | 'continue' | 'new' = sessionOpen ? 'reply' : canContinue ? 'continue' : 'new'
   // L4: the danger Banner names the error, so the mode line does not repeat it.
   const endedCopy = sendMode === 'reply' ? undefined : endedComposerCopy(run.summary, { continuable: canContinue, cutWhile: run.cutWhile, errorShown: !!run.summary.error })
@@ -862,12 +1005,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     })
   }
   const liveGoalShown = liveGoal(run.summary, project)
-  const liveRow = (modelOnly: boolean): ReactElement => (
+  const liveRow = (
     <RunSettingsRow surface="live">
-      <LiveModelSwitch key={runId} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
-      {!modelOnly && sendMode !== 'new' && <LiveEffortControl key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
-      {!modelOnly && sendMode !== 'new' && <LivePermissionMode key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
-      {!modelOnly && liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
+      {/* One key per control (they are siblings): a shared run-id key left stale copies behind after a run switch. */}
+      <LiveModelSwitch key={`model:${runId}`} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
+      {sendMode !== 'new' && <LiveEffortControl key={`effort:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
+      {sendMode !== 'new' && <LivePermissionMode key={`permission:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
+      {liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
     </RunSettingsRow>
   )
 
@@ -879,60 +1023,73 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     ...resolvedInstalls.map((r) => ({ request: r.request, outcome: r.outcome }))
   ]
 
-  // The decisions region resizes the canvas; re-fit once it settles.
+  // The hold card and the "Needs you" line under the canvas resize it; re-fit once that settles (never after the user moved the view).
   const cardsKey =
     cardItems.map((c) => `${c.request.id}:${c.outcome ? 'r' : 'o'}`).join('|') +
     `/${run.permissions.length}.${run.proposals.length}.${run.questions?.length ?? 0}.${run.ruleRequests?.length ?? 0}.${run.mergeReviews?.length ?? 0}.${status === 'paused' ? 'p' : ''}`
   useEffect(() => {
     const t = setTimeout(() => {
-      // An expanded proposal in a compact frame takes the stage's room (height 0): nothing to fit then.
-      if (stageHidden()) return
-      // A tray or panel glide is still resizing the stage: refit once when it settles.
+      // A panel glide is still resizing the stage: refit once when it settles.
       if (isLayoutMoving()) {
         refitPending.current = true
         return
       }
-      void fitView(fitOpts({ duration: fitMs(reducedMotion) }))
+      autoFit(fitMs(reducedMotion))
     }, 80)
     return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardsKey, fitView])
 
-  // Focus the first decision button (the primary one when there is one); the tray itself is the fallback (tabIndex -1).
+  // The decisions live in the conversation (N7). A jump to one when the conversation is off screen (the panel hidden or
+  // a rail, another tab, another stage tab) shows the panel and the Conversation tab first, then focuses.
+  const revealDecisionsRef = useRef<() => boolean>(() => false)
+  revealDecisionsRef.current = (): boolean => {
+    const region = bodyRef.current?.querySelector<HTMLElement>('[data-testid="decisions"]')
+    if (region && region.getClientRects().length > 0) return false
+    if (sidePanel) showDock(false)
+    setSideTab('transcript')
+    return true
+  }
+  // Focus the first decision button (the primary one when there is one); the region itself is the fallback (tabIndex -1).
   // The jump is usually started with Enter (sidebar Needs you, Home, Inbox) or a shortcut, so a key is often still down when
   // it runs. The rule (DecisionCard.tsx): no decision is ever answered by a key press that began before the card's action
-  // had focus. While a key is down focus rests on the tray region (not a button, named, so the user sees where they
-  // landed); the target button takes focus after the last key-up, only when focus is still on the opener or the tray.
+  // had focus. While a key is down focus rests on the region (not a button, named, so the user sees where they landed);
+  // the target button takes focus after the last key-up, only when focus is still on the opener or the region.
   const cancelLateFocus = useRef<(() => void) | null>(null)
   useEffect(() => () => cancelLateFocus.current?.(), [])
   const focusDecision = useCallback((): void => {
-    const region = bodyRef.current?.querySelector<HTMLElement>('.frame-tray')
-    if (!region) return
-    cancelLateFocus.current?.()
-    cancelLateFocus.current = null
-    const take = (): void => {
-      // A folded proposal in a compact frame lands on Details: the user must see what Approve covers first.
-      const details = region.querySelector<HTMLElement>('.decision-card[data-focus-details="true"] .decision-details')
-      const foldedDetails = details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true' ? details : null
-      const target =
-        foldedDetails ??
-        region.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
-        region.querySelector<HTMLElement>('button:not([disabled]), textarea, input, select') ??
-        region
-      target.focus()
-      target.scrollIntoView?.({ block: 'nearest' })
-    }
-    if (!keysAreHeld()) {
-      take()
-      return
-    }
-    const opener = document.activeElement
-    region.focus({ preventScroll: true })
-    region.scrollIntoView?.({ block: 'nearest' })
-    cancelLateFocus.current = whenKeysReleased(() => {
+    const go = (): void => {
+      const region = bodyRef.current?.querySelector<HTMLElement>('[data-testid="decisions"]')
+      if (!region) return
+      cancelLateFocus.current?.()
       cancelLateFocus.current = null
-      if (!region.isConnected || typingElsewhere(region) || !focusIsFree(document.activeElement, document.body, [opener, region])) return
-      take()
-    })
+      const take = (): void => {
+        // A folded proposal lands on Details: the user must see what Approve covers first.
+        const details = region.querySelector<HTMLElement>('.decision-card[data-focus-details="true"] .decision-details')
+        const foldedDetails = details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true' ? details : null
+        const target =
+          foldedDetails ??
+          region.querySelector<HTMLElement>('.decision-footer .btn.primary:not([disabled])') ??
+          region.querySelector<HTMLElement>('button:not([disabled]), textarea, input, select') ??
+          region
+        target.focus()
+        target.scrollIntoView?.({ block: 'nearest' })
+      }
+      if (!keysAreHeld()) {
+        take()
+        return
+      }
+      const opener = document.activeElement
+      region.focus({ preventScroll: true })
+      region.scrollIntoView?.({ block: 'nearest' })
+      cancelLateFocus.current = whenKeysReleased(() => {
+        cancelLateFocus.current = null
+        if (!region.isConnected || typingElsewhere(region) || !focusIsFree(document.activeElement, document.body, [opener, region])) return
+        take()
+      })
+    }
+    if (revealDecisionsRef.current()) requestAnimationFrame(() => requestAnimationFrame(go))
+    else go()
   }, [])
 
   // A jump from the sidebar's "Needs you" list asks the first decision of this run to take focus.
@@ -955,7 +1112,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const jump = (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key === '.') || (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'd')
-      // No tray guard: with nothing waiting the registered handler answers "No decision is waiting on this run.".
+      // No guard here: with nothing waiting the registered handler answers "No decision is waiting on this run.".
       if (!jump) return
       e.preventDefault()
       runMenuAction('go-to-decision')
@@ -966,22 +1123,22 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
 
   // Application menu handlers (docs/design/ux-review-menu.md H2): the canvas actions only this view can run. The refs
   // carry the latest state so the registration happens once per mounted run view, not on every render.
-  const menuRef = useRef({ conversation: false, hasDecision: false, toggleCollapse: () => {}, toggleLayout: () => {} })
+  const menuRef = useRef({ conversation: false, hasDecision: false, toggleCollapse: () => {}, toggleLayout: () => {}, fit: () => {}, moved: () => {} })
   useEffect(() => {
     const NO_CANVAS = 'Open a run on Live to use the canvas.'
     const onCanvas = (run: () => void): string | void => {
       const m = menuRef.current
-      if (m.conversation || (canvasRef.current?.querySelector('.frame-stage')?.clientHeight ?? 1) < 8) return NO_CANVAS
+      if (m.conversation || (canvasRef.current?.querySelector('.live-stage')?.clientHeight ?? 1) < 8) return NO_CANVAS
       run()
     }
     const offs = [
-      registerMenuHandler('canvas-zoom-in', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.zoomIn() : officeModeRef.current ? officeRef.current?.zoomIn() : zoomInCanvas({ zoomIn }, reducedRef.current))),
-      registerMenuHandler('canvas-zoom-out', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.zoomOut() : officeModeRef.current ? officeRef.current?.zoomOut() : zoomOutCanvas({ zoomOut }, reducedRef.current))),
-      registerMenuHandler('canvas-fit', () => onCanvas(() => factoryModeRef.current ? factoryRef.current?.fit() : officeModeRef.current ? officeRef.current?.fit() : fitCanvas({ fitView }, reducedRef.current))),
+      registerMenuHandler('canvas-zoom-in', () => onCanvas(() => (factoryModeRef.current ? factoryRef.current?.zoomIn() : officeModeRef.current ? officeRef.current?.zoomIn() : (menuRef.current.moved(), zoomInCanvas({ zoomIn }, reducedRef.current))))),
+      registerMenuHandler('canvas-zoom-out', () => onCanvas(() => (factoryModeRef.current ? factoryRef.current?.zoomOut() : officeModeRef.current ? officeRef.current?.zoomOut() : (menuRef.current.moved(), zoomOutCanvas({ zoomOut }, reducedRef.current))))),
+      registerMenuHandler('canvas-fit', () => onCanvas(() => (factoryModeRef.current ? factoryRef.current?.fit() : officeModeRef.current ? officeRef.current?.fit() : menuRef.current.fit()))),
       registerMenuHandler('toggle-hide-finished', () => factoryModeRef.current ? 'All agents are shown on the Factory Floor.' : officeModeRef.current ? 'All agents are shown in Pocket Office.' : onCanvas(() => menuRef.current.toggleCollapse())),
       registerMenuHandler('toggle-conversation', () => menuRef.current.toggleLayout()),
       registerMenuHandler('go-to-decision', () => {
-        if (!menuRef.current.hasDecision || !bodyRef.current?.querySelector('.frame-tray')) return 'No decision is waiting on this run.'
+        if (!menuRef.current.hasDecision || !bodyRef.current?.querySelector('[data-testid="decisions"]')) return 'No decision is waiting on this run.'
         focusDecision()
       })
     ]
@@ -989,13 +1146,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoomIn, zoomOut, fitView, focusDecision])
 
-  // Re-fit when the canvas container itself changes size (window resize, side panel, decisions region).
+  // Re-fit when the canvas itself changes size (window resize, side panel, the line under it), until the user moves the view.
   const canvasRef = useRef<HTMLDivElement>(null)
   const reducedRef = useRef(reducedMotion)
   const refitPending = useRef(false)
   reducedRef.current = reducedMotion
-  // The frame's width in 8 px steps decides which form each toolbar control takes (lib/canvasToolbar.ts). Read before the
-  // first paint, so the toolbar never draws one form and then another.
+  // The canvas width in 8 px steps decides which form each drawer control takes (lib/canvasToolbar.ts). Read before the
+  // first paint, so the drawer never draws one form and then another.
   const [frameWidth, setFrameWidth] = useState<number | null>(null)
   useLayoutEffect(() => {
     const el = canvasRef.current
@@ -1010,64 +1167,63 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  // What sits under the drawer (a scene's or the conversation's stage, the output pane) clears the drawer's real height:
+  // in a narrow canvas its controls can wrap onto a second line.
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const drawer = drawerRef.current
+    const canvas = canvasRef.current
+    if (!drawer || !canvas) return undefined
+    const apply = (): void => {
+      const h = drawer.offsetHeight
+      if (h > 0) canvas.style.setProperty('--live-drawer-clear', `${h + 24}px`)
+      else canvas.style.removeProperty('--live-drawer-clear')
+    }
+    apply()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(apply)
+    ro.observe(drawer)
+    return () => {
+      ro.disconnect()
+      canvas.style.removeProperty('--live-drawer-clear')
+    }
+  }, [])
+  const autoFitRef = useRef(autoFit)
+  autoFitRef.current = autoFit
   useEffect(() => {
     const el = canvasRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
     let t: ReturnType<typeof setTimeout> | undefined
     let first = true
-    const parent = el.closest('.run-body')
-    let wide = parent?.getAttribute('data-side-wide') === 'true'
     const ro = new ResizeObserver(() => {
       if (first) {
         first = false
         return
       }
-      // A wide/narrow panel layout switch moves the composer; it must not re-zoom the chart.
-      const nowWide = parent?.getAttribute('data-side-wide') === 'true'
-      if (nowWide !== wide) {
-        wide = nowWide
-        return
-      }
       clearTimeout(t)
       t = setTimeout(() => {
-        if (stageHidden()) return
-        // The sidebar, side panel or tray is gliding: no refit per frame, one when it settles (lib/layoutMotion.ts).
+        // The sidebar or the panel is gliding: no refit per frame, one when it settles (lib/layoutMotion.ts).
         if (isLayoutMoving()) {
           refitPending.current = true
           return
         }
-        void fitView(fitOpts({ duration: reducedRef.current ? 0 : 150 }))
+        autoFitRef.current(zoomEaseMs(reducedRef.current))
       }, 100)
     })
     const unsettled = onLayoutSettled(() => {
       if (!refitPending.current) return
       refitPending.current = false
-      if (stageHidden()) return
-      void fitView(fitOpts({ duration: reducedRef.current ? 0 : 150 }))
+      autoFitRef.current(zoomEaseMs(reducedRef.current))
     })
     ro.observe(el)
-    // An expanded proposal in a compact frame collapses the stage to height 0 (the canvas stays mounted, nothing floats).
-    // Refit only when the stage comes back; while it is collapsed there is nothing to fit.
-    const stage = el.querySelector('.frame-stage')
-    let stageShown = (stage?.clientHeight ?? 1) >= 8
-    const so = stage ? new ResizeObserver(() => {
-      const shown = stage.clientHeight >= 8
-      if (shown === stageShown) return
-      stageShown = shown
-      if (!shown) return
-      clearTimeout(t)
-      t = setTimeout(() => { if (!stageHidden()) void fitView(fitOpts({ duration: 0 })) }, 100)
-    }) : null
-    if (stage) so?.observe(stage)
     return () => {
       clearTimeout(t)
       unsettled()
       ro.disconnect()
-      so?.disconnect()
     }
   }, [fitView])
 
-  // Keyboard zoom while the canvas has focus: + / - and 0 to fit (the toolbar buttons do the same).
+  // Keyboard zoom while the canvas has focus: + / - and 0 to fit (the drawer's buttons do the same).
   const onCanvasKey = (e: React.KeyboardEvent): void => {
     if (e.ctrlKey || e.metaKey || e.altKey) return
     // Enter / Space on a focused node select it even when it already looks selected (a done group holding the
@@ -1075,12 +1231,16 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     const target = e.target as HTMLElement
     if ((e.key === 'Enter' || e.key === ' ') && target.classList.contains('react-flow__node')) {
       const nodeId = target.getAttribute('data-id')
-      if (nodeId && useAppStore.getState().selectedAgentId !== nodeId) selectAgent(nodeId)
+      if (nodeId && useAppStore.getState().selectedAgentId !== nodeId) pickAgent(nodeId)
       return
     }
-    if (e.key === '+' || e.key === '=') void zoomIn({ duration: reducedMotion ? 0 : 150 })
-    else if (e.key === '-' || e.key === '_') void zoomOut({ duration: reducedMotion ? 0 : 150 })
-    else if (e.key === '0' && !stageHidden()) void fitView(fitOpts({ duration: reducedMotion ? 0 : 150 }))
+    if (e.key === '+' || e.key === '=') {
+      markMoved()
+      zoomInCanvas({ zoomIn }, reducedMotion)
+    } else if (e.key === '-' || e.key === '_') {
+      markMoved()
+      zoomOutCanvas({ zoomOut }, reducedMotion)
+    } else if (e.key === '0') userFit()
   }
 
   const selectedAgent = selectedAgentId ? agentLookup.get(selectedAgentId) : undefined
@@ -1117,25 +1277,31 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     () => (factoryOn ? [...agentLookup.values()].map((agent) => factoryAgent(agent, { session: chain.origin.has(agent.id) ? 'earlier' : 'current' })) : []),
     [factoryOn, agentLookup, chain.origin]
   )
-  // The root's transcript is the whole conversation: every session's root entries with a divider where each
-  // continuation starts (model 2). Another agent's transcript is that one session's entries.
-  const feed = useMemo(
-    () =>
-      mergeChainFeed(
-        upto.map((m) => ({
-          summary: m.summary,
-          entries: m.transcript.filter((e) => e.agentId === (Object.values(m.agents).find((a) => a.parentId === null)?.id ?? 'root'))
-        }))
-      ),
-    [upto]
+  // One stream for the whole run (Live.md N9): every session's entries of every agent, in order, with a divider where each
+  // continuation starts (model 2). Each item carries its agent's mark.
+  const feed = useMemo(() => mergeChainFeed(upto.map((m) => ({ summary: m.summary, entries: m.transcript }))), [upto])
+  const whoOf = useCallback(
+    (memberId: string, agentId: string) => {
+      const a = (useAppStore.getState().runs[memberId] ?? run).agents[agentId]
+      if (!a) return undefined
+      return { name: agentLabel(a), mark: initials(a.name), color: roleColor(a.roleId, a.roleSlug) }
+    },
+    [roleColor, run]
   )
-  const entries = useMemo(() => {
-    if (!selectedAgentId) return []
-    const from = chain.origin.get(selectedAgentId)
-    if (from) return (upto.find((m) => m.summary.id === from.runId)?.transcript ?? []).filter((e) => e.agentId === from.agentId)
-    return run.transcript.filter((e) => e.agentId === selectedAgentId)
-  }, [run.transcript, upto, chain.origin, selectedAgentId])
-  const rootSelected = !!selectedAgent && selectedAgent.parentId === null
+  // Quiet lines by time (never invented): plan steps that started (main-owned startedAt), agents handed work, and
+  // decisions answered in this app session (P3's journal of *.resolved events).
+  const answered = useAnsweredEntries()
+  const streamLines = useMemo((): StreamLine[] => {
+    const marks = streamMarks({
+      steps: run.plan?.steps,
+      agents: Object.values(run.agents).map((a) => ({ id: a.id, parentId: a.parentId, startedAt: a.startedAt, label: agentLabel(a) })),
+      labelOf: (id) => (run.agents[id] ? agentLabel(run.agents[id]) : undefined)
+    })
+    const answers = answered
+      .filter((x) => x.item.runId === runId && x.item.answer)
+      .map((x) => ({ key: `answered:${x.item.id}`, at: x.item.answer!.at, kind: 'answered' as const, text: `${x.item.answer!.text}${x.item.answer!.by ? ` (${x.item.answer!.by})` : ''} · ${x.item.title}` }))
+    return [...marks.map((m) => ({ key: m.key, at: m.at, kind: m.kind, text: m.text })), ...answers]
+  }, [run.plan?.steps, run.agents, answered, runId])
   // M-3: a feed already at its cap would cut what an earlier load adds, so the button is not offered then.
   const loadEarlierRow =
     earlierToLoad > 0 && feed[0]?.kind !== 'omitted' ? (
@@ -1257,7 +1423,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     toggleTimer.current = window.setTimeout(() => setToggledTo(null), 400)
     setRunLayout(runId, next)
   }
-  menuRef.current = { conversation, hasDecision: decisionItems.length > 0, toggleCollapse, toggleLayout: () => toggleRunLayout() }
+  menuRef.current = { conversation, hasDecision: decisionItems.length > 0, toggleCollapse, toggleLayout: () => toggleRunLayout(), fit: userFit, moved: markMoved }
   useEffect(() => {
     const prior = seenDecisions.current
     const now = new Set(decisionItems.filter((d) => !isRecord(d.key)).map((d) => d.key))
@@ -1308,33 +1474,56 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Walk M2 (ux-review-org-change-session-pre.md): never on a run cut off by a quit, and an org change needs an approval.
   const setupDone = setupBannerShows({ summary: run.summary,setupComplete: project.setup?.state === 'complete', cut: !!run.cutWhile, approved: approvedKinds })
   const orgChangeRun = isOrgChangeRun(run.summary)
-  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} logs={[]} showThinking={stageThinking} />
+  // A short run area shows the decisions compact (their bodies behind Details, a proposal opening on Details), as the old
+  // tray did in a short frame. Measured on the split (canvas, panel and box), never on the conversation itself: compact
+  // folds rows around the conversation, and measuring what it changes would flip it back and forth. Hysteresis on top.
+  const [compactDecisions, setCompactDecisions] = useState(false)
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const read = (): void => {
+      if (el.clientHeight === 0) return
+      setCompactDecisions((was) => el.clientHeight < DECISIONS_COMPACT_BELOW + (was ? DECISIONS_COMPACT_MARGIN : 0))
+    }
+    read()
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [sidePanel, layout])
+  // The decisions live at the end of the conversation (Live.md N7, OPEN-QUESTIONS 10): the same cards and answer paths as
+  // before, one shown at a time (DecisionTray), after the newest item and outside its live log. Nothing here takes focus
+  // by itself; the jump (Ctrl+. or Alt+D, Needs you, the line under the canvas) waits for key-up as before.
+  const decisionsRegion = (
+    <section className="live-decisions" data-testid="decisions" data-compact={compactDecisions ? 'true' : undefined} aria-label="Decisions" tabIndex={-1} title="Ctrl+. or Alt+D jumps to the first decision button" aria-keyshortcuts="Control+Period Alt+D">
+      <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
+    </section>
+  )
+  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
+  // A hidden panel, a rail or another tab never hides a decision: a one-line "Needs you" under the canvas shows it.
+  const decisionsVisible = decisionsShown({ layout, dockState, tab: storedTab })
 
-  // Which toolbar controls show, and in what form (lib/canvasToolbar.ts); everything not drawn in the row is in the View menu.
+  // Which drawer controls show, and in what form (lib/canvasToolbar.ts); everything not drawn in the row is in the View menu.
   const toolbarInput: ToolbarInput = {
     scene: isScenePresentation(options.presentation),
     conversation,
     agentView: !!focusAgentId,
     agentCount: counts.all,
     dockClosed,
-    detailsOffScreen: sidePanel && dockState !== 'open',
+    detailsOffScreen: false,
     earlierToLoad,
     canFold: agents.length > 1 || chain.earlier.length > 0,
     frameWidth
   }
-  const toolbar = planToolbar(toolbarInput)
-  // The run details (RunMeta) live with the conversation: the dock's header while it is open, the stage strip in the
-  // conversation layout, and the drawer's Run details popover while the dock is off screen. Model and permission mode are
-  // left out wherever the composer's settings row shows them (lib/runDetails.ts).
+  const toolbar: ToolbarPlan = planToolbar(toolbarInput)
+  const chartShown = !conversation && !focusAgentId && !isScenePresentation(options.presentation)
+  // The run details (RunMeta) list in the context row's popover. Model and permission mode are left out while the
+  // message box's settings row shows them (lib/runDetails.ts).
   const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
   const settingsRow = !successor
   const permissionControl = sendMode !== 'new'
-  // In the dock (about 370 px) the composer's settings row clips its Permission control off screen (ux-review-canvas-drawer
-  // H1), so the dock line keeps the permission mode, a safety cue; the wide conversation layout's row shows it whole.
-  const lineOmit = ((o) => (sidePanel ? { ...o, permission: false } : o))(detailsOmit({ composerShown: true, settingsRow, permissionControl }))
   const popoverOmit = detailsOmit({ composerShown: !dockHidden, settingsRow, permissionControl })
-  // A chip in the Run details popover that opens a dock tab (plan, outputs) shows the dock; the popover then unmounts with
-  // focus in it, so focus lands on the tab the chip selected (unless the chip's own path already moved it).
+  // A row in the Run details popover that opens a panel tab (plan, outputs) shows the panel; the popover then unmounts
+  // with focus in it, so focus lands on the tab the row selected (unless the row's own path already moved it).
   const revealFromDetails = (): void => {
     if (!dockClosed) return
     showDock(false)
@@ -1342,16 +1531,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       requestAnimationFrame(() => {
         const active = document.activeElement
         if (active && active !== document.body && active.isConnected) return
-        bodyRef.current?.querySelector<HTMLElement>('.side-panel [role=tab][aria-selected=true]')?.focus({ preventScroll: true })
+        bodyRef.current?.querySelector<HTMLElement>('.live-dock [role=tab][aria-selected=true]')?.focus({ preventScroll: true })
       })
     )
   }
-  const runDetails = (where: 'line' | 'list'): ReactElement => (
-    <RunMeta run={run} project={project} agentCount={totalAgents} variant={where} omit={where === 'line' ? lineOmit : popoverOmit} onReveal={revealFromDetails} />
-  )
   // The drawer floats over the org chart; over a scene, the conversation or the one-agent view (each has its own controls
-  // along its top edge) the stage starts under it, so it never covers them (impl-run-header.md "Canvas drawer").
-  const drawerPlace: 'over' | 'above' = !conversation && !focusAgentId && !isScenePresentation(options.presentation) ? 'over' : 'above'
+  // along its top edge) the stage starts under it, so it never covers them.
+  const drawerPlace: 'over' | 'above' = chartShown ? 'over' : 'above'
   const toggleDrawer = (): void => {
     const next = !drawerCollapsed
     writeDrawerCollapsed(window.localStorage, next)
@@ -1373,9 +1559,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       })
     })
   }
+  const liveContext = useMemo(() => ({ openAgentView, finished: finishedGroup }), [openAgentView, finishedGroup])
+  const sceneInspector = usesScenePalette(options.presentation) || factoryOn
+  const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (
-    <div className="run-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
+    <FrameProvider announcement={arrival} compact={compactDecisions}>
+    <div className="live-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
       {setupDone && (
         <Banner
           tone="success"
@@ -1398,90 +1588,97 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         </Banner>
       )}
       <ProposalNextNote runId={run.summary.id} />
-      <div className="run-body" ref={bodyRef} data-layout={layout} data-side-panel={sidePanel ? undefined : 'none'} data-dock={dockState}>
-
-        <CanvasFrame frameRef={canvasRef} announcement={arrival}>
-          <FrameToolbar dense float={drawerPlace} collapsed={drawerCollapsed} label="Canvas toolbar">
+      {/* Context row (Live.md 3.2, 3.3): the status sentence with the Run details popover, then the run's actions. */}
+      <div className="ui-ctx live-ctx">
+        <div className="ui-sum live-sum" data-testid="run-meta">
+          <RunSentence run={run} project={project} agentCount={totalAgents} volume={volume} />
+          <Popover
+            trigger={<Icon icon={Info} size="sm" />}
+            triggerLabel="Run details"
+            triggerTitle="Run details: time, cost, agents, plan and more"
+            triggerClassName="icon-btn size-sm live-details-trigger"
+            label="Run details"
+            role="group"
+            placement="bottom-start"
+            className="live-details-panel"
+            testId="run-details-panel"
+            triggerTestId="run-details"
+          >
+            <RunMeta run={run} project={project} agentCount={totalAgents} omit={popoverOmit} onReveal={revealFromDetails} />
+          </Popover>
+        </div>
+        <RunActions runId={runId} />
+      </div>
+      <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState}>
+        <div className="live-main">
+          <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas">
             <RunMetaAnnouncer run={run} />
-            <button
-              type="button"
-              className="icon-btn size-sm canvas-drawer-toggle"
-              data-testid="canvas-drawer-toggle"
-              aria-label="Canvas tools"
-              aria-expanded={!drawerCollapsed}
-              aria-controls={drawerBodyId}
-              title={drawerCollapsed ? 'Show canvas tools' : 'Hide canvas tools'}
-              onClick={toggleDrawer}
-            >
-              <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
-            </button>
-            <RunStatusChip run={run} project={project} />
-            <div className="canvas-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
-            <span className="toolbar-sep" aria-hidden="true" />
-            {toolbar.details && (
-              <Popover
-                trigger={<Icon icon={Info} size="sm" />}
-                triggerLabel="Run details"
-                triggerTitle="Run details: time, cost, agents, plan and more"
-                triggerClassName="icon-btn size-sm run-details-trigger"
-                label="Run details"
-                role="group"
-                placement="bottom-start"
-                className="run-details-panel"
-                testId="run-details-panel"
-                triggerTestId="run-details"
+            <div ref={drawerRef} className="live-drawer" role="toolbar" aria-label="Canvas toolbar" data-testid="canvas-drawer" data-float={drawerPlace} data-collapsed={drawerCollapsed ? 'true' : 'false'}>
+              <button
+                type="button"
+                className="icon-btn size-sm live-drawer-toggle"
+                data-testid="canvas-drawer-toggle"
+                aria-label="Canvas tools"
+                aria-expanded={!drawerCollapsed}
+                aria-controls={drawerBodyId}
+                title={drawerCollapsed ? 'Show canvas tools' : 'Hide canvas tools'}
+                onClick={toggleDrawer}
               >
-                {runDetails('list')}
-              </Popover>
-            )}
-            {toolbar.scene !== 'none' && (
-              <div className="canvas-chrome-start">
-                <CanvasThemeMenu compact={toolbar.scene === 'compact'} />
-                {toolbar.find === 'inline' && <IconButton icon={Search} label="Find an agent" size="sm" testId="find-agent" onClick={() => openAgentFinder()} />}
-                {toolbar.filter === 'inline' && <AgentFilter value={agentFilter} onChange={changeAgentFilter} counts={counts} />}
-              </div>
-            )}
-            <div className="frame-toolbar-end">
-              <OutputPaneToggle runId={runId} projectId={project.id} />
-              {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} />}
-              {toolbar.loadEarlier && (
-                <Button size="sm" loading={loadingEarlier} onClick={loadEarlier}>Load earlier sessions ({earlierToLoad})</Button>
-              )}
-              {toolbar.view !== 'none' && (
-                <CanvasViewMenu
-                  plan={toolbar}
-                  nodeStyle={options.nodeStyle}
-                  counts={counts}
-                  agentFilter={agentFilter}
-                  onAgentFilter={changeAgentFilter}
-                  onFind={() => openAgentFinder()}
-                  fold={{ checked: collapseFinished, hidden: finishedCount, onChange: toggleCollapse }}
-                  zoom={{ onOut: () => zoomOutCanvas({ zoomOut }, reducedMotion), onIn: () => zoomInCanvas({ zoomIn }, reducedMotion) }}
-                  layout={{ conversation, onToggle: toggleRunLayout }}
-                />
-              )}
-              {toolbar.layoutToggle === 'inline' && (
-                <>
-                  {toolbar.dockShow === 'none' && (toolbar.view !== 'none' || toolbar.zoom !== 'none') && <span className="toolbar-sep" aria-hidden="true" />}
-                  <IconButton
-                    icon={conversation ? Network : MessageSquare}
-                    label={conversation ? 'Show agents' : 'Show conversation'}
-                    size="sm"
-                    testId="run-layout-toggle"
-                    onClick={toggleRunLayout}
+                <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
+              </button>
+              <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
+                {toolbar.scene !== 'none' && <CanvasThemeMenu compact={toolbar.scene === 'compact'} />}
+                <OutputPaneToggle runId={runId} projectId={project.id} />
+                {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} onMoved={markMoved} onFit={userFit} />}
+                {toolbar.find === 'inline' && (
+                  <Button variant="ghost" size="sm" testId="find-agent" ariaLabel="Find an agent" title="Find an agent: the Agents tab with its search" onClick={() => openAgentFinder()}>
+                    Find
+                  </Button>
+                )}
+                {toolbar.view !== 'none' && (
+                  <CanvasViewMenu
+                    plan={toolbar}
+                    nodeStyle={options.nodeStyle}
+                    counts={counts}
+                    agentFilter={agentFilter}
+                    onAgentFilter={changeAgentFilter}
+                    onFind={() => openAgentFinder()}
+                    fold={{ checked: collapseFinished, hidden: finishedCount, onChange: toggleCollapse }}
+                    zoom={{
+                      onOut: () => {
+                        markMoved()
+                        zoomOutCanvas({ zoomOut }, reducedMotion)
+                      },
+                      onIn: () => {
+                        markMoved()
+                        zoomInCanvas({ zoomIn }, reducedMotion)
+                      }
+                    }}
+                    layout={{ conversation, onToggle: toggleRunLayout }}
                   />
-                </>
-              )}
-            </div>
-            </div>
-            {/* Outside the collapsible body: while the dock is closed the way back to the conversation (and its unread cue)
-                shows even on the collapsed handle, and the dock's Hide can always hand focus to it. */}
-            {toolbar.dockShow !== 'none' && (
-              <>
-                <span className="toolbar-sep" aria-hidden="true" />
+                )}
+                {toolbar.layoutToggle === 'inline' && (
+                  <IconButton icon={conversation ? Network : MessageSquare} label={conversation ? 'Show agents' : 'Show conversation'} size="sm" testId="run-layout-toggle" onClick={toggleRunLayout} />
+                )}
+                {toolbar.loadEarlier && (
+                  <Button size="sm" variant="ghost" loading={loadingEarlier} onClick={loadEarlier}>
+                    Load earlier sessions ({earlierToLoad})
+                  </Button>
+                )}
+                {volume && chartShown && (
+                  <span className="live-drawer-counts" data-testid="canvas-counts">
+                    <Chip as="span">{counts.all} {counts.all === 1 ? 'agent' : 'agents'}</Chip>
+                    {counts.working > 0 && <Chip as="span" tone="working">{counts.working} working</Chip>}
+                    {counts.waiting > 0 && <Chip as="span" tone="needs">{counts.waiting} needs you</Chip>}
+                  </span>
+                )}
+              </div>
+              {/* Outside the collapsible body: while the panel is closed the way back to the conversation (and its unread
+                  cue) shows even on the collapsed handle, and the panel's Hide can always hand focus to it. */}
+              {toolbar.dockShow !== 'none' && (
                 <button
                   type="button"
-                  className="btn sm dock-show"
+                  className={buttonClass('ghost', 'sm', 'dock-show')}
                   data-testid="dock-show"
                   data-unread={dockUnread ? 'true' : undefined}
                   data-form={toolbar.dockShow}
@@ -1495,204 +1692,284 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   {toolbar.dockShow === 'label' && 'Conversation'}
                   {toolbar.dockShow === 'label' && dockUnread && <span className="sr-only"> (new)</span>}
                 </button>
-              </>
-            )}
-          </FrameToolbar>
-          <FrameStage overlay={<OutputPane runId={runId} projectId={project.id} />}>
-            {conversation ? (
-              <div className={`conversation-stage${toggledTo === 'conversation' ? ' motion-view' : ''}`} data-testid="run-conversation">
-                <RunStageTabs
-                  runId={runId}
-                  agent={rootAgent}
-                  logs={run.logs ?? []}
-                  conversation={conversationFeed}
-                  thinking={{ checked: stageThinking, onChange: setStageThinking }}
-                  details={runDetails('line')}
-                  onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
-                />
-              </div>
-            ) : focusAgentId ? (
-              <AgentFocus runId={runId} agentId={focusAgentId} onClose={closeAgentView} onSelect={(id) => { selectAgent(id); setFocusAgentId(id) }} />
-            ) : factoryOn ? (
-              <FactoryScene
-                mode="live"
-                runId={runId}
-                controlRef={factoryRef}
-                agents={factoryAgents}
-                messages={messages ?? []}
-                plan={run.plan}
-                runStatus={status}
-                needsYouIds={needsYouIds}
-                selectedId={selectedAgentId ?? undefined}
-                onSelect={selectAgent}
-                onOpenPlan={() => showTab('plan')}
-                onUseGraph={() => void saveCanvas((c) => ({ ...c, presentation: 'graph' })).catch(() => setArrival((a) => ({ text: 'Could not switch to Graph.', n: (a?.n ?? 0) + 1 })))}
-              />
-            ) : options.presentation === 'pocket-office' ? (
-              <OfficeScene mode="live" runId={runId} palette={options.scenePalette} controlRef={officeRef} agents={withOfficeDepartments([...agentLookup.values()].map((agent) => ({ ...officeAgentView(agent), parentId: agent.parentId, departmentContext: chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : undefined, context: [chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : 'Current session', agent.parentId ? `Reports to ${agentLookup.get(agent.parentId) ? agentLabel(agentLookup.get(agent.parentId)!) : 'lead'}` : 'Lead'].join(' · ') })))} messages={messages ?? []} selectedId={selectedAgentId ?? undefined} onSelect={selectAgent} />
-            ) : (
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={nodeTypes}
-              edgeTypes={CANVAS_EDGE_TYPES}
-              data-layout={options.layout}
-              className={toggledTo === 'canvas' ? 'motion-view' : undefined}
-              onNodesChange={onNodesChange}
-              onNodeClick={onNodeClick}
-              onNodeDoubleClick={onNodeDoubleClick}
-              onPaneClick={() => selectAgent(null)}
-              nodesConnectable={false}
-              elementsSelectable
-              fitView
-              fitViewOptions={{ padding: legacyFitPadding(radial ? 0.12 : 0.25), maxZoom: 1 }}
-              elevateEdgesOnSelect={false}
-              proOptions={{ hideAttribution: true }}
-              deleteKeyCode={null}
-              edgesFocusable={false}
-              minZoom={0.3}
-              onKeyDown={onCanvasKey}
-            >
-              <CanvasBackdrop rings={placed.rings} />
-              <CanvasMinimap ariaLabel="Run minimap" />
-            </ReactFlow>
-            )}
-          </FrameStage>
-          {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (
-            <FrameFloat float={drawerPlace}>
-              <PlanStrip plan={run.plan} onOpenPlan={() => showTab('plan')} />
-            </FrameFloat>
-          )}
-          <FrameTray label="Decisions" shortcutHint="Ctrl+. or Alt+D jumps to the first decision button" shortcutKeys="Control+Period Alt+D">
-          <RunHoldCard
-            runId={runId}
-            canContinue={canContinue}
-            sessionOpen={sessionOpen}
-            onAnswer={() => focusComposer()}
-            onShowPlan={() => showTab('plan')}
-            onSwitchModel={() => {
-              // A hidden dock holds the model switch: show it, then focus once it is drawn.
-              showDock(false)
-              requestAnimationFrame(() => requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>('[data-testid="live-settings-bar"] button')?.focus()))
-            }}
-          />
-
-          <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
-        </FrameTray>
-        </CanvasFrame>
-
-        <div className="live-composer-region">
-        {/* The region's children are [branch, bar]: a model switch in flight ends the session, which can swap the composer for
-            the ended notice, and the bar (with its picker) keeps one stable position after it, because moving it would cancel
-            the switch (e2e/model-switch.mjs). */}
-        {successor && newestRun && newestRun.id !== runId ? (
-          <div className="composer composer-ended" data-testid="composer-superseded">
-            <div className="composer-notice info">
-              This conversation continues in {displayRunName(newestRun)}.
+              )}
             </div>
-            <Button variant="secondary" size="sm" testId="go-to-latest" onClick={() => void openRun(newestRun.id).then(() => focusComposer())}>
-              Go to latest
-            </Button>
-          </div>
-        ) : virtualId && sendMode === 'new' ? (
-          <div className="composer composer-ended" data-testid="assistant-ended">
-            <p className="composer-ended-text">{virtualId === 'quick' ? 'This chat has ended.' : 'This session has ended.'}</p>
-            <Button
-              variant="secondary"
-              size="sm"
-              testId="assistant-new-session"
-              onClick={() => {
-                useAppStore.getState().openDraft()
+            <div
+              className="live-stage"
+              // tokens.css gives a terminal backdrop the dark app tokens in a light theme through this attribute.
+              data-canvas-thumb={options.pattern === 'terminal' ? 'terminal' : undefined}
+              onPointerDownCapture={(e) => {
+                // A drag or wheel on the minimap is the user's own move (N2).
+                if ((e.target as HTMLElement).closest?.('.react-flow__minimap')) markMoved()
               }}
             >
-              {newSessionLabel(virtualId)}
-            </Button>
+              {conversation ? (
+                <div className={`live-conversation-stage${toggledTo === 'conversation' ? ' motion-view' : ''}`} data-testid="run-conversation">
+                  <RunStageTabs
+                    runId={runId}
+                    agent={rootAgent}
+                    logs={run.logs ?? []}
+                    conversation={conversationFeed}
+                    thinking={{ checked: stageThinking, onChange: setStageThinking }}
+                    onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
+                  />
+                </div>
+              ) : focusAgentId ? (
+                <AgentFocus runId={runId} agentId={focusAgentId} onClose={closeAgentView} onSelect={(id) => { selectAgent(id); setFocusAgentId(id) }} />
+              ) : factoryOn ? (
+                <FactoryScene
+                  mode="live"
+                  runId={runId}
+                  controlRef={factoryRef}
+                  agents={factoryAgents}
+                  messages={messages ?? []}
+                  plan={run.plan}
+                  runStatus={status}
+                  needsYouIds={needsYouIds}
+                  selectedId={selectedAgentId ?? undefined}
+                  onSelect={selectAgent}
+                  onOpenPlan={() => showTab('plan')}
+                  onUseGraph={() => void saveCanvas((c) => ({ ...c, presentation: 'graph' })).catch(() => setArrival((a) => ({ text: 'Could not switch to Graph.', n: (a?.n ?? 0) + 1 })))}
+                />
+              ) : options.presentation === 'pocket-office' ? (
+                <OfficeScene mode="live" runId={runId} palette={options.scenePalette} controlRef={officeRef} agents={withOfficeDepartments([...agentLookup.values()].map((agent) => ({ ...officeAgentView(agent), parentId: agent.parentId, departmentContext: chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : undefined, context: [chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : 'Current session', agent.parentId ? `Reports to ${agentLookup.get(agent.parentId) ? agentLabel(agentLookup.get(agent.parentId)!) : 'lead'}` : 'Lead'].join(' · ') })))} messages={messages ?? []} selectedId={selectedAgentId ?? undefined} onSelect={selectAgent} />
+              ) : (
+                <ReactFlow
+                  nodes={nodes}
+                  edges={edges}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={CANVAS_EDGE_TYPES}
+                  data-layout={options.layout}
+                  className={toggledTo === 'canvas' ? 'motion-view' : undefined}
+                  onNodesChange={onNodesChange}
+                  onNodeClick={onNodeClick}
+                  onNodeDoubleClick={onNodeDoubleClick}
+                  onPaneClick={() => selectAgent(null)}
+                  onMoveStart={(e) => {
+                    // A pan or zoom the user made (a wheel, a pinch, a drag) carries its DOM event; a fit does not.
+                    if (e) markMoved()
+                  }}
+                  nodesConnectable={false}
+                  elementsSelectable
+                  fitView
+                  fitViewOptions={{ padding: legacyFitPadding(radial ? 0.12 : 0.25), maxZoom: 1 }}
+                  elevateEdgesOnSelect={false}
+                  proOptions={{ hideAttribution: true }}
+                  deleteKeyCode={null}
+                  edgesFocusable={false}
+                  minZoom={0.3}
+                  onKeyDown={onCanvasKey}
+                >
+                  <CanvasBackdrop rings={placed.rings} />
+                  <CanvasMinimap ariaLabel="Run minimap" />
+                </ReactFlow>
+              )}
+              <div className="live-stage-overlay">
+                <OutputPane runId={runId} projectId={project.id} />
+              </div>
+            </div>
+            {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (
+              <div className="live-planstrip" data-float={drawerPlace}>
+                <PlanStrip plan={run.plan} onOpenPlan={() => showTab('plan')} />
+              </div>
+            )}
           </div>
-        ) : (
-        <Composer
-          form="compact"
-          draftKey={chainIds[chainIds.length - 1]}
-          modeLabel={modeLabel}
-          primaryLabel={primaryLabel}
-          placeholder={placeholder}
-          focusToken={composerFocusToken}
-          autoFocus={continueIntent}
-          notices={
-            <>
-              {endedCopy?.notice && (
-                <div className="composer-notice cut" data-testid="composer-cut-notice">
-                  {endedCopy.notice}
-                </div>
-              )}
-              {sessionBlock && (
-                <div className="composer-notice" role="alert">
-                  {sessionBlock.message}
-                  <button type="button" className="link-btn" onClick={() => void openRun(sessionBlock.runId)}>
-                    Open that run
-                  </button>
-                </div>
-              )}
-            </>
-          }
-          onSubmit={async (text, images) => {
-            setSessionBlock(null)
-            // Without a side panel the stage tabs hide the conversation: a send brings it back so the reply is seen.
-            if (conversation) setSideTab('transcript')
-            if (sendMode === 'reply') await sendMessage(text, images)
-            else if (sendMode === 'continue') await continueRun(runId, text, images)
-            else if (!virtualId) await startRun(text, images ? { images } : undefined)
-          }}
-          onFail={(err) => {
-            const message = err instanceof Error ? err.message : ''
-            const liveId = sessionOpenRunId(message)
-            if (!liveId) return false
-            setSessionBlock({ message: message.replace(/^(Error invoking remote method '[^']*': )?(Error: )?/, ''), runId: liveId })
-            return true
-          }}
-        />
-        )}
-        {!successor && <div className="live-composer-bar" data-testid="live-settings-bar">{liveRow(!!virtualId && sendMode === 'new')}</div>}
-
+          <div className="live-below">
+            <RunHoldCard
+              runId={runId}
+              canContinue={canContinue}
+              sessionOpen={sessionOpen}
+              onAnswer={() => focusComposer()}
+              onShowPlan={() => showTab('plan')}
+              onSwitchModel={() => {
+                // A hidden panel holds the model switch: show it, then focus once it is drawn.
+                showDock(false)
+                requestAnimationFrame(() => requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>('[data-testid="live-settings-bar"] button')?.focus()))
+              }}
+            />
+            {openDecisionKeys.length > 0 && !decisionsVisible && (
+              <button type="button" className="live-needs-bar" data-testid="decisions-bar" onClick={() => focusDecision()}>
+                <span className="live-needs-dot motion-breathe" aria-hidden="true" />
+                <b>Needs you · {openDecisionKeys.length}</b>
+                <span className="live-needs-what">{decisionItems.find((d) => !isRecord(d.key))?.label}</span>
+                <span className="live-needs-go">Show</span>
+              </button>
+            )}
+          </div>
         </div>
         {sidePanel && (
-        <SidePanel label="run panel" testId="run-dock" autoCollapseBelow={DOCK_AUTO_HIDE_BELOW} persistKey="run" railless autoAsRail showRequest={dockShowRequest} hideFocus={focusDockButton} onStateChange={onDockState} revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival}>
-          <div className={`live-panel${usesScenePalette(options.presentation) && selectedAgent ? ' office-inspector' : ''}`} data-office-palette={options.scenePalette} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && selectedAgent) { if (usesScenePalette(options.presentation)) { event.preventDefault(); returnToOffice(selectedAgent.id) } else if (factoryOn) { event.preventDefault(); returnToFloor(selectedAgent.id) } } }}>
-            {usesScenePalette(options.presentation) && selectedAgent && <div className="office-inspector-action"><Button size="sm" testId="office-agent-back" onClick={() => returnToOffice(selectedAgent.id)}>Back to office</Button></div>}
-            {selectedAgent && !finishedGroup && !focusAgentId && <div className="agent-focus-open-row"><Button size="sm" testId="agent-focus-open" onClick={() => openAgentView(selectedAgent.id)}>Open agent view</Button></div>}
-            {factoryOn && selectedAgent && <div className="factory-inspector-action"><Button size="sm" testId="factory-agent-back" onClick={() => returnToFloor(selectedAgent.id)}>Back to floor</Button></div>}
-            <TranscriptPanel
-              runId={runId}
-              tagRunId={chainIds[chainIds.length - 1]}
-              agent={selectedAgent}
-              entries={selectedAgent && !rootSelected ? entries : []}
-              feed={rootSelected ? feed : undefined}
-              lead={loadEarlierRow}
-              logs={run.logs ?? []}
-              finished={finishedGroup}
-              fallback={{ agent: rootAgent, feed }}
-              details={dockState === 'open' ? runDetails('line') : undefined}
-            />
-            {usesScenePalette(options.presentation) && selectedAgent && (messages ?? []).some(message => message.from === selectedAgent.id || message.to === selectedAgent.id) && <section className="office-inspector-messages" tabIndex={0} aria-label="Office messages"><h3>Office messages</h3>{(messages ?? []).filter(message => message.from === selectedAgent.id || message.to === selectedAgent.id).map((message, i) => <p key={i}><strong>{agentLookup.get(message.from)?.name ?? message.from} to {message.to ? agentLookup.get(message.to)?.name ?? message.to : 'team'}</strong><br />{message.text}</p>)}</section>}
-          </div>
-        </SidePanel>
+          <LiveDock showRequest={dockShowRequest} hideFocus={focusDockButton} onStateChange={onDockState} revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival} onShowWithoutRoom={showConversationOnStage}>
+            {({ hide }) => (
+              <LiveRunContext.Provider value={liveContext}>
+                <div
+                  className="live-dock-inner"
+                  data-office-palette={sceneInspector ? options.scenePalette : undefined}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Escape' || event.defaultPrevented || !selectedAgent) return
+                    if (usesScenePalette(options.presentation)) {
+                      event.preventDefault()
+                      returnToOffice(selectedAgent.id)
+                    } else if (factoryOn) {
+                      event.preventDefault()
+                      returnToFloor(selectedAgent.id)
+                    }
+                  }}
+                >
+                  {(sceneInspector || !agentsTabShown) && selectedAgent && (
+                    <div className="live-inspector">
+                      <span className="live-inspector-name">{agentLabel(selectedAgent)}</span>
+                      {!agentsTabShown && !focusAgentId && (
+                        <Button size="sm" variant="link" testId="agent-focus-open" onClick={() => openAgentView(selectedAgent.id)}>
+                          Open agent view
+                        </Button>
+                      )}
+                      {usesScenePalette(options.presentation) && (
+                        <Button size="sm" testId="office-agent-back" onClick={() => returnToOffice(selectedAgent.id)}>
+                          Back to office
+                        </Button>
+                      )}
+                      {factoryOn && (
+                        <Button size="sm" testId="factory-agent-back" onClick={() => returnToFloor(selectedAgent.id)}>
+                          Back to floor
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {officeMessages.length > 0 && selectedAgent && (
+                    <section className="office-inspector-messages" tabIndex={0} aria-label="Office messages">
+                      <h3>Office messages</h3>
+                      {officeMessages.map((message, i) => (
+                        <p key={i}>
+                          <strong>
+                            {agentLookup.get(message.from)?.name ?? message.from} to {message.to ? (agentLookup.get(message.to)?.name ?? message.to) : 'team'}
+                          </strong>
+                          <br />
+                          {message.text}
+                        </p>
+                      ))}
+                    </section>
+                  )}
+                  <RunStageTabs
+                    variant="dock"
+                    runId={runId}
+                    agent={rootAgent}
+                    logs={run.logs ?? []}
+                    conversation={conversationFeed}
+                    thinking={{ checked: stageThinking, onChange: setStageThinking }}
+                    end={<IconButton icon={PanelRightClose} label="Hide run panel" size="sm" expanded testId="dock-hide" onClick={hide} />}
+                    onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
+                  />
+                </div>
+              </LiveRunContext.Provider>
+            )}
+          </LiveDock>
         )}
+        <div className="live-composer-region">
+          {/* The region's children are [branch, bar]: a model switch in flight ends the session, which can swap the box for
+              the superseded line, and the bar (with its picker) keeps one stable position after it, because moving it
+              would cancel the switch (e2e/model-switch.mjs). */}
+          {successor && newestRun && newestRun.id !== runId ? (
+            <div className="live-superseded" data-testid="composer-superseded">
+              <p className="live-superseded-text">This conversation continues in {displayRunName(newestRun)}.</p>
+              <Button variant="secondary" size="sm" testId="go-to-latest" onClick={() => void openRun(newestRun.id).then(() => focusComposer())}>
+                Go to latest
+              </Button>
+            </div>
+          ) : (
+            <Composer
+              form="compact"
+              draftKey={chainIds[chainIds.length - 1]}
+              modeLabel={modeLabel}
+              primaryLabel={primaryLabel}
+              placeholder={placeholder}
+              focusToken={composerFocusToken}
+              autoFocus={continueIntent}
+              notices={
+                <>
+                  {endedCopy?.notice && (
+                    <div className="composer-notice cut" data-testid="composer-cut-notice">
+                      {endedCopy.notice}
+                    </div>
+                  )}
+                  {sessionBlock && (
+                    <div className="composer-notice" role="alert">
+                      {sessionBlock.message}{' '}
+                      <Button variant="link" size="sm" onClick={() => void openRun(sessionBlock.runId)}>
+                        Open that run
+                      </Button>
+                    </div>
+                  )}
+                </>
+              }
+              onSubmit={async (text, images) => {
+                setSessionBlock(null)
+                // The conversation is the first tab in both layouts: a send brings it back so the reply is seen.
+                setSideTab('transcript')
+                if (sendMode === 'reply') await sendMessage(text, images)
+                else if (sendMode === 'continue') await continueRun(runId, text, images)
+                else await startRun(text, images ? { images } : undefined)
+              }}
+              onFail={(err) => {
+                const message = err instanceof Error ? err.message : ''
+                const liveId = sessionOpenRunId(message)
+                if (!liveId) return false
+                setSessionBlock({ message: message.replace(/^(Error invoking remote method '[^']*': )?(Error: )?/, ''), runId: liveId })
+                return true
+              }}
+            />
+          )}
+          {!successor && (
+            <div className="live-composer-bar" data-testid="live-settings-bar">
+              {liveRow}
+            </div>
+          )}
+        </div>
       </div>
     </div>
+    </FrameProvider>
   )
 }
 
-/** Zoom out, zoom in and Fit (zoom out and in only when `steps`; otherwise the View menu has them): in the toolbar so nothing sits on the canvas. */
-function CanvasZoom({ steps }: { steps: boolean }): ReactElement {
-  const { zoomIn, zoomOut, fitView } = useReactFlow()
+/**
+ * Zoom out, the zoom figure, zoom in and Fit (Live.md 3.4, N1): one group in the drawer. Zoom out and in show only when
+ * `steps` (otherwise the View menu has them). Every button is the user's own move (N2): the steps mark the view as moved,
+ * Fit fits and re-arms automatic fitting. Eased `--dur-base`, none under reduced motion (lib/zoomMotion.ts).
+ */
+function CanvasZoom({ steps, onMoved, onFit }: { steps: boolean; onMoved: () => void; onFit: () => void }): ReactElement {
+  const { zoomIn, zoomOut } = useReactFlow()
   const reduced = useReducedMotion()
-  const stageShown = (): boolean => (document.querySelector('.frame-stage')?.clientHeight ?? 1) >= 8
+  // The figure re-renders only when the rounded percent changes, not on every pan frame.
+  const percent = useViewportStore((s) => Math.round(s.transform[2] * 100))
   return (
-    <span className="canvas-tools">
-      <span className="zoom-group" role="group" aria-label="Canvas zoom">
-        {steps && <IconButton icon={ZoomOut} label="Zoom out" size="sm" onClick={() => zoomOutCanvas({ zoomOut }, reduced)} />}
-        {steps && <IconButton icon={ZoomIn} label="Zoom in" size="sm" onClick={() => zoomInCanvas({ zoomIn }, reduced)} />}
-        <IconButton icon={Maximize} label="Fit to view" size="sm" onClick={() => stageShown() && fitCanvas({ fitView }, reduced)} />
+    <span className="live-zoom" role="group" aria-label="Canvas zoom">
+      {steps && (
+        <IconButton
+          icon={Minus}
+          label="Zoom out"
+          size="sm"
+          onClick={() => {
+            onMoved()
+            zoomOutCanvas({ zoomOut }, reduced)
+          }}
+        />
+      )}
+      <span className="live-zoom-figure" data-testid="canvas-zoom-figure" aria-label={`Zoom ${percent} percent`}>
+        {percent}%
       </span>
+      {steps && (
+        <IconButton
+          icon={Plus}
+          label="Zoom in"
+          size="sm"
+          onClick={() => {
+            onMoved()
+            zoomInCanvas({ zoomIn }, reduced)
+          }}
+        />
+      )}
+      <Button variant="ghost" size="sm" ariaLabel="Fit to view" title="Fit to view (0)" onClick={onFit}>
+        Fit
+      </Button>
     </span>
   )
 }

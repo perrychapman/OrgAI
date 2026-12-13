@@ -101,10 +101,10 @@ try {
       await sleep(300)
 
       // View > Canvas > Show conversation (a 'focused' run action) switches the layout and back.
-      const layout = () => page.evaluate(() => document.querySelector('.run-body')?.getAttribute('data-layout') ?? '')
+      const layout = () => page.evaluate(() => document.querySelector('.live-split')?.getAttribute('data-layout') ?? '')
       const before = await layout()
       await menu('toggle-conversation')
-      await page.waitForFunction((b) => (document.querySelector('.run-body')?.getAttribute('data-layout') ?? '') !== b, before, { timeout: 3000 }).catch(() => {})
+      await page.waitForFunction((b) => (document.querySelector('.live-split')?.getAttribute('data-layout') ?? '') !== b, before, { timeout: 3000 }).catch(() => {})
       const after = await layout()
       check(!!before && after !== before, `View > Show conversation switches the run layout ${tag}`, `${before} -> ${after}`)
       await menu('toggle-conversation')

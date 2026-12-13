@@ -243,117 +243,6 @@ html[data-columns-moving] .side-panel-body {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* ---------- Run toolbar (32 px, inside the frame): metadata at the start, switch, zoom and legend at the end ---------- */
-
-.frame-toolbar.frame-toolbar-dense {
-  --toolbar-h: 32px;
-  flex-wrap: nowrap;
-  height: var(--toolbar-h);
-  padding: 0 var(--space-3);
-  gap: var(--space-3);
-  overflow: hidden;
-}
-.frame-toolbar-end {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-left: auto;
-}
-.run-meta {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-tertiary);
-}
-.run-meta-item {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-/* Working / ready counts: two quiet figures that appear only above zero. */
-.run-meta-staffing {
-  gap: var(--space-2);
-}
-button.run-meta-item {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-button.run-meta-item:hover {
-  color: var(--text-primary);
-  text-decoration: underline;
-}
-button.run-meta-item:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-/* "Scheduled: <name>": the text truncates; the item stays until the whole line hides, so it outlasts the cost. */
-.run-meta-scheduled {
-  max-width: 34ch;
-  min-width: 0;
-}
-.run-meta-scheduled > svg {
-  flex: none;
-}
-.run-meta-scheduled-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.run-meta-steps.blocked {
-  color: var(--warning-text);
-}
-.run-meta-steps.done {
-  color: var(--success-text);
-}
-.run-meta-unattended {
-  color: var(--text-secondary);
-}
-/* A narrow frame drops the least useful items first. */
-@container frame (max-width: 760px) {
-  .run-meta-started,
-  .run-meta-auto {
-    display: none;
-  }
-}
-@container frame (max-width: 420px) {
-  .run-meta-cost,
-  .run-meta-wall,
-  .run-meta-sessions,
-  .run-meta-agents,
-  .run-meta-staffing {
-    display: none;
-  }
-}
-@container frame (max-width: 420px) {
-  .run-meta-scheduled {
-    max-width: 20ch;
-  }
-}
-@container frame (max-width: 340px) {
-  .run-meta {
-    visibility: hidden;
-  }
-}
-.zoom-group {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0h);
-}
-
 /* Legend popover: the shape each state has on its node, plus the word (never colour alone). */
 .legend-list {
   list-style: none;
@@ -473,7 +362,7 @@ button.run-meta-item:focus-visible {
 
 /* ---------- Decision list in the tray (chips for every open decision) ---------- */
 
-.frame-tray .decision-stepper {
+:is(.frame-tray, .live-decisions) .decision-stepper {
   position: sticky;
   top: calc(-1 * var(--space-3));
   z-index: var(--z-sticky);
@@ -484,11 +373,11 @@ button.run-meta-item:focus-visible {
   /* Amber "N waiting on you" row, kept opaque because it is sticky over scrolling cards. */
   background: linear-gradient(var(--warning-soft), var(--warning-soft)), var(--surface-1);
 }
-.frame-tray .decision-stepper-title {
+:is(.frame-tray, .live-decisions) .decision-stepper-title {
   flex: none;
   margin-right: 0;
 }
-.frame-tray .decision-stepper .icon-btn {
+:is(.frame-tray, .live-decisions) .decision-stepper .icon-btn {
   min-width: var(--control-sm);
   min-height: var(--control-sm);
 }
@@ -580,142 +469,4 @@ button.run-meta-item:focus-visible {
   align-items: center;
   gap: var(--space-1);
   white-space: nowrap;
-}
-
-/* ---------- Conversation stage (single-agent runs): the transcript fills the stage, the composer sits under it ---------- */
-
-.conversation-stage {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--surface-0);
-}
-.conversation-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.conversation-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-4) var(--space-3);
-}
-/* One centered reading column, like the transcript's own 90ch cap. */
-.conversation-list > * {
-  width: 100%;
-  max-width: 90ch;
-  margin-inline: auto;
-  flex: none;
-}
-/* Earlier sessions (a plain container) and the newest session (the live log) lay out like one list. */
-.conversation-earlier,
-.conversation-newest {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.conversation-earlier {
-  margin-bottom: var(--space-3);
-}
-.conversation-jump {
-  flex: none;
-  display: flex;
-  justify-content: center;
-  padding: var(--space-1h) var(--space-3);
-  border-top: 1px solid var(--border-default);
-  background: var(--surface-1);
-}
-/* Any run in the conversation layout has no side panel (hasRunSidePanel is true only on the canvas): one column, and the
-   panel's tabs sit in a strip above the conversation (RunStageTabs). */
-.run-body[data-side-panel='none'] {
-  grid-template-columns: minmax(0, 1fr);
-}
-.run-stage-tabs {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.run-stage-tabs-bar {
-  flex: none;
-  padding: 0 var(--space-3);
-  background: var(--surface-1);
-  border-bottom: 1px solid var(--border-default);
-}
-/* The run details line (RunMeta) above the tabs, on the same 90ch column; the transcript's toolbar in this layout. */
-.run-stage-details {
-  display: block;
-  max-width: 90ch;
-  min-width: 0;
-  margin-inline: auto;
-  padding-top: var(--space-2);
-}
-.run-stage-details > .run-meta {
-  width: 100%;
-}
-/* The strip lines up with the 90ch reading column under it; "Show thinking" sits at its right end. */
-.run-stage-tabs-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  max-width: 90ch;
-  margin-inline: auto;
-}
-.run-stage-tabs-row > .tabs-list {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.run-stage-thinking {
-  flex: none;
-  font-size: var(--text-caption);
-  white-space: nowrap;
-}
-.run-stage-conversation {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.run-stage-conversation[hidden] {
-  display: none;
-}
-/* Plan, Usage, Outputs, Knowledge and Logs in the stage: the tab panel is the only scroller, its content in the same 90ch column. */
-.run-stage-panel {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-.run-stage-panel > * {
-  width: 100%;
-  max-width: 90ch;
-  margin-inline: auto;
-}
-/* In conversation mode the composer belongs to the stage column, even when the side panel is wide. */
-.run-body.run-body[data-layout='conversation'] > .canvas-frame {
-  grid-row: 1;
-  grid-column: 1;
-}
-.run-body.run-body[data-layout='conversation'] > .live-composer-region {
-  grid-row: 2;
-  grid-column: 1;
-  border-left: 0;
-  /* The card is as wide as the reading column it belongs to (90ch plus its own padding), not the whole window: in a 1600 px
-     window it was a 1340 px bar under a 600 px column. */
-  width: min(calc(100% - 2 * var(--space-3)), calc(90ch + var(--space-6)));
-  margin-inline: auto;
-}
-.run-body.run-body[data-layout='conversation'] > .live-composer-region > .composer > .composer-field {
-  max-width: 90ch;
-  margin-inline: auto;
-}
-/* The mode label wins over the keyboard hint: the hint shortens first. */
-.run-body.run-body[data-layout='conversation'] .composer-mode-label {
-  flex: none;
-  max-width: 100%;
 }

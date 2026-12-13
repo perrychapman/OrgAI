@@ -60,7 +60,7 @@ const setTheme = async (theme) => {
   }, theme)
   await sleep(500)
 }
-const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
 const cardLabel = () => page.evaluate((sel) => document.querySelector(sel)?.getAttribute('aria-label') ?? '', CARD)
 /** Wait for a permission card whose label differs from `prev` (or any card). Returns its label, '' on timeout. */
 const nextCard = async (prev = '', timeout = 15_000) => {
@@ -790,7 +790,7 @@ try {
   await endRun()
 
   // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the allow-once card itself ----
-  const RULES_CARD = 'section.frame-tray article.decision-card[data-kind="rules"]'
+  const RULES_CARD = '[data-testid=decisions] article.decision-card[data-kind="rules"]'
   const latestRun = async () => {
     const runs = await page.evaluate((id) => window.orgai.runs.list(id), project?.id)
     const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
@@ -932,7 +932,7 @@ try {
         return rg.getBoundingClientRect()
       }
       const t0 = textRect()
-      const foot = document.querySelector('section.frame-tray article.decision-card[data-kind="permission"] .decision-footer')?.getBoundingClientRect()
+      const foot = document.querySelector('[data-testid=decisions] article.decision-card[data-kind="permission"] .decision-footer')?.getBoundingClientRect()
       if (sc) {
         const sr = sc.getBoundingClientRect()
         sc.scrollTop += t0.top - sr.top - 8

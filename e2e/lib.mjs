@@ -684,8 +684,8 @@ export async function showFinishedAgents(page, show = true) {
       if (!there) {
         const shown = await page
           .evaluate(() => {
-            const p = document.querySelector('.run-body [data-testid=canvas-style-popover]')
-            const body = document.querySelector('.run-body')
+            const p = document.querySelector('.live-split [data-testid=canvas-style-popover]')
+            const body = document.querySelector(".live-split")
             return {
               panel: (p?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160),
               open: p?.matches(':popover-open') ?? null,
@@ -708,14 +708,14 @@ export async function showFinishedAgents(page, show = true) {
     }
   }, 15_000, 400)
   await page.keyboard.press('Escape')
-  await until(async () => (await page.locator('.run-body [data-testid=canvas-style-button]').getAttribute('aria-expanded')) !== 'true', 3000)
+  await until(async () => (await page.locator('.live-split [data-testid=canvas-style-button]').getAttribute('aria-expanded')) !== 'true', 3000)
   if (!done) {
     // What the page showed, so a failure on a runner is a diagnosis and not a bare timeout.
     const seen = await page
       .evaluate(() => ({
         stored: localStorage.getItem('orgai.collapseFinished'),
-        trigger: document.querySelector('.run-body [data-testid=canvas-style-button]')?.getAttribute('aria-expanded') ?? null,
-        switches: [...document.querySelectorAll('.run-body [role=switch]')].map((s) => `${s.getAttribute('aria-label')}=${s.getAttribute('aria-checked')}`),
+        trigger: document.querySelector('.live-split [data-testid=canvas-style-button]')?.getAttribute('aria-expanded') ?? null,
+        switches: [...document.querySelectorAll('.live-split [role=switch]')].map((s) => `${s.getAttribute('aria-label')}=${s.getAttribute('aria-checked')}`),
         agents: document.querySelectorAll('.react-flow__node .agent-node').length,
         groups: document.querySelectorAll('[data-testid=done-group]').length
       }))
@@ -739,10 +739,10 @@ export async function resetFinishedAgentsChoice(page) {
  * legend. Its trigger keeps the test id `canvas-style-button`, its panel `canvas-style-popover`. Idempotent; returns the panel.
  */
 export async function openViewMenu(page) {
-  const trigger = page.locator('.run-body [data-testid=canvas-style-button]')
+  const trigger = page.locator('.live-split [data-testid=canvas-style-button]')
   await trigger.waitFor({ state: 'visible', timeout: t(5000) })
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click()
-  const panel = page.locator('.run-body [data-testid=canvas-style-popover]')
+  const panel = page.locator('.live-split [data-testid=canvas-style-popover]')
   await panel.waitFor({ state: 'visible', timeout: t(5000) })
   // Visible is the platform popover; the rows are React's, mounted a task later (Popover: the toggle event sets `open`).
   await panel.locator(':scope > *').first().waitFor({ state: 'attached', timeout: t(5000) })

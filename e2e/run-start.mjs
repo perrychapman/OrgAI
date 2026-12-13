@@ -760,9 +760,13 @@ try {
     check(!!run, 'P Start creates a run with a planning choice')
     if (run) {
       check(run.planning === 'thorough', 'P (main) the run records planning=thorough', String(run.planning))
+      // P12: every RunMeta fact is a row of the context row's Run details popover.
+      await page.locator(T('run-meta')).waitFor({ timeout: t(15_000) }).catch(() => {})
+      await page.locator(T('run-details')).click().catch(() => {})
       await page.locator(T('run-meta-planning')).waitFor({ timeout: t(15_000) }).catch(() => {})
       check((await text(page, T('run-meta-planning'))) === 'Plan first', 'P (main) RunMeta shows the "Plan first" chip', await text(page, T('run-meta-planning')))
       await shot('planning-meta')
+      await page.keyboard.press('Escape')
       await waitStatus(run.id, ['idle', 'waiting', 'finished']).catch(() => {})
       await page.evaluate((id) => window.orgai.runs.stop(id), run.id).catch(() => {})
     }
@@ -1130,12 +1134,12 @@ try {
           const b = document.querySelector(sel)?.getBoundingClientRect()
           return b && { w: Math.round(b.width), h: Math.round(b.height), t: Math.round(b.top), b: Math.round(b.bottom) }
         }
-        const body = document.querySelector('.run-body')
+        const body = document.querySelector('.live-split')
         const visible = (sel) => { const el = document.querySelector(sel); return !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' }
         return {
           dock: body?.getAttribute('data-dock'),
           bodyW: body?.clientWidth,
-          frame: rect('.canvas-frame'),
+          frame: rect('.live-canvas'),
           composer: rect('.live-composer-region'),
           textarea: visible('.composer textarea'),
           row: visible('[data-testid=run-settings][data-surface=live]'),
@@ -1176,7 +1180,7 @@ try {
     check(h.dock === 'hidden' && !h.textarea && !h.row && h.button, '11 an explicit Hide hides the composer and the settings row and shows the Conversation button', JSON.stringify(h))
     check((await activeTestId(v)) === 'dock-show', '11 Hide moves focus to the Conversation button', await activeTestId(v))
     await v.reload()
-    await v.waitForSelector('.run-body', { timeout: t(20_000) })
+    await v.waitForSelector('.live-split', { timeout: t(20_000) })
     await sleep(800)
     h = await info(v)
     check(h.dock === 'hidden' && !h.textarea && h.button, '11 the hidden choice survives a reload', JSON.stringify(h))

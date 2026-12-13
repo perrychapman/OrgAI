@@ -66,8 +66,8 @@ async function checkSidebar(tag) {
 async function checkStageTabs(label, must) {
   const shape = await page.evaluate(() => ({
     thread: !!document.querySelector('[data-testid=chat-thread]'),
-    runBody: document.querySelectorAll('.run-body').length,
-    panels: document.querySelectorAll('aside.side-panel, aside[aria-label="run panel"]').length,
+    runBody: document.querySelectorAll('.live-split').length,
+    panels: document.querySelectorAll('aside.live-dock, aside[aria-label="run panel"]').length,
     canvas: document.querySelectorAll('.react-flow').length,
     strip: document.querySelectorAll('[data-testid=run-strip], .run-tablist').length,
     projectTabs: document.querySelectorAll('[data-testid=tab-live], [data-testid=tab-history]').length,
@@ -447,9 +447,9 @@ try {
       await sleep(500)
       await checkStageTabs(`Chat at 1024x640 ${theme}`, ['side-tab-usage', 'side-tab-logs'])
       const bar = await page.evaluate(() => {
-        const row = document.querySelector('.run-stage-tabs-row')?.getBoundingClientRect()
-        const box = document.querySelector('[data-testid=run-stage-show-thinking]')?.closest('.run-stage-thinking')?.getBoundingClientRect()
-        const bar = document.querySelector('.run-stage-tabs-bar')
+        const row = document.querySelector('.live-tabs-row')?.getBoundingClientRect()
+        const box = document.querySelector('[data-testid=run-stage-show-thinking]')?.closest('.live-tabs-tools')?.getBoundingClientRect()
+        const bar = document.querySelector('.live-tabs')
         return { fits: !!row && !!box && box.right <= row.right + 1 && box.left >= row.left, noScroll: !!bar && bar.scrollWidth <= bar.clientWidth + 1 }
       })
       check(bar.fits && bar.noScroll, `the strip with Show thinking does not overflow at 1024x640 (${theme})`, JSON.stringify(bar))
@@ -737,7 +737,7 @@ try {
     await sleep(800)
     await shot('default-team-chat')
     check(await visible('[data-testid=run-conversation]'), 'a default-team chat opens in place as the conversation')
-    check((await page.locator('.react-flow').count()) === 0 && (await page.locator('aside.side-panel').count()) === 0, 'a default-team chat has no canvas and no side panel on the Chat screen')
+    check((await page.locator('.react-flow').count()) === 0 && (await page.locator('aside.live-dock').count()) === 0, 'a default-team chat has no canvas and no side panel on the Chat screen')
     await endSession(page)
 
     // A team work run of a stored project: the panel exists only on the canvas; in "Show conversation" the stage strip
@@ -748,18 +748,19 @@ try {
     await page.locator('.new-run').waitFor({ timeout: t(10_000) })
     await page.locator('.composer textarea').fill('Say hello in one short sentence.')
     await page.locator('.composer .btn.primary').click()
-    await page.locator('.run-body').first().waitFor({ timeout: t(20_000) })
+    await page.locator('.live-split').first().waitFor({ timeout: t(20_000) })
     await sleep(800)
-    check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
-    check((await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
-    check((await page.locator('.run-body aside.side-panel [data-testid=side-tab-transcript]').count()) === 1 && (await page.locator('.run-body aside.side-panel [data-testid=side-tab-outputs]').count()) === 1, 'the canvas panel has Transcript and Outputs tabs')
+    check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
+    check((await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
+    check((await page.locator('.live-split aside.live-dock [data-testid=side-tab-transcript]').count()) === 1 && (await page.locator('.live-split aside.live-dock [data-testid=side-tab-outputs]').count()) === 1, 'the canvas panel has Transcript and Outputs tabs')
     await page.locator('[data-testid=run-layout-toggle]').click()
     await sleep(500)
     check(await visible('[data-testid=run-conversation]'), '"Show conversation" shows the conversation of a team work run')
     const workShape = await page.evaluate(() => ({
-      flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') ?? null,
-      panels: document.querySelectorAll('.run-body aside.side-panel, aside[aria-label="run panel"]').length,
-      rails: document.querySelectorAll('.run-body .side-rail').length,
+      // P12: the split carries data-dock (open / hidden / rail) only while a run panel exists.
+      flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none',
+      panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
+      rails: document.querySelectorAll('.live-split .live-dock-rail').length,
       handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
       tabs: [...document.querySelectorAll('[data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
     }))
@@ -779,8 +780,8 @@ try {
     await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').click()
     await page.locator('[data-testid=run-layout-toggle]').click()
     await sleep(500)
-    check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'back on the canvas the team work run has its panel again')
-    const backPanel = await page.evaluate(() => ({ rails: document.querySelectorAll('.run-body .side-rail').length, tabs: document.querySelectorAll('.run-body aside.side-panel [role=tab]').length }))
+    check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'back on the canvas the team work run has its panel again')
+    const backPanel = await page.evaluate(() => ({ rails: document.querySelectorAll('.live-split .live-dock-rail').length, tabs: document.querySelectorAll('.live-split aside.live-dock [role=tab]').length }))
     check(backPanel.rails === 0 && backPanel.tabs > 0, 'back on the canvas with an agent selected the panel is open, not the rail (1600x1000)', JSON.stringify(backPanel))
     await endSession(page)
 
@@ -797,8 +798,8 @@ try {
     const roleText = await pitem.locator('.skill-prop-roles').innerText().catch(() => '')
     check(/Who loads it:\s*\S/.test(roleText), 'the project skill proposal says who loads it', roleText)
     // A project-scope helper session stays in its project's run view (P12's), in the conversation layout with the stage strip.
-    const projectTabs = await page.evaluate(() => [...document.querySelectorAll('.run-body [data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid')))
-    check(projectTabs[0] === 'run-tab-conversation' && ['side-tab-usage', 'side-tab-logs'].every((t) => projectTabs.includes(t)) && (await page.locator('.run-body aside.side-panel').count()) === 0, 'the project Skill assistant shows its conversation with the stage strip in the project run view', JSON.stringify(projectTabs))
+    const projectTabs = await page.evaluate(() => [...document.querySelectorAll('.live-split [data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid')))
+    check(projectTabs[0] === 'run-tab-conversation' && ['side-tab-usage', 'side-tab-logs'].every((t) => projectTabs.includes(t)) && (await page.locator('.live-split aside.live-dock').count()) === 0, 'the project Skill assistant shows its conversation with the stage strip in the project run view', JSON.stringify(projectTabs))
     await endSession(page)
 
     // Skill assistant

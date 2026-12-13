@@ -45,7 +45,7 @@ try {
     await sleep(900)
     const m = await page.evaluate(() => {
       const bb = (el) => { const b = el?.getBoundingClientRect(); return b && { t: Math.round(b.top), b: Math.round(b.bottom) } }
-      const tray = document.querySelector('[data-testid=run-hold]').closest('.frame-tray')
+      const tray = document.querySelector('[data-testid=run-hold]').closest('.live-below')
       return { tray: bb(tray), card: bb(document.querySelector('[data-testid=run-hold]')), primary: bb(document.querySelector('[data-testid=run-hold] .run-hold-actions .btn.primary')), scrolls: tray.scrollHeight > tray.clientHeight + 1 }
     })
     check(!!m.primary && !!m.tray && m.primary.t >= m.tray.t && m.primary.b <= m.tray.b, `the primary action is inside the tray's visible box at rest (${w}x${h})`, JSON.stringify(m))
@@ -64,10 +64,10 @@ try {
   // ---- Conversation dock: the composer lives in the dock; hiding keeps everything mounted; the toolbar button shows it again.
   const geo = () => page.evaluate(() => {
     const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), b: Math.round(b.bottom) } }
-    return { panel: r('.run-body > .side-panel'), composer: r('.run-body > .live-composer-region'), hold: r('[data-testid=run-hold]'), stage: r('.frame-stage'), frame: r('.canvas-frame'), dock: document.querySelector('.run-body')?.getAttribute('data-dock') }
+    return { panel: r('.live-split > .live-dock'), composer: r('.live-split > .live-composer-region'), hold: r('[data-testid=run-hold]'), stage: r('.live-stage'), frame: r('.live-canvas'), dock: document.querySelector('.live-split')?.getAttribute('data-dock') }
   })
   const scrollEnd = () => page.evaluate(() => {
-    const tp = [...document.querySelectorAll('.run-body > .side-panel [role=tabpanel]')].find((e) => e.scrollHeight > e.clientHeight + 4 && e.offsetParent !== null) ?? document.querySelector('.run-body > .side-panel [role=tabpanel]')
+    const tp = [...document.querySelectorAll('.live-split > .live-dock .live-stream')].find((e) => e.scrollHeight > e.clientHeight + 4 && e.offsetParent !== null) ?? document.querySelector('.live-split > .live-dock .live-stream')
     return tp ? Math.round(tp.scrollHeight - tp.scrollTop - tp.clientHeight) : null
   })
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
@@ -84,24 +84,24 @@ try {
   // never hidden by the width alone. The composer, settings row and model switch stay under the canvas with the rail.
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [1024, 640])
   await sleep(800)
-  const wide = await page.evaluate(() => document.querySelector('.run-body')?.clientWidth ?? 0)
+  const wide = await page.evaluate(() => document.querySelector('.live-split')?.clientWidth ?? 0)
   if (await page.evaluate(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'rail')) await page.locator('[data-testid=sidebar-toggle], .brand-lockup-expand').first().click()
   await sleep(400)
   // Folding follows window resizes only (a sidebar toggle never folds an open dock): resize once, as the window would.
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [1025, 640])
-  await page.waitForFunction(() => document.querySelector('.run-body')?.getAttribute('data-dock') === 'rail', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('.live-split')?.getAttribute('data-dock') === 'rail', null, { timeout: 5000 }).catch(() => {})
   await sleep(300)
   const gn = await geo()
-  const narrowW = await page.evaluate(() => document.querySelector('.run-body')?.clientWidth ?? 0)
-  const stageBox = await page.evaluate(() => { const b = document.querySelector('.canvas-frame')?.getBoundingClientRect(); return b && { w: Math.round(b.width), h: Math.round(b.height) } })
+  const narrowW = await page.evaluate(() => document.querySelector('.live-split')?.clientWidth ?? 0)
+  const stageBox = await page.evaluate(() => { const b = document.querySelector('.live-canvas')?.getBoundingClientRect(); return b && { w: Math.round(b.width), h: Math.round(b.height) } })
   console.log(`narrow fallback: run view ${wide} -> ${narrowW} px wide, canvas frame ${stageBox?.w}x${stageBox?.h}, dock ${gn.dock}`)
   check(narrowW < 900 && gn.dock === 'rail', 'a run view under 900 px with no saved choice shows the rail layout, not a hidden dock', JSON.stringify({ narrowW, dock: gn.dock }))
   check((await page.evaluate(() => localStorage.getItem('orgai.sidePanel.run'))) === null, 'the width alone saved no choice')
   check((await page.locator('.composer textarea').isVisible()) && (await page.locator('[data-testid=live-settings-bar]').isVisible()) && (await page.locator('[data-testid=live-model-change]').first().isVisible()), 'the composer, settings row and model switch are on screen without a click')
   check(!!gn.composer && !!gn.hold && !!gn.frame && gn.hold.t >= gn.frame.t && gn.hold.l >= gn.frame.l - 1 && gn.hold.r <= gn.frame.r + 1 && gn.frame.b <= gn.composer.t + 1, 'the hold card sits inside the canvas frame and the composer does not cover it', JSON.stringify(gn))
   check(!!stageBox && stageBox.w >= 560 && stageBox.h >= 200, 'the canvas keeps a usable area', JSON.stringify(stageBox))
-  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.run-body').scrollWidth <= document.querySelector('.run-body').clientWidth + 1), 'no horizontal overflow in the narrow fallback')
-  check((await page.locator('[data-testid=dock-show]').isVisible()) && (await page.locator('.side-rail button').first().isVisible()), 'the rail and the toolbar Conversation button both reach the feed')
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('.live-split').scrollWidth <= document.querySelector('.live-split').clientWidth + 1), 'no horizontal overflow in the narrow fallback')
+  check((await page.locator('[data-testid=dock-show]').isVisible()) && (await page.locator('.live-dock-rail button').first().isVisible()), 'the rail and the toolbar Conversation button both reach the feed')
   await shot('dock-rail-1024')
   // Keyboard show from the fallback: the dock opens and focus goes to the composer; that is an explicit choice and is saved.
   await page.locator('[data-testid=dock-show]').focus()
@@ -111,10 +111,10 @@ try {
   // The saved choice is dropped again: the rail comes back at the next window resize and unfolds when the room returns.
   await page.evaluate(() => localStorage.removeItem('orgai.sidePanel.run'))
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [1026, 640])
-  await page.waitForFunction(() => document.querySelector('.run-body')?.getAttribute('data-dock') === 'rail', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('.live-split')?.getAttribute('data-dock') === 'rail', null, { timeout: 5000 }).catch(() => {})
   check((await geo()).dock === 'rail', 'with no saved choice a window resize folds the narrow run view to the rail again')
   await page.locator('[data-testid=sidebar-toggle], .brand-lockup-expand').first().click()
-  await page.waitForFunction(() => document.querySelector('.run-body')?.getAttribute('data-dock') === 'open', null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('.live-split')?.getAttribute('data-dock') === 'open', null, { timeout: 5000 }).catch(() => {})
   check((await geo()).dock === 'open', 'the rail unfolds to the dock when the sidebar collapses and the room returns')
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [1600, 1000])
   await sleep(600)
@@ -157,8 +157,8 @@ try {
   check((await geo()).dock === 'open', 'reduced motion: shown at once')
   await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'))
   await draft.fill('')
-  // Find an agent is drawn only once the run has more than a handful of agents (checked with a seven-agent run at the end).
-  check((await page.locator('[data-testid=find-agent]').count()) === 0, 'a one-agent run has no Find an agent button')
+  // P12 (Live.md 3.4): Find is in the drawer on the chart whatever the agent count (the board draws it always).
+  check((await page.locator('[data-testid=find-agent]').count()) === 1, 'the drawer offers Find on a one-agent run too')
 
   // ---- One-agent view.
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
@@ -280,7 +280,7 @@ try {
   await findBtn.click()
   await sleep(700)
   check((await geo()).dock === 'open', 'Find an agent shows a hidden dock')
-  check(await page.evaluate(() => document.querySelector('.side-panel [role=tab][aria-selected=true]')?.textContent?.includes('Agents') ?? false), 'Find an agent opens the Agents tab', await page.evaluate(() => document.querySelector('.side-panel [role=tab][aria-selected=true]')?.textContent ?? ''))
+  check(await page.evaluate(() => document.querySelector('.live-dock [role=tab][aria-selected=true]')?.textContent?.includes('Agents') ?? false), 'Find an agent opens the Agents tab', await page.evaluate(() => document.querySelector('.live-dock [role=tab][aria-selected=true]')?.textContent ?? ''))
   finish('run-hold')
 } finally {
   await cleanup(app, page, NAME)

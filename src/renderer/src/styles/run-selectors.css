@@ -44,10 +44,6 @@
   order: 0;
   margin-top: var(--space-1h);
 }
-.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .run-settings-notes {
-  max-width: 90ch;
-  margin-inline: auto;
-}
 /* A live refusal: its own line below the bar, the action beside the sentence. */
 .run-permission-note,
 .run-effort-note {
