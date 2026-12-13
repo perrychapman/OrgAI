@@ -1582,7 +1582,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
               </button>
               <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
-                {toolbar.scene !== 'none' && <CanvasThemeMenu compact={toolbar.scene === 'compact'} />}
+                {toolbar.scene !== 'none' && <CanvasThemeMenu compact={false} />}
                 <OutputPaneToggle runId={runId} projectId={project.id} />
                 {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} onMoved={markMoved} onFit={userFit} />}
                 {toolbar.find === 'inline' && (
@@ -1651,6 +1651,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </div>
             <div
               className="live-stage"
+              // tokens.css gives a terminal backdrop the dark app tokens in a light theme through this attribute.
+              data-canvas-thumb={options.pattern === 'terminal' ? 'terminal' : undefined}
               onPointerDownCapture={(e) => {
                 // A drag or wheel on the minimap is the user's own move (N2).
                 if ((e.target as HTMLElement).closest?.('.react-flow__minimap')) markMoved()

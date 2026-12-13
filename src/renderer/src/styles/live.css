@@ -596,18 +596,6 @@ html[data-resizing] .live-split {
 .live-stage-overlay > * {
   pointer-events: auto;
 }
-/* Light theme with the terminal pattern: the stage keeps the dark app tokens (tokens.css 7c names the old stage class). */
-:root[data-theme='light'][data-canvas-pattern='terminal'] .live-stage {
-  color-scheme: dark;
-  --surface-0: #0b0d12;
-  --surface-1: #12161f;
-  --surface-2: #181c27;
-  --surface-3: #20263a;
-  --border-subtle: #1d2332;
-  --border-default: #283045;
-  --border-strong: #39435b;
-}
-
 /* ---------- Under the canvas: the hold card and the "Needs you" line (N7) ---------- */
 .live-below {
   flex: none;
@@ -817,7 +805,7 @@ html[data-resizing] .live-split {
   text-overflow: ellipsis;
   white-space: nowrap;
   font: 600 13px/18px var(--font-sans);
-  color: var(--text-primary);
+  color: inherit;
 }
 .agent-node .node-model {
   min-width: 0;

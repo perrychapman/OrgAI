@@ -122,7 +122,7 @@ try {
   check((await page.locator('[data-testid=tab-team]').getAttribute('aria-selected')) === 'true', 'the Team tab is selected after create')
   check((await teamPanelTab(page, 'Role').count()) === 1 && (await teamPanelTab(page, 'Catalog').count()) === 1, 'the side panel has Role and Catalog tabs')
   check((await teamPanelTab(page, 'Catalog').getAttribute('aria-selected')) === 'true', 'Catalog is selected while no role is selected')
-  check((await page.locator('.editor [data-testid=decisions] [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
+  check((await page.locator('.editor .frame-tray [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
   check((await page.locator('.role-node [data-testid=role-node-caps]').count()) === 4, 'every role node shows its capability line')
   await page.locator('.react-flow__node').first().click()
   await sleep(300)
@@ -148,7 +148,7 @@ try {
 
   // The Team header: one row, no overlap, no hint sentence, the notice row reserves its 32 px and the stage never moves
   // (docs/design/team-tab-overhaul.md 1.1, 1.5 and 1.10). Both window sizes, both themes.
-  const frameSlots = ['[data-testid=canvas-drawer]', '.live-stage', '[data-testid=decisions]', '.frame-footer']
+  const frameSlots = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer']
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
@@ -160,13 +160,13 @@ try {
         const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
         const header = document.querySelector('.editor [data-testid=team-header]')
         const parts = header ? [...header.querySelectorAll('[data-testid=team-title], [data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
-        const primary = [...document.querySelectorAll('.editor [data-testid=canvas-drawer] .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
+        const primary = [...document.querySelectorAll('.editor .frame-toolbar .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
         return {
           header: header && box(header),
           parts,
           primary,
           slots: Object.fromEntries(slots.map((s) => [s, document.querySelectorAll(s).length])),
-          stage: box(document.querySelector('.live-stage')),
+          stage: box(document.querySelector('.frame-stage')),
           footer: box(document.querySelector('.frame-footer')),
           footerText: document.querySelector('.frame-footer')?.textContent ?? '',
           iw: window.innerWidth,
@@ -191,7 +191,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   {
     // Adding a role posts a notice with Undo: the stage's top and bottom edges are the same before, during and after.
-    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.live-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
+    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.frame-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
     await page.locator('[data-testid=team-hint-dismiss]').click().catch(() => {})
     await sleep(300)
     const still = await stageEdges()
@@ -644,7 +644,7 @@ try {
   await sleep(600)
   log('side panel handles:', await spHandle.count())
   if (await spHandle.count()) {
-    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0))
+    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0))
     const before = await panelW()
     await spHandle.focus()
     await page.keyboard.press('ArrowLeft')

@@ -313,7 +313,7 @@ try {
       const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c)
       return m ? (0.2126 * +m[1] + 0.7152 * +m[2] + 0.0722 * +m[3]) / 255 : -1
     }
-    const name = document.querySelector('.live-split .agent-node .name')
+    const name = document.querySelector('.live-split .agent-node :is(.node-name, .name)')
     const bar = document.querySelector('.live-split [data-testid=canvas-drawer]') ?? document.querySelector('.live-split .live-canvas')
     return { text: name ? getComputedStyle(name).color : '', bar: bar ? lum(getComputedStyle(bar).backgroundColor) : -1, barBg: bar ? getComputedStyle(bar).backgroundColor : '' }
   })
@@ -519,7 +519,7 @@ try {
   await sleep(600)
   check((await html('data-canvas-pattern')) === 'blueprint', 'an arrow in the popover applies Blueprint')
   check(await pop.isVisible(), 'the popover stays open after a pick')
-  const said = await page.locator('.live-split [data-testid=tray-announce]').innerText().catch(() => '')
+  const said = await page.locator('.live-panel [data-testid=tray-announce]').innerText().catch(() => '')
   check(/Canvas style: Blueprint\./.test(said), 'the pick is announced through the frame', said)
   await shot('live-style-popover')
   await page.keyboard.press('Escape')
@@ -564,7 +564,7 @@ try {
     check((await html('data-canvas-presentation')) === 'pocket-office', 'Enter on Pocket Office applies it')
     check((await themeTrigger.innerText()).trim() === 'Pocket Office' && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Pocket Office', 'the scene button now names Pocket Office')
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'canvas-theme-trigger'), 'a pick returns focus to the Theme button')
-    const themeSaid = await page.locator('.live-split [data-testid=tray-announce]').innerText().catch(() => '')
+    const themeSaid = await page.locator('.live-panel [data-testid=tray-announce]').innerText().catch(() => '')
     check(/Canvas theme: Pocket Office\./.test(themeSaid), 'the pick is announced through the frame', themeSaid)
     await themeTrigger.click()
     await menu.waitFor({ timeout: 5000 })
@@ -617,7 +617,7 @@ try {
     const m = await page.evaluate(() => {
       const path = (el) => el?.querySelector('path.react-flow__edge-path')
       const msg = path(document.querySelector('.live-split .react-flow__edge.msg-edge'))
-      const live = path(document.querySelector('.live-split .react-flow__edge.animated:not(.msg-edge)'))
+      const live = path(document.querySelector('.live-split .react-flow__edge.edge-live:not(.msg-edge)'))
       const svg = msg?.closest('svg')
       return {
         msgDash: msg ? getComputedStyle(msg).strokeDasharray : null,
@@ -640,7 +640,7 @@ try {
   await openProject(page, NAME)
   await setCanvas({ pattern: 'dots', tint: true, edges: 'curved', layout: 'top-down', nodeStyle: 'card', minimap: true })
   await openTeam(page)
-  const TEAM = '.editor .live-stage'
+  const TEAM = '.editor .frame-stage'
   await page.locator(`${TEAM} .react-flow__node`).first().waitFor({ timeout: 10_000 })
   await sleep(600)
   for (const pattern of ['grid', 'circuit', 'none']) {
@@ -648,7 +648,7 @@ try {
     const drawn = await page.locator(`${TEAM} [data-testid=canvas-backdrop]`).getAttribute('data-pattern').catch(() => null)
     check(drawn === pattern, `the Team editor follows the ${pattern} backdrop`, String(drawn))
   }
-  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.editor .live-stage')).backgroundColor)
+  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.editor .frame-stage')).backgroundColor)
   check(!/rgba\(0, 0, 0, 0\)/.test(teamBg), 'the Team stage paints a backdrop colour', teamBg)
   mm = await minimapCounts(TEAM)
   check(mm.nodes > 1 && mm.mini === mm.nodes, 'Team minimap draws one shape per role', JSON.stringify(mm))
