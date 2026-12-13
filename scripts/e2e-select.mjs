@@ -122,7 +122,7 @@ export const RULES = [
   { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
   { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
   { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
-  { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`, `${S}banners.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
+  { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
   { match: [`${S}onboarding.css`, `${C}dashboard/FirstLaunch.tsx`], scripts: ['dashboard', 'assistants', 'folder-trust', ...PROJECT_FORM], why: 'first launch, New project kinds and the folder review (ui-overhaul)' },
   { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement', 'context-menus'], why: 'project tile (client display, More menu)' },
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },
@@ -167,6 +167,7 @@ export const RULES = [
   { match: [`${C}AppMenuLayer.tsx`, `${C}KeyboardShortcutsDialog.tsx`, `${S}menu.css`, `${L}menu*.ts`, `${L}useAppMenu.ts`, 'src/main/appMenu.ts'], scripts: ['menu', 'self-help', 'updates'], why: 'application menu (Help > Check for Updates… routes through menuActions)' },
   { match: [`${C}updates/**`, `${L}updates.ts`, `${R}store/updatesStore.ts`, `${S}updates.css`], scripts: ['updates'], why: 'desktop updater UI (About > Updates, sidebar notice)' },
   // The primitives kit (docs/design/app-design-system, F2): every page draws with it; the full chain runs in CI for main.
+  { match: [`${S}shell.css`, `${C}layout/BrandLockup.tsx`], scripts: ['layout', 'menu', 'dashboard', 'context-menus'], why: 'app shell: frame, brand lockup, sidebar and top bar styles (F6)' },
   { match: [`${S}kit/**`, `${S}global.css`], scripts: ['layout', 'runs', 'context-menus', 'dashboard', 'proposals', 'permissions', 'motion'], why: 'primitives kit stylesheets (every page)' },
   { match: [`${S}motion.css`, `${L}motion.ts`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
 

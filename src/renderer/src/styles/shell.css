@@ -70,7 +70,157 @@ html,
   overflow: hidden;
 }
 
-/* ===== F6 REGION BRAND (brand lockup, moved from kit/frame.css) ===== */
+/* ---------- Brand lockup (BrandLockup.tsx; moved from kit/frame.css): mark, live-text wordmark, tags, collapse button ---------- */
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-md);
+  padding: 2px var(--space-2);
+  min-width: 0;
+}
+.brand-lockup-mark {
+  display: block;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+}
+:root[data-theme='light'] .brand-lockup-mark {
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] .brand-lockup-mark {
+    box-shadow: 0 0 0 1px var(--border-subtle);
+  }
+}
+/* The wordmark keeps its width; the tags (MOCK, Dev) are what gives way: they wrap onto two lines, then clip. */
+.brand-lockup-word {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.brand-lockup-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0h) var(--space-1);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-height: var(--control-md);
+  overflow: hidden;
+}
+.brand-lockup-trail {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  flex: none;
+}
+.brand-lockup.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+button.brand-lockup-expand {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0h);
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+button.brand-lockup-expand:hover {
+  background: var(--tile, var(--surface-2));
+  color: var(--text-primary);
+}
+button.brand-lockup-expand:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.brand-lockup span[role='img'] {
+  position: relative;
+  display: inline-grid;
+}
+/* Mock mode in the rail: the MOCK badge does not fit, so a dot on the mark carries it (tooltip on the button). */
+.brand-lockup-dot {
+  position: absolute;
+  top: var(--space-0h);
+  left: calc(var(--space-1) + 18px);
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--surface-1);
+}
+/* Dev build: the full sidebar shows an info Badge; the rail shows a 14 px "D" pip on the mark's lower corner. */
+.brand-lockup-devtag {
+  display: inline-flex;
+  flex: none;
+}
+.brand-lockup-pip {
+  position: absolute;
+  bottom: var(--space-0h);
+  left: calc(var(--space-1) + 16px);
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  /* An accent / on-accent pair: readable in both themes. */
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: calc(var(--text-caption) * 0.75);
+  line-height: 1;
+  font-weight: var(--weight-semibold);
+  box-shadow: 0 0 0 2px var(--surface-1);
+}
+
+/* ---------- App-wide banners (AppBanners.tsx; banners.css folded in): offline, sign in, update ready. In flow, never over content. ---------- */
+.app-banners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-6) 0;
+}
+/* Nothing to say: no wrapper padding either. */
+.app-banners:empty {
+  display: none;
+}
+/* One line where it fits: words left, the action right (the same shape as the navigate banner). */
+.app-banners .banner {
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+}
+.app-banners .banner-main {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.app-banners .banner-title {
+  flex: none;
+}
+.app-banners .banner-body {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.app-banners .banner-actions {
+  margin: 0 0 0 auto;
+}
+@media (max-width: 760px) {
+  .app-banners {
+    padding: var(--space-2) 14px 0;
+  }
+}
+
 
 /* ===== F6 REGION B1 (sidebar, owned by the sidebar engineer) ===== */
 /* The sidebar is a glass panel over the ambient ground: --glass fill, --glass-blur, a --glass-line edge. */
