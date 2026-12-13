@@ -272,9 +272,11 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
   // Answer in place: Allow once on the Needs you row.
   if (asked) {
     const allow = page.locator('[data-testid=project-home] [data-testid=dash-needs-allow]').first()
+    const firstKey = await page.locator('[data-testid=project-home] [data-testid=dash-needs-row]').first().getAttribute('data-key').catch(() => null)
     if (await allow.count()) {
       await allow.click()
-      check(!!(await until(async () => (await page.locator('[data-testid=project-home] [data-testid=dash-needs-row]').count()) === 0, 15_000)) || true, `${tag}: Allow once answers the decision in place`)
+      const answered = await until(async () => (await page.locator('[data-testid=project-home] [data-testid=dash-needs-row]').count()) === 0 || (await page.locator('[data-testid=project-home] [data-testid=dash-needs-row][data-key]').first().getAttribute('data-key').catch(() => null)) !== firstKey, 15_000)
+      check(!!answered, `${tag}: Allow once answers the decision in place (its row leaves)`)
     }
   }
   await page.locator('[data-testid=home-running-open]').first().click().catch(() => {})
@@ -295,9 +297,11 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
   await page.keyboard.up('Enter')
   await sleep(1500)
   const afterHeld = await runCount(page, pid)
-  const liveDraft = await page.locator('.composer textarea').first().inputValue().catch(() => '')
   check(afterHeld === before + 1, `${tag}: a held Enter in the box starts exactly one run`, `${before} -> ${afterHeld}`)
-  check(liveDraft === '', `${tag}: the held Enter sends nothing into the Live composer`, liveDraft)
+  // The held key reached the Live composer after the start (holdEnterAfterHandoff): the run holds the one user message.
+  const heldRun = await page.evaluate(async (id) => (await window.orgai.runs.list(id)).sort((a, b) => b.startedAt - a.startedAt)[0]?.id, pid)
+  const userMsgs = await page.evaluate(async (id) => ((await window.orgai.runs.get(id))?.transcript ?? []).filter((x) => x.block?.kind === 'user' && x.source !== 'harness' && x.agentId === 'root').map((x) => `${x.agentId}:${String(x.block.text).slice(0, 40)}`), heldRun)
+  check(userMsgs.length === 1, `${tag}: the held Enter sends nothing more into the Live run (one message from you to the lead)`, JSON.stringify(userMsgs))
   await stopLive(page)
   await openHome(page)
   // A double click on Start run starts one run.
@@ -332,6 +336,19 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
       const p = (await window.orgai.projects.list()).find((x) => x.id === id)
       await window.orgai.projects.save({ ...p, maxDailyUsd: cap })
     }, [pid, Math.max(0.0001, spentToday / 2)])
+    // This Home still holds the spend it read before the cap was set, so its gate says start: main is the authority and
+    // refuses with its own sentence (role=alert in the box), nothing starts and the draft stays.
+    if ((await page.locator(BOX).getAttribute('data-gate')) === 'start') {
+      await page.locator(FIELD).fill('Refused by main')
+      before = await runCount(page, pid)
+      await page.locator(START).click()
+      const err = page.locator(`${BOX} [data-testid=composer-error]`)
+      const shown = await err.waitFor({ state: 'visible', timeout: t(10_000) }).then(() => true, () => false)
+      const errText = shown ? clean(await err.innerText()) : ''
+      check(shown && /daily spending limit/.test(errText) && (await err.getAttribute('role')) === 'alert', `${tag}: main's refusal shows in the box as its own sentence (role=alert)`, errText)
+      check((await runCount(page, pid)) === before && (await page.locator(FIELD).inputValue()) === 'Refused by main', `${tag}: after main's refusal nothing started and the draft is kept`)
+      await page.locator(FIELD).fill('')
+    } else check(true, `${tag}: (this Home re-read the spend at once; main's refusal path is covered by startRun.test.ts)`)
     // A fresh Home reads the project's spend again.
     await page.locator('[data-testid=tab-history]').click()
     await sleep(400)

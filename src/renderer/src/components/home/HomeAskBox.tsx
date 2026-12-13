@@ -17,7 +17,7 @@ import { permissionTitle } from '../../lib/permissionWords'
 import { hasFolderTrustField } from '../../lib/folderTrust'
 import { modKeyLabel, currentPlatform } from '../../lib/platform'
 import { capReachedText, hasSpendCap, leadModelChip, runLimitChip, startGate, type StartGate } from './homeModel'
-import { openNewRunWith, startRunWithDefaults } from './startRun'
+import { StartRefused, openNewRunWith, startRunWithDefaults } from './startRun'
 import { useProjectDecisionCount } from './useHomeArrival'
 
 /** What the box says Start run does (its description), and what it says when Start run opens New run instead. */
@@ -100,11 +100,13 @@ export function HomeAskBox({
     // Ask runs one assistant on the project's connection and never bridges, so roles' connections do not apply.
     startRefusal: virtual || ask ? null : projectStartRefusal(project, connections, catalog ?? []),
     capText: capReachedText(spend),
-    spendUnknownWithCap: !spend && hasSpendCap(project),
+    spendUnknownWithCap: spend === null && hasSpendCap(project),
+    spendLoadingWithCap: spend === undefined && hasSpendCap(project),
     openDecisions: decisions,
     folderUntrusted: hasFolderTrustField(project) && project.folderConfigTrust?.state === 'untrusted'
   })
-  const startsNow = gate.kind === 'start'
+  // 'wait' keeps Start run (it is about to be allowed) but refuses a press until the spend is read.
+  const startsNow = gate.kind === 'start' || gate.kind === 'wait'
   const mod = modKeyLabel(currentPlatform())
   const mode = ask ? 'ask' : 'team'
 
@@ -113,6 +115,7 @@ export function HomeAskBox({
       openNewRunWith(project.id, '', mode)
       return
     }
+    if (gate.kind === 'wait') throw new StartRefused(gate.text)
     // Synchronous up to the start call: the to-do link of the draft is taken before anything awaits (linkedStart).
     setBusy(true)
     try {

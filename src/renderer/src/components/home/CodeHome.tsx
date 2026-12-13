@@ -248,7 +248,7 @@ export default function CodeHome({ project }: { project: Project }): ReactElemen
           )}
           <TeamCard project={project} span={merged.length > 0 ? 4 : 12} arrive={a(3)} linkLabel="Edit" linkTestId="home-team-edit" testId="home-team" permissionNote={permissionWords(project.permissionMode)} />
 
-          {todos && <TodosCard items={todos} span={mySchedules.length > 0 ? 6 : 12} arrive={a(4)} />}
+          {todos && <TodosCard onAnnounce={say} items={todos} span={mySchedules.length > 0 ? 6 : 12} arrive={a(4)} />}
           {mySchedules.length > 0 && (
             <HomeCard
               title="Scheduled"

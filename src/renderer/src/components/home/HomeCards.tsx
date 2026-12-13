@@ -11,7 +11,7 @@ import { cardClass } from '../ui/Card'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { HomeCard, arriveProps } from '../dashboard/DashboardContext'
 import { PAGE_HEADING } from '../dashboard/AttentionSection'
-import { setTodoDone } from '../dashboard/TodosSection'
+import { focusAfterDone, setTodoDone } from '../dashboard/TodosSection'
 import { elapsedShort } from '../dashboard/RightNowBand'
 import { startSessionFromTodo } from '../../lib/todoStart'
 import { cleanIpcError } from '../../lib/ipcError'
@@ -220,7 +220,7 @@ export function TeamCard({ project, span, arrive, linkLabel, linkTestId, testId,
  * title, who added it and Start. Start opens New run with the to-do's text and asks before replacing unsent text; it
  * never starts a run by itself. "All to-dos" opens the To-dos tab.
  */
-export function TodosCard({ items, span, arrive }: { items: readonly TodoItem[]; span: SectionSpan; arrive?: number }): ReactElement | null {
+export function TodosCard({ items, span, arrive, onAnnounce }: { items: readonly TodoItem[]; span: SectionSpan; arrive?: number; onAnnounce?: (text: string) => void }): ReactElement | null {
   const setView = useAppStore((s) => s.setView)
   const { confirm, dialog } = useConfirm()
   const [error, setError] = useState<string | null>(null)
@@ -235,12 +235,14 @@ export function TodosCard({ items, span, arrive }: { items: readonly TodoItem[];
       setError(cleanIpcError(e, 'The session could not be prepared.'))
     }
   }
-  const done = async (item: TodoItem): Promise<void> => {
+  const done = async (item: TodoItem, index: number): Promise<void> => {
     if (saving) return
     setSaving(item.id)
     setError(null)
     try {
       await setTodoDone(item, true)
+      onAnnounce?.(`Done: ${item.title.slice(0, 80)}.`)
+      focusAfterDone('[data-testid=home-todos]', 'home-todo-done', index, 'home-h-todos')
     } catch (e) {
       setError(cleanIpcError(e, 'The to-do could not be saved.'))
     } finally {
@@ -264,9 +266,10 @@ export function TodosCard({ items, span, arrive }: { items: readonly TodoItem[];
       }
     >
       <ul className="ui-list hp-rows" aria-label="Open to-dos">
-        {todo.rows.map((r) => (
+        {todo.rows.map((r, i) => (
           <li key={r.id} className="ui-row hp-li-row" data-testid="home-todo">
-            <input type="checkbox" className="hp-check" checked={false} disabled={saving === r.id} aria-label={`Done: ${r.title}`} data-testid="home-todo-done" onChange={() => void done(r.item)} />
+            {/* aria-disabled while saving, not disabled: the focused box keeps focus until its row goes. */}
+            <input type="checkbox" className="hp-check" checked={false} aria-disabled={saving === r.id || undefined} aria-label={`Done: ${r.title}`} data-testid="home-todo-done" onChange={() => void done(r.item, i)} />
             <span className="ui-row-main">
               <span className="ui-row-title" title={r.title}>
                 {r.title}

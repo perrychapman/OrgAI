@@ -49,7 +49,8 @@ export function HomeHero(): ReactElement {
 
   const start = async (text: string, images: ImageAttachment[] | undefined): Promise<void> => {
     const task = text.trim()
-    if (!task) return
+    // Images alone are not a task: refuse, so the Composer puts the draft (and its images) back.
+    if (!task) throw new Error('Describe the task first. The images stay in the box.')
     const st = useAppStore.getState()
     if (chat) {
       if (images && images.length > 0) throw new Error(CHAT_TEXT_ONLY)

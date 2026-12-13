@@ -10,7 +10,7 @@ import { buttonClass } from '../ui/Button'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { MoreLink } from './AttentionSection'
 import { listCap } from './dashCaps'
-import { DashSection, useDashboard } from './DashboardContext'
+import { DashSection, sectionHeadingId, useDashboard } from './DashboardContext'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 import { afterFirstPaint } from './projectQueue'
 
@@ -63,6 +63,17 @@ export async function setTodoDone(item: TodoItem, done: boolean): Promise<TodoIt
   return saved
 }
 
+/** After a to-do row leaves: focus the checkbox now at its place, else the card heading (never the page body). */
+export function focusAfterDone(listSelector: string, checkboxTestId: string, index: number, headingId: string): void {
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      const boxes = [...document.querySelectorAll<HTMLElement>(`${listSelector} [data-testid=${checkboxTestId}]`)]
+      const target = boxes[Math.min(index, boxes.length - 1)] ?? document.getElementById(headingId)
+      target?.focus({ preventScroll: true })
+    })
+  )
+}
+
 /** The meta line of a to-do row: the list it is on, and who added it when an assistant did. */
 export function todoMeta(row: Pick<TodoRow, 'list' | 'agentAdded'>): string {
   return row.agentAdded ? `${row.list} · Added by an assistant` : row.list
@@ -93,12 +104,13 @@ export function TodosSection(): ReactElement | null {
       focusLaterUnlessMoved(() => rootRef.current?.querySelector<HTMLElement>(`[data-testid="dash-today-todo"][data-id="${CSS.escape(row.item.id)}"] [data-testid="dash-today-start"]`))
     }
   }
-  const done = async (row: TodoRow): Promise<void> => {
+  const done = async (row: TodoRow, index: number): Promise<void> => {
     if (saving) return
     setSaving(row.item.id)
     try {
       await setTodoDone(row.item, true)
       announce(`Done: ${row.item.title.slice(0, 80)}.`)
+      focusAfterDone('[data-testid=dash-todos]', 'dash-today-done', index, sectionHeadingId('todos'))
     } catch (err) {
       announce(cleanIpcError(err, 'The to-do could not be saved.'))
     } finally {
@@ -117,16 +129,16 @@ export function TodosSection(): ReactElement | null {
         sectionRef={rootRef}
       >
         <ul className="ui-list hp-rows" data-testid="dash-today-todos">
-          {shown.map((r) => (
+          {shown.map((r, i) => (
             <li key={r.item.id} className="ui-row hp-li-row" data-testid="dash-today-todo" data-id={r.item.id}>
               <input
                 type="checkbox"
                 className="hp-check"
                 checked={false}
-                disabled={saving === r.item.id}
+                aria-disabled={saving === r.item.id || undefined}
                 aria-label={`Done: ${r.item.title}`}
                 data-testid="dash-today-done"
-                onChange={() => void done(r)}
+                onChange={() => void done(r, i)}
               />
               <span className="ui-row-main">
                 <span className="ui-row-title" title={r.item.title}>

@@ -54,6 +54,8 @@ export default function EngagementHome({ project }: { project: Project }): React
   const liveKey = useLiveKey(project.id)
   const spend = useProjectSpend(project.id, liveKey)
   const history = useProjectHistory(project.id)
+  // The saved history is in (until then, or if it never loads, figures are a dash and never read as zero or nothing spent).
+  const historyReady = useAppStore((s) => s.historyByProject[project.id] !== undefined)
   const { document, items } = useEngagementData(project.id)
   const mcp = useProjectMcp(project)
   const { arriving, still } = useHomeArrival('engagement', project.id, history)
@@ -95,7 +97,7 @@ export default function EngagementHome({ project }: { project: Project }): React
   const knowledgeDates = useMemo(() => (items ?? []).filter((i) => !itemRetired(i)).map(itemCreatedAt), [items])
   const editDescription = (): void => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.engagementPlan)
   // First use: nothing running, nothing finished, no files. The first steps then take the work cards' place.
-  const firstUse = decisions === 0 && recent.length === 0 && files.length === 0
+  const firstUse = historyReady && decisions === 0 && recent.length === 0 && files.length === 0
   const focusStart = (): void => globalThis.document.querySelector<HTMLTextAreaElement>('[data-testid=eng-start-text]')?.focus()
 
   const outcomeLabel = (marks: OutcomeStripProps['marks']): string => `${outcomeCounts(marks)}, oldest first`
@@ -202,7 +204,7 @@ export default function EngagementHome({ project }: { project: Project }): React
               value: work.length > 0 ? spent.text : 'Nothing spent',
               valueNumber: work.length > 0 ? spent.value : null,
               format: (n) => costFrameText(n, { lowerBound: spent.lowerBound }),
-              state: work.length === 0 ? 'known' : spent.kind === 'unknown' ? 'unknown' : spent.lowerBound ? 'lower-bound' : 'known',
+              state: !historyReady ? 'loading' : work.length === 0 ? 'known' : spent.kind === 'unknown' ? 'unknown' : spent.lowerBound ? 'lower-bound' : 'known',
               title: spent.title,
               arriving,
               still
@@ -212,8 +214,8 @@ export default function EngagementHome({ project }: { project: Project }): React
           <StatCard
             testId="eng-runs"
             arrive={a(2)}
-            tile={{ label: 'Runs', value: String(work.length), valueNumber: work.length, format: (n) => String(Math.round(n)), arriving, still }}
-            line={runMarks.length > 0 ? outcomeCounts(runMarks) : 'No runs yet'}
+            tile={{ label: 'Runs', value: String(work.length), valueNumber: work.length, format: (n) => String(Math.round(n)), arriving, still, state: historyReady ? 'known' : 'loading' }}
+            line={!historyReady ? undefined : runMarks.length > 0 ? outcomeCounts(runMarks) : 'No runs yet'}
             picture={runMarks.length > 0 ? <OutcomeStrip marks={runMarks} label={outcomeLabel(runMarks)} testId="eng-runs-marks" /> : undefined}
           />
           {items !== undefined && items !== null && (

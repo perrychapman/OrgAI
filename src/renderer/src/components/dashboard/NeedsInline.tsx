@@ -192,6 +192,8 @@ export function NeedsRow({
 
   const place = runName ? `${projectName}, ${oneLine(showHidden(runName), 120)}` : projectName
   const mainName = openRowName(item.kind, place, model.askText)
+  // A row with no answer here draws "Answer" (a question) or "Review" at its end: its name starts with that word (WCAG 2.5.3).
+  const noneWord = item.kind === 'question' ? 'Answer' : 'Review'
 
   const send = async (id: string, act: () => Promise<void>, done: string): Promise<void> => {
     if (inFlight.current || sent) return
@@ -235,7 +237,7 @@ export function NeedsRow({
     >
       {/* The row opens the decision where it was asked; a decision with no answer here reads "Answer" (questions) or
           "Review" at its end, drawn inside this one button so the row is one Tab stop. */}
-      <button type="button" className="hp-row-btn" data-row-main="" data-testid={openTestId} aria-label={mainName} onClick={onOpen}>
+      <button type="button" className="hp-row-btn" data-row-main="" data-testid={openTestId} aria-label={model.mode === 'none' ? `${noneWord}: ${place}, ${model.askText}` : mainName} onClick={onOpen}>
         <span className="ui-row-main">
           <span className="hp-needs-ask">{model.ask}</span>
           <span className="ui-row-meta hp-needs-place" title={placeLine}>
@@ -256,7 +258,7 @@ export function NeedsRow({
         </span>
         {model.mode === 'none' && (
           <span className={`${buttonClass('secondary', 'sm')} hp-btn-look`} aria-hidden="true">
-            {item.kind === 'question' ? 'Answer' : 'Review'}
+            {noneWord}
           </span>
         )}
       </button>

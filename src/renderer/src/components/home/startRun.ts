@@ -59,7 +59,8 @@ export class StartRefused extends Error {}
  *   is dropped. After a start `holdEnterAfterHandoff()` keeps a held Enter from sending into the Live composer.
  * - A to-do whose text was put in the draft is linked to the run it started (`linkedStart`, as New run does).
  *
- * Resolves with the new run's id, or undefined when the start was dropped as a repeat.
+ * Resolves with the new run's id (undefined when the store shows no new run). A repeat while one start is in flight is
+ * refused with StartRefused.
  */
 export async function startRunWithDefaults(
   projectId: string,
@@ -76,7 +77,8 @@ export async function startRunWithDefaults(
   // `startRun` starts for the selected project: refuse rather than start somewhere else.
   if (st.selectedProjectId !== projectId) throw new StartRefused('Open this project first, then start the run.')
   if (setupPending(project)) throw new StartRefused('Setup is not finished. Use Configure run to start without setup.')
-  if (starting.has(projectId)) return undefined
+  // A second start while one is in flight (a remounted box, a racing key): refuse, so the caller keeps its draft.
+  if (starting.has(projectId)) throw new StartRefused('A run is already starting for this project.')
   starting.add(projectId)
   const start: StartRunCall = opts.start ?? ((p, o) => useAppStore.getState().startRun(p, o))
   let runId: string | undefined

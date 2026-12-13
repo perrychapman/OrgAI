@@ -61,6 +61,10 @@ describe('startGate (Project.md 5.1)', () => {
     expect(g).toMatchObject({ kind: 'configure', reason: 'cap', text: expect.stringContaining('monthly spending limit of $150.00') })
     expect(startGate({ ...open, startRefusal: 'This project cannot start: some roles use models this connection does not serve.' })).toMatchObject({ text: expect.stringContaining('some roles use models') })
   })
+  it('while the spend is still read under a cap, Start run waits (no banner, a press is refused)', () => {
+    expect(startGate({ ...open, spendLoadingWithCap: true })).toEqual({ kind: 'wait', text: expect.stringContaining('Checking') })
+    expect(startGate({ ...open, spendLoadingWithCap: true, openDecisions: 1 })).toMatchObject({ kind: 'configure', reason: 'decision' })
+  })
   it('setup pending wins over a cap (New run is where setup lives)', () => {
     expect(startGate({ ...open, setupPending: true, capText: 'x' })).toMatchObject({ reason: 'setup' })
   })

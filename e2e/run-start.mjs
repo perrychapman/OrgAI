@@ -1254,6 +1254,85 @@ try {
     check(!(await page.evaluate(async (id) => (await window.orgai.runs.listLive()).some((r) => r.resumedFrom === id), run.id)), '12 no continuation was started')
     await ended.screenshot({ path: 'e2e/shots/run-start-live-effort-ended.png' })
   })
+
+  // ---------- H. Start run on the project home starts at once (app redesign Project.md 5.1, SPEC.md section 9) ----------
+  // The owner's one exception to "an action that spends opens New run": the project home's Start run starts with the
+  // project's defaults. It starts once per press, a held key and a double click start one run at most, an open decision
+  // opens New run instead (nothing starts), and Configure run always opens New run. The cap and the other reasons are
+  // checked in e2e/home-checks.mjs (per-project, engagement) and the unit tests.
+  await section('home-start', async () => {
+    const BOX = '[data-testid=home-new-run]'
+    const FIELD = '[data-testid=home-new-run-text]'
+    const START = '[data-testid=home-start-run]'
+    const stopAll = async () => {
+      await page.evaluate(async () => {
+        for (const r of await window.orgai.runs.listLive()) await window.orgai.runs.stop(r.id)
+      })
+      await sleep(800)
+    }
+    const home = async () => {
+      await projectTab(page, 'Home').click()
+      await page.locator(BOX).waitFor({ timeout: t(10_000) })
+    }
+    const gate = (want) => until(async () => (await page.locator(BOX).getAttribute('data-gate')) === want, 15_000, 150)
+    await stopAll()
+    await home()
+    check(!!(await gate('start')), 'H with nothing open the project home Start run starts at once', String(await page.locator(BOX).getAttribute('data-reason')))
+    // One click: one run, Live opens.
+    let before = (await runsOf()).length
+    await page.locator(FIELD).fill('H one click')
+    await page.locator(START).click()
+    check(!!(await until(async () => (await runsOf()).length === before + 1, 10_000)), 'H a click on Start run starts one run')
+    check(!!(await until(async () => (await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true', 10_000)), 'H Start run opens Live')
+    await sleep(800)
+    check((await runsOf()).length === before + 1, 'H no second run follows the click')
+    // Its decision opens: Start run opens New run instead and starts nothing.
+    await home()
+    if (await gate('configure')) {
+      check((await page.locator(BOX).getAttribute('data-reason')) === 'decision' && (await page.locator('[data-testid=home-start-refusal]').count()) === 1, 'H with a decision open the reason is shown and Start run opens New run')
+      before = (await runsOf()).length
+      await page.locator(FIELD).fill('H with a decision open')
+      await page.locator(START).click()
+      await page.locator('.new-run .composer textarea').waitFor({ timeout: t(10_000) })
+      check((await runsOf()).length === before && (await page.locator('.new-run .composer textarea').inputValue()) === 'H with a decision open', 'H "Review and start" with a decision open hands the text to New run and starts nothing')
+      await page.locator('.new-run .composer textarea').fill('')
+    } else log('note: the mock run asked nothing this time, so the decision fallback was not reached here (home-checks covers it)')
+    // A held Enter in the box: one run at most.
+    await stopAll()
+    await home()
+    await gate('start')
+    before = (await runsOf()).length
+    await page.locator(FIELD).fill('H held key')
+    await page.locator(FIELD).focus()
+    await page.keyboard.down('Enter')
+    for (let i = 0; i < 12; i++) {
+      await sleep(50)
+      await page.keyboard.down('Enter')
+    }
+    await page.keyboard.up('Enter')
+    await sleep(1500)
+    check((await runsOf()).length === before + 1, 'H a held Enter in the project home box starts exactly one run', `${before} -> ${(await runsOf()).length}`)
+    // A double click: one run.
+    await stopAll()
+    await home()
+    await gate('start')
+    before = (await runsOf()).length
+    await page.locator(FIELD).fill('H double click')
+    await page.locator(START).dblclick()
+    await sleep(1500)
+    check((await runsOf()).length === before + 1, 'H a double click on Start run starts exactly one run', `${before} -> ${(await runsOf()).length}`)
+    // Configure run always opens New run and starts nothing.
+    await stopAll()
+    await home()
+    before = (await runsOf()).length
+    await page.locator(FIELD).fill('H configure')
+    await page.locator('[data-testid=home-configure-run]').click()
+    await page.locator('.new-run .composer textarea').waitFor({ timeout: t(10_000) })
+    check((await runsOf()).length === before && (await page.locator('.new-run .composer textarea').inputValue()) === 'H configure', 'H Configure run opens New run with the text and starts nothing')
+    await page.locator('.new-run .composer textarea').fill('')
+    await stopAll()
+    await reopen()
+  })
 } catch (error) {
   check(false, 'run-start script completes', error.stack || String(error))
   await shot('failure').catch(() => {})

@@ -137,13 +137,14 @@ fixes that change the notes above".
   connections with their real status (a connected pick becomes the default through `setDefaultConnection`); step 3 saves
   one of three real modes through `settings:set`. No API-key or gateway cards, no "Recommended" badge. `e2e/lib.mjs`
   `launch()` marks setup done unless `welcome: true`; `layout.mjs` W1 to W4 walk the steps.
-- **Home** (`views/DashboardView.tsx`, view id `projects`, h1 "Home"; replaces the redesign's Needs you left / Right now
-  right order): `HomeHero` task box (target chip: a stored project or Chat; scope and permission chips; the one primary
-  "Start run"; "Try" starters that only fill the box; never sends: it opens the project's New run page with the task as
-  the draft, or a new Chat with it as the seeded instruction), `Briefing`, then Working now (`RightNowBand`, left) beside
-  Waiting on you (`NeedsYouRegion`, right), then the arrangeable sections (Your week, Pick up, Up next, Projects,
-  Engagements, Commits this week, To-dos). The two columns are fixed, show an EmptyState when idle and are not in
-  Customise. Layout storage and Pause motion are as in the redesign section above.
+- **Home** (`views/DashboardView.tsx`, view id `projects`, h1 "Home"). Corrected 2026-12-13 for app redesign P1
+  (`docs/design/app-design-system/impl/P1.md`; checked by `e2e/dashboard.mjs`): F2 `TopBar`, a context row (status
+  sentence, New chat, New project, Customise), then one kit grid: the ask box (`HomeHero` on the F7 Composer; target
+  selector, scope and permission chips; "Review and start" never sends: it opens the project's New run page with the task
+  as the draft, or a new Chat), Needs you (left, drawn only while a decision is open) beside Working now (right, one muted
+  line when idle), then the arrangeable cards (Your week, Commits this week, Pick up, To-dos, Up next, Projects; the
+  Engagements section is gone). Customise holds Pause motion. Project homes (code and engagement) are different: their
+  Start run starts at once, see the redesign line below.
 - **Inbox** (`views/InboxView.tsx`, `components/inbox/`, `lib/inbox.ts`, store view `inbox`, e2e checks at the end of
   `dashboard.mjs`): rows from the same `waitingItems` the badge and popover count, plus team-files items and runs finished
   since the last visit; filter chips per kind present (Permissions, Questions, Reviews, Proposals, Other, Finished); the
@@ -210,7 +211,15 @@ fixes that change the notes above".
 - **Proposal next step.** It is `proposals/ProposalNextNote.tsx`, a note row above `.run-body`, not a chip in `RunMeta`
   (test ids `proposal-next-note`, `proposal-next-lead`, `proposal-next-deferred` kept). `layout.css` still holds an unused
   `.run-meta-next-list` rule.
-- **Home "Start run"** still opens New run with the text and never sends. "Save as a schedule" carries what a schedule can hold
+- **Home "Review and start"** still opens New run with the text and never sends. **Project home "Start run"** (corrected
+  2026-12-13, app redesign P1, the owner's decision in `docs/design/app-design-system/SPEC.md` section 9) starts a run at
+  once with the project's saved defaults through `startRunWithDefaults` (`components/home/startRun.ts`: only text, images and
+  One assistant's team 'single'; the store's `startRun`, so main's caps, per-run limit and checks apply) and opens Live; it
+  opens New run instead whenever `startGate` (`components/home/homeModel.ts`) names a reason (setup pending, not the
+  selected project, no usable default, a daily or monthly cap reached, spend unreadable under a cap, an open decision,
+  folder settings to review); a held key, a repeat and a double click start one run at most; main's refusal shows in the box
+  with `role=alert`. Checked by `components/home/startRun.test.ts`, `homeModel.test.ts` and `e2e/home-checks.mjs` (per-project,
+  engagement, engagement2) on the mock adapter; live providers unverified. "Save as a schedule" carries what a schedule can hold
   (model, permission mode except Bypass, limit, single) and names what it could not carry (`scheduleSeed`,
   `schedule-not-kept-note`); the Inbox focuses its first row on arrival (J / K work); a fresh Enter on a row always moves focus into the card, except
   while the key that opened the Inbox is still down (the hold ends at its key-up through `keys.whenReleased`, not on a timer; a

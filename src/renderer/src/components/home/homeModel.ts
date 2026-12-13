@@ -14,7 +14,10 @@ import type { SparkPoint } from '../../lib/usageDashboard'
 /** Why Start run opens New run instead of starting (each with the sentence shown beside the box). */
 export type StartFallback = 'virtual' | 'setup' | 'not-selected' | 'refusal' | 'cap' | 'decision' | 'folder-trust' | 'unknown-spend'
 
-export type StartGate = { kind: 'start' } | { kind: 'configure'; reason: StartFallback; text: string }
+export type StartGate = { kind: 'start' } | { kind: 'wait'; text: string } | { kind: 'configure'; reason: StartFallback; text: string }
+
+/** While the project's spend is still being read under a cap: Start run waits (it never starts unchecked). */
+export const CHECKING_SPEND = "Checking this project's spending limits. Try again in a moment."
 
 export interface StartGateInput {
   /** An assistant (virtual) project: never starts here. */
@@ -27,8 +30,10 @@ export interface StartGateInput {
   startRefusal: string | null
   /** `capReachedText(spend)`: today's or this month's spend is at or over its cap. */
   capText: string | null
-  /** The project's spend has not been read (loading or failed) while it has a daily or monthly cap. */
+  /** The project's spend could not be read while it has a daily or monthly cap. */
   spendUnknownWithCap: boolean
+  /** The project's spend is still being read while it has a daily or monthly cap. */
+  spendLoadingWithCap?: boolean
   /** Open decisions of this project (its runs' cards and its team-files approvals). */
   openDecisions: number
   /** The folder's own agent settings are waiting for review (`folderConfigTrust.state === 'untrusted'`). */
@@ -61,6 +66,8 @@ export function startGate(i: StartGateInput): StartGate {
   if (i.spendUnknownWithCap) return { kind: 'configure', reason: 'unknown-spend', text: FALLBACK_TEXT['unknown-spend'] }
   if (i.openDecisions > 0) return { kind: 'configure', reason: 'decision', text: FALLBACK_TEXT.decision }
   if (i.folderUntrusted) return { kind: 'configure', reason: 'folder-trust', text: FALLBACK_TEXT['folder-trust'] }
+  // Still reading the spend under a cap: no banner (it would flash on every visit); a press in that moment is refused.
+  if (i.spendLoadingWithCap) return { kind: 'wait', text: CHECKING_SPEND }
   return { kind: 'start' }
 }
 

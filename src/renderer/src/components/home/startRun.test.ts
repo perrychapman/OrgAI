@@ -8,9 +8,12 @@ vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
   return 0
 })
 
+// The Enter hold is Composer's module state: spy on the call itself.
+const hold = vi.fn()
+vi.mock('../Composer', () => ({ holdEnterAfterHandoff: hold, HANDOFF_ENTER_HOLD_MS: 600 }))
+
 const { useAppStore } = await import('../../store/useAppStore')
 const { startRunWithDefaults, StartRefused, isStarting } = await import('./startRun')
-const { HANDOFF_ENTER_HOLD_MS } = await import('../Composer')
 
 const project = (over: Partial<Project> = {}): Project =>
   ({
@@ -77,18 +80,19 @@ describe('startRunWithDefaults (Project.md 5.1)', () => {
     )
     const first = startRunWithDefaults('p1', 'go', undefined, { start })
     expect(isStarting('p1')).toBe(true)
-    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).resolves.toBeUndefined()
+    // Refused (not dropped), so the box keeps its draft and says why.
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).rejects.toBeInstanceOf(StartRefused)
     release()
     await first
     expect(start).toHaveBeenCalledTimes(1)
     expect(isStarting('p1')).toBe(false)
   })
-  it('holds Enter after a start, so a held key cannot send into the Live composer', async () => {
-    const now = vi.spyOn(performance, 'now')
-    now.mockReturnValue(1000)
+  it('holds Enter after a start (a held key cannot send into the Live composer), and not after a refusal', async () => {
+    hold.mockClear()
     await startRunWithDefaults('p1', 'go', undefined, { start: async () => undefined })
-    // The hold is module state of Composer: read it back through the documented window.
-    expect(HANDOFF_ENTER_HOLD_MS).toBeGreaterThanOrEqual(600)
-    now.mockRestore()
+    expect(hold).toHaveBeenCalledTimes(1)
+    hold.mockClear()
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start: async () => Promise.reject(new Error('refused')) })).rejects.toThrow('refused')
+    expect(hold).not.toHaveBeenCalled()
   })
 })
