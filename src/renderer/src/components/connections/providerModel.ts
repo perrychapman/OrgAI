@@ -59,6 +59,8 @@ export function howOf(c: ConnectionInfo): string {
     return (p.litellmFeatures ?? p.kind === 'litellm') ? 'A proxy you run · LiteLLM reporting' : 'A proxy you run'
   }
   const key = (conn as AnthropicConnection | OpenAIConnection).auth?.kind === 'apiKey'
+  // "Signed in" only while it is: a provider that is not connected names the way it would sign in.
+  if (c.status.state !== 'connected') return key ? 'API key from an environment variable' : conn.id === 'anthropic' ? 'Claude Code login' : 'ChatGPT sign-in'
   if (conn.id === 'anthropic') return key ? 'With an API key' : 'Signed in with Claude Code'
   return key ? 'With an API key' : 'Signed in with your ChatGPT plan'
 }

@@ -160,7 +160,7 @@ export default function TierEditor({
                   mono
                   value={value}
                   groups={invalid ? [{ options: [{ value, label: `${value} (unavailable)`, disabled: true }] }, ...groups] : groups}
-                  placeholder={eff.automatic ? `Auto: ${eff.model}` : 'No model'}
+                  placeholder={eff.automatic ? eff.model : 'No model'}
                   invalid={invalid}
                   message={invalid ? `${value} is no longer available. Pick another.` : dup ? `Same model as ${tierWord(dup.value)}` : undefined}
                   onChange={(v) => pick(o.value, v)}

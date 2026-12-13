@@ -126,7 +126,7 @@
   margin-right: auto;
   flex: 1 1 200px;
 }
-.pp-remove {
+.btn.pp-remove {
   color: var(--danger-text);
 }
 @media (max-width: 860px) {

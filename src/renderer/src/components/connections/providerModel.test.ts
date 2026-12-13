@@ -38,6 +38,8 @@ describe('provider facts', () => {
     expect(howOf(builtin('anthropic'))).toBe('Signed in with Claude Code')
     expect(howOf(builtin('anthropic', {}, true))).toBe('With an API key')
     expect(howOf(builtin('openai'))).toBe('Signed in with your ChatGPT plan')
+    expect(howOf(builtin('openai', { status: { state: 'disconnected' } } as Partial<ConnectionInfo>))).toBe('ChatGPT sign-in')
+    expect(howOf(builtin('anthropic', { status: { state: 'error' } } as Partial<ConnectionInfo>, true))).toBe('API key from an environment variable')
     expect(howOf(proxy({ litellmFeatures: true }))).toBe('A proxy you run · LiteLLM reporting')
     expect(howOf(proxy({ kind: 'litellm' }))).toBe('A proxy you run · LiteLLM reporting')
     expect(howOf(proxy({ kind: 'litellm', litellmFeatures: false }))).toBe('A proxy you run')
