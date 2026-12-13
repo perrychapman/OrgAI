@@ -7,7 +7,7 @@
  */
 import type { TokenUsage, UsageOverviewTrendPoint, UsageProjectRollup, UsageTrendProjectSlice } from '@shared/types'
 import { costView, formatTokens, type CostInput } from './cost'
-import { bucketEnd, bucketPickOf, type UsageBucket } from './usageOverview'
+import { bucketEnd, bucketPickOf, type ChartBucket } from './usageOverview'
 
 /** Series assignment for one period: project id -> 0..4 (s1..s5); the rest fold into "Other". */
 export interface SeriesState {
@@ -150,7 +150,7 @@ export interface BucketSlot {
 const MAX_SLOTS = 400
 
 /** One slot per bucket from the span's first bucket to its last, empty ones included (the time axis never skips). */
-export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: number, until: number, size: UsageBucket): BucketSlot[] {
+export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: number, until: number, size: ChartBucket): BucketSlot[] {
   const byStart = new Map<number, UsageOverviewTrendPoint>()
   for (const p of trend) byStart.set(bucketPickOf(p, size).start, p)
   const out: BucketSlot[] = []
@@ -167,13 +167,17 @@ export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: nu
 
 const loc = (ms: number, o: Intl.DateTimeFormatOptions): string => new Date(ms).toLocaleDateString('en-GB', o)
 
-/** Short axis label: "3 Nov", "2 Nov" (week start), "Oct". */
-export function axisLabel(start: number, size: UsageBucket): string {
+const hourText = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** Short axis label: "3 Nov", "2 Nov" (week start), "Oct", "14:00". */
+export function axisLabel(start: number, size: ChartBucket): string {
+  if (size === 'hour') return hourText(start)
   return size === 'month' ? loc(start, { month: 'short' }) : loc(start, { day: 'numeric', month: 'short' })
 }
 
-/** Readout label: "Tue 3 Nov", "Week of 2 Nov", "Oct 2026". */
-export function bucketLabel(start: number, size: UsageBucket): string {
+/** Readout label: "Tue 3 Nov", "Week of 2 Nov", "Oct 2026", "14:00 to 15:00". */
+export function bucketLabel(start: number, size: ChartBucket): string {
+  if (size === 'hour') return `${hourText(start)} to ${hourText(bucketEnd(start, 'hour'))}`
   if (size === 'day') return loc(start, { weekday: 'short', day: 'numeric', month: 'short' })
   if (size === 'week') return `Week of ${loc(start, { day: 'numeric', month: 'short' })}`
   return loc(start, { month: 'long', year: 'numeric' })

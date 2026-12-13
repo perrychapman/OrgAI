@@ -27,6 +27,11 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 /** The whole period, including the part that has not happened yet: [since, end). */
 export function periodBounds(p: UsagePeriod, now: number): { since: number; end: number } {
   const span = periodSpan(p, now)
+  if (p.kind === 'today') {
+    const d = new Date(span.since)
+    d.setDate(d.getDate() + 1)
+    return { since: span.since, end: d.getTime() }
+  }
   if (p.kind === 'days') {
     const d = new Date(span.since)
     d.setDate(d.getDate() + p.days)

@@ -29,6 +29,9 @@ import { bucketKey, monthBounds, monthKey, monthName, monthOptions, rangeSince, 
 // ---------- filters ----------
 
 export type UsagePeriod =
+  /** Today from local midnight (app redesign P2: the chart draws it by the hour). */
+  | { kind: 'today' }
+  /** `days: 7` is the page's Week (the last 7 days, today included). 30 is retired from the page; old links map to Month. */
   | { kind: 'days'; days: 7 | 30 }
   | { kind: 'this-month' }
   | { kind: 'last-month' }
@@ -36,6 +39,8 @@ export type UsagePeriod =
   | { kind: 'months'; from: string; to: string }
 
 export type UsageBucket = 'day' | 'week' | 'month'
+/** A chart bucket: the overview's three, plus the hour the renderer folds Today into (never sent to main). */
+export type ChartBucket = UsageBucket | 'hour'
 
 /** The page's run kinds (section 8). Ask and Chat are work runs told apart by team 'single' / quick. */
 export type { UsageKind }
@@ -53,7 +58,7 @@ export interface UsageBucketPick {
   key: string
   start: number
   end: number
-  size: UsageBucket
+  size: ChartBucket
 }
 
 /** A drilled role of one project. `roleKey` is roleId ?? roleSlug, as main keys UsageOverview.roles. */
@@ -82,7 +87,52 @@ export interface UsageFilters {
   noPrice: boolean
 }
 
-export const DEFAULT_USAGE_PERIOD: UsagePeriod = { kind: 'days', days: 30 }
+export const DEFAULT_USAGE_PERIOD: UsagePeriod = { kind: 'this-month' }
+
+/** The four periods the page offers (app redesign P2): Today, Week, Month, Last month. */
+export type PagePeriodChoice = 'today' | 'week' | 'month' | 'last-month'
+
+export const PAGE_PERIODS: readonly { value: PagePeriodChoice; label: string }[] = [
+  { value: 'today', label: 'Today' },
+  { value: 'week', label: 'Week' },
+  { value: 'month', label: 'Month' },
+  { value: 'last-month', label: 'Last month' }
+]
+
+export function periodOfChoice(c: PagePeriodChoice): UsagePeriod {
+  if (c === 'today') return { kind: 'today' }
+  if (c === 'week') return { kind: 'days', days: 7 }
+  if (c === 'last-month') return { kind: 'last-month' }
+  return { kind: 'this-month' }
+}
+
+export function choiceOfPeriod(p: UsagePeriod): PagePeriodChoice {
+  if (p.kind === 'today') return 'today'
+  if (p.kind === 'days' && p.days === 7) return 'week'
+  if (p.kind === 'last-month') return 'last-month'
+  return 'month'
+}
+
+/**
+ * One of the four page periods for any stored or linked period. 30 days and a range of months are retired: they become
+ * Month, or Last month when a picked day lies in last month (a Trends or Home day link still lands on its day).
+ */
+export function pagePeriod(p: UsagePeriod, now: number, pickStart?: number | null): UsagePeriod {
+  if (p.kind === 'today' || p.kind === 'this-month' || p.kind === 'last-month') return p
+  if (p.kind === 'days' && p.days === 7) return p
+  if (pickStart !== undefined && pickStart !== null) {
+    const lm = monthBounds(addMonths(monthKey(now), -1))
+    if (pickStart >= lm.start && pickStart < lm.end) return { kind: 'last-month' }
+  }
+  return { kind: 'this-month' }
+}
+
+/** The filters with a page period; the same object when nothing changes. */
+export function pageFilters(f: UsageFilters, now: number): UsageFilters {
+  const period = pagePeriod(f.period, now, f.bucketPick?.start ?? null)
+  const bucket = f.bucket === 'month' ? null : f.bucket
+  return period === f.period && bucket === f.bucket ? f : { ...f, period, bucket }
+}
 
 export function defaultUsageFilters(): UsageFilters {
   return { period: DEFAULT_USAGE_PERIOD, bucket: null, projectIds: [], kinds: [], connection: null, model: null, role: null, bucketPick: null, noPrice: false }
@@ -125,7 +175,15 @@ function endOfToday(now: number): number {
   return d.getTime()
 }
 
+/** Local midnight of the day `now` falls in. */
+export function startOfDay(now: number): number {
+  const d = new Date(now)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
 export function periodSpan(p: UsagePeriod, now: number): PeriodSpan {
+  if (p.kind === 'today') return { since: startOfDay(now), until: now + 1, days: 1 }
   if (p.kind === 'days') {
     const since = rangeSince(now, p.days)
     return { since, until: now + 1, days: p.days }
@@ -148,6 +206,13 @@ export function periodSpan(p: UsagePeriod, now: number): PeriodSpan {
 
 /** The equal span just before this one, for the summary deltas (4.3). */
 export function previousSpan(p: UsagePeriod, now: number): PeriodSpan {
+  if (p.kind === 'today') {
+    // Yesterday, the whole day: the change lines cut it at the same time of day (previousAtPoint).
+    const today = startOfDay(now)
+    const d = new Date(today)
+    d.setDate(d.getDate() - 1)
+    return { since: d.getTime(), until: today, days: 1 }
+  }
   if (p.kind === 'last-month' || p.kind === 'this-month') {
     const month = p.kind === 'this-month' ? addMonths(monthKey(now), -1) : addMonths(monthKey(now), -2)
     const { start, end } = monthBounds(month)
@@ -211,18 +276,32 @@ function shortDate(ms: number, withYear = false): string {
 
 /** "6 Oct to 5 Nov 2026 (30 days)" (usage-period-label). */
 export function periodLabel(p: UsagePeriod, now: number): string {
+  if (p.kind === 'today') return `Today, ${shortDate(now)}`
   const s = periodSpan(p, now)
   const last = Math.min(s.until - 1, now)
   const sameYear = new Date(s.since).getFullYear() === new Date(last).getFullYear()
   return `${shortDate(s.since, !sameYear)} to ${shortDate(last, true)} (${s.days} ${s.days === 1 ? 'day' : 'days'})`
 }
 
-/** Short words for a period chip / delta: "the previous 30 days", "last month". */
-export function previousPeriodWords(p: UsagePeriod): string {
-  if (p.kind === 'days') return `the previous ${p.days} days`
-  if (p.kind === 'this-month') return 'last month'
-  if (p.kind === 'last-month') return 'the month before'
+/**
+ * The words of a change line (app redesign P2): what a figure is compared with. Today "yesterday by this time", Week
+ * "the 7 days before", Month "the same days last month", Last month the month before by name ("October").
+ */
+export function previousPeriodWords(p: UsagePeriod, now: number = Date.now()): string {
+  if (p.kind === 'today') return 'yesterday by this time'
+  if (p.kind === 'days') return `the ${p.days} days before`
+  if (p.kind === 'this-month') return 'the same days last month'
+  if (p.kind === 'last-month') return new Date(monthBounds(addMonths(monthKey(now), -2)).start).toLocaleDateString('en-GB', { month: 'long' })
   return 'the months before'
+}
+
+/** The hero's period word: "today, by the hour", "the last 7 days", "this month", "last month". */
+export function periodWord(p: UsagePeriod): string {
+  if (p.kind === 'today') return 'today, by the hour'
+  if (p.kind === 'days') return `the last ${p.days} days`
+  if (p.kind === 'this-month') return 'this month'
+  if (p.kind === 'last-month') return 'last month'
+  return 'these months'
 }
 
 /** Stored part of the filters (localStorage orgai.usage.v1): period and bucket only (3.5). */
@@ -234,13 +313,12 @@ export function parseStoredUsage(raw: string | null | undefined, now: number): P
     const bucket = v.bucket === 'day' || v.bucket === 'week' || v.bucket === 'month' ? v.bucket : null
     const p = v.period as Record<string, unknown> | undefined
     let period: UsagePeriod = DEFAULT_USAGE_PERIOD
-    if (p?.kind === 'days' && (p.days === 7 || p.days === 30)) period = { kind: 'days', days: p.days }
-    else if (p?.kind === 'this-month' || p?.kind === 'last-month') period = { kind: p.kind }
-    else if (p?.kind === 'months' && typeof p.from === 'string' && typeof p.to === 'string' && MONTH_RE.test(p.from) && MONTH_RE.test(p.to)) {
-      const valid = new Set(usageMonthOptions(now).map((o) => o.value))
-      if (valid.has(p.from) && valid.has(p.to) && p.from <= p.to) period = { kind: 'months', from: p.from, to: p.to }
-    }
-    return { period, bucket }
+    // App redesign P2: the page offers Today, Week, Month and Last month. 7 days stays Week; 30 days and a range of
+    // months become Month (OPEN-QUESTIONS 17). A Month bucket never applies to a span of 31 days or less.
+    void now
+    if (p?.kind === 'days' && p.days === 7) period = { kind: 'days', days: 7 }
+    else if (p?.kind === 'today' || p?.kind === 'this-month' || p?.kind === 'last-month') period = { kind: p.kind }
+    return { period, bucket: bucket === 'month' ? null : bucket }
   } catch {
     return fallback
   }
@@ -410,8 +488,13 @@ function modelCost(m: ModelUsageEntry): CostInput {
 
 const PRICE_RANK: PriceSource[] = ['override', 'proxy', 'builtin', 'community', 'provider', 'unknown']
 
-function bucketStartOf(ms: number, size: UsageBucket): number {
+function bucketStartOf(ms: number, size: ChartBucket): number {
   const d = new Date(ms)
+  // Hour starts come from local time, never from 3,600,000 ms steps (a daylight saving day has 23 or 25 hours).
+  if (size === 'hour') {
+    d.setMinutes(0, 0, 0)
+    return d.getTime()
+  }
   d.setHours(0, 0, 0, 0)
   if (size === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7))
   if (size === 'month') d.setDate(1)
@@ -419,8 +502,13 @@ function bucketStartOf(ms: number, size: UsageBucket): number {
 }
 
 /** [start, end) of the bucket that starts at `start`. */
-export function bucketEnd(start: number, size: UsageBucket): number {
+export function bucketEnd(start: number, size: ChartBucket): number {
   const d = new Date(start)
+  if (size === 'hour') {
+    // The next local hour start; Date arithmetic on the hour field handles the 23 and 25 hour days.
+    const h = new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours() + 1).getTime()
+    return h > start ? h : start + 3_600_000
+  }
   if (size === 'day') d.setDate(d.getDate() + 1)
   else if (size === 'week') d.setDate(d.getDate() + 7)
   else d.setMonth(d.getMonth() + 1)
@@ -428,16 +516,21 @@ export function bucketEnd(start: number, size: UsageBucket): number {
   return d.getTime()
 }
 
-export function bucketPickOf(point: Pick<UsageOverviewTrendPoint, 'start'>, size: UsageBucket): UsageBucketPick {
+export function bucketPickOf(point: Pick<UsageOverviewTrendPoint, 'start'>, size: ChartBucket): UsageBucketPick {
   const start = bucketStartOf(point.start, size)
-  return { key: bucketKey(start), start, end: bucketEnd(start, size), size }
+  return { key: pickKey(start, size), start, end: bucketEnd(start, size), size }
+}
+
+/** YYYY-MM-DD, or YYYY-MM-DDTHH for an hour (local time). */
+export function pickKey(start: number, size: ChartBucket): string {
+  return size === 'hour' ? `${bucketKey(start)}T${String(new Date(start).getHours()).padStart(2, '0')}` : bucketKey(start)
 }
 
 /**
  * Folds rows into the overview's rollups. Used when a narrowing applies; mirrors runUsage.ts's rules for what the page
  * reads (costs through sumCosts, coverage per run, roles keyed project + role).
  */
-export function foldRows(rows: readonly UsageOverviewRow[], f: UsageFilters, size: UsageBucket, connectionName: (id: string | null) => string): Omit<UsageData, 'rows' | 'folded' | 'lowerBound' | 'modelCost' | 'matchedRuns'> {
+export function foldRows(rows: readonly UsageOverviewRow[], f: UsageFilters, size: ChartBucket, connectionName: (id: string | null) => string): Omit<UsageData, 'rows' | 'folded' | 'lowerBound' | 'modelCost' | 'matchedRuns'> {
   const model = f.model
   const totalsCost: CostInput[] = []
   const totals: UsageTotals = {
@@ -580,7 +673,7 @@ export function foldRows(rows: readonly UsageOverviewRow[], f: UsageFilters, siz
     const start = bucketStartOf(row.startedAt, size)
     let t = trend.get(start)
     if (!t) {
-      t = { bucket: bucketKey(start), start, runs: 0, tokens: ZERO_TOKENS(), costUsd: null, costUnknownRuns: 0, costKnownRuns: 0, turns: 0, toolCalls: 0, nudges: 0, retries: 0, wallMs: 0, waitingMs: 0, noResultTokens: 0, byProject: [], _slices: new Map() }
+      t = { bucket: pickKey(start, size), start, runs: 0, tokens: ZERO_TOKENS(), costUsd: null, costUnknownRuns: 0, costKnownRuns: 0, turns: 0, toolCalls: 0, nudges: 0, retries: 0, wallMs: 0, waitingMs: 0, noResultTokens: 0, byProject: [], _slices: new Map() }
       trend.set(start, t)
     }
     t.runs++
@@ -712,15 +805,20 @@ export interface UsageChip {
 /** "Day: Tue 3 Nov", "Week of 2 Nov", "Month: Oct 2026". */
 export function bucketChipText(b: Pick<UsageBucketPick, 'start' | 'size'>): string {
   const d = new Date(b.start)
+  if (b.size === 'hour') {
+    const hh = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+    return `Hour: ${hh(b.start)} to ${hh(bucketEnd(b.start, 'hour'))}`
+  }
   if (b.size === 'day') return `Day: ${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`
   if (b.size === 'week') return `Week of ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`
   return `Month: ${d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}`
 }
 
-/** "Period: Last month" etc.; null for the default 30 days. */
+/** "Period: Last month" etc.; null for the default Month. */
 export function periodChipText(p: UsagePeriod): string | null {
-  if (p.kind === 'days') return p.days === 30 ? null : `Period: ${p.days} days`
-  if (p.kind === 'this-month') return 'Period: This month'
+  if (p.kind === 'today') return 'Period: Today'
+  if (p.kind === 'days') return p.days === 7 ? 'Period: Week' : `Period: ${p.days} days`
+  if (p.kind === 'this-month') return null
   if (p.kind === 'last-month') return 'Period: Last month'
   return p.from === p.to ? `Period: ${monthName(p.from)}` : `Period: ${monthName(p.from)} to ${monthName(p.to)}`
 }
@@ -748,7 +846,7 @@ export function usageChips(f: UsageFilters, names: { project: (id: string) => st
   return out
 }
 
-/** The filters without one chip's narrowing. The period chip returns to 30 days. */
+/** The filters without one chip's narrowing. The period chip returns to Month. */
 export function withoutChip(f: UsageFilters, c: Pick<UsageChip, 'kind' | 'key'>): UsageFilters {
   const value = c.key.slice(c.kind.length + 1)
   switch (c.kind) {

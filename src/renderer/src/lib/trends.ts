@@ -238,6 +238,50 @@ export function chartSpan(r: TrendsRange, now: number): { since: number; until: 
   return { since: start, until: end - 1 }
 }
 
+// ---------- app redesign P2: the period before, change words, the Usage link ----------
+
+/**
+ * The equal span just before a range, for the change lines: the N days before a days range (same length, ending where it
+ * starts), the month before a month. [since, until) in epoch ms.
+ */
+export function previousTrendsSpan(r: TrendsRange, now: number): { since: number; until: number } {
+  if (r.kind === 'month') {
+    const { start } = monthBounds(r.month)
+    const d = new Date(start)
+    return { since: new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), until: start }
+  }
+  const since = rangeSince(now, r.days)
+  const d = new Date(since)
+  d.setDate(d.getDate() - r.days)
+  return { since: d.getTime(), until: since }
+}
+
+/** What a change line compares with: "the 30 days before", "the month before". */
+export function trendsPreviousWords(r: TrendsRange): string {
+  return r.kind === 'month' ? 'the month before' : `the ${r.days} days before`
+}
+
+/** The summary's period words: "in the last 30 days", "in November 2026". */
+export function trendsPeriodWords(r: TrendsRange): string {
+  return r.kind === 'month' ? `in ${monthName(r.month)}` : `in the last ${r.days} days`
+}
+
+/**
+ * The Usage page's period for a Trends range (the Usage page has Today, Week, Month and Last month): 7 days is Week, the
+ * current month is Month, last month is Last month; 30 and 90 days and older months open Month.
+ */
+export function usagePeriodOfRange(r: TrendsRange, now: number): { kind: 'days'; days: 7 } | { kind: 'this-month' } | { kind: 'last-month' } {
+  if (r.kind === 'days') return r.days === 7 ? { kind: 'days', days: 7 } : { kind: 'this-month' }
+  const d = new Date(now)
+  const last = monthKey(new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime())
+  return r.month === last ? { kind: 'last-month' } : { kind: 'this-month' }
+}
+
+/** True while the range is still running (its last bucket is today): the last x label then reads "Today". */
+export function trendsRunning(r: TrendsRange, now: number): boolean {
+  return r.kind === 'days' || r.month === monthKey(now)
+}
+
 /** Download name: "<project> usage 2026-11.csv" or "<project> usage last 30 days.csv"; no path characters. */
 export function csvFileName(projectName: string, r: TrendsRange): string {
   const what = r.kind === 'month' ? r.month : `last ${r.days} days`

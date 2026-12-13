@@ -5,8 +5,6 @@ import { formatTokens } from '../../lib/cost'
 import { HOST_END_NOTE, type StatusWord } from '../../lib/runStatus'
 import { rowCacheHit, rowCostInput, rowName } from '../../lib/usageRuns'
 import { useAppStore } from '../../store/useAppStore'
-import '../../styles/usage-tables.css'
-import '../../styles/usage-runs.css'
 
 /**
  * The result of a run: a dot and the status word (lib/runStatus.ts words only). The word is always visible beside the dot,
@@ -123,7 +121,7 @@ export function SortTh<K extends string>({
 }): ReactElement {
   const on = active === col
   return (
-    <th scope="col" className={`${num ? 'num' : ''}${sticky ? ' sticky' : ''}`.trim() || undefined} aria-sort={on ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th scope="col" className={`${num ? 'is-num' : ''}${sticky ? ' is-sticky' : ''}`.trim() || undefined} aria-sort={on ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" className="usage-sort" onClick={() => onSort(col)} data-testid={`usage-sort-${col}`}>
         {label}
         <span className="usage-sort-mark" aria-hidden="true">
@@ -157,7 +155,7 @@ export function TableWrap({ label, children, className }: { label: string; child
   const ref = useRef<HTMLDivElement>(null)
   const over = useOverflowX(ref)
   return (
-    <div ref={ref} className={`usage-table-wrap usage-tbl-wrap${className ? ` ${className}` : ''}`} {...(over ? { tabIndex: 0, role: 'region', 'aria-label': label } : {})}>
+    <div ref={ref} className={`usage-scroll${className ? ` ${className}` : ''}`} {...(over ? { tabIndex: 0, role: 'region', 'aria-label': label } : {})}>
       {children}
     </div>
   )

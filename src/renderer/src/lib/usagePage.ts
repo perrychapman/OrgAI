@@ -7,7 +7,7 @@ import { VIRTUAL_PROJECT_LABELS, isVirtualProjectId } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { costView, formatDuration, formatTokens, type CostInput } from './cost'
 import { ASSISTANT_ORDER } from './assistants'
-import { groupByClient } from './clientGroups'
+import { groupProjects } from './clientGroups'
 import {
   USAGE_KIND_LABELS,
   USAGE_KINDS,
@@ -234,7 +234,8 @@ export function summaryModel(data: UsageData, prev: PreviousSpan | null, o: { tr
 // ---------- notes ----------
 
 export interface DataNotes {
-  truncated: { text: string; offerThirtyDays: boolean } | null
+  /** `offerWeek`: the period is longer than a week, so "Use Week" can bring every run back into the list. */
+  truncated: { text: string; offerWeek: boolean } | null
   partial: string | null
   unpriced: string | null
   legacy: string | null
@@ -262,7 +263,7 @@ export function dataNotes(a: { data: UsageData; truncated: boolean; oldestInclud
       : ' Totals, spend and the project, model and role lists count every run. Efficiency and run tables use the listed ones.'
     truncated = {
       text: `Showing the newest ${TRUNCATED_LIMIT_LABEL} of ${a.matchedRuns.toLocaleString('en-GB')} runs.${cut}${figures} Narrow the period to see all.`,
-      offerThirtyDays: a.spanDays > 30
+      offerWeek: a.spanDays > 7
     }
   }
   const allUnknown = t.cost.costUsd === null && t.cost.costSource === 'unknown' && t.runs > 0
@@ -284,15 +285,17 @@ export interface EmptyModel {
   description: string
   /** Clear all filters is useful (some narrowing besides the period is set). */
   canClear: boolean
-  /** The period is not 30 days: offer "Use 30 days". */
-  canUseThirtyDays: boolean
+  /** The period is not Month: offer "Use Month" (it replaced "Use 30 days"). */
+  canUseMonth: boolean
 }
 
+/** "today", "in the last 7 days", "this month", "last month": the period as it follows "No runs". */
 function periodWords(p: UsagePeriod): string {
-  if (p.kind === 'days') return `the last ${p.days} days`
+  if (p.kind === 'today') return 'today'
+  if (p.kind === 'days') return `in the last ${p.days} days`
   if (p.kind === 'this-month') return 'this month'
   if (p.kind === 'last-month') return 'last month'
-  return 'that period'
+  return 'in that period'
 }
 
 /** "No runs match these filters" with the strongest cause (11): chips first, then projects or kinds, then the period. */
@@ -300,13 +303,13 @@ export function emptyModel(f: UsageFilters, chips: readonly UsageChip[], lastRun
   const narrowing = chips.filter((c) => c.kind !== 'period' && c.kind !== 'project' && c.kind !== 'kind')
   const barNarrowed = f.projectIds.length > 0 || (f.kinds.length > 0 && f.kinds.length < USAGE_KINDS.length)
   const canClear = narrowing.length > 0 || barNarrowed
-  const canUseThirtyDays = !(f.period.kind === 'days' && f.period.days === 30)
+  const canUseMonth = f.period.kind !== 'this-month'
   let description: string
-  if (narrowing.length > 0) description = `No runs in ${periodWords(f.period)} match ${narrowing.map((c) => c.text).join(', ')}.`
-  else if (barNarrowed) description = `No runs in ${periodWords(f.period)} for the projects or kinds you chose.`
-  else description = `No runs in ${periodWords(f.period)}.`
+  if (narrowing.length > 0) description = `No runs ${periodWords(f.period)} match ${narrowing.map((c) => c.text).join(', ')}.`
+  else if (barNarrowed) description = `No runs ${periodWords(f.period)} for the projects or kinds you chose.`
+  else description = `No runs ${periodWords(f.period)}.`
   if (lastRunAt !== null) description += ` The most recent run was on ${dateWithYearIfOld(lastRunAt, now)}.`
-  return { title: 'No runs match these filters', description, canClear, canUseThirtyDays }
+  return { title: 'No runs match these filters', description, canClear, canUseMonth }
 }
 
 // ---------- announcements ----------
@@ -432,15 +435,15 @@ export function projectOptionGroups(stored: readonly StoredProject[], stats: Rea
     const r = stats.get(id)
     return { id, name, kind, removed, runs: r?.runs ?? 0, cost: costOfRollup(r) }
   }
-  const code = real.filter((p) => projectKindOf(p) !== 'engagement').map((p) => opt(p.id, p.name, 'code'))
-  const eng = real.filter((p) => projectKindOf(p) === 'engagement')
+  // The sidebar's grouping (F6 groupProjects): code projects, then engagements, split by client from two clients on.
+  const split = groupProjects(real)
+  const code = split.code.map((p) => opt(p.id, p.name, 'code'))
+  const eng = split.engagement.items
   const groups: ProjectOptionGroup[] = []
   if (code.length > 0) groups.push({ key: 'code', label: 'Code projects', options: code.sort(byUse) })
   if (eng.length > 0) {
-    const g = groupByClient(eng.map((p) => ({ ...p, kind: 'engagement' as const })))
-    const clients = g.groups.filter((x) => x.type === 'client')
-    if (clients.length >= 2) {
-      for (const cg of g.groups) {
+    if (split.engagement.showClients) {
+      for (const cg of split.engagement.groups) {
         groups.push({
           key: `eng:${cg.key}`,
           label: cg.type === 'client' ? `Engagements: ${cg.label}` : 'Engagements: no client',
@@ -487,4 +490,3 @@ export function showConnectionSelect(connections: readonly { connection: string 
 }
 
 export const SEARCH_FROM_PROJECTS = 8
-export const COMPACT_FILTERS_PX = 880

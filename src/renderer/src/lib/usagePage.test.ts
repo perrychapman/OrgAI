@@ -83,9 +83,9 @@ const data = (rows: UsageOverviewRow[], over: Partial<UsageOverview> = {}, f: Us
 
 describe('scope line', () => {
   it('names everything, one project, several, or the kinds', () => {
-    expect(scopeLine(f0, 212, pname, NOW)).toBe('All projects and chats, 7 Oct to 5 Nov 2026 · 212 runs')
-    expect(scopeLine({ ...f0, projectIds: ['p1'] }, 1, pname, NOW)).toBe('Billing, 7 Oct to 5 Nov 2026 · 1 run')
-    expect(scopeLine({ ...f0, projectIds: ['a', 'b', 'c'] }, null, pname, NOW)).toBe('3 projects, 7 Oct to 5 Nov 2026')
+    expect(scopeLine(f0, 212, pname, NOW)).toBe('All projects and chats, 1 Nov to 5 Nov 2026 · 212 runs')
+    expect(scopeLine({ ...f0, projectIds: ['p1'] }, 1, pname, NOW)).toBe('Billing, 1 Nov to 5 Nov 2026 · 1 run')
+    expect(scopeLine({ ...f0, projectIds: ['a', 'b', 'c'] }, null, pname, NOW)).toBe('3 projects, 1 Nov to 5 Nov 2026')
     expect(scopeLine({ ...f0, kinds: ['work', 'setup'] }, 4, pname, NOW)).toContain('Work runs and Setup')
     expect(scopeLine({ ...f0, projectIds: ['p1'], kinds: ['chat'] }, 4, pname, NOW)).toContain('Billing, Chat')
   })
@@ -196,10 +196,10 @@ describe('notes', () => {
     expect(n.truncated?.text).toContain('newest 2,000 of 2,430 runs')
     expect(n.truncated?.text).toContain('Nothing before 12 Oct is listed.')
     expect(n.truncated?.text).toContain('lists count every run. Efficiency and run tables use the listed ones.')
-    expect(n.truncated?.offerThirtyDays).toBe(true)
+    expect(n.truncated?.offerWeek).toBe(true)
     const folded = data([row('a')], { truncated: true }, { ...f0, noPrice: true })
     expect(dataNotes({ ...base, data: folded, truncated: true }).truncated?.text).toContain('lower bounds')
-    expect(dataNotes({ ...base, data: d, truncated: true, spanDays: 30 }).truncated?.offerThirtyDays).toBe(false)
+    expect(dataNotes({ ...base, data: d, truncated: true, spanDays: 7 }).truncated?.offerWeek).toBe(false)
   })
   it('words partial, unpriced and legacy notes', () => {
     const partial = data([row('a'), row('b', { usage: usage({ costUsd: null, costSource: 'unknown' }) })], { costKnownRuns: 1, costUnknownRuns: 1, totals: usage({ costUsd: 1, costPartial: true }) })
@@ -219,16 +219,16 @@ describe('empty state', () => {
     const e = emptyModel({ ...f0, period: { kind: 'days', days: 7 } }, [], new Date(2026, 9, 28).getTime(), NOW)
     expect(e.title).toBe('No runs match these filters')
     expect(e.description).toBe('No runs in the last 7 days. The most recent run was on 28 Oct.')
-    expect(e.canUseThirtyDays).toBe(true)
+    expect(e.canUseMonth).toBe(true)
     expect(e.canClear).toBe(false)
   })
   it('names a narrowing before the period', () => {
     const f = { ...f0, model: 'opus-x' }
     const chips = usageChips(f, { project: pname, connection: conn })
     const e = emptyModel(f, chips, null, NOW)
-    expect(e.description).toBe('No runs in the last 30 days match Model: opus-x.')
+    expect(e.description).toBe('No runs this month match Model: opus-x.')
     expect(e.canClear).toBe(true)
-    expect(e.canUseThirtyDays).toBe(false)
+    expect(e.canUseMonth).toBe(false)
     const p = emptyModel({ ...f0, projectIds: ['p1'] }, usageChips({ ...f0, projectIds: ['p1'] }, { project: pname, connection: conn }), null, NOW)
     expect(p.description).toContain('projects or kinds you chose')
   })
