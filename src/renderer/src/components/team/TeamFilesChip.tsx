@@ -14,6 +14,7 @@ import {
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { chipClass } from '../ui/Chip'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
 import { useConfirm } from '../ui/ConfirmDialog'
@@ -132,7 +133,7 @@ export default function TeamFilesChip({ status, busy, message, chipRef, compact,
             {!compact && <span className="team-files-chip-text">{chip.text}</span>}
           </>
         }
-        triggerClassName="btn ghost sm team-files-chip"
+        triggerClassName={chipClass('neutral', false, 'chip-btn team-ctx-chip team-files-chip')}
         triggerLabel={compact ? chip.text : undefined}
         triggerTitle={compact ? chip.text : undefined}
         triggerTestId="team-files-chip"

@@ -1,12 +1,13 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, Pencil, TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import type { McpMutationResult, McpServerInfo, Project, Role } from '@shared/types'
 import { TOOL_CATALOG } from '@shared/types'
 import RoleServices from '../connectors/RoleServices'
 import RoleSkills from '../skills/RoleSkills'
 import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
+import { Chip } from '../ui/Chip'
 import { Icon } from '../ui/Icon'
 import { useAppStore } from '../../store/useAppStore'
 import { expectInspectorSave, reportLiveRuns } from '../../store/liveChangeStore'
@@ -16,7 +17,7 @@ import { inferAction, serverReach } from '../../lib/liveRunChange'
 import { cannotEditFiles, grantServerRoles, grantedServers, revokePlan, roleSkillSplit, roleUseChips } from '../../lib/roleCapabilities'
 import { resolveGroups, summaryParts, summarySentence } from '../../lib/toolGroups'
 import { perProjectState } from '../mcp/mcpHelpers'
-import { CapabilityGroup, type CapabilityKind } from './CapabilityBlock'
+import type { CapabilityKind } from './CapabilityBlock'
 import { CapabilityChooser, type ChooserActions } from './CapabilityChooser'
 import RoleToolGroups from './RoleToolGroups'
 
@@ -32,8 +33,9 @@ function ToolsSummary({ tools }: { tools: readonly string[] }): ReactElement {
         <span key={p.text}>
           {i === 0 ? '' : i === parts.length - 1 ? ' and ' : ', '}
           {p.elevated ? (
-            <span className="role-tool-elevated-text">
-              <Icon icon={TriangleAlert} size="xs" />{p.text}
+            <span className="role-elevated-text">
+              <Icon icon={TriangleAlert} size="xs" />
+              {p.text}
             </span>
           ) : (
             p.text
@@ -65,7 +67,8 @@ export default function RoleCapabilities({
   const updateRoles = useAppStore((s) => s.updateRoles)
   const replaceProject = useAppStore((s) => s.replaceProject)
   const root = useRef<HTMLElement>(null)
-  const [editingTools, setEditingTools] = useState(false)
+  // The per-tool switches under the groups ("Choose individual tools"); every switch is live, there is no Edit mode.
+  const [eachTool, setEachTool] = useState(false)
   const [servers, setServers] = useState<McpServerInfo[] | null>(null)
   const [connError, setConnError] = useState<string | null>(null)
   const [chooser, setChooser] = useState<Exclude<CapabilityKind, 'tools'> | null>(null)
@@ -177,45 +180,59 @@ export default function RoleCapabilities({
     skills: roleSkillSplit(project.skills ?? [], role).granted.map((s) => s.name)
   })
 
-  // onAskAssistant stays in the props (RoleInspector passes it) but the phase 2 panel has no "Ask the Team assistant" links.
+  // onAskAssistant stays in the props (RoleInspector passes it); the role panel has no "Ask the Team assistant" link.
   void onAskAssistant
 
-  return (
-    <section ref={root} className="stack-3 role-capabilities" aria-labelledby="role-capabilities-title" data-testid="role-capabilities">
-      <div className="ri-head">
-        <h3 className="side-section-title role-capabilities-title" id="role-capabilities-title">
-          What it can use
-        </h3>
-        {/* The Tools row below has the one Edit button; a second one in the header did the same thing. */}
-      </div>
-      {(chips.length > 0 || cannotEditFiles(role.tools)) && (
-        <ul className="ri-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">
-          {chips.map((c, i) => (
-            <li key={`${c.kind}:${c.label}:${i}`} className="ri-chip" data-kind={c.kind}>
-              {c.label}
-            </li>
-          ))}
-          {cannotEditFiles(role.tools) && (
-            <li className="ri-chip ri-chip-dashed" data-testid="role-cannot-edit">
-              Cannot edit files
-            </li>
-          )}
-        </ul>
-      )}
+  const groups = resolveGroups(TOOL_CATALOG, role.tools)
+  const changes = summaryParts(groups, role.tools).some((p) => p.elevated)
+  const serviceCount = grantedServers(servers ?? [], role).length
+  const skillCount = roleSkillSplit(project.skills ?? [], role).granted.length
+  const counts = [`${role.tools.length} ${role.tools.length === 1 ? 'tool' : 'tools'}`, `${serviceCount} ${serviceCount === 1 ? 'service' : 'services'}`, `${skillCount} ${skillCount === 1 ? 'skill' : 'skills'}`].join(' · ')
 
-      <CapabilityGroup
-        id="role-tools"
-        testId="role-tools"
-        title="Tools"
-        summary={editingTools ? undefined : <ToolsSummary tools={role.tools} />}
-        actions={
-          <Button size="sm" icon={editingTools ? Check : Pencil} ariaLabel={editingTools ? 'Done editing tools' : `Edit tools for ${role.name}`} testId="role-edit-tools" onClick={() => setEditingTools((v) => !v)}>
-            {editingTools ? 'Done' : 'Edit'}
-          </Button>
-        }
-      >
-        {editingTools && <RoleToolGroups tools={role.tools} onChange={(tools) => onChange({ tools: tools as Role['tools'] })} />}
-      </CapabilityGroup>
+  return (
+    <section ref={root} className="role-capabilities" aria-labelledby="role-capabilities-title" data-testid="role-capabilities">
+      <h3 className="sr-only" id="role-capabilities-title">
+        What it can use
+      </h3>
+      {/* At a glance: whether it can change things (text, plus the warning colour), then the counts and names. */}
+      <div className="ui-tile role-sum" data-testid="role-sum">
+        <p className={changes ? 'role-sum-status is-changes' : 'role-sum-status'} data-testid="role-tools-summary">
+          <ToolsSummary tools={role.tools} />
+        </p>
+        <p className="ui-hint role-sum-counts">
+          {servers ? counts : `${role.tools.length} ${role.tools.length === 1 ? 'tool' : 'tools'}`}
+        </p>
+        {(chips.length > 0 || cannotEditFiles(role.tools)) && (
+          <ul className="role-sum-chips" aria-label="What it can use at a glance" data-testid="role-use-chips">
+            {chips.map((c, i) => (
+              <li key={`${c.kind}:${c.label}:${i}`} data-kind={c.kind}>
+                <Chip as="span">{c.label}</Chip>
+              </li>
+            ))}
+            {cannotEditFiles(role.tools) && (
+              <li data-testid="role-cannot-edit">
+                <Chip as="span" tone="dashed">
+                  Cannot edit files
+                </Chip>
+              </li>
+            )}
+          </ul>
+        )}
+      </div>
+
+      <section className="role-group" aria-labelledby="role-tools-title" data-testid="role-tools">
+        <div className="role-group-h">
+          <h3 className="ui-sect-h" id="role-tools-title">
+            What it may do
+          </h3>
+          <button type="button" className={buttonClass('ghost', 'sm')} aria-expanded={eachTool} aria-controls="role-tools-individual-list" data-testid="role-tools-each" onClick={() => setEachTool((v) => !v)}>
+            Choose individual tools
+          </button>
+        </div>
+        <div id="role-tools-individual-list">
+          <RoleToolGroups tools={role.tools} individual={eachTool} onChange={(tools) => onChange({ tools: tools as Role['tools'] })} />
+        </div>
+      </section>
 
       <RoleServices role={role} servers={servers} error={connError} onRevoke={revoke} onAdd={() => setChooser('connections')} />
       <LiveChangeNote projectId={project.id} surface={surface} part="connections" />

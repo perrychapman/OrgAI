@@ -1,5 +1,6 @@
 import { BookOpen, Plug, TriangleAlert, Wrench } from 'lucide-react'
 import { Icon } from './ui/Icon'
+import { chipClass } from './ui/Chip'
 import type { CSSProperties, KeyboardEvent, ReactElement, SyntheticEvent } from 'react'
 import { memo } from 'react'
 import { Handle, NodeToolbar, useConnection, useNodesStore, useViewportStore, type Position, type Node, type NodeProps } from '@xyflow/react'
@@ -143,16 +144,16 @@ function RoleNodeView({ id, data, selected }: NodeProps<RoleFlowNode>): ReactEle
       )}
       {!compact && <div className="meta">
         <span
-          className="chip"
+          className={chipClass('neutral')}
           data-testid="role-model-chip"
           data-connection={pinnedOn}
           title={[pinnedTitle, role.model === 'inherit' ? '' : role.model].filter(Boolean).join('\n') || undefined}
         >
           {chip}
         </span>
-        {delegateCount > 0 && <span className="chip" data-testid="role-node-leads">Delegates to {delegateCount}</span>}
+        {delegateCount > 0 && <span className={chipClass('neutral')} data-testid="role-node-leads">Delegates to {delegateCount}</span>}
         {typeof role.maxConcurrent === 'number' && (
-          <span className="chip" data-testid="role-node-many" title={`At most ${role.maxConcurrent} of this role at once`}>
+          <span className={chipClass('neutral')} data-testid="role-node-many" title={`At most ${role.maxConcurrent} of this role at once`}>
             up to {role.maxConcurrent}
           </span>
         )}
