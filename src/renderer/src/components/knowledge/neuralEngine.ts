@@ -159,6 +159,8 @@ export class NeuralEngine {
   // view
   private v: View = { x: 0, y: 0, k: 1 }
   private autoFit = true
+  /** A node to reveal once the first fit has happened (see `reveal`). */
+  private pendingReveal: string | null = null
   /** The user panned or zoomed since the last fit: a window resize keeps their view instead of refitting. */
   private userView = false
   private resizeBase: { view: View; w: number; h: number } | null = null
@@ -312,7 +314,10 @@ export class NeuralEngine {
     if (this.autoFit && this.n > 0 && this.w > 0) {
       this.fit(false)
       fitted = true
-      if (this.settledOnce) this.autoFit = false
+      if (this.settledOnce) {
+        this.autoFit = false
+        this.runPendingReveal()
+      }
     }
     this.labelsDirty = true
     this.dirtyA = true
@@ -448,6 +453,7 @@ export class NeuralEngine {
     if (this.autoFit && this.w > 0 && this.settledOnce) {
       this.fit(false)
       this.autoFit = false
+      this.runPendingReveal()
     }
     this.writeAttrs()
     this.host.layout()
@@ -550,8 +556,20 @@ export class NeuralEngine {
   }
 
   /** Bring a node within 48 px of the inside of the stage with the smallest pan. */
+  private runPendingReveal(): void {
+    const id = this.pendingReveal
+    this.pendingReveal = null
+    if (id) this.reveal(id, 0)
+  }
+
   reveal(id: string, ms: number): void {
     if (!this.model) return
+    // The first fit has not happened yet (a fresh layout still arranging, or no stage size): panning now would cancel
+    // it and leave the graph unfitted (a selection made in the list, or "Show in graph", on a first visit). Reveal after it.
+    if (this.autoFit) {
+      this.pendingReveal = id
+      return
+    }
     const i = this.model.index.get(id)
     if (i === undefined || this.drawn[i] !== 1 || this.w <= 0) return
     const to = panIntoView(this.anim ? this.anim.to : this.v, { x: this.px[i], y: this.py[i], r: this.rad[i] }, { w: this.w, h: this.h })
@@ -739,6 +757,7 @@ export class NeuralEngine {
     this.finishArranging()
     if (this.autoFit && this.w > 0) this.fit(false)
     this.autoFit = false
+    this.runPendingReveal()
     this.labelsDirty = true
     this.dirtyA = true
     this.writeAttrs()
@@ -999,6 +1018,7 @@ export class NeuralEngine {
         this.writeStored()
         if (this.autoFit && this.w > 0) this.fit(false)
         this.autoFit = false
+        this.runPendingReveal()
         this.labelsDirty = true
         this.writeAttrs()
         this.host.layout()

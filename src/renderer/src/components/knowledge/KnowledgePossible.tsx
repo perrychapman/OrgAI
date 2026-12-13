@@ -187,7 +187,7 @@ export function KnowledgePossible({
                 </span>
               </span>
               <span className="ui-row-end">
-                <Chip as="span" tone="dashed" data-testid="knowledge-link-how">
+                <Chip as="span" tone="neutral" data-testid="knowledge-link-how">
                   Inferred
                 </Chip>
               </span>

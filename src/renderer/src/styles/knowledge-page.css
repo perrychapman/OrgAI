@@ -36,6 +36,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The filters stay on one line and the search gives way first; the whole group wraps below the sentence only when even
+   that does not fit. */
+.knowledge .ui-ctx-filters {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
 .knowledge-search {
   display: inline-flex;
   align-items: center;
@@ -130,6 +136,7 @@
   min-height: 0;
   overflow-y: auto;
   margin: 0;
+  padding: 0 0 var(--space-1h);
   list-style: none;
 }
 .knowledge-list:focus-visible {
@@ -214,15 +221,13 @@
 }
 .knowledge-detail-fields {
   margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-6);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
 }
 .knowledge-detail-fields > div {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
+  display: contents;
 }
 .knowledge-detail-fields dt {
   font-size: var(--text-caption);
