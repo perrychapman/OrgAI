@@ -82,11 +82,13 @@ export function sentenceLimit(summary: { runBudgetUsd?: number; conversationBudg
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
 }
 
-/** The sentence's cost part: "$0.60 of $5", "Not priced of $5" never; unknown reads "Not priced", a lower bound "$0.84+". */
+/** The sentence's cost part: "$0.60 of $5"; a lower bound "$0.84+ of $5"; unknown "Not priced · limit $5" (never $0). */
 export function sentenceCost(cost: CostInput, limit: number | null): string | null {
   const f = costFigure(cost)
   if (f.kind === 'none') return null
-  if (f.kind === 'unknown' || limit === null) return f.text
+  if (limit === null) return f.text
+  // The run's own limit stays on screen even when the cost so far is not priced (never read as $0 of it).
+  if (f.kind === 'unknown') return `${f.text} · limit ${limitText(limit)}`
   return `${f.text} of ${limitText(limit)}`
 }
 

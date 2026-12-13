@@ -306,10 +306,13 @@ async function runSideChecks(label, wide) {
   const tabCount = page.locator('[data-testid=side-tab-outputs-count]')
   check((await tabCount.count()) === 1 && clean(await tabCount.innerText()) === '5', `${label}: the Outputs side tab shows its count (M1)`, (await tabCount.count()) ? clean(await tabCount.innerText()) : 'none')
 
-  // RunMeta chip: "5 files" (icon and count under 1100 px, the label in the title).
+  // RunMeta row: "5 files", in the context row's Run details popover (P12, Live.md 3.3).
+  await page.locator('[data-testid=run-details]').click().catch(() => {})
   const chip = page.locator('[data-testid=run-meta-outputs]')
+  await chip.first().waitFor({ timeout: t(5000) }).catch(() => {})
   const chipText = (await chip.count()) ? `${await chip.innerText()} ${(await chip.textContent()) ?? ''} ${(await chip.getAttribute('title')) ?? ''}` : ''
-  check(wide ? /5 files/.test(chipText) : /\b5\b/.test(chipText) && /file/.test(chipText), `${label}: the RunMeta chip counts the files`, clean(chipText))
+  check(/5 files/.test(chipText), `${label}: the RunMeta row counts the files`, clean(chipText))
+  await page.keyboard.press('Escape')
 
   // Document
   await showRunOutput('docx')

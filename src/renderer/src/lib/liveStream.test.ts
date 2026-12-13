@@ -13,11 +13,14 @@ describe('decisionsShown', () => {
 })
 
 describe('pressAllowed', () => {
-  it('blocks a press on a card that changed during it or just before it', () => {
+  it('blocks a click on a card that changed during the press', () => {
     expect(pressAllowed(1000, 0, 1100)).toBe(true)
     expect(pressAllowed(1000, 1050, 1100)).toBe(false)
-    expect(pressAllowed(1000, 1000 - DECISION_SETTLE_MS + 1, 1100)).toBe(false)
-    expect(pressAllowed(1000, 1000 - DECISION_SETTLE_MS, 1100)).toBe(true)
+  })
+  it('blocks the second click of a double click right after a change, not a single click', () => {
+    expect(pressAllowed(1000, 900, 1100, 2)).toBe(false)
+    expect(pressAllowed(1000, 900, 1100, 1)).toBe(true)
+    expect(pressAllowed(2000, 900, 2100, 2)).toBe(DECISION_SETTLE_MS < 1200)
   })
 })
 

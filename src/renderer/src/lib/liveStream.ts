@@ -48,17 +48,19 @@ export function showsWho(prevAgentId: string | null | undefined, agentId: string
   return prevAgentId !== agentId
 }
 
-/** A press that began within this long after the decision under the pointer changed is not taken as meant for it. */
-export const DECISION_SETTLE_MS = 350
+/** The second click of a double click this soon after the shown decision changed is not taken as meant for the new one. */
+export const DECISION_SETTLE_MS = 450
 
 /**
- * Whether a pointer click on a decision card may answer: the shown card and the list around it must not have changed
- * between the press and the click, nor in the DECISION_SETTLE_MS before the press (the pointer was aiming at what was
- * there before). A keyboard click is the caller's to allow (focus already sits on the button meant).
+ * Whether a pointer click on a decision card may answer (the decisions live in a stream that moves): never when the shown
+ * card or the list around it changed between the press and the click (the button under the pointer became another), and
+ * never for the second click of a double click within DECISION_SETTLE_MS of a change (the first click answered, the next
+ * card slid in under the pointer). A keyboard click is the caller's to allow (focus already sits on the button meant).
  */
-export function pressAllowed(pressedAt: number, changedAt: number, clickAt: number): boolean {
+export function pressAllowed(pressedAt: number, changedAt: number, clickAt: number, detail = 1): boolean {
   if (changedAt > pressedAt || changedAt > clickAt) return false
-  return pressedAt - changedAt >= DECISION_SETTLE_MS
+  if (detail >= 2 && clickAt - changedAt < DECISION_SETTLE_MS) return false
+  return true
 }
 
 /** A hand-off line: "<Lead> handed work to <Agent>". */

@@ -173,8 +173,7 @@ export default function DecisionTray({
   // A press on a card that changed under the pointer answers nothing (lib/liveStream.ts pressAllowed): a new decision, a
   // switch of the shown card or the list appearing above it moves the buttons, so the click would land on another one.
   const layoutSig = `${current.key}|${items.length}`
-  // The first card after none moved nothing the pointer could be aiming at: only a change of what was shown is guarded.
-  if (layout.current.sig !== layoutSig) layout.current = { sig: layoutSig, at: layout.current.sig === '' ? 0 : Date.now() }
+  if (layout.current.sig !== layoutSig) layout.current = { sig: layoutSig, at: Date.now() }
   return (
     <>
       {items.length > 1 && (
@@ -254,7 +253,7 @@ export default function DecisionTray({
         }}
         onClickCapture={(e) => {
           // A keyboard click (detail 0) is never blocked: focus already sits on the button the user means.
-          if (e.detail === 0 || pressAllowed(pressedAt.current, layout.current.at, Date.now())) return
+          if (e.detail === 0 || pressAllowed(pressedAt.current, layout.current.at, Date.now(), e.detail)) return
           e.preventDefault()
           e.stopPropagation()
         }}

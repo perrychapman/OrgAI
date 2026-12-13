@@ -78,7 +78,7 @@ import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
 import { FrameProvider } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
-import { dockStateOf } from '../lib/liveDock'
+import { DECISIONS_COMPACT_BELOW, DECISIONS_COMPACT_MARGIN, dockStateOf } from '../lib/liveDock'
 import { decisionsShown, streamMarks } from '../lib/liveStream'
 import { showsAgentsTab } from '../lib/runTabs'
 import { useAnsweredEntries } from '../lib/inboxAnswered'
@@ -1439,11 +1439,27 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Walk M2 (ux-review-org-change-session-pre.md): never on a run cut off by a quit, and an org change needs an approval.
   const setupDone = setupBannerShows({ summary: run.summary,setupComplete: project.setup?.state === 'complete', cut: !!run.cutWhile, approved: approvedKinds })
   const orgChangeRun = isOrgChangeRun(run.summary)
+  // A short conversation area shows the decisions compact (their bodies behind Details, a proposal opening on Details), as the
+  // old tray did in a short frame. Measured on the stream that holds them; hysteresis so a growing box cannot flip it back.
+  const [compactDecisions, setCompactDecisions] = useState(false)
+  useEffect(() => {
+    const root = bodyRef.current
+    const el = root?.querySelector<HTMLElement>(sidePanel ? '.live-dock .live-stream' : '.live-stage .live-stream')
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const read = (): void => {
+      if (el.clientHeight === 0) return
+      setCompactDecisions((was) => el.clientHeight < DECISIONS_COMPACT_BELOW + (was ? DECISIONS_COMPACT_MARGIN : 0))
+    }
+    read()
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [sidePanel, layout])
   // The decisions live at the end of the conversation (Live.md N7, OPEN-QUESTIONS 10): the same cards and answer paths as
   // before, one shown at a time (DecisionTray), after the newest item and outside its live log. Nothing here takes focus
   // by itself; the jump (Ctrl+. or Alt+D, Needs you, the line under the canvas) waits for key-up as before.
   const decisionsRegion = (
-    <section className="live-decisions" data-testid="decisions" aria-label="Decisions" tabIndex={-1} title="Ctrl+. or Alt+D jumps to the first decision button" aria-keyshortcuts="Control+Period Alt+D">
+    <section className="live-decisions" data-testid="decisions" data-compact={compactDecisions ? 'true' : undefined} aria-label="Decisions" tabIndex={-1} title="Ctrl+. or Alt+D jumps to the first decision button" aria-keyshortcuts="Control+Period Alt+D">
       <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
     </section>
   )
@@ -1519,7 +1535,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (
-    <FrameProvider announcement={arrival}>
+    <FrameProvider announcement={arrival} compact={compactDecisions}>
     <div className="live-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
       {setupDone && (
         <Banner

@@ -12,6 +12,9 @@ export const LIVE_GUTTER_PX = 16
 export const DOCK_RAIL_BELOW = 900
 /** An arrival that needs room (the Usage page's run link under 1100 px) opens the dock at least this wide. Never saved. */
 export const DOCK_ARRIVAL_W = 480
+/** A conversation area shorter than this shows its decisions compact (bodies behind Details); taller by the margin to leave. */
+export const DECISIONS_COMPACT_BELOW = 480
+export const DECISIONS_COMPACT_MARGIN = 64
 /** With no saved width the default gives way so the canvas keeps this much (480 px and its border) in a small window. */
 export const LIVE_CANVAS_DEFAULT_MIN_PX = 482
 

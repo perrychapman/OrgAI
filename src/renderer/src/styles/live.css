@@ -1876,6 +1876,8 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-tabs[data-variant='stage'] .live-stream > * {
   max-width: 90ch;
   margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
 }
 .live-tabs[data-variant='stage'] .live-tabs-panel > * {
   max-width: 90ch;
@@ -1908,4 +1910,87 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 :root[data-reduce-motion='on'] .agent-node .node-pulse.is-on,
 [data-motion-paused] .agent-node[data-breathe].is-working .node-mark {
   animation: none;
+}
+
+/* ---------- Compact decisions (a conversation area under 570 px tall: data-compact on .live-decisions) ----------
+   The same rules cards.css and permissions.css give the old tray (.frame-tray[data-compact]), scoped to the run view's
+   decisions: a card's body folds behind Details (a proposal lands on Details first, so its contents are seen before
+   Approve), heads and footers tighten, a permission keeps its one-line glance. The cards themselves are P3's. */
+.live-decisions[data-compact='true'] .decision-details {
+  display: inline-flex;
+}
+.live-decisions[data-compact='true'] .decision-card[data-expanded='false'] .decision-body {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-body {
+  max-height: 200px;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
+  min-height: 200px;
+  max-height: none;
+  overflow: auto;
+}
+.live-decisions[data-compact='true'] .decision-head {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  gap: var(--space-0h);
+}
+.live-decisions[data-compact='true'] .decision-footer {
+  padding: var(--space-1h) var(--space-3);
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'] .decision-body {
+  display: block;
+  max-height: none;
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .decision-helper,
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .question-full {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='true'] .decision-helper {
+  display: block;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
+  display: block;
+  max-height: none;
+  overflow: visible;
+  padding-bottom: var(--space-1h);
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-detail,
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-helper {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-glance {
+  margin-bottom: 0;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission .perm-effect-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer) {
+  display: block;
+  overflow: auto;
+  max-height: 200px;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission .perm-folder-offer .perm-effect-text {
+  display: block;
+  overflow: visible;
+}
+/* An expanded proposal in a compact conversation: the box under it folds to one line (the field kept). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region :is(.composer-mode, .composer-hint) {
+  display: none;
+}
+.live-split:has(.live-decisions[data-compact='true']) .live-composer-region .composer-row textarea {
+  min-height: 32px;
+  max-height: 32px;
+}
+
+/* A long card body is its own scroller inside the stream, so the card's answer row stays close under it (the stream never
+   grows a card taller than the panel). */
+.live-decisions .decision-body {
+  max-height: min(55vh, 480px);
+  overflow: auto;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
+  max-height: max(200px, 40vh);
 }
