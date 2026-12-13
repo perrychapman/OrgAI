@@ -134,6 +134,11 @@ try {
   check(capErr.length > 0, 'B the 201st item shows an inline refusal', capErr)
   check((await T('todo-add-input').inputValue()) === 'The 201st item', 'B the typed text is kept after the cap refusal')
   check((await store(PS)).length === 200 && (await rows()) === 200, 'B nothing was added past 200')
+  // P6: a full list refuses Break it down before any model call (nothing spent, no draft).
+  await T('todo-add-input').fill('Plan more work [mock:todo-breakdown]')
+  await T('todo-breakdown').click()
+  await T('todo-breakdown-error').waitFor({ timeout: 5000 }).catch(() => {})
+  check(/200/.test((await T('todo-breakdown-error').innerText().catch(() => '')).trim()) && (await T('todo-draft').count()) === 0, 'B a full list refuses Break it down with a sentence and shows no draft')
   await T('todo-add-input').fill('')
 
   // ---------- C. Rapid toggling ----------
@@ -142,10 +147,6 @@ try {
   const exact = (t) => T('todo-row').filter({ has: page.locator('[data-testid=todo-title]', { hasText: new RegExp(`^${t}$`) }) })
   const clicks = 9
   for (let i = 0; i < clicks; i++) {
-    if (i === 1) {
-      await T('todo-done-toggle').waitFor({ timeout: 5000 }).catch(() => {})
-      if ((await T('todo-done-toggle').getAttribute('aria-expanded').catch(() => 'true')) !== 'true') await T('todo-done-toggle').click().catch(() => {})
-    }
     await page.evaluate(() => {
       const r = [...document.querySelectorAll('[data-testid=todo-row]')].find((e) => e.querySelector('[data-testid=todo-title]')?.textContent === 'Cap item 7')
       r?.querySelector('[data-testid=todo-check]')?.click()
@@ -262,8 +263,8 @@ try {
   await page.keyboard.press('Space')
   check(!!(await until(async () => (await store(PS2)).find((i) => i.title === 'Keyboard item')?.status === 'done', 8000)), 'G Space completes the item')
   check((await page.evaluate(() => document.activeElement?.tagName)) !== 'BODY', 'G focus does not fall to the page after completing')
-  await T('todo-done-toggle').focus()
-  await page.keyboard.press('Enter')
+  // P6: the Done card is always shown; the row is reachable at once.
+  await row('Keyboard item').waitFor({ timeout: 5000 })
   await row('Keyboard item').locator('[data-testid=todo-check]').focus()
   await page.keyboard.press('Space')
   check(!!(await until(async () => (await store(PS2)).find((i) => i.title === 'Keyboard item')?.status === 'open', 8000)), 'G Space reopens the item')
