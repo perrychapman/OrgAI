@@ -128,11 +128,25 @@
   /* Contain absolutely positioned descendants (sr-only live regions, native inputs) so they never extend the window. */
   position: relative;
 }
+.settings-grid-frame {
+  align-items: start;
+}
 /* The nav card stays in view while the pane scrolls on tall windows (as the old rail did); short windows let it scroll. */
 .settings-navcell {
   position: sticky;
   top: var(--space-3);
   z-index: var(--z-sticky);
+}
+/* The kit stacks a 3-column cell above a 9-column one at 1100 px or less (kit/frame.css). The app's smallest window is 1024 px
+   wide, so there the nav stays beside the pane (stacked it took 40% of a 1024x640 screen before the first card); only below
+   that, the 760 px emulated case, does it stack as the one-row strip further down. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .ui-grid.settings-grid-frame > .c3 {
+    grid-column: span 3;
+  }
+  .ui-grid.settings-grid-frame > .c9 {
+    grid-column: span 9;
+  }
 }
 @media (max-height: 820px) {
   .settings-navcell {
