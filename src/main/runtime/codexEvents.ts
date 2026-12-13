@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import type { TranscriptContentPart, TranscriptMedia } from '@shared/types'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
-import { describeTool } from './activity'
+import { describeFileChanges, describeTool } from './activity'
 import {
   harnessToolName,
   isRec,
@@ -243,7 +243,7 @@ export class CodexEventMapper {
         const first = changes[0]?.path ?? ''
         const input = { file_path: first, changes }
         const name = allAdds ? 'Write' : 'Edit'
-        const activity = changes.length > 1 ? `${allAdds ? 'Writing' : 'Editing'} ${changes.length} files` : describeTool(name, input)
+        const activity = changes.length > 1 ? describeFileChanges(changes.length, allAdds) : describeTool(name, input)
         return { name, input, activity, blocking: false }
       }
       case 'mcpToolCall': {

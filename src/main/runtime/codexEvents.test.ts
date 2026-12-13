@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { activityKindFor, resetActivityKindsForTest } from './activity'
 import { CodexEventMapper, NETWORK_TOOLS, ThrottledPartial, canonicalNetworkTool, contentText, fileChangeTargets, fileChanges, parseJsonl, type CodexUpdate } from './codexEvents'
 import { parseNotification } from './codexProtocol'
 
@@ -210,6 +211,19 @@ describe('parsing', () => {
     expect(JSON.stringify(started)).toContain('"movePath":"/home/u/.bashrc"')
     const done = m.handle('item/completed', { threadId: 't', turnId: 'u', item: { type: 'fileChange', id: 'mv', status: 'completed', changes: [{ path: '/r/a.md', kind: { type: 'update', move_path: '/home/u/.bashrc' }, diff: '' }] } })
     expect(JSON.stringify(done)).toContain('update a.md -> .bashrc')
+  })
+})
+
+describe('multi-file change activity', () => {
+  beforeEach(() => resetActivityKindsForTest())
+
+  it('keeps the text and is recorded as an edit', () => {
+    const m = new CodexEventMapper()
+    const changes = [1, 2, 3].map((i) => ({ path: `/r/f${i}.ts`, kind: 'update', diff: '' }))
+    const ups = m.handle('item/started', { threadId: 't', turnId: 'u', item: { type: 'fileChange', id: 'mf', status: 'inProgress', changes } })
+    const tool = ups.find((u): u is Extract<CodexUpdate, { type: 'toolUse' }> => u.type === 'toolUse')!
+    expect(tool.activity).toBe('Editing 3 files')
+    expect(activityKindFor({ activity: tool.activity, state: 'tool' })).toBe('edit')
   })
 })
 
