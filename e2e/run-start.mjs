@@ -194,6 +194,15 @@ async function pickStartModel(modelId, connection) {
   await page.locator(T('run-model-picker')).waitFor({ state: 'hidden' })
 }
 
+/** P11: the Spending limit is a selector; "Custom" opens the amount field (`new-run-limit`) beside it, focused. */
+async function openCustomLimit() {
+  if (await page.locator(`input${T('new-run-limit')}`).count()) return
+  await page.locator(T('new-run-limit-change')).click()
+  await page.locator(T('new-run-limit-picker')).waitFor({ state: 'visible' })
+  await page.locator(`${T('new-run-limit-picker')} [role=option][data-value="custom"]`).click()
+  await page.locator(`input${T('new-run-limit')}`).waitFor({ state: 'visible', timeout: t(5000) })
+}
+
 try {
   await setReduceMotion(page, 'on')
 
@@ -219,7 +228,10 @@ try {
     check((await page.locator(START_ROW).count()) === 1, '1 the start page has one run settings row')
     check((await page.locator(T('run-settings-note')).count()) === 1, '1 run-settings-note appears once')
     const order = await page.evaluate(() => [...document.querySelectorAll('[data-testid=run-settings] .popover-wrap > button')].map((b) => b.getAttribute('data-testid')))
-    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '1 chips are Model, Effort, Permission, Planning, Goal in that order', order.join(','))
+    check(JSON.stringify(order) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change', 'new-run-limit-change']), '1 chips are Model, Effort, Permission, Planning, Goal, Spending limit in that order', order.join(','))
+    // P11: the banner ends with Reset; the spending limit starts on the project's own limit.
+    check((await page.locator(`${START_ROW} ${T('new-run-reset')}`).count()) === 1, '1 the banner ends with Reset')
+    check((await page.locator(T('new-run-limit-change')).getAttribute('data-default')) === 'true', '1 the Spending limit selector starts on the project default')
     check((await text(page, T('run-planning-current'))) === 'Quick plan', '1 Planning chip says Quick plan by default', await text(page, T('run-planning-current')))
     const model = await text(page, T('run-model-current'))
     check(/opus/i.test(model) && /Start gateway/.test(model), '1 Model chip shows the root model on the project connection', model)
@@ -245,8 +257,9 @@ try {
     check((await page.locator(T('run-permission-change')).getAttribute('data-tone')) === null, '1 a plain project mode has no warning tone')
 
     // Copy that moved with this change.
-    check((await page.locator('.composer textarea').getAttribute('placeholder')) === 'Describe the task', '1 the placeholder is "Describe the task" (the hint line carries the keys)')
-    check((await text(page, '.composer-mode-label')) === 'New run', '1 the composer label is "New run"')
+    check((await page.locator('.composer textarea').getAttribute('placeholder')) === 'What should the team do?', '1 the placeholder is "What should the team do?" (P11 board)')
+    check((await page.locator('.composer textarea').getAttribute('aria-label')) === 'Task', '1 the task box is named "Task"')
+    check((await page.locator('.composer-mode-label').textContent())?.trim() === 'New run', '1 the composer label is "New run" (kept for assistive tech)')
     check((await page.locator(T('new-run-mode-desc')).count()) === 0, '1 the Ask page duplicate line (new-run-mode-desc) is gone')
     await page.locator(T('run-goal-change')).click()
     await page.locator(T('run-goal-picker')).waitFor({ state: 'visible' })
@@ -387,8 +400,8 @@ try {
     await paste(null, true)
     await until(async () => (await thumbsNow()) === 2, 5000)
     check((await thumbsNow()) === 2, 'P an image pasted with focus on a setting button joins the draft')
-    // Focus in another text field (the spending limit): that field keeps the paste, nothing joins the draft.
-    // F7: the spending limit stays a field below the box (its own tile) until P11 makes it a selector.
+    // Focus in another text field (the spending limit's Custom amount): that field keeps the paste, nothing joins the draft.
+    await openCustomLimit()
     const limitField = page.locator(`input${T('new-run-limit')}`).first()
     check((await limitField.count()) === 1, 'P the page has another text field (the spending limit)')
     if (await limitField.count()) {
@@ -401,6 +414,12 @@ try {
     await shot('new-run-pasted-images')
     while ((await page.locator('.new-run .attach-item').count()) > 0) await page.getByRole('button', { name: 'Remove image 1' }).click()
     await ta.fill('')
+    // Reset clears the picks (the Custom amount closes) and not the text.
+    await ta.fill('kept by Reset')
+    await page.locator(T('new-run-reset')).click()
+    check((await page.locator(`input${T('new-run-limit')}`).count()) === 0 && (await page.locator(T('new-run-limit-change')).getAttribute('data-default')) === 'true', 'P Reset returns the spending limit to the project default')
+    check((await ta.inputValue()) === 'kept by Reset', 'P Reset keeps the task text')
+    await ta.fill('')
   })
 
   // ---------- W. who will work on it, the spending limit, the one Start ----------
@@ -409,8 +428,14 @@ try {
     await setTheme('dark')
     await reopen()
     const before = (await runsOf()).length
-    check((await page.locator(T('new-run-who')).isVisible()) && (await page.locator(T('new-run-start')).isVisible()), 'W the aside with Start is beside the task at 1600x1000')
-    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(`.composer ${T('new-run-who')} ${T('new-run-start')}`).count()) === 1, 'W there is one Start and it is the aside one, inside .composer')
+    check((await page.locator(T('new-run-who')).isVisible()) && (await page.locator(T('new-run-start')).isVisible()), 'W the line with Start is under the box at 1600x1000')
+    const under = await page.evaluate(() => {
+      const box = document.querySelector('.new-run .composer-field')?.getBoundingClientRect()
+      const line = document.querySelector('[data-testid=new-run-who]')?.getBoundingClientRect()
+      return { boxBottom: box?.bottom ?? null, lineTop: line?.top ?? null }
+    })
+    check(under.boxBottom !== null && under.lineTop !== null && under.lineTop >= under.boxBottom - 1, 'W the line sits under the task box (one column)', JSON.stringify(under))
+    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(`.composer ${T('new-run-who')} ${T('new-run-start')}`).count()) === 1, 'W there is one Start and it is the line\'s, inside .composer')
     check(/^Start run/.test(await text(page, T('new-run-start'))), 'W the Start reads "Start run"', await text(page, T('new-run-start')))
     check((await page.locator(T('new-run-start')).isDisabled()), 'W Start is off with an empty draft')
     await page.waitForFunction(() => document.querySelector('[data-testid=new-run-estimate]')?.getAttribute('data-state') !== 'loading', null, { timeout: t(10_000) }).catch(() => {})
@@ -428,7 +453,27 @@ try {
     }, project.id)
     const groupBoxes = page.locator(T('new-run-group-check'))
     check((await groupBoxes.count()) === info.groups.length, 'W one checkbox per direct report of the orchestrator', `${await groupBoxes.count()} vs ${info.groups.length}`)
+    // The groups sit in the "Who works on it" disclosure, closed at first.
+    check((await page.locator(T('new-run-who-toggle')).getAttribute('aria-expanded')) === 'false', 'W the group list starts closed')
+    await page.locator(T('new-run-who-toggle')).click()
+    check((await page.locator(T('new-run-who-toggle')).getAttribute('aria-expanded')) === 'true', 'W the group list opens')
+    // The Spending limit presets: every amount offered is below the project's cap, the project default is first, and
+    // "No limit" is offered only when the project has no cap.
+    await page.locator(T('new-run-limit-change')).click()
+    await page.locator(T('new-run-limit-picker')).waitFor({ state: 'visible' })
+    const presets = await page.locator(`${T('new-run-limit-picker')} [role=option]`).evaluateAll((els) => els.map((e) => ({ v: e.getAttribute('data-value'), name: e.querySelector('.ui-opt-name')?.textContent?.trim() ?? '' })))
+    check(presets[0]?.v === 'default' && presets.at(-1)?.v === 'custom', 'W the limit menu starts with the project default and ends with Custom', JSON.stringify(presets))
+    check(presets.some((o) => /no limit/i.test(o.name)) === (info.cap === null), 'W "No limit" is offered only for a project without a cap', JSON.stringify(presets))
+    if (info.cap !== null) check(presets.filter((o) => o.v !== 'default' && o.v !== 'custom').every((o) => Number(o.v) < info.cap), 'W every preset is below the project cap', JSON.stringify(presets))
+    const preset = presets.find((o) => o.v !== 'default' && o.v !== 'custom')
+    if (preset) {
+      await page.locator(`${T('new-run-limit-picker')} [role=option][data-value="${preset.v}"]`).click()
+      await page.locator(T('new-run-limit-picker')).waitFor({ state: 'hidden' })
+      check((await text(page, T('new-run-limit-current'))) === preset.name && (await page.locator(T('new-run-limit-change')).getAttribute('data-default')) === 'false', 'W a preset shows its amount and marks the selector changed', await text(page, T('new-run-limit-current')))
+      check((await page.locator(T('new-run-promise')).innerText()).includes(preset.name), 'W the line under the box says the run pauses at the preset', await page.locator(T('new-run-promise')).innerText())
+    } else await page.keyboard.press('Escape')
     // The limit: higher than the project's own is refused with the reason; empty means the project default.
+    await openCustomLimit()
     const limit = page.locator(T('new-run-limit'))
     const text1 = `${IDLE_MARK} who and limit`
     await page.locator('.composer textarea').fill(text1)
@@ -458,18 +503,48 @@ try {
     }
     // The next draft starts clean again.
     await page.keyboard.press('Control+t')
-    await page.locator(T('new-run-limit')).waitFor()
-    check((await page.locator(T('new-run-limit')).inputValue()) === '', 'W the next draft has no limit and every group on')
-    // One column (a 1024 window at 150% zoom is about 680 CSS px wide): the composer keeps its own Start and the aside has none.
+    await page.locator(T('new-run-limit-change')).waitFor()
+    check((await page.locator(`input${T('new-run-limit')}`).count()) === 0 && (await page.locator(T('new-run-limit-change')).getAttribute('data-default')) === 'true', 'W the next draft has no limit of its own')
+    check((await page.locator(`${T('new-run-group')}[data-on=false]`).count()) === 0, 'W the next draft has every group on')
+    // Narrow (a 1024 window at 150% zoom is about 680 CSS px wide): still one Start, on the line, nothing past the right edge.
     await mainSize(1024, 640)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('#/run/'))?.webContents.setZoomFactor(1.5))
     await sleep(500)
-    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(T('new-run-start')).count()) === 0, 'W in one column the composer keeps the one Start')
-    check(/^Start$/.test(await text(page, '.composer .btn.primary')), 'W the one-column Start reads "Start"')
-    check((await page.locator(T('new-run-who')).count()) === 1 && (await page.locator(`.composer ${T('new-run-who')}`).count()) === 0, 'W in one column the aside sits after the settings, outside .composer')
+    check((await page.locator('.composer .btn.primary').count()) === 1 && (await page.locator(T('new-run-start')).count()) === 1, 'W narrow: the line keeps the one Start')
+    const narrow = await page.evaluate(() => {
+      const r = document.querySelector('[data-testid=new-run-start]')?.getBoundingClientRect()
+      const page = document.querySelector('[data-testid=new-run-page]')
+      return { right: r?.right ?? null, iw: window.innerWidth, scrolls: page ? page.scrollWidth > page.clientWidth + 1 : null }
+    })
+    check(narrow.right !== null && narrow.right <= narrow.iw + 0.5 && narrow.scrolls === false, 'W narrow: Start stays inside the window and the page never scrolls sideways', JSON.stringify(narrow))
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('#/run/'))?.webContents.setZoomFactor(1))
     await sleep(300)
     await mainSize(1600, 1000)
+  })
+
+  // ---------- S. stray clicks: the banner's menus open over the line (Reviewer P11 M1, L4) ----------
+  await section('stray-clicks', async () => {
+    await reopen()
+    const before = (await runsOf()).length
+    const draft = `${IDLE_MARK} stray`
+    await page.locator('.composer textarea').fill(draft)
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
+    const modeIs = async () => (await page.locator('[data-testid=new-run-mode] .seg-item.on').innerText()).replace(/\s+/g, ' ').trim()
+    check((await modeIs()) === 'Ask one assistant', 'S Ask is chosen')
+    // A menu option is chosen (the menu closes), then the second click of that double click lands on the line.
+    await page.locator(T('run-effort-change')).click()
+    await page.locator(T('run-effort-picker')).waitFor({ state: 'visible' })
+    await page.locator(`${T('run-effort-picker')} [role=option]`).nth(1).click()
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).dispatchEvent('click', { detail: 2 })
+    await page.locator(T('new-run-start')).dispatchEvent('click', { detail: 2 })
+    await sleep(700)
+    check((await modeIs()) === 'Ask one assistant', 'S the second click of a double click on a menu option does not flip Team / Ask')
+    check((await runsOf()).length === before && (await page.locator('.composer textarea').inputValue()) === draft, 'S nor does it press Start: nothing starts and the draft stays')
+    // A plain click later still works.
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
+    check((await modeIs()) === 'Team', 'S a later click on Team works')
+    await page.locator(T('new-run-reset')).click()
+    await page.locator('.composer textarea').fill('')
   })
 
   // ---------- V. sizes x themes ----------
@@ -810,18 +885,19 @@ try {
     await setTheme('light')
     await reopen()
     const before = (await runsOf()).length
-    await page.locator('[data-testid=new-run-mode] input:checked').focus()
+    await page.locator('.new-run .composer textarea').focus()
     const stops = []
-    // The textarea and Attach come first, then (two columns) the aside's group checkboxes and "Save as a schedule instead"
-    // (the one Start is off with an empty draft), then the setting tiles Model, Effort, Asking you, Goal and the limit.
-    for (let i = 0; i < 13; i++) {
+    // P11: the task box, Attach, the banner (Model, Effort, Permissions, Planning, Goal, Spending limit, Reset), then the line
+    // under the box: the Team / Ask switch, "Save as a schedule" (the one Start is off with an empty draft), "Who works on it".
+    for (let i = 0; i < 11; i++) {
       await page.keyboard.press('Tab')
       stops.push(await activeTestId(page))
     }
-    const tiles = stops.filter((s) => /^run-(model|effort|permission|planning|goal)-change$/.test(s))
-    check(stops[0] === 'TEXTAREA' && stops.includes('Attach images') && JSON.stringify(tiles) === JSON.stringify(['run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change']), '9 Tab order after Team|Ask is the textarea, Attach, then the setting tiles Model, Effort, Asking you, Planning, Goal', stops.join(' > '))
-    check(stops.includes('new-run-limit'), '9 the spending limit field is a tab stop after the tiles', stops.join(' > '))
-    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-planning-change', 'run-planning-picker'], ['run-goal-change', 'run-goal-picker']]) {
+    const order = ['Attach images', 'run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change', 'new-run-limit-change', 'new-run-reset']
+    check(JSON.stringify(stops.slice(0, order.length)) === JSON.stringify(order), '9 Tab order from the task is Attach, then Model, Effort, Permissions, Planning, Goal, Spending limit, Reset', stops.join(' > '))
+    const afterBar = stops.slice(order.length)
+    check(afterBar.includes('new-run-schedule') && afterBar.includes('new-run-who-toggle'), '9 after the banner come the line\'s controls: the Team / Ask switch, Save as a schedule, Who works on it', stops.join(' > '))
+    for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-planning-change', 'run-planning-picker'], ['run-goal-change', 'run-goal-picker'], ['new-run-limit-change', 'new-run-limit-picker']]) {
       await page.locator(T(trigger)).focus()
       await page.keyboard.press('Enter')
       await page.locator(T(picker)).waitFor({ state: 'visible' })

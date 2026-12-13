@@ -217,8 +217,10 @@ try {
   const pillBox = await page.locator('[data-testid=project-folder]').boundingBox()
   const vw = await page.evaluate(() => window.innerWidth)
   check(!!pillBox && pillBox.x + pillBox.width <= vw, 'folder name fits in the window', JSON.stringify(pillBox))
-  const heading = await page.locator('.new-run h2').first().innerText({ timeout: 5000 }).catch(() => '')
-  check(/something to do|What should the team do/i.test(heading), 'empty state invites a first task', heading)
+  // P11: the task box itself asks ("What should the team do?"); the setup pages keep their empty-state heading.
+  const heading = await page.locator('.new-run .empty-state h2, .new-run .empty-state h3').first().innerText({ timeout: 2000 }).catch(() => '')
+  const ask = (await page.locator('.new-run .composer textarea').getAttribute('placeholder').catch(() => '')) ?? ''
+  check(/something to do|What should the team do|set this project up|setup/i.test(`${heading} ${ask}`), 'the New run page invites a first task', `${heading} | ${ask}`)
   check((await page.locator('.composer textarea').count()) === 1, 'composer is present')
   await shot('live-long-path')
 

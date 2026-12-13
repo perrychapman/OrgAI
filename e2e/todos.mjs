@@ -41,10 +41,10 @@ const menu = (id) =>
   }, id)
 const chatField = () => page.locator('[data-testid=assistant-start-quick] .composer textarea')
 const addedShown = (t) => /Added\b[\s\S]*?to your to-do/.test(t)
-// The page's own send button: the New run aside's "Start run" (its key hint is not part of the label) or the composer's.
+// The page's own send button: New run's "Start run" on the line under the box (P11), or the composer's.
 const sendLabel = async () => {
-  const aside = page.locator('[data-testid=new-run-start] > span').first()
-  return clean(await ((await aside.count()) ? aside : page.locator('.composer-actions button.btn.primary').first()).innerText())
+  const start = page.locator('[data-testid=new-run-start]').first()
+  return clean(await ((await start.count()) ? start : page.locator('.composer-actions button.btn.primary').first()).innerText())
 }
 const mainText = () => page.evaluate(() => document.querySelector('#main-content')?.textContent ?? '')
 

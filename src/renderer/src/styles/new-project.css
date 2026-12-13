@@ -1,0 +1,240 @@
+/* ---------- New project form and dialog (P11, docs/design/app-design-system/pages/NewProject.md) ----------
+   Layout only: the look comes from the kit (Dialog, Tile, Field, Input, SegmentedControl, Checkbox, Button). Top to bottom:
+   the two kind tiles, the Project type switch (Code project only), the fields of the chosen mode, how the team starts, the
+   connection, then the foot row (the reason a submit is blocked, Cancel, the submit), which stays in view while the form
+   scrolls. Used in the New project dialog (`is-dialog`) and on first launch (`is-inline`). */
+
+.np-form {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* A fieldset only to group (and lock while a clone runs or the project waits on the user). */
+.np-set {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+/* The kind tiles: two columns, one under about 460 px. The tile is the radio's label. */
+.np-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: var(--space-3);
+}
+label.np-kind {
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+label.np-kind:hover {
+  border-color: var(--border-strong);
+}
+label.np-kind.is-selected {
+  border-color: var(--accent-hover);
+}
+label.np-kind:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.np-set:disabled label.np-kind {
+  cursor: default;
+}
+.np-kind-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.np-kind-head input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.np-kind-title {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+/* A path with its Browse (and Add) button on one line that wraps. */
+.np-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.np-grow {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.np-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  overflow-wrap: anywhere;
+}
+.np-msg {
+  display: block;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Folders the team may read (engagement). */
+.np-refs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.np-ref {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.np-ref .np-path {
+  flex: 1 1 12ch;
+  min-width: 0;
+}
+
+/* "Use the folder you cloned": an offer line from an earlier clone. */
+.np-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.np-offer > .field-msg {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+/* How should the team start: the code's choices, one radio row each (the template row holds its Select). */
+.np-start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.np-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+}
+.np-choices > legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+.np-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.np-choice.is-on {
+  border-color: var(--accent-hover);
+}
+.np-choice:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.np-choice > label {
+  display: inline-flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 28px;
+  cursor: pointer;
+}
+.np-choice input[type='radio'] {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.np-template {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 320px;
+}
+
+/* The foot row: the reason a submit is blocked on the left, Cancel and the submit on the right. It stays in view while the
+   form scrolls; NewProjectForm measures it into --form-submit-h (the clone step's own row sits just above it). */
+.np-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.np-why {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+/* In the dialog the foot keeps the body's side padding: reaching the dialog's edges (as .og-dialog-foot does) would need
+   negative margins, and the form would then scroll sideways. */
+.dialog-body:has(> .np-form.is-dialog) {
+  padding-bottom: 0;
+  scroll-padding-bottom: calc(var(--space-8) + var(--space-4));
+}
+.dialog-body:has(> .np-form.is-dialog .repo-action, > .np-form.is-dialog .repo-progress-block) {
+  scroll-padding-bottom: calc(var(--space-8) * 4);
+}
+/* The sticky foot never covers a control: anything focused or scrolled to stops above it. */
+.np-form :is(input, select, textarea, label, .ui-hint) {
+  scroll-margin-bottom: calc(var(--form-submit-h, calc(var(--space-8) + var(--space-3))) + var(--space-3));
+}
+
+/* On a short window the From GitHub panel needs the room: the kind tiles drop their line, which the radios still read out. */
+@media (max-height: 720px) {
+  .np-form.is-dialog:has(.repo-start) .np-kind-text {
+    display: none;
+  }
+}
+
+/* Narrow (760 px): 44 px targets. */
+@media (max-width: 760px) {
+  .np-choice {
+    min-height: 44px;
+  }
+  .np-foot .btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  label.np-kind,
+  .np-choice {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] :is(label.np-kind, .np-choice) {
+  transition: none;
+}
