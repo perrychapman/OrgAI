@@ -198,11 +198,8 @@ label.np-kind:has(input:focus-visible) {
   flex: 1 1 200px;
   min-width: 0;
 }
-/* In the dialog the foot reaches the dialog's edges, as the dialog's own foot does (.og-dialog-foot). */
-.np-form.is-dialog > .np-foot {
-  margin-inline: calc(var(--space-4) * -1);
-  padding-inline: var(--space-4);
-}
+/* In the dialog the foot keeps the body's side padding: reaching the dialog's edges (as .og-dialog-foot does) would need
+   negative margins, and the form would then scroll sideways. */
 .dialog-body:has(> .np-form.is-dialog) {
   padding-bottom: 0;
   scroll-padding-bottom: calc(var(--space-8) + var(--space-4));

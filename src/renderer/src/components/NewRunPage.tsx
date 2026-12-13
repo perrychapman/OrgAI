@@ -369,7 +369,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                       }
                       before={
                         !limit.ok ? (
-                          <p className="ui-error nr-limit-error" id={limitErrorId} role="alert" data-testid="new-run-limit-error">
+                          <p className="field-error nr-limit-error" id={limitErrorId} role="alert" data-testid="new-run-limit-error">
                             {limit.problem}
                           </p>
                         ) : undefined
