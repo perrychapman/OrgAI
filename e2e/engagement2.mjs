@@ -158,9 +158,14 @@ try {
   check((await page.locator('[data-testid=template-row]').count()) === 1 && clean(await page.locator('[data-testid=template-row]').innerText()).includes(TEMPLATE), 'App settings > Templates and kit lists the row')
   if (builtins.length > 0) {
     check((await page.locator('[data-testid=template-builtin]').count()) === builtins.length, 'the built-ins are listed apart from your templates')
-    await page.locator('[data-testid=template-builtin]').first().locator('.settings-gallery-pick').click()
-    check((await page.locator('[data-testid=template-detail] [data-testid=template-remove]').count()) === 0, 'a built-in template cannot be removed')
-    await page.locator('[data-testid=template-row]').first().locator('.settings-gallery-pick').click()
+    await page.locator('[data-testid=template-builtin]').first().locator('[data-testid=template-open]').click()
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ timeout: 5_000 })
+    check((await page.locator('[data-testid=template-detail-dialog] [data-testid=template-remove]').count()) === 0, 'a built-in template cannot be removed')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
+    await page.locator('[data-testid=template-row]').first().locator('[data-testid=template-open]').click()
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ timeout: 5_000 })
+    await page.keyboard.press('Escape')
   }
   const s1 = await windowShift(page)
   check(s1.ok, 'Manage templates deep link did not shift the window', JSON.stringify(s1))

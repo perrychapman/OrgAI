@@ -98,8 +98,14 @@ try {
       check(JSON.stringify(appModes) === JSON.stringify(['Go ahead within the rules', 'Edit freely, ask for commands', 'Ask before risky actions', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
       check(/Projects can override these\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
       await shot(`general-${w}x${h}-${theme}`)
-      for (const name of ['Setup model', 'Tools helper model', 'Skills helper model', 'Chat model', 'Orchestrator starting tier', 'Report starting tier']) {
+      for (const name of ['Orchestrator starting tier', 'Report starting tier']) {
         check((await page.getByRole('combobox', { name, exact: true }).count()) === 1, `${name} select in General at ${w}x${h} ${theme}`)
+      }
+      // Advanced > Assistant models: Choose opens the pop-up with the four model rows and the note (Settings.md P1.2).
+      await page.locator('[data-testid=assistant-models-choose]').click()
+      await page.locator('[data-testid=assistant-models-dialog]').waitFor({ timeout: 5_000 })
+      for (const name of ['Setup model', 'Tools helper model', 'Skills helper model', 'Chat model']) {
+        check((await page.getByRole('combobox', { name, exact: true }).count()) === 1, `${name} select in the Assistant models pop-up at ${w}x${h} ${theme}`)
       }
       const note = page.locator('[data-testid=assistant-models-note]')
       check((await note.count()) === 1, `Assistant models note present at ${w}x${h} ${theme}`)
@@ -127,6 +133,16 @@ try {
         })
       })
       check(clipped.length === 0, `tier labels are not clipped in General selects at ${w}x${h} ${theme}`, clipped.join(', '))
+      const chooseModels = async () => {
+        await page.locator('[data-testid=assistant-models-choose]').click()
+        await page.locator('[data-testid=assistant-models-dialog]').waitFor({ timeout: 5_000 })
+      }
+      const closeModels = async () => {
+        await page.keyboard.press('Escape')
+        await page.locator('[data-testid=assistant-models-dialog]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
+        await sleep(200)
+      }
+      if (!(w === 1024 && theme === 'dark')) await closeModels()
       if (w === 1024 && theme === 'dark') {
         // Setup model persists across reopening App settings
         const sm = () => page.getByRole('combobox', { name: 'Setup model', exact: true })
@@ -141,13 +157,14 @@ try {
           await openAppSettings(page)
           await page.getByRole('tab', { name: 'General', exact: true }).click()
           await page.locator('[data-testid=new-projects-section]').waitFor({ timeout: 10_000 })
+          await chooseModels()
           check((await sm().inputValue()) === smWant, 'Setup model persists after reopening App settings', smWant)
           // Restore only a listed value (temp data dir; the leftover is harmless).
           if ((await sm().locator('option').evaluateAll((os) => os.map((o) => o.value))).includes(smBefore)) await sm().selectOption(smBefore)
           await sleep(600)
           await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
         }
-
+        await closeModels()
         await page.getByRole('tab', { name: 'General', exact: true }).click()
 
         // Spec 8.7: deep links land on the right pane and focus on the heading
@@ -176,7 +193,7 @@ try {
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-assistant-models')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true' && (await page.locator('#appsettings-section-assistant-models').isVisible()), 'assistant-models deep link lands on General with the assistant models visible')
-        check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models :is(.settings-section-title, .settings-group-title)') === true), 'assistant-models deep link focuses the section heading')
+        check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models .ui-card-h > h2') === true), 'assistant-models deep link focuses the Advanced card heading')
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-defaults')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true', 'the removed Defaults id opens General')
@@ -697,14 +714,15 @@ try {
     await builtins.first().waitFor({ timeout: 10_000 }).catch(() => {})
     check((await builtins.count()) >= 1, 'Templates lists the built-in charts', String(await builtins.count()))
     if (await builtins.count()) {
-      await builtins.first().locator('.settings-gallery-pick').click()
-      const det = page.locator('[data-testid=template-detail]')
+      await builtins.first().locator('[data-testid=template-open]').click()
+      const det = page.locator('[data-testid=template-detail-dialog]')
+      await det.waitFor({ timeout: 5_000 })
       check((await det.locator('[data-testid=template-remove]').count()) === 0, 'a built-in template has no Remove')
       const before = await page.locator('[data-testid=template-row]').count()
       await det.locator('[data-testid=template-duplicate]').click()
       await page.waitForFunction((n) => document.querySelectorAll('[data-testid=template-row]').length === n + 1, before, { timeout: 8000 }).catch(() => {})
       check((await page.locator('[data-testid=template-row]').count()) === before + 1, 'Duplicate adds a saved template')
-      await page.locator('[data-testid=template-detail] [data-testid=template-remove]').click()
+      await page.locator('[data-testid=template-detail-dialog] [data-testid=template-remove]').click()
       await page.getByRole('button', { name: 'Remove template', exact: true }).click()
       await page.waitForFunction((n) => document.querySelectorAll('[data-testid=template-row]').length === n, before, { timeout: 8000 }).catch(() => {})
       check((await page.locator('[data-testid=template-row]').count()) === before, 'the copy can be removed again')

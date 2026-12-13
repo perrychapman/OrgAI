@@ -38,6 +38,7 @@ import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { presetOf, type UserConnectorDef, type UserConnectorVariant } from '../../lib/mcpScope'
 import { DeviceCodeStep, focusIsLost, useDeviceSignIn } from '../mcp/DeviceSignIn'
 import { errMessage } from '../mcp/mcpHelpers'
+import { ConnectorDetail } from './ConnectorDetail'
 import { ConnectorLogo } from './ConnectorLogo'
 import { CustomBadge, EaseBadge } from './ConnectorTile'
 import { useConnectors } from './useConnectors'
@@ -629,6 +630,8 @@ export default function ConnectorDialog({
           </form>
         )}
         {tokenFirst && extras}
+
+        {phase !== 'waiting' && <ConnectorDetail info={live} />}
 
         {/* Sign out and Remove only once there is something to sign out of: never while a sign-in is waiting, and not for a
             sign-in entry that never connected (a failed attempt removes the entry it made, so nothing is left half-added). */}

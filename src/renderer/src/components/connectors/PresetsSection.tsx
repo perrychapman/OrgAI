@@ -1,14 +1,16 @@
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Ellipsis, Pencil, Plus, Puzzle, Trash2 } from 'lucide-react'
+import { Copy, Ellipsis, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { ConnectorInfo } from '@shared/types'
-import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
 import { useConfirm } from '../ui/ConfirmDialog'
+import { EmptyState } from '../ui/EmptyState'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
-import { SettingsSection } from '../settings/SettingsSection'
+import { rowClass } from '../ui/Row'
+import { Status, type StatusState } from '../ui/Status'
 import { accessOptionCount, canAddPreset, clampText, infoEase, presetKindWord, stateChip } from '../../lib/connectors'
 import { connectorPresetsApi, isCustomConnector, presetOf } from '../../lib/mcpScope'
 import { errMessage } from '../mcp/mcpHelpers'
@@ -31,11 +33,11 @@ function onMenuKey(e: KeyboardEvent<HTMLDivElement>): void {
 }
 
 /** "Connected", "Not added", or why an added one is not ready. */
-function presetState(info: ConnectorInfo): { label: string; tone: 'success' | 'neutral' | 'attention' | 'danger' } {
-  if (info.state === 'connected') return { label: 'Connected', tone: 'success' }
-  if (!info.library) return { label: 'Not added', tone: 'neutral' }
+function presetState(info: ConnectorInfo): { label: string; state: StatusState } {
+  if (info.state === 'connected') return { label: 'Connected', state: 'done' }
+  if (!info.library) return { label: 'Not added', state: 'idle' }
   const chip = stateChip(info)
-  return { label: chip.label, tone: chip.tone === 'warning' ? 'attention' : chip.tone === 'success' ? 'success' : chip.tone }
+  return { label: chip.label, state: chip.tone === 'danger' ? 'failed' : chip.tone === 'success' ? 'done' : chip.tone === 'warning' ? 'needs' : 'idle' }
 }
 
 /**
@@ -49,7 +51,7 @@ export default function PresetsSection(): ReactElement | null {
   const [notice, setNotice] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const [pendingFocus, setPendingFocus] = useState<{ removed: string; next: string | null } | null>(null)
-  const rootRef = useRef<HTMLElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const { confirm, dialog } = useConfirm()
   const presets = useMemo(
     () => (connectors ?? []).filter(isCustomConnector).sort((a, b) => a.connector.name.localeCompare(b.connector.name)),
@@ -98,19 +100,17 @@ export default function PresetsSection(): ReactElement | null {
 
   const seed = form && form.kind !== 'add' ? presetOf(form.info) : undefined
   return (
-    <SettingsSection
-      id="appsettings-section-presets"
-      title="Your presets"
-      description="Services you describe once. Shown as tiles and shared in your practice kit without secrets."
-      testId="presets-section"
-      sectionRef={rootRef}
-      actions={
-        <Button icon={Plus} testId="preset-add" disabled={!canAddPreset(presets.length)} onClick={() => setForm({ kind: 'add' })}>
-          Add a preset
-        </Button>
-      }
-    >
-      <div className="presets-body">
+    <div id="appsettings-section-presets" className="settings-block" data-testid="presets-section" ref={rootRef}>
+      <Card
+        title="Your presets"
+        count={presets.length > 0 ? presets.length : undefined}
+        action={
+          <Button size="sm" icon={Plus} testId="preset-add" disabled={!canAddPreset(presets.length)} onClick={() => setForm({ kind: 'add' })}>
+            New preset
+          </Button>
+        }
+      >
+        <p className="settings-block-hint">Services you describe once. Shown as tiles and shared in your practice kit without secrets.</p>
         <p className="sr-only" role="status" aria-live="polite" data-testid="presets-status">
           {notice}
         </p>
@@ -124,43 +124,35 @@ export default function PresetsSection(): ReactElement | null {
             {error}
           </Banner>
         ) : connectors === null ? (
-          <p className="muted" aria-busy="true">
+          <p className="settings-block-hint" aria-busy="true">
             Loading your presets…
           </p>
         ) : presets.length === 0 ? (
-          <div className="card-block preset-empty" data-testid="presets-empty">
-            <Icon icon={Puzzle} size="lg" />
-            <strong>No presets yet</strong>
-            <p>Describe a service that is not in the list, such as an in-house system.</p>
-          </div>
+          <EmptyState inline title="No presets yet." description="Describe a service that is not in the list, such as an in-house system." testId="presets-empty" />
         ) : (
-          <ul className="card-block preset-list" aria-label="Your presets">
+          <ul className="ui-list is-flush settings-plain-ul" aria-label="Your presets">
             {presets.map((info) => {
               const def = presetOf(info)
               if (!def) return null
               const name = info.connector.name
               const st = presetState(info)
               return (
-                <li key={def.id} className="preset-item" data-testid="preset-row" data-preset={def.id}>
-                  <ConnectorLogo def={info.connector} />
-                  <div className="preset-item-main">
-                    <span className="preset-item-name">
-                      <span className="preset-item-title" title={name}>
-                        {name}
-                      </span>
-                      {def.origin === 'kit' && <CustomBadge info={info} />}
+                <li key={def.id} className={rowClass({ className: 'preset-item' })} data-testid="preset-row" data-preset={def.id}>
+                  <span className="ui-row-lead">
+                    <ConnectorLogo def={info.connector} />
+                  </span>
+                  <span className="ui-row-main">
+                    <span className="ui-row-title preset-item-title" title={name}>
+                      {name}
                     </span>
-                    <span className="preset-item-desc" title={def.description}>
-                      {def.description}
+                    <span className="ui-row-meta" title={def.description}>
+                      {[def.description, presetKindWord(def), accessOptionCount(def.variants.length)].filter(Boolean).join(' · ')}
                     </span>
-                    <span className="preset-item-meta">
-                      <EaseBadge ease={infoEase(info)} />
-                      <Badge tone="neutral">{presetKindWord(def)}</Badge>
-                      <span className="muted preset-item-count">{accessOptionCount(def.variants.length)}</span>
-                      <Badge tone={st.tone}>{st.label}</Badge>
-                    </span>
-                  </div>
-                  <div className="preset-item-act">
+                  </span>
+                  <span className="ui-row-end">
+                    {def.origin === 'kit' && <CustomBadge info={info} />}
+                    {!info.library && <EaseBadge ease={infoEase(info)} />}
+                    <Status state={st.state}>{st.label}</Status>
                     <Button size="sm" icon={Pencil} testId="preset-edit" ariaLabel={`Edit ${name}`} onClick={() => setForm({ kind: 'edit', info })}>
                       Edit
                     </Button>
@@ -206,14 +198,14 @@ export default function PresetsSection(): ReactElement | null {
                         </div>
                       )}
                     </Popover>
-                  </div>
+                  </span>
                 </li>
               )
             })}
           </ul>
         )}
-        {!canAddPreset(presets.length) && <p className="hint">100 presets is the most.</p>}
-      </div>
+        {!canAddPreset(presets.length) && <p className="settings-block-hint">100 presets is the most.</p>}
+      </Card>
       {form && (
         <PresetForm
           key={form.kind === 'add' ? 'add' : `${form.kind}-${form.info.connector.id}`}
@@ -231,6 +223,6 @@ export default function PresetsSection(): ReactElement | null {
         />
       )}
       {dialog}
-    </SettingsSection>
+    </div>
   )
 }
