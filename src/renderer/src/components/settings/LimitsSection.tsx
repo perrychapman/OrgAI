@@ -70,7 +70,7 @@ function UsdInput({ id, label, describedBy, testId, value, onCommit }: { id: str
  * Spending (stream P13, section 'appsettings-section-spending'). Until that card is on dev this pane keeps the row, so
  * the setting is never unreachable (Reviewer H1). When P13 lands, set this to true: the row goes and the link shows.
  */
-export const WARN_ME_AT_IN_APP_SETTINGS = false
+export const WARN_ME_AT_IN_APP_SETTINGS = true
 
 const WARN_OPTIONS = [
   { value: 'off', label: 'Off' },
