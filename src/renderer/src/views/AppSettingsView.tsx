@@ -1,9 +1,9 @@
 import type { ReactElement } from 'react'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { devBuildLabel, isDevBuild } from '../lib/buildChannel'
-import type { AppearanceSettings, AppSettings, AppSettingsInfo, ModelPriceOverride, PermissionMode, Project } from '@shared/types'
-import { PERMISSION_MODE_OPTIONS, isVirtualProjectId } from '@shared/types'
-import { DEFAULT_APPEARANCE, projectKindOf } from '@shared/defaults'
+import type { AppearanceSettings, AppSettings, AppSettingsInfo, ModelPriceOverride, PermissionMode } from '@shared/types'
+import { PERMISSION_MODE_OPTIONS } from '@shared/types'
+import { DEFAULT_APPEARANCE } from '@shared/defaults'
 import { cleanDisplayName, DISPLAY_NAME_MAX_CHARS } from '@shared/displayName'
 import { NAME_NOT_SAVED, NAME_REFUSED, saveDisplayName } from '../lib/dashboardName'
 import { useAppStore } from '../store/useAppStore'
@@ -15,17 +15,13 @@ import { Input } from '../components/ui/Input'
 import { SettingRow, settingDescId } from '../components/ui/SettingRow'
 import { Switch } from '../components/ui/Switch'
 import { SegmentedControl } from '../components/ui/SegmentedControl'
-import { SaveIndicator } from '../components/layout/SaveIndicator'
-import type { SettingsNavGroup } from '../components/settings/SettingsNav'
-import { ProjectSettingsPanes } from '../components/settings/ProjectSettingsPanes'
 import { AppearanceSection } from '../components/settings/AppearanceSection'
-import { SettingsSearch } from '../components/settings/SettingsSearch'
-import { APP_MENU_PANES, APPEARANCE_PANE, appSettingsPaneFor, projectMenuPanes } from '../lib/settingsMenu'
+import { APP_MENU_PANES, APPEARANCE_PANE, appSettingsPaneFor } from '../lib/settingsMenu'
 import { openKeyboardShortcuts } from '../lib/menuActions'
-import { SettingsAdvanced, openSettingsAdvanced } from '../components/settings/SettingsAdvanced'
-import { SettingsPage } from '../components/settings/SettingsPage'
+import { SettingsFrame } from '../components/settingsFrame/SettingsFrame'
+import { TopBar } from '../components/ui/TopBar'
 import { SettingsCard } from '../components/settings/SettingsCard'
-import { SettingsGroup, SettingsSection } from '../components/settings/SettingsSection'
+import { SettingsSection } from '../components/settings/SettingsSection'
 import { SETTINGS_COPY } from '../lib/settingsCopy'
 import { permissionTitle } from '../lib/permissionWords'
 import { connectionLabel } from '../lib/connectionLabel'
@@ -36,12 +32,9 @@ import {
   ADVANCED_SECTIONS,
   APP_SETTINGS_PANES,
   APP_SETTINGS_SECTIONS,
-  PROJECT_SECTION_EVENT,
   focusPaneHeading,
-  normalizeProjectPane,
   takeAppSettingsSection,
-  clearTeamOrigin,
-  type ProjectSettingsPane
+  clearTeamOrigin
 } from '../lib/settingsTarget'
 import { scrollWithin } from '../lib/scrollWithin'
 import ConnectionsPanel from '../components/connections/ConnectionsPanel'
@@ -64,17 +57,12 @@ const SAVE_DELAY_MS = 350
 const MAKER_NAME = 'Cybrid Software LLC'
 const MAKER_URL = 'https://cybridsoftware.com'
 
-/** Panes with a gallery and a detail panel use the wide column. */
-const WIDE_PANES = new Set<string>([APP_SETTINGS_PANES.connections, APP_SETTINGS_PANES.mcpLibrary, APP_SETTINGS_PANES.skillLibrary, APP_SETTINGS_PANES.kit])
-
 /**
- * The project whose panes the one Settings view shows in its Project group: the embedding project tab's project, else
- * the project the user last selected (none for Chat and the other virtual projects, or before any project exists).
+ * Deep-link targets that land on their section (scrolled to, title focused) rather than on the pane heading: sections
+ * further down a pane (formerly inside the App panes' Advanced disclosures) and the canvas section. Other targets are
+ * panes, or sections whose own component scrolls (connector tiles, the MCP library entry, Updates).
  */
-function useMenuProject(embedded: Project | undefined): Project | undefined {
-  const selected = useAppStore((s) => (s.selectedProjectId && !isVirtualProjectId(s.selectedProjectId) ? s.projects.find((p) => p.id === s.selectedProjectId) : undefined))
-  return embedded ?? selected
-}
+const LANDING_SECTIONS = new Set<string>([...Object.keys(ADVANCED_SECTIONS), APP_SETTINGS_SECTIONS.canvas])
 
 /**
  * About board "Report a problem", "Details for support" and "Licences". Report opens the project's new-issue page in
@@ -213,30 +201,13 @@ function DisplayNameRow({ stored, onSaved }: { stored: string | undefined; onSav
 }
 
 /**
- * The one Settings view (ui-overhaul settings boards): App panes and the current project's panes in one menu, shown in
- * place. Rendered as the App settings view, and embedded (`project`) as a project's Settings tab, where it opens on the
- * project's remembered pane and leaves out its own topbar (the project's topbar is above it).
+ * App settings (F8 settings frame, docs/design/app-design-system/pages/Settings.md): the seven App panes in the nav card,
+ * the active pane beside it, the context row with the pane's sentence, settings search and the "Saved" note. A project's
+ * own panes live on its Settings tab (`SettingsView`), never here (SPEC 6f).
  */
-export default function AppSettingsView({ project: embedded }: { project?: Project } = {}): ReactElement {
+export default function AppSettingsView(): ReactElement {
   const [info, setInfo] = useState<AppSettingsInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const menuProject = useMenuProject(embedded)
-  const [scope, setScope] = useState<'app' | 'project'>(embedded ? 'project' : 'app')
-  const storedProjectPane = useAppStore((s) => (menuProject ? s.projectSettingsPane[menuProject.id] : undefined))
-  const projectPane: ProjectSettingsPane = normalizeProjectPane(storedProjectPane)
-  // A project pane chosen from elsewhere (a deep link sets the store's pane) shows that pane.
-  const seenProjectPane = useRef(storedProjectPane)
-  useEffect(() => {
-    if (seenProjectPane.current === storedProjectPane) return
-    seenProjectPane.current = storedProjectPane
-    setScope('project')
-  }, [storedProjectPane])
-  useEffect(() => {
-    const toProject = (): void => setScope('project')
-    window.addEventListener(PROJECT_SECTION_EVENT, toProject)
-    return () => window.removeEventListener(PROJECT_SECTION_EVENT, toProject)
-  }, [])
-  const showProject = scope === 'project' && !!menuProject
   // Set by a deep link; the first render that has the page loaded moves focus to the pane heading or the target.
   const pendingFocus = useRef<{ section?: string } | null>(null)
   const [focusTick, setFocusTick] = useState(0)
@@ -251,7 +222,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
   // Deferred and checked against the view so StrictMode's simulated remount (dev) keeps it.
   useEffect(
     () => () => {
-      if (embedded) return
       setTimeout(() => {
         if (useAppStore.getState().view !== 'appSettings') clearTeamOrigin()
       }, 0)
@@ -261,15 +231,12 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
   )
   // A jump from elsewhere ("App settings > Connections") opens the pane that holds its section.
   useEffect(() => {
-    // Embedded in a project tab, App deep links are left for the App settings view they navigate to.
-    if (embedded) return undefined
     const take = (): void => {
       const target = takeAppSettingsSection()
       if (target) {
-        setScope('app')
         // A removed id (the old Defaults pane or its rows) opens General.
         setPane(appSettingsPaneFor(target) ?? APP_SETTINGS_PANES.general)
-        pendingFocus.current = { section: ADVANCED_SECTIONS[target] || target === APP_SETTINGS_SECTIONS.canvas ? target : undefined }
+        pendingFocus.current = { section: LANDING_SECTIONS.has(target) ? target : undefined }
         setFocusTick((t) => t + 1)
       }
     }
@@ -281,8 +248,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
   }, [])
   // "Open in library" lands on the MCP library pane; the section there then scrolls to the entry.
   useEffect(() => {
-    if (mcpFocus?.kind === 'library' && !embedded) {
-      setScope('app')
+    if (mcpFocus?.kind === 'library') {
       setPane(APP_SETTINGS_PANES.mcpLibrary)
     }
   }, [mcpFocus])
@@ -295,9 +261,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
       focusPaneHeading()
       return
     }
-    // A target inside a pane's Advanced opens it first (never moving focus), then lands on the section or group heading.
-    const advancedPane = ADVANCED_SECTIONS[pf.section]
-    if (advancedPane) openSettingsAdvanced(advancedPane)
+    // A target further down the pane lands on its section: scrolled to, its section or card title focused.
     focusPaneHeading({ preventScroll: true })
     // Scroll only the settings scroller: scrollIntoView also shifted <html> and the app shell for a target near the end (N1).
     const land = (): void => scrollWithin(document.getElementById(pf.section!), 'start')
@@ -310,7 +274,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
       focusCheckedPreset(document.getElementById(pf.section))
       return
     }
-    const title = document.getElementById(pf.section)?.querySelector('.settings-section-title, .settings-group-title')
+    const title = document.getElementById(pf.section)?.querySelector('.settings-section-title, .settings-group-title, .ui-card-h > h2')
     title?.setAttribute('tabindex', '-1')
     ;(title as HTMLElement | null)?.focus({ preventScroll: true })
   }, [ready, pane, focusTick])
@@ -390,14 +354,12 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
 
   if (!info) {
     return (
-      <>
-        {!embedded && (
-          <div className="topbar">
-            <h1>Settings</h1>
-          </div>
-        )}
-        <div className={`settings-loading${error ? ' is-error' : ''}`}>{error ?? 'Loading…'}</div>
-      </>
+      <div className="settings-frame">
+        <TopBar title="Settings" />
+        <div className={`settings-loading${error ? ' is-error' : ''}`} role={error ? 'alert' : undefined}>
+          {error ?? 'Loading…'}
+        </div>
+      </div>
     )
   }
 
@@ -449,49 +411,20 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
     />
   )
 
-  const engagement = menuProject ? projectKindOf(menuProject) === 'engagement' : false
-  const projectHeading = menuProject ? `${engagement ? 'Engagement' : 'Project'}: ${menuProject.name}` : ''
-  const groups: SettingsNavGroup[] = [
-    { key: 'app', heading: 'App', label: 'App settings sections', items: [...APP_MENU_PANES] },
-    ...(menuProject ? [{ key: 'project', heading: projectHeading, label: `${projectHeading} settings sections`, items: projectMenuPanes(engagement) }] : [])
-  ]
-  // Only app panes render below when the project group is not showing.
-  const appPane = showProject ? null : pane
+  const appPane = pane
 
   return (
-    <>
-      {!embedded && (
-        <div className="topbar settings-topbar">
-          <h1>Settings</h1>
-          <SettingsSearch />
-          <div className="spacer" />
-          <SaveIndicator />
-        </div>
-      )}
-      {!embedded && <AppNavigateBanner />}
-      <SettingsPage
-        idBase={embedded ? 'project-settings' : 'app-settings'}
-        groups={groups}
-        active={showProject ? { group: 'project', pane: projectPane } : { group: 'app', pane }}
-        onSelect={(group, id) => {
-          if (group === 'project' && menuProject) {
-            setScope('project')
-            seenProjectPane.current = id
-            useAppStore.getState().setProjectSettingsPane(menuProject.id, id)
-          } else {
-            setScope('app')
-            setPane(id)
-          }
-        }}
-        scope={showProject ? projectHeading : 'App'}
-        wide={!showProject && WIDE_PANES.has(pane)}
-      >
-        {error && (
-          <p className="field-error" role="alert">
-            {error}
-          </p>
-        )}
-        {showProject && menuProject && <ProjectSettingsPanes project={menuProject} pane={projectPane} />}
+    <SettingsFrame
+      idBase="app-settings"
+      group="app"
+      navLabel="Settings"
+      panes={APP_MENU_PANES}
+      active={pane}
+      onSelect={setPane}
+      top={<TopBar title="Settings" />}
+      banner={<AppNavigateBanner />}
+      error={error}
+    >
         {appPane === 'general' && (
           <>
             <SettingsSection id="app-settings-about-you" title="About you" testId="appsettings-section-about-you">
@@ -675,8 +608,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 )}
               </SettingsCard>
             </SettingsSection>
-            <SettingsAdvanced paneKey="app-general">
-              <SettingsGroup title="Assistant models (used now by every project)" id={APP_SETTINGS_SECTIONS.assistantModels}>
+            <SettingsSection id={APP_SETTINGS_SECTIONS.assistantModels} title="Assistant models (used now by every project)">
                 <SettingsCard>
                   <SettingRow
                     id="setup-model-row"
@@ -709,8 +641,8 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 <p className="muted" data-testid="assistant-models-note">
                   Chat and helpers run on {defaultConnLabel}, the default provider. Setup uses each project's provider.
                 </p>
-              </SettingsGroup>
-              <SettingsGroup title="New projects (advanced)">
+            </SettingsSection>
+            <SettingsSection id="appsettings-section-new-projects-advanced" title="New projects (advanced)">
                 <SettingsCard>
                   <SettingRow
                     id="default-root-model-row"
@@ -727,8 +659,7 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                     control={modelSelect('Report starting tier', 'default-report-model-row', info.defaultReportModel, true, (defaultReportModel) => patch({ defaultReportModel }))}
                   />
                 </SettingsCard>
-              </SettingsGroup>
-            </SettingsAdvanced>
+            </SettingsSection>
           </>
         )}
         {appPane === APPEARANCE_PANE && (
@@ -740,7 +671,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
         {appPane === 'connections' && (
           <>
             <ConnectionsPanel />
-            <SettingsAdvanced paneKey="app-connections">
               <SettingsSection id={APP_SETTINGS_SECTIONS.costs} title="Costs">
                 <SettingsCard>
                   <SettingRow
@@ -760,7 +690,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
                 </SettingsCard>
               </SettingsSection>
               <ModelPricesSection overrides={info.modelPrices ?? []} onSave={saveModelPrices} />
-            </SettingsAdvanced>
           </>
         )}
         {appPane === 'mcp-library' && <ToolsPane />}
@@ -848,7 +777,6 @@ export default function AppSettingsView({ project: embedded }: { project?: Proje
             </SettingsCard>
           </SettingsSection>
         )}
-      </SettingsPage>
-    </>
+    </SettingsFrame>
   )
 }
