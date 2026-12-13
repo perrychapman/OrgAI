@@ -1,7 +1,8 @@
 import type { ReactElement } from 'react'
 import { useId, useState } from 'react'
 import type { HistoryState } from './useScheduleInsights'
-import { runBars, runBarsSummary, usdText, type RunBar, type RunBarKind } from '../../lib/schedulesBoard'
+import { costFrameText } from '@shared/view/costFormat'
+import { runBars, runBarsSummary, type RunBar, type RunBarKind } from '../../lib/schedulesBoard'
 
 const BAR_W = 9
 const GAP = 4
@@ -26,6 +27,10 @@ function markPath(kind: RunBarKind, cx: number, cy: number): ReactElement {
 }
 
 /**
+ * Kept only for the project Home (components/home/CodeHome.tsx, the Dashboards stream's file); the Schedules page draws
+ * the chart kit's OutcomeStrip instead (app redesign P5). Delete it with CodeHome's import. Its rules are the "runbars"
+ * block of styles/schedules.css.
+ *
  * The last runs of one schedule as small bars: height = cost, shape under the bar = outcome (circle finished, cross
  * failed, square stopped, triangle needed you, open ring still running), dashed stub = cost unknown. Inline SVG, tokens
  * only. The group is focusable: Left / Right read one run in the line below; the label carries every run in words.
@@ -74,7 +79,7 @@ export default function RunBars({ state, testId = 'schedule-runbars' }: { state:
         </svg>
       </span>
       <span id={`${uid}-read`} className="runbars-read" data-testid={`${testId}-readout`}>
-        {shown ? shown.label : `${summary}${bars.some((b) => b.costUsd !== null) ? ` Tallest bar ${usdText(max)}.` : ' Costs unknown.'}`}
+        {shown ? shown.label : `${summary}${bars.some((b) => b.costUsd !== null) ? ` Tallest bar ${costFrameText(max)}.` : ' Costs unknown.'}`}
       </span>
     </span>
   )

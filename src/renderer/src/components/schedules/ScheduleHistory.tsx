@@ -4,9 +4,11 @@ import { settleRunFocus } from '../outputs/OutputDetail'
 import type { ScheduleHistoryEntry } from '@shared/types'
 import { historyRow, resultWhy, resultWord, sortHistory } from '@shared/view/schedules'
 import { cleanIpcError } from '../../lib/ipcError'
+import { showHidden } from '../../lib/hiddenChars'
 import { useAppStore } from '../../store/useAppStore'
 import { Cost } from '../ui/Cost'
 import { Badge } from '../ui/Badge'
+import { buttonClass } from '../ui/Button'
 
 /** Open the run a history entry started, through the existing open-run path (focusRun, then the run view). */
 async function openScheduledRun(runId: string, projectId: string | undefined): Promise<boolean> {
@@ -68,15 +70,15 @@ export default function ScheduleHistory({
 
   if (error) {
     return (
-      <p className="field-error schedule-history-note" data-testid="schedule-history-error">
+      <p className="field-error sched-history-note" data-testid="schedule-history-error">
         {error}
       </p>
     )
   }
-  if (!entries) return <p className="muted schedule-history-note">Loading history…</p>
+  if (!entries) return <p className="muted sched-history-note">Loading history…</p>
   if (entries.length === 0) {
     return (
-      <p className="muted schedule-history-note" data-testid="schedule-history-empty">
+      <p className="muted sched-history-note" data-testid="schedule-history-empty">
         Nothing has run yet.
       </p>
     )
@@ -84,11 +86,12 @@ export default function ScheduleHistory({
   return (
     <>
       {openError && (
-        <p className="field-error schedule-history-note" data-testid="schedule-history-open-error">
+        <p className="field-error sched-history-note" data-testid="schedule-history-open-error">
           {openError}
         </p>
       )}
-      <table className="schedule-history" data-testid="schedule-history">
+      <div className="ui-scroll">
+      <table className="ui-table sched-history" data-testid="schedule-history">
         <caption className="sr-only">History of {scheduleName}, newest first</caption>
         <thead>
           <tr>
@@ -96,7 +99,7 @@ export default function ScheduleHistory({
             <th scope="col">Trigger</th>
             <th scope="col">Result</th>
             <th scope="col">Outcome</th>
-            <th scope="col" className="num">
+            <th scope="col" className="is-num">
               Cost
             </th>
             <th scope="col">
@@ -111,19 +114,26 @@ export default function ScheduleHistory({
               <tr key={row.id} data-testid="schedule-history-row" data-result={e.result} data-reason={e.reason}>
                 <td title={row.whenTitle}>{row.when}</td>
                 <td>{row.trigger}</td>
-                <td className="schedule-history-result">
+                <td className="sched-history-result">
                   <Badge tone={row.tone === 'danger' ? 'danger' : row.tone === 'warning' ? 'warning' : row.tone === 'success' ? 'success' : 'neutral'}>
                     {resultWord(e.result)}
                   </Badge>
-                  {e.result !== 'started' && <span className="schedule-history-why">{resultWhy(e)}</span>}
+                  {e.result !== 'started' && <span className="sched-history-why">{resultWhy(e)}</span>}
+                  {Array.isArray(e.notes) && e.notes.length > 0 && (
+                    <ul className="sched-history-notes" data-testid="schedule-history-notes">
+                      {e.notes.map((n, i) => (
+                        <li key={i}>{showHidden(n)}</li>
+                      ))}
+                    </ul>
+                  )}
                 </td>
                 <td>{row.outcome || <span className="muted">—</span>}</td>
-                <td className="num">{row.cost ? <Cost value={row.cost} /> : <span className="muted" title="Not ended yet, or no run">—</span>}</td>
+                <td className="is-num">{row.cost ? <Cost value={row.cost} /> : <span className="muted" title="Not ended yet, or no run">—</span>}</td>
                 <td>
                   {row.runId && (
                     <button
                       type="button"
-                      className="link-btn"
+                      className={buttonClass('link', 'sm')}
                       data-testid="schedule-history-open"
                       onClick={() => {
                         setOpenError(null)
@@ -144,6 +154,7 @@ export default function ScheduleHistory({
           })}
         </tbody>
       </table>
-      </>
+      </div>
+    </>
   )
 }
