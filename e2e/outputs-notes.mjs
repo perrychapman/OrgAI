@@ -283,7 +283,8 @@ async function textFlow(label) {
   check(/1 open/.test(clean(await detail().locator('[data-testid=output-notes-count]').innerText())), `${label}: the count line says 1 open`)
   // Rendered view marks through the highlight API (no mark element), and selecting there maps to source.
   await toTab('preview')
-  await detail().locator('[data-testid=output-md-view] label', { hasText: 'Rendered' }).click()
+  // The Read / Source switch (OPEN-QUESTIONS 34: "Read", the board's word, was "Rendered").
+  await detail().locator('[data-testid=output-md-view] label', { hasText: 'Read' }).click()
   await page.locator('[data-testid=output-md-rendered]').waitFor()
   const rendered = detail().locator('[data-testid=output-md-rendered]')
   await rendered.focus()

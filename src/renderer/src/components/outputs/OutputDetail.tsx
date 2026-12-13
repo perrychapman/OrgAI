@@ -15,7 +15,8 @@ import { HIDDEN_SHOWN_TITLE } from '../../lib/teamFound'
 import { runTag } from '../../lib/runLabels'
 import { oldVersionText, versionOptionLabel } from '../../lib/outputVersions'
 import { SENT_ANNOUNCEMENT } from '../../lib/outputRevise'
-import { hasPreviewKind, primaryAction } from '../../lib/outputToolbar'
+import { hasPreviewKind, headButtons, primaryAction, type PrimaryAction } from '../../lib/outputToolbar'
+import { kindLabel } from '../../lib/outputs'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
@@ -309,6 +310,44 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved, toolsStar
       if (refusal) say(refusal)
     })
   }
+  if (ctx.surface === 'detail') {
+    // The Files page header (pages/Files.md section 3): Edit or Edit in {app}, Ask the team to revise and Open together,
+    // each when it applies; the one primaryAction picks is the filled button. Add note, Larger view and More follow.
+    const shown = headButtons({ kind: output.kind, missing, isCurrent: ctx.isCurrent, canEdit, external, canOpen: canOpenOutput(output), canRevise, editing })
+    const fill = (a: PrimaryAction): 'primary' | 'secondary' => (primary === a ? 'primary' : 'secondary')
+    return (
+      <div className="output-detail-toolbar" role="group" aria-label="Output actions" data-testid="output-detail-toolbar">
+        {shown.edit && (
+          <Button variant={fill('edit')} size="sm" testId="output-edit" onClick={() => void ctx.setMode('edit')}>
+            Edit
+          </Button>
+        )}
+        {shown.editExternal && (
+          <Button variant={fill('edit-external')} size="sm" testId="output-edit-external" title={editExternalTitle} onClick={startExternal}>
+            Edit in {external}
+          </Button>
+        )}
+        {shown.revise && (
+          <Button variant={fill('revise')} size="sm" testId="output-revise" onClick={() => ctx.openRevise()}>
+            {reviseLabel}
+          </Button>
+        )}
+        {shown.open && (
+          <Button variant="ghost" size="sm" testId={`${prefix}-open`} title={OPEN_TITLE} onClick={() => void open()}>
+            Open
+          </Button>
+        )}
+        <NoteTools />
+        {expand}
+        <OutputActions
+          output={output}
+          onRemoved={onRemoved}
+          onNotice={say}
+          lead={{ primary, canEdit, editExternalApp, editExternalTitle, onEdit: () => void ctx.setMode('edit'), onEditExternal: startExternal, shown }}
+        />
+      </div>
+    )
+  }
   return (
     <div className="output-detail-toolbar" role="group" aria-label="Output actions">
       {toolsStart}
@@ -413,7 +452,7 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
   if (ctx.surface !== 'viewer') tabs.push({ id: 'notes', label: 'Notes', count: open, countLabel: `${open} open ${open === 1 ? 'note' : 'notes'}`, testId: 'output-tab-notes' })
   return (
     <div className="output-detail-tabs" data-testid="output-detail-tabs">
-      <Tabs tabs={tabs} value={ctx.tab === 'notes' && ctx.surface === 'viewer' ? 'preview' : ctx.tab} onChange={(id) => ctx.setTab(id as OutputDetailTab)} label="Output views" idPrefix={idPrefix} compact />
+      <Tabs tabs={tabs} value={ctx.tab === 'notes' && ctx.surface === 'viewer' ? 'preview' : ctx.tab} onChange={(id) => ctx.setTab(id as OutputDetailTab)} label="Output views" idPrefix={idPrefix} compact={ctx.surface !== 'detail'} variant={ctx.surface === 'detail' ? 'inset' : undefined} />
     </div>
   )
 }
@@ -780,6 +819,135 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const tabsPrefix = `output-detail-${larger ? 'viewer' : 'detail'}`
   const panelId = panelDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
   const labelId = tabDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
+
+  const toolbar = <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
+  const titleNode = (
+    <>
+      {showHidden(output.title)}
+      {hasHidden(output.title) && (
+        <Badge tone="attention" title={HIDDEN_SHOWN_TITLE}>
+          Hidden characters shown
+        </Badge>
+      )}
+    </>
+  )
+  const runLinkProv =
+    agentCurrent && tag ? (
+      <>
+        {before}
+        <Button variant="link" size="sm" className="output-run-link" testId="output-run-link" ariaLabel={`Open run ${tag}`} onClick={openRun}>
+          {tag}
+        </Button>
+        {after}
+      </>
+    ) : (
+      currentProvenance(output)
+    )
+
+  if (surface === 'detail') {
+    // The Files page's viewer card (pages/Files.md section 3 "Viewer card header and tabs"): the title with one mono meta
+    // line ("Markdown · v3 · Implementer · R13 · date", the run tag opens the run) and the header buttons at the right,
+    // then the inset tabs, then the stage. The Larger view keeps its own head.
+    const versions = output.versionCount ?? versionsRead.data?.length ?? 1
+    return (
+      <OutputDetailContext.Provider value={value}>
+        <section className="output-detail" data-surface="detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} aria-labelledby="output-detail-heading">
+          <header className="output-detail-top" data-testid="output-detail-top">
+            <div className="output-detail-head">
+              <div className="output-detail-title">
+                <h2 id="output-detail-heading" ref={heading} data-testid="output-detail-heading" tabIndex={-1} className="output-detail-heading">
+                  {titleNode}
+                </h2>
+                {!larger && (
+                  <p className="output-detail-line" title={`${outputMetaLine(output)} · ${provText}`}>
+                    <span className="output-detail-meta" data-testid="output-detail-meta">
+                      {kindLabel(output.kind)}
+                    </span>
+                    {!missing && (
+                      <>
+                        <span aria-hidden="true"> · </span>
+                        <span className="output-version-solo" data-testid="output-version-solo">
+                          {versions > 1 ? `v${version} of ${versions}` : `v${version}`}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true"> · </span>
+                    <span className="output-detail-prov" data-testid="output-detail-prov">
+                      {runLinkProv}
+                    </span>
+                  </p>
+                )}
+              </div>
+              {toolbar}
+            </div>
+            {output.description && !larger && <ClampText text={output.description} label={output.title} />}
+            {missing && !larger && (
+              <p className="output-missing" data-testid="output-missing">
+                The file is gone from {output.relPath}. It was moved or deleted outside OrgAI.
+              </p>
+            )}
+          </header>
+          {!larger && (
+            <div className="output-detail-notices" data-testid="output-detail-notices">
+              {status}
+              <OldVersionBanner />
+            </div>
+          )}
+          {!larger && (
+            <div className="output-detail-controls" data-testid="output-detail-controls">
+              {!missing && <DetailTabs idPrefix={tabsPrefix} />}
+              <EditReason />
+            </div>
+          )}
+          {!larger && (
+            // A tab body fades in once when the tab (or the mode) changes: motion-view, keyed by what it shows.
+            <div className="output-detail-body motion-view" key={mode === 'preview' ? tab : mode} role="tabpanel" id={panelId} aria-labelledby={labelId}>
+              <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" />
+            </div>
+          )}
+          {!larger && !announceTo && (
+            <p className="sr-only" role="status" data-testid="output-live">
+              {live}
+            </p>
+          )}
+          {larger && <p className="output-detail-hint">Showing in the larger view.</p>}
+        </section>
+        {larger && (
+          <OutputViewer
+            value={value}
+            onClose={closeLarger}
+            full={full}
+            live={live}
+            notice={notice}
+            head={
+              <div className="output-viewer-head">
+                {versionRow}
+                {meta}
+              </div>
+            }
+            tools={<ViewerTools edit={external} say={say} afterRemoved={afterRemoved} idPrefix={tabsPrefix} status={status} />}
+            body={
+              <div className="output-detail-body" role="tabpanel" id={panelId} aria-labelledby={labelId}>
+                <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={full} onToggleFull={toggleFull} context="dialog" />
+              </div>
+            }
+          />
+        )}
+        {guarding && <GuardDialog title={title} onChoose={(c) => guardResolve.current?.(c)} />}
+        {keeping && <KeepDraftDialog description={keeping.description} onChoose={(c) => keepResolve.current?.(c)} />}
+        {revise && (
+          <ReviseDialog
+            output={output}
+            version={version}
+            init={revise}
+            dirty={dirty}
+            onSaveFirst={async () => (await saveRef.current?.()) ?? false}
+            onClose={onReviseClose}
+          />
+        )}
+      </OutputDetailContext.Provider>
+    )
+  }
 
   return (
     <OutputDetailContext.Provider value={value}>

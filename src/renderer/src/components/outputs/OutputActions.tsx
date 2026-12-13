@@ -5,7 +5,7 @@ import { OUTPUT_DESCRIPTION_MAX_CHARS, OUTPUT_TITLE_MAX_CHARS, type OutputRevise
 import { useAppStore } from '../../store/useAppStore'
 import { canDeleteOutput, canOpenOutput, canReviseFallback, mergeOutput, previewCacheFor, previewKey } from '../../lib/outputs'
 import { forgetBody } from '../../lib/outputVersions'
-import { menuLeadActions, type PrimaryAction } from '../../lib/outputToolbar'
+import { menuLeadActions, type MenuLead, type PrimaryAction } from '../../lib/outputToolbar'
 import { COPY_FAILED, SOURCE_COPIED } from '../../lib/diagramExport'
 import { cleanIpcError } from '../../lib/ipcError'
 import { HIDDEN_OR_CONTROL_RUN, showHidden } from '../../lib/hiddenChars'
@@ -51,6 +51,8 @@ export interface OutputActionsLead {
   editExternalTitle?: string
   onEdit(): void
   onEditExternal(): void
+  /** The Files page header shows several lead actions at once (headButtons): More then leaves out every one shown. */
+  shown?: MenuLead
 }
 
 export const OUTPUT_OPEN_HINT = 'OrgAI does not open this kind of file. Show it in its folder instead.'
@@ -206,7 +208,12 @@ export default function OutputActions({
     else setRevising(true)
   }
   const avail = { canEdit: lead?.canEdit ?? false, canEditExternal: lead?.editExternalApp != null, canOpen: open, canRevise: canReviseFallback(output) }
-  const inMenu = lead ? menuLeadActions(lead.primary, avail) : { edit: false, editExternal: false, open: avail.canOpen, revise: avail.canRevise }
+  const shown = lead?.shown
+  const inMenu = shown
+    ? { edit: avail.canEdit && !shown.edit, editExternal: avail.canEditExternal && !shown.editExternal, open: avail.canOpen && !shown.open, revise: avail.canRevise && !shown.revise }
+    : lead
+      ? menuLeadActions(lead.primary, avail)
+      : { edit: false, editExternal: false, open: avail.canOpen, revise: avail.canRevise }
   const reviseLabel = ctx && !ctx.isCurrent ? 'Ask the team to revise the current version…' : 'Ask the team to revise…'
   const hintId = !open && !missing ? `${uid}-open-hint` : undefined
   return (

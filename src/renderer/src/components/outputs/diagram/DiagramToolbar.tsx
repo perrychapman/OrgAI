@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactElement } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useLayoutEffect, useRef } from 'react'
 import { Copy, Maximize2, Minimize2, MoreHorizontal, PictureInPicture2 } from 'lucide-react'
 import { Button } from '../../ui/Button'
@@ -30,8 +30,12 @@ function itemsOf(bar: HTMLElement): HTMLElement[] {
   )
 }
 
-/** Arrow keys move between the toolbar's controls; only one is a Tab stop (a roving tabindex set after every render). */
-function useRoving(): { ref: React.RefObject<HTMLDivElement | null>; onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void; onFocus: () => void } {
+/**
+ * Arrow keys move between the toolbar's controls; only one is a Tab stop (a roving tabindex set after every render). Text
+ * fields in a bar (the CSV filter, Find) are not in the roving set: they keep their own Tab stop and their own arrow keys.
+ * Also used by the Files page's per-type preview bars (PreviewBar.tsx).
+ */
+export function useRoving():{ ref: React.RefObject<HTMLDivElement | null>; onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void; onFocus: () => void } {
   const ref = useRef<HTMLDivElement>(null)
   const active = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -98,6 +102,8 @@ export interface DiagramToolbarProps {
   context: 'detail' | 'dialog'
   full?: boolean
   onToggleFull?: () => void
+  /** The Files page: Export is a button at the end of the bar (pages/Files.md section 3 "Diagram"); More keeps the rest. */
+  exportOnBar?: boolean
 }
 
 /**
@@ -150,11 +156,12 @@ export function DiagramToolbar(p: DiagramToolbarProps): ReactElement {
                 {p.hasDrawing && <MenuAction testId="diagram-overview-toggle" icon={PictureInPicture2} label="Overview" checked={p.overview} onClick={p.onOverview} />}
                 {<MenuAction testId="diagram-light-toggle" label="Light drawing" checked={p.light} onClick={() => p.onLight(!p.light)} />}
                 <MenuAction testId="diagram-copy-source" icon={Copy} label="Copy source" onClick={() => { close(); p.onCopySource() }} />
-                <ExportMenuItems api={p.exportApi} close={close} />
+                {!p.exportOnBar && <ExportMenuItems api={p.exportApi} close={close} />}
               </div>
             )}
           </Popover>
         )}
+        {inMore && p.exportOnBar && <ExportPopover api={p.exportApi} />}
         {p.context === 'dialog' && p.onToggleFull && (
           <IconButton icon={p.full ? Minimize2 : Maximize2} size="sm" label={p.full ? 'Leave full window' : 'Full window'} testId="diagram-fullscreen" onClick={p.onToggleFull} />
         )}
@@ -167,11 +174,14 @@ export function DiagramToolbar(p: DiagramToolbarProps): ReactElement {
  * The toolbar of an SVG or image surface: the zoom group (without Actual size in the panel) and, in the Larger view only, for an
  * SVG, Export and Copy source. One Tab stop, like the diagram's.
  */
-export function SurfaceToolbar({ pz, label, context = 'dialog', exportApi, onCopySource }: { pz: PanZoom; label: string; context?: 'detail' | 'dialog'; exportApi?: ExportApi; onCopySource?: () => void }): ReactElement {
+export function SurfaceToolbar({ pz, label, context = 'dialog', exportApi, onCopySource, extra, end, full }: { pz: PanZoom; label: string; context?: 'detail' | 'dialog'; exportApi?: ExportApi; onCopySource?: () => void; extra?: ReactNode; end?: ReactNode; full?: boolean }): ReactElement {
   const rov = useRoving()
   return (
     <div ref={rov.ref} className="diagram-toolbar" role="toolbar" aria-label={label} data-testid="diagram-toolbar" onKeyDown={rov.onKeyDown} onFocus={rov.onFocus}>
-      <ZoomBar pz={pz} compact={context === 'detail'} />
+      {/* `full`: the Files page's bar keeps Actual size beside Fit (pages/Files.md section 3 "Image and SVG"). */}
+      <ZoomBar pz={pz} compact={context === 'detail' && !full} />
+      {extra}
+      {end && <span className="diagram-toolbar-end">{end}</span>}
       {exportApi && <ExportPopover api={exportApi} />}
       {onCopySource && (
         <Button size="sm" variant="ghost" icon={Copy} testId="diagram-copy-source" onClick={onCopySource}>

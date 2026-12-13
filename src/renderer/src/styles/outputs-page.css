@@ -1,0 +1,590 @@
+/* The Files page (docs/design/app-design-system/pages/Files.md, reference/Files*.html, orgai.css section 12): the context row
+   (PageContext), then two cards: the file list (340 px) and the viewer filling the rest. Only the list and the viewer's stage
+   scroll; at 1100 px and under the viewer drops below the list and the page scrolls as one. The cards, rows, tiles, tabs and
+   controls are the kit's (ui-card, ui-row, ui-tile, ui-search, .seg, .btn); this file only places them and draws what the
+   Files stream owns: the file kind tag, the viewer header, the per-type bar (.og-pv-bar) and its stages (JSON tree, image
+   backdrops, slide grid, Present). The per-kind looks (page, sheet, Markdown, code) stay in outputs-document.css,
+   outputs-sheet.css and outputs-text.css. Tokens only; both themes; reduced motion is the kit's (motion-view). */
+
+/* ---------- Page and the two cards ---------- */
+.outputs-page {
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: var(--space-6);
+}
+.outputs-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--gutter);
+}
+/* The Grid view gives the tiles more of the width (not drawn on a board; pages/Files.md section 2). */
+.outputs-body[data-view='grid'] {
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 1.25fr);
+}
+.outputs-list-card,
+.outputs-viewer {
+  min-height: 0;
+  overflow: hidden;
+}
+.outputs-list-card .ui-card-act .select {
+  width: auto;
+  min-width: 0;
+}
+/* The context row never shrinks under its wrapped content (the page scrolls under 1100 px); its controls keep their own
+   widths (the kit's field is 100% wide inside a form) and take the free room before they wrap. */
+.outputs-page > .ui-ctx {
+  flex: none;
+}
+.outputs-page > .ui-ctx > .ui-ctx-filters {
+  flex: 1 1 auto;
+}
+.outputs-page > .ui-ctx .ui-search {
+  flex: 0 1 260px;
+}
+.outputs-page > .ui-ctx .select {
+  width: auto;
+  max-width: 240px;
+}
+.outputs-list-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.outputs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.outputs-loading,
+.outputs-pick {
+  margin: 0;
+}
+
+@media (max-width: 1100px) {
+  .outputs-page {
+    overflow-y: auto;
+  }
+  .outputs-body,
+  .outputs-body[data-view='grid'] {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .outputs-list-card {
+    max-height: 320px;
+  }
+  .outputs-viewer {
+    min-height: 520px;
+  }
+}
+
+/* ---------- List rows (ui-row as listbox options) ---------- */
+.outputs-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.outputs-list:focus-visible,
+.outputs-grid:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.outputs-row {
+  cursor: pointer;
+  flex-wrap: nowrap;
+}
+.outputs-row:hover {
+  background: var(--tile);
+}
+.outputs-row.is-selected:hover {
+  background: var(--accent-soft);
+}
+.outputs-row:focus-visible,
+.output-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.outputs-row[data-missing='true'] .ui-row-title {
+  color: var(--text-tertiary);
+}
+.outputs-group,
+.outputs-group-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.outputs-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-3);
+}
+
+/* The file kind tag (FOUNDATIONS 2.5 "File kind tag", .og-ficon): decorative, the meta line names the kind. */
+.output-ficon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 28px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  font: var(--weight-semibold) 9px/12px var(--font-mono);
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+/* ---------- Grid view: tiles in the list card's place ---------- */
+.outputs-grid {
+  --min: 160px;
+  margin: 0;
+  padding: var(--space-1) var(--space-4) var(--space-4);
+  list-style: none;
+  align-content: start;
+}
+.output-card {
+  gap: var(--space-1);
+  padding: var(--space-2);
+  cursor: pointer;
+}
+.output-card:hover {
+  border-color: var(--border-strong);
+}
+.output-card-thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+.output-card-thumb > .output-thumb {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+}
+.output-card-thumb .output-select {
+  position: absolute;
+  top: var(--space-1h);
+  left: var(--space-1h);
+}
+.output-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* ---------- Select mode: result line and the bulk bar at the card's foot ---------- */
+.outputs-bulk-result:empty {
+  display: none;
+}
+.outputs-bulk-result {
+  padding: var(--space-2) var(--space-4) 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+}
+.outputs-bulk-result > p {
+  margin: 0;
+}
+.outputs-bulk-result[data-problems='true'] {
+  color: var(--warning-text);
+}
+.outputs-bulk-bar {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.outputs-bulk-count {
+  margin-right: auto;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+/* ---------- Viewer card ---------- */
+.outputs-detail-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.outputs-detail-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-xl);
+}
+.outputs-viewer-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.outputs-detail-body > .ui-empty,
+.outputs-detail-body > .outputs-notice {
+  padding-inline: var(--space-4);
+}
+.outputs-detail-body > .outputs-notice:not(:empty) {
+  padding-bottom: var(--space-2);
+}
+
+/* The viewer's own detail (OutputDetail surface 'detail'): header row, inset tabs, then the body. */
+.output-detail[data-surface='detail'] {
+  gap: 0;
+}
+.output-detail[data-surface='detail'] > .output-detail-top {
+  padding: var(--space-3) var(--space-4) 0;
+  border-bottom: 0;
+}
+.output-detail[data-surface='detail'] .output-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+.output-detail[data-surface='detail'] .output-detail-title {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-0h) var(--space-2);
+}
+.output-detail[data-surface='detail'] .output-detail-heading {
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+}
+.output-detail[data-surface='detail'] .output-detail-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.output-detail[data-surface='detail'] .output-detail-line > * {
+  flex: none;
+  white-space: nowrap;
+}
+.output-detail[data-surface='detail'] .output-detail-line > .output-detail-prov {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.output-detail[data-surface='detail'] .output-run-link {
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+}
+.output-detail[data-surface='detail'] .output-detail-toolbar {
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.output-detail[data-surface='detail'] > .output-detail-notices {
+  padding: var(--space-2) var(--space-4) 0;
+}
+.output-detail[data-surface='detail'] > .output-detail-controls {
+  padding: var(--space-2) var(--space-4) 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+.output-detail[data-surface='detail'] > .output-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 0 0 var(--space-4);
+}
+.output-detail[data-surface='detail'] > .output-detail-body > :is(.output-versions, .output-notes, .output-compare, .output-editor) {
+  margin: var(--space-3) var(--space-4) 0;
+}
+.output-detail[data-surface='detail'] .output-preview {
+  gap: 0;
+}
+.output-detail[data-surface='detail'] .output-preview > .output-preview-note {
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+/* ---------- The per-type bar (.og-pv-bar) and the stage (.og-pv-stage) ---------- */
+.output-pv-bar,
+.output-detail[data-surface='detail'] .diagram-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-2) var(--space-4);
+  margin: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: none;
+  border-radius: 0;
+}
+.output-pv-bar .ui-search {
+  flex: 0 1 180px;
+}
+.output-pv-end {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.output-pv-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.output-pv-toggle[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+/* The Outline menu: each heading indented by its level under the document's top heading. */
+.output-outline .output-menuitem {
+  padding-inline-start: calc(var(--space-3) + var(--level, 0) * var(--space-3));
+}
+.output-pv-find {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.output-pv-find .ui-search {
+  flex: 0 1 180px;
+}
+
+/* The stage: one bordered box that scrolls by itself, 12 16 16 inset (orgai.css .og-pv-stage). */
+.output-detail[data-surface='detail'] :is(.output-text, .output-doc, .output-sheets, .diagram-viewer, .output-slides) {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+}
+.output-pv-stage {
+  flex: 1 1 auto;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-3) var(--space-4) 0;
+}
+.output-pv-stage > .output-scroll {
+  flex: 1 1 auto;
+}
+.output-detail[data-surface='detail'] .output-doc > .output-preview-lead {
+  padding: var(--space-2) var(--space-4) 0;
+}
+.output-detail[data-surface='detail'] .output-doc > .output-scroll,
+.output-detail[data-surface='detail'] .output-sheets,
+.output-detail[data-surface='detail'] .diagram-viewer > .diagram-body {
+  margin: var(--space-3) var(--space-4) 0;
+}
+.output-detail[data-surface='detail'] .output-text > .output-preview-note {
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+/* Text size (A− / A+): the reading surfaces scale with --read-scale; 1 is the look as designed. */
+.output-pv-stage .output-md > .md,
+.output-pv-stage .output-pre,
+.output-doc .output-doc-body {
+  zoom: var(--read-scale, 1);
+}
+
+/* Wrap: long lines and cells wrap instead of scrolling sideways. */
+.output-pv-stage[data-wrap='on'] .output-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.output-pv-stage[data-wrap='on'] :is(.output-sheet-table td, .output-sheet-table th) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Find: every match and the current one, drawn by the CSS Highlight API (the document's tree is never changed). */
+::highlight(output-find) {
+  background-color: var(--warning-soft);
+  color: var(--text-primary);
+}
+::highlight(output-find-current) {
+  background-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+/* ---------- JSON tree ---------- */
+.output-json-tree {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  list-style: none;
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  line-height: 21px;
+  color: var(--text-secondary);
+}
+.output-json-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  padding-left: calc(var(--depth, 0) * 2ch);
+  border-radius: var(--radius-xs);
+  white-space: pre;
+  cursor: default;
+}
+.output-json-row[aria-expanded] {
+  cursor: pointer;
+}
+.output-json-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.output-json-twisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2ch;
+  color: var(--text-tertiary);
+}
+.output-json-key {
+  color: var(--accent-text);
+}
+.output-json-value {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.output-json-sum {
+  color: var(--text-tertiary);
+}
+.output-pv-stage[data-wrap='on'] .output-json-row {
+  white-space: pre-wrap;
+}
+
+/* ---------- Image and drawing backdrops (Checker / Dark / Light) ---------- */
+[data-backdrop] .pz-stage {
+  background: repeating-conic-gradient(var(--surface-2) 0% 25%, var(--surface-1) 0% 50%) 0 0 / 24px 24px;
+}
+[data-backdrop='dark'] .pz-stage {
+  background: var(--surface-0);
+}
+/* Light is white in both themes (like the slide paper): --text-on-accent is the kit's one theme-invariant white. */
+[data-backdrop='light'] .pz-stage {
+  background: var(--text-on-accent);
+}
+/* The diagram's error tile, notices and the large-drawing note sit inside the stage's inset too. */
+.output-detail[data-surface='detail'] .diagram-viewer > :is(.diagram-error, .diagram-notice, .diagram-large-note, .diagram-guard, .output-preview-note) {
+  margin: var(--space-3) var(--space-4) 0;
+}
+
+/* ---------- Deck: grid of slides and Present ---------- */
+.slide-grid {
+  margin: var(--space-3) var(--space-4) 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-3);
+  align-content: start;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.slide-grid-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 2px;
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  cursor: pointer;
+}
+.slide-grid-item.is-on {
+  border-color: var(--accent-hover);
+}
+.slide-grid-item:hover {
+  border-color: var(--border-strong);
+}
+.slide-grid-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.dialog[data-testid='slide-present-dialog'] {
+  width: calc(100vw - var(--space-6));
+  max-width: none;
+  height: calc(100vh - var(--space-6));
+}
+.dialog[data-testid='slide-present-dialog'] .dialog-panel,
+.dialog[data-testid='slide-present-dialog'] .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.slide-present {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  min-height: 0;
+}
+.slide-present-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+  border-radius: var(--radius-md);
+  background: var(--surface-0);
+}
+.slide-present-stage .slide-paper {
+  width: min(100cqw, calc(100cqh * var(--slide-aspect, 1.7778)));
+}
+.slide-present-stage:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.slide-present-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+.slide-present-hint {
+  margin-left: var(--space-3);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+/* ---------- 760 px: controls grow to the touch size (the kit does the buttons and fields) ---------- */
+@media (max-width: 760px) {
+  .outputs-body {
+    gap: var(--space-3);
+  }
+  .output-pv-bar,
+  .output-detail[data-surface='detail'] .diagram-toolbar {
+    padding-inline: var(--space-3);
+  }
+}
+
+@media (forced-colors: active) {
+  .output-ficon,
+  .slide-grid-item.is-on {
+    border-color: CanvasText;
+  }
+}

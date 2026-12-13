@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { OutputKind } from '@shared/types'
 import { Markdown } from '../Markdown'
 import { SegmentedControl } from '../ui/SegmentedControl'
@@ -26,6 +26,11 @@ import { MarkedText, findNoted, selectedOffsets, useScrollToShown, useTextSelect
 import { inRange } from '../../lib/outputNotes'
 import { CUT_TITLE_CHARS, useGridNotes } from './SheetView'
 import { useBlockCursor } from './useBlockCursor'
+import { buildJsonTree, csvCountLine, csvVisibleRows, jsonContainerIds, jsonDefaultOpen } from '../../lib/outputViewTools'
+import { Button } from '../ui/Button'
+import { SearchField } from '../ui/SearchField'
+import JsonTree from './JsonTree'
+import { BarToggle, CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFilesBar, useTextScale } from './PreviewBar'
 
 // Mermaid is large: its code loads only when a diagram is opened.
 const MermaidView = lazy(() => import('./MermaidView'))
@@ -75,9 +80,13 @@ function Pre({ display, raw, title, testId, what }: { display: string; raw: stri
   )
 }
 
-function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; title: string }): ReactElement {
+/**
+ * `visible` (the Files page's Filter rows): rows not in it stay in the table as `hidden` rows, so every cell keeps its own
+ * row number and a note keeps its anchor; the header row is always in it.
+ */
+function CsvTable({ rows, more, title, visible }: { rows: string[][]; more: boolean; title: string; visible?: ReadonlySet<number> }): ReactElement {
   const cols = rows.reduce((n, r) => Math.max(n, r.length), 0)
-  const grid = useGridNotes('', rows.length, cols, (r, c) => rows[r]?.[c] ?? '')
+  const grid = useGridNotes('', rows.length, cols, (r, c) => rows[r]?.[c] ?? '', visible)
   const scroller = useRef<HTMLDivElement>(null)
   useScrollToShown(scroller, findNoted, grid.noted)
   const cell = (r: number, c: number): Record<string, unknown> => {
@@ -119,7 +128,7 @@ function CsvTable({ rows, more, title }: { rows: string[][]; more: boolean; titl
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              <tr key={i} data-row-head={i === 0 ? '' : undefined}>
+              <tr key={i} data-row-head={i === 0 ? '' : undefined} hidden={visible ? !visible.has(i) : undefined}>
                 <th scope="row">{i + 1}</th>
                 {Array.from({ length: cols }, (_, c) => (
                   <td key={c} data-num={looksNumeric(r[c] ?? '') ? '' : undefined} data-active={grid.cur && grid.cur.r === i && grid.cur.c === c ? '' : undefined} {...cell(i, c)}>
@@ -228,11 +237,18 @@ function RenderedMarkdown({ text, title }: { text: string; title: string }): Rea
   )
 }
 
+const MD_VIEWS: { value: MdView; label: string }[] = [
+  // "Read" is the board's word (OPEN-QUESTIONS 34); the value stays 'rendered'.
+  { value: 'rendered', label: 'Read' },
+  { value: 'source', label: 'Source' }
+]
+
 /** Markdown, CSV, JSON, plain text and Mermaid source, by the output's kind. */
 export default function TextPreview({ kind, text, truncated, title }: { kind: OutputKind; text: string; truncated?: boolean; title: string }): ReactElement {
   const [mdView, setMdView] = useState<MdView>('rendered')
   const csv = useMemo(() => (kind === 'csv' ? parseCsv(text) : null), [kind, text])
   const json = useMemo(() => (kind === 'json' ? prettyJson(text) : null), [kind, text])
+  const files = useFilesBar()
 
   if (kind === 'mermaid') {
     return (
@@ -248,20 +264,16 @@ export default function TextPreview({ kind, text, truncated, title }: { kind: Ou
     )
   }
 
+  if (files) {
+    return <FilesText kind={kind} text={text} truncated={truncated} title={title} csv={csv} json={json} mdView={mdView} setMdView={setMdView} />
+  }
+
   let body: ReactElement
   if (kind === 'markdown') {
     body = (
       <>
         <div className="output-toolbar" data-testid="output-md-view">
-          <SegmentedControl<MdView>
-            label="View"
-            value={mdView}
-            onChange={setMdView}
-            options={[
-              { value: 'rendered', label: 'Rendered' },
-              { value: 'source', label: 'Source' }
-            ]}
-          />
+          <SegmentedControl<MdView> label="View" value={mdView} onChange={setMdView} options={MD_VIEWS} />
         </div>
         {mdView === 'rendered' ? <RenderedMarkdown text={text} title={title} /> : <Pre display={text} raw={text} title={title} testId="output-source" what="source" />}
       </>
@@ -282,6 +294,172 @@ export default function TextPreview({ kind, text, truncated, title }: { kind: Ou
           The preview stops here. Open the file to read the rest.
         </p>
       )}
+    </div>
+  )
+}
+
+type CsvView = 'table' | 'raw'
+type JsonView = 'tree' | 'raw'
+const CSV_VIEWS: { value: CsvView; label: string }[] = [
+  { value: 'table', label: 'Table' },
+  { value: 'raw', label: 'Raw' }
+]
+const JSON_VIEWS: { value: JsonView; label: string }[] = [
+  { value: 'tree', label: 'Tree' },
+  { value: 'raw', label: 'Raw' }
+]
+
+/**
+ * The Files page's text kinds (pages/Files.md section 3): a bar per type over one stage. Markdown and plain text: Read /
+ * Source (Markdown only), Outline, A− / A+, Find, Copy. CSV: Table / Raw, Filter rows, the counts, Wrap, Copy. JSON: Tree /
+ * Raw, Expand all / Collapse all, Wrap, Copy. The file's text stays text: React text nodes, the existing Markdown renderer
+ * and the existing grid, never HTML.
+ */
+function FilesText({
+  kind,
+  text,
+  truncated,
+  title,
+  csv,
+  json,
+  mdView,
+  setMdView
+}: {
+  kind: OutputKind
+  text: string
+  truncated?: boolean
+  title: string
+  csv: { rows: string[][]; more: boolean } | null
+  json: string | null
+  mdView: MdView
+  setMdView: (v: MdView) => void
+}): ReactElement {
+  const stage = useRef<HTMLDivElement>(null)
+  const countId = useId()
+  const scale = useTextScale()
+  const [csvView, setCsvView] = useState<CsvView>('table')
+  const [filter, setFilter] = useState('')
+  const [wrap, setWrap] = useState(false)
+  const tree = useMemo(() => (kind === 'json' ? buildJsonTree(text, truncated === true) : null), [kind, text, truncated])
+  const [jsonView, setJsonView] = useState<JsonView>(() => (tree?.ok ? 'tree' : 'raw'))
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(() => (tree?.ok ? jsonDefaultOpen(tree.root) : new Set()))
+  // A new text (a new version arrived) starts the tree over; a file that no longer parses falls back to Raw.
+  const firstTree = useRef(tree)
+  useEffect(() => {
+    if (firstTree.current === tree) return
+    firstTree.current = tree
+    setOpenIds(tree?.ok ? jsonDefaultOpen(tree.root) : new Set())
+    if (!tree?.ok) setJsonView('raw')
+  }, [tree])
+  const visibleRows = useMemo(() => (csv ? new Set(csvVisibleRows(csv.rows, filter)) : null), [csv, filter])
+  const copy = (): string => text
+  const truncatedNote = truncated ? (
+    <p className="output-preview-note" data-testid="output-text-truncated">
+      The preview stops here. Open the file to read the rest.
+    </p>
+  ) : null
+
+  let bar: ReactElement
+  let body: ReactElement
+  if (kind === 'csv' && csv) {
+    const shown = visibleRows?.size ?? csv.rows.length
+    bar = (
+      <PreviewBar label="Table controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true || csv.more} /></>}>
+        <span data-testid="output-csv-view">
+          <SegmentedControl<CsvView> label="Show" value={csvView} onChange={setCsvView} options={CSV_VIEWS} size="sm" />
+        </span>
+        {csvView === 'table' && (
+          <SearchField
+            value={filter}
+            onChange={setFilter}
+            label="Filter rows"
+            placeholder="Filter rows"
+            testId="output-csv-filter"
+            describedBy={countId}
+            onKeyDown={(e) => {
+              // Escape empties the filter first and stays in the field; an empty field lets Escape go back to the list.
+              if (e.key === 'Escape' && filter) {
+                e.preventDefault()
+                e.stopPropagation()
+                setFilter('')
+              }
+            }}
+          />
+        )}
+        <span id={countId} className="output-pv-count" data-testid="output-csv-count">
+          {csvCountLine(csv.rows, csvView === 'table' ? shown : csv.rows.length, csv.more)}
+        </span>
+      </PreviewBar>
+    )
+    body =
+      csvView === 'table' ? (
+        <CsvTable rows={csv.rows} more={csv.more} title={title} visible={filter.trim() ? (visibleRows ?? undefined) : undefined} />
+      ) : (
+        <Pre display={text} raw={text} title={title} testId="output-text" what="text" />
+      )
+  } else if (kind === 'json') {
+    const ids = tree?.ok ? jsonContainerIds(tree.root) : []
+    bar = (
+      <PreviewBar label="JSON controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true} /></>}>
+        {tree?.ok && (
+          <span data-testid="output-json-view">
+            <SegmentedControl<JsonView> label="Show" value={jsonView} onChange={setJsonView} options={JSON_VIEWS} size="sm" />
+          </span>
+        )}
+        {tree?.ok && jsonView === 'tree' && (
+          <>
+            <Button variant="ghost" size="sm" testId="output-json-expand" onClick={() => setOpenIds(new Set(ids))}>
+              Expand all
+            </Button>
+            <Button variant="ghost" size="sm" testId="output-json-collapse" onClick={() => setOpenIds(new Set())}>
+              Collapse all
+            </Button>
+          </>
+        )}
+        {tree && !tree.ok && (
+          <span className="output-pv-count" data-testid="output-json-note">
+            {tree.reason}
+          </span>
+        )}
+      </PreviewBar>
+    )
+    body =
+      tree?.ok && jsonView === 'tree' ? (
+        <JsonTree root={tree.root} open={openIds} onOpenChange={setOpenIds} title={title} />
+      ) : (
+        <Pre display={json ?? text} raw={text} title={title} testId="output-text" what="text" />
+      )
+  } else {
+    // Markdown and plain text (and any other text kind): the reading tools.
+    bar = (
+      <PreviewBar
+        label="Document controls"
+        testId="output-pv-bar"
+        end={
+          <>
+            <FindTool stageRef={stage} resetKey={`${mdView}:${text}`} />
+            <CopyButton text={copy} partial={truncated === true} />
+          </>
+        }
+      >
+        {kind === 'markdown' && (
+          <span data-testid="output-md-view">
+            <SegmentedControl<MdView> label="View" value={mdView} onChange={setMdView} options={MD_VIEWS} size="sm" />
+          </span>
+        )}
+        <ReadingTools stageRef={stage} outline={kind === 'markdown' && mdView === 'rendered'} />
+      </PreviewBar>
+    )
+    body = kind === 'markdown' && mdView === 'rendered' ? <RenderedMarkdown text={text} title={title} /> : <Pre display={text} raw={text} title={title} testId={kind === 'markdown' ? 'output-source' : 'output-text'} what={kind === 'markdown' ? 'source' : 'text'} />
+  }
+
+  return (
+    <div className="output-text" data-testid="output-text-view" data-kind={kind}>
+      {bar}
+      <div ref={stage} className="output-pv-stage" data-wrap={wrap ? 'on' : 'off'} style={scaleStyle(scale)}>
+        {body}
+      </div>
+      {truncatedNote}
     </div>
   )
 }

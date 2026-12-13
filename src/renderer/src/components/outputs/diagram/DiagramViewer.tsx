@@ -36,6 +36,7 @@ import { serializeStandalone, useDiagramExport, type ExportBuild } from './Diagr
 import { DiagramOverview } from './DiagramOverview'
 import { DiagramSourcePane, type SourceEdit, type SourceHandle } from './DiagramSourcePane'
 import { DiagramToolbar, type DiagramMode } from './DiagramToolbar'
+import { useFilesBar } from '../PreviewBar'
 import { PanZoomSurface, ShadowSvg } from './PanZoomSurface'
 import { drawDiagram, useDiagramDraw } from './useDiagramDraw'
 import { usePanZoom } from './usePanZoom'
@@ -144,6 +145,7 @@ interface DiagramBodyProps extends DiagramViewerProps {
 
 function DiagramBody({ text, title, truncated, edit, editState, startOpen }: DiagramBodyProps): ReactElement {
   const { context, full, onToggleFull } = useOutputView()
+  const filesBar = useFilesBar()
   const appTheme = useTheme()
   const [light, setLight] = useState(false)
   const mTheme = viewerTheme(appTheme, light)
@@ -336,6 +338,7 @@ function DiagramBody({ text, title, truncated, edit, editState, startOpen }: Dia
         context={context}
         full={full}
         onToggleFull={onToggleFull}
+        exportOnBar={filesBar}
       />
       {notice && (
         <p className="diagram-notice" data-testid="diagram-notice">

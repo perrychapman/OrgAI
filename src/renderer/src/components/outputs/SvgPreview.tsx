@@ -10,6 +10,10 @@ import { useDiagramExport } from './diagram/DiagramExport'
 import { usePanZoom } from './diagram/usePanZoom'
 import { useSurfaceNotes } from './diagram/useSurfaceNotes'
 import { useOutputView } from './previewStatus'
+import { useOutputDetail } from './outputDetailContext'
+import { imageSizeLine } from '../../lib/outputViewTools'
+import { BackdropSwitch, useBackdrop } from './Backdrop'
+import { useFilesBar } from './PreviewBar'
 import '../../styles/outputs-diagram.css'
 
 /** One attribute of the root <svg> tag of a text, read with a plain regex (the text is only measured, never parsed or inserted). */
@@ -34,6 +38,9 @@ const PANEL_PAD = 8
  */
 export default function SvgPreview({ text, title }: { text: string; title: string }): ReactElement {
   const { context } = useOutputView()
+  const ctx = useOutputDetail()
+  const files = useFilesBar()
+  const [backdrop, setBackdrop] = useBackdrop()
   const fromText = useMemo(() => svgTextSize(text), [text])
   const [loaded, setLoaded] = useState<{ w: number; h: number } | null>(null)
   const natural = fromText ?? loaded
@@ -54,9 +61,24 @@ export default function SvgPreview({ text, title }: { text: string; title: strin
     )
   }, [text, notes])
   return (
-    <div className="diagram-viewer output-svg-wrap" data-testid="output-svg" data-context={context}>
-      {/* Export and Copy source belong to the Larger view; the output's own More menu also copies the source. */}
-      <SurfaceToolbar pz={pz} label="Drawing controls" context={context} exportApi={context === 'dialog' ? exportApi : undefined} onCopySource={context === 'dialog' ? copySource : undefined} />
+    <div className="diagram-viewer output-svg-wrap" data-testid="output-svg" data-context={context} data-backdrop={files ? backdrop : undefined}>
+      {/* Export and Copy source belong to the Larger view (and, on the Files page, to the bar); More also copies the source. */}
+      <SurfaceToolbar
+        pz={pz}
+        label="Drawing controls"
+        context={context}
+        full={files}
+        exportApi={context === 'dialog' || files ? exportApi : undefined}
+        onCopySource={context === 'dialog' ? copySource : undefined}
+        extra={files ? <BackdropSwitch value={backdrop} onChange={setBackdrop} /> : undefined}
+        end={
+          files ? (
+            <span className="output-pv-count" data-testid="output-image-size">
+              {imageSizeLine(natural, ctx?.isCurrent ? ctx.output.bytes : undefined)}
+            </span>
+          ) : undefined
+        }
+      />
       {notes.notice && (
         <p className="diagram-notice" data-testid="diagram-notice">
           {notes.notice}

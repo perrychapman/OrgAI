@@ -277,6 +277,74 @@ try {
       await page.keyboard.press('Escape').catch(() => {})
     }
   }
+  // The Files page's deck (docs/design/app-design-system/pages/Files.md section 3 "Deck"): one bar (Previous, counter, Next,
+  // Slide / Grid, Speaker notes, Revise this slide, Present), the thumbnails in a row under the stage, the grid of all slides,
+  // and Present: a modal slide show that Escape always leaves, giving focus back to Present.
+  for (const c of [
+    { w: 1600, h: 1000, theme: 'dark' },
+    { w: 1024, h: 640, theme: 'light' }
+  ]) {
+    const label = `slides Files ${c.w}x${c.h} ${c.theme}`
+    await setSize(c.w, c.h)
+    await setTheme(c.theme)
+    try {
+      await page.locator('[data-testid=tab-outputs]').click()
+      const viewer = page.locator('[data-testid=outputs-detail]')
+      const root = viewer.locator('[data-testid=output-slides][data-layout=files]')
+      await root.waitFor({ timeout: 15_000 })
+      const bar = root.locator('[data-testid=output-pv-bar]')
+      check((await bar.getAttribute('role')) === 'toolbar' && (await bar.getAttribute('aria-label')) === 'Slide controls', `${label}: the deck bar is a named toolbar`)
+      const ids = ['slide-prev', 'slide-counter', 'slide-next', 'slide-view', 'slide-notes-toggle', 'slide-revise', 'slide-present']
+      const have = await Promise.all(ids.map(async (id) => (await bar.locator(`[data-testid=${id}]`).count()) === 1))
+      check(have.every(Boolean), `${label}: the bar has Previous, the counter, Next, Slide / Grid, Speaker notes, Revise this slide and Present`, ids.filter((_, i) => !have[i]).join(','))
+      const strip = root.locator('[data-testid=slide-strip]')
+      check((await strip.getAttribute('aria-orientation')) === 'horizontal' && (await strip.locator('[data-testid=slide-thumb]').count()) === 5, `${label}: five thumbnails in a row`)
+      const sb = await strip.boundingBox()
+      const st = await root.locator('[data-testid=slide-stage]').boundingBox()
+      check(!!sb && !!st && sb.y >= st.y + st.height - 1, `${label}: the thumbnails sit under the stage`, JSON.stringify({ sb, st }))
+      const paper = await root.locator('[data-testid=slide-stage] .slide-paper').evaluate((el) => getComputedStyle(el).backgroundColor)
+      check(paper === 'rgb(255, 255, 255)', `${label}: the slide paper is white`, paper)
+      // Speaker notes from the bar.
+      const notes = bar.locator('[data-testid=slide-notes-toggle]')
+      check((await notes.getAttribute('aria-pressed')) === 'false', `${label}: speaker notes start closed`)
+      await notes.click()
+      check((await root.locator('[data-testid=slide-notes-body]').count()) === 1 && (await notes.getAttribute('aria-pressed')) === 'true', `${label}: Speaker notes opens the notes`)
+      await notes.click()
+      // Grid: all slides; a pick goes back to Slide on that slide.
+      await bar.locator('[data-testid=slide-view] label', { hasText: 'Grid' }).click()
+      const grid = root.locator('[data-testid=slide-grid]')
+      await grid.waitFor({ timeout: 5000 })
+      check((await grid.locator('[data-testid=slide-grid-item]').count()) === 5, `${label}: the grid shows every slide`)
+      await grid.locator('[data-testid=slide-grid-item][data-n="3"]').click()
+      check(await until(() => root.locator('[data-testid=slide-counter]').innerText().then((s) => clean(s) === 'Slide 3 of 5')), `${label}: a grid pick shows that slide`)
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-stage')), `${label}: focus lands on the stage after a grid pick`)
+      // Present: a modal, keys move, Escape leaves and focus returns to Present.
+      await bar.locator('[data-testid=slide-present]').click()
+      const show = page.locator('[data-testid=slide-present-dialog]')
+      await show.waitFor({ state: 'visible', timeout: 5000 })
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-present-stage')), `${label}: Present focuses the slide`)
+      const counter = show.locator('[data-testid=slide-present-counter]')
+      check(clean(await counter.innerText()) === 'Slide 3 of 5', `${label}: Present starts on the shown slide`)
+      await page.keyboard.press('ArrowRight')
+      check(clean(await counter.innerText()) === 'Slide 4 of 5', `${label}: ArrowRight goes on in Present`)
+      await page.keyboard.press('Home')
+      check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home goes to the first slide`)
+      await settleMotion(page)
+      const pb = await show.boundingBox()
+      const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
+      check(!!pb && pb.width >= win.w - 40 && pb.height >= win.h - 40, `${label}: Present fills the window`, JSON.stringify({ pb, win }))
+      await page.keyboard.press('Escape')
+      await show.waitFor({ state: 'hidden', timeout: 5000 })
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-present' && document.activeElement?.tagName === 'BUTTON')), `${label}: Escape leaves Present and focus returns to Present`)
+      check(clean(await root.locator('[data-testid=slide-counter]').innerText()) === 'Slide 1 of 5', `${label}: the viewer follows the slide Present ended on`)
+      check((await running(root)) === '', `${label}: nothing animates`, await running(root))
+      await noScroll(`${label}`)
+      await screenshot(page, `outputs-slides-files-${c.w}-${c.theme}`)
+    } catch (e) {
+      check(false, `${label}: Files deck checks`, e.message.split('\n')[0])
+      await page.keyboard.press('Escape').catch(() => {})
+    }
+  }
 } finally {
   if (project && page && !page.isClosed()) await deleteProject(page, NAME).catch(() => {})
   await cleanup(app, page, NAME)

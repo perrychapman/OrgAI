@@ -165,12 +165,6 @@ export function rowMetaLine(o: Pick<RunOutput, 'kind' | 'bytes' | 'version' | 'v
   return [kindLabel(o.kind), v > 1 || n > 1 ? `v${v}` : '', n > 1 ? `${n} versions` : '', formatBytes(o.bytes)].filter(Boolean).join(' · ')
 }
 
-/** "v2 · Excel" for a card ("Excel" alone for a first version). */
-export function cardMetaLine(o: Pick<RunOutput, 'kind' | 'version' | 'versionCount'>): string {
-  const v = o.version ?? 1
-  return [v > 1 || (o.versionCount ?? 1) > 1 ? `v${v}` : '', kindChipLabel(o.kind)].filter(Boolean).join(' · ')
-}
-
 /** "Analyst · R2 · 7 Nov 2026", "You · edited", "You · restored", "Changed outside OrgAI": the current version's maker. */
 export function currentProvenance(o: Pick<RunOutput, 'role' | 'createdAt' | 'updatedAt' | 'runId' | 'current'>, tagFor: (runId: string) => string | undefined): string {
   const c = o.current
@@ -255,9 +249,8 @@ export function gridTarget(key: string, from: number, count: number, cols: numbe
 
 export type OutputsViewMode = 'list' | 'grid'
 export const outputsViewKey = (projectId: string): string => `orgai.outputsView.${projectId}`
-/** A stored 'list' or 'grid' wins; a project with no stored choice (null) opens the grid, the board's default. */
+/** A stored 'grid' wins; anything else, including no stored choice, is the list (the Files board's default, pages/Files.md). */
 export function readViewMode(raw: string | null): OutputsViewMode {
-  if (raw === null) return 'grid'
   return raw === 'grid' ? 'grid' : 'list'
 }
 
