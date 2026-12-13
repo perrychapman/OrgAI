@@ -72,6 +72,10 @@ export const SETTINGS_COPY = {
     label: 'Let runs message each other',
     description: 'Orchestrators can exchange short notes.'
   },
+  showThinking: {
+    label: "Show the agents' thinking in the conversation",
+    description: 'Display only. Runs work the same either way.'
+  },
   teamAssistant: {
     label: 'Team assistant'
   }

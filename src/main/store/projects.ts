@@ -537,6 +537,13 @@ function withCleanAllowedDirectories(project: Project, dataDir: string, home: st
     delete next.knowledgeAutoContext
     changed = true
   }
+  // Project.showThinking (display preference) is a boolean or unset; anything else is dropped (unset = hidden). Never filled in here.
+  if ('showThinking' in project && typeof project.showThinking !== 'boolean') {
+    console.debug('showThinking: dropped a value that is not true or false')
+    next = { ...next }
+    delete next.showThinking
+    changed = true
+  }
   // Project.folderConfigTrust (folder config gate): rebuilt when present, junk fails closed to 'untrusted'. Never
   // added to a project without it: projects stored before the gate stay 'none' (no gate) on purpose.
   if ('folderConfigTrust' in project) {

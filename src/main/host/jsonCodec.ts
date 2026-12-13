@@ -153,6 +153,7 @@ const PROJECT_CLEARABLE: readonly FieldPath[] = [
   'autoContinue',
   'maxAutoContinues',
   'runMessaging',
+  'showThinking',
   'mcpServers',
   'plugins',
   'skills',
