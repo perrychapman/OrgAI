@@ -31,7 +31,7 @@ describe('monthMeterView', () => {
 
   it('a small known spend never reads as 0%', () => {
     expect(monthMeterView(month(0.4), 150)?.text).toBe('Under 1% of the $150.00 monthly limit')
-    expect(monthMeterView(month(0.4, 1), 150)?.text).toBe('At least under 1% of the $150.00 monthly limit')
+    expect(monthMeterView(month(0.4, 1), 150)?.text).toBe('Under 1% of the $150.00 monthly limit, plus 1 run with no known price')
   })
 
   it('over the limit reads above 100%', () => {

@@ -25,6 +25,9 @@ export function monthMeterView(month: ProjectSpendPeriod | undefined, limitUsd: 
   const share = Math.max(0, month.spentUsd) / limitUsd
   const pct = Math.floor(share * 100)
   // A spend above zero never reads as 0%.
-  const amount = share > 0 && pct === 0 ? 'Under 1%' : `${pct}%`
-  return { share, text: `${unknown ? 'At least ' : ''}${unknown && amount === 'Under 1%' ? 'under 1%' : amount} of ${limit}` }
+  if (share > 0 && pct === 0) {
+    const n = month.unknownRuns
+    return { share, text: `Under 1% of ${limit}${unknown ? `, plus ${n} ${n === 1 ? 'run' : 'runs'} with no known price` : ''}` }
+  }
+  return { share, text: `${unknown ? 'At least ' : ''}${pct}% of ${limit}` }
 }

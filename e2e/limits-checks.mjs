@@ -131,7 +131,7 @@ export async function limitsChecks({ app, page, shot, name }) {
   await commit('month', '150')
   await page.locator('[data-testid=limits-month-meter]').waitFor({ timeout: 8000 }).catch(() => {})
   const meterText = clean(await page.locator('[data-testid=limits-month-meter]').innerText().catch(() => ''))
-  check(/^(At least )?\d+% of the \$150\.00 monthly limit$|^Share of the \$150\.00 monthly limit not known/.test(meterText), `${tag}: the monthly meter says its share of the limit`, meterText)
+  check(/^(At least )?\d+% of the \$150\.00 monthly limit$|^Under 1% of the \$150\.00 monthly limit|^Share of the \$150\.00 monthly limit not known/.test(meterText), `${tag}: the monthly meter says its share of the limit`, meterText)
   await commit('month', '')
   await sleep(400)
   check((await page.locator('[data-testid=limits-month-meter]').count()) === 0, `${tag}: no monthly limit, no meter`)
