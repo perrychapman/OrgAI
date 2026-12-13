@@ -753,7 +753,8 @@ try {
     await sleep(500)
     check(await visible('[data-testid=run-conversation]'), '"Show conversation" shows the conversation of a team work run')
     const workShape = await page.evaluate(() => ({
-      flag: document.querySelector('.live-split')?.getAttribute('data-side-panel') ?? null,
+      // P12: the split carries data-dock (open / hidden / rail) only while a run panel exists.
+      flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none',
       panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
       rails: document.querySelectorAll('.live-split .live-dock-rail').length,
       handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,

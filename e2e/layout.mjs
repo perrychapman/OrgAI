@@ -354,7 +354,7 @@ try {
       await sleep(300)
       const m = await page.evaluate(() => {
         const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), stage: r('.live-stage'), frame: r('.live-canvas'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.live-dock')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.live-split > .live-dock').length, layout: document.querySelector('.live-split')?.getAttribute('data-layout'), flag: document.querySelector('.live-split')?.getAttribute('data-side-panel') }
+        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), stage: r('.live-stage'), frame: r('.live-canvas'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.live-dock')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.live-split > .live-dock').length, layout: document.querySelector('.live-split')?.getAttribute('data-layout'), flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none' }
       })
       const inside = (b) => !!b && b.l >= -0.5 && b.r <= m.iw + 0.5 && b.t >= -0.5 && b.b <= m.ih + 0.5
       const shellM = await page.evaluate(() => {
@@ -385,7 +385,8 @@ try {
       check(inside(m.tabs), `run tabs inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.tabs))
       check(inside(m.strip), `run strip inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.strip))
       check(inside(m.composer), `composer with mode row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.composer))
-      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && Math.abs(m.strip.b - m.strip.t - 40) <= 1.5, `run strip is 40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
+      // P12 (Live.md 2.2): the session tabs row is at least 36 px (.og-runtabs), never a tall header.
+      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && m.strip.b - m.strip.t >= 35.5 && m.strip.b - m.strip.t <= 41.5, `run strip is 36-40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
       // The project header (name, kind chip, folder, section tabs, settings button) never overlaps itself, leaves the
       // topbar or reaches the run strip; clipped text ends in an ellipsis (or is the icon-only chip with its full name as title).
       const headerFit = async () =>

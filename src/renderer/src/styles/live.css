@@ -509,12 +509,14 @@ html[data-resizing] .live-split {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 24px - 120px);
+  gap: 4px;
+  /* Clear of the minimap (104 px wide, 12 px in from the right) by 8 px: lib/canvasToolbar.ts DRAWER_INSET counts this. */
+  max-width: calc(100% - 12px - 124px);
   min-height: var(--live-drawer-h);
   padding: 4px 6px;
-  /* A narrow canvas wraps the controls onto a second line rather than clipping one (lib/canvasToolbar.ts folds the rest). */
-  flex-wrap: wrap;
+  /* lib/canvasToolbar.ts folds controls into the View menu so the row fits; should an estimate fall short, the body
+     wraps its own controls onto a second line (the collapse button stays first) rather than clipping one. */
+  flex-wrap: nowrap;
   background: var(--glass-strong);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
@@ -526,10 +528,11 @@ html[data-resizing] .live-split {
   max-width: calc(100% - 24px);
 }
 .live-drawer-body {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 .live-drawer-body[hidden] {
@@ -537,6 +540,9 @@ html[data-resizing] .live-split {
 }
 .live-drawer .dock-show {
   position: relative;
+  flex: none;
+}
+.live-drawer > .live-drawer-toggle {
   flex: none;
 }
 .dock-unread {

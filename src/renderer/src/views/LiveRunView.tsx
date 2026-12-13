@@ -1480,14 +1480,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     canFold: agents.length > 1 || chain.earlier.length > 0,
     frameWidth
   }
-  const planned = planToolbar(toolbarInput)
+  const toolbar: ToolbarPlan = planToolbar(toolbarInput)
   const chartShown = !conversation && !focusAgentId && !isScenePresentation(options.presentation)
-  // Live.md 3.4: Find is always in the row on the chart (the board), the Show filter always in the View menu.
-  const toolbar: ToolbarPlan = {
-    ...planned,
-    find: chartShown ? (planned.level >= 6 ? 'view' : 'inline') : planned.find,
-    filter: planned.filter === 'none' ? 'none' : 'view'
-  }
   // The run details (RunMeta) list in the context row's popover. Model and permission mode are left out while the
   // message box's settings row shows them (lib/runDetails.ts).
   const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
@@ -1599,7 +1593,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
               </button>
               <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
-                {toolbar.scene !== 'none' && <CanvasThemeMenu compact={false} />}
+                {toolbar.scene !== 'none' && <CanvasThemeMenu compact={toolbar.scene === 'compact'} />}
                 <OutputPaneToggle runId={runId} projectId={project.id} />
                 {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} onMoved={markMoved} onFit={userFit} />}
                 {toolbar.find === 'inline' && (

@@ -369,7 +369,8 @@ try {
   check(true, 'an Ask run opens in the conversation layout')
   // No panel in the conversation layout of any run: the stage strip carries the panel's tabs, Outputs and Knowledge included (an engagement).
   const askShape = await page.evaluate(() => ({
-    flag: document.querySelector('.live-split')?.getAttribute('data-side-panel') ?? null,
+    // P12: the split carries data-dock (open / hidden / rail) only while a run panel exists.
+    flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none',
     panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
     rails: document.querySelectorAll('.live-split .live-dock-rail').length,
     handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
