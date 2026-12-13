@@ -1,10 +1,10 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { Cpu } from 'lucide-react'
 import type { ConnectionId, ProviderModel, RunSummary } from '@shared/types'
 import { resolveModelSetting } from '@shared/defaults'
-import { Icon } from './ui/Icon'
-import { Popover } from './ui/Popover'
+import { Selector } from './ui/Selector'
+import { useSettingsBar } from './ui/SettingsBar'
 import { useConfirm } from './ui/ConfirmDialog'
 import { ModelPickerList, focusSearchWhenOpen, useModelCatalog } from './runSettings/ModelPickerList'
 import { NoteSlot } from './runSettings/RunSettingsRow'
@@ -12,14 +12,14 @@ import { connectionLabel } from '../lib/connectionLabel'
 import { useAppStore } from '../store/useAppStore'
 import { LIVE_MODEL_HELP_ASSISTANT, LIVE_MODEL_HELP_TEAM } from '../lib/runSettings'
 import { filterLiveModels, liveModelLabel, MODEL_HANDOFF_BODY, MODEL_HANDOFF_TITLE, modelKey, modelSessionEnded, needsModelHandoff, performModelSwitch } from '../lib/liveModelSwitch'
-import '../styles/live-model-switch.css'
-import '../styles/run-settings.css'
+import '../styles/model-picker.css'
 
 /**
  * The live run's model picker. `className` adds a class to the wrapper; `inRow` drops the standalone bar padding and
  * background so the chip can sit inside a RunSettingsRow.
  */
 export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: RunSummary; onRunChanged: (run: RunSummary) => void; className?: string; inRow?: boolean }): ReactElement {
+  const bar = useSettingsBar()
   const [open, setOpen] = useState(false)
   const catalog = useModelCatalog(open)
   const { models, loading } = catalog
@@ -162,22 +162,21 @@ export function LiveModelSwitch({ run, onRunChanged, className, inRow }: { run: 
   }
 
   return <span ref={region} className={`live-model-switch${inRow ? ' live-model-switch--in-row' : ''}${className ? ` ${className}` : ''}`} data-testid="live-model-switch" data-run-status={run.status} aria-busy={busy}>
-    <Popover placement="top-start" label="Choose conversation model" triggerTestId="live-model-change" testId="live-model-picker" className="live-model-switch__picker"
-      triggerClassName="run-chip live-model-switch__trigger" triggerTitle={exactTitle}
-      triggerLabel={`${busy ? 'Changing model. ' : ''}Conversation model: ${nextMessage ? 'Next message: ' : ''}${current}${applied ? ` (${applied.model})` : ''}`}
-      trigger={<><span className="run-chip__label">Model:</span><span className="run-chip__value" data-testid="live-model-current">{busy ? 'Changing model…' : <>{nextMessage && 'Next message: '}{current}</>}</span><Icon icon={ChevronDown} size="xs" /></>}
+    <Selector label="Model" value="" valueLabel={busy ? 'Changing model…' : `${nextMessage ? 'Next message: ' : ''}${current}`} groups={[]} onChange={() => undefined}
+      compact={bar.dock} icon={Cpu} testId="live-model-change" menuTestId="live-model-picker" valueTestId="live-model-current" panelClassName="model-pop"
+      name={`${busy ? 'Changing model. ' : ''}Conversation model: ${nextMessage ? 'Next message: ' : ''}${current}${applied ? ` (${applied.model})` : ''}`} title={exactTitle}
       onOpenChange={(value) => { if (!value && !confirming.current) epoch.current++; setOpen(value); if (value) { if (reopening.current) { reopening.current = false; return }; setQuery(''); setError(''); setHandoffFor('') } }}>
       {({ close }) => <>
         <ModelPickerList testIdPrefix="live-model" catalog={catalog} query={query} onQuery={setQuery} choice={applied ? modelKey(applied.connection, applied.model) : ''} disabled={busy} searchRef={focusSearch} onEscape={close}
           current={applied ?? null} currentText={current}
           onChoose={(model) => void apply(model, close)} />
-        <div className="live-model-switch__footer">
+        <div className="ui-pop-foot model-pop-foot">
           <p data-testid="live-model-help">{teamRun ? LIVE_MODEL_HELP_TEAM : LIVE_MODEL_HELP_ASSISTANT}</p>
           <p data-testid="live-model-pending">{nextMessage ? 'Choosing a model saves it for your next message.' : run.status === 'running' ? 'Choosing a model interrupts the current reply, after you confirm.' : 'Choosing a model applies it now. Your draft stays unsent.'}</p>
-          <p className="live-model-switch__error" role="alert" data-testid="live-model-error">{error}</p>
+          <p className="model-pop-error" role="alert" data-testid="live-model-error">{error}</p>
         </div>
       </>}
-    </Popover>
+    </Selector>
     <NoteSlot>
       <span className="sr-only" role="status" data-testid="live-model-status">{announcement}</span>
       {dialog}
