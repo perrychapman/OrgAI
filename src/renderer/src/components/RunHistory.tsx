@@ -315,7 +315,7 @@ export default function RunHistory(): ReactElement {
           actions={project ? <HistoryExport projectId={project.id} projectName={project.name} period={period} disabled={noRuns} /> : undefined}
         />
         {noRuns ? (
-          <EmptyState icon={HistoryIcon} title="No runs yet" description="Start one on the Live tab." testId="history-empty" />
+          <EmptyState icon={HistoryIcon} title="No runs yet. Start one on the Live tab." testId="history-empty" />
         ) : (
           <>
             <p className="sr-only" role="status" data-testid="history-count">
@@ -374,7 +374,7 @@ export default function RunHistory(): ReactElement {
                           return (
                             <tbody key={d.key} data-testid="history-day">
                               <tr className="hist-day">
-                                <th scope="colgroup" colSpan={cols}>
+                                <th scope="rowgroup" colSpan={cols}>
                                   <ListGroup
                                     label={d.label}
                                     total={

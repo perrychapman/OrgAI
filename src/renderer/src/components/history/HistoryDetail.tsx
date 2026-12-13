@@ -22,7 +22,7 @@ import { kindLabel, outputsCountLabel } from '../../lib/outputs'
 import { formatDateTime } from '../../lib/dates'
 import { agentTally, agentsLabel, branchFacts, branchLines, chainFacts, filesNote, refusalText, rerunPlan, retryPlan, runSummaryText, RERUN_NOT_CARRIED, STEP_WORD, stepTone, tallyText, MARK_WORD, type AgentMark, type OutputsPhase } from '../../lib/runHistory'
 import { useRunRecord } from './useRunRecord'
-import { Unknown } from './HistoryRow'
+import { CostText, Unknown } from './HistoryRow'
 import { outcomeMarkOf, statusState } from './historyView'
 
 const STEPS_SHOWN = 8
@@ -194,7 +194,8 @@ export function HistoryDetail({
       className="hist-detail"
       testId="history-detail"
       action={
-        <span title={newest.pauseReason ?? status.note}>
+        // The selected row's status already carries the live cue; this one rests (one loop per run on screen).
+        <span title={newest.pauseReason ?? status.note} data-motion-paused="">
           <Status state={statusState(status.tone)} testId="history-detail-status">
             {statusText(status)}
           </Status>
@@ -211,13 +212,13 @@ export function HistoryDetail({
           <p className="ui-row-meta hist-detail-meta">{meta}</p>
         </div>
 
-        <div className="ui-auto" style={{ '--min': '96px' } as CSSProperties} role="group" aria-label="Totals for this conversation">
+        <div className="ui-auto" style={{ '--min': '84px' } as CSSProperties} role="group" aria-label="Totals for this conversation">
           <StatTile size="tile" label="Agents" value={facts.agents === null ? <Unknown /> : String(facts.agents)} state={facts.agents === null ? 'unknown' : 'known'} arriving={false} still drawSeq={0} />
           <StatTile size="tile" label="Time" value={facts.wallMs === null ? <Unknown /> : formatDuration(facts.wallMs)} state={facts.wallMs === null ? 'unknown' : 'known'} arriving={false} still drawSeq={0} />
           <StatTile
             size="tile"
             label="Cost"
-            value={costShown.text}
+            value={<CostText value={cost} />}
             state={costShown.kind === 'unknown' ? 'unknown' : costShown.lowerBound ? 'lower-bound' : 'known'}
             title={costShown.title || undefined}
             arriving={false}
@@ -372,7 +373,7 @@ export function HistoryDetail({
               <>
                 <List flush testId="history-left" label="Files">
                   {outputs.slice(0, OUTPUTS_SHOWN).map((o) => (
-                    <Row key={o.id} title={o.title} meta={kindLabel(o.kind)} />
+                    <Row key={o.id} title={o.title} meta={o.relPath ? `${kindLabel(o.kind)} · ${o.relPath}` : kindLabel(o.kind)} />
                   ))}
                 </List>
                 <span>
