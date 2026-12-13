@@ -4,7 +4,7 @@ import type { ImageAttachment } from '@shared/types'
 import { MAX_IMAGES_PER_MESSAGE } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
 import { ComposerImages, filesToImages } from './ImageAttachments'
-import { CircleHelp, Paperclip } from 'lucide-react'
+import { ArrowUp, CircleHelp, Paperclip, Square } from 'lucide-react'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { Banner } from './ui/Banner'
@@ -94,6 +94,16 @@ interface Props {
   pasteAnywhere?: boolean
   /** The field's accessible name when the placeholder is too long to be one (default: the placeholder). */
   fieldLabel?: string
+  /**
+   * Compact form: quiet icon buttons (the run's Interrupt turn, End session ...) drawn in the foot row to the left of
+   * the primary button, set apart from it by a divider so Send is never hit by aiming for them. Ignored by the other forms.
+   */
+  actions?: ReactNode
+  /**
+   * Compact form: the primary button is the accent arrow (Send) or a square (Stop), an icon button named by its label.
+   * Never for a button that names an action that spends (New run's Start): leave it off there.
+   */
+  iconSend?: boolean
 }
 
 /** What `side` needs to draw the Start of this composer. */
@@ -111,7 +121,7 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -133,6 +143,8 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const Label = labelAs ?? 'span'
   const canSend = (handoff || text.trim().length > 0 || images.length > 0) && !busy
   const primary = primaryButton({ primaryLabel, primaryVariant, canSend, stop })
+  const asIcon = form === 'compact' && !!iconSend
+  const trailed = form === 'compact' && !!actions
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -249,6 +261,45 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     }
   }
 
+  const sendButton = (
+    <span
+      ref={sendRef}
+      className="composer-send"
+      onClickCapture={(e) => {
+        if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, primary.action)) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
+    >
+      {asIcon ? (
+        <IconButton
+          icon={primary.action === 'stop' ? Square : ArrowUp}
+          label={primary.label}
+          size="sm"
+          variant={primary.action === 'stop' ? 'ghost' : 'primary'}
+          disabled={primary.disabled}
+          onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
+          testId={primaryTestId}
+        />
+      ) : (
+        <Button
+          variant={primary.variant}
+          size={form === 'compact' ? 'sm' : undefined}
+          disabled={primary.disabled}
+          title={primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`}
+          onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
+          testId={primaryTestId}
+        >
+          {primary.label}
+        </Button>
+      )}
+      <span id={reasonId} className="sr-only">
+        {primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
+      </span>
+    </span>
+  )
+
   return (
     <div
       className={`composer ui-composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
@@ -336,32 +387,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         <div className="composer-foot composer-actions">
           <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
           {settings && <div className="composer-foot-settings">{settings}</div>}
-          {!(side && sendInSide) && (
-            <span
-              ref={sendRef}
-              className="composer-send"
-              onClickCapture={(e) => {
-                if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, primary.action)) {
-                  e.preventDefault()
-                  e.stopPropagation()
-                }
-              }}
-            >
-              <Button
-                variant={primary.variant}
-                size={form === 'compact' ? 'sm' : undefined}
-                disabled={primary.disabled}
-                title={primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`}
-                onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
-                testId={primaryTestId}
-              >
-                {primary.label}
-              </Button>
-              <span id={reasonId} className="sr-only">
-                {primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
-              </span>
-            </span>
-          )}
+          {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}
         </div>
       </div>
       {side?.({ submit: () => void submit(), canSend, busy, reason: canSend ? '' : `Type a message to enable ${primaryLabel}`, reasonId })}

@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { FolderPlus, Pause, RotateCcw, Square } from 'lucide-react'
 import { useAppStore, useProjectSummaries } from '../store/useAppStore'
 import { newestOf } from '../lib/runChains'
-import { Button } from './ui/Button'
+import { IconButton } from './ui/IconButton'
 import { useAssistantModelName } from '../lib/assistantModels'
 import { canPromote, offersRetro, offersSaveAsProject } from '../lib/assistants'
 import { registerMenuHandler } from '../lib/menuRegistry'
@@ -35,9 +35,10 @@ function Described({ text, children }: { text: string; children: ReactNode }): R
 }
 
 /**
- * The viewed run's actions, at the right of the context row (Live.md 3.2): Interrupt turn and End session while the
- * session is open (ending is optional: hiding the tab of an idle run with nothing pending ends it too), Save as project
- * after an ended chat, Org retrospective once a work run has ended. The status sentence on the left carries the status.
+ * The viewed run's actions, quiet icon buttons in the message box's foot row to the left of Send (owner, 2026-12-13):
+ * Interrupt turn and End session while the session is open (ending is optional: hiding the tab of an idle run with
+ * nothing pending ends it too), Save as project after an ended chat, Org retrospective once a work run has ended. Each
+ * keeps its name (aria-label and tooltip), its help text (aria-describedby) and the held-key guard.
  */
 export default function RunActions({ runId }: { runId: string }): ReactElement | null {
   const summary = useAppStore((s) => s.runs[runId]?.summary)
@@ -81,39 +82,27 @@ export default function RunActions({ runId }: { runId: string }): ReactElement |
       {sessionOpen && (
         <>
           <Described text={interruptHelp}>
-            <Button size="sm" icon={Pause} ariaLabel="Interrupt turn" onClick={() => void interrupt()} disabled={summary.status !== 'running'} title={interruptHelp}>
-              <span className="live-act-label">Interrupt turn</span>
-            </Button>
+            <IconButton icon={Pause} label="Interrupt turn" size="sm" onClick={() => void interrupt()} disabled={summary.status !== 'running'} testId="run-interrupt" />
           </Described>
-          <span className="live-act-end">
-            <Described text={endHelp}>
-              <Button size="sm" variant="ghost" className="live-act-end-btn" icon={Square} ariaLabel="End session" onClick={() => void stopRun()} title={endHelp}>
-                <span className="live-act-label">End session</span>
-              </Button>
-            </Described>
-          </span>
+          <Described text={endHelp}>
+            <IconButton icon={Square} label="End session" size="sm" onClick={() => void stopRun()} testId="run-end-session" />
+          </Described>
         </>
       )}
       {canSave && (
-        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' :(promote.reason ?? '')}>
+        <Described text={promote.ok ? 'Saves this chat as a project in its folder.' : (promote.reason ?? '')}>
           {promote.ok ? (
-            <Button size="sm" variant="primary" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" title="Save this chat as a project in its folder" onClick={() => setSaving(true)}>
-              <span className="live-act-label">Save as project</span>
-            </Button>
+            <IconButton icon={FolderPlus} label="Save as project" size="sm" testId="run-save-as-project" onClick={() => setSaving(true)} />
           ) : (
             <span className="live-act-disabled" title={promote.reason}>
-              <Button size="sm" icon={FolderPlus} ariaLabel="Save as project" testId="run-save-as-project" disabled>
-                <span className="live-act-label">Save as project</span>
-              </Button>
+              <IconButton icon={FolderPlus} label="Save as project" size="sm" testId="run-save-as-project" disabled />
             </span>
           )}
         </Described>
       )}
       {canRetro && (
         <Described text={retroHelp}>
-          <Button size="sm" variant={canSave ? 'secondary' : 'primary'} icon={RotateCcw} ariaLabel="Org retrospective" title={retroHelp} onClick={() => void startRetro(summary.id)}>
-            <span className="live-act-label">Org retrospective</span>
-          </Button>
+          <IconButton icon={RotateCcw} label="Org retrospective" size="sm" onClick={() => void startRetro(summary.id)} />
         </Described>
       )}
       {saving && <SaveAsProjectDialog summary={summary} onClose={() => setSaving(false)} />}

@@ -73,6 +73,23 @@
 .composer-foot > .composer-send {
   margin-inline-start: auto;
 }
+/* Compact form with actions (the run's Interrupt turn, End session ...): quiet icon buttons, a gap and a hairline, then Send. */
+.composer-foot > .composer-trail {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.composer-trail-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: var(--space-2);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+.composer-trail-actions:empty {
+  display: none;
+}
 .composer.ui-composer .composer-row .btn {
   flex: none;
 }
@@ -132,7 +149,7 @@
   .composer.ui-composer[data-form='compact'] .composer-foot > :first-child {
     grid-column: 1;
   }
-  .composer.ui-composer[data-form='compact'] .composer-foot > .composer-send {
+  .composer.ui-composer[data-form='compact'] .composer-foot > :is(.composer-send, .composer-trail) {
     grid-column: 3;
     margin-inline-start: 0;
   }

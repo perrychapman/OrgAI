@@ -213,7 +213,7 @@ try {
   check(permAfter < permBefore, 'the permission card disappears after End session (H4)', `${permBefore} -> ${permAfter}`)
   const mode = (await page.locator('.composer').innerText()).replace(/\s+/g, ' ')
   check(/Session ended/.test(mode) && !/Continuing this run/.test(mode), 'a finished run says Session ended', mode.slice(0, 120))
-  check((await page.locator('.composer .btn.primary').innerText()).trim() === 'Send', 'finished run primary action is Send')
+  check((await page.locator('.composer .composer-send button').getAttribute('aria-label')) === 'Send', 'finished run primary action is Send (an icon button named Send)')
   check((await page.locator('.composer').getByText('Continue this run', { exact: true }).count()) === 0, 'there is no "Continue this run" segment')
   check(((await page.locator('.composer textarea').getAttribute('placeholder')) ?? '').startsWith('Message the orchestrator'), 'the placeholder reads Message the orchestrator')
   await shot('finished-run')
@@ -426,7 +426,8 @@ try {
     const footer = card?.querySelector('.decision-footer')?.getBoundingClientRect()
     const submit = card?.querySelector('.decision-footer .btn.primary')?.getBoundingClientRect()
     const end = [...document.querySelectorAll('.live-actions button')].find((b) => /End session/.test(b.getAttribute('aria-label') ?? ''))
-    const label = end?.querySelector('.live-act-label')?.getBoundingClientRect()
+    const endBox = end?.getBoundingClientRect()
+    const inBox = !!end?.closest('.composer')
     return {
       kind: card?.getAttribute('data-kind'),
       chips: chips.length,
@@ -452,7 +453,7 @@ try {
         return inside(radios[0]) && title.top >= tray.t - 0.5 && scrolls && reach
       })(),
       submitInside: !!submit && !!tray && submit.bottom <= tray.b - 1 && submit.top >= tray.t,
-      endLabelW: label ? label.width : 0,
+      endBoxW: endBox && inBox ? endBox.width : 0,
       composerH: document.querySelector('.composer')?.getBoundingClientRect().height ?? 0
     }
   })
@@ -461,7 +462,7 @@ try {
   check(ts.chips === 3 && ts.kind === 'question', 'three decisions open and the tray opens on the question (first open decision)', JSON.stringify(ts))
   check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit are visible inside the decisions at 1024x640 (side panel closed)', JSON.stringify(ts))
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'decision chips do not overflow or overlap and are one Tab stop (1024)', JSON.stringify(ts))
-  check(ts.endLabelW > 20, 'End session keeps its text label at 1024', String(ts.endLabelW))
+  check(ts.endBoxW > 20, 'End session is an icon button in the message box at 1024', String(ts.endBoxW))
   // P12: the box sits in the side panel's foot now (the stream above it scrolls); it stays low.
   check(ts.composerH <= 120, 'the composer is at most 120 px tall', String(ts.composerH))
   await shot('three-decisions-1024')
@@ -471,7 +472,7 @@ try {
   ts = await trayState()
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'chips do not overflow or overlap with the side panel open at 1024', JSON.stringify(ts))
   check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit stay visible with the side panel open at 1024x640', JSON.stringify(ts))
-  check(ts.endLabelW > 20, 'End session keeps its text label with the side panel open at 1024', String(ts.endLabelW))
+  check(ts.endBoxW > 20, 'End session is an icon button in the message box with the side panel open at 1024', String(ts.endBoxW))
   await shot('three-decisions-1024-panel')
   {
     const hint = await page.evaluate(() => {
@@ -666,17 +667,17 @@ try {
   const head = ((await page.locator('[data-testid=run-strip] .run-tab[aria-selected=true] .run-tab-title').first().innerText()) || '').replace(/\s+/g, ' ').trim()
   check(head === TITLE, 'the active run tab shows the title', head)
   check((await page.locator('.run-header').count()) === 0, 'the 44 px run header is gone (strip + toolbar)')
-  // P12 (Live.md 3.2, 3.3): the context row's sentence names the status, run, step, time and cost; every other fact is a
-  // row of the Run details popover next to it.
-  const metaRow = ((await page.locator('[data-testid=run-meta]').innerText()) || '').toLowerCase()
+  // Owner 2026-12-13: the Run details popover (drawer button) opens with the sentence (status, run, step, time, cost), then
+  // every other fact as a row.
   await page.locator('[data-testid=run-details]').click()
   await page.locator('[data-testid=run-details-list]').waitFor({ timeout: t(5000) }).catch(() => {})
+  const metaRow = ((await page.locator('[data-testid=run-sentence]').innerText().catch(() => '')) || '').toLowerCase()
   const metaFolded = ((await page.locator('[data-testid=run-details-panel]').innerText().catch(() => '')) || '').toLowerCase()
   await page.keyboard.press('Escape')
   await page.locator('[data-testid=run-details-list]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
   const metaText = `${metaRow} ${metaFolded}`
   check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the status sentence and the Run details popover show facts, not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
-  check(await page.locator('[data-testid=run-meta-status]').isVisible(), 'the context row keeps the status visible')
+  check((await page.locator('[data-testid=run-meta-status]').count()) === 0 && (await page.locator('.run-tab[aria-selected=true]').getAttribute('aria-label').then((l) => /Idle|Running|Needs you|Ended|Finished|Stopped|Failed|Paused/i.test(l ?? ''))), 'no status chip once the popover is closed; the selected tab carries the status word in its name')
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
   const sbToggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await sbToggle.getAttribute('aria-expanded')) !== 'true') await sbToggle.click()

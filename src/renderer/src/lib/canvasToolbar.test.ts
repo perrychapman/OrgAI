@@ -59,6 +59,14 @@ describe('planToolbar: the controls drawn in the row', () => {
     expect(viewMenuControls(p)).toContain('find')
   })
 
+  it('with the Run details button counted (owner, 2026-12-13), a scene in a 480 px canvas keeps its named switch and the toggle moves into the View menu', () => {
+    const p = planToolbar(input({ scene: true, agentCount: 2, canFold: true, frameWidth: 482 }))
+    expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED).toBeLessThanOrEqual(482)
+    expect(p.scene).toBe('full')
+    expect(p.layoutToggle).toBe('view')
+    expect(viewMenuControls(p)).toContain('layout-toggle')
+  })
+
   it('40 agents with the dock open in a 1368 px frame keeps the toggle in the row and has no duplicate', () => {
     const p = planToolbar(input({ agentCount: 40, canFold: true, frameWidth: 1368 }))
     expect(restControls(p)).toContain('layout-toggle')

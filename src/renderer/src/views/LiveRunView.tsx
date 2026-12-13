@@ -1588,27 +1588,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         </Banner>
       )}
       <ProposalNextNote runId={run.summary.id} />
-      {/* Context row (Live.md 3.2, 3.3): the status sentence with the Run details popover, then the run's actions. */}
-      <div className="ui-ctx live-ctx">
-        <div className="ui-sum live-sum" data-testid="run-meta">
-          <RunSentence run={run} project={project} agentCount={totalAgents} volume={volume} />
-          <Popover
-            trigger={<Icon icon={Info} size="sm" />}
-            triggerLabel="Run details"
-            triggerTitle="Run details: time, cost, agents, plan and more"
-            triggerClassName="icon-btn size-sm live-details-trigger"
-            label="Run details"
-            role="group"
-            placement="bottom-start"
-            className="live-details-panel"
-            testId="run-details-panel"
-            triggerTestId="run-details"
-          >
-            <RunMeta run={run} project={project} agentCount={totalAgents} omit={popoverOmit} onReveal={revealFromDetails} />
-          </Popover>
-        </div>
-        <RunActions runId={runId} />
-      </div>
       <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState}>
         <div className="live-main">
           <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas">
@@ -1626,6 +1605,27 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               >
                 <Icon icon={drawerCollapsed ? ChevronRight : ChevronLeft} size="sm" />
               </button>
+              {/* The Run details button only (owner, 2026-12-13: the tab's dot already shows the state): its popover holds
+                  the status sentence first, then every fact (RunMeta). Outside the collapsible body, like the toggle. */}
+              <div className="live-drawer-status" data-testid="run-meta">
+                <Popover
+                  trigger={<Icon icon={Info} size="sm" />}
+                  triggerLabel="Run details"
+                  triggerTitle="Run details: time, cost, agents, plan and more"
+                  triggerClassName="icon-btn size-sm live-details-trigger"
+                  label="Run details"
+                  role="group"
+                  placement="bottom-start"
+                  className="live-details-panel"
+                  testId="run-details-panel"
+                  triggerTestId="run-details"
+                >
+                  <div className="live-details-sentence ui-sum live-sum" data-testid="run-sentence">
+                    <RunSentence run={run} project={project} agentCount={totalAgents} volume={volume} />
+                  </div>
+                  <RunMeta run={run} project={project} agentCount={totalAgents} omit={popoverOmit} onReveal={revealFromDetails} />
+                </Popover>
+              </div>
               <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
                 {toolbar.scene !== 'none' && <CanvasThemeMenu compact={toolbar.scene === 'compact'} />}
                 <OutputPaneToggle runId={runId} projectId={project.id} />
@@ -1881,6 +1881,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               draftKey={chainIds[chainIds.length - 1]}
               modeLabel={modeLabel}
               primaryLabel={primaryLabel}
+              // Quiet icons left of Send (owner, 2026-12-13); Send is an arrow, but "Start" names an action that spends and stays text.
+              iconSend={sendMode !== 'new'}
+              actions={<RunActions runId={runId} />}
               placeholder={placeholder}
               focusToken={composerFocusToken}
               autoFocus={continueIntent}
