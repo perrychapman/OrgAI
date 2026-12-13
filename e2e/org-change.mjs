@@ -57,7 +57,10 @@ async function startChecks(tag, full) {
   check(/Org change session started/.test(notice), `the tabs notice says the session started at ${tag}`, notice)
   await page.waitForFunction(() => !!document.activeElement?.closest('.composer'), null, { timeout: 5000 }).catch(() => {})
   check(await page.evaluate(() => !!document.activeElement?.closest('.composer') || document.activeElement?.tagName === 'TEXTAREA'), `focus is in the composer at ${tag}`)
+  // P12: the kind is a row of the context row's Run details popover.
+  await page.locator('[data-testid=run-details]').click().catch(() => {})
   check(/Org change session/.test(await page.locator('[data-testid=run-meta-kind]').innerText().catch(() => '')), `RunMeta names the kind at ${tag}`)
+  await page.keyboard.press('Escape')
   const card = page.locator('[data-testid=decisions] .decision-card').first()
   await card.waitFor({ timeout: 25_000 }).catch(() => {})
   check((await card.count()) === 1, `the Architect's card shows in the Live tray at ${tag}`)

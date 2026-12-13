@@ -80,6 +80,7 @@ import { FrameProvider } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
 import { dockStateOf } from '../lib/liveDock'
 import { decisionsShown, streamMarks } from '../lib/liveStream'
+import { showsAgentsTab } from '../lib/runTabs'
 import { useAnsweredEntries } from '../lib/inboxAnswered'
 import RunTabs from '../components/RunTabs'
 import NewRunPage from '../components/NewRunPage'
@@ -898,7 +899,19 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     return [...agentEdges, ...groupEdges, ...messageEdges.values()]
   }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
-  const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => selectAgent(node.id), [selectAgent])
+  // Live.md 4: a click selects (canvas, Agents tab, Usage scope). From the Conversation tab it also shows the Agents tab, where
+  // the selected agent's details now live (they used to be the panel's header); any other tab keeps the user's choice.
+  const agentsTabShown = showsAgentsTab(run.summary, Object.keys(run.agents).length)
+  const pickAgent = useCallback(
+    (id: string): void => {
+      selectAgent(id)
+      if (!agentsTabShown || id.startsWith('refold:')) return
+      const tab = useAppStore.getState().sideTabByRun[runId]
+      if (tab === undefined || tab === 'transcript') setSideTab('agents')
+    },
+    [selectAgent, agentsTabShown, runId, setSideTab]
+  )
+  const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => pickAgent(node.id), [pickAgent])
   /** Takes one agent onto the stage; focus goes back to what opened it when the view closes. */
   const openAgentView = useCallback((id: string): void => {
     const from = document.activeElement
@@ -1183,7 +1196,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     const target = e.target as HTMLElement
     if ((e.key === 'Enter' || e.key === ' ') && target.classList.contains('react-flow__node')) {
       const nodeId = target.getAttribute('data-id')
-      if (nodeId && useAppStore.getState().selectedAgentId !== nodeId) selectAgent(nodeId)
+      if (nodeId && useAppStore.getState().selectedAgentId !== nodeId) pickAgent(nodeId)
       return
     }
     if (e.key === '+' || e.key === '=') {
@@ -1755,9 +1768,14 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                     }
                   }}
                 >
-                  {sceneInspector && selectedAgent && (
+                  {(sceneInspector || !agentsTabShown) && selectedAgent && (
                     <div className="live-inspector">
                       <span className="live-inspector-name">{agentLabel(selectedAgent)}</span>
+                      {!agentsTabShown && !focusAgentId && (
+                        <Button size="sm" variant="link" testId="agent-focus-open" onClick={() => openAgentView(selectedAgent.id)}>
+                          Open agent view
+                        </Button>
+                      )}
                       {usesScenePalette(options.presentation) && (
                         <Button size="sm" testId="office-agent-back" onClick={() => returnToOffice(selectedAgent.id)}>
                           Back to office

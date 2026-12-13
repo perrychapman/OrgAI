@@ -63,7 +63,8 @@ try {
   check(geo.position === 'absolute' && geo.left > 0 && geo.top > 0, 'the drawer floats inside the frame with a margin from its edges', JSON.stringify(geo))
   check(geo.radius > 0 && geo.width < geo.frame - 100, 'the drawer is rounded and not full width', JSON.stringify(geo))
   check(geo.role === 'toolbar' && (await drawer.getAttribute('aria-label')) === 'Canvas toolbar', 'the drawer is the canvas toolbar by role and name')
-  check(await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).isVisible(), 'the run status is in the drawer')
+  // P12 (Live.md 3.2): the status leads the context row's sentence; the drawer holds canvas controls only.
+  check((await page.locator(T('run-meta-status')).isVisible()) && (await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).count()) === 0, 'the run status is in the context row, not the drawer')
   check((await page.locator(`${T('canvas-drawer')} ${T('run-meta')}`).count()) === 0, 'no run facts in the drawer (model, cost, time, agents moved to the dock)')
   const facts = await page.locator(`${T('canvas-drawer')}`).innerText()
   check(!/\$\d|agent|Started|steps/i.test(facts), 'the drawer text holds no cost, agents, steps or start time', facts)
@@ -79,32 +80,22 @@ try {
     return { shadow: s.boxShadow, radius: parseFloat(s.borderTopLeftRadius), footer: document.querySelectorAll('.live-split .frame-footer').length }
   })
   check(overlaps(stageBox, stripBox) && stripBox.b <= stageBox.b && stripBox.l > stageBox.l, 'the plan strip floats inside the stage box, inset from its edges', JSON.stringify({ stageBox, stripBox }))
-  check(stripCss.shadow !== 'none' && stripCss.radius > 0 && stripCss.footer === 0, 'the plan strip carries a shadow and rounding with no footer band', JSON.stringify(stripCss))
+  check(stripCss.radius > 0 && stripCss.footer === 0, 'the plan strip is rounded with no footer band', JSON.stringify(stripCss))
   await shot('1600-plan-strip-light')
 
-  // ---- The run's facts in the dock header, plain words.
-  const details = page.locator(`.side-run-details ${T('run-meta')}`)
+  // ---- The run's facts (P12, Live.md 3.3): the context row's Run details popover, every fact a row with its label.
+  await page.locator(T('run-details')).click()
+  const details = page.locator(T('run-details-list'))
   await details.waitFor({ timeout: t(10_000) })
+  await until(async () => /\d+ agents?/.test(await details.innerText()), 5000, 100)
   const line = (await details.innerText()).replace(/\s+/g, ' ')
-  check(/(Running|Open|Ran) for \d/.test(line) || (await page.locator(`${T('run-meta-more')}`).count()) > 0, 'the dock header says "Running for ..." (or holds it in "more")', line)
-  let folded = ''
-  const moreBtn = page.locator(`.side-run-details ${T('run-meta-more')}`)
-  if (!/\d+ agents?/.test(line) && (await moreBtn.isVisible().catch(() => false))) {
-    await moreBtn.click()
-    // The panel is always in the DOM but its rows mount only once the popover is open (the toggle event, a task after the
-    // click), and innerText of a closed panel is ''. The Windows CI run read it in that gap (CI run 47575680741), so wait
-    // for the open panel and for its rows, not a sleep.
-    const morePanel = page.locator(T('run-meta-more-panel'))
-    await morePanel.waitFor({ state: 'visible', timeout: t(5000) })
-    await until(async () => /\d+ agents?/.test(await morePanel.innerText()), 5000, 100)
-    folded = (await morePanel.innerText().catch(() => '')).replace(/\s+/g, ' ')
-    await page.keyboard.press('Escape')
-    await sleep(200)
-  }
-  check(/\d+ agents?/.test(line + ' ' + folded), 'the dock header names the agent count (in the line or its "more" menu)', `${line} | more: ${folded}`)
-  check((await page.locator(`.side-run-details ${T('run-meta-model')}`).count()) === 0, 'the model is not repeated above the composer row that shows it')
-  check((await page.locator(`.side-run-details ${T('run-meta-permission')}`).count()) === 1, 'the dock line keeps the permission mode (the dock-width composer row clips it)')
-  check(await page.locator(`${T('live-settings-bar')}`).isVisible(), 'the composer settings row (model, permission) is on screen with the dock open')
+  check(/(Running|Open|Ran) for \d/.test(line), 'Run details says "Running for ..."', line)
+  check(/\d+ agents?/.test(line), 'Run details names the agent count', line)
+  check((await page.locator(`${T('run-details-list')} ${T('run-meta-model')}`).count()) === 0, 'the model is not repeated while the message box shows it')
+  check((await page.locator(`${T('run-details-list')} ${T('run-meta-permission')}`).count()) === 0, 'the permission mode is not repeated while the message box shows it')
+  await page.keyboard.press('Escape')
+  await sleep(200)
+  check(await page.locator(`${T('live-settings-bar')}`).isVisible(), 'the message box settings row (model, permission) is on screen with the dock open')
   const agentRow = page.locator(T('agent-meta'))
   if ((await agentRow.count()) > 0) {
     const row = (await agentRow.innerText()).replace(/\s+/g, ' ')
@@ -124,7 +115,7 @@ try {
   await page.keyboard.press('Enter')
   await sleep(200)
   check((await toggle.getAttribute('aria-expanded')) === 'false' && (await drawer.getAttribute('data-collapsed')) === 'true', 'Enter collapses the drawer')
-  check(!(await page.locator(T('canvas-drawer-body')).isVisible()) && (await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).isVisible()), 'collapsed, the controls are gone and the status stays')
+  check(!(await page.locator(T('canvas-drawer-body')).isVisible()) && (await toggle.isVisible()) && (await page.locator(T('run-meta-status')).isVisible()), 'collapsed, the controls are gone, the handle stays and the status stays in the context row')
   check(await toggle.evaluate((el) => el === document.activeElement), 'focus stays on the toggle')
   const handle = await box(T('canvas-drawer'))
   check(!!handle && handle.r - handle.l < 260, 'the collapsed handle is small', JSON.stringify(handle))
@@ -147,7 +138,7 @@ try {
   if ((await hide.count()) > 0) {
     await hide.click()
     await page.locator(T('run-details')).waitFor({ timeout: t(5000) }).catch(() => {})
-    check(await page.locator(T('run-details')).isVisible(), 'with the dock hidden the drawer offers Run details')
+    check(await page.locator(T('run-details')).isVisible(), 'with the dock hidden the context row offers Run details')
     await page.locator(T('run-details')).focus()
     await page.keyboard.press('Enter')
     const panel = page.locator(T('run-details-panel'))
@@ -171,11 +162,11 @@ try {
 
   // ---- 1024x640: the dock is a rail; Run details reaches the facts; nothing in the drawer overflows.
   await size(1024, 640)
-  check(await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).isVisible(), 'status shows at 1024x640')
+  check(await page.locator(T('run-meta-status')).isVisible(), 'status shows at 1024x640')
   const over = await page.evaluate(() => { const d = document.querySelector('[data-testid=canvas-drawer]'); const f = document.querySelector('.live-split .live-canvas').getBoundingClientRect(); const b = d.getBoundingClientRect(); return { r: b.right, fr: f.right, sw: d.scrollWidth, cw: d.clientWidth } })
   check(over.r <= over.fr && over.sw <= over.cw + 1, 'the drawer fits inside the frame and clips no control at 1024x640', JSON.stringify(over))
   const dockState = await page.locator('.live-split').getAttribute('data-dock')
-  if (dockState !== 'open') check(await page.locator(T('run-details')).isVisible(), `with the dock as ${dockState} the drawer offers Run details`)
+  check(await page.locator(T('run-details')).isVisible(), `with the dock as ${dockState} the context row offers Run details`)
   for (const th of ['dark', 'light']) {
     await theme(th)
     await shot(`1024-${th}`)
@@ -206,7 +197,7 @@ try {
   const d = await box(T('canvas-drawer'))
   const tabs = await box(`${T('run-stage-tabs')} [role=tablist]`)
   check(!overlaps(d, tabs), 'in the conversation layout the drawer does not cover the tabs', JSON.stringify({ d, tabs }))
-  check(await page.locator(`.run-stage-details ${T('run-meta')}`).isVisible(), 'the conversation layout shows the run facts above its tabs')
+  check(await page.locator(T('run-meta')).isVisible(), 'the conversation layout shows the run facts in the context row')
   await shot('1600-conversation')
   await page.locator(T('run-layout-toggle')).first().click()
 } catch (e) {

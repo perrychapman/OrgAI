@@ -12,6 +12,8 @@ export const LIVE_GUTTER_PX = 16
 export const DOCK_RAIL_BELOW = 900
 /** An arrival that needs room (the Usage page's run link under 1100 px) opens the dock at least this wide. Never saved. */
 export const DOCK_ARRIVAL_W = 480
+/** With no saved width the default gives way so the canvas keeps this much (480 px and its border) in a small window. */
+export const LIVE_CANVAS_DEFAULT_MIN_PX = 482
 
 const clamp = (w: number, min: number, max: number): number => Math.round(Math.min(Math.max(w, min), Math.max(min, max)))
 
@@ -21,7 +23,8 @@ const clamp = (w: number, min: number, max: number): number => Math.round(Math.m
  * `width` is the width to apply (the saved one clamped, else the default clamped); `saved` is never changed here.
  */
 export function dockBudget(parent: number, saved: number | null): { fits: boolean; max: number; width: number } {
-  const want = saved ?? DOCK_W.def
+  // No saved width: 448, or less (never under 360) where 448 would leave the canvas under 480 px.
+  const want = saved ?? (parent > 0 ? Math.max(DOCK_W.min, Math.min(DOCK_W.def, parent - LIVE_CANVAS_DEFAULT_MIN_PX - LIVE_GUTTER_PX)) : DOCK_W.def)
   if (parent <= 0) return { fits: true, max: DOCK_W.max, width: clamp(want, DOCK_W.min, DOCK_W.max) }
   const room = Math.floor(parent - LIVE_CANVAS_MIN_PX - LIVE_GUTTER_PX)
   const fits = room >= DOCK_W.min

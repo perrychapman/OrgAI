@@ -25,6 +25,12 @@ describe('dockBudget', () => {
     // 900 - 282 (280 of canvas and its border) - 16 = 602 px of room
     expect(dockBudget(900, 700)).toEqual({ fits: true, max: 602, width: 602 })
   })
+  it('gives way from 448 so a small window keeps 480 px of canvas, never under 360', () => {
+    // 936 - 482 - 16 = 438
+    expect(dockBudget(936, null).width).toBe(438)
+    expect(dockBudget(820, null).width).toBe(360)
+    expect(dockBudget(936, 448).width).toBe(448)
+  })
   it('does not fit when even 360 px leaves no canvas', () => {
     const b = dockBudget(600, null)
     expect(b.fits).toBe(false)

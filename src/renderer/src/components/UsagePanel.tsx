@@ -416,7 +416,11 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
           testId="usage-over-time"
           aside={<SegmentedControl size="sm" label="Measure" value={metric} options={[{ value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }]} onChange={setMetric} />}
         >
-          {slots.length > 0 ? (
+          {slots.length > 0 && metric === 'cost' && slots.every((x) => x.state === 'unknown' || x.state === 'empty') ? (
+            <p className="panel-note" data-testid="usage-over-time-unpriced">
+              Not priced: the cost per interval is unknown. Tokens shows the work over time.
+            </p>
+          ) : slots.length > 0 ? (
             <Columns
               slots={slots}
               metric={metric}

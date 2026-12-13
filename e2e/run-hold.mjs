@@ -45,7 +45,7 @@ try {
     await sleep(900)
     const m = await page.evaluate(() => {
       const bb = (el) => { const b = el?.getBoundingClientRect(); return b && { t: Math.round(b.top), b: Math.round(b.bottom) } }
-      const tray = document.querySelector('[data-testid=run-hold]').closest('[data-testid=decisions]')
+      const tray = document.querySelector('[data-testid=run-hold]').closest('.live-below')
       return { tray: bb(tray), card: bb(document.querySelector('[data-testid=run-hold]')), primary: bb(document.querySelector('[data-testid=run-hold] .run-hold-actions .btn.primary')), scrolls: tray.scrollHeight > tray.clientHeight + 1 }
     })
     check(!!m.primary && !!m.tray && m.primary.t >= m.tray.t && m.primary.b <= m.tray.b, `the primary action is inside the tray's visible box at rest (${w}x${h})`, JSON.stringify(m))
@@ -67,7 +67,7 @@ try {
     return { panel: r('.live-split > .live-dock'), composer: r('.live-split > .live-composer-region'), hold: r('[data-testid=run-hold]'), stage: r('.live-stage'), frame: r('.live-canvas'), dock: document.querySelector('.live-split')?.getAttribute('data-dock') }
   })
   const scrollEnd = () => page.evaluate(() => {
-    const tp = [...document.querySelectorAll('.live-split > .live-dock [role=tabpanel]')].find((e) => e.scrollHeight > e.clientHeight + 4 && e.offsetParent !== null) ?? document.querySelector('.live-split > .live-dock [role=tabpanel]')
+    const tp = [...document.querySelectorAll('.live-split > .live-dock .live-stream')].find((e) => e.scrollHeight > e.clientHeight + 4 && e.offsetParent !== null) ?? document.querySelector('.live-split > .live-dock .live-stream')
     return tp ? Math.round(tp.scrollHeight - tp.scrollTop - tp.clientHeight) : null
   })
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
@@ -157,8 +157,8 @@ try {
   check((await geo()).dock === 'open', 'reduced motion: shown at once')
   await page.evaluate(() => document.documentElement.removeAttribute('data-reduce-motion'))
   await draft.fill('')
-  // Find an agent is drawn only once the run has more than a handful of agents (checked with a seven-agent run at the end).
-  check((await page.locator('[data-testid=find-agent]').count()) === 0, 'a one-agent run has no Find an agent button')
+  // P12 (Live.md 3.4): Find is in the drawer on the chart whatever the agent count (the board draws it always).
+  check((await page.locator('[data-testid=find-agent]').count()) === 1, 'the drawer offers Find on a one-agent run too')
 
   // ---- One-agent view.
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))

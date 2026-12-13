@@ -685,9 +685,13 @@ try {
     check(!!run, 'P Start creates a run with a planning choice')
     if (run) {
       check(run.planning === 'thorough', 'P (main) the run records planning=thorough', String(run.planning))
+      // P12: every RunMeta fact is a row of the context row's Run details popover.
+      await page.locator(T('run-meta')).waitFor({ timeout: t(15_000) }).catch(() => {})
+      await page.locator(T('run-details')).click().catch(() => {})
       await page.locator(T('run-meta-planning')).waitFor({ timeout: t(15_000) }).catch(() => {})
       check((await text(page, T('run-meta-planning'))) === 'Plan first', 'P (main) RunMeta shows the "Plan first" chip', await text(page, T('run-meta-planning')))
       await shot('planning-meta')
+      await page.keyboard.press('Escape')
       await waitStatus(run.id, ['idle', 'waiting', 'finished']).catch(() => {})
       await page.evaluate((id) => window.orgai.runs.stop(id), run.id).catch(() => {})
     }
