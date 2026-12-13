@@ -1,7 +1,7 @@
 import type { KnowledgeEdge, KnowledgeFact, KnowledgeFactInput, KnowledgeNode } from '@shared/types'
 import { KNOWLEDGE_ALIASES_MAX } from '@shared/types'
-import type { KnowledgeGroup, KnowledgeItem } from './knowledge'
-import { itemExcerpt, kindOrder } from './knowledge'
+import type { KnowledgeItem } from './knowledge'
+import { kindOrder } from './knowledge'
 
 /**
  * Pure helpers behind the Knowledge tab's list, detail pane and live updates (docs/design/knowledge.md sections 2, 3
@@ -15,27 +15,22 @@ import { itemExcerpt, kindOrder } from './knowledge'
 export const WINDOW_THRESHOLD = 100
 /** Rows rendered beyond each edge of the viewport while windowing. */
 export const WINDOW_OVERSCAN_ROWS = 20
-/** Fixed heights the windowing math and knowledge.css agree on (px). */
-export const GROUP_TITLE_PX = 32
-export const ROW_PX = 56
-export const ROW_PLAIN_PX = 44
+/**
+ * The fixed row height the windowing math and knowledge-page.css agree on (px): a kit row with a title and a meta line
+ * (7 px padding, 20 px title, 18 px meta, 7 px padding). The list is flat (no kind groups since the app redesign).
+ */
+export const ROW_PX = 52
 
-export type ListEntry = { type: 'title'; key: string; kind: string; label: string; count: number } | { type: 'row'; key: string; item: KnowledgeItem }
+export type ListEntry = { type: 'row'; key: string; item: KnowledgeItem }
 
-/** Group titles and rows as one flat list, in display order. */
-export function flattenGroups(groups: readonly KnowledgeGroup[]): ListEntry[] {
-  const out: ListEntry[] = []
-  for (const g of groups) {
-    out.push({ type: 'title', key: `title:${g.kind}`, kind: g.kind, label: g.label, count: g.items.length })
-    for (const item of g.items) out.push({ type: 'row', key: item.id, item })
-  }
-  return out
+/** The shown items as list entries, in display order. */
+export function flatEntries(items: readonly KnowledgeItem[]): ListEntry[] {
+  return items.map((item) => ({ type: 'row', key: item.id, item }))
 }
 
-/** A row is 56 px with an excerpt, 44 px without; a group title 32 px. */
-export function entryHeight(e: ListEntry): number {
-  if (e.type === 'title') return GROUP_TITLE_PX
-  return itemExcerpt(e.item) ? ROW_PX : ROW_PLAIN_PX
+/** Every row is ROW_PX high. */
+export function entryHeight(_e: ListEntry): number {
+  return ROW_PX
 }
 
 /** The top offset of every entry plus the total height. */
@@ -88,9 +83,7 @@ export function scrollTopFor(entries: readonly ListEntry[], index: number, curre
   if (!e) return current
   const y = offsets[index]
   const h = entryHeight(e)
-  // When scrolling up to a group's first row, bring its title along.
-  const above = index > 0 && entries[index - 1].type === 'title' ? GROUP_TITLE_PX : 0
-  if (y < current) return Math.max(0, y - above)
+  if (y < current) return Math.max(0, y)
   if (y + h > current + viewport) return Math.max(0, y + h - viewport)
   return current
 }

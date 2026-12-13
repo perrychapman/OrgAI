@@ -1,4 +1,4 @@
-import { kindColor } from '../../lib/knowledge'
+import { nodeColor } from '../../lib/knowledgeBoard'
 
 /** A colour as numbers, so the canvas can mix and fade it without parsing strings per frame. */
 export interface Rgb {
@@ -134,7 +134,8 @@ export function readNeuralTheme(root: HTMLElement): NeuralTheme {
     node(kind: string): Rgb {
       const hit = cache.get(kind)
       if (hit) return hit
-      const c = colour(`color-mix(in srgb, ${kindColor(kind)} var(--neural-node-mix), var(--neural-node-ink))`)
+      // The kind's chart series (lib/knowledgeBoard.ts kindSeries, as the list's marks use it), inked a little on light.
+      const c = colour(nodeColor(kind))
       cache.set(kind, c)
       return c
     }

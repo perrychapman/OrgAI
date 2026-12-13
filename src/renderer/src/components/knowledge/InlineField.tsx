@@ -21,8 +21,11 @@ export function InlineField({
   inputTestId,
   restTestId,
   className,
+  startEditing,
   onSave
 }: {
+  /** A counter: each change above 0 opens the field (the details card's "Edit" button). */
+  startEditing?: number
   /** The action, e.g. "Edit name" (the rest button's name is "<label>: <value>"). */
   label: string
   value: string
@@ -68,6 +71,11 @@ export function InlineField({
     setError(null)
     setEditing(true)
   }
+  useEffect(() => {
+    if (startEditing) open()
+    // Only a new "Edit" press opens it; the value it opens with is the current one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startEditing])
   const close = (): void => {
     setEditing(false)
     setError(null)

@@ -297,7 +297,8 @@ try {
   )
   // The tab's total (items and notes) is what the forget confirm counts as recorded items plus context notes.
   const tabTotal = await (async () => {
-    const t = clean(await page.locator('[data-testid=knowledge-count]').innerText())
+    // The sentence's bold lead: "N items" (or "n of N items" while filtered).
+    const t = clean(await page.locator('[data-testid=knowledge-count] b').innerText())
     const nums = (t.match(/\d+/g) ?? []).map(Number)
     return nums.length ? nums[nums.length - 1] : -1
   })()

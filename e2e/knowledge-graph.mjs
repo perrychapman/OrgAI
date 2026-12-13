@@ -170,6 +170,16 @@ const screenOfNode = (id) =>
     return { x: b.x + b.width / 2, y: b.y + b.height / 2, r: b.width / 2 }
   }, id)
 const stageBox = () => page.locator('.neural-stage').boundingBox()
+/** "Show retired" lives in the context row's More filters popover. */
+const toggleRetired = async () => {
+  const panel = page.locator('[data-testid=knowledge-filters-more-panel]')
+  if (!(await panel.evaluate((el) => el.matches(':popover-open')).catch(() => false))) await page.locator('[data-testid=knowledge-filters-more]').click()
+  await page.locator('[data-testid=knowledge-show-retired]').click()
+  await page.keyboard.press('Escape')
+  await until(async () => !(await panel.evaluate((el) => el.matches(':popover-open')).catch(() => false)), 3000)
+}
+/** The bold lead of the context-row sentence. */
+const lead = async () => ((await page.locator('[data-testid=knowledge-count] b').innerText()) ?? '').replace(/\s+/g, ' ').trim()
 /** Frame counting for the honest-loop checks. */
 const framesOver = async (ms) => {
   const a = await num('data-frames')
@@ -208,7 +218,8 @@ const measureContrast = () =>
     const field = rgb('var(--neural-field)')
     const slots = {}
     for (const n of document.querySelectorAll('[data-testid=knowledge-node]')) slots[n.dataset.kind] = n.dataset.color
-    const nodes = Object.entries(slots).map(([kind, slot]) => ({ kind, slot, ratio: ratio(rgb(`color-mix(in srgb, ${slot} var(--neural-node-mix), var(--neural-node-ink))`), field) }))
+    // data-color is the colour the engine draws: a chart series token, or a role slot mixed with the node ink.
+    const nodes = Object.entries(slots).map(([kind, slot]) => ({ kind, slot, ratio: ratio(rgb(slot), field) }))
     return { name: ratio(rgb('var(--text-primary)'), field), synapse: ratio(rgb('var(--neural-synapse)'), field), nodes }
   })
 
@@ -250,7 +261,9 @@ try {
   await sleep(150)
   check((await card.getAttribute('data-id')) === janeId, 'the card names the hovered node')
   const cardText = (await card.innerText()).replace(/\s+/g, ' ')
-  check(/Jane Doe/.test(cardText) && /Person/.test(cardText), 'the card holds the name and the kind', cardText)
+  check(/Jane Doe/.test(cardText) && /Person · \d+ links? · You/.test(cardText), 'the card holds the name and "Kind · N links · recorded by"', cardText)
+  check(/Click to open/.test(cardText), 'the card ends with "Click to open"', cardText)
+  check(Math.round((await card.boundingBox()).width) === 236, 'the card is 236 px wide (the board\'s hover card)', String((await card.boundingBox()).width))
   const countText = ((await page.locator('[data-testid=knowledge-neural-card-count]').innerText()) ?? '').trim()
   check(/^Comes up (once|\d+ times): /.test(countText) && /relation/.test(countText), 'the card says how often it comes up', countText)
   check((await card.getAttribute('aria-hidden')) === 'true' && (await card.evaluate((el) => getComputedStyle(el).pointerEvents)) === 'none', 'the card is aria-hidden and takes no pointer events')
@@ -372,14 +385,13 @@ try {
     await window.orgai.knowledge.saveNode({ projectId: id, nodeId: n.id, kind: n.kind, name: n.name, retired: true })
   }, pid)
   check(await until(async () => (await num('data-drawn')) === seeded.nodes, 8000), 'a retired item leaves the drawn count', String(await attr('data-drawn')))
-  const sw = page.locator('[data-testid=knowledge-show-retired]')
-  await sw.click()
+  await toggleRetired()
   check(await until(async () => (await num('data-drawn')) === seeded.nodes + 1, 4000), 'Show retired draws it again', String(await attr('data-drawn')))
   const dataRet = await nodeData()
   check(Object.values(dataRet).some((r) => r.name === 'Mail relay' && r.retired === 'true'), 'the retired option carries data-retired')
   check(Object.keys(data2).every((id) => !dataRet[id] || (data2[id].x === dataRet[id].x && data2[id].y === dataRet[id].y)), 'showing retired moves nothing')
   await shot('07-retired-shown-1600-dark')
-  await sw.click()
+  await toggleRetired()
   check(await until(async () => (await num('data-drawn')) === seeded.nodes, 4000), 'switching it off hides it again')
 
   // ======== 8. Inferred links ========
@@ -497,19 +509,14 @@ try {
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   check((await activeTestId()) === 'knowledge-neural-fit', 'Zoom in, then Fit to view', await activeTestId())
-  await page.keyboard.press('Tab')
-  check((await activeTestId()) === 'knowledge-neural-legend-trigger', 'then the Legend button', await activeTestId())
-  await page.keyboard.press('Enter')
-  const legend = page.locator('[data-testid=knowledge-neural-legend]')
-  await legend.waitFor({ state: 'visible', timeout: t(4000) })
-  const kindsLegend = await legend.locator('[data-testid=knowledge-neural-legend-kind]').count()
-  check(kindsLegend === 12, 'the legend lists the kinds in use (12 with the new one)', String(kindsLegend))
-  check(/Dotted line: an inferred link, found by matching names in text; it may be wrong/.test((await legend.innerText()) ?? ''), 'the legend explains inferred links')
-  await shot('11-legend-1600-dark')
-  await page.keyboard.press('Escape')
-  await sleep(300)
-  check((await activeTestId()) === 'knowledge-neural-legend-trigger', 'Esc closes the legend and focus returns to its button')
-  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab')
+  check((await page.locator('[data-testid=knowledge-neural-fit]').getAttribute('aria-label')) === 'Fit to view' && /^\d+%$/.test(((await page.locator('[data-testid=knowledge-neural-zoom-pct]').innerText()) ?? '').trim()), 'the zoom group reads −, the zoom percent, +, Fit (named Fit to view)')
+  const keyText = ((await page.locator('[data-testid=knowledge-neural-key]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
+  check(keyText === 'Recorded Inferred by the team', 'the key says "Recorded" and "Inferred by the team" (it replaces the Legend popover)', keyText)
+  check((await page.locator('[data-testid^="knowledge-neural-leg"]').count()) === 0, 'there is no Legend popover')
+  const chipKinds = await page.locator('[data-testid=knowledge-filters] [data-testid=knowledge-kind]').count()
+  check(chipKinds === 12, 'the kind chips name every drawn kind (12 with the new one, no Notes)', String(chipKinds))
+  await shot('11-key-1600-dark')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Tab')
   const idOf = () => page.evaluate(() => document.activeElement?.getAttribute('data-id'))
   check((await idOf()) === firstNode, 'Shift+Tab returns to the same option', await activeTestId())
   let moved = 0
@@ -760,11 +767,11 @@ try {
   check(clean(await limitAction().innerText()) === 'Show all', 'the one action is Show all')
   check((await page.locator(`[data-testid=knowledge-node][data-id="${limitIds[0]}"]`).count()) === 1, 'the most connected item is drawn')
   check((await page.locator(`[data-testid=knowledge-node][data-id="${limitIds[99]}"]`).count()) === 0, 'an unlinked, late item is not drawn')
-  check((await page.locator('[data-testid=knowledge-count]').innerText()).includes('100 of 100'), 'the count line still counts every item', clean(await page.locator('[data-testid=knowledge-count]').innerText()))
+  check((await lead()) === '100 items', 'the sentence still counts every item', await lead())
   await shot('40-limit-1600-dark')
-  // The list, search and the detail pane keep everything.
+  // The list, search and the details card keep everything.
   await openList()
-  check((await page.locator('[data-testid=knowledge-count]').innerText()).includes('100 of 100'), 'the list counts all 100 items')
+  check((await lead()) === '100 items', 'the list counts all 100 items', await lead())
   await page.locator('[data-testid=knowledge-search]').fill('Limit item 099')
   await until(async () => (await page.locator('[data-testid=knowledge-row]').count()) === 1, 4000)
   await page.locator('[data-testid=knowledge-row]').first().click()
