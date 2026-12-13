@@ -905,7 +905,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
               <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" />
             </div>
           )}
-          {!announceTo && (
+          {!larger && !announceTo && (
             <p className="sr-only" role="status" data-testid="output-live">
               {live}
             </p>

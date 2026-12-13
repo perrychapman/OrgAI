@@ -521,13 +521,13 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.dialog[data-testid='slide-present'] {
+.dialog[data-testid='slide-present-dialog'] {
   width: calc(100vw - var(--space-6));
   max-width: none;
   height: calc(100vh - var(--space-6));
 }
-.dialog[data-testid='slide-present'] .dialog-panel,
-.dialog[data-testid='slide-present'] .dialog-body {
+.dialog[data-testid='slide-present-dialog'] .dialog-panel,
+.dialog[data-testid='slide-present-dialog'] .dialog-body {
   flex: 1 1 auto;
   min-height: 0;
 }

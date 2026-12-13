@@ -32,7 +32,7 @@ export default function SlidePresent({ slides, size, start, title, onClose }: { 
     setAt(next)
   }
   return (
-    <Dialog open onClose={() => onClose(at)} title={`Presenting ${title}`} size="wide" testId="slide-present">
+    <Dialog open onClose={() => onClose(at)} title={`Presenting ${title}`} size="wide" testId="slide-present-dialog">
       <div className="slide-present" onKeyDown={onKeyDown}>
         <div
           ref={stage}
