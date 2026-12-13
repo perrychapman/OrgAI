@@ -24,6 +24,11 @@ export interface AutoOpenOptions {
    * inert): the arrival only counts on the toggle instead, so an automatic open never moves focus (2.4).
    */
   openWouldMoveFocus(): boolean
+  /**
+   * True while the run's Files tab is the shown tab: the list is on screen, so nothing opens a preview by itself (walk M7:
+   * a file is previewed only once the user picks one); an arrival only counts on the toggle.
+   */
+  onFilesTab?(): boolean
 }
 
 export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
@@ -79,7 +84,7 @@ export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
           if (decision === 'strip') burst.current = step.burst
           break
         case 'open':
-          if (optsRef.current.openWouldMoveFocus()) {
+          if (optsRef.current.openWouldMoveFocus() || optsRef.current.onFilesTab?.()) {
             st.noteOutputPaneArrival(runId, [o.id])
             break
           }

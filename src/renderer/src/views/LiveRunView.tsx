@@ -57,9 +57,10 @@ import PermissionCard from '../components/PermissionCard'
 import { focusIsFree, keysAreHeld, typingElsewhere, whenKeysReleased } from '../components/DecisionCard'
 import DecisionTray, { type DecisionItem } from '../components/DecisionTray'
 import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitle'
-import { projectKindOf } from '@shared/defaults'
+import { projectKindOf, showThinkingOn } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
-import RunActions from '../components/RunActions'
+import RunActions, { RunDetailsActions } from '../components/RunActions'
+import SaveAsProjectDialog from '../components/assistants/SaveAsProjectDialog'
 import RunMeta, { RunMetaAnnouncer, RunSentence } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
@@ -79,7 +80,8 @@ import MergeReviewCard from '../components/MergeReviewCard'
 import { FrameProvider } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
 import { DECISIONS_COMPACT_BELOW, DECISIONS_COMPACT_MARGIN, dockStateOf } from '../lib/liveDock'
-import { decisionsShown, streamMarks } from '../lib/liveStream'
+import { stoppedAtLimit } from '../lib/runHold'
+import { decisionsShown, interruptedText, lastBeforeIsYours, streamMarks } from '../lib/liveStream'
 import { showsAgentsTab } from '../lib/runTabs'
 import { useAnsweredEntries } from '../lib/inboxAnswered'
 import RunTabs from '../components/RunTabs'
@@ -232,7 +234,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   useEffect(() => () => window.clearTimeout(toggleTimer.current), [])
   const pendingFocus = useAppStore((s) => s.pendingDecisionFocus === runId)
   const clearDecisionFocus = useAppStore((s) => s.clearDecisionFocus)
-  const { fitView, zoomIn, zoomOut } = useReactFlow()
+  const { fitView, zoomIn, zoomOut, getViewport } = useReactFlow()
   const setView = useAppStore((s) => s.setView)
   const stopRun = useAppStore((s) => s.stopRun)
   const messageColor = useCssVar('--edge-message')
@@ -259,8 +261,16 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // the view again by itself (new agents, decisions, resizes) until Fit (button, `0`, the menu). A new run view, a run
   // switch or a layout switch starts fitted again.
   const userMoved = useRef(false)
+  // M10: the agents that existed when the user first moved the view, and how many that arrived since sit outside it. A small cue
+  // (never a move) says so until Fit; the view still never re-fits by itself.
+  const agentIdsNow = useRef<string[]>([])
+  agentIdsNow.current = Object.keys(run.agents)
+  const movedAgents = useRef<Set<string> | null>(null)
+  const [offscreenNew, setOffscreenNew] = useState(0)
+  const offscreenRef = useRef(0)
   const markMoved = useCallback((): void => {
     userMoved.current = true
+    movedAgents.current ??= new Set(agentIdsNow.current)
   }, [])
   /** An automatic fit: only while the user has not moved the view. */
   const autoFit = (duration: number): void => {
@@ -270,6 +280,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   /** The user's own Fit: fits and re-arms automatic fitting. */
   const userFit = (): void => {
     userMoved.current = false
+    movedAgents.current = null
+    offscreenRef.current = 0
+    setOffscreenNew(0)
     if (!stageHidden()) fitCanvas({ fitView }, reducedMotion)
   }
   const radial = options.layout === 'radial'
@@ -304,8 +317,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean | number>>({})
   // The frame's one polite line: new decisions and "Showing N agents under X" after an expand.
   const [arrival, setArrival] = useState<{ text: string; n: number } | undefined>(undefined)
-  // "Show thinking" for the stage conversation of an assistant session (no side panel to carry the control).
-  const [stageThinking, setStageThinking] = useState(false)
+  // Thinking shows in the conversation when the project's stored setting is on (Settings > Runs); no control on the run view (owner, 2026-12-13).
+  const stageThinking = showThinkingOn(project)
+  // Save as project (a finished chat) is a button in the Run details popover; its dialog lives here so closing the popover keeps it.
+  const [savingAsProject, setSavingAsProject] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [msgNow, setMsgNow] = useState(() => Date.now())
   const [pickedDecision, setPickedDecision] = useState<string | null>(null)
@@ -322,6 +337,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     focusOpener.current = null
     // A run switch starts fitted again (N2).
     userMoved.current = false
+    movedAgents.current = null
+    offscreenRef.current = 0
+    setOffscreenNew(0)
   }, [runId])
 
   // Turning "Hide finished agents" back on folds every expanded group again (the way back after expanding).
@@ -644,8 +662,41 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     return it ? { width: it.width, height: it.height } : agentSize
   }
 
+  // M10: while the user's own view is kept, count the agents that arrived since they moved it and lie (even partly) outside the
+  // stage. Read when the layout changes (an agent arrived or moved); it only reports, it never moves the view.
+  useEffect(() => {
+    const seen = movedAgents.current
+    if (!userMoved.current || !seen || sceneModeRef.current) {
+      // Fitted again (Fit, a layout switch, a run switch): nothing is outside the view that the user has not been told about.
+      if (offscreenRef.current !== 0) {
+        offscreenRef.current = 0
+        setOffscreenNew(0)
+      }
+      return
+    }
+    const stage = canvasRef.current?.querySelector<HTMLElement>('.live-stage')
+    if (!stage) return
+    const vp = getViewport()
+    const w = stage.clientWidth
+    const h = stage.clientHeight
+    const out = Object.keys(run.agents).filter((id) => {
+      if (seen.has(id)) return false
+      const p = positions[id]
+      if (!p) return false
+      const size = sizeOf(id)
+      const x = p.x * vp.zoom + vp.x
+      const y = p.y * vp.zoom + vp.y
+      return x < 0 || y < 0 || x + size.width * vp.zoom > w || y + size.height * vp.zoom > h
+    }).length
+    // The one polite sentence: when the first one appears, not again as more come.
+    if (offscreenRef.current === 0 && out > 0) setArrival((a) => ({ text: `${out} new ${out === 1 ? 'agent' : 'agents'} outside the view. Fit to see ${out === 1 ? 'it' : 'them'}.`, n: (a?.n ?? 0) + 1 }))
+    offscreenRef.current = out
+    setOffscreenNew(out)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey])
+
   // Switching back to the canvas mounts a fresh React Flow: fit it once it has a size.
-  const stageKey = `${layout}:${focusAgentId ? 'focus' : 'stage'}`
+  const stageKey =`${layout}:${focusAgentId ? 'focus' : 'stage'}`
   const prevLayout = useRef(stageKey)
   useEffect(() => {
     if (prevLayout.current === stageKey) return undefined
@@ -653,6 +704,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     if (layout !== 'canvas' || focusAgentId) return undefined
     // A fresh stage starts fitted again (N2).
     userMoved.current = false
+    movedAgents.current = null
+    offscreenRef.current = 0
+    setOffscreenNew(0)
     const t = setTimeout(() => autoFit(0), 80)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -663,6 +717,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   if (prevShape.current !== shapeKey) {
     prevShape.current = shapeKey
     userMoved.current = false
+    movedAgents.current = null
   }
 
   // Glide (motion.md 3.12): a change of layout, node style or topology moves the nodes with a transform transition
@@ -981,7 +1036,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         : `Replying to ${rootName}`
       : status === 'paused' && sendMode === 'continue'
         ? 'Paused at a usage limit. Send to continue with its memory.'
-        : (endedCopy?.modeLabel ?? '')
+        : // One word for a run that ended at its spending limit, as in the hold card, the status sentence and the agent card (walk M4).
+          stoppedAtLimit(run.summary) && endedCopy?.mode === 'continue'
+          ? 'Stopped at its spending limit. Send to continue with its memory.'
+          : (endedCopy?.modeLabel ?? '')
   const primaryLabel = sendMode === 'new' ? 'Start' : 'Send'
   const placeholder =
     sendMode === 'reply'
@@ -1291,6 +1349,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // Quiet lines by time (never invented): plan steps that started (main-owned startedAt), agents handed work, and
   // decisions answered in this app session (P3's journal of *.resolved events).
   const answered = useAnsweredEntries()
+  const interruptedAt = useAppStore((s) => s.interruptedAt[runId])
   const streamLines = useMemo((): StreamLine[] => {
     const marks = streamMarks({
       steps: run.plan?.steps,
@@ -1300,8 +1359,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     const answers = answered
       .filter((x) => x.item.runId === runId && x.item.answer)
       .map((x) => ({ key: `answered:${x.item.id}`, at: x.item.answer!.at, kind: 'answered' as const, text: `${x.item.answer!.text}${x.item.answer!.by ? ` (${x.item.answer!.by})` : ''} · ${x.item.title}` }))
-    return [...marks.map((m) => ({ key: m.key, at: m.at, kind: m.kind, text: m.text })), ...answers]
-  }, [run.plan?.steps, run.agents, answered, runId])
+    // "You stopped this turn" (M3): the Interrupt turn presses of this window, with only the facts the log has.
+    const stops = (interruptedAt ?? []).map((at) => ({ key: `interrupted:${at}`, at, kind: 'interrupted' as const, text: interruptedText(lastBeforeIsYours(run.transcript, at)) }))
+    return [...marks.map((m) => ({ key: m.key, at: m.at, kind: m.kind, text: m.text })), ...answers, ...stops]
+  }, [run.plan?.steps, run.agents, run.transcript, answered, runId, interruptedAt])
   // M-3: a feed already at its cap would cut what an earlier load adds, so the button is not offered then.
   const loadEarlierRow =
     earlierToLoad > 0 && feed[0]?.kind !== 'omitted' ? (
@@ -1587,6 +1648,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           {orgChangeRun ? 'Review the changes on the Team tab.' : 'The Architect is done. Review the team on the Team tab.'}
         </Banner>
       )}
+      {savingAsProject && <SaveAsProjectDialog summary={run.summary} onClose={() => setSavingAsProject(false)} />}
       <ProposalNextNote runId={run.summary.id} />
       <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState}>
         <div className="live-main">
@@ -1620,10 +1682,15 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   testId="run-details-panel"
                   triggerTestId="run-details"
                 >
+                  {({ close }) => (
+                  <>
                   <div className="live-details-sentence ui-sum live-sum" data-testid="run-sentence">
                     <RunSentence run={run} project={project} agentCount={totalAgents} volume={volume} />
                   </div>
                   <RunMeta run={run} project={project} agentCount={totalAgents} omit={popoverOmit} onReveal={revealFromDetails} />
+                  <RunDetailsActions runId={runId} onSaveAsProject={() => setSavingAsProject(true)} onDone={close} />
+                </>
+                )}
                 </Popover>
               </div>
               <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
@@ -1694,6 +1761,18 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 </button>
               )}
             </div>
+            {chartShown && offscreenNew > 0 && (
+              // A still cue (no motion): agents arrived outside the view the user chose; Fit brings them in and clears this. The
+              // sentence is said once, politely, by the frame's announcer when the first one arrives.
+              <div className="live-newagents" data-testid="new-agents-cue">
+                <span>
+                  {offscreenNew} new {offscreenNew === 1 ? 'agent' : 'agents'} outside the view
+                </span>
+                <Button variant="link" size="sm" testId="new-agents-fit" onClick={userFit}>
+                  Fit to see {offscreenNew === 1 ? 'it' : 'them'}
+                </Button>
+              </div>
+            )}
             <div
               className="live-stage"
               // tokens.css gives a terminal backdrop the dark app tokens in a light theme through this attribute.
@@ -1710,7 +1789,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                     agent={rootAgent}
                     logs={run.logs ?? []}
                     conversation={conversationFeed}
-                    thinking={{ checked: stageThinking, onChange: setStageThinking }}
                     onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
                   />
                 </div>
@@ -1855,7 +1933,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                     agent={rootAgent}
                     logs={run.logs ?? []}
                     conversation={conversationFeed}
-                    thinking={{ checked: stageThinking, onChange: setStageThinking }}
                     end={<IconButton icon={PanelRightClose} label="Hide run panel" size="sm" expanded testId="dock-hide" onClick={hide} />}
                     onReply={() => setArrival((a) => ({ text: 'New reply in the conversation', n: (a?.n ?? 0) + 1 }))}
                   />
@@ -1883,7 +1960,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               primaryLabel={primaryLabel}
               // Quiet icons left of Send (owner, 2026-12-13); Send is an arrow, but "Start" names an action that spends and stays text.
               iconSend={sendMode !== 'new'}
-              actions={<RunActions runId={runId} />}
+              actions={<RunActions runId={runId} onSaveAsProject={() => setSavingAsProject(true)} />}
               placeholder={placeholder}
               focusToken={composerFocusToken}
               autoFocus={continueIntent}

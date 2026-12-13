@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunHold } from '@shared/types'
-import { holdActionAsks, holdOf } from './runHold'
+import { holdActionAsks, holdOf, stoppedAtLimit } from './runHold'
 
 describe('hold actions that ask first', () => {
   it('every action that can spend or skip a gate asks, including Resume now', () => {
@@ -11,6 +11,7 @@ describe('hold actions that ask first', () => {
 })
 
 const base = { status: 'running' as const }
+const ended = { status: 'finished' as const }
 const mk = (h: Partial<RunHold> & Pick<RunHold, 'kind'>): RunHold => ({ since: 1_000_000, reason: 'Because.', actions: [], ...h })
 
 describe('holdOf fallbacks (no summary.hold)', () => {
@@ -49,8 +50,8 @@ describe('holdOf fallbacks (no summary.hold)', () => {
 describe('holdOf with summary.hold', () => {
   it('budget: titles with the limit and scope, facts from the numbers', () => {
     const hold = mk({ kind: 'budget', reason: 'The run reached its limit.', budget: { scope: 'run', limitUsd: 5, spentUsd: 5.01 }, actions: ['addBudget', 'end'] })
-    const h = holdOf({ ...base, hold }, null)
-    expect(h).toMatchObject({ kind: 'budget', title: 'Paused at the $5.00 limit for this run', text: 'The run reached its limit.', limitUsd: 5, actions: ['addBudget', 'end'] })
+    const h = holdOf({ ...ended, hold }, null)
+    expect(h).toMatchObject({ kind: 'budget', word: 'Stopped', title: 'Stopped at the $5.00 limit for this run', safe: 'Your work so far is kept', text: 'The run reached its limit.', limitUsd: 5, actions: ['addBudget', 'end'] })
     expect(h?.facts).toContainEqual({ label: 'Spent', value: '$5.01' })
     expect(h?.facts).toContainEqual({ label: 'Limit', value: '$5.00' })
   })
@@ -71,18 +72,31 @@ describe('holdOf with summary.hold', () => {
     const hold = mk({ kind: 'budget', budget: { scope: 'run', limitUsd: 2.5, spentUsd: 1, unpriced: true }, actions: ['addBudget', 'switchModel'] })
     expect(holdOf({ ...base, hold }, null)?.actions).toEqual(['switchModel'])
   })
-  it('the pill word is Paused for a used-up limit and Stopped only for an unpriced stop', () => {
-    expect(holdOf({ ...base, hold: mk({ kind: 'budget', budget: { scope: 'run', limitUsd: 5, spentUsd: 5 }, actions: ['addBudget', 'switchModel'] }) }, null)).toMatchObject({ word: 'Paused', actions: ['addBudget', 'switchModel'] })
+  it('M4: one word from the run status: Stopped for a session that ended at its limit, Paused only while the run is paused', () => {
+    const hold = mk({ kind: 'budget', budget: { scope: 'run', limitUsd: 5, spentUsd: 5 }, actions: ['addBudget', 'switchModel'] })
+    expect(holdOf({ ...ended, hold }, null)).toMatchObject({ word: 'Stopped', actions: ['addBudget', 'switchModel'] })
+    expect(holdOf({ status: 'error' as const, hold }, null)).toMatchObject({ word: 'Stopped' })
+    const spend = mk({ kind: 'spend-limit', budget: { scope: 'day', limitUsd: 20, spentUsd: 20 } })
+    expect(holdOf({ status: 'paused' as const, hold: spend }, null)).toMatchObject({ word: 'Paused', title: 'Paused at the $20.00 limit for today' })
+  })
+  it('stoppedAtLimit is true only for a budget or spend-limit hold on a run that is not paused', () => {
+    const budget = mk({ kind: 'budget' })
+    expect(stoppedAtLimit({ status: 'finished', hold: budget })).toBe(true)
+    expect(stoppedAtLimit({ status: 'error', hold: mk({ kind: 'spend-limit' }) })).toBe(true)
+    expect(stoppedAtLimit({ status: 'paused', hold: budget })).toBe(false)
+    expect(stoppedAtLimit({ status: 'finished', hold: mk({ kind: 'provider' }) })).toBe(false)
+    expect(stoppedAtLimit({ status: 'finished' })).toBe(false)
+    expect(stoppedAtLimit(undefined)).toBe(false)
   })
   it('spend-limit: day scope and a reset time', () => {
     const hold = mk({ kind: 'spend-limit', budget: { scope: 'day', limitUsd: 20, spentUsd: 20, resetsAt: 2_000_000 } })
-    const h = holdOf({ ...base, hold }, null)
-    expect(h?.title).toBe('Paused at the $20.00 limit for today')
+    const h = holdOf({ ...ended, hold }, null)
+    expect(h?.title).toBe('Stopped at the $20.00 limit for today')
     expect(h?.facts.map((f) => f.label)).toContain('Resets')
   })
   it('a budget hold without numbers invents none', () => {
-    const h = holdOf({ ...base, hold: mk({ kind: 'budget' }) }, null)
-    expect(h?.title).toBe('Paused at the spending limit')
+    const h = holdOf({ ...ended, hold: mk({ kind: 'budget' }) }, null)
+    expect(h?.title).toBe('Stopped at the spending limit')
     expect(h?.facts.map((f) => f.label)).toEqual(['Since'])
   })
   it('usage-limit keeps the paused facts and uses the hold reason', () => {

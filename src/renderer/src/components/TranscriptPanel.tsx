@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDown, BookOpen, CheckCircle2, Database, ExternalLink, Files, Info, MessageSquare, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowDown, BookOpen, CheckCircle2, Database, ExternalLink, Files, Info, MessageSquare, Pause, XCircle } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
 import { isRunWindow } from '../lib/runKnowledge'
 import { useAppStore, useRunIndexes, type LogLine } from '../store/useAppStore'
@@ -331,11 +331,11 @@ export interface StreamWho {
 export interface StreamLine {
   key: string
   at: number
-  kind: 'step' | 'handoff' | 'answered'
+  kind: 'step' | 'handoff' | 'answered' | 'interrupted'
   text: string
 }
 
-const LINE_ICON: Record<StreamLine['kind'], 'step' | 'handoff' | 'decision'> = { step: 'step', handoff: 'handoff', answered: 'decision' }
+const LINE_ICON: Record<Exclude<StreamLine['kind'], 'interrupted'>, 'step' | 'handoff' | 'decision'> = { step: 'step', handoff: 'handoff', answered: 'decision' }
 
 /** One agent's mark and name over a run of its items (Live.md 3.8 "Agent message"). */
 function WhoHead({ who }: { who: StreamWho }): ReactElement {
@@ -442,7 +442,13 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   }
   const lineRow = (l: StreamLine): ReactElement => (
     <div key={l.key} className={`entry stream-line is-${l.kind}`} data-testid={`stream-${l.kind}`}>
-      <ActivityIcon kind={LINE_ICON[l.kind]} bare />
+      {l.kind === 'interrupted' ? (
+        <span className="ui-ico is-bare" aria-hidden="true">
+          <Icon icon={Pause} size="xs" />
+        </span>
+      ) : (
+        <ActivityIcon kind={LINE_ICON[l.kind]} bare />
+      )}
       <span className="stream-line-text">{l.text}</span>
     </div>
   )

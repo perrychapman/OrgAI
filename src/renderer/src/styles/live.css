@@ -273,11 +273,25 @@
   flex-wrap: nowrap;
   gap: 2px;
 }
-.live-act-end {
-  display: inline-flex;
+/* Save as project and Org retrospective: plain buttons with their full names at the foot of the Run details popover. */
+.live-details-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-2) 8px 4px;
+  border-top: 1px solid var(--border-subtle);
 }
-.live-act-disabled {
-  display: inline-flex;
+.live-details-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.live-details-action-help {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
 }
 
 /* Run details: every fact as a row with its label (RunMeta). */
@@ -598,6 +612,25 @@ html[data-resizing] .live-split {
   left: auto;
   margin: 0;
 }
+/* "N new agents outside the view": a still pill under the drawer, over the stage (walk M10). It never animates or moves. */
+.live-newagents {
+  position: absolute;
+  top: calc(var(--live-drawer-h) + 20px);
+  left: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 24px);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-full);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
 /* The plan strip: a glass bar over the stage's bottom edge (12 px in). */
 .live-planstrip {
   position: absolute;
@@ -620,10 +653,20 @@ html[data-resizing] .live-split {
 }
 /* ---------- Under the canvas: the hold card and the "Needs you" line (N7) ---------- */
 .live-below {
-  flex: none;
+  /* Shrinks when the window is short (walk M5): the canvas keeps its 240 px and the hold card scrolls inside itself with its
+     actions pinned, so "Add and continue" is never below the window edge. */
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+.live-below > section.run-hold {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.live-below > .live-needs-bar {
+  flex: none;
 }
 .live-below:empty {
   display: none;
@@ -707,6 +750,14 @@ html[data-resizing] .live-split {
   display: flex;
   justify-content: flex-end;
   padding: 6px 16px 0;
+}
+.live-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
 }
 .live-tabs-conversation {
   flex: 1;
@@ -1290,7 +1341,8 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   align-self: center;
   border-top: 1px solid var(--border-subtle);
 }
-.live-stream .stream-line.is-answered {
+.live-stream .stream-line.is-answered,
+.live-stream .stream-line.is-interrupted {
   color: var(--text-tertiary);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2078,7 +2130,10 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .conversation-body > .live-decisions {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(100% - 44px);
+  /* The stream above always keeps a usable part of the panel (walk M6): a third of it, never under 120 px. The card takes the
+     rest and scrolls inside itself (its body is the scroller; the answer row stays). Was calc(100% - 44px): 61 px of stream
+     at 1600x1000 and 5 px at 1024x640. */
+  max-height: min(calc(100% - 120px), 66.667%);
   overflow-y: auto;
   margin: 0;
   padding: var(--space-2) var(--space-3) var(--space-2);
@@ -2086,10 +2141,20 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-/* In a short conversation (compact) a waiting card may take the whole body: the stream above gives way first, and comes
-   back once the card is answered. */
+/* A short run area (compact, under 570 px: the whole panel at 1024x640 is about 310 px): a third would leave a permission or a
+   question no room to read at rest (e2e/permissions.mjs, runs.mjs), so the stream keeps two lines of context (48 px, the walk's
+   own recommendation for M6) instead of 120 px; the card scrolls inside itself above its pinned answer row. */
 .conversation-body > .live-decisions[data-compact='true'] {
+  max-height: calc(100% - 48px);
+}
+/* An expanded proposal in a short conversation (a reading moment) may take the whole body. */
+.conversation-body > .live-decisions[data-compact='true']:has(> .decision > .decision-card.kind-proposal[data-expanded='true']) {
   max-height: 100%;
+}
+/* In a short area a waiting card also takes the settings row's room (Model, Effort, Permissions, Goal: about 60 to 90 px): none of
+   them can change while a decision waits (each refuses with "Answer the open decisions first"), and they come back with the answer. */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region .live-composer-bar {
+  display: none;
 }
 /* While a card waits there, the rows that are not the decision give way: the box's "Replying to" line (still its field's
    name; the field, the Enter hint and the controls stay) and the Show thinking row (it comes back with the stream). */
@@ -2122,7 +2187,16 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 /* The card fits the region the way it fits a tray (P3: its body scrolls between the head and the answer row), but its
    body never shrinks below a few lines; under that the region itself scrolls. */
 .conversation-body > .live-decisions .decision-body {
-  min-height: 64px;
+  /* The body is the card's one scroller and gives way first, so the head and the answer row stay on screen even when the
+     conversation keeps its minimum in a short panel (walk M6). */
+  min-height: 0;
+}
+/* The stream keeps its minimum even when its own content is short (an empty stream is not a 0 px sliver). */
+.conversation-body > .live-stream.transcript {
+  min-height: min(120px, 100%);
+}
+.conversation-body:has(> .live-decisions[data-compact='true'] .decision-card) > .live-stream.transcript {
+  min-height: min(48px, 100%);
 }
 /* An expanded proposal in a short conversation is a reading moment (it used to take the whole frame): the region takes
    the conversation's height, the card fills it, and its body gets every line the head and answer row leave, never under
@@ -2133,6 +2207,10 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .conversation-body:has(> .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stream {
   flex-grow: 0;
+}
+/* ... and the stream's minimum does not apply to that reading moment. */
+.conversation-body:has(> .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stream.transcript {
+  min-height: 0;
 }
 .conversation-body > .live-decisions[data-compact='true'] > .decision:has(> .decision-card.kind-proposal[data-expanded='true']),
 .conversation-body > .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true'] {

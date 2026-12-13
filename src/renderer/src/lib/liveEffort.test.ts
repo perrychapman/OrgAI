@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Effort, RunSummary } from '@shared/types'
-import { EFFORT_CONTINUED_ELSEWHERE, effortBlockMessage, effortInterruptConfirm, effortOutcome, effortSessionEnded, liveEffortMode, liveEffortShown, liveEffortText } from './liveEffort'
+import { EFFORT_CONTINUED_ELSEWHERE, effortBlockMessage, effortInterruptConfirm, effortOutcome, effortSessionEnded, liveEffortFooter, liveEffortMode, liveEffortShown, liveEffortText } from './liveEffort'
 
 const run = (over: Partial<RunSummary> = {}): RunSummary => ({ id: 'r1', kind: 'work', status: 'idle', ...over }) as RunSummary
 const answer = (over: Partial<RunSummary>, applied: boolean, reason?: string): { run: RunSummary; applied: boolean; reason?: string } => ({ run: run(over), applied, reason })
@@ -88,5 +88,23 @@ describe('guards and words', () => {
     expect(c.body).toContain('draft stays unsent')
     expect(c.confirmLabel).toBe('Interrupt and change')
     expect(c.confirmTestId).toBe('run-effort-interrupt-confirm')
+  })
+})
+
+
+describe('liveEffortFooter (walk M1)', () => {
+  const base = { status: 'running' as const, openCards: 0, activeReports: 0, next: false, unset: false }
+  it('says what choosing does in each state, from the facts the choose handler checks' , () => {
+    expect(liveEffortFooter({ ...base, status: 'idle' })).toBe('Choosing a level applies it from the next turn. Your draft stays unsent.')
+    expect(liveEffortFooter(base)).toMatch(/asks first, then stops the current reply/)
+    expect(liveEffortFooter({ ...base, activeReports: 2 })).toMatch(/Reports are still working. A change is refused until they finish/)
+    expect(liveEffortFooter({ ...base, openCards: 1, activeReports: 2 })).toMatch(/decision is waiting/)
+    expect(liveEffortFooter({ ...base, status: 'finished' })).toMatch(/saves it for your next message/)
+    expect(liveEffortFooter({ ...base, status: 'stopping' })).toMatch(/changing state/)
+  })
+  it('never promises an interrupt it will refuse, and a Model default adds the one line about picking a level', () => {
+    expect(liveEffortFooter({ ...base, activeReports: 1 })).not.toMatch(/interrupt|stops the current reply/)
+    expect(liveEffortFooter({ ...base, unset: true })).toMatch(/model default; pick a level/)
+    expect(liveEffortFooter({ ...base, unset: false })).not.toMatch(/model default/)
   })
 })

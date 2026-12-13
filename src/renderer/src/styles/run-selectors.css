@@ -17,6 +17,13 @@
   row-gap: var(--space-1);
 }
 
+/* The permission chip says the mode's whole title now (walk M2: Auto and Go ahead within the rules were one mode with two names).
+   Three titles are long ("Go ahead within the rules"); in the narrow live dock the chip ends in an ellipsis at 150 px so the row
+   keeps the same number of lines whatever the model's name; the tooltip and the accessible name carry the whole title. */
+.ui-setbar.dock[data-surface='live'] .run-setting--permission {
+  max-width: 150px;
+}
+
 /* A note under or beside the selectors: the effort fallback, a refusal, a failed change. */
 .run-settings-note {
   margin: 0;

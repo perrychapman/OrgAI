@@ -10,7 +10,8 @@ import { NoteSlot } from './RunSettingsRow'
 import { EffortReadOnly } from './EffortControl'
 import { effortGroups } from './selectorOptions'
 import { modelSessionEnded, modelSwitchBlock, waitForModelBoundary } from '../../lib/liveModelSwitch'
-import { effortBlockMessage, effortInterruptConfirm, effortOutcome, effortSessionEnded, liveEffortMode, liveEffortShown, liveEffortText } from '../../lib/liveEffort'
+import { effortBlockMessage, effortInterruptConfirm, effortOutcome, effortSessionEnded, liveEffortFooter, liveEffortMode, liveEffortShown, liveEffortText } from '../../lib/liveEffort'
+import { useAppStore } from '../../store/useAppStore'
 import { EFFORT_HELP, EFFORT_LABEL, liveEffort } from '../../lib/runSettings'
 import { cleanIpcError } from '../../lib/ipcError'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
@@ -79,6 +80,13 @@ function LiveEffortSelector({ run, project, onRunChanged }: { run: RunSummary; p
   }, [run.rootEffort])
 
   const shown = liveEffortShown(run, project, saved)
+  // What the footer promises is what the choose handler checks first: open decisions and reports still working (primitives, so
+  // this re-renders only when a count changes).
+  const openCards = useAppStore((s) => {
+    const r = s.runs[run.id]
+    return r ? (r.ruleRequests?.length ?? 0) + (r.questions?.length ?? 0) + r.proposals.length + (r.mergeReviews?.length ?? 0) + r.permissions.length + (r.mcpInstalls?.length ?? 0) : 0
+  })
+  const activeReports = useAppStore((s) => Object.values(s.runs[run.id]?.agents ?? {}).filter((a) => a.parentId !== null && !['done', 'error'].includes(a.state)).length)
   const focusTrigger = (): void => {
     focusLaterUnlessMoved(() => region.current?.querySelector<HTMLButtonElement>('[data-testid="run-effort-change"]'))
   }
@@ -171,14 +179,8 @@ function LiveEffortSelector({ run, project, onRunChanged }: { run: RunSummary; p
           title={`${EFFORT_HELP} Choosing a level applies it from the next turn.`}
           testId="run-effort-change"
           menuTestId="run-effort-picker"
-          groups={effortGroups({ adapter: run.modelAdapter, offerUnset: false })}
-          footer={
-            shown.next || modelSessionEnded(run)
-              ? 'Choosing a level saves it for your next message.'
-              : run.status === 'running'
-                ? 'Choosing a level interrupts the current reply, after you confirm.'
-                : 'Choosing a level applies it from the next turn. Your draft stays unsent.'
-          }
+          groups={effortGroups({ adapter: run.modelAdapter, offerUnset: false, currentUnset: shown.effort === undefined })}
+          footer={liveEffortFooter({ status: run.status, openCards, activeReports, next: shown.next, unset: shown.effort === undefined })}
           onChange={(value) => void choose(value as Effort)}
         />
       </span>

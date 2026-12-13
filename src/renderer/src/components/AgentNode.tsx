@@ -20,6 +20,7 @@ import { modelLabel } from '../lib/assistantModels'
 import { ActivityIcon } from './ui/ActivityIcon'
 import { Status, StatusDot, STATUS_WORDS, type StatusState } from './ui/Status'
 import { kindIcon } from '../lib/liveStream'
+import { stoppedAtLimit } from '../lib/runHold'
 
 /**
  * `arrived`: new since the canvas was shown (pops in once). `breathe`: its phase slot when it is one of the first 12 working
@@ -98,7 +99,11 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   // The root is the orchestrator: it speaks the answer, so it is never flagged.
   const noResult = agentNoResult(agent, isRoot)
   // An idle run is not a pending decision: the root waits for a reply, "Waiting for you" is for a card (lib/agentActivity.ts).
-  const activity = streaming ? partial.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Writing…' : nodeActivity(agent, { isRoot })
+  // A run stopped at a spending limit (a budget or spend-limit hold on an ended session) ends its agent in 'error' with the
+  // provider's raw words ("max budget usd"). The card says what happened: Stopped at its spending limit (walk M4).
+  const limitStop = useAppStore((s) => stoppedAtLimit(activeRun(s)?.summary))
+  const atLimit = limitStop && agent.state === 'error'
+  const activity = streaming ? partial.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Writing…' : atLimit ? 'Stopped at its spending limit' : nodeActivity(agent, { isRoot })
 
   const { layout, nodeStyle } = useCanvasOptions()
   useHandleRefresh(id, layout, nodeStyle)
@@ -116,7 +121,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
           <Icon icon={Check} size="xs" label="Finished" />
         </div>}
       {agent.state === 'error' && <div className="badge">
-          <Icon icon={TriangleAlert} size="xs" label="Failed" />
+          <Icon icon={TriangleAlert} size="xs" label={atLimit ? 'Stopped' : 'Failed'} />
         </div>}
     </>
   )
@@ -146,7 +151,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   // The card (Live.md 3.5, orgai.css .og-node): mark, name, model, the status word, the activity line with its kind icon, the
   // running bar (only on the first 12 working cards), then tokens and time. The many-agents forms (N5) are one or two lines.
   const working = streaming || isWorkingAgent(agent.state)
-  const statusState: StatusState = needs ? 'needs' : agent.state === 'error' ? 'failed' : agent.state === 'done' ? 'done' : working ? 'working' : 'idle'
+  const statusState: StatusState = needs ? 'needs' : agent.state === 'error' ? (atLimit ? 'stopped' : 'failed') : agent.state === 'done' ? 'done' : working ? 'working' : 'idle'
   const actKind = kindIcon(agent.activityKind)
   const actText = needs && !streaming ? `Asked: ${activity.replace(/^Needs approval:\s*/i, '')}` : agent.state === 'done' && agent.activity ? `Last: ${activity}` : activity
   const cardBody = (

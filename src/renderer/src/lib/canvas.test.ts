@@ -13,7 +13,10 @@ import {
   groupNodeSize,
   handlesFor,
   isScenePresentation,
+  markMinimapChosen,
+  minimapChosen,
   minimapSize,
+  minimapWanted,
   readCanvasOptions,
   reportingLineRole,
   ringStepFor,
@@ -188,6 +191,24 @@ describe('minimapSize', () => {
     expect(minimapSize(479, 400)).toBeNull()
     expect(minimapSize(600, 239)).toBeNull()
     expect(minimapSize(480, 240)).not.toBeNull()
+  })
+})
+
+describe('minimap default (walk M10)', () => {
+  it('is on until the person chooses, then the saved value wins', () => {
+    expect(minimapWanted(false, false)).toBe(true)
+    expect(minimapWanted(true, false)).toBe(true)
+    expect(minimapWanted(false, true)).toBe(false)
+    expect(minimapWanted(true, true)).toBe(true)
+  })
+  it('remembers the choice in storage and survives no storage', () => {
+    const data = new Map<string, string>()
+    const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) }
+    expect(minimapChosen(storage)).toBe(false)
+    markMinimapChosen(storage)
+    expect(minimapChosen(storage)).toBe(true)
+    expect(minimapChosen({ getItem: () => { throw new Error('denied') } })).toBe(false)
+    expect(() => markMinimapChosen({ setItem: () => { throw new Error('denied') } })).not.toThrow()
   })
 })
 

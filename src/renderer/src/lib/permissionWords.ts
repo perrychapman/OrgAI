@@ -20,22 +20,11 @@ export const PERMISSION_TITLE: Record<PermissionMode, string> = {
 /** Every mode in the order the Permissions pane lists them (most prompts first); General's select uses the same order. */
 export const PERMISSION_MODE_ORDER: readonly PermissionMode[] = ['default', 'acceptEdits', 'auto', 'dontAsk', 'plan', 'bypassPermissions']
 
-/**
- * One word per mode for a chip's visible value (the run settings row). The full title, the exact mode name and the help
- * line stay in the chip's title and accessible name and in the picker's options, so nothing is hidden.
+/*
+ * There is no shorter "chip word" per mode (the run view's dock used to show Ask, Edits, Auto, Strict, Plan, Bypass beside
+ * a menu that said "Go ahead within the rules" for Auto: walk M2). A chip and its menu say the same title; a narrow chip
+ * truncates the title with an ellipsis and the full text stays in its tooltip and accessible name.
  */
-export const PERMISSION_CHIP: Record<PermissionMode, string> = {
-  default: 'Ask',
-  acceptEdits: 'Edits',
-  auto: 'Auto',
-  dontAsk: 'Strict',
-  plan: 'Plan',
-  bypassPermissions: 'Bypass'
-}
-
-export function permissionChip(mode: PermissionMode): string {
-  return PERMISSION_CHIP[mode]
-}
 
 /** The mode the Permissions page and first launch mark "Recommended": the app's default for a new code project. */
 export const RECOMMENDED_PERMISSION_MODE: PermissionMode = 'auto'

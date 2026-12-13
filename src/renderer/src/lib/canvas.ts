@@ -96,6 +96,35 @@ export interface CanvasOptions {
   minimap: boolean
 }
 
+/**
+ * The minimap is on until the person chooses (walk M10: the Live board draws one, and a fresh profile had none). The shared
+ * default is `minimap: false` and a saved false cannot be told from "never touched" (main fills the default in), so the
+ * person's own choice is remembered here: the Canvas switch in Settings marks it, and from then on the saved value wins.
+ * Under 480 px of canvas the minimap is still not drawn (CanvasMinimap / minimapSize).
+ */
+export const MINIMAP_CHOSEN_KEY = 'orgai.minimapChosen'
+
+export function minimapChosen(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    return (storage ?? window.localStorage).getItem(MINIMAP_CHOSEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function markMinimapChosen(storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    ;(storage ?? window.localStorage).setItem(MINIMAP_CHOSEN_KEY, '1')
+  } catch {
+    /* storage unavailable: the default stays */
+  }
+}
+
+/** Whether the minimap is wanted: the saved choice once the person has made one, else on. */
+export function minimapWanted(saved: boolean, chosen: boolean): boolean {
+  return chosen ? saved : true
+}
+
 /** True for every presentation that is a scene (anything but the graph), so a view never special-cases one scene. */
 export function isScenePresentation(presentation: CanvasPresentation | undefined): boolean {
   return presentation !== undefined && presentation !== 'graph'
