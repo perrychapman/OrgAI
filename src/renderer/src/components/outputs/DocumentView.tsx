@@ -6,6 +6,7 @@ import { isSafeImageDataUrl, safeDocHref } from '../../lib/outputPreview'
 import { anchorDescription, blockPartOffsets, blockText, docItems, docItemsRange, quoteOf, segmentsOf, type TextRange } from '../../lib/outputNotes'
 import { NoteMark, findNoted, useScrollToShown, useTextSelection, useViewedNotes } from './NoteMarks'
 import { useBlockCursor } from './useBlockCursor'
+import { CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFilesBar, useTextScale } from './PreviewBar'
 import '../../styles/outputs-document.css'
 
 /** A heading's level shifted down so the document never competes with the detail's own headings: h1 -> h4, capped at h6. */
@@ -190,6 +191,9 @@ function blockOf(node: Node, root: Element): Element | null {
 /** A simplified Word-style preview built from blocks (never HTML). */
 export default function DocumentView({ blocks, truncated, title }: { blocks: DocumentBlock[]; truncated?: boolean; title: string }): ReactElement {
   const ref = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const files = useFilesBar()
+  const scale = useTextScale()
   const items = useMemo(() => docItems(blocks), [blocks])
   const cursor = useBlockCursor({ rootRef: ref, itemSelector: '[data-doc-item]', resetKey: blocks,
     canExtend: (a, b) => items[a]?.block === items[b]?.block,
@@ -237,9 +241,16 @@ export default function DocumentView({ blocks, truncated, title }: { blocks: Doc
   useScrollToShown(ref, findNoted, byBlock)
 
   return (
-    <div className="output-doc" data-testid="output-doc">
+    <div className="output-doc" data-testid="output-doc" style={files ? scaleStyle(scale) : undefined}>
+      {files && (
+        // The Files page's Word bar (pages/Files.md section 3): no Read / Source (a Word file has no source), Outline, A− / A+,
+        // Find, and Copy of the document's text (the blocks' plain text, never markup).
+        <PreviewBar label="Document controls" testId="output-pv-bar" end={<><FindTool stageRef={scroller} resetKey={blocks} /><CopyButton text={() => blocks.map(blockText).filter(Boolean).join('\n\n')} /></>}>
+          <ReadingTools stageRef={scroller} />
+        </PreviewBar>
+      )}
       <p className="output-preview-lead">Simplified preview. Open the file for the exact layout.</p>
-      <div className="output-scroll output-doc-scroll">
+      <div ref={scroller} className="output-scroll output-doc-scroll">
         <div ref={ref} className="output-doc-body" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
           {blocks.map((b, i) => (
             <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>

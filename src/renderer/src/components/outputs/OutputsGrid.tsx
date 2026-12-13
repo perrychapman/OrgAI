@@ -2,16 +2,20 @@ import type { FocusEvent, KeyboardEvent, ReactElement, Ref } from 'react'
 import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RunOutput } from '@shared/types'
 import { isTypeAheadKey, nextTypeAhead, type TypeAhead } from '../../lib/knowledgeList'
-import { OUTPUTS_PAGE, cardMetaLine, gridColumns, gridTarget, isNewVersion, titleTypeAhead } from '../../lib/outputsList'
+import { OUTPUTS_PAGE, gridColumns, gridTarget, isNewVersion, titleTypeAhead } from '../../lib/outputsList'
+import { factKey, rowFactLine } from '../../lib/outputViewTools'
 import { showHidden } from '../../lib/hiddenChars'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
+import { tileClass } from '../ui/Tile'
 import { SelectBox, useOutputRowMenu, type OutputsListHandle } from './OutputsList'
-import { OutputBadges, OutputThumb } from './OutputThumb'
+import { OutputThumb } from './OutputThumb'
+import { useOutputFact } from './outputFacts'
 import { useOutputThumb } from './useOutputThumb'
 
 /**
- * The Outputs tab as a grid of cards (docs/design/outputs-2.md section 5): one `role=listbox` (one Tab stop, roving
+ * The Files page's Grid view (pages/Files.md section 2: `.og-auto` tiles in the list card's place, not on a board): one
+ * `role=listbox` of tiles (outputs-2.md section 5): one `role=listbox` (one Tab stop, roving
  * tabindex). Left / Right move by one, Up / Down by a row (the column count is measured from the cards' tops), Home / End,
  * type-ahead on the title, Space shows the item without moving focus (or toggles it in select mode), Enter or a click
  * opens it. Cards past OUTPUTS_PAGE render behind "Show 300 more".
@@ -26,8 +30,11 @@ export function OutputsGrid({
   onToggle,
   onSelect,
   onOpen,
-  onNotice
+  onNotice,
+  now
 }: {
+  /** A minute-level clock for the ages in the meta lines. */
+  now: number
   /** Answers of the card menu (Open in default app, Copy path). */
   onNotice?: (text: string) => void
   ref?: Ref<OutputsListHandle>
@@ -148,10 +155,10 @@ export function OutputsGrid({
 
   const more = Math.min(OUTPUTS_PAGE, rows.length - shownCount)
   return (
-    <div className="outputs-list-wrap">
+    <div className="outputs-scroll">
       <ul
         ref={listRef}
-        className="outputs-grid"
+        className="ui-auto outputs-grid"
         role="listbox"
         aria-label="Files"
         aria-multiselectable={selectMode || undefined}
@@ -166,6 +173,7 @@ export function OutputsGrid({
           <OutputCard
             key={o.id}
             output={o}
+            now={now}
             shown={o.id === selectedId}
             isNew={isNewVersion(o, seen)}
             selectMode={selectMode}
@@ -189,6 +197,7 @@ export function OutputsGrid({
 
 function OutputCard({
   output,
+  now,
   shown,
   isNew,
   selectMode,
@@ -197,6 +206,7 @@ function OutputCard({
   onClick
 }: {
   output: RunOutput
+  now: number
   shown: boolean
   isNew: boolean
   selectMode: boolean
@@ -205,12 +215,13 @@ function OutputCard({
   onClick: (id: string) => void
 }): ReactElement {
   const { ref, thumb } = useOutputThumb(output)
+  const fact = useOutputFact(factKey(output))
   const title = showHidden(output.title)
   return (
     <li
       id={domId}
       role="option"
-      className="output-card"
+      className={tileClass({ selected: !selectMode && shown, className: 'output-card' })}
       data-testid="output-card"
       data-id={output.id}
       data-kind={output.kind}
@@ -224,14 +235,20 @@ function OutputCard({
         <OutputThumb thumb={thumb} kind={output.kind} size="card" />
         {selectMode && <SelectBox checked={checked} />}
       </span>
-      <span className="output-card-title" title={output.title}>
+      <span className="ui-row-title output-card-title" title={output.title}>
         {title}
       </span>
-      <span className="output-card-foot">
-        <span className="output-card-meta">{cardMetaLine(output)}</span>
-        {output.missing && <Badge tone="attention">Missing</Badge>}
-        <OutputBadges openNotes={output.openNoteCount ?? 0} isNew={isNew} />
-      </span>
+      <span className="ui-row-meta">{rowFactLine(output, fact, now)}</span>
+      {(output.missing || isNew) && (
+        <span className="output-card-foot">
+          {output.missing && <Badge tone="attention">Missing</Badge>}
+          {isNew && (
+            <Badge tone="success" testId="output-new-version">
+              New
+            </Badge>
+          )}
+        </span>
+      )}
     </li>
   )
 }

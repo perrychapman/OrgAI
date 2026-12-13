@@ -1,21 +1,20 @@
 import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, Ref } from 'react'
 import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { RunOutput } from '@shared/types'
-import { runTag } from '@shared/view/runLabels'
+import type { OutputKind, RunOutput } from '@shared/types'
 import { isTypeAheadKey, nextTypeAhead, type TypeAhead } from '../../lib/knowledgeList'
 import { Check, ExternalLink, FileText, FolderOpen, Link2 } from 'lucide-react'
 import { canOpenOutput } from '../../lib/outputs'
 import { cleanIpcError } from '../../lib/ipcError'
 import { ContextMenu, useContextMenu, type MenuEntry } from '../ui/ContextMenu'
 import { OUTPUT_OPEN_HINT } from './OutputActions'
-import { OUTPUTS_PAGE, currentProvenance, isNewVersion, outputGroups, rowMetaLine, titleTypeAhead, type OutputsSort } from '../../lib/outputsList'
+import { OUTPUTS_PAGE, isNewVersion, outputGroups, titleTypeAhead, type OutputsSort } from '../../lib/outputsList'
+import { factKey, kindTag, rowFactLine } from '../../lib/outputViewTools'
 import { showHidden } from '../../lib/hiddenChars'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Icon } from '../ui/Icon'
-import ExtBadge from './ExtBadge'
-import { OutputBadges, OutputThumb } from './OutputThumb'
-import { useOutputThumb } from './useOutputThumb'
+import { rowClass } from '../ui/Row'
+import { useOutputFact } from './outputFacts'
 
 export interface OutputsListHandle {
   /** Focus the row (growing the shown page when it is past it); falls back to the current row. */
@@ -84,16 +83,24 @@ export function useOutputRowMenu(rows: readonly RunOutput[], selectMode: boolean
 
 const plainName = (t: string | undefined): string => (t ? showHidden(t) : 'this output')
 
+/** The row's kind tile ("MD", "DECK"): decorative, the meta line names the kind in words (FOUNDATIONS 2.5 "File kind tag"). */
+export function FileKindTag({ kind }: { kind: OutputKind }): ReactElement {
+  return (
+    <span className="output-ficon" data-testid="output-kind-tag" aria-hidden="true">
+      {kindTag(kind)}
+    </span>
+  )
+}
+
 /**
- * The Outputs tab's list (docs/design/outputs.md section 8): one `role=listbox`, so the whole list is one Tab stop
- * (a roving tabindex). Up / Down / Home / End move focus, letters type ahead on the title, Space shows the item in the
- * pane without moving focus, Enter or a click opens it and moves focus to the pane's heading. Rows are grouped by day
- * (a `role=group` per day named by its heading). Rows past OUTPUTS_PAGE render behind "Show 300 more".
+ * The Files page's list (pages/Files.md section 3 "List card"): one `role=listbox`, so the whole list is one Tab stop (a
+ * roving tabindex). Up / Down / Home / End move focus, letters type ahead on the title, Space shows the item without
+ * moving focus, Enter or a click opens it and moves focus to the viewer's heading. The list is flat; only "By kind" keeps
+ * a heading per kind (a `role=group` named by it). Rows past OUTPUTS_PAGE render behind "Show 300 more".
  */
 export function OutputsList({
   ref,
   rows,
-  indexes,
   now,
   selectedId,
   seen,
@@ -105,13 +112,13 @@ export function OutputsList({
   onNotice,
   sort = 'newest'
 }: {
-  /** The view's sort order: picks the headings (days, kinds or one A to Z group). */
+  /** The view's sort order: "By kind" groups the rows under kind headings, every other order is one flat list. */
   sort?: OutputsSort
   /** Answers of the row menu (Open in default app, Copy path). */
   onNotice?: (text: string) => void
   ref?: Ref<OutputsListHandle>
   rows: readonly RunOutput[]
-  indexes: ReadonlyMap<string, number>
+  /** A minute-level clock for the ages in the meta lines. */
   now: number
   selectedId: string | null
   /** The version the user last saw per output (drives "New"). */
@@ -122,10 +129,9 @@ export function OutputsList({
   onToggle?: (id: string) => void
   /** Space: show the item without moving focus. */
   onSelect: (id: string) => void
-  /** Enter or a click: select, open the pane and move focus to its heading. */
+  /** Enter or a click: select and move focus to the viewer's heading. */
   onOpen: (id: string) => void
 }): ReactElement {
-  const tagFor = useCallback((runId: string): string | undefined => (indexes.has(runId) ? runTag(indexes.get(runId)) : undefined), [indexes])
   const onClick = (id: string): void => (selectMode ? onToggle?.(id) : onOpen(id))
   const uid = useId()
   const listRef = useRef<HTMLUListElement>(null)
@@ -135,7 +141,7 @@ export function OutputsList({
   const selectedAt = selectedId ? rows.findIndex((r) => r.id === selectedId) : -1
   const shownCount = Math.min(rows.length, Math.max(limit, selectedAt >= 0 ? selectedAt + 1 : 0))
   const shown = useMemo(() => rows.slice(0, shownCount), [rows, shownCount])
-  const groups = useMemo(() => outputGroups(shown, sort, now), [shown, sort, now])
+  const groups = useMemo(() => (sort === 'kind' ? outputGroups(shown, sort, now) : null), [shown, sort, now])
 
   // ---- roving focus (one Tab stop) ----
   const current = useRef<string | null>(null)
@@ -144,7 +150,7 @@ export function OutputsList({
   useLayoutEffect(() => {
     const el = listRef.current
     if (!el) return
-    // A selection made elsewhere (the pane's previous / next) moves the roving stop with it.
+    // A selection made elsewhere (a deep link, a removal) moves the roving stop with it.
     if (selectedId !== lastSelected.current) {
       lastSelected.current = selectedId
       if (selectedId && shown.some((r) => r.id === selectedId)) current.current = selectedId
@@ -234,33 +240,37 @@ export function OutputsList({
     if (id) current.current = id
   }
 
+  const row = (o: RunOutput): ReactElement => (
+    <OutputRow
+      key={o.id}
+      output={o}
+      now={now}
+      shown={o.id === selectedId}
+      isNew={isNewVersion(o, seen)}
+      selectMode={selectMode}
+      checked={checked?.has(o.id) ?? false}
+      domId={rowDomId(o.id)}
+      onClick={onClick}
+    />
+  )
   const more = Math.min(OUTPUTS_PAGE, rows.length - shownCount)
   return (
-    <div className="outputs-list-wrap">
-      <ul ref={listRef} className="outputs-list" role="listbox" aria-label="Files" aria-multiselectable={selectMode || undefined} data-select={selectMode ? 'true' : undefined} data-testid="outputs-list" tabIndex={-1} onKeyDown={onKeyDown} onFocus={onFocus} onContextMenu={rowMenu.onContextMenu}>
-        {groups.map((g) => (
-          <li key={g.key} role="presentation" className="outputs-group" data-testid="outputs-group">
-            {/* Hidden from the tree (a listbox owns options and groups only); aria-labelledby still reads it as the group's name. */}
-            <h2 id={`${uid}-g-${g.key}`} className="outputs-group-title" data-testid="outputs-group-title" aria-hidden="true">
-              {g.label} <span className="outputs-group-n">{g.items.length}</span>
-            </h2>
-            <ul role="group" aria-labelledby={`${uid}-g-${g.key}`} className="outputs-group-rows">
-              {g.items.map((o) => (
-                <OutputRow
-                  key={o.id}
-                  output={o}
-                  tagFor={tagFor}
-                  shown={o.id === selectedId}
-                  isNew={isNewVersion(o, seen)}
-                  selectMode={selectMode}
-                  checked={checked?.has(o.id) ?? false}
-                  domId={rowDomId(o.id)}
-                  onClick={onClick}
-                />
-              ))}
-            </ul>
-          </li>
-        ))}
+    <div className="outputs-scroll">
+      <ul ref={listRef} className="ui-list is-flush outputs-list" role="listbox" aria-label="Files" aria-multiselectable={selectMode || undefined} data-select={selectMode ? 'true' : undefined} data-testid="outputs-list" tabIndex={-1} onKeyDown={onKeyDown} onFocus={onFocus} onContextMenu={rowMenu.onContextMenu}>
+        {groups
+          ? groups.map((g) => (
+              <li key={g.key} role="presentation" className="outputs-group" data-testid="outputs-group">
+                {/* Hidden from the tree (a listbox owns options and groups only); aria-labelledby still reads it as the group's name. */}
+                <span id={`${uid}-g-${g.key}`} className="ui-group" data-testid="outputs-group-title" aria-hidden="true">
+                  <span>{g.label}</span>
+                  <span className="ui-group-total">{g.items.length}</span>
+                </span>
+                <ul role="group" aria-labelledby={`${uid}-g-${g.key}`} className="outputs-group-rows">
+                  {g.items.map(row)}
+                </ul>
+              </li>
+            ))
+          : shown.map(row)}
       </ul>
       {rowMenu.menu}
       {more > 0 && (
@@ -276,7 +286,7 @@ export function OutputsList({
 
 function OutputRow({
   output,
-  tagFor,
+  now,
   shown,
   isNew,
   selectMode,
@@ -285,7 +295,7 @@ function OutputRow({
   onClick
 }: {
   output: RunOutput
-  tagFor: (runId: string) => string | undefined
+  now: number
   shown: boolean
   isNew: boolean
   selectMode: boolean
@@ -293,14 +303,13 @@ function OutputRow({
   domId: string
   onClick: (id: string) => void
 }): ReactElement {
-  const meta = rowMetaLine(output)
-  const prov = currentProvenance(output, tagFor)
-  const { ref, thumb } = useOutputThumb(output)
+  const fact = useOutputFact(factKey(output))
+  const meta = rowFactLine(output, fact, now)
   return (
     <li
       id={domId}
       role="option"
-      className="outputs-row"
+      className={rowClass({ selected: !selectMode && shown, className: 'outputs-row' })}
       data-testid="output-row"
       data-id={output.id}
       data-kind={output.kind}
@@ -311,25 +320,27 @@ function OutputRow({
       onClick={() => onClick(output.id)}
     >
       {selectMode && <SelectBox checked={checked} />}
-      <span className="outputs-row-thumb" ref={ref}>
-        <OutputThumb thumb={thumb} kind={output.kind} size="row" />
+      <span className="ui-row-lead">
+        <FileKindTag kind={output.kind} />
       </span>
-      <span className="outputs-row-body">
-        <span className="outputs-row-head">
-          <span className="outputs-row-title" data-testid="output-row-title" title={output.title}>
-            {showHidden(output.title)}
-          </span>
-          <ExtBadge fileName={output.fileName} />
-          {output.missing && <Badge tone="attention">Missing</Badge>}
-          <OutputBadges openNotes={output.openNoteCount ?? 0} isNew={isNew} />
+      <span className="ui-row-main">
+        <span className="ui-row-title" data-testid="output-row-title" title={output.title}>
+          {showHidden(output.title)}
         </span>
-        <span className="outputs-row-meta" title={meta}>
+        <span className="ui-row-meta outputs-row-meta" data-testid="output-row-meta" title={meta}>
           {meta}
         </span>
-        <span className="outputs-row-prov" data-testid="output-row-prov">
-          {prov}
-        </span>
       </span>
+      {(output.missing || isNew) && (
+        <span className="ui-row-end">
+          {output.missing && <Badge tone="attention">Missing</Badge>}
+          {isNew && (
+            <Badge tone="success" testId="output-new-version">
+              New
+            </Badge>
+          )}
+        </span>
+      )}
     </li>
   )
 }

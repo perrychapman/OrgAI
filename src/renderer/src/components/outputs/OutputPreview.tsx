@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
 import { previewLook } from '../../lib/previewLook'
+import { parseCsv } from '../../lib/outputPreview'
+import { csvDataRows, factKey, previewFact } from '../../lib/outputViewTools'
+import { rememberFact } from './outputFacts'
 import { Button } from '../ui/Button'
 import { OutputViewContext, PreviewStatusContext, noPreviewSentence, type OutputViewValue } from './previewStatus'
 import DocumentView from './DocumentView'
@@ -77,6 +80,14 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
       seq.current++
     }
   }, [projectId, id, key, attempt, missing, older])
+
+  // The list row's one fact (NEW-FUNCTIONALITY B5), once the current version's preview has loaded: slides, CSV rows, lines.
+  const ready = state.status === 'ready' ? state.preview : null
+  useEffect(() => {
+    if (!ready || older !== null) return
+    const csvRows = ready.kind === 'text' && output.kind === 'csv' ? parseCsv(ready.text) : null
+    rememberFact(factKey(output), previewFact(ready, output.kind, csvRows && !csvRows.more ? csvDataRows(csvRows.rows) : undefined))
+  }, [ready, older, output])
 
   if (missing) return null
 

@@ -64,6 +64,22 @@ export function menuLeadActions(
   }
 }
 
+/**
+ * The Files page's header buttons (pages/Files.md section 5 "Header buttons all visible"): Edit or Edit in {app}, Ask the
+ * team to revise and Open together, each when it applies, instead of one primary plus a menu. `primaryAction` still says
+ * which one leads; More then lists only what the header does not show.
+ */
+export function headButtons(i: PrimaryInput): MenuLead {
+  if (i.editing) return { edit: false, editExternal: false, open: false, revise: false }
+  const external = !i.missing && i.isCurrent && i.external !== null
+  return {
+    editExternal: external,
+    edit: !external && i.canEdit,
+    revise: i.canRevise,
+    open: !i.missing && i.canOpen
+  }
+}
+
 /** Number of controls the toolbar shows at rest: the primary, Add note (when the kind has notes), Larger view (panel, kinds with a preview) and More. */
 export function toolbarControlCount(o: { primary: PrimaryAction | null; notes: boolean; larger: boolean }): number {
   return (o.primary ? 1 : 0) + (o.notes ? 1 : 0) + (o.larger ? 1 : 0) + 1

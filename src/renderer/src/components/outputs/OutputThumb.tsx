@@ -7,7 +7,7 @@ import { safeImageDataUrl } from '../../lib/outputThumbs'
 import { Badge } from '../ui/Badge'
 import OutputKindIcon from './OutputKindIcon'
 import SlideStage from './SlideStage'
-import '../../styles/outputs-view.css'
+import '../../styles/outputs-thumb.css'
 
 /** Largest text a thumbnail draws (main caps it; this is the renderer's own bound). */
 const LINE_CHARS = 240

@@ -462,152 +462,118 @@ async function projectTabChecks(label) {
   check((await rows.count()) === 5, `${label}: the Outputs tab lists the same five outputs`, String(await rows.count()))
   const kinds = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-kind')))
   check(kinds.join(',') === kindsInOrder.join(','), `${label}: newest first`, kinds.join(','))
-  const roles = await list.evaluate((ul) => ({ options: ul.querySelectorAll('[role=option]').length, tab0: ul.querySelectorAll('[role=option][tabindex="0"]').length, headings: ul.querySelectorAll('h2').length }))
-  check(roles.options === 5 && roles.tab0 === 1 && roles.headings >= 1, `${label}: one Tab stop, rows under a day heading`, JSON.stringify(roles))
-  const group = clean(await page.locator('[data-testid=outputs-group-title]').first().innerText())
-  check(/^Today/.test(group), `${label}: rows are grouped under Today`, group)
-  check(/5 files/.test(clean(await page.locator('[data-testid=outputs-count]').innerText())), `${label}: the count line says 5 files`)
-  const exts = await rows.evaluateAll((els) => els.map((e) => e.querySelector('[data-testid=output-ext]')?.textContent ?? ''))
-  check(exts.join(',') === '.png,.md,.mmd,.xlsx,.docx', `${label}: every row carries its extension badge`, exts.join(','))
-  const metas = await rows.evaluateAll((els) => els.map((e) => e.querySelector('.outputs-row-meta')?.textContent ?? ''))
-  check(metas.some((m) => /^Word document · /.test(m)) && metas.some((m) => /^Excel workbook · /.test(m)), `${label}: list rows say Word document and Excel workbook`, metas.join(' | ').slice(0, 200))
+  const roles = await list.evaluate((ul) => ({ options: ul.querySelectorAll('[role=option]').length, tab0: ul.querySelectorAll('[role=option][tabindex="0"]').length, headings: ul.querySelectorAll('h2, [data-testid=outputs-group-title]').length }))
+  // pages/Files.md section 1: the list is flat (no day headings) and one listbox with one Tab stop.
+  check(roles.options === 5 && roles.tab0 === 1 && roles.headings === 0, `${label}: one Tab stop, a flat list with no day headings`, JSON.stringify(roles))
+  check(/^5 files/.test(clean(await page.locator('[data-testid=outputs-count]').innerText())), `${label}: the context sentence says 5 files`, clean(await page.locator('[data-testid=outputs-count]').innerText()))
+  const tags = await rows.evaluateAll((els) => els.map((e) => e.querySelector('[data-testid=output-kind-tag]')?.textContent ?? ''))
+  check(tags.join(',') === 'IMG,MD,DGM,XLS,DOC', `${label}: every row carries its kind tag`, tags.join(','))
+  const metas = await rows.evaluateAll((els) => els.map((e) => e.querySelector('[data-testid=output-row-meta]')?.textContent ?? ''))
+  check(metas.some((m) => /^Word document · v1 · /.test(m)) && metas.some((m) => /^Excel workbook · v1 · /.test(m)), `${label}: list rows say "kind · version · fact"`, metas.join(' | ').slice(0, 200))
+  // The old frame is gone: no side panel, no stepper, no kind chips on this page.
+  const gone = await page.evaluate(() => ['[data-testid=outputs-view] aside', '[data-testid=outputs-view] .side-panel', '[data-testid=outputs-view] [data-testid=output-stepper]', '[data-testid=outputs-kinds]', '.outputs-toolbar-title'].filter((s) => document.querySelector(s)))
+  check(gone.length === 0, `${label}: no side panel, stepper, kind chips or toolbar title on the Files page`, gone.join(','))
   // M2: entering the tab selects the newest output without moving focus.
   const paneDetail = page.locator('[data-testid=outputs-detail] [data-testid=output-detail]')
-  const railedPane = (await page.locator('aside[data-testid=outputs-detail][data-collapsed=true]').count()) === 1
-  const selectedOk = await until(async () => {
-    if (railedPane) return (await rows.first().getAttribute('aria-selected')) === 'true' || (await paneDetail.count()) === 1
-    return (await paneDetail.count()) === 1 && (await paneDetail.getAttribute('data-id')) === (await rows.first().getAttribute('data-id'))
-  }, 5000)
-  check(selectedOk, `${label}: the newest output is selected on entering the tab`, railedPane ? 'pane railed' : '')
+  const selectedOk = await until(async () => (await paneDetail.count()) === 1 && (await paneDetail.getAttribute('data-id')) === (await rows.first().getAttribute('data-id')), 5000)
+  check(selectedOk, `${label}: the newest output is selected on entering the tab`)
   check((await page.evaluate(() => document.activeElement?.id)) !== 'output-detail-heading', `${label}: the default selection does not take focus`)
   await noScroll(`${label}: Outputs tab`)
   await snap(`${label}-list`)
 }
 
 /**
- * Files tab detail (docs/design/outputs-viewer.md "Per-kind looks, structure and resizing", 7): data-look per kind in the tab's
- * detail, and the split between the list and the detail (`side-panel-resize`): keyboard, pointer, saved width, the 280 px floor.
+ * Files page viewer (docs/design/app-design-system/pages/Files.md sections 2 and 3; outputs-viewer.md "Per-kind looks"): the
+ * per-kind look in the viewer card, the header and tab regions, the two-card layout (a 340 px list beside the viewer from
+ * 1100 px up, the viewer under the list below that) with no side panel, and the per-type bar of each kind.
  */
 async function filesLookChecks(label) {
   await page.locator('[data-testid=tab-outputs]').click()
   await page.locator('[data-testid=outputs-list]').waitFor({ timeout: t(10_000) })
-  const aside = page.locator('aside[data-testid=outputs-detail]')
-  if ((await aside.getAttribute('data-collapsed')) === 'true') {
-    await aside.locator('.side-rail button').first().click().catch(() => {})
-    await sleep(500)
-  }
-  if ((await aside.getAttribute('data-collapsed')) === 'true') {
-    console.log(`SKIP ${label}: Files tab looks and split: the detail panel stays a rail at this window size`)
-    return
-  }
   const looks = { image: 'image', markdown: 'markdown', mermaid: 'diagram', xlsx: 'sheet', docx: 'page' }
-  const rows = page.locator('[data-testid=output-row]')
   const ids = {}
+  const viewer = page.locator('[data-testid=outputs-detail]')
   for (const [kind, look] of Object.entries(looks)) {
     const row = page.locator(`[data-testid=output-row][data-kind=${kind}]`)
     ids[kind] = await row.getAttribute('data-id')
     await row.click()
-    await page.locator(`[data-testid=outputs-detail] [data-testid=output-detail][data-id="${ids[kind]}"]`).waitFor({ timeout: t(8000) })
-    const ok = await until(async () => (await page.locator('[data-testid=outputs-detail] [data-testid=output-preview]').getAttribute('data-look')) === look, 8000)
-    check(ok, `${label}: a ${kind} file in the Files tab detail has data-look="${look}"`, String(await page.locator('[data-testid=outputs-detail] [data-testid=output-preview]').getAttribute('data-look').catch(() => null)))
+    await viewer.locator(`[data-testid=output-detail][data-id="${ids[kind]}"]`).waitFor({ timeout: t(8000) })
+    const ok = await until(async () => (await viewer.locator('[data-testid=output-preview]').getAttribute('data-look')) === look, 8000)
+    check(ok, `${label}: a ${kind} file in the Files viewer has data-look="${look}"`, String(await viewer.locator('[data-testid=output-preview]').getAttribute('data-look').catch(() => null)))
+    // A click on a row selects it and leaves focus in the list area or the viewer; the viewer fades in (motion-view), keyed by the file.
+    check((await viewer.locator('.outputs-viewer-pane.motion-view').count()) === 1, `${label}: the ${kind} viewer is the keyed motion-view pane`)
   }
-  const regions = await page.evaluate(() => ['output-detail-top', 'output-detail-controls'].map((id) => [id, document.querySelectorAll(`[data-testid=outputs-detail] [data-testid=${id}]`).length]))
-  check(regions.every(([, n]) => n === 1), `${label}: the Files tab detail has its header and toolbar regions (${regions.map(([i, n]) => `${i}=${n}`).join(', ')})`)
-  // The split.
-  await rows.first().focus().catch(() => {})
-  const handle = page.locator('[data-testid=outputs-detail] [data-testid=side-panel-resize]')
-  if (!(await handle.count())) {
-    console.log(`SKIP ${label}: Files tab split: no resize handle on the detail panel`)
-    return
-  }
-  const asideW = () => aside.evaluate((el) => el.getBoundingClientRect().width)
-  const KEY = 'orgai.sidePanelW.outputs'
-  const stored = () => page.evaluate((k) => localStorage.getItem(k), KEY)
-  await handle.focus()
-  await page.keyboard.press('Enter')
-  await sleep(300)
-  const auto = await asideW()
-  const attrs = await handle.evaluate((el) => ({ role: el.getAttribute('role'), orient: el.getAttribute('aria-orientation'), min: Number(el.getAttribute('aria-valuemin')), max: Number(el.getAttribute('aria-valuemax')), now: Number(el.getAttribute('aria-valuenow')), w: el.getBoundingClientRect().width }))
-  check(attrs.role === 'separator' && attrs.orient === 'vertical' && attrs.min === 280 && attrs.max >= attrs.min && attrs.w >= 6, `${label}: the Files split is a vertical separator (min ${attrs.min}, max ${attrs.max}, ${attrs.w} px wide)`, JSON.stringify(attrs))
-  check((await stored()) === null, `${label}: reset leaves no saved Files split width`, String(await stored()))
-  const hb = await handle.boundingBox()
-  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2)
-  check(await until(async () => (await handle.evaluate((el) => getComputedStyle(el, '::before').opacity)) === '1', 2500), `${label}: hovering the Files split shows its grip (::before opacity 1)`)
-  await page.mouse.move(5, 5)
-  await handle.focus()
-  const grow = auto + 16 <= attrs.max
-  await page.keyboard.press('ArrowLeft')
-  await sleep(250)
-  if (grow) check(Math.abs((await asideW()) - auto - 16) <= 1.5 && (await stored()) !== null, `${label}: ArrowLeft grows the Files detail 16 px (${Math.round(auto)} -> ${Math.round(await asideW())}) and saves it (${await stored()})`)
-  else console.log(`SKIP ${label}: Files split ArrowLeft: no room to grow`)
-  await page.keyboard.press('Home')
-  await sleep(250)
-  const atMin = await asideW()
-  check(Math.abs(atMin - 280) <= 1.5, `${label}: Home takes the Files detail to its 280 px floor (${Math.round(atMin)})`)
-  // At 280 px each kind has no horizontal scroll on .output-detail.
-  for (const kind of Object.keys(looks)) {
-    await page.locator(`[data-testid=output-row][data-kind=${kind}]`).click()
-    await page.locator(`[data-testid=outputs-detail] [data-testid=output-detail][data-id="${ids[kind]}"] [data-testid=output-preview][data-state=ready]`).waitFor({ timeout: t(8000) })
-    await sleep(250)
-    const f = await page.evaluate(() => {
-      const d = document.querySelector('[data-testid=outputs-detail] .output-detail')
-      return d ? { sw: d.scrollWidth, cw: d.clientWidth } : null
-    })
-    check(!!f && f.sw <= f.cw + 1, `${label}: a ${kind} file in a ${Math.round(atMin)} px Files detail: .output-detail has no horizontal scroll (scrollWidth ${f?.sw}, clientWidth ${f?.cw})`, JSON.stringify(f))
-  }
-  await handle.focus()
-  await page.keyboard.press('Enter')
-  await sleep(250)
-  // Pointer drag about 80 px left grows the detail; the preview is not remounted.
-  await page.evaluate(() => {
-    window.__heldFiles = document.querySelector('[data-testid=outputs-detail] [data-testid=output-preview]')
+  const regions = await page.evaluate(() => ['output-detail-top', 'output-detail-controls', 'output-detail-toolbar'].map((id) => [id, document.querySelectorAll(`[data-testid=outputs-detail] [data-testid=${id}]`).length]))
+  check(regions.every(([, n]) => n === 1), `${label}: the Files viewer has its header, tab and action regions (${regions.map(([i, n]) => `${i}=${n}`).join(', ')})`)
+  // Layout: two cards side by side at 1100 px and wider (the list 340 px), stacked under it; no resize handle, no rail.
+  const box = await page.evaluate(() => {
+    const l = document.querySelector('[data-testid=outputs-list-card]')?.getBoundingClientRect()
+    const v = document.querySelector('[data-testid=outputs-detail]')?.getBoundingClientRect()
+    return { w: innerWidth, lw: l?.width ?? 0, lx: l?.x ?? 0, vx: v?.x ?? 0, ly: l?.y ?? 0, vy: v?.y ?? 0, handles: document.querySelectorAll('[data-testid=outputs-view] [data-testid=side-panel-resize], [data-testid=outputs-view] .side-rail').length }
   })
-  const w0 = await asideW()
-  const box = await handle.boundingBox()
-  const x = box.x + box.width / 2
-  const y = box.y + box.height / 2
-  await page.mouse.move(x, y)
-  await page.mouse.down()
-  await page.mouse.move(x - 80, y, { steps: 10 })
-  await page.mouse.up()
-  await sleep(300)
-  const w1 = await asideW()
-  const room = attrs.max - w0
-  check(room < 20 ? true : Math.abs(w1 - w0 - Math.min(80, room)) <= 2.5, `${label}: dragging the Files split 80 px left grows the detail ${Math.round(w0)} -> ${Math.round(w1)}${room < 80 ? ` (only ${Math.round(room)} px of room)` : ''}`)
-  check(await page.evaluate(() => !!window.__heldFiles?.isConnected && window.__heldFiles === document.querySelector('[data-testid=outputs-detail] [data-testid=output-preview]')), `${label}: the Files preview element is the same and connected after the drag (no remount)`)
-  check(Math.abs(Number(await stored()) - w1) <= 1.5, `${label}: the dragged Files split is saved (${KEY}=${await stored()}, detail ${Math.round(w1)})`)
-  await handle.dblclick()
-  await sleep(300)
-  check((await stored()) === null, `${label}: double-click resets the Files split (saved width removed)`, String(await stored()))
-  await noScroll(`${label}: Files split`)
+  if (box.w > 1100) check(Math.abs(box.lw - 340) <= 1.5 && box.vx > box.lx + box.lw, `${label}: the list card is 340 px and the viewer sits beside it`, JSON.stringify(box))
+  else check(box.vy > box.ly, `${label}: under 1100 px the viewer drops below the list`, JSON.stringify(box))
+  check(box.handles === 0, `${label}: the Files page has no split handle and no rail`, JSON.stringify(box))
+  // The header shows Edit and Ask the team to revise and Open together on a Markdown file (pages/Files.md section 5).
+  await page.locator(`[data-testid=output-row][data-kind=markdown]`).click()
+  await viewer.locator('[data-testid=output-md-rendered]').waitFor({ timeout: t(8000) })
+  const head = await viewer.locator('[data-testid=output-detail-toolbar]').evaluate((bar) => ['output-edit', 'output-revise', 'output-detail-open', 'output-detail-expand', 'output-more'].map((id) => [id, !!bar.querySelector(`[data-testid=${id}]`)]))
+  check(head.every(([, on]) => on), `${label}: the Markdown header shows Edit, Ask the team to revise, Open, Larger view and More`, JSON.stringify(head))
+  await viewer.locator('[data-testid=output-more]').click()
+  const menu = page.locator('[data-testid=output-actions]')
+  await menu.waitFor({ state: 'visible', timeout: t(5000) })
+  check((await menu.locator('[data-testid=output-edit], [data-testid=output-revise], [data-testid=output-open]').count()) === 0, `${label}: More leaves out what the header shows`)
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden', timeout: t(5000) }).catch(() => {})
+  // The Markdown bar: one toolbar, Read / Source, Outline, A− / A+, Find, Copy.
+  const bar = viewer.locator('[data-testid=output-pv-bar]')
+  check((await bar.getAttribute('role')) === 'toolbar' && (await bar.locator('[data-testid=output-md-view] label').allInnerTexts()).map(clean).join('|') === 'Read|Source', `${label}: the Markdown bar is a toolbar with Read / Source`)
+  check((await bar.locator('[data-testid=output-outline], [data-testid=output-text-smaller], [data-testid=output-text-larger], [data-testid=output-find-open], [data-testid=output-pv-copy]').count()) === 5, `${label}: the Markdown bar has Outline, A−, A+, Find and Copy`)
+  await bar.locator('[data-testid=output-outline]').click()
+  const outline = page.locator('[data-testid=output-outline-menu]')
+  await outline.waitFor({ state: 'visible', timeout: t(5000) })
+  check((await outline.locator('[data-testid=output-outline-item]').count()) >= 1, `${label}: Outline lists the document's headings`)
+  await outline.locator('[data-testid=output-outline-item]').first().click()
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-md-rendered', 3000), `${label}: choosing a heading puts focus on the reading region`)
+  await bar.locator('[data-testid=output-find-open]').click()
+  const find = viewer.locator('[data-testid=output-find-input]')
+  await find.waitFor({ timeout: t(5000) })
+  check((await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-find-input', `${label}: Find opens with focus in its field`)
+  await find.fill('plan')
+  check(await until(async () => /^1 of \d+/.test(clean(await viewer.locator('[data-testid=output-find-count]').innerText())), 3000), `${label}: Find counts the matches`, clean(await viewer.locator('[data-testid=output-find-count]').innerText()))
+  await find.press('Escape')
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-find-open', 3000) && (await page.locator('[data-testid=output-detail][data-id]').count()) === 1, `${label}: Esc closes Find and returns to its button (focus stays in the viewer)`)
+  const before = await viewer.locator('.output-pv-stage').evaluate((el) => getComputedStyle(el).getPropertyValue('--read-scale').trim() || '1')
+  await bar.locator('[data-testid=output-text-larger]').click()
+  const after = await viewer.locator('.output-pv-stage').evaluate((el) => getComputedStyle(el).getPropertyValue('--read-scale').trim())
+  check(Number(after) > Number(before), `${label}: A+ makes the reading text larger (${before} -> ${after})`)
+  await bar.locator('[data-testid=output-text-smaller]').click()
+  // The image bar: backdrop and the size line ("8 × 8 · 70 bytes").
+  await page.locator(`[data-testid=output-row][data-kind=image]`).click()
+  await viewer.locator('img[data-testid=output-image]').waitFor({ timeout: t(8000) })
+  check(await until(async () => /^\d+ × \d+ · /.test(clean(await viewer.locator('[data-testid=output-image-size]').innerText())), 4000), `${label}: the image bar shows its pixel size and weight`, clean(await viewer.locator('[data-testid=output-image-size]').innerText().catch(() => '')))
+  await viewer.locator('[data-testid=output-backdrop] label', { hasText: 'Light' }).click()
+  check((await viewer.locator('[data-testid=output-image-viewer]').getAttribute('data-backdrop')) === 'light', `${label}: the backdrop switch sets Light`)
+  await viewer.locator('[data-testid=output-backdrop] label', { hasText: 'Checker' }).click()
+  // The list row learned its one fact from the loaded previews (lines for Markdown, pixels for the image).
+  const facts = await page.locator('[data-testid=output-row]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-kind')}:${e.querySelector('[data-testid=output-row-meta]')?.textContent ?? ''}`))
+  check(facts.some((f) => /^markdown:.* · \d+ lines$/.test(f)) && facts.some((f) => /^image:.* · \d+ × \d+$/.test(f)), `${label}: rows show the fact their loaded preview gave`, facts.join(' | '))
+  await noScroll(`${label}: Files viewer`)
 }
 
 async function filterChecks(label) {
   const rows = page.locator('[data-testid=output-row]')
-  await page.locator('[data-testid=outputs-kind-all]').waitFor()
-  check((await page.locator('[data-testid=outputs-kind]').count()) === 5, `${label}: five kind chips with counts`)
-  const chipTexts = await page.locator('[data-testid=outputs-kind]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-kind')}:${(e.textContent ?? '').replace(/\s*\d+$/, '').trim()}:${e.getAttribute('title')}`))
-  check(chipTexts.includes('docx:Word:Word document') && chipTexts.includes('xlsx:Excel:Excel workbook'), `${label}: the kind chips say Word and Excel with the full label as title`, chipTexts.join(' | '))
-  // V3: the chips are one Tab stop with arrow keys.
-  const kindsBar = page.locator('[data-testid=outputs-kinds]')
-  const stops = await kindsBar.evaluate((el) => ({ role: el.getAttribute('role'), tab0: el.querySelectorAll('button[tabindex="0"]').length, all: el.querySelectorAll('button').length }))
-  check(stops.role === 'toolbar' && stops.tab0 === 1 && stops.all === 6, `${label}: the kind chips are one toolbar with one Tab stop`, JSON.stringify(stops))
-  await page.locator('[data-testid=outputs-kind-all]').focus()
-  await page.keyboard.press('ArrowRight')
-  const focusedKind = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
-  check(focusedKind === 'outputs-kind', `${label}: ArrowRight moves to the next chip`, String(focusedKind))
-  await page.keyboard.press('Space')
-  check(await until(async () => (await rows.count()) === 1), `${label}: Space toggles the focused chip`)
-  await page.keyboard.press('Home')
-  await page.keyboard.press('Enter')
-  check(await until(async () => (await rows.count()) === 5), `${label}: Home and Enter reset to All kinds`)
-  await page.locator('[data-testid=outputs-kind][data-kind=docx]').click()
-  check((await rows.count()) === 1 && (await page.locator('[data-testid=outputs-kind][data-kind=docx]').getAttribute('aria-pressed')) === 'true', `${label}: a kind chip filters`)
-  check(/1 of 5 files/.test(clean(await page.locator('[data-testid=outputs-count]').innerText())), `${label}: the count line follows the filter`)
-  await page.locator('[data-testid=outputs-kind][data-kind=image]').click()
-  check((await rows.count()) === 2, `${label}: kinds are OR`)
-  await page.locator('[data-testid=outputs-kind-all]').click()
-  check((await rows.count()) === 5, `${label}: All kinds resets`)
+  // pages/Files.md section 3: one Kind select replaces the kind chips ('All kinds', then 'Word · 1' style options).
+  const kind = page.locator('[data-testid=outputs-kind-filter]')
+  await kind.waitFor()
+  const kindOpts = await kind.locator('option').evaluateAll((els) => els.map((e) => `${e.value}:${e.textContent}`))
+  check(kindOpts.length === 6 && kindOpts[0] === ':All kinds' && kindOpts.includes('docx:Word · 1') && kindOpts.includes('xlsx:Excel · 1'), `${label}: the Kind select offers All kinds and each kind with its count`, kindOpts.join(' | '))
+  check((await kind.getAttribute('aria-label')) === 'Kind', `${label}: the Kind select is named`)
+  await kind.selectOption('docx')
+  check(await until(async () => (await rows.count()) === 1), `${label}: a kind filters the list`)
+  check(/^1 of 5 files/.test(clean(await page.locator('[data-testid=outputs-count]').innerText())), `${label}: the context sentence follows the filter`, clean(await page.locator('[data-testid=outputs-count]').innerText()))
+  await kind.selectOption('')
+  check(await until(async () => (await rows.count()) === 5), `${label}: All kinds resets`)
   const search = page.locator('[data-testid=outputs-search]')
   await search.fill('budget')
   check(await until(async () => (await rows.count()) === 1), `${label}: search narrows to the Budget row`)
@@ -626,20 +592,23 @@ async function filterChecks(label) {
   await search.press('Escape')
   check((await search.inputValue()) === '' && (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'outputs-search', `${label}: Esc clears the search and keeps focus in it`)
   await until(async () => (await rows.count()) === 5)
-  const opts = await page.locator('[data-testid=outputs-run-filter] select option').allInnerTexts()
+  const opts = await page.locator('select[data-testid=outputs-run-filter] option').allInnerTexts()
   check(opts.length === 2 && /^All runs/.test(opts[0]) && /^R1 · /.test(opts[1]), `${label}: the run filter offers All runs and the run`, opts.join(' | '))
-  await page.locator('[data-testid=outputs-run-filter] select').selectOption({ index: 1 })
+  await page.locator('select[data-testid=outputs-run-filter]').selectOption({ index: 1 })
   check((await rows.count()) === 5, `${label}: filtering by the run keeps its five outputs`)
-  await page.locator('[data-testid=outputs-run-filter] select').selectOption({ index: 0 })
+  await page.locator('select[data-testid=outputs-run-filter]').selectOption({ index: 0 })
 }
 
 async function keyboardChecks(label) {
   const active = () => page.evaluate(() => ({ id: document.activeElement?.id ?? '', tid: document.activeElement?.getAttribute('data-testid') ?? '', row: document.activeElement?.getAttribute('data-id') ?? '' }))
-  // The view switch and Select sit between the filters and the list: Tab from Select lands on a row (one stop).
+  // The context row (filters, Select), then the list card's Sort select, then the list: Tab from Select reaches Sort, and
+  // Tab from Sort lands on a row (the list is one stop).
   await page.locator('[data-testid=outputs-select-toggle]').focus()
   await page.keyboard.press('Tab')
+  check(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=outputs-sort]')), `${label}: Tab from Select lands on the list card's Sort`)
+  await page.keyboard.press('Tab')
   const landed = await active()
-  check(landed.tid === 'output-row', `${label}: Tab from the toolbar lands on a row (one stop)`, JSON.stringify(landed))
+  check(landed.tid === 'output-row', `${label}: Tab from Sort lands on a row (one stop)`, JSON.stringify(landed))
   // The roving stop is the last row used (the filters above visited others): start from the top.
   await page.keyboard.press('Home')
   await until(async () => (await page.locator('[data-testid=output-row]').first().getAttribute('data-id')) === (await active()).row, 3000)
@@ -690,9 +659,11 @@ async function actionChecks(label) {
   await more.first().click()
   const actions = page.locator('[data-testid=output-actions]')
   await actions.waitFor({ state: 'visible', timeout: t(5000) })
-  const ids = ['output-open', 'output-reveal', 'output-save-as', 'output-copy-path', 'output-rename', 'output-forget', 'output-delete']
+  // Open is a header button on the Files page (pages/Files.md section 5), so More holds the rest.
+  const ids = ['output-reveal', 'output-save-as', 'output-copy-path', 'output-rename', 'output-forget', 'output-delete']
   const have = await Promise.all(ids.map(async (id) => (await actions.locator(`[data-testid=${id}]`).count()) > 0))
-  check(have.every(Boolean), `${label}: a produced output's actions are Open, Show in folder, Save as, Copy path, Remove and Delete`, ids.filter((_, i) => !have[i]).join(','))
+  const openInHead = (await page.locator('[data-testid=outputs-detail] [data-testid=output-detail-toolbar] [data-testid=output-detail-open]').count()) === 1
+  check(have.every(Boolean) && openInHead, `${label}: a produced output offers Open in the header and Show in folder, Save as, Copy path, Remove and Delete in More`, ids.filter((_, i) => !have[i]).join(','))
   await page.keyboard.press('Escape')
   await actions.waitFor({ state: 'hidden', timeout: t(5000) }).catch(() => {})
   // The registered PNG: no Delete.
@@ -1040,8 +1011,8 @@ async function gridChecks(label) {
   check(g.template >= 2, `${label}: the grid has at least two columns`, String(g.template))
   const sizes = await cards.first().locator('.output-card-thumb').evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }))
   check(Math.abs(sizes.w / sizes.h - 1.6) < 0.1, `${label}: card thumbnails are 16:10`, JSON.stringify(sizes))
-  const meta = clean(await cards.first().locator('.output-card-meta').innerText())
-  check(/^(v\d+ · )?(Word|Excel|Deck|Diagram|Markdown|Image|Text|CSV|JSON|SVG|PDF|File)$/.test(meta), `${label}: card meta reads "v2 · Excel" style`, meta)
+  const meta = clean(await cards.first().locator('.ui-row-meta').innerText())
+  check(/^[A-Z][A-Za-z ]+ · v\d+ · .+$/.test(meta), `${label}: tile meta reads "kind · version · fact" like a row`, meta)
   // Thumbnails arrive lazily: the image output's card draws an <img>, an alt-less decoration.
   const imageCard = page.locator('[data-testid=output-card][data-kind=image]')
   const imgOk = await until(async () => (await imageCard.locator('img.output-thumb-img').count()) === 1, 8000)
@@ -1145,10 +1116,8 @@ async function secondRunChecks(label) {
     await page.locator(`[data-testid=output-row][data-id="${other.id}"]`).click()
     await until(async () => (await page.locator('[data-testid=output-detail]').first().getAttribute('data-id')) === other.id, 3000)
   } else {
-    // Project plan is the only output left, so it stays selected: fold the pane so its detail is not on screen.
-    const hide = page.locator('[data-testid=outputs-detail]').getByRole('button', { name: /^Hide file preview/ })
-    if (await hide.count()) await hide.click()
-    await until(async () => (await page.locator('[data-testid=outputs-detail]').getAttribute('data-collapsed')) === 'true', 3000)
+    // Project plan is the only output left, so it stays shown (the Files viewer never folds): its "New" badge is not checked.
+    console.log('NOTE second run: Project plan is the only output left and stays shown')
   }
   const orderBefore = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-id')))
   await page.evaluate(({ id, prompt }) => window.orgai.runs.start({ projectId: id, prompt }), { id: project.id, prompt: USE_SCRIPT ? 'Produce the deliverables' : 'Produce the deliverables [mock:outputs]' })
@@ -1156,15 +1125,18 @@ async function secondRunChecks(label) {
   check(bumped, `${label}: the second run made version 2 of Project plan`)
   if (!bumped) return
   const row = page.locator(`[data-testid=output-row][data-id="${plan.id}"]`)
-  check(
-    await until(async () => (await row.locator('[data-testid=output-new-version]').count()) === 1, 8000),
-    `${label}: the row shows a "New" badge`,
-    JSON.stringify({ shown: await page.locator('[data-testid=output-detail]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id'))), plan: plan.id, other: other?.id })
-  )
+  // A shown file counts as seen, so the badge can only be checked while another file is shown.
+  if (other)
+    check(
+      await until(async () => (await row.locator('[data-testid=output-new-version]').count()) === 1, 8000),
+      `${label}: the row shows a "New" badge`,
+      JSON.stringify({ shown: await page.locator('[data-testid=output-detail]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id'))), plan: plan.id, other: other?.id })
+    )
+  else console.log(`SKIP ${label}: the "New" badge (Project plan is the only file, so it is shown and seen)`)
   const orderAfter = await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-id')))
   const kept = orderAfter.filter((id) => orderBefore.includes(id))
   check(kept.join() === orderBefore.filter((id) => orderAfter.includes(id)).join(), `${label}: the updated row did not move`, `${orderBefore.join()} -> ${orderAfter.join()}`)
-  check(/v2/.test(clean(await row.locator('.outputs-row-meta').innerText())), `${label}: the meta line says v2`, clean(await row.locator('.outputs-row-meta').innerText()))
+  check(/v2/.test(clean(await row.locator('[data-testid=output-row-meta]').innerText())), `${label}: the meta line says v2`, clean(await row.locator('[data-testid=output-row-meta]').innerText()))
   const said = await until(async () => (await page.evaluate(() => window.__statusLog)).some((t) => /Updated Project plan to version 2/.test(t)), 12_000)
   check(said, `${label}: the status says "Updated Project plan to version 2"`, JSON.stringify(await page.evaluate(() => window.__statusLog)))
   // Opening it shows it (marks it seen) and the badge goes.
@@ -1201,8 +1173,8 @@ async function secondRunChecks(label) {
 try {
   project = await createProject(page, { mode: 'existing', path: repo, name: NAME })
   check(!!project, 'project created on the mock adapter')
-  // The grid is the default view for a project with no stored choice; this script's checks are written for the list, so the
-  // choice is stored explicitly (the same key the view itself keeps) before the Files tab first opens.
+  // The list is the default view for a project with no stored choice (pages/Files.md); the choice is still stored explicitly
+  // (the same key the view itself keeps) so a later default change cannot move these checks.
   await page.evaluate((id) => localStorage.setItem(`orgai.outputsView.${id}`, 'list'), project.id)
   thumbProbe = await installThumbProbe()
   if (!thumbProbe) console.log('SKIP thumbnail concurrency: window.orgai.outputs.thumb cannot be wrapped from the page')
