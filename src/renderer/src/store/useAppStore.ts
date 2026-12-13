@@ -384,6 +384,8 @@ interface AppState {
   openSchedules(opts?: { scheduleId?: string }): void
   /** Bumped by openNewProject(); the Dashboard opens its New project form when it changes. */
   newProjectRequest: number
+  /** The kind openNewProject(kind) asked for (the sidebar's + per group), taken once by the New project form; null for none. */
+  newProjectKind: ProjectKind | null
   saveStatus: SaveStatus
   selectedRoleId: string | null
   runs: Record<string, RunState>
@@ -690,9 +692,14 @@ export async function openNewChat(): Promise<void> {
   await useAppStore.getState().openAssistant('quick', { fresh: true })
 }
 
-/** Show the Dashboard and open its New project form. */
-export function openNewProject(): void {
-  useAppStore.setState((s) => ({ view: 'projects', newProjectRequest: s.newProjectRequest + 1 }))
+/**
+ * Show the Dashboard and open its New project form, on `kind` when one is given ("New engagement" opens it on Engagement).
+ * Anything but 'code' or 'engagement' (no argument, or a click event when passed straight as an onClick) asks for no kind:
+ * the form then opens on the last kind used.
+ */
+export function openNewProject(kind?: unknown): void {
+  const newProjectKind: ProjectKind | null = kind === 'code' || kind === 'engagement' ? kind : null
+  useAppStore.setState((s) => ({ view: 'projects', newProjectRequest: s.newProjectRequest + 1, newProjectKind }))
 }
 
 export const selectedProject =(s: AppState): Project | undefined =>
@@ -1092,6 +1099,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   usageReturn: null,
   schedulesFocus: null,
   newProjectRequest: 0,
+  newProjectKind: null,
   saveStatus: { state: 'idle' },
   selectedRoleId: null,
   runs: {},

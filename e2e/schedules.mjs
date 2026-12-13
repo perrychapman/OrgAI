@@ -482,6 +482,9 @@ try {
       if (await NRT('run-permission-confirm').isVisible().catch(() => false)) await NRT('run-permission-confirm').click()
     }
     await chooseMode('plan')
+    // P11: the Spending limit is a selector; "Custom" opens the amount field.
+    await NRT('new-run-limit-change').click()
+    await page.locator('[data-testid=new-run-limit-picker] [role=option][data-value="custom"]').click()
     await NRT('new-run-limit').fill('0.75')
     await NRT('new-run-schedule').click()
     await NRT('schedule-editor').waitFor({ timeout: t(10_000) })

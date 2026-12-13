@@ -119,7 +119,7 @@ export const RULES = [
 
   { match: [`${C}dashboard/SecretNotices.tsx`], scripts: ['secrets-notices'], why: 'secure storage notices' },
   { match: [`${C}dashboard/RepoStartPanel.tsx`, `${L}repoStart.ts`, `${L}repoCloneSession.ts`], scripts: ['clone-start'], why: 'From GitHub start' },
-  { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
+  { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`, `${S}new-project.css`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
   { match: [`${C}Sidebar.tsx`, `${L}sidebarOrder*.ts`, `${L}sidebarDrag*.ts`, `${L}clientGroups*.ts`], scripts: ['sidebar-order', 'engagement', 'context-menus', 'runs', 'assistants'], why: 'sidebar (F6): project groups, drag and keyboard reorder, client groups, session rows, project and run menus' },
   { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
   { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
@@ -148,7 +148,8 @@ export const RULES = [
   { match: [`${C}proposals/ProposalNextNote.tsx`], scripts: ['proposals', 'runs', 'self-help'], why: 'proposal next-step note above the run body' },
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
   { match: [`${C}history/**`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (ui-overhaul)' },
-  { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs'], why: 'New run page (ui-overhaul)' },
+  { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run-page.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs', 'schedules'], why: 'New run page (app redesign P11): banner, line under the box, Save as a schedule' },
+  { match: [`${S}new-run.css`], scripts: ['assistants', 'self-help'], why: 'the assistants\' start pages (what is left of the old New run stylesheet until P4 removes its imports)' },
   // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
   // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
   { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },

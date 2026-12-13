@@ -530,7 +530,7 @@ export async function openProjectForm(page) {
   // First launch: "Start a project" is checked by default.
   const choice = page.locator('[data-testid=dash-start-choice]').getByRole('radio', { name: 'Start a project' })
   if (!(await choice.isChecked())) await choice.check({ force: true })
-  const form = page.locator('[data-testid=dashboard] form.project-form')
+  const form = page.locator('[data-testid=dashboard] [data-testid=new-project-form]')
   await form.waitFor({ state: 'visible', timeout: t(10_000) })
   return form
 }

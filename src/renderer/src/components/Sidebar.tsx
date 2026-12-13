@@ -617,10 +617,10 @@ export default function Sidebar({
     </div>
   )
 
-  const emptyLine = (text: string, action: string, testId: string): ReactElement => (
+  const emptyLine = (text: string, action: string, testId: string, kind: 'code' | 'engagement'): ReactElement => (
     <div className="ui-nav-empty">
       <p className="ui-nav-empty-text">{text}</p>
-      <Button variant="link" size="sm" testId={testId} onClick={() => openNewProject()}>
+      <Button variant="link" size="sm" testId={testId} onClick={() => openNewProject(kind)}>
         {action}
       </Button>
     </div>
@@ -823,7 +823,7 @@ export default function Sidebar({
                     testId="nav-new-project-code"
                     onClick={() => {
                       close()
-                      openNewProject()
+                      openNewProject('code')
                     }}
                   >
                     New code project
@@ -835,7 +835,7 @@ export default function Sidebar({
                     testId="nav-new-project-engagement"
                     onClick={() => {
                       close()
-                      openNewProject()
+                      openNewProject('engagement')
                     }}
                   >
                     New engagement
@@ -851,21 +851,21 @@ export default function Sidebar({
               <span className="ui-nav-label-text" data-testid="nav-client-code-label">
                 {CODE_GROUP_NAME}
               </span>
-              <IconButton icon={Plus} label="New code project" size="sm" testId="nav-new-project" onClick={() => openNewProject()} />
+              <IconButton icon={Plus} label="New code project" size="sm" testId="nav-new-project" onClick={() => openNewProject('code')} />
             </div>
           )}
-          {hasCode ? rowList('code', grouping.code) : !rail && emptyLine('No code projects yet.', 'New code project', 'nav-empty-new-project')}
+          {hasCode ? rowList('code', grouping.code) : !rail && emptyLine('No code projects yet.', 'New code project', 'nav-empty-new-project', 'code')}
         </nav>}
         {rail && hasCode && hasEngagements && <hr className="ui-nav-divider" aria-hidden="true" />}
         {(!rail || hasEngagements) && <nav className="ui-nav" aria-label={ENGAGEMENT_GROUP_NAME} data-testid="nav-group-engagement">
           {!rail && (
             <div className="ui-nav-label" title={ENGAGEMENT_HINT}>
               <span className="ui-nav-label-text">{ENGAGEMENT_GROUP_NAME}</span>
-              <IconButton icon={Plus} label="New engagement" size="sm" testId="nav-new-engagement" onClick={() => openNewProject()} />
+              <IconButton icon={Plus} label="New engagement" size="sm" testId="nav-new-engagement" onClick={() => openNewProject('engagement')} />
             </div>
           )}
           {!hasEngagements ? (
-            !rail && emptyLine('No engagements yet.', 'New engagement', 'nav-empty-new-engagement')
+            !rail && emptyLine('No engagements yet.', 'New engagement', 'nav-empty-new-engagement', 'engagement')
           ) : !grouping.engagement.showClients ? (
             rowList('engagement', grouping.engagement.items)
           ) : (
