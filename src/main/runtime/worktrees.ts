@@ -10,6 +10,7 @@ import { gitExecutable, neutralCwd, system32Path } from '../host/systemBinaries'
 import { trackChildProcess } from '../host/shutdown'
 import { REPORT_BRANCH_PREFIX } from './branchNames'
 import { recordOrgAiMove, type HeadState } from './orgaiMoves'
+import { parseNumstatZ, statFieldsOf, type ChangedFileStatFields } from './numstat'
 import type { MergeDecision, PendingWorktree, WorktreeDiff, WorktreeInfo } from '@shared/types'
 
 /**
@@ -57,6 +58,12 @@ const ADD_PATHSPEC = ['--', '.', ...NEVER_COMMIT.flatMap((d) => [`:(exclude)${d}
 
 export function isGitRepo(root: string): boolean {
   return existsSync(join(root, '.git'))
+}
+
+/** `info` with exactly these stat fields: earlier ones are dropped so a stale list never survives. */
+function withStatFields(info: WorktreeInfo, fields: ChangedFileStatFields): WorktreeInfo {
+  const { changedFileStats: _s, changedFileStatsOmitted: _o, ...rest } = info
+  return { ...rest, ...fields }
 }
 
 function git(root: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
@@ -1292,7 +1299,7 @@ export async function integrateWorktree(
   info: WorktreeInfo,
   commitMessage: string,
   /** Optional gate before merging (review-before-merge). Not called when there is nothing to merge. */
-  review?: (changedFiles: string[], tip: string) => Promise<GateDecision>,
+  review?: (changedFiles: string[], tip: string, stats?: ChangedFileStatFields) => Promise<GateDecision>,
   opts: IntegrateOptions = {}
 ): Promise<IntegrateResult> {
   const wt = info.path
@@ -1300,7 +1307,7 @@ export async function integrateWorktree(
   // The target's lock is held for the git work but not while the user reviews the merge, which can take as
   // long as the user likes; another run's merge into the same checkout then waits only for git.
   // `tip` is the branch's commit recorded before the gate (review card, test command) runs; that commit is what merges.
-  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
+  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; statFields: ChangedFileStatFields; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
     if (!existsSync(wt)) {
       return { info: { ...info, status: 'removed' }, message: 'Worktree was already removed; nothing to integrate.' }
     }
@@ -1331,31 +1338,38 @@ export async function integrateWorktree(
         // Fixed text for the orchestrator: the removal's own sentence can carry a lock's reason.
         if (e instanceof WorktreeRemovalError) {
           return {
-            info: { ...info, status: 'empty', changedFiles: [] },
+            info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] },
             message: `The report made no changes. Its copy at ${wt} could not be removed (${REMOVE_FAILURE_SENTENCES[e.failure ?? 'git-refused']}), so branch ${info.branch} was kept; OrgAI removes it once it is idle and its run has ended.`
           }
         }
         throw e
       }
-      return { info: { ...info, status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
+      return { info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
     }
 
-    const changed = await git(root, ['diff', '--name-only', `${head.out}...${info.branch}`])
-    const changedFiles = changed.ok ? changed.out.split(/\r?\n/).filter(Boolean) : []
+    // One call gives the names (a rename lists its new path, as --name-only does) and the per-file counts.
+    const changed = await git(root, ['diff', '--numstat', '-z', `${head.out}...${info.branch}`])
+    const parsed = changed.ok ? parseNumstatZ(changed.out) : { changedFiles: [], stats: [], omitted: 0 }
+    const changedFiles = parsed.changedFiles
+    const statFields = statFieldsOf(parsed)
     const tip = await branchTip(root, info.branch)
     if (!tip) return { info: { ...info, status: 'conflict' }, message: `Could not read branch ${info.branch}; it is kept at ${wt}.` }
     // Without a review gate the merge follows under the same lock.
-    return review ? { changedFiles, tip, carried } : { changedFiles, tip, carried, merged: await mergeInto(root, info, commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
+    return review
+      ? { changedFiles, statFields, tip, carried }
+      : { changedFiles, statFields, tip, carried, merged: await mergeInto(root, withStatFields(info, statFields), commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
   })
   if ('info' in prepared) return prepared
   if (prepared.merged) return prepared.merged
   const { changedFiles } = prepared
+  // From here every result carries the stats beside changedFiles.
+  info = withStatFields(info, prepared.statFields)
   let approvedTip = prepared.tip
   let carried: readonly string[] = prepared.carried
   let verifyRoot: (() => Promise<string | undefined>) | undefined
 
   if (review) {
-    const decision = await review(changedFiles, prepared.tip)
+    const decision = await review(changedFiles, prepared.tip, prepared.statFields)
     if (decision.behavior === 'merge' && decision.sha) approvedTip = decision.sha
     if (decision.behavior === 'merge') {
       verifyRoot = decision.verify

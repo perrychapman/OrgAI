@@ -246,6 +246,17 @@ describe('integrateWorktree', () => {
     expect(readFileSync(join(root, 'src/feature.js'), 'utf8')).toContain('f = true')
   })
 
+  it('carries per-file added/removed counts beside changedFiles', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('stats1')
+    put(wt.path, 'src/feature.js', 'a\nb\nc\n')
+    const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'Implementer: stats')
+    expect(res.info.status).toBe('merged')
+    expect(res.info.changedFiles).toEqual(['src/feature.js'])
+    expect(res.info.changedFileStats).toEqual([{ path: 'src/feature.js', added: 3, removed: 0 }])
+    expect(res.info.changedFileStatsOmitted).toBeUndefined()
+  })
+
   it('keeps the branch and aborts the merge on a conflict', async () => {
     await prepareRepo(root)
     const wt = addWorktree('conf1')
