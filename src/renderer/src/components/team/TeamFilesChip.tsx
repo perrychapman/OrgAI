@@ -125,15 +125,15 @@ export default function TeamFilesChip({ status, busy, message, chipRef, compact,
   }
 
   return (
-    <span className="team-files-chip-wrap" ref={wrapRef} data-testid="team-files-line" data-state={status.state} data-tone={chip.tone}>
+    <span className="team-files-pick-wrap" ref={wrapRef} data-testid="team-files-line" data-state={status.state} data-tone={chip.tone}>
       <Popover
         trigger={
           <>
             <Icon icon={ICONS[chip.icon]} size="sm" />
-            {!compact && <span className="team-files-chip-text">{chip.text}</span>}
+            {!compact && <span className="team-files-pick-text">{chip.text}</span>}
           </>
         }
-        triggerClassName={chipClass('neutral', false, 'chip-btn team-ctx-chip team-files-chip')}
+        triggerClassName={chipClass('neutral', false, 'chip-btn team-ctx-pick team-files-pick')}
         triggerLabel={compact ? chip.text : undefined}
         triggerTitle={compact ? chip.text : undefined}
         triggerTestId="team-files-chip"

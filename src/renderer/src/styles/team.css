@@ -25,10 +25,10 @@
   color: var(--text-tertiary);
   font-size: var(--text-caption);
 }
-.team-ctx-chip {
+.team-ctx-pick {
   gap: 6px;
 }
-.team-ctx-chip svg {
+.team-ctx-pick svg {
   flex: none;
 }
 /* The theme mark in the Theme chip: the chart's own look. */
@@ -511,17 +511,17 @@
 }
 
 /* ---------- Team files: the chip in the context row, its pop-over, the approval card above the bar ---------- */
-.team-files-chip-wrap {
+.team-files-pick-wrap {
   display: inline-flex;
   min-width: 0;
 }
-.team-files-chip-wrap .popover-wrap {
+.team-files-pick-wrap .popover-wrap {
   min-width: 0;
 }
-.team-files-chip {
+.team-files-pick {
   max-width: 100%;
 }
-.team-files-chip-text {
+.team-files-pick-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -529,19 +529,19 @@
 }
 /* Only a decision (accent), a problem (danger) or something not committed or removed (warning edge) takes colour, so an
    untouched project never shouts; the words always say the state. */
-.team-files-chip-wrap[data-tone='neutral'] .team-files-chip {
+.team-files-pick-wrap[data-tone='neutral'] .team-files-pick {
   color: var(--text-primary);
 }
-.team-files-chip-wrap[data-tone='accent'] .team-files-chip {
+.team-files-pick-wrap[data-tone='accent'] .team-files-pick {
   color: var(--accent-text);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
-.team-files-chip-wrap[data-tone='attention'] .team-files-chip {
+.team-files-pick-wrap[data-tone='attention'] .team-files-pick {
   color: var(--warning-text);
   border-color: var(--warning-border);
 }
-.team-files-chip-wrap[data-tone='danger'] .team-files-chip {
+.team-files-pick-wrap[data-tone='danger'] .team-files-pick {
   color: var(--danger-text);
   border-color: var(--danger-text);
 }
@@ -1216,7 +1216,7 @@
   gap: 8px;
   margin-top: 4px;
 }
-.role-det-chip {
+.role-det-tag {
   font-weight: var(--weight-regular);
 }
 /* Access tab: the summary tile (.og-rsum). */
@@ -1510,30 +1510,11 @@
 .catalog-used-by-label {
   color: var(--text-secondary);
 }
-.catalog-chip {
-  display: inline-flex;
-  align-items: center;
+/* A role name in "Used by" is a Chip button; a long name ends in an ellipsis (its full name is the title). */
+.catalog-role {
   max-width: 100%;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: none;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--text-caption);
-  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.catalog-chip:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-.catalog-chip:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 .mcp-row.is-flash,
 .cs-row.is-flash {

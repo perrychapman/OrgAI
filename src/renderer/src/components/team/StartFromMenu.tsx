@@ -63,7 +63,7 @@ export default function StartFromMenu(props: StartFromMenuProps): ReactElement {
       role="menu"
       placement="bottom-start"
       className="start-from-popover"
-      triggerClassName={chipClass('neutral', false, `chip-btn team-ctx-chip start-from-trigger${compact ? ' is-compact' : ''}`)}
+      triggerClassName={chipClass('neutral', false, `chip-btn team-ctx-pick start-from-trigger${compact ? ' is-compact' : ''}`)}
       triggerTestId="team-start-from"
       testId="team-start-from-menu"
       triggerLabel={label}

@@ -143,7 +143,7 @@ export default function RoleDelegation({
               <summary>
                 Roles on other branches ({view.otherCount})
                 {view.otherTicked > 0 && (
-                  <span className="role-det-chip" data-testid="role-delegate-other-chip">
+                  <span className="role-det-tag" data-testid="role-delegate-other-chip">
                     <Chip as="span">{view.otherTicked} on other branches</Chip>
                   </span>
                 )}

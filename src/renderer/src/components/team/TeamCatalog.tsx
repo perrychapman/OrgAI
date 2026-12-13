@@ -11,7 +11,7 @@ import SkillsSection from '../skills/SkillsSection'
  */
 export default function TeamCatalog({ project, onSelectRole }: { project: Project; onSelectRole?: (roleId: string) => void }): ReactElement {
   return (
-    <div className="side-body stack-3 team-catalog" data-testid="team-catalog">
+    <div className="team-catalog" data-testid="team-catalog">
       <p className="hint">What the whole team can use. Open a role to choose.</p>
       <SkillsSection project={project} onSelectRole={onSelectRole} />
       <McpSection project={project} onSelectRole={onSelectRole} />

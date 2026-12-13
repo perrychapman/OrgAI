@@ -18,7 +18,7 @@ import type { TeamLayoutDirection } from '../../lib/teamPrefs'
 export const HEADER_COMPACT_BELOW = 1000
 
 /** The chip-with-caret look of Theme, Layout and Start from (`.og-chip` with a caret in the board). */
-export const CTX_CHIP = chipClass('neutral', false, 'chip-btn team-ctx-chip')
+export const CTX_CHIP = chipClass('neutral', false, 'chip-btn team-ctx-pick')
 
 const LAYOUT_CHOICES: { id: TeamLayoutDirection; label: string; testId: string }[] = [
   { id: 'top-down', label: 'Top to bottom', testId: 'team-layout-top-down' },

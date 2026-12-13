@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import type { Role } from '@shared/types'
 import { Badge } from '../ui/Badge'
+import { chipClass } from '../ui/Chip'
 
 /**
  * "Used by" for a Catalog row: one chip per role that may use the item. A chip is a button that selects that role on
@@ -20,10 +21,11 @@ export function UsedBy({ roles, all, onSelectRole }: { roles: Role[]; all?: bool
             <button
               key={r.id}
               type="button"
-              className="catalog-chip"
+              className={chipClass('neutral', false, 'chip-btn catalog-role')}
               data-testid="catalog-used-by-role"
               data-role-id={r.id}
               aria-label={`Show role ${r.name}`}
+              title={r.name}
               onClick={() => onSelectRole(r.id)}
             >
               {r.name}
