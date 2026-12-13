@@ -99,6 +99,23 @@ export function possibleRows(links: readonly KnowledgeInferredLink[], thisId: st
   return out.sort((a, b) => b.link.strength - a.link.strength || b.link.count - a.link.count || a.other.name.localeCompare(b.other.name) || a.link.id.localeCompare(b.link.id))
 }
 
+/**
+ * Inferred links per item: the same rows possibleRows draws for an item (both ends live, not already a recorded edge),
+ * counted for every item at once. The list's rows say "1 recorded · 1 inferred" with it (walk 5 M6), so a row's
+ * number and the details card's "Linked to" list (recorded plus inferred) can be told apart. Items with none are absent.
+ */
+export function inferredCounts(links: readonly KnowledgeInferredLink[], nodes: readonly KnowledgeNode[], edges: readonly Pick<KnowledgeEdge, 'from' | 'to'>[]): Map<string, number> {
+  const live = new Set(nodes.filter((n) => !n.retired).map((n) => n.id))
+  const linked = new Set(edges.map((e) => pairKey(e.from, e.to)))
+  const out = new Map<string, number>()
+  for (const l of links) {
+    if (l.from === l.to || !live.has(l.from) || !live.has(l.to) || linked.has(pairKey(l.from, l.to))) continue
+    out.set(l.from, (out.get(l.from) ?? 0) + 1)
+    out.set(l.to, (out.get(l.to) ?? 0) + 1)
+  }
+  return out
+}
+
 /** The word a row starts with: the suggestion as plain words, else blank. */
 export const initialWord = (link: Pick<KnowledgeInferredLink, 'suggestedRelation'>): string => (link.suggestedRelation ? keyWords(link.suggestedRelation) : '')
 

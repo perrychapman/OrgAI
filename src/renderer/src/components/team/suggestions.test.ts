@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CHECK_MODE, checkCall, checkedText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount } from './suggestions'
+import { DEFAULT_CHECK_MODE, checkButtonLabel, checkCall, checkedText, emptyCheckText, isRepeatActivation, modeNote, openSuggestion, openSuggestionCount, outsideNote } from './suggestions'
 import { clampDockWidth, DOCK_W } from './dockWidth'
 import { firstTime } from './teamFilesCues'
 import { stopRepeat } from './NoRepeat'
@@ -17,6 +17,30 @@ describe('Team assistant: which check spends', () => {
     expect(ai).toMatch(/Counts toward your usage/)
     expect(ai).not.toMatch(/\$|\d|free/i)
     expect(modeNote('quick')).toMatch(/Free/)
+  })
+  it('the press that spends says so: Run AI review for the AI check, Check again for the free one (walk 5 M3)', () => {
+    expect(checkButtonLabel('quick', false)).toBe('Check again')
+    expect(checkButtonLabel('ai', false)).toBe('Run AI review')
+    expect(checkButtonLabel('quick', true)).toBe('Checking…')
+    expect(checkButtonLabel('ai', true)).toBe('Checking…')
+    // The button is described by the note: for the AI review it names the model.
+    expect(modeNote('ai')).toMatch(/uses the model/)
+    expect(modeNote('quick')).not.toMatch(/model/)
+  })
+  it('the outside-sources note says it adds no cost, for either check, without a figure', () => {
+    expect(outsideNote('quick')).toMatch(/free/)
+    expect(outsideNote('ai')).toMatch(/no cost/)
+    expect(outsideNote('ai')).not.toMatch(/\$|\d/)
+  })
+  it('the empty quick result says what was checked, that nothing needs changing and what to do next (walk 5 M4)', () => {
+    const q = emptyCheckText('quick', 'the whole team')
+    expect(q.heading).toBe('Nothing needs changing for the whole team.')
+    expect(q.title).toMatch(/quick check matched your library to what each role does/)
+    expect(q.description).toMatch(/Close this window, or choose AI review/)
+    expect(q.canChooseAi).toBe(true)
+    const a = emptyCheckText('ai', 'Reviewer')
+    expect(a.description).toMatch(/press Run AI review/)
+    expect(a.canChooseAi).toBe(false)
   })
   it('a held Enter or Space never starts or cancels a check', () => {
     expect(isRepeatActivation({ key: 'Enter', repeat: true })).toBe(true)

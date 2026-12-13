@@ -206,9 +206,20 @@ export interface CostFigure {
   /** Accessible description of the basis. */
   basis: string
   known: boolean
+  /**
+   * True when the figure is not this schedule's own history but the project's per-run estimate (runInsights.estimate,
+   * the same one the draft card quotes) times this schedule's runs in the next 7 days. Only ever set with `known`.
+   */
+  estimated?: boolean
 }
 
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+/** A project's per-run estimate as the schedules page uses it: the median of its comparable finished runs. */
+export interface RunEstimateFigure {
+  median: number
+  sampleRuns: number
+}
+
+const isNum =(v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 /** One schedule's weekly figure; absent or null fields are unknown, never $0. */
 export function scheduleCostFigure(c: Partial<Pick<ScheduleCost, 'perRunUsd' | 'sampleRuns' | 'runsPerWeek' | 'weeklyUsd'>> | undefined): CostFigure {
@@ -223,17 +234,55 @@ export function scheduleCostFigure(c: Partial<Pick<ScheduleCost, 'perRunUsd' | '
   return { text: 'Weekly cost unknown', basis: 'Its timing cannot be counted into runs for the next 7 days.', known: false }
 }
 
-/** The weekly figure as a table cell: the amount alone, or "Unknown". */
-export function weeklyCell(f: CostFigure): string {
-  return f.known ? f.text.replace(/ a week$/, '') : f.text === 'Weekly cost…' ? '…' : 'Unknown'
+/**
+ * A schedule that has not run yet has no cost history of its own, so its weekly figure is unknown. The draft it was
+ * created from quoted a per-run estimate from the project's comparable runs (walk 5 M5); the created schedule shows that
+ * same estimate times its runs in the next 7 days, worded as an estimate, until it has a run of its own. The estimate is
+ * used only when the schedule has no per-run figure of its own, its timing counts into at least one run and the
+ * project has an estimate; otherwise the own figure (unknown) stays. Never $0.
+ */
+export function estimatedCostFigure(
+  own: CostFigure,
+  c: Partial<Pick<ScheduleCost, 'perRunUsd' | 'runsPerWeek'>> | undefined,
+  est: RunEstimateFigure | null | undefined
+): CostFigure {
+  if (own.known || !c || isNum(c.perRunUsd) || !est || !isNum(est.median) || !isNum(c.runsPerWeek) || c.runsPerWeek <= 0) return own
+  const n = est.sampleRuns
+  const runs = c.runsPerWeek
+  return {
+    text: `about ${costFrameText(est.median * runs)} a week`,
+    basis: `Estimated, not measured: ${costFrameText(est.median)} a run from ${n} similar finished ${n === 1 ? 'run' : 'runs'} of this project, times ${runs} ${runs === 1 ? 'run' : 'runs'} in the next 7 days. This schedule has not run yet; its own runs replace the estimate.`,
+    known: true,
+    estimated: true
+  }
 }
 
-/** The context sentence's total; says how many schedules it leaves out. */
-export function totalCostFigure(r: Partial<Pick<ScheduleCostReport, 'weeklyTotalUsd' | 'unknownCount'>> | undefined): CostFigure {
-  if (!r || !isNum(r.weeklyTotalUsd)) return { text: 'Weekly cost unknown', basis: 'No schedule has a cost basis yet.', known: false }
-  const k = isNum(r.unknownCount) ? r.unknownCount : 0
+/** The weekly figure as a table cell: the amount alone ("~" before an estimate; its words are in the title and for readers), or "Unknown". */
+export function weeklyCell(f: CostFigure): string {
+  return f.known ? f.text.replace(/ a week$/, '').replace(/^about /, '~') : f.text === 'Weekly cost…' ? '…' : 'Unknown'
+}
+
+/**
+ * The context sentence's total; says how many schedules it leaves out. `estimated` adds the schedules that are on and
+ * have no history of their own but an estimate (see estimatedCostFigure): their sum is part of the total, worded so.
+ */
+export function totalCostFigure(
+  r: Partial<Pick<ScheduleCostReport, 'weeklyTotalUsd' | 'unknownCount'>> | undefined,
+  estimated?: { usd: number; count: number }
+): CostFigure {
+  const own = r && isNum(r.weeklyTotalUsd) ? r.weeklyTotalUsd : null
+  const est = estimated && estimated.count > 0 && isNum(estimated.usd) ? estimated : null
+  if (own === null && !est) return { text: 'Weekly cost unknown', basis: 'No schedule has a cost basis yet.', known: false }
+  const k = Math.max(0, (r && isNum(r.unknownCount) ? r.unknownCount : 0) - (est?.count ?? 0))
   const u = k > 0 ? ` The total excludes ${k} ${k === 1 ? 'schedule' : 'schedules'} with no history.` : ''
-  return { text: `about ${costFrameText(r.weeklyTotalUsd)} a week${k > 0 ? ` (excl. ${k})` : ''}`, basis: `Sum of the schedules that are on, from their past runs.${u}`, known: true }
+  const e = est ? ` ${est.count} ${est.count === 1 ? 'schedule has' : 'schedules have'} not run yet: ${est.count === 1 ? 'its' : 'their'} figure is estimated from similar runs of the project.` : ''
+  const tags = [est ? 'estimated' : '', k > 0 ? `excl. ${k}` : ''].filter(Boolean)
+  return {
+    text: `about ${costFrameText((own ?? 0) + (est?.usd ?? 0))} a week${tags.length ? ` (${tags.join(', ')})` : ''}`,
+    basis: `${own !== null ? 'Sum of the schedules that are on, from their past runs.' : 'Estimated, not measured.'}${e}${u}`,
+    known: true,
+    ...(est ? { estimated: true } : {})
+  }
 }
 
 export type RunBarKind = 'finished' | 'error' | 'stopped' | 'needs-you' | 'running'

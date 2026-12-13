@@ -59,6 +59,13 @@
   gap: var(--space-1h);
   min-width: 0;
 }
+.knowledge-chips-label {
+  flex: none;
+  margin-right: var(--space-0h);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
 .knowledge-toggle .knowledge-kind-mark {
   margin-left: calc(-1 * var(--space-0h));
 }

@@ -10,6 +10,7 @@ import { filesSummary } from '../lib/outputViewTools'
 import { cardClass } from '../components/ui/Card'
 import { useAppStore, useProjectSummaries, useRunIndexes } from '../store/useAppStore'
 import { focusLaterUnlessMoved, mayRestoreFocus } from '../lib/laterFocus'
+import { revealDetailUnderList } from '../lib/revealDetail'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
 import { PageContext } from '../components/ui/PageContext'
@@ -190,6 +191,20 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       return visible(body) ? body : null
     })
   }, [])
+  /** Under 1100 px the viewer sits under the list: choosing a file brings the viewer's heading into view (M2). Focus is
+   * not touched here (Enter or a click already moves it to the heading; Space keeps it on the row). */
+  const revealViewer = useCallback((): void => {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          revealDetailUnderList(
+            document.querySelector('[data-testid=outputs-list-card]'),
+            document.getElementById(HEADING_ID) ?? document.querySelector('[data-testid=outputs-detail]')
+          )
+        )
+      )
+    )
+  }, [])
   const focusRow = useCallback((id: string | null): void => {
     const from = document.activeElement
     requestAnimationFrame(() => {
@@ -218,8 +233,9 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       leaveThen(id, () => {
         setSelectedId(id)
         setNotice('')
+        if (id) revealViewer()
       }),
-    [leaveThen]
+    [leaveThen, revealViewer]
   )
   const openItem = useCallback(
     (id: string): void =>
@@ -227,8 +243,9 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
         setSelectedId(id)
         setNotice('')
         focusHeading()
+        revealViewer()
       }),
-    [focusHeading, leaveThen]
+    [focusHeading, leaveThen, revealViewer]
   )
 
   // ---- list or grid (kept per project) ----

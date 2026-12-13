@@ -267,6 +267,31 @@ try {
   await page.keyboard.press('Enter')
   await sleep(300)
   check((await titleBtns.nth(1).getAttribute('aria-current')) === 'true' && (await page.locator('[data-testid=history-detail]').count()) === 1, 'Enter on a row title button selects that run (keyboard path)')
+  // Walk 5 M2: at 1024x640 the detail card is laid out under the list; a click on a row brings its heading into the
+  // window and leaves keyboard focus on the row's own button.
+  {
+    const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 640))
+    await page.waitForFunction(() => Math.abs(window.innerWidth - 1024) <= 1, null, { timeout: t(10_000) }).catch(() => {})
+    await sleep(600)
+    await page.evaluate(() => {
+      for (let p = document.querySelector('[data-testid=history-detail-title]')?.parentElement; p; p = p.parentElement) if (p.scrollTop > 0) p.scrollTop = 0
+    })
+    const beforeTop = await page.evaluate(() => Math.round(document.querySelector('[data-testid=history-detail-title]')?.getBoundingClientRect().top ?? -1))
+    await titleBtns.nth(0).click()
+    await sleep(600)
+    const hd = await page.evaluate(() => {
+      const h = document.querySelector('[data-testid=history-detail-title]')?.getBoundingClientRect()
+      return { top: Math.round(h?.top ?? -1), bottom: Math.round(h?.bottom ?? -1), vh: innerHeight, focusOnRow: document.activeElement?.getAttribute('data-testid') === 'history-row-title' }
+    })
+    hd.beforeTop = beforeTop
+    log('History detail heading at 1024x640 (px from the window top, before the click and after)', JSON.stringify(hd))
+    check(hd.top >= 0 && hd.bottom <= hd.vh && (hd.top < hd.beforeTop || hd.beforeTop <= hd.vh / 2), 'at 1024x640 a click on a History row brings the detail heading into the window (and up, when it sat in the lower half)', JSON.stringify(hd))
+    check(hd.focusOnRow, 'the click leaves focus on the row button (the scroll does not move it)', JSON.stringify(hd))
+    await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), size)
+    await page.waitForFunction((w) => Math.abs(window.innerWidth - w) <= 1, size[0], { timeout: t(10_000) }).catch(() => {})
+    await sleep(500)
+  }
   await page.locator('[data-testid=history-row-open]').nth(1).focus()
   await page.keyboard.press('Enter')
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) }).catch(() => {})

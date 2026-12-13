@@ -18,10 +18,10 @@ import ScheduleDetail from '../components/schedules/ScheduleDetail'
 import ScheduleAsk from '../components/schedules/ScheduleAsk'
 import DraftCard from '../components/schedules/DraftCard'
 import { SchedulesTable } from '../components/schedules/SchedulesTable'
-import { useScheduleInsights } from '../components/schedules/useScheduleInsights'
+import { useScheduleEstimates, useScheduleInsights } from '../components/schedules/useScheduleInsights'
 import { useScheduleLibrary } from '../components/schedules/useScheduleLibrary'
 import { saveSchedulesPaused, useSchedules } from '../components/schedules/useSchedules'
-import { boardSummary, scheduleCostFigure, schedulesCount, summaryText, totalCostFigure, type CostFigure } from '../lib/schedulesBoard'
+import { boardSummary, estimatedCostFigure, scheduleCostFigure, schedulesCount, summaryText, totalCostFigure, type CostFigure } from '../lib/schedulesBoard'
 import { UNDO_MS, canUndo, defaultTarget, draftSteps, isRepeatOnSpending, newDraftRequestId, runChipText, type CreatedNotice, type DraftPhase, type EstimateState, type TargetProject } from '../lib/scheduleDraft'
 import { cleanIpcError } from '../lib/ipcError'
 import { folderName } from '../lib/paths'
@@ -143,12 +143,29 @@ export default function SchedulesView(): ReactElement {
   const selectedRow = rows.find((r) => r.id === selectedId) ?? null
   const selectedSchedule = selectedId ? (byId.get(selectedId) ?? null) : null
   const insights = useScheduleInsights(data.list)
-  const totalFigure = useMemo(() => totalCostFigure(insights.costs.report), [insights.costs.report])
+  // A schedule with no run of its own shows the project's per-run estimate (the one its draft quoted), worded as an estimate.
+  const estimates = useScheduleEstimates(data.list, insights.costs.report)
   const costFor = (id: string): CostFigure => {
     if (insights.costs.status === 'loading') return { text: 'Weekly cost…', basis: 'Loading the cost figure.', known: false }
     if (insights.costs.status === 'failed') return { text: 'Weekly cost unavailable', basis: 'The cost figures could not be loaded.', known: false }
-    return scheduleCostFigure(insights.costs.report?.schedules.find((c) => c.scheduleId === id))
+    const own = insights.costs.report?.schedules.find((c) => c.scheduleId === id)
+    return estimatedCostFigure(scheduleCostFigure(own), own, estimates[id])
   }
+  const totalFigure = useMemo(() => {
+    // Only schedules that are on count, as in main's own total.
+    let usd = 0
+    let count = 0
+    for (const s of data.list ?? []) {
+      if (!s.enabled) continue
+      const own = insights.costs.report?.schedules.find((c) => c.scheduleId === s.id)
+      const est = estimates[s.id]
+      if (estimatedCostFigure(scheduleCostFigure(own), own, est).estimated && est && own && typeof own.runsPerWeek === 'number') {
+        usd += est.median * own.runsPerWeek
+        count += 1
+      }
+    }
+    return totalCostFigure(insights.costs.report, { usd, count })
+  }, [insights.costs.report, data.list, estimates])
   const summary = useMemo(() => boardSummary(data.list ?? [], !!data.paused), [data.list, data.paused])
 
   const focusRow = (id: string): void => {

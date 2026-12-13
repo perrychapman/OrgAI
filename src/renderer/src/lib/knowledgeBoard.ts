@@ -89,9 +89,11 @@ export interface BoardSummary {
 }
 
 /** "62 items · 70 links · 5 added this week"; filtered, the lead is "3 of 62 items". A week with nothing added is left out. */
-export function boardSummary(p: { shown: number; total: number; filtered: boolean; links: number; week: number }): BoardSummary {
+export function boardSummary(p: { shown: number; total: number; filtered: boolean; links: number; week: number; notesOnlyInList?: number }): BoardSummary {
   const lead = p.filtered ? `${p.shown.toLocaleString()} of ${plural(p.total, 'item', 'items')}` : plural(p.total, 'item', 'items')
-  const rest = [plural(p.links, 'link', 'links')]
+  // The graph draws items, not notes: it says how many notes only the list has, so its count can differ from the list's (walk 5 M6).
+  const rest = p.notesOnlyInList && p.notesOnlyInList > 0 ? [`${plural(p.notesOnlyInList, 'note is', 'notes are')} only in the list`] : []
+  rest.push(plural(p.links, 'link', 'links'))
   if (p.week > 0) rest.push(`${p.week.toLocaleString()} added this week`)
   return { lead, rest }
 }
@@ -120,10 +122,17 @@ export function recordedBy(s: ItemSource): string {
   return s.by === 'user' ? 'You' : roleWord(s.role)
 }
 
-/** "Risk · Analyst · 11 links" (links left out when none; "Retired" last when retired). */
-export function rowMeta(item: KnowledgeItem, links: number): string {
+/**
+ * "Risk · Analyst · 11 links" (links left out when none; "Retired" last when retired). `links` counts recorded links
+ * only. When the item also has inferred ones (found by matching names in the text) the row says which is which, as the
+ * details card's "Linked to" list does: "1 recorded · 1 inferred", or "2 inferred links" with none recorded.
+ */
+export function rowMeta(item: KnowledgeItem, links: number, inferred = 0): string {
   const parts = [kindLabel(itemKind(item)), recordedBy(itemSource(item))]
-  if (links > 0) parts.push(plural(links, 'link', 'links'))
+  if (inferred > 0) {
+    if (links > 0) parts.push(`${links.toLocaleString()} recorded`, `${inferred.toLocaleString()} inferred`)
+    else parts.push(plural(inferred, 'inferred link', 'inferred links'))
+  } else if (links > 0) parts.push(plural(links, 'link', 'links'))
   if (itemRetired(item)) parts.push('Retired')
   return parts.join(' · ')
 }

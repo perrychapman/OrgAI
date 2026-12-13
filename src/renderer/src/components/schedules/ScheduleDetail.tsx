@@ -107,6 +107,11 @@ export default function ScheduleDetail({
               {cost.known ? cost.text.replace(/ a week$/, '') : cost.text === 'Weekly cost…' ? '…' : 'Unknown'}
               <span className="sr-only">. {cost.basis}</span>
             </span>
+            {cost.estimated && (
+              <span className="ui-row-meta" data-testid="schedule-detail-cost-note" title={cost.basis}>
+                Estimated, not run yet
+              </span>
+            )}
           </div>
           <div className="ui-tile">
             <span className="sched-label">{five ? `Last ${five.of} ${five.of === 1 ? 'run' : 'runs'}` : 'Last runs'}</span>

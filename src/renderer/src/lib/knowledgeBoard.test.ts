@@ -62,6 +62,9 @@ describe('counts', () => {
   it('writes the sentence, filtered or not, and leaves out a week with nothing added', () => {
     expect(boardSummary({ shown: 62, total: 62, filtered: false, links: 70, week: 5 })).toEqual({ lead: '62 items', rest: ['70 links', '5 added this week'] })
     expect(boardSummary({ shown: 3, total: 62, filtered: true, links: 1, week: 0 })).toEqual({ lead: '3 of 62 items', rest: ['1 link'] })
+    // The graph draws no notes: it says how many only the list has (walk 5 M6).
+    expect(boardSummary({ shown: 4, total: 4, filtered: false, links: 2, week: 5, notesOnlyInList: 1 })).toEqual({ lead: '4 items', rest: ['1 note is only in the list', '2 links', '5 added this week'] })
+    expect(boardSummary({ shown: 4, total: 4, filtered: false, links: 2, week: 0, notesOnlyInList: 3 }).rest[0]).toBe('3 notes are only in the list')
     expect(boardSummary({ shown: 1, total: 1, filtered: false, links: 0, week: 1 })).toEqual({ lead: '1 item', rest: ['0 links', '1 added this week'] })
   })
 })
@@ -91,6 +94,11 @@ describe('rows', () => {
     const [a, j, o] = itemsOf(graph, [])
     expect(rowMeta(a, 11)).toBe('Organisation · Analyst · 11 links')
     expect(rowMeta(j, 1)).toBe('Person · You · 1 link')
+    // A row's number counts recorded links; inferred ones are named apart, as the details card lists them (walk 5 M6).
+    expect(rowMeta(j, 1, 1)).toBe('Person · You · 1 recorded · 1 inferred')
+    expect(rowMeta(a, 3, 2)).toBe('Organisation · Analyst · 3 recorded · 2 inferred')
+    expect(rowMeta(j, 0, 2)).toBe('Person · You · 2 inferred links')
+    expect(rowMeta(j, 1, 0)).toBe('Person · You · 1 link')
     expect(rowMeta(o, 0)).toBe('Risk · Analyst · Retired')
     expect(rowMeta(itemsOf({ nodes: [] }, [note('en_1', 'Kickoff', { source: 'user' } as Partial<EngagementNote>)])[0], 0)).toBe('Note · You')
   })

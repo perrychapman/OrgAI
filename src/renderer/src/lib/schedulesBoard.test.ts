@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Schedule, ScheduleHistoryEntry } from '@shared/types'
-import { runBars, runBarsSummary, scheduleCostFigure, totalCostFigure, boardSummary, dayTimeWords, detailFacts, lastFive, mayChangeFiles, outcomeMarks, outcomeSentence, permissionText, schedulesCount, spendingLimit, summaryText, weekDays, weekStart, weeklyCell } from './schedulesBoard'
+import { runBars, runBarsSummary, estimatedCostFigure, scheduleCostFigure, totalCostFigure, boardSummary, dayTimeWords, detailFacts, lastFive, mayChangeFiles, outcomeMarks, outcomeSentence, permissionText, schedulesCount, spendingLimit, summaryText, weekDays, weekStart, weeklyCell } from './schedulesBoard'
 
 function sched(over: Partial<Schedule> = {}): Schedule {
   return {
@@ -115,6 +115,30 @@ describe('cost and last runs', () => {
     expect(totalCostFigure({ weeklyTotalUsd: 3, unknownCount: 2 }).basis).toContain('excludes 2 schedules')
     expect(totalCostFigure({ weeklyTotalUsd: null, unknownCount: 1 }).known).toBe(false)
     expect(totalCostFigure({ weeklyTotalUsd: 9.4, unknownCount: 0 }).text).toBe('about $9.40 a week')
+  })
+  it('a schedule with no run of its own shows the per-run estimate its draft quoted, worded as one (walk 5 M5)', () => {
+    const own = { perRunUsd: null, sampleRuns: 0, runsPerWeek: 7, weeklyUsd: null }
+    const f = estimatedCostFigure(scheduleCostFigure(own), own, { median: 0.2, sampleRuns: 5 })
+    expect(f).toMatchObject({ known: true, estimated: true, text: 'about $1.40 a week' })
+    expect(f.basis).toMatch(/^Estimated, not measured/)
+    expect(weeklyCell(f)).toBe('~$1.40')
+  })
+  it('the estimate never replaces an own figure, and never turns unknown into zero', () => {
+    const measured = { perRunUsd: 0.2, sampleRuns: 5, runsPerWeek: 7, weeklyUsd: 1.4 }
+    expect(estimatedCostFigure(scheduleCostFigure(measured), measured, { median: 9, sampleRuns: 5 }).estimated).toBeUndefined()
+    const own = { perRunUsd: null, sampleRuns: 0, runsPerWeek: 7, weeklyUsd: null }
+    expect(estimatedCostFigure(scheduleCostFigure(own), own, null).known).toBe(false)
+    const off = { perRunUsd: null, sampleRuns: 0, runsPerWeek: 0, weeklyUsd: null }
+    expect(estimatedCostFigure(scheduleCostFigure(off), off, { median: 0.2, sampleRuns: 5 }).known).toBe(false)
+    const untimed = { perRunUsd: null, sampleRuns: 0, runsPerWeek: null, weeklyUsd: null }
+    expect(estimatedCostFigure(scheduleCostFigure(untimed), untimed, { median: 0.2, sampleRuns: 5 }).known).toBe(false)
+  })
+  it('the total counts estimated schedules and says so', () => {
+    const t = totalCostFigure({ weeklyTotalUsd: null, unknownCount: 1 }, { usd: 1.4, count: 1 })
+    expect(t.text).toBe('about $1.40 a week (estimated)')
+    expect(t.known).toBe(true)
+    expect(totalCostFigure({ weeklyTotalUsd: 3, unknownCount: 2 }, { usd: 1, count: 1 }).text).toBe('about $4.00 a week (estimated, excl. 1)')
+    expect(totalCostFigure({ weeklyTotalUsd: null, unknownCount: 1 }, { usd: 0, count: 0 }).known).toBe(false)
   })
   it('keeps the newest seven started runs, oldest first, skipping skipped slots', () => {
     const mk = (i: number, o: Partial<ScheduleHistoryEntry> = {}): ScheduleHistoryEntry => ({ id: `e${i}`, scheduleId: 's', slotAt: i, at: i * 1000, trigger: 'timer', result: 'started', outcome: 'finished', costUsd: 0.1, ...o })
