@@ -123,6 +123,7 @@ export const RULES = [
   { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
   { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
   { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
+  { match: [`${L}navHistory.ts`, `${L}useNavHistory.ts`], scripts: ['nav-history'], why: 'Back / forward history (F6 shell top bar)' },
   { match: [`${S}onboarding.css`, `${C}dashboard/FirstLaunch.tsx`], scripts: ['dashboard', 'assistants', 'folder-trust', ...PROJECT_FORM], why: 'first launch, New project kinds and the folder review (ui-overhaul)' },
   { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement', 'context-menus'], why: 'project tile (client display, More menu)' },
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },

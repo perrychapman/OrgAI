@@ -837,55 +837,63 @@ button.brand-lockup-expand:focus-visible {
 /* ===== END F6 REGION B1 ===== */
 
 /* ===== F6 REGION C1 (top bar, owned by the top bar engineer) ===== */
-/* Base topbar, also used by App settings, Projects, the transcript panel and the editor. */
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-line, var(--border-default));
-  background: var(--glass, var(--surface-1));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  min-height: var(--topbar-h);
+/*
+ * The project top bar is F2's <TopBar> (.ui-top, kit/frame.css): Back / Forward, the h1, a slot (kind chip, folder, tabs)
+ * and an end slot. App wraps it in .shell-top so the legacy `main .topbar h1` focus lookups still find the heading;
+ * the wrapper draws nothing (display: contents), so .ui-top stays the one sticky box.
+ */
+.shell-top {
+  display: contents;
 }
-.topbar h1 {
-  font-size: var(--text-title-sm);
-  margin: 0;
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.topbar .pill {
-  white-space: nowrap;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex-shrink: 1;
-}
-.topbar .pill.is-running,
-.topbar .pill.ok,
-.topbar .pill.danger {
-  flex-shrink: 0;
-}
-.topbar .spacer {
-  flex: 1;
-}
-
-/* The project topbar: 48 px, name, folder, underline tabs, then at most two items on the right. */
-.topbar.project-topbar {
-  height: var(--topbar-h);
-  padding: 0 var(--space-4);
-  gap: var(--space-4);
-}
-.project-topbar h1 {
-  /* The name keeps up to 220 px and gives way after the folder and chip, but never below 64 px: the tabs and the
-     Settings button must stay on screen. The full name is the title. */
+/* The name keeps up to 220 px and gives way first (the chip, folder and tabs never shrink), but never below 64 px. The
+   full name is its title (App sets it). */
+.shell-top .ui-top h1 {
   flex: 0 1 auto;
   min-width: var(--name-min, 64px);
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.shell-top .ui-top-slot {
+  flex: 0 0 auto;
+}
+.shell-top .tabs-list {
+  flex: 0 0 auto;
+  height: auto;
+  align-self: stretch;
+}
+/* Kind chip: "Code project" or "Engagement · <client>" (the --eng coral). The client is the user's own text. */
+.shell-kind {
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+  max-width: 260px;
+}
+.shell-kind .ui-chip {
+  max-width: 100%;
+}
+.shell-kind .ui-chip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.shell-kind .project-client {
+  max-width: 160px;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--weight-medium);
+}
+.shell-kind .project-client::before {
+  content: '· ';
+}
+.shell-kind[data-kind='engagement'] .ui-chip {
+  border-color: var(--eng-line, var(--border-strong));
+  background: var(--eng-soft, transparent);
+  color: var(--eng, var(--text-secondary));
 }
 .project-folder {
   display: inline-flex;
@@ -904,91 +912,11 @@ button.brand-lockup-expand:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Kind chip: "Code project" (outlined) or "Engagement · <client>" (the --eng coral). */
-.kind-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1h);
-  flex: 0 1 auto;
-  min-width: var(--space-6);
-  max-width: 260px;
-  position: relative;
-  overflow: hidden;
-  height: var(--space-6);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-full);
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-}
-.kind-chip > svg {
-  flex: none;
-}
-/* "Code project" is a fixed word: it keeps its width (the name and the folder give way first) and never clips mid-letter. */
-.kind-chip[data-kind='code'] {
-  flex: none;
-}
-.kind-chip[data-kind='engagement'] {
-  border-color: var(--eng-line, var(--border-strong));
-  background: var(--eng-soft, transparent);
-  color: var(--eng, var(--text-secondary));
-}
-.kind-chip .project-client {
-  max-width: none;
-  color: inherit;
-  font-weight: var(--weight-medium);
-}
-.kind-chip .project-client::before {
-  content: '· ';
-}
-.kind-chip-word {
-  flex: none;
-}
-/* Narrow pane: the chip is its icon; the full "Engagement · client" text is its title and stays in the accessibility tree. */
-@container (max-width: 900px) {
-  .kind-chip {
-    flex: none;
-    justify-content: center;
-    padding: 0;
-    width: var(--space-6);
-  }
-  .kind-chip-word,
-  .kind-chip .project-client {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-/* The Settings tab is the keyboard way; this button is the plain-words shortcut and gives up its words first. */
-.topbar-settings {
-  flex: none;
-}
-@container (max-width: 1100px) {
-  .topbar-settings-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-.topbar-tabs {
-  flex: 0 0 auto;
-  height: calc(var(--topbar-h) - 1px);
-  margin-left: var(--space-2);
-}
+/* "Needs you · N" (and the folder-trust pointer, which shares the class): the badge is the look, the button is the 24 px target. */
 .topbar-needs {
   flex: none;
   display: inline-flex;
   align-items: center;
-  /* The badge is 21 px tall; the button is the 24 px target around it. */
   min-height: var(--control-sm);
   padding: 0;
   border: 0;
@@ -1000,21 +928,49 @@ button.brand-lockup-expand:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-/* The folder name hides when the pane is narrow; the save indicator keeps its width and loses its words instead. */
+/* Narrow pane: the folder name goes, the save indicator keeps its width and loses its words, and the client text is the chip's title. */
 @container (max-width: 1100px) {
   .project-folder {
     display: none;
   }
-}
-@container (max-width: 1100px) {
-  .project-topbar .save-indicator.is-saved .save-text,
-  .project-topbar .save-indicator.is-saving .save-text {
+  .shell-top .save-indicator.is-saved .save-text,
+  .shell-top .save-indicator.is-saving .save-text {
     position: absolute;
     width: 1px;
     height: 1px;
     margin: -1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+}
+@container (max-width: 900px) {
+  /* Visually hidden, not removed: the client stays in the accessibility tree and in the chip's title. */
+  .shell-kind {
+    position: relative;
+  }
+  .shell-kind .project-client {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.shell-top .save-indicator {
+  flex: 0 0 auto;
+  min-width: var(--space-5);
+  position: relative;
+}
+/* Under 760 px the bar is tighter and its tabs scroll inside it instead of pushing the end items off. */
+@media (max-width: 760px) {
+  .shell-top .ui-top-slot {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .shell-top .tabs-list {
+    flex: 0 1 auto;
+    min-width: 0;
   }
 }
 
@@ -1029,7 +985,7 @@ button.brand-lockup-expand:focus-visible {
   bottom: 0;
   width: 1px;
   height: 2px;
-  background: var(--gradient-ui);
+  background: var(--accent-hover);
   transform-origin: 0 0;
   transform: translateX(var(--tab-x, 0px)) scaleX(var(--tab-w, 0));
   pointer-events: none;
@@ -1053,37 +1009,90 @@ button.brand-lockup-expand:focus-visible {
   transform-origin: left center;
 }
 
-.tabs {
-  display: inline-flex;
-  background: var(--surface-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: 3px;
-  gap: 2px;
+/*
+ * INTERIM: the legacy page header of Home, Usage, Schedules and App settings (a plain `.topbar` with an h1) until each
+ * page's stream draws F2's <TopBar>. It matches .ui-top (48 px, 24 px sides, glass, hairline, display-face title).
+ * Delete this block with the last `.topbar` user. Inbox's `.inbox-header` only takes the history buttons' room below.
+ */
+.topbar:not(.shell-top) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1) var(--gutter);
+  min-height: var(--topbar-h);
+  padding: var(--space-1) var(--space-6);
+  border-bottom: 1px solid var(--glass-line);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.topbar:not(.shell-top) h1 {
+  margin: 0;
   flex-shrink: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-page-title);
+  line-height: var(--text-page-title-lh);
+  font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
-.tabs button {
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 5px 12px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+.topbar .pill {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
-.tabs button.active {
-  background: var(--surface-3);
-  color: var(--text-primary);
-  box-shadow: var(--inset-border-strong);
+.topbar .pill.is-running,
+.topbar .pill.ok,
+.topbar .pill.danger {
+  flex-shrink: 0;
 }
-
+.topbar .spacer {
+  flex: 1;
+}
 .topbar .save-indicator {
   flex: 0 0 auto;
   min-width: 0;
   position: relative;
 }
-.project-topbar .save-indicator {
-  min-width: var(--space-5);
+@media (max-width: 760px) {
+  .topbar:not(.shell-top) {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+
+/* Interim Back / Forward over the left edge of a legacy header (App.tsx InterimHistory). The anchor has no height: it
+   sits in the flow where the page's header starts, after any banner. Two 28 px buttons and a 2 px gap are 58 px. */
+.shell-hist-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+  z-index: 5;
+}
+.shell-hist {
+  position: absolute;
+  top: 0;
+  left: var(--space-6);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--topbar-h);
+}
+.main-route[data-legacy-top] .topbar:not(.shell-top),
+.main-route[data-legacy-top] .inbox-header {
+  padding-left: calc(var(--space-6) + 58px + var(--space-3));
+}
+.main-route[data-legacy-top] .inbox-header {
+  min-height: var(--topbar-h);
+}
+@media (max-width: 760px) {
+  .shell-hist {
+    left: 14px;
+  }
+  .main-route[data-legacy-top] .topbar:not(.shell-top),
+  .main-route[data-legacy-top] .inbox-header {
+    padding-left: calc(14px + 58px + var(--space-2));
+  }
 }
 /* ===== END F6 REGION C1 ===== */
 

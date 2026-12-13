@@ -408,7 +408,7 @@ try {
       await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 10_000 })
       const topbar = await page.evaluate(() => {
         const c = document.querySelector('[data-testid=project-client]')
-        const bar = document.querySelector('.project-topbar')
+        const bar = document.querySelector('main .ui-top')
         if (!c || !bar) return null
         const cr = c.getBoundingClientRect()
         const br = bar.getBoundingClientRect()
