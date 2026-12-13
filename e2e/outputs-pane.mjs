@@ -1295,7 +1295,7 @@ async function runBackground() {
   // History: open an earlier run with outputs from its row.
   await projectTab(page, 'History').click()
   await page.locator('[data-testid=history-outputs]').first().waitFor({ timeout: t(10_000) })
-  await page.locator('tr.hb-row', { hasText: 'Make a file later' }).first().locator('button.hb-main').dblclick()
+  await page.locator('[data-testid=history-row]', { hasText: 'Make a file later' }).first().locator('[data-testid=history-row-title]').dblclick()
   await page.locator(STATUS_CHIP).waitFor({ timeout: t(10_000) })
   await sleep(1500)
   check(/Make a file later/i.test(clean(await page.locator('.run-tab-wrap.selected').first().innerText().catch(() => ''))), `${tag}: B: History opened that run`)

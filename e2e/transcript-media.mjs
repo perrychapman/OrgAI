@@ -73,7 +73,7 @@ try {
   // Chat is one screen (P4): "‹ Chats", then "All chats" opens History for Chat.
   await page.locator('[data-testid=assistant-back]').click()
   await page.locator('[data-testid=assistant-all-sessions]').click()
-  await page.locator('.run-row .run-open').first().click()
+  await page.locator('[data-testid=history-row-open]').first().click()
   await page.getByText('MOCK_MEDIA_DONE', { exact: false }).first().waitFor({ timeout: 20000 })
   const historicalUserImage = page.locator('.entry.user img[alt="user-image.png"]')
   await historicalUserImage.first().waitFor({ timeout: 10000 }).catch(() => {})

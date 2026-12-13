@@ -1,12 +1,16 @@
-import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Check, CalendarClock, Files, Minus, TriangleAlert } from 'lucide-react'
+import { Check, CalendarClock, Circle, Files, LoaderCircle, Minus, TriangleAlert } from 'lucide-react'
 import type { RunOutput, RunSummary } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
-import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
-import { Cost } from '../ui/Cost'
+import { costFigure } from '@shared/view/costFormat'
+import { Button, buttonClass } from '../ui/Button'
+import { Card } from '../ui/Card'
 import { Icon } from '../ui/Icon'
+import { List, Row } from '../ui/Row'
+import { Status } from '../ui/Status'
+import { StatTile } from '../charts/StatTile'
+import { OutcomeStrip } from '../charts/OutcomeStrip'
 import { selectedProject, useAppStore } from '../../store/useAppStore'
 import { openNewRunWith } from '../home/startRun'
 import { formatDuration, runCostInput, sumCosts } from '../../lib/cost'
@@ -17,20 +21,23 @@ import { statusText, type RunStatusView } from '../../lib/runStatus'
 import { kindLabel, outputsCountLabel } from '../../lib/outputs'
 import { formatDateTime } from '../../lib/dates'
 import { agentTally, agentsLabel, branchFacts, branchLines, chainFacts, filesNote, refusalText, rerunPlan, retryPlan, runSummaryText, RERUN_NOT_CARRIED, STEP_WORD, stepTone, tallyText, MARK_WORD, type AgentMark, type OutputsPhase } from '../../lib/runHistory'
-import { STATUS_BADGE } from './groupStatus'
 import { useRunRecord } from './useRunRecord'
+import { CostText, Unknown } from './HistoryRow'
+import { outcomeMarkOf, statusState } from './historyView'
 
 const STEPS_SHOWN = 8
 const OUTPUTS_SHOWN = 5
-/** The request quoted beside "Run it again" (plain text, one line). */
+/** The request quoted in the Try again confirmation (plain text, one line). */
 const REQUEST_CHARS = 140
 
 const MARK_ORDER: readonly AgentMark[] = ['error', 'waiting', 'working', 'idle', 'done']
+const STEP_ICON = { ok: Check, bad: TriangleAlert, skipped: Minus, working: LoaderCircle, pending: Circle } as const
 
 /**
- * The selected conversation, to the right of the list: status, name, when, what the team said it did, three numbers, the
- * agents, the plan's steps, what it produced and the actions. Everything comes from the run summaries, the run record or
- * the outputs index; a section whose facts do not exist is left out and nothing is estimated.
+ * The selected conversation, beside the Runs card: its tag and status, name, what the team said it did, three tiles,
+ * the actions, then the agents, the plan's steps and what it left. Everything comes from the run summaries, the run
+ * record or the outputs index; a section whose facts do not exist is left out and nothing is estimated. Names, prompts,
+ * errors, branch names and file titles are plain text.
  */
 export function HistoryDetail({
   group,
@@ -54,7 +61,7 @@ export function HistoryDetail({
   onOpenOutputs: (id: string) => void
 }): ReactElement {
   const { first, newest, members } = group
-  const headingId = useId()
+  const baseId = useId()
   const tag = runTag(indexes.get(first.id))
   const { record, phase: recordPhase } = useRunRecord(newest)
   const openSchedules = useAppStore((s) => s.openSchedules)
@@ -65,6 +72,7 @@ export function HistoryDetail({
   const name = first.title || orgChange ? displayRunName(first) : promptLine(first.prompt)
   const facts = useMemo(() => chainFacts(members), [members])
   const cost = useMemo(() => sumCosts(members.map(runCostInput)), [members])
+  const costShown = costFigure(cost)
   const scheduleId = members.find((m) => m.scheduleId)?.scheduleId
   const scheduleName = members.find((m) => m.scheduleName)?.scheduleName
   const canRerun = first.kind === 'work' && !first.quick && !isVirtualProjectId(first.projectId) && first.prompt.trim().length > 0
@@ -177,68 +185,64 @@ export function HistoryDetail({
 
   const startedText = formatDateTime(first.startedAt)
   const meta = [startedText, runKindWord(first), members.length > 1 ? `${members.length} sessions` : '', scheduleName ? `Scheduled: ${scheduleName}` : ''].filter(Boolean).join(' · ')
+  const failedLine = !summary && newest.error && status.word === 'Failed' ? newest.error.split(/\r?\n/)[0].slice(0, 300) : ''
+  const fileNote = filesNote(outputsPhase, outputs.length)
 
   return (
-    <aside className="hb-detail glass" aria-labelledby={headingId} data-testid="history-detail" data-chain={group.key}>
-      <div className="hb-detail-body motion-fade" key={group.key}>
-        <header className="hb-detail-head">
-          <Badge tone={STATUS_BADGE[status.tone]} title={newest.pauseReason ?? status.note} testId="history-detail-status">
-            <span className="hb-dot hb-dot-sm" data-tone={status.tone} aria-hidden="true" />
+    <Card
+      title={tag}
+      className="hist-detail"
+      testId="history-detail"
+      action={
+        // The selected row's status already carries the live cue; this one rests (one loop per run on screen).
+        <span title={newest.pauseReason ?? status.note} data-motion-paused="">
+          <Status state={statusState(status.tone)} testId="history-detail-status">
             {statusText(status)}
-          </Badge>
-          <h3 id={headingId} className="hb-detail-title">
-            <span className="run-index">{tag}</span> {name}
+          </Status>
+        </span>
+      }
+    >
+      <div className="hist-detail-body motion-view" key={group.key}>
+        <div className="hist-detail-head">
+          <h3 className="hist-detail-title" data-testid="history-detail-title">
+            {name}
           </h3>
-          <p className="hb-detail-meta">{meta}</p>
-        </header>
+          {summary && <p className="hist-detail-text">{summary}</p>}
+          {failedLine && <p className="hist-detail-text is-failed">{failedLine}</p>}
+          <p className="ui-row-meta hist-detail-meta">{meta}</p>
+        </div>
 
-        {summary && <p className="hb-summary">{summary}</p>}
-        {!summary && newest.error && status.word === 'Failed' && <p className="hb-summary hb-summary-bad">{newest.error.split(/\r?\n/)[0].slice(0, 300)}</p>}
+        <div className="ui-auto" style={{ '--min': '84px' } as CSSProperties} role="group" aria-label="Totals for this conversation">
+          <StatTile size="tile" label="Agents" value={facts.agents === null ? <Unknown /> : String(facts.agents)} state={facts.agents === null ? 'unknown' : 'known'} arriving={false} still drawSeq={0} />
+          <StatTile size="tile" label="Time" value={facts.wallMs === null ? <Unknown /> : formatDuration(facts.wallMs)} state={facts.wallMs === null ? 'unknown' : 'known'} arriving={false} still drawSeq={0} />
+          <StatTile
+            size="tile"
+            label="Cost"
+            value={<CostText value={cost} />}
+            state={costShown.kind === 'unknown' ? 'unknown' : costShown.lowerBound ? 'lower-bound' : 'known'}
+            title={costShown.title || undefined}
+            arriving={false}
+            still
+            drawSeq={0}
+          />
+        </div>
 
-        <dl className="hb-stats" aria-label="Totals for this conversation">
-          <div>
-            <dt>Agents</dt>
-            <dd className="tabular">{facts.agents === null ? <Unknown /> : facts.agents}</dd>
-          </div>
-          <div>
-            <dt>Time</dt>
-            <dd className="tabular">{facts.wallMs === null ? <Unknown /> : formatDuration(facts.wallMs)}</dd>
-          </div>
-          <div>
-            <dt>Cost</dt>
-            <dd className="tabular">
-              <Cost value={cost} />
-            </dd>
-          </div>
-        </dl>
-
-        {/* The actions sit under the numbers, not at the foot of a long panel: on a short window they stay in view. */}
-        <div className="hb-actions-row">
+        {/* The actions sit under the numbers, not at the foot of a long card: on a short window they stay in view. */}
+        <div className="ui-line">
           <Button variant="primary" onClick={() => onOpen(newest.id)} testId="history-detail-open">
             Open the run
           </Button>
           {canRerun && (
-            <span className="hb-action">
-              <span className="hb-again" onKeyDownCapture={onAgainKeyDown} onKeyUpCapture={onAgainKeyUp} onBlurCapture={() => (armed.current = false)}>
-                <Button loading={busy} onClick={runAgain} testId="history-detail-again" ariaDescribedBy={`${headingId}-again`} title="Open the New run page with this request filled in. Nothing is sent until you start it there.">
-                  Run it again
-                </Button>
-              </span>
-              {/* The note below says the same at length and is this button's description. */}
-              <span className="hb-action-sub" aria-hidden="true" data-testid="history-again-sub">
-                Opens New run with the same request
-              </span>
+            <span className="hist-again" onKeyDownCapture={onAgainKeyDown} onKeyUpCapture={onAgainKeyUp} onBlurCapture={() => (armed.current = false)}>
+              <Button loading={busy} onClick={runAgain} testId="history-detail-again" ariaDescribedBy={`${baseId}-again`} title="Open the New run page with this request filled in. Nothing is sent until you start it there.">
+                Run it again
+              </Button>
             </span>
           )}
           {retryOffer.ok && (
-            <span className="hb-action">
-              <Button onClick={askRetry} testId="history-detail-retry" inert={retryState?.state === 'busy'} ariaDescribedBy={`${headingId}-retry-sub`} title="Continue this failed run. You confirm before anything is sent.">
-                Try again
-              </Button>
-              <span className="hb-action-sub" id={`${headingId}-retry-sub`} data-testid="history-retry-sub">
-                Continues this run from where it failed
-              </span>
-            </span>
+            <Button onClick={askRetry} testId="history-detail-retry" inert={retryState?.state === 'busy'} ariaDescribedBy={`${baseId}-retry-sub`} title="Continue this failed run. You confirm before anything is sent.">
+              Try again
+            </Button>
           )}
           {canContinue && (
             <Button onClick={() => onContinue(newest.id)} testId="history-detail-continue" title="Open this run and continue its session with its memory">
@@ -251,49 +255,63 @@ export function HistoryDetail({
             </Button>
           )}
         </div>
-        {canRerun && (
-          <p className="hb-note" id={`${headingId}-again`} data-testid="history-again-note">
-            {RERUN_NOT_CARRIED}
-          </p>
+        {(canRerun || retryOffer.ok) && (
+          <div className="hist-hints">
+            {canRerun && (
+              <>
+                {/* The note below says the same at length and is this button's description. */}
+                <p className="hist-hint" aria-hidden="true" data-testid="history-again-sub">
+                  Opens New run with the same request
+                </p>
+                <p className="hist-hint" id={`${baseId}-again`} data-testid="history-again-note">
+                  {RERUN_NOT_CARRIED}
+                </p>
+              </>
+            )}
+            {retryOffer.ok && (
+              <p className="hist-hint" id={`${baseId}-retry-sub`} data-testid="history-retry-sub">
+                Continues this run from where it failed
+              </p>
+            )}
+          </div>
         )}
         {(retryState?.state === 'confirm' || retryState?.state === 'busy') && retryOffer.ok && (
-          <div className="hb-confirm" role="group" aria-labelledby={`${headingId}-retry`} data-testid="history-retry-confirm-box" onKeyDownCapture={onRetryKeyDown} onKeyUpCapture={onRetryKeyUp} onBlurCapture={() => (retryArmed.current = false)}>
-            <p className="hb-note" id={`${headingId}-retry`}>
+          <div className="ui-sect hist-confirm" role="group" aria-labelledby={`${baseId}-retry`} data-testid="history-retry-confirm-box" onKeyDownCapture={onRetryKeyDown} onKeyUpCapture={onRetryKeyUp} onBlurCapture={() => (retryArmed.current = false)}>
+            <p className="hist-detail-text" id={`${baseId}-retry`}>
               Try again continues this failed run in {project?.name ?? 'this project'} and sends {'“'}
               {shortPrompt(retryOffer.request, REQUEST_CHARS)}
               {'”'} to the team. It spends tokens against this project{'’'}s limits. Nothing is sent until you confirm.
             </p>
-            <span className="hb-confirm-actions">
-              <button type="button" className="btn primary sm" data-retry-confirm="" data-testid="history-retry-confirm" aria-busy={retryState.state === 'busy' || undefined} onClick={() => confirmRetry()}>
+            <span className="ui-line">
+              <button type="button" className={buttonClass('primary', 'sm')} data-retry-confirm="" data-testid="history-retry-confirm" aria-busy={retryState.state === 'busy' || undefined} onClick={() => confirmRetry()}>
                 {retryState.state === 'busy' ? 'Starting…' : 'Yes, try again'}
               </button>
-              <button type="button" className="btn ghost sm" ref={cancelRef} data-testid="history-retry-cancel" disabled={retryState.state === 'busy'} onClick={() => setRetry(null)}>
+              <button type="button" className={buttonClass('ghost', 'sm')} ref={cancelRef} data-testid="history-retry-cancel" disabled={retryState.state === 'busy'} onClick={() => setRetry(null)}>
                 Cancel
               </button>
             </span>
           </div>
         )}
         {retryState?.state === 'error' && (
-          <p className="hb-error" role="alert" data-testid="history-retry-error">
+          <p className="hist-error" role="alert" data-testid="history-retry-error">
             {retryState.message}
           </p>
         )}
         {failure && (
-          <p className="hb-error" role="alert" data-testid="history-again-error">
+          <p className="hist-error" role="alert" data-testid="history-again-error">
             {failure}
           </p>
         )}
 
         {tally.total > 0 && (
-          <section className="hb-section" aria-label="Agents in the latest session">
-            <h4 className="hb-section-title">Agents</h4>
-            <div className="hb-marks" role="img" aria-label={`${agentsLabel(tally.total)} in the latest session: ${tallyText(tally)}`} data-testid="history-agent-marks">
-              {tally.marks.map((m, i) => (
-                <span key={i} className="hb-mark" data-mark={m} />
-              ))}
-              {tally.more > 0 && <span className="hb-marks-more">+{tally.more}</span>}
-            </div>
-            <p className="hb-note">
+          <section className="ui-sect" aria-labelledby={`${baseId}-agents`}>
+            <h4 className="ui-sect-h" id={`${baseId}-agents`}>
+              Agents
+            </h4>
+            <span className="hist-strip" data-motion-paused="">
+              <OutcomeStrip marks={tally.marks.map(outcomeMarkOf)} more={tally.more} label={`${agentsLabel(tally.total)} in the latest session: ${tallyText(tally)}`} testId="history-agent-marks" />
+            </span>
+            <p className="hist-hint">
               {MARK_ORDER.filter((m) => tally.counts[m] > 0)
                 .map((m) => `${tally.counts[m]} ${MARK_WORD[m]}`)
                 .join(' · ')}
@@ -303,21 +321,17 @@ export function HistoryDetail({
         )}
 
         {steps.length > 0 && (
-          <section className="hb-section" aria-labelledby={`${headingId}-steps`}>
-            <h4 className="hb-section-title" id={`${headingId}-steps`}>
+          <section className="ui-sect" aria-labelledby={`${baseId}-steps`}>
+            <h4 className="ui-sect-h" id={`${baseId}-steps`}>
               How it went
             </h4>
-            <ol className="hb-steps" data-testid="history-steps">
+            <ol className="hist-steps" data-testid="history-steps">
               {steps.slice(0, STEPS_SHOWN).map((s) => {
                 const tone = stepTone(s.status)
                 return (
-                  <li key={s.id} className="hb-step" data-tone={tone}>
-                    <span className="hb-step-mark" aria-hidden="true">
-                      {tone === 'ok' && <Icon icon={Check} size="xs" />}
-                      {tone === 'bad' && <Icon icon={TriangleAlert} size="xs" />}
-                      {tone === 'skipped' && <Icon icon={Minus} size="xs" />}
-                    </span>
-                    <span className="hb-step-text">
+                  <li key={s.id} className="hist-step" data-tone={tone}>
+                    <Icon icon={STEP_ICON[tone]} size="xs" />
+                    <span className="hist-step-text">
                       {s.title}
                       <span className="sr-only">: {STEP_WORD[s.status]}</span>
                     </span>
@@ -325,71 +339,53 @@ export function HistoryDetail({
                 )
               })}
             </ol>
-            {steps.length > STEPS_SHOWN && <p className="hb-note">{steps.length - STEPS_SHOWN} more steps in the run.</p>}
+            {steps.length > STEPS_SHOWN && <p className="hist-hint">{steps.length - STEPS_SHOWN} more steps in the run.</p>}
           </section>
         )}
 
         {first.kind === 'work' && !first.quick && (
-          <section className="hb-section" aria-labelledby={`${headingId}-left`}>
-            <h4 className="hb-section-title" id={`${headingId}-left`}>
+          <section className="ui-sect" aria-labelledby={`${baseId}-left`}>
+            <h4 className="ui-sect-h" id={`${baseId}-left`}>
               What it left
             </h4>
             {!record && (
-              <p className="hb-note" data-testid="history-left-branches-note">
+              <p className="hist-hint" data-testid="history-left-branches-note">
                 {recordPhase === 'loading' ? 'Checking what was merged…' : 'What was merged could not be loaded.'}
               </p>
             )}
             {record && branch.length === 0 && (
-              <p className="hb-note" data-testid="history-left-branches-note">
+              <p className="hist-hint" data-testid="history-left-branches-note">
                 No merge was recorded for this run.
               </p>
             )}
             {record && branch.length > 0 && (
-              <ul className="hb-left" data-testid="history-left-branches">
+              <List flush testId="history-left-branches" label="What was merged">
                 {branch.map((l, i) => (
-                  <li key={i}>
-                    <span className="hb-left-name" title={l.title}>
-                      {l.title}
-                    </span>
-                    {l.note && <span className="hb-left-kind">{l.note}</span>}
-                  </li>
+                  <Row key={i} title={l.title} meta={l.note || undefined} />
                 ))}
-              </ul>
+              </List>
             )}
-            {filesNote(outputsPhase, outputs.length) ? (
-              <p className="hb-note" data-testid="history-left-note">
-                {filesNote(outputsPhase, outputs.length)}
+            {fileNote ? (
+              <p className="hist-hint" data-testid="history-left-note">
+                {fileNote}
               </p>
             ) : (
               <>
-                <ul className="hb-left" data-testid="history-left">
+                <List flush testId="history-left" label="Files">
                   {outputs.slice(0, OUTPUTS_SHOWN).map((o) => (
-                    <li key={o.id}>
-                      <span className="hb-left-name" title={o.relPath}>
-                        {o.title}
-                      </span>
-                      <span className="hb-left-kind">{kindLabel(o.kind)}</span>
-                    </li>
+                    <Row key={o.id} title={o.title} meta={o.relPath ? `${kindLabel(o.kind)} · ${o.relPath}` : kindLabel(o.kind)} />
                   ))}
-                </ul>
-                <Button size="sm" variant="ghost" icon={Files} testId="history-detail-outputs" onClick={() => onOpenOutputs(newest.id)}>
-                  {outputs.length > OUTPUTS_SHOWN ? `See all ${outputs.length} files` : `Open ${outputsCountLabel(outputs.length)}`}
-                </Button>
+                </List>
+                <span>
+                  <Button size="sm" variant="ghost" icon={Files} testId="history-detail-outputs" onClick={() => onOpenOutputs(newest.id)}>
+                    {outputs.length > OUTPUTS_SHOWN ? `See all ${outputs.length} files` : `Open ${outputsCountLabel(outputs.length)}`}
+                  </Button>
+                </span>
               </>
             )}
           </section>
         )}
-
       </div>
-    </aside>
-  )
-}
-
-function Unknown(): ReactElement {
-  return (
-    <span title="Not recorded for this run">
-      <span aria-hidden="true">{'–'}</span>
-      <span className="sr-only">unknown</span>
-    </span>
+    </Card>
   )
 }

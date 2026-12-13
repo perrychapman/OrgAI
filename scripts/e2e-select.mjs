@@ -152,7 +152,7 @@ export const RULES = [
   { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`, `${S}run-header.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
   { match: [`${C}proposals/ProposalNextNote.tsx`], scripts: ['proposals', 'runs', 'self-help'], why: 'proposal next-step note above the run body' },
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
-  { match: [`${C}history/**`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (ui-overhaul)' },
+  { match: [`${C}history/**`, `${S}history.css`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (app redesign P7)' },
   { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run-page.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs', 'schedules'], why: 'New run page (app redesign P11): banner, line under the box, Save as a schedule' },
   { match: [`${S}new-run.css`], scripts: ['assistants', 'self-help'], why: 'the assistants\' start pages (what is left of the old New run stylesheet until P4 removes its imports)' },
   // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
