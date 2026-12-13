@@ -10,8 +10,12 @@ import StartFromMenu, { type StartFromMenuProps } from './StartFromMenu'
 import TeamFilesChip, { type TeamFilesChipProps } from './TeamFilesChip'
 import type { TeamLayoutDirection } from '../../lib/teamPrefs'
 
-/** Under this row width the context-row buttons and chips keep their icon only (label in title and aria-label; SPEC 6e). */
-export const HEADER_COMPACT_BELOW = 800
+/**
+ * Under this row width the context-row buttons and chips keep their icon only (label in title and aria-label; SPEC 6e).
+ * SPEC 6e names 800 px; the app's row holds seven labelled controls (about 870 px with the summary), so it folds at the
+ * width where they stop fitting on one line instead (a 1024 px window with the full sidebar gives the row about 910 px).
+ */
+export const HEADER_COMPACT_BELOW = 1000
 
 /** The chip-with-caret look of Theme, Layout and Start from (`.og-chip` with a caret in the board). */
 export const CTX_CHIP = chipClass('neutral', false, 'chip-btn team-ctx-chip')

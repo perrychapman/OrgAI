@@ -127,7 +127,9 @@ try {
   await page.locator('.react-flow__node').first().click()
   await sleep(300)
   check((await teamPanelTab(page, 'Role').getAttribute('aria-selected')) === 'true', 'selecting a role switches the panel to Role')
-  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Role pane has the What it can use block')
+  check((await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab').count()) === 4, 'the role panel has its four tabs')
+  await page.locator('[data-testid=role-tab-access]').click()
+  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Access tab has the What it can use block')
   // The Architect is reached from Start from (docs/design/team-tab-overhaul.md 1.3), not from the tray. The menu and its
   // dialog are another engineer's component: the step runs when the menu is mounted.
   const startFrom = page.locator('[data-testid=team-start-from]')
@@ -137,7 +139,7 @@ try {
     await page.locator('[data-testid=start-from-architect]').click()
     // The tray's Design pane still holds the same form until phase 3: scope to the dialog.
     await page.locator('[data-testid=architect-dialog] [data-testid=org-change-start]').waitFor({ state: 'visible', timeout: 5000 })
-    check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Architect dialog does not replace the role inspector')
+    check((await page.locator('[data-testid=role-panel]').count()) === 1, 'the Architect dialog does not replace the role panel')
     await shot('team-architect')
     await page.keyboard.press('Escape')
     await sleep(300)

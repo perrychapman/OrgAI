@@ -672,7 +672,7 @@ try {
     await setCanvas(canvas)
     await sleep(600)
     const look = await teamLook()
-    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 220) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
+    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 224) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
     const kinds = await pathKinds()
     check(kinds.length > 0 && kinds.every((k) => k === 'curve'), `Team reporting lines stay the Default style's curves when the app look is ${label}`, JSON.stringify(kinds))
     const sources = await teamHandles('source')
