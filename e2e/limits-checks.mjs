@@ -189,8 +189,8 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
   for (const id of ['start', 'notes', 'folders']) check((await page.locator(`[data-testid=eng-first-${id}]`).count()) === 1, `${tag}: the "${id}" step is a button`)
   check((await page.locator('[data-testid=eng-first-knowledge]').count()) === 0, `${tag}: no duplicate Knowledge step (the Knowledge tile has the link)`)
 
-  // No hole at either size in either theme: the first-steps tile starts at the page's left edge right under the dashboard
-  // header, and the message box is docked below the tile region.
+  // No hole at either size in either theme (app redesign Engagement.md): the first steps sit under the purpose card, at the
+  // page's left edge, and the ask box is above both.
   for (const [w, h] of [
     [1024, 640],
     [1600, 1000]
@@ -200,20 +200,19 @@ export async function engagementEmptyChecks({ app, page, shot, name, dir }) {
       await setTheme(page, theme)
       const g = await page.evaluate(() => {
         const q = (s) => document.querySelector(s)?.getBoundingClientRect()
-        const hero = q('.eng-hero')
+        const hero = q('[data-testid=eng-about]')
         const start = q('[data-testid=eng-start]')
         const firstBox = q('[data-testid=eng-first-steps]')
-        const scrollEl = document.querySelector('.home-scroll')
-        const scroll = scrollEl?.getBoundingClientRect()
-        if (!hero || !start || !firstBox || !scroll) return null
+        const scrollEl = document.querySelector('[data-testid=engagement-home]')
+        if (!hero || !start || !firstBox || !scrollEl) return null
         return {
           leftGap: Math.round(firstBox.left - hero.left),
-          topGap: Math.round(firstBox.top - hero.bottom),
-          dockBelow: start.top >= scroll.bottom - 1 && start.bottom <= window.innerHeight + 1,
+          belowPurpose: firstBox.top >= hero.bottom - 1,
+          boxAbove: start.bottom <= hero.top + 1,
           overflowX: scrollEl.scrollWidth > scrollEl.clientWidth + 1
         }
       })
-      check(!!g && Math.abs(g.leftGap) <= 2 && g.topGap >= 0 && g.topGap <= 40 && !g.overflowX && g.dockBelow, `${tag}: no empty hole at ${w}x${h} ${theme}`, JSON.stringify(g))
+      check(!!g && Math.abs(g.leftGap) <= 2 && g.belowPurpose && g.boxAbove && !g.overflowX, `${tag}: no empty hole at ${w}x${h} ${theme}`, JSON.stringify(g))
       await shot(`engagement-first-${w}x${h}-${theme}`)
     }
   }

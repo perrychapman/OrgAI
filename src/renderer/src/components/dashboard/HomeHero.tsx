@@ -1,38 +1,42 @@
-import type { KeyboardEvent, ReactElement } from 'react'
-import { useId, useMemo, useRef, useState } from 'react'
-import { ChevronDown, MessageSquare } from 'lucide-react'
-import { newRunDraftKey, openNewChat, useAppStore } from '../../store/useAppStore'
-import { Button } from '../ui/Button'
+import type { ReactElement } from 'react'
+import { useId, useMemo, useState } from 'react'
+import type { ImageAttachment } from '@shared/types'
+import { newRunDraftKey, useAppStore } from '../../store/useAppStore'
+import Composer, { holdEnterAfterHandoff } from '../Composer'
 import { Chip } from '../ui/Chip'
-import { Icon } from '../ui/Icon'
+import { Selector } from '../ui/Selector'
 import { useDashboard } from './DashboardContext'
 import { useAllSummaries } from './useDashboardData'
 import { continueProjectId } from '../../lib/dashboardBrief'
-import { HERO_CHAT_TARGET, HERO_HEADING, HERO_SUGGESTIONS, heroCanStart, heroScopeLabel, heroTargets, pickHeroTarget } from '../../lib/dashboardHero'
+import { HERO_CHAT_TARGET, HERO_HEADING, heroScopeLabel, heroTargets, pickHeroTarget } from '../../lib/dashboardHero'
 import { permissionTitle } from '../../lib/permissionWords'
 import { modKeyLabel, currentPlatform } from '../../lib/platform'
-import { projectHue } from '../../lib/projectIdentity'
+
+/** The store draft of Home's ask box (its own key: nothing is a run's or a project's draft until it is handed over). */
+export const HOME_ASK_DRAFT = 'home:ask'
+
+/** The note the box is described by: what its button does. Nothing is sent from Home. */
+export const HOME_START_NOTE = 'Opens New run with this message. Nothing is sent yet.'
+export const HOME_CHAT_NOTE = 'Opens a new Chat with this message.'
+
+/** A Chat start carries text only: images stay in the box with this reason. */
+export const CHAT_TEXT_ONLY = 'A new Chat starts from text only. Remove the images, or pick a project to take them to New run.'
 
 /**
- * Home's task box (Main board): the question, a glass-strong box with the task, the target chip (a stored project or Chat),
- * the project's team scope and permission setting as read-only chips, the shortcut hint and the one primary button, then the
- * "Try" starters. Starting uses the store's own paths and never sends anything itself: a project opens its New run page with
- * the task in the composer (where the run settings, guards and confirmations live), Chat opens a new Chat with the task as
- * its seeded instruction. The starters only fill the box.
+ * Home's ask box (app redesign pages/Main.md "Ask box"): the shared message box (F7 Composer, page form) with the target
+ * selector (every stored project and Chat, default the pinned or most recent project), the project's team scope and
+ * permission setting as read-only chips, and one primary button. It never sends or spends: for a project, "Review and
+ * start" writes the task (and any images) in front of that project's New run draft and opens New run, where the run
+ * settings, the spending limits and the start confirmations live; for Chat, "Start chat" opens a new Chat seeded with the
+ * text. Enter and Ctrl/Cmd+Enter do the same as the button, once per press (the Composer's key-repeat guard), and the
+ * hand-off holds Enter for a moment so a held key cannot send on the page it opened.
  */
 export function HomeHero(): ReactElement {
   const projects = useAppStore((s) => s.projects)
-  const selectProject = useAppStore((s) => s.selectProject)
-  const openDraft = useAppStore((s) => s.openDraft)
-  const focusComposer = useAppStore((s) => s.focusComposer)
-  const setComposerDraft = useAppStore((s) => s.setComposerDraft)
-  const openAssistant = useAppStore((s) => s.openAssistant)
   const { layout } = useDashboard()
   const summaries = useAllSummaries()
-  const [text, setText] = useState('')
   const [chosen, setChosen] = useState<string | null>(null)
-  const areaRef = useRef<HTMLTextAreaElement>(null)
-  const ids = { area: useId(), target: useId(), note: useId() }
+  const noteId = useId()
 
   const targets = useMemo(() => heroTargets(projects), [projects])
   const preferred = useMemo(() => continueProjectId(layout.pinned, projects, summaries), [layout.pinned, projects, summaries])
@@ -41,117 +45,74 @@ export function HomeHero(): ReactElement {
   const project = chat ? undefined : projects.find((p) => p.id === targetId)
   const scope = heroScopeLabel(project)
   const permission = project ? permissionTitle(project.permissionMode) : ''
-  const can = heroCanStart(text)
   const mod = modKeyLabel(currentPlatform())
 
-  const start = (): void => {
-    if (!can) return
+  const start = async (text: string, images: ImageAttachment[] | undefined): Promise<void> => {
     const task = text.trim()
+    // Images alone are not a task: refuse, so the Composer puts the draft (and its images) back.
+    if (!task) throw new Error('Describe the task first. The images stay in the box.')
+    const st = useAppStore.getState()
     if (chat) {
-      void openAssistant('quick', { fresh: true, instruction: task })
-    } else if (project) {
-      const key = newRunDraftKey(project.id)
-      // Keep what was already typed on that project's New run page; the task goes in front of it.
-      const before = useAppStore.getState().composerDrafts[key]
-      selectProject(project.id)
-      setComposerDraft(key, { text: before?.text.trim() ? `${task}\n\n${before.text}` : task, images: before?.images ?? [] })
-      openDraft()
-      focusComposer()
+      if (images && images.length > 0) throw new Error(CHAT_TEXT_ONLY)
+      holdEnterAfterHandoff()
+      await st.openAssistant('quick', { fresh: true, instruction: task })
+      return
     }
-    setText('')
-  }
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-      e.preventDefault()
-      start()
-    }
-  }
-  const suggest = (s: string): void => {
-    setText(s)
-    requestAnimationFrame(() => areaRef.current?.focus())
-  }
-  const chatNow = (): void => {
-    const task = text.trim()
-    if (task) void openAssistant('quick', { fresh: true, instruction: task })
-    else void openNewChat()
-    setText('')
+    if (!project) throw new Error('Pick a project or Chat first.')
+    const key = newRunDraftKey(project.id)
+    // Keep what was already typed on that project's New run page; the task goes in front of it, images after its own.
+    const before = st.composerDrafts[key]
+    st.selectProject(project.id)
+    st.setComposerDraft(key, { text: before?.text.trim() ? `${task}\n\n${before.text}` : task, images: [...(before?.images ?? []), ...(images ?? [])] })
+    // A held or repeated Enter must not send from the New run box before its settings are even seen.
+    holdEnterAfterHandoff()
+    st.openDraft()
+    st.focusComposer()
   }
 
   return (
-    <section className="home-hero" data-testid="home-hero" aria-labelledby={`${ids.area}-h`}>
-      <h2 id={`${ids.area}-h`} className="home-hero-title" data-testid="home-hero-title">
-        {HERO_HEADING}
-      </h2>
-      <div className="home-task glass-strong">
-        <label htmlFor={ids.area} className="sr-only">
-          Task
-        </label>
-        <textarea
-          id={ids.area}
-          ref={areaRef}
-          className="home-task-input"
-          data-testid="home-task"
-          rows={2}
-          value={text}
-          placeholder="Describe the task."
-          aria-describedby={ids.note}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <div className="home-task-bar">
-          <label className="home-chip home-target" data-kind={chat ? 'chat' : 'project'}>
-            <span className="sr-only">Where to start it</span>
-            {chat ? (
-              <Icon icon={MessageSquare} size="sm" />
-            ) : (
-              <span className="home-target-dot" data-hue={project ? projectHue(project.id) : 0} aria-hidden="true" />
+    <div className="hp-ask" data-testid="home-hero">
+      <Composer
+        form="page"
+        draftKey={HOME_ASK_DRAFT}
+        modeLabel="Ask the team"
+        primaryLabel={chat ? 'Start chat' : 'Review and start'}
+        primaryTestId="home-start"
+        fieldTestId="home-task"
+        testId="home-ask"
+        placeholder={HERO_HEADING}
+        fieldLabel="Message"
+        hint={`Enter or ${mod} + Enter`}
+        describedBy={noteId}
+        onSubmit={start}
+        settings={
+          <span className="ui-line hp-ask-chips">
+            <Selector
+              label="Where to start it"
+              value={targetId}
+              valueLabel={chat ? 'Chat (no project)' : (project?.name ?? '')}
+              groups={[{ options: targets.map((t) => ({ value: t.id, label: t.kind === 'chat' ? 'Chat (no project)' : t.label })) }]}
+              onChange={setChosen}
+              compact
+              testId="home-target"
+              menuTestId="home-target-menu"
+            />
+            {scope && (
+              <Chip as="span" data-testid="home-scope" title="Set in the project's team. The New run page can narrow it.">
+                {scope}
+              </Chip>
             )}
-            <select className="home-target-select" data-testid="home-target" id={ids.target} value={targetId} onChange={(e) => setChosen(e.target.value)}>
-              {targets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.kind === 'chat' ? 'Chat (no project)' : t.label}
-                </option>
-              ))}
-            </select>
-            <Icon icon={ChevronDown} size="sm" />
-          </label>
-          {scope && (
-            <span className="home-chip" data-testid="home-scope" title="Set in the project's team. The New run page can narrow it.">
-              {scope}
-            </span>
-          )}
-          {permission && (
-            <span className="home-chip" data-testid="home-permission" title="The project's permission setting. The New run page can change it for one run.">
-              {permission}
-            </span>
-          )}
-          <span className="home-task-grow" />
-          <span className="home-hint" id={ids.note} data-testid="home-hint">
-            {mod} + Enter
+            {permission && (
+              <Chip as="span" data-testid="home-permission" title="The project's permission setting. The New run page can change it for one run.">
+                {permission}
+              </Chip>
+            )}
           </span>
-          <Button variant="primary" testId="home-start" disabled={!can} onClick={start} ariaDescribedBy={chat ? undefined : `${ids.note}-start`} title={chat ? 'Opens a new Chat with this task' : 'Opens the New run page with this task, ready to send'}>
-            {chat ? 'Start chat' : 'Review and start'}
-          </Button>
-        </div>
-        {!chat && (
-          <p className="home-hint home-start-note" id={`${ids.note}-start`} data-testid="home-start-note">
-            Opens New run with this message. Nothing is sent yet.
-          </p>
-        )}
-      </div>
-      <div className="home-try" role="group" aria-label="Try one of these">
-        <span className="home-try-label" aria-hidden="true">
-          Try
-        </span>
-        {HERO_SUGGESTIONS.map((s) => (
-          <Chip key={s} data-testid="home-suggest" onClick={() => suggest(s)}>
-            {s}
-          </Chip>
-        ))}
-        <Chip data-testid="home-chat" onClick={chatNow}>
-          Just chat with one assistant
-        </Chip>
-      </div>
-    </section>
+        }
+      />
+      <p className="sr-only" id={noteId} data-testid="home-start-note">
+        {chat ? HOME_CHAT_NOTE : HOME_START_NOTE}
+      </p>
+    </div>
   )
 }

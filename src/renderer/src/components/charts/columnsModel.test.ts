@@ -353,3 +353,44 @@ describe('columnsTable', () => {
     expect(t.rows[1]!.sort![1]).toBeNull()
   })
 })
+
+describe('count unit', () => {
+  const commits = { one: 'commit', many: 'commits' }
+  const one = [{ key: 'all', name: 'Commits', index: 0 }]
+  const day = (label: string, v: number): ColumnSlot => slot(label, v > 0 ? [seg('all', v)] : [], { state: v > 0 ? 'known' : 'empty', runs: 0 })
+
+  it('defaults to run / runs, so existing callers read as before', () => {
+    expect(slotSentence({ slots: [day('A', 3)], metric: 'runs', series: one }, 0)).toBe('A: 3 runs.')
+    expect(slotTooltip({ slots: [day('A', 1)], metric: 'runs', series: one }, 0)?.total).toBe('1 run')
+    expect(slotTooltip({ slots: [day('A', 0)], metric: 'runs', series: one }, 0)?.total).toBe('No runs')
+  })
+
+  it('words the tooltip, the sentence and the table in the unit', () => {
+    const input: ColumnsModelInput = { slots: [day('Mon', 3), day('Tue', 1), day('Wed', 0)], metric: 'runs', series: one, unit: commits }
+    expect(slotTooltip(input, 0)?.total).toBe('3 commits')
+    expect(slotTooltip(input, 1)?.total).toBe('1 commit')
+    expect(slotTooltip(input, 2)?.total).toBe('No commits')
+    expect(slotSentence(input, 0)).toBe('Mon: 3 commits.')
+    expect(slotSentence(input, 2)).toBe('Wed: no commits.')
+    const t = columnsTable(input, 'Commits this week', 'Day')
+    expect(t.columns.map((c) => c.label)).toEqual(['Day', 'Commits'])
+    expect(t.rows[0]!.cells).toEqual(['Mon', '3'])
+  })
+
+  it('words stacked segments and the previous period in the unit', () => {
+    const input: ColumnsModelInput = {
+      slots: [slot('A', [seg('billing', 3), seg('docs', 1)], { runs: 0 })],
+      metric: 'runs',
+      series,
+      unit: commits,
+      previous: [slot('P', [], { state: 'empty', runs: 0 })]
+    }
+    expect(slotSentence(input, 0)).toBe('A: 4 commits. Billing 3 commits, Docs 1 commit. Previous period: no commits.')
+    expect(slotTooltip(input, 0)?.lines.map((l) => l.value)).toEqual(['3 commits', '1 commit', 'no commits'])
+  })
+
+  it('leaves the cost metric alone', () => {
+    const input: ColumnsModelInput = { slots: [slot('A', [seg('billing', 2)])], metric: 'cost', series, unit: commits }
+    expect(slotTooltip(input, 0)?.total).toBe(slotTooltip({ slots: input.slots, metric: 'cost', series }, 0)?.total)
+  })
+})

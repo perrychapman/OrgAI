@@ -55,6 +55,19 @@ export interface ColumnsModelInput {
   previous?: readonly (ColumnSlot | null)[]
   pickedIndex?: number | null
   poolSize?: number
+  /** The noun of the count metric ('runs'): "3 commits" instead of "3 runs". Default run / runs. */
+  unit?: CountUnit
+}
+
+/** Singular and plural noun of a counted thing ("commit", "commits"). */
+export interface CountUnit {
+  one: string
+  many: string
+}
+
+/** "1 run", "3 runs"; with a unit, "1 commit", "3 commits". */
+export function countText(n: number, unit?: CountUnit): string {
+  return unit ? `${n} ${n === 1 ? unit.one : unit.many}` : runsCount(n)
 }
 
 // ---------- one slot's figures ----------
@@ -225,17 +238,17 @@ export function columnsView(input: ColumnsModelInput): ColumnsView {
 const costInput = (usd: number | null, partial: boolean): CostInput =>
   usd === null ? { costUsd: null, costSource: 'unknown' } : { costUsd: usd, costSource: 'computed', sourceMixed: true, ...(partial ? { costPartial: true } : {}) }
 
-function segmentValue(s: ColumnSegment, metric: Metric): string {
-  if (metric === 'runs') return runsCount(finite(s.value))
+function segmentValue(s: ColumnSegment, metric: Metric, unit?: CountUnit): string {
+  if (metric === 'runs') return countText(finite(s.value), unit)
   if (metric === 'tokens') return formatTokens(finite(s.value))
   if (s.state === 'unknown') return NOT_PRICED
   return costFigure(costInput(finite(s.value), s.state === 'partial')).text
 }
 
 /** The mono total line: "$4.10 · 8 runs", "$4.10+ · 3 of 8 runs priced", "Not priced · 8 runs", "No runs". */
-export function totalLine(f: SlotFigure, metric: Metric): string {
-  if (f.state === 'empty') return metric === 'cost' && f.runs > 0 ? `${NOTHING_SPENT} · ${runsCount(f.runs)}` : 'No runs'
-  if (metric === 'runs') return runsCount(f.total)
+export function totalLine(f: SlotFigure, metric: Metric, unit?: CountUnit): string {
+  if (f.state === 'empty') return metric === 'cost' && f.runs > 0 ? `${NOTHING_SPENT} · ${runsCount(f.runs)}` : metric === 'runs' && unit ? `No ${unit.many}` : 'No runs'
+  if (metric === 'runs') return countText(f.total, unit)
   if (metric === 'tokens') return `${formatTokens(f.total)} · ${runsCount(f.runs)}`
   if (f.state === 'unknown') return costTotalLine(costInput(null, false), f.runs, f.runs)
   return costTotalLine(costInput(f.total, f.state === 'partial'), f.runs, f.unpricedRuns)
@@ -255,19 +268,22 @@ export function slotTooltip(input: ColumnsModelInput, i: number): { title: strin
         series: meta?.index ?? -1,
         ...(s.state === 'unknown' && input.metric === 'cost' ? { mark: 'hatch' as const } : {}),
         name: meta?.name ?? 'Other',
-        value: segmentValue(s, input.metric)
+        value: segmentValue(s, input.metric, input.unit)
       })
     }
   }
   const prev = input.previous?.[i]
   if (prev) lines.push({ mark: 'dashed', name: 'Previous', value: previousText(prev, input) })
-  return { title: slot.label, lines, total: totalLine(f, input.metric) }
+  return { title: slot.label, lines, total: totalLine(f, input.metric, input.unit) }
 }
+
+/** "no runs", or "no commits" with a count unit. */
+const noneText = (input: ColumnsModelInput): string => (input.metric === 'runs' && input.unit ? `no ${input.unit.many}` : 'no runs')
 
 function previousText(prev: ColumnSlot, input: ColumnsModelInput): string {
   const f = slotFigure(prev, input.metric, input.hidden)
-  if (f.state === 'empty') return 'no runs'
-  if (input.metric === 'runs') return runsCount(f.total)
+  if (f.state === 'empty') return noneText(input)
+  if (input.metric === 'runs') return countText(f.total, input.unit)
   if (input.metric === 'tokens') return formatTokens(f.total)
   return f.state === 'unknown' ? NOT_PRICED : costFigure(costInput(f.total, f.state === 'partial')).text
 }
@@ -278,8 +294,8 @@ export function slotSentence(input: ColumnsModelInput, i: number): string {
   if (!slot) return ''
   const f = slotFigure(slot, input.metric, input.hidden)
   let head: string
-  if (f.state === 'empty') head = f.runs > 0 && input.metric === 'cost' ? `${NOTHING_SPENT}, ${runsCount(f.runs)}` : 'no runs'
-  else if (input.metric === 'runs') head = runsCount(f.total)
+  if (f.state === 'empty') head = f.runs > 0 && input.metric === 'cost' ? `${NOTHING_SPENT}, ${runsCount(f.runs)}` : noneText(input)
+  else if (input.metric === 'runs') head = countText(f.total, input.unit)
   else if (input.metric === 'tokens') head = `${formatTokens(f.total)} tokens, ${runsCount(f.runs)}`
   else if (f.state === 'unknown') head = `${NOT_PRICED}, ${runsCount(f.runs)}`
   else {
@@ -289,7 +305,7 @@ export function slotSentence(input: ColumnsModelInput, i: number): string {
   }
   const stacked = input.series.length >= 2 && f.state !== 'empty'
   const parts = stacked
-    ? f.segments.map((s) => `${input.series.find((x) => x.key === s.key)?.name ?? 'Other'} ${segmentValue(s, input.metric)}`)
+    ? f.segments.map((s) => `${input.series.find((x) => x.key === s.key)?.name ?? 'Other'} ${segmentValue(s, input.metric, input.unit)}`)
     : []
   const prev = input.previous?.[i]
   const prevPart = prev ? ` Previous period: ${previousText(prev, input)}.` : ''
@@ -377,7 +393,7 @@ export function columnsTable(input: ColumnsModelInput, caption: string, periodLa
   const shown = stacked ? input.series.filter((s) => !hidden.has(s.key)) : []
   const columns: ChartColumn[] = [
     { key: 'when', label: periodLabel },
-    { key: 'total', label: input.metric === 'cost' ? 'Cost' : input.metric === 'tokens' ? 'Tokens' : 'Runs', numeric: true },
+    { key: 'total', label: input.metric === 'cost' ? 'Cost' : input.metric === 'tokens' ? 'Tokens' : input.unit ? capitalise(input.unit.many) : 'Runs', numeric: true },
     ...(input.metric === 'runs' ? [] : [{ key: 'runs', label: 'Runs', numeric: true }]),
     ...shown.map((s) => ({ key: `s:${s.key}`, label: s.name, numeric: true, optional: true }))
   ]
@@ -396,7 +412,7 @@ export function columnsTable(input: ColumnsModelInput, caption: string, periodLa
         cells.push('—')
         sort.push(null)
       } else {
-        cells.push(segmentValue(seg, input.metric))
+        cells.push(segmentValue(seg, input.metric, input.unit))
         sort.push(input.metric === 'cost' && seg.state === 'unknown' ? null : finite(seg.value))
       }
     }
@@ -404,6 +420,8 @@ export function columnsTable(input: ColumnsModelInput, caption: string, periodLa
   })
   return { caption, columns, rows }
 }
+
+const capitalise = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s)
 
 function tableTotal(f: SlotFigure, metric: Metric): { text: string; sort: number | null } {
   if (f.state === 'empty') return { text: metric === 'cost' && f.runs > 0 ? NOTHING_SPENT : '—', sort: metric === 'cost' && f.runs > 0 ? 0 : null }
