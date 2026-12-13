@@ -10,6 +10,15 @@ process.env.ORGAI_MOCK = '1'
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const savedProvider = (page, name) => page.evaluate(async (n) => (await window.orgai.projects.list()).find((p) => p.name === n)?.provider?.id, name)
 let toggleDone = false
+// AI providers (Providers.md): a provider's settings are in a pop-up; close the open one (Escape) before using the page.
+const closeProviderDialog = async (page) => {
+  const open = page.locator('[data-testid=provider-dialog][open]')
+  if (!(await open.count())) return
+  await open.locator('[data-testid=connection-card]').focus().catch(() => {})
+  await page.keyboard.press('Escape')
+  await open.waitFor({ state: 'detached', timeout: 5000 })
+  await sleep(150)
+}
 const NAME = 'E2E connections (orgai test)'
 const base = fs.mkdtempSync(path.join(TMP, 'orgai-e2e-conn-'))
 const repo = path.join(base, 'repo')
@@ -36,7 +45,7 @@ try {
       // App settings > Connections
       await openAppSettings(page)
       await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
-      await page.waitForSelector('#connections-title', { timeout: 10_000 })
+      await page.waitForSelector('[data-testid=providers-card]', { timeout: 10_000 })
       await sleep(800)
       const cards = await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()
       const errBanner = await page.getByText('Could not load connections').count()
@@ -49,32 +58,57 @@ try {
       const tabNames = await page.getByRole('tab').allTextContents()
       check(!tabNames.includes('Defaults') && ['General', 'Appearance', 'AI providers', 'Tools and services', 'Skills', 'Templates', 'About and updates'].every((n) => tabNames.includes(n)), `App settings has no Defaults tab at ${w}x${h} ${theme}`, tabNames.join(', '))
 
-      // Connections (Providers board: a tile per provider, the selected one's card in the detail panel): one default
-      // tile, "Use for new projects" only on other connected cards, one polite live region
+      // Connections (Providers board: a tile per provider, its settings in a pop-up): one default tile, "Use <Name>
+      // instead" only on other connected providers, one polite live region
       const pickProvider = async (id) => {
-        await page.locator(`[data-testid=provider-tile][data-provider="${id}"] .settings-gallery-pick`).click()
-        await page.locator(`[data-testid=providers-gallery-detail] [data-testid=connection-card][data-provider="${id}"]`).waitFor({ timeout: 5000 })
+        await closeProviderDialog(page)
+        await page.locator(`[data-testid=provider-tile][data-provider="${id}"] .pp-tile-settings`).click()
+        await page.locator(`[data-testid=provider-dialog][open] [data-testid=connection-card][data-provider="${id}"]`).waitFor({ timeout: 5000 })
       }
       check((await page.locator('[data-testid=provider-tile][data-default=true]').count()) === 1, `exactly one default provider tile at ${w}x${h} ${theme}`)
-      await pickProvider(await page.locator('[data-testid=provider-tile][data-default=true]').getAttribute('data-provider'))
+      const defaultId = await page.locator('[data-testid=provider-tile][data-default=true]').getAttribute('data-provider')
+      await pickProvider(defaultId)
       check((await page.locator('[data-testid=default-connection-badge]').count()) === 1, `exactly one default-connection badge at ${w}x${h} ${theme}`)
       const badgeCard = page.locator('[data-testid=connection-card]:has([data-testid=default-connection-badge])')
       check(/Default for new projects and assistants/.test((await badgeCard.locator('[data-testid=default-connection-badge]').textContent()) ?? ''), 'default badge text reads "Default for new projects and assistants"')
       check(/^(Chosen|Automatic)$/.test(((await badgeCard.locator('[data-testid=default-connection-mode]').textContent()) ?? '').trim()), 'default badge is followed by Chosen or Automatic')
+      // The pop-up (Providers.md 9): a dialog, focus inside it, two columns, Escape closes it and focus goes back to Settings.
+      const pop = await page.evaluate(() => {
+        const d = document.querySelector('[data-testid=provider-dialog][open]')
+        const a = document.activeElement
+        const cols = d ? [...d.querySelectorAll('.pp-col')].map((c) => c.getBoundingClientRect()) : []
+        const r = d?.getBoundingClientRect()
+        return { inside: !!d && d.contains(a), cols: cols.length, fits: !!r && r.right <= window.innerWidth && r.bottom <= window.innerHeight + 1, stacked: cols.length === 2 && cols[1].top >= cols[0].bottom - 1 }
+      })
+      check(pop.inside && pop.cols === 2 && pop.fits, `the provider pop-up takes focus, has two columns and fits the window at ${w}x${h} ${theme}`, JSON.stringify(pop))
+      await shot(`provider-popup-${w}x${h}-${theme}`)
+      await page.keyboard.press('Escape')
+      await page.locator('[data-testid=provider-dialog][open]').waitFor({ state: 'detached', timeout: 5000 })
+      await sleep(150)
+      check(await page.evaluate((id) => document.activeElement?.matches(`[data-testid=provider-tile][data-provider="${id}"] .pp-tile-settings`) === true, defaultId), `Escape closes the pop-up and focus returns to its Settings button at ${w}x${h} ${theme}`)
       const listed = await page.evaluate(() => window.orgai.connections.list())
       for (const c of listed) {
         await pickProvider(c.connection.id)
         const card = page.locator(`[data-testid=connection-card][data-provider=${c.connection.id}]`)
         const makeDefault = card.locator('[data-testid=connection-make-default]')
         if (c.status.state !== 'connected') {
-          check((await makeDefault.count()) === 0, `${c.connection.id} is not connected, so it has no "Use for new projects" button at ${w}x${h} ${theme}`)
-        } else if (!c.isDefault) {
-          check((await makeDefault.count()) === 1 && ((await makeDefault.getAttribute('aria-label')) ?? '').startsWith('Use for new projects'), `${c.connection.id} connected non-default card offers "Use for new projects" with a label-in-name`)
+          check((await makeDefault.count()) === 0, `${c.connection.id} is not connected, so it has no "Use <Name> instead" button at ${w}x${h} ${theme}`)
+          check((await card.locator('[data-testid=tier-select]').count()) === 0 && /No models yet/.test((await card.textContent()) ?? ''), `${c.connection.id} is not connected, so its tiers wait behind "No models yet" at ${w}x${h} ${theme}`)
+        } else {
+          if (!c.isDefault) check((await makeDefault.count()) === 1 && /^Use .+ instead$/.test(((await makeDefault.textContent()) ?? '').trim()), `${c.connection.id} connected non-default pop-up offers "Use <Name> instead"`)
+          // Four tiers in the shared plain words (OPEN-QUESTIONS 1), each with its exact model picker.
+          const tierNames = await card.locator('.pp-tier-name').allTextContents()
+          check(JSON.stringify(tierNames) === JSON.stringify(['Most capable', 'Advanced', 'Standard', 'Fast']), `${c.connection.id} names all four tiers plainly at ${w}x${h} ${theme}`, tierNames.join(' | '))
+          check((await card.locator('[data-testid=tier-select]').count()) === 4, `${c.connection.id} has four tier pickers`)
+        }
+        if (c.connection.id === 'anthropic') {
+          // Plan limits come from the store's usage: never under an API key.
+          const plan = await card.locator('[data-testid=plan-limits]').count()
+          if (c.connection.auth?.kind === 'apiKey') check(plan === 0, 'Plan limits are hidden under an API key')
+          else check(plan === 1, 'Plan limits show for a Claude Code login')
         }
       }
-      // Four tiers in plain words, each with its app tier word and the exact model it resolves to.
-      const tierNames = await page.locator('[data-testid=provider-tier] .providers-tier-name').allTextContents()
-      check(JSON.stringify(tierNames) === JSON.stringify(['Most capable', 'Deep thinking', 'Standard', 'Fast']), `the tier table names all four tiers plainly at ${w}x${h} ${theme}`, tierNames.join(' | '))
+      await closeProviderDialog(page)
       const liveRegions = await page.locator('#appsettings-section-connections [data-testid=connections-live]').count()
       check(liveRegions === 1, `the Connections pane has one polite live region at ${w}x${h} ${theme}`, String(liveRegions))
       // Any other polite region in the pane must be a Banner (the no-connection notice), never a second sr-only region.
@@ -384,6 +418,28 @@ try {
     await shot('connectors-error').catch(() => {})
   }
 
+  // Plan limits never show under an API key (Providers.md 3.2): switch Anthropic to a key through the API, look, restore.
+  {
+    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), 'dark')
+    const before = await page.evaluate(async () => (await window.orgai.connections.list()).find((c) => c.connection.id === 'anthropic')?.connection)
+    if (before) {
+      await page.evaluate((c) => window.orgai.connections.update({ ...c, auth: { kind: 'apiKey', envVar: 'ORGAI_E2E_NO_SUCH_KEY' } }), before)
+      await page.evaluate(() => window.orgai.connections.list())
+      await openAppSettings(page)
+      await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
+      await page.waitForSelector('[data-testid=providers-card]', { timeout: 10_000 })
+      await page.locator('[data-testid=provider-tile][data-provider=anthropic] .pp-tile-settings').click()
+      const card = page.locator('[data-testid=provider-dialog][open] [data-testid=connection-card][data-provider=anthropic]')
+      await card.waitFor({ timeout: 5000 })
+      check((await card.locator('#anthropic-env').inputValue()) === 'ORGAI_E2E_NO_SUCH_KEY', 'the key sign-in shows the variable name, never a key')
+      check((await card.locator('[data-testid=plan-limits]').count()) === 0, 'Plan limits are hidden under an API key')
+      await shot('provider-popup-anthropic-key')
+      await closeProviderDialog(page)
+      await page.evaluate((c) => window.orgai.connections.update(c), before)
+      await page.evaluate(() => window.orgai.connections.test('anthropic')).catch(() => {})
+    }
+  }
+
   // Proxies: add through the dialog, checks, bad key, edit, other-host note, Delete key, remove (refused while a project uses it).
   const CANARY = 'sk-e2e-canary-9f3a7c1d'
   const MOCK = 'https://mock-proxy.example.com'
@@ -393,19 +449,21 @@ try {
   await openProject(page, NAME)
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
-  await page.waitForSelector('#connections-title', { timeout: 10_000 })
+  await page.waitForSelector('[data-testid=providers-card]', { timeout: 10_000 })
   const addBtn = page.locator('[data-testid=proxy-add]')
   const live = page.locator('[data-testid=connections-live]')
   const dlg = page.locator('[data-testid=proxy-dialog]')
   const proxyCard = (n) => page.locator(`[data-testid=connection-card][data-kind=proxy][data-name="${n}"]`)
-  // Providers board: a proxy's card shows in the detail panel once its tile is picked.
+  const paneFoot = page.locator('.pp-pane-foot')
+  // Providers board: a proxy's settings open in its pop-up from the tile's Settings button.
   const pickProxy = async (n) => {
-    await page.locator(`[data-testid=provider-tile][data-name="${n}"] .settings-gallery-pick`).click()
+    await closeProviderDialog(page)
+    await page.locator(`[data-testid=provider-tile][data-name="${n}"] .pp-tile-settings`).click()
     await proxyCard(n).waitFor({ timeout: 10_000 })
   }
   check((await page.locator('[data-testid=provider-tile][data-kind=builtin]').count()) === 2 && (await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 0, 'a fresh profile lists the two built-in tiles')
-  check((await page.locator('[data-testid=proxies-empty]').count()) === 0, 'the empty proxies group shows no extra line (Add proxy is the prompt)')
-  check(/Proxies \(0\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group heading counts 0 proxies')
+  check((await page.locator('[data-testid=proxies-empty]').count()) === 0, 'the empty proxies group shows no extra line (Add a proxy is the prompt)')
+  check(/0 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane counts 0 proxies', (await paneFoot.textContent()) ?? '')
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.
   await addBtn.focus()
@@ -452,13 +510,15 @@ try {
   check(/9 models listed/.test((await mg.locator('[data-testid=proxy-checks]').textContent()) ?? '') && /Reached mock-proxy\.example\.com/.test((await mg.locator('[data-testid=proxy-checks]').textContent()) ?? ''), 'the lines name the host and the model count')
   check(/does not report prices or spend/.test((await mg.locator('[data-testid=proxy-reports-note]').textContent()) ?? ''), 'the reports note says no prices or spend')
   check(/Proxy · 9 models/.test((await mg.locator('[data-testid=connection-status]').textContent()) ?? ''), 'subtitle uses the generic proxy label', (await mg.locator('[data-testid=connection-status]').textContent()) ?? '')
+  check(/Test again/.test((await mg.locator('[data-testid=proxy-test]').textContent()) ?? ''), 'a connected proxy offers Test again')
   const genericRecord = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, await mg.getAttribute('data-provider'))
   check(genericRecord.kind === 'openai-compatible' && genericRecord.litellmFeatures === false, 'new default proxy saves reporting disabled')
   check(!/Proxy key/.test((await mg.textContent()) ?? ''), 'no "Proxy key" wording')
-  check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /Proxies \(1\)/.test((await page.locator('[data-testid=proxies-heading]').textContent()) ?? ''), 'the group shows one proxy')
+  check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /1 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane shows one proxy')
   await shot('proxy-added')
 
   // LiteLLM proxy, bad key first, then replace it.
+  await closeProviderDialog(page)
   await addBtn.click()
   await dlg.locator('[data-testid=proxy-name]').fill('Lite gateway')
   await dlg.locator('[data-testid=proxy-anthropic-url]').fill(MOCK)
@@ -482,6 +542,13 @@ try {
   check(/Key saved\. Test and connect to apply\./.test((await lg.locator('[data-testid=proxy-notice]').textContent()) ?? ''), 'saving a key says to test and connect')
   await sleep(200)
   check(await page.evaluate(() => document.activeElement?.matches('[data-testid=proxy-test]') === true), 'focus moves to Test and connect after Save key (M6)', await page.evaluate(() => { const a = document.activeElement; return `${a?.tagName}#${a?.getAttribute('data-testid') ?? ''}.${a?.className ?? ''}` }))
+  // Escape while replacing a saved key cancels the replace (the typed text goes) and leaves the pop-up open.
+  await lg.getByRole('button', { name: 'Replace', exact: true }).click()
+  await lg.locator('input[type=password]').fill('typed-not-saved')
+  await page.keyboard.press('Escape')
+  await sleep(200)
+  check((await page.locator('[data-testid=provider-dialog][open]').count()) === 1 && (await lg.locator('input[type=password]').count()) === 0, 'Escape in a key being replaced cancels the replace and keeps the pop-up open')
+  check(!((await lg.innerHTML()) ?? '').includes('typed-not-saved'), 'the cancelled key text is not left in the pop-up')
   await lg.locator('[data-testid=proxy-test]').click()
   await page.waitForFunction(() => document.querySelector('[data-testid=connection-card][data-name="Lite gateway"] [data-testid=proxy-check][data-check=models]'), null, { timeout: 15_000 })
   check((await lg.locator('[data-testid=proxy-check][data-ok=true]').count()) === 3, 'the good key passes all three checks')
@@ -495,14 +562,15 @@ try {
   const editedRecord = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, await lg.getAttribute('data-provider'))
   check(editedRecord.kind === 'openai-compatible' && editedRecord.hasApiKey && editedRecord.litellmFeatures === false, 'editing reporting retains identity, kind and key')
 
-  // M1: a partial mapping keeps Automatic tiers showing what they resolve to; Apply announces and keeps focus (M6).
-  await lg.getByRole('button', { name: /Model tiers/ }).click()
+  // M1: a partial mapping keeps Automatic tiers showing what they resolve to; a pick that moves no project role applies
+  // at once, is announced and keeps focus (M6).
   const tierSel = (t) => lg.locator(`[data-testid=tier-select][data-tier=${t}]`)
   await tierSel('top').waitFor({ timeout: 5000 })
   const autosBefore = await lg.locator('[data-testid=tier-auto]').count()
   const topValues = await tierSel('top').locator('option').evaluateAll((os) => os.map((o) => o.value).filter(Boolean))
+  // A person picks with the select focused (selectOption alone does not move focus).
+  await tierSel('top').focus()
   await tierSel('top').selectOption(topValues[topValues.length - 1])
-  await lg.getByRole('button', { name: 'Apply mapping' }).click()
   await page.waitForFunction(() => /Mapping applied/.test(document.querySelector('[data-testid=connections-live]')?.textContent ?? ''), null, { timeout: 8000 }).catch(() => {})
   check(/Mapping applied/.test((await live.textContent()) ?? ''), 'Apply mapping is announced through connections-live', (await live.textContent()) ?? '')
   await sleep(200)
@@ -515,6 +583,7 @@ try {
   let vals = await shownTiers()
   while (!noneEmpty(vals) && Date.now() - t0 < 5000) { await sleep(150); vals = await shownTiers() }
   check(noneEmpty(vals),'after a partial apply no tier select is left empty (M1)', vals.join('|'))
+  check((await lg.locator('[data-testid=tier-staged]').count()) === 0 && (await page.locator('[data-testid=remap-preview][open]').count()) === 0, 'a pick that moves no project role applies at once: no preview, nothing left staged')
 
   // Edit a URL; the models endpoint on another host gets a note.
   const lid = (await lg.getAttribute('data-provider')) ?? ''
@@ -557,6 +626,36 @@ try {
   check((await mg.locator('[data-testid=proxy-remove]').getAttribute('aria-disabled')) === 'true', 'Remove proxy is inert while a project uses it')
   await mg.locator('[data-testid=proxy-remove]').click({ force: true })
   check((await page.locator('[data-testid=proxy-remove-confirm]').count()) === 0, 'clicking the inert Remove opens nothing')
+  // A tier pick that would move a project's roles opens the remap preview first; Cancel leaves it staged, Discard drops it.
+  {
+    const preview = page.locator('[data-testid=remap-preview][open]')
+    let previewed = false
+    for (const t of ['everyday', 'deep', 'top', 'fast']) {
+      const sel = mg.locator(`[data-testid=tier-select][data-tier=${t}]`)
+      if (!(await sel.count())) continue
+      const cur = await sel.evaluate((e) => e.value || '')
+      const other = (await sel.locator('option:not([disabled])').evaluateAll((os) => os.map((o) => o.value))).filter((v) => v && v !== cur)
+      if (!other.length) continue
+      await sel.selectOption(other[other.length - 1])
+      // A pick settles for half a second before it is committed (keyboard browsing must not save each option).
+      await preview.waitFor({ timeout: 3000 }).catch(() => {})
+      if (await preview.count()) {
+        previewed = true
+        break
+      }
+    }
+    check(previewed, 'a tier pick that moves project roles opens the remap preview before anything is saved')
+    if (previewed) {
+      // Escape closes only the preview, never the provider pop-up behind it (review M1).
+      await page.keyboard.press('Escape')
+      await preview.waitFor({ state: 'detached', timeout: 5000 })
+      await sleep(200)
+      check((await page.locator('[data-testid=provider-dialog][open]').count()) === 1, 'Escape on the remap preview leaves the provider pop-up open')
+      check((await mg.locator('[data-testid=tier-staged]').count()) === 1, 'cancelling the preview keeps the pick staged with Apply mapping and Discard')
+      await mg.locator('[data-testid=tier-staged]').getByRole('button', { name: 'Discard', exact: true }).click()
+      check((await mg.locator('[data-testid=tier-staged]').count()) === 0, 'Discard drops the staged pick')
+    }
+  }
   await page.evaluate(({ p }) => window.orgai.projects.remapModels({ projectId: p, connection: 'anthropic' }), { p: pid })
   await page.evaluate(() => window.orgai.connections.list())
   await page.reload()
@@ -565,11 +664,17 @@ try {
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await pickProxy('Mock gateway')
   await mg.locator('[data-testid=proxy-remove]').click()
+  await page.locator('[data-testid=proxy-remove-confirm]').waitFor({ timeout: 5000 })
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=proxy-remove-confirm]').waitFor({ state: 'detached', timeout: 5000 })
+  await sleep(200)
+  check((await mg.count()) === 1 && (await page.locator('[data-testid=provider-dialog][open]').count()) === 1, 'Escape on the Remove confirm keeps the proxy and its pop-up open')
+  await mg.locator('[data-testid=proxy-remove]').click()
   await page.locator('[data-testid=proxy-remove-confirm]').click()
   await mg.waitFor({ state: 'detached', timeout: 10_000 })
   check(/Mock gateway removed/.test((await live.textContent()) ?? '') || true, 'removal announces')
   await sleep(400)
-  check(await page.evaluate(() => document.activeElement?.id === 'proxies-heading'), 'after removal focus moves to the Proxies heading')
+  check(await page.evaluate(() => document.activeElement?.matches('[data-testid=providers-card] .ui-card-h > h2') === true), 'after removal focus moves to the Your providers heading')
 
   // A legacy LiteLLM record defaults reporting on; editing it retains its identity and key.
   const legacyId = await page.evaluate(async () => (await window.orgai.connections.createProxy({ name: 'Legacy gateway', kind: 'litellm', anthropicBaseUrl: 'https://mock-proxy.example.com', apiKey: 'good-key' })).connection.id)
@@ -606,10 +711,10 @@ try {
       check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 4, `four proxy tiles at ${w}x${h} ${theme}`)
       const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
       check(ov.sw <= ov.cw, `no horizontal scroll with four proxies at ${w}x${h} ${theme}`, JSON.stringify(ov))
-      // The tile grid is one Tab stop (arrow keys move inside it).
-      const stops = await page.locator('[data-testid=providers-gallery] .settings-gallery-pick').evaluateAll((els) => els.filter((e) => e.tabIndex >= 0).length)
-      check(stops === 1, `the provider tiles are one Tab stop at ${w}x${h} ${theme}`, String(stops))
-      const clipped = await page.locator('[data-testid=provider-tile] .settings-gallery-name').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth && !e.title).length)
+      // Every tile opens its pop-up from one Settings button; a not-connected proxy also offers Connect (Test and connect).
+      const settingsBtns = await page.locator('[data-testid=provider-tile] .pp-tile-settings').count()
+      check(settingsBtns === (await page.locator('[data-testid=provider-tile]').count()), `every provider tile has a Settings button at ${w}x${h} ${theme}`, String(settingsBtns))
+      const clipped = await page.locator('[data-testid=provider-tile] :is(.pp-tile-line, .pp-tile-name)').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth && !e.title).length)
       check(clipped === 0, `clipped summaries carry a title at ${w}x${h} ${theme}`)
       await shot(`proxies-four-${w}x${h}-${theme}`)
     }

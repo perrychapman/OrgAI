@@ -5,11 +5,31 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
-import { Checkbox } from '../ui/Checkbox'
+import { Switch } from '../ui/Switch'
 import { cleanIpcError } from '../../lib/ipcError'
 import { takenNames, validateProxyForm } from '../../lib/proxyForm'
 import type { ProxyFormValues } from '../../lib/proxyForm'
 import { ProxyFields } from './ProxyFields'
+
+/**
+ * "Use LiteLLM reporting" (per proxy, SPEC 13.2): a switch row with the code's description (the code's words win,
+ * Providers.md 3.4). Shared by the Add proxy dialog and the proxy pop-up's Key group.
+ */
+export function ReportingSwitch({ id, checked, onChange }: { id: string; checked: boolean; onChange: (next: boolean) => void }): ReactElement {
+  return (
+    <div className="pp-switch-row">
+      <span className="pp-switch-text">
+        <span className="pp-switch-label" aria-hidden="true">
+          Use LiteLLM reporting
+        </span>
+        <span className="ui-hint" id={`${id}-desc`}>
+          The key is sent to the reporting endpoints and needs access to reports.
+        </span>
+      </span>
+      <Switch checked={checked} onChange={onChange} label="Use LiteLLM reporting" describedBy={`${id}-desc`} testId="proxy-litellm-features" />
+    </div>
+  )
+}
 
 /** What the dialog reports when it is done: the new proxy's id and name, and whether Test and connect succeeded. */
 export interface ProxyAdded {
@@ -74,7 +94,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
 
   return (
     <form
-      className="conn-auth proxy-form"
+      className="pp-form"
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
@@ -82,7 +102,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
       noValidate
     >
       <ProxyFields autofocusName prefix="add-proxy" values={values} errors={shown} onChange={(p) => setValues((s) => ({ ...s, ...p }))} />
-      <Checkbox checked={!!values.litellmFeatures} onChange={(litellmFeatures) => setValues((s) => ({ ...s, litellmFeatures }))} label="Use LiteLLM reporting" description="The key is sent to the reporting endpoints and needs access to reports." testId="proxy-litellm-features" />
+      <ReportingSwitch id="add-proxy-litellm" checked={!!values.litellmFeatures} onChange={(litellmFeatures) => setValues((s) => ({ ...s, litellmFeatures }))} />
       <div className="field">
         <label htmlFor="add-proxy-key">API key (optional)</label>
         <Input
@@ -106,7 +126,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
           {failure}
         </Banner>
       )}
-      <div className="proxy-form-foot">
+      <div className="pp-form-foot">
         <Button onClick={onClose} disabled={busy}>
           Cancel
         </Button>
