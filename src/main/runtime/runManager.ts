@@ -1618,6 +1618,8 @@ export class RunManager {
         await r.session?.stop().catch(() => {})
         if (r.flushTimer) clearTimeout(r.flushTimer)
         if (r.usageTimer) clearTimeout(r.usageTimer)
+        // F5 A10: the sampler goes with the run (no last point: the project and its records are being removed).
+        this.stopUsageSampler(r, false)
         for (const st of r.knowledgeRecalled.values()) if (st.timer) clearTimeout(st.timer)
         r.knowledgeRecalled.clear()
         this.runs.delete(r.summary.id)
@@ -5030,6 +5032,11 @@ export class RunManager {
    * last point is closer than the series' interval (unless final), or before anything was spent.
    */
   private sampleUsage(a: ActiveRun, final: boolean): void {
+    // A run no longer live (its project was removed) is never written again. teardown samples before it leaves the live set.
+    if (this.runs.get(a.summary.id) !== a) {
+      this.stopUsageSampler(a, false)
+      return
+    }
     const usage = a.summary.usage
     if (!usage) return
     const point = usagePointOf(Object.values(a.record.agents), usage, Date.now())

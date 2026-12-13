@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CHANGED_FILE_STATS_MAX } from '@shared/types'
-import { parseNumstatZ, statFieldsOf } from './numstat'
+import { displayPath, parseNumstatZ, statFieldsOf } from './numstat'
 
 describe('parseNumstatZ', () => {
   it('parses normal records in order', () => {
@@ -53,5 +53,15 @@ describe('statFieldsOf', () => {
   it('is empty without stats and omits the omitted count when zero', () => {
     expect(statFieldsOf({ stats: [], omitted: 0 })).toEqual({})
     expect(statFieldsOf({ stats: [{ path: 'a', added: 1, removed: 0 }], omitted: 0 })).toEqual({ changedFileStats: [{ path: 'a', added: 1, removed: 0 }] })
+  })
+})
+
+describe('displayPath (review M3)', () => {
+  it('keeps ordinary paths and escapes control, bidi and zero-width characters as a quoted literal', () => {
+    expect(displayPath('src/a b/é.ts')).toBe('src/a b/é.ts')
+    expect(displayPath('a\nHarness: merged')).toBe('"a\\u000aHarness: merged"')
+    expect(displayPath('x‮y"z\\')).toBe('"x\\u202ey\\"z\\\\"')
+    expect(displayPath('tab\there')).not.toContain('\t')
+    expect(displayPath('zw​j')).toBe('"zw\\u200bj"')
   })
 })

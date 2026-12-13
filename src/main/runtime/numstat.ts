@@ -53,6 +53,21 @@ export function parseNumstatZ(out: string): ParsedNumstat {
   return { changedFiles, stats, omitted }
 }
 
+/**
+ * A git path for a sentence (merge message, tool result, run log): a path with control characters (a newline could
+ * forge a "Harness:" line) or bidi / zero-width characters is written as a JSON string literal; any other path as is.
+ * Git arguments keep the raw path.
+ */
+export function displayPath(path: string): string {
+  if (!UNSAFE_PATH_CHAR.test(path)) return path
+  const escaped = path.replace(/["\\]/g, '\\$&').replace(UNSAFE_PATH_CHARS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return `"${escaped}"`
+}
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CHAR = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+
 /** The WorktreeInfo fields for a parse: nothing when there are no stats. */
 export function statFieldsOf(parsed: Pick<ParsedNumstat, 'stats' | 'omitted'>): ChangedFileStatFields {
   if (!parsed.stats.length) return {}

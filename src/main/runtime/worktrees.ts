@@ -10,7 +10,7 @@ import { gitExecutable, neutralCwd, system32Path } from '../host/systemBinaries'
 import { trackChildProcess } from '../host/shutdown'
 import { REPORT_BRANCH_PREFIX } from './branchNames'
 import { recordOrgAiMove, type HeadState } from './orgaiMoves'
-import { parseNumstatZ, statFieldsOf, type ChangedFileStatFields } from './numstat'
+import { displayPath, parseNumstatZ, statFieldsOf, type ChangedFileStatFields } from './numstat'
 import type { MergeDecision, PendingWorktree, WorktreeDiff, WorktreeInfo } from '@shared/types'
 
 /**
@@ -1348,8 +1348,17 @@ export async function integrateWorktree(
     }
 
     // One call gives the names (a rename lists its new path, as --name-only does) and the per-file counts.
-    const changed = await git(root, ['diff', '--numstat', '-z', `${head.out}...${info.branch}`])
-    const parsed = changed.ok ? parseNumstatZ(changed.out) : { changedFiles: [], stats: [], omitted: 0 }
+    // No external diff driver or textconv runs (repository config never runs a program here). Line counting reads every
+    // blob, so a failure (a timeout on huge files) falls back to the names alone; with neither, nothing merges (the merge's
+    // attribute check needs the list).
+    const range = `${head.out}...${info.branch}`
+    const changed = await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', range])
+    let parsed = changed.ok ? parseNumstatZ(changed.out) : undefined
+    if (!parsed) {
+      const names = await git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
+      if (!names.ok) return { info: { ...info, status: 'conflict' }, message: `Could not read the changes on branch ${info.branch}; it is kept at ${wt}.` }
+      parsed = { changedFiles: names.out.split('\0').filter(Boolean), stats: [], omitted: 0 }
+    }
     const changedFiles = parsed.changedFiles
     const statFields = statFieldsOf(parsed)
     const tip = await branchTip(root, info.branch)
@@ -1494,7 +1503,7 @@ async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string
   }
   return {
     info: { ...info, status: 'merged', changedFiles },
-    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
+    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).map(displayPath).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
   }
 }
 
@@ -1747,7 +1756,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     if (typeof there === 'string') return there
     const filters = [...here.filter, ...there.filter]
     if (filters.length) {
-      const named = [...new Set(filters.map((b) => `${b.path} (filter=${b.value})`))].slice(0, 3).join(', ')
+      const named = [...new Set(filters.map((b) => `${displayPath(b.path)} (filter=${b.value})`))].slice(0, 3).join(', ')
       return (
         `a filter is set for ${named}${filters.length > 3 ? ', ...' : ''} (git-lfs, or another clean/smudge filter). OrgAI's merge runs no filter program, so it would write the stored form of those files ` +
         `(for git-lfs, pointer files instead of the content) and the folder would show them as modified. Merge it by hand with git in the project folder (git merge ${sha.slice(0, 12)}), where your filters run; the branch is kept.`
@@ -1755,7 +1764,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     }
     const bad = [...here.merge, ...there.merge]
     if (!bad.length) return undefined
-    const named = [...new Set(bad.map((b) => `${b.path} (merge=${b.value})`))].slice(0, 3).join(', ')
+    const named = [...new Set(bad.map((b) => `${displayPath(b.path)} (merge=${b.value})`))].slice(0, 3).join(', ')
     return `a merge attribute selects a custom merge for ${named}${bad.length > 3 ? ', ...' : ''}, which could make the merged content differ from the reviewed commit. Only git's own text merge is used here: remove the merge attribute (in .gitattributes or .git/info/attributes), then integrate again.`
   } finally {
     removeMergeScratch(scratch)
@@ -1797,7 +1806,8 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   const [stat, patch, names] = await Promise.all([
     git(root, ['diff', '--stat', range]),
     git(root, ['diff', range]),
-    git(root, ['diff', '--name-only', range])
+    // NUL-separated and unquoted, as integrateWorktree reads them (F5 A12), so the card's list matches changedFileStats.
+    git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
   ])
   let text = patch.ok ? patch.out : `Could not compute the diff: ${patch.err}`
   if (Buffer.byteLength(text, 'utf8') > MAX_PATCH_BYTES) {
@@ -1807,7 +1817,7 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   return {
     stat: stat.ok ? stat.out : stat.err,
     patch: text,
-    changedFiles: names.ok ? names.out.split(/\r?\n/).filter(Boolean) : []
+    changedFiles: names.ok ? names.out.split('\0').filter(Boolean) : []
   }
 }
 

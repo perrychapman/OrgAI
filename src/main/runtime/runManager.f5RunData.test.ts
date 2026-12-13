@@ -10,6 +10,7 @@ import type { SetupService } from '../setup/service'
 import type { RuntimeAdapter, RuntimeContext, RuntimeSession } from './types'
 import { project as makeProject } from './testHelpers'
 import { describeTool } from './activity'
+import { normalizeRunRecord } from './runUsage'
 
 vi.mock('../log', () => ({ logRunEvent: () => {}, logPermission: () => {}, log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } }))
 
@@ -170,6 +171,40 @@ describe('A10: usage series', () => {
     vi.useRealTimers()
     await new Promise((res) => setTimeout(res, 50))
     expect(r.m.get(run.id)!.usageSeries!.points.at(-1)!.tokens).toBe(3500)
+  })
+
+  it('a stored record is read through the bounds of every new field (review L4)', async () => {
+    const r = rig()
+    const run = await r.m.start({ project: r.project, prompt: 'go' })
+    r.ctxs[0]!.emit({ type: 'agent.upsert', runId: run.id, agent: agent({ usage: usage(1000, 0.01) }) })
+    const rec = structuredClone(r.m.get(run.id)!)
+    const root = rec.agents.root as unknown as Record<string, unknown>
+    root.activityKind = 'nonsense'
+    root.worktree = { path: '/w', branch: 'b', status: 'merged', changedFiles: ['a'], changedFileStats: [{ path: 'a', added: -1, removed: 0 }], changedFileStatsOmitted: 3 }
+    rec.plan = { goal: 'g', status: 'active', autoContinues: 0, updatedAt: 1, steps: [{ id: 'p1', title: 't', status: 'done', startedAt: 'x' as unknown as number, endedAt: 5 }] }
+    rec.usageSeries = { intervalMs: 30_000, points: [{ at: 1, tokens: -5, costUsd: 0, agents: [] }] }
+    const clean = normalizeRunRecord(rec)
+    expect(clean.agents.root.activityKind).toBeUndefined()
+    expect(clean.agents.root.worktree).toEqual({ path: '/w', branch: 'b', status: 'merged', changedFiles: ['a'] })
+    expect(clean.plan!.steps[0]).toEqual({ id: 'p1', title: 't', status: 'done', endedAt: 5 })
+    expect(clean.usageSeries).toBeUndefined()
+    // A well-formed record is returned as it is.
+    const good = normalizeRunRecord(structuredClone(r.m.get(run.id)!))
+    expect(normalizeRunRecord(good)).toBe(good)
+    await r.m.stopAll()
+  })
+
+  it('removing the project stops the sampler (review M1)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    const r = rig()
+    const run = await r.m.start({ project: r.project, prompt: 'go' })
+    r.ctxs[0]!.emit({ type: 'agent.upsert', runId: run.id, agent: agent({ usage: usage(1000, 0.01) }) })
+    expect(vi.getTimerCount()).toBe(1)
+    await r.m.removeProject('p1')
+    expect(vi.getTimerCount()).toBe(0)
+    const before = seriesEvents().length
+    vi.advanceTimersByTime(RUN_USAGE_SAMPLE_INTERVAL_MS * 4)
+    expect(seriesEvents()).toHaveLength(before)
   })
 
   it('an adapter cannot send run.usageSeries', async () => {
