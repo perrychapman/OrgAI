@@ -363,6 +363,9 @@ try {
   // ---- role inspector ----
   await projectTab(page, 'Team').click()
   await page.locator('.react-flow__node', { hasText: role }).first().click()
+  // The role panel has four tabs (app redesign P10): services are on Access.
+  await page.locator('[data-testid=role-tab-access]').click()
+  await page.locator('[data-testid=role-tab-access][aria-selected=true]').waitFor({ timeout: 5000 })
   const svc = page.locator('[data-testid=role-services]')
   await svc.waitFor({ timeout: 10_000 })
   // The group renders ("Loading connections...") before the server list arrives; wait for the row, not the container.
