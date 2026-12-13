@@ -15,7 +15,7 @@ import MergeReviewCard from '../MergeReviewCard'
 import McpInstallCard from '../McpInstallCard'
 import { openTeamFilesDecision } from '../../lib/menuActions'
 import { errorFirstLine } from '../../lib/dashboard'
-import { type InboxItem } from '../../lib/inbox'
+import { senderOf, type InboxItem } from '../../lib/inbox'
 import { removeSavedRules, type AnsweredEntry } from '../../lib/inboxAnswered'
 import { folderReceiptText } from '../../lib/decisionCard'
 import { money } from '../../lib/usage'
@@ -101,10 +101,10 @@ function Message({
   return (
     <article className="msg-pane" aria-label={`${item.kindLabel}: ${item.title}`} data-kind={testKind ?? item.kind}>
       <header className="msg-head">
-        <Avatar initials={avatarInitials(item.who) || '·'} hue={hue} size={36} done={item.group === 'answered'} />
+        <Avatar initials={avatarInitials(senderOf(item)) || '·'} hue={hue} size={36} done={item.group === 'answered'} />
         <div className="msg-from">
           <span className="msg-who">
-            <span className="msg-who-name">{oneLine(showHidden(item.who), 120)}</span> <span className="msg-to">to you</span>
+            <span className="msg-who-name">{oneLine(showHidden(senderOf(item)), 120)}</span> <span className="msg-to">to you</span>
           </span>
           <span className="msg-where">{where}</span>
         </div>
@@ -324,7 +324,7 @@ function AnswerInRun({ item, onOpenRun }: { item: InboxItem; onOpenRun: (item: I
         </Button>
       }
     >
-      <p className="msg-p">{item.kind === 'plan' ? 'Plan: blocked and needs your decision. ' : ''}This one is answered in the run.</p>
+      <p className="msg-p">This one is answered in the run.</p>
     </Message>
   )
 }

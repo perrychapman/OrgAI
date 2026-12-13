@@ -3,7 +3,7 @@ import { useRef } from 'react'
 import { Avatar, avatarInitials } from '../ui/Avatar'
 import { oneLine } from '../../lib/decisionTitle'
 import { showHidden } from '../../lib/hiddenChars'
-import { previewText, relativeAgo, rowName, rowPressAllowed, type InboxItem } from '../../lib/inbox'
+import { previewText, relativeAgo, rowName, rowPressAllowed, senderOf, type InboxItem } from '../../lib/inbox'
 import { useArrival } from '../../lib/useArrival'
 
 /** Row state classes (Inbox.md section 3): waiting, unread, answered, failed. Colour is never the only signal: the tag says it too. */
@@ -64,10 +64,10 @@ function Row({
       onClick={(e) => onPress(item.id, e)}
     >
       <span className={item.group === 'waiting' ? 'inbox-msg-mark motion-breathe' : 'inbox-msg-mark'} aria-hidden="true" />
-      <Avatar initials={avatarInitials(item.who) || '·'} hue={hue} done={item.group === 'answered'} />
+      <Avatar initials={avatarInitials(senderOf(item)) || '·'} hue={hue} done={item.group === 'answered'} />
       <span className="inbox-msg-b" aria-hidden="true">
         <span className="inbox-msg-top">
-          <b>{oneLine(showHidden(item.who), 80)}</b>
+          <b>{oneLine(showHidden(senderOf(item)), 80)}</b>
           <span>{oneLine(showHidden(item.projectName), 80)}</span>
           <time>{when}</time>
         </span>

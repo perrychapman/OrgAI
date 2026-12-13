@@ -341,6 +341,14 @@ export function previewText(item: InboxItem, detail?: string): string {
   return d.trim() || item.who
 }
 
+/**
+ * Who a message is from, for the list row and the message header. A decision is from the agent that asks; a finished or
+ * failed run is from its team (`who` then holds the run's one-line outcome, which is the preview).
+ */
+export function senderOf(item: InboxItem): string {
+  return item.group === 'finished' ? 'The team' : item.who
+}
+
 /** What one waiting card holds for its preview line (the loose shapes of the run's card lists). */
 export interface PreviewRunIn {
   permissions?: readonly { id: string; summary?: string; toolName?: string; input?: unknown }[]

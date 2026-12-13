@@ -224,6 +224,9 @@ export default function InboxView(): ReactElement {
   // key-up of the opening key, not on a timer, so a deliberate Enter always works once the keys are up.
   const openerHeld = useRef(false)
   useEffect(() => {
+    // The page title is the focus target when the list is empty (and after an answer with nothing left): focusable by
+    // script only. F2's TopBar draws a plain h1; the shell adds tabindex only after Back / Forward.
+    rootRef.current?.querySelector('.ui-top h1')?.setAttribute('tabindex', '-1')
     let release: (() => void) | undefined
     // A key released in another window never sends a keyup here (the tracker clears on blur and then never calls back).
     const onBlur = (): void => {

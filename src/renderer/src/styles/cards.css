@@ -459,7 +459,9 @@ article.decision-card.is-message .msg-head {
   line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
-.msg-where .run-label {
+.msg-where .run-label,
+.msg-where .run-label > span {
+  display: inline;
   color: inherit;
 }
 .msg-when {
@@ -494,6 +496,8 @@ article.decision-card.is-message .msg-body {
 }
 .msg-sub,
 article.decision-card.is-message .msg-sub {
+  /* Not the card title's `flex: 1` (a row there; here the body is a column and the title must not grow). */
+  flex: none;
   margin: 0 0 2px;
   overflow: visible;
   white-space: normal;

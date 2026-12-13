@@ -2078,8 +2078,35 @@ async function setName(name) {
       check((await I('inbox-detail-pane').isVisible()) && (await rows().first().isVisible()), `IB ${theme} ${w}x${h}: the list and the card are both on screen or reachable`)
       await launched.shot(`waiting-${theme}-${w}`)
     }
+    // 760 px (the window cannot be narrower than 1024, so by an emulated viewport): one column, the list above the message.
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await ip.setViewportSize({ width: 760, height: 900 })
+      await sleep(500)
+      const cols = await ip.evaluate(() => {
+        const list = document.querySelector('[data-testid=inbox-list]')?.getBoundingClientRect()
+        const pane = document.querySelector('[data-testid=inbox-detail-pane]')?.getBoundingClientRect()
+        return list && pane ? { stacked: pane.top >= list.bottom - 1, overflow: document.documentElement.scrollWidth > window.innerWidth + 1 } : null
+      })
+      check(!!cols && cols.stacked && !cols.overflow, `IB ${theme} 760 px: one column, the list above the message, no horizontal overflow`, JSON.stringify(cols))
+      await launched.shot(`waiting-${theme}-760`)
+    }
+    await ip.setViewportSize({ width: 1424, height: 881 })
     await setTheme('dark')
     await setSize(1440, 900)
+
+    // ---- Keyboard order from the page title: Show, search, project, Answer in order, ONE row, then the pane bar.
+    {
+      await ip.locator('main .ui-top h1').focus()
+      const stops = []
+      for (let i = 0; i < 9; i++) {
+        await ip.keyboard.press('Tab')
+        stops.push(await ip.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName))
+      }
+      const want = ['inbox-filter', 'inbox-search', 'Project', 'inbox-answer-order', 'inbox-row', 'inbox-prev', 'inbox-next', 'inbox-open-run']
+      check(want.every((w, i) => stops[i] === w) && stops.filter((s) => s === 'inbox-row').length === 1, 'IB Tab order: Show, search, project, Answer in order, one row stop, previous, next, Open the run', JSON.stringify(stops))
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+    }
 
     // ---- Answer one in the Inbox: the next item is selected and announced.
     await rows().first().click()
@@ -2137,6 +2164,8 @@ async function setName(name) {
         'IB an answered message shows "You: Allowed once" and no answer buttons',
         ibClean(await pane.innerText()).slice(0, 200)
       )
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+      await launched.shot('answered-dark-1440')
       await pickShow('answered')
       check((await rows().count()) >= 1 && (await waitRows().count()) === 0 && (await ip.locator('[data-testid=inbox-row][data-group=answered]').count()) === (await rows().count()), 'IB Show Answered lists only answered decisions')
       await pickShow('all')
