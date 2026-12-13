@@ -33,7 +33,10 @@ export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onO
   const lead = allDone ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : plan.status === 'done' ? 'Plan done' : plan.status === 'blocked' ? 'Blocked' : `Step ${cur + 1} of ${total}`
   return (
     <button type="button" className="plan-strip" data-testid="plan-strip" data-plan-status={plan.status} onClick={onOpenPlan} title="Show the plan">
-      <span className="sr-only">{planStripSummary(plan)}. Show the plan.</span>
+      <span className="sr-only">
+        {plan.status === 'blocked' ? 'Plan blocked. ' : ''}
+        {planStripSummary(plan)}. Show the plan.
+      </span>
       <b className="plan-strip-lead" aria-hidden="true">
         {lead}
       </b>

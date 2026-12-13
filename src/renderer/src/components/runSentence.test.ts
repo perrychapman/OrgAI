@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { limitText, sentenceCost, sentenceLimit } from './RunMeta'
+import { limitFor, limitText, sentenceCost, sentenceLimit } from './RunMeta'
 
 describe('the context row sentence cost', () => {
   it('names the run limit beside the cost', () => {
@@ -15,5 +15,14 @@ describe('the context row sentence cost', () => {
     expect(sentenceLimit({ conversationBudgetUsd: 9 })).toBe(9)
     expect(sentenceLimit({})).toBeNull()
     expect(sentenceLimit({ runBudgetUsd: 0 })).toBeNull()
+  })
+  it('reads like against like once there are earlier sessions: own cap for this session, total cap for the chain', () => {
+    const both = { runBudgetUsd: 1, conversationBudgetUsd: 9 }
+    expect(limitFor(both, 'chain', false)).toBe(1)
+    expect(limitFor(both, 'session', false)).toBe(1)
+    expect(limitFor(both, 'chain', true)).toBe(9)
+    expect(limitFor(both, 'session', true)).toBe(1)
+    expect(limitFor({ runBudgetUsd: 1 }, 'chain', true)).toBeNull()
+    expect(limitFor({ conversationBudgetUsd: 9 }, 'session', true)).toBeNull()
   })
 })

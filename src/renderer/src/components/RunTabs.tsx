@@ -333,6 +333,11 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       if (el) tabMenu.onKeyDown(e as ReactKeyboardEvent<HTMLElement>, rovingId, tabMenuOpts(rovingId, el))
       return
     } else if (e.key === 'Delete') {
+      // A held Delete hides one tab, not tab after tab (hiding an idle run ends it).
+      if (e.repeat) {
+        e.preventDefault()
+        return
+      }
       const item = visible[at]
       if (view(item).closable) {
         e.preventDefault()

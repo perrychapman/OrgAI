@@ -34,6 +34,8 @@ export interface DockReport {
   noRoom: boolean
   /** Collapsed by the width rule alone (no saved choice). */
   auto: boolean
+  /** 360 px fits beside a 280 px canvas: a Show can open the panel. When false, the run view shows the conversation another way. */
+  fits: boolean
 }
 
 /**
@@ -53,7 +55,8 @@ export function LiveDock({
   onStateChange,
   revealOn,
   revealOnMount,
-  arrival
+  arrival,
+  onShowWithoutRoom
 }: {
   children: (api: { hide: () => void }) => ReactNode
   /** A changed number opens the panel the way its Show button does (saved). The first value is ignored. */
@@ -67,14 +70,27 @@ export function LiveDock({
   revealOnMount?: boolean
   /** A non-null value (a run id, on arrival from the Usage page) opens the panel at least 480 px wide for this visit. */
   arrival?: string | null
+  /** The rail's Show when the panel cannot fit at all: the run view shows the conversation on the stage instead. */
+  onShowWithoutRoom?: () => void
 }): ReactElement {
   const ref = useRef<HTMLElement>(null)
   const [inner, setInner] = useState(() => readPref() === 'closed')
   const [autoNarrow, setAutoNarrow] = useState(false)
   const [saved, setSavedState] = useState<number | null>(() => readDockWidth(widthStore()))
+  // A drag changes the width on every pointer move: the state follows at once, storage once the drag rests (and on unmount).
+  const pendingWrite = useRef<{ w: number | null; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const flushWrite = (): void => {
+    const p = pendingWrite.current
+    if (!p) return
+    clearTimeout(p.timer)
+    pendingWrite.current = null
+    writeDockWidth(widthStore(), p.w)
+  }
+  useEffect(() => flushWrite, [])
   const setSaved = (w: number | null): void => {
     setSavedState(w)
-    writeDockWidth(widthStore(), w)
+    if (pendingWrite.current) clearTimeout(pendingWrite.current.timer)
+    pendingWrite.current = { w, timer: setTimeout(flushWrite, 200) }
   }
   const [parentW, setParentW] = useState(0)
   const [arrivedFor, setArrivedFor] = useState<string | null>(null)
@@ -178,10 +194,12 @@ export function LiveDock({
     if (hideFocus) requestAnimationFrame(hideFocus)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCollapsed])
+  // Before the first measure (parentW 0) the panel counts as fitting, so nothing switches away from it on mount.
+  const fits = budget.fits || parentW === 0
   useLayoutEffect(() => {
-    onStateChange?.({ collapsed: isCollapsed, noRoom, auto })
+    onStateChange?.({ collapsed: isCollapsed, noRoom, auto, fits })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isCollapsed, noRoom, auto])
+  }, [isCollapsed, noRoom, auto, fits])
   const firstShow = useRef(showRequest)
   useEffect(() => {
     if (showRequest === undefined || showRequest === firstShow.current) return
@@ -215,7 +233,18 @@ export function LiveDock({
       <aside ref={ref} className="live-dock" aria-label="Run panel" data-collapsed={isCollapsed ? 'true' : 'false'} data-testid="run-dock">
         {railed && (
           <div className="live-dock-rail">
-            <IconButton icon={PanelRightOpen} label="Show run panel" size="sm" expanded={false} onClick={() => setCollapsed(false)} />
+            <IconButton
+              icon={PanelRightOpen}
+              label="Show run panel"
+              size="sm"
+              expanded={false}
+              onClick={() => {
+                // With no room for 360 px beside the canvas, opening would change nothing on screen: show the
+                // conversation on the stage instead (the user's own action; "Show agents" switches back).
+                if (!budget.fits && onShowWithoutRoom) onShowWithoutRoom()
+                else setCollapsed(false)
+              }}
+            />
           </div>
         )}
         {/* Stays mounted while collapsed so the conversation, the decisions and their state survive. */}

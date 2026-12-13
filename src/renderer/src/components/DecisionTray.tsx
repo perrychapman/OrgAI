@@ -252,8 +252,11 @@ export default function DecisionTray({
           onPin()
         }}
         onClickCapture={(e) => {
-          // A keyboard click (detail 0) is never blocked: focus already sits on the button the user means.
-          if (e.detail === 0 || pressAllowed(pressedAt.current, layout.current.at, Date.now(), e.detail)) return
+          // A keyboard click (detail 0) is never blocked: focus already sits on the button the user means. Neither is a
+          // click with no pointer press of its own in this card (an assistive tool's click): each press is used once.
+          const pressed = pressedAt.current
+          pressedAt.current = 0
+          if (e.detail === 0 || pressed === 0 || pressAllowed(pressed, layout.current.at, Date.now(), e.detail)) return
           e.preventDefault()
           e.stopPropagation()
         }}

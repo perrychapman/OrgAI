@@ -67,19 +67,38 @@ function useNow(intervalMs: number): number {
  * event the total can lag the agent costs). Unknown stays unknown: never $0.
  */
 export function useChainCost(run: RunState): CostInput {
+  return useRunCosts(run).chain
+}
+
+/** This session's cost, the whole conversation's, and whether earlier sessions count in the second. */
+export function useRunCosts(run: RunState): { own: CostInput; chain: CostInput; hasEarlier: boolean } {
   const summaries = useProjectSummaries()
   const { summary } = run
   const agentCosts = sumCosts(Object.values(run.agents).map(agentCostInput))
   const own = summary.usage ?? (agentCosts.costUsd !== null && agentCosts.costUsd > summary.totalCostUsd ? agentCosts : runCostInput(summary))
   const chain = chainOf(summaries, summary.id)
   const earlier = chain.filter((m) => m.id !== summary.id && m.startedAt <= summary.startedAt)
-  return earlier.length > 0 ? sumCosts([...earlier.map(runCostInput), own]) : own
+  return { own, chain: earlier.length > 0 ? sumCosts([...earlier.map(runCostInput), own]) : own, hasEarlier: earlier.length > 0 }
 }
 
-/** The limit the sentence names after the cost (OPEN-QUESTIONS 42): the run's own cap, else the conversation's; none: no "of". */
+const usableLimit = (v: number | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
+
+/**
+ * The limit the sentence names after the cost (OPEN-QUESTIONS 42): the run's own cap, else the conversation's; none: no
+ * "of". For one session the two read against the same cost.
+ */
 export function sentenceLimit(summary: { runBudgetUsd?: number; conversationBudgetUsd?: number }): number | null {
-  const v = summary.runBudgetUsd ?? summary.conversationBudgetUsd
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
+  return usableLimit(summary.runBudgetUsd) ?? usableLimit(summary.conversationBudgetUsd)
+}
+
+/**
+ * Like against like once a conversation has earlier sessions (Review): the run's own cap (on a continuation, the
+ * allowance it carried) is read against this session's cost, the conversation's total cap against the whole chain's.
+ * `scope` says which cost the caller shows.
+ */
+export function limitFor(summary: { runBudgetUsd?: number; conversationBudgetUsd?: number }, scope: 'session' | 'chain', hasEarlier: boolean): number | null {
+  if (!hasEarlier) return sentenceLimit(summary)
+  return scope === 'session' ? usableLimit(summary.runBudgetUsd) : usableLimit(summary.conversationBudgetUsd)
 }
 
 /** The sentence's cost part: "$0.60 of $5"; a lower bound "$0.84+ of $5"; unknown "Not priced · limit $5" (never $0). */
@@ -124,8 +143,13 @@ export function RunSentence({ run, project, agentCount, volume }: { run: RunStat
   const first = chainOf(summaries, summary.id)[0]
   const tag = runTag(useRunIndexes().get(first?.id ?? summary.id) ?? index)
   const progress = run.plan ? planProgress(run.plan) : undefined
-  const cost = useChainCost(run)
-  const costText = sentenceCost(cost, sentenceLimit(summary))
+  const costs = useRunCosts(run)
+  const cost = costs.chain
+  const chainLimit = limitFor(summary, 'chain', costs.hasEarlier)
+  // A continuation with only its own cap: the conversation's total, then this session against that cap.
+  const sessionLimit = costs.hasEarlier && chainLimit === null ? limitFor(summary, 'session', true) : null
+  const sessionText = sessionLimit !== null ? sentenceCost(costs.own, sessionLimit) : null
+  const costText = sentenceCost(cost, chainLimit)
   const teamRun = summary.kind === 'work' && summary.team !== 'single' && !summary.quick
   const step = volume
     ? `${agentCount} agent${agentCount === 1 ? '' : 's'}`
@@ -150,6 +174,7 @@ export function RunSentence({ run, project, agentCount, volume }: { run: RunStat
           {' · '}
           <span data-testid="run-sentence-cost" title={costFigure(cost).title}>
             {costText}
+            {sessionText && <> · this session {sessionText}</>}
           </span>
         </>
       )}

@@ -61,7 +61,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .run-tab-wrap:hover {
   background: var(--tile);
@@ -162,7 +162,7 @@
   background: none;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-small);
   cursor: pointer;
 }
 .run-tab-new:hover,
@@ -210,7 +210,7 @@
   background: none;
   color: var(--text-primary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-small);
   text-align: left;
   cursor: pointer;
 }
@@ -222,13 +222,13 @@
   flex: none;
   margin-left: auto;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   white-space: nowrap;
 }
 .run-tabs-notice {
   flex: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .run-tabs-notice:empty {
   display: none;
@@ -291,7 +291,7 @@
   background: none;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-small);
   text-align: left;
   overflow-wrap: anywhere;
 }
@@ -569,7 +569,7 @@ html[data-resizing] .live-split {
 }
 .live-zoom-figure {
   min-width: 40px;
-  font: 500 12px/1 var(--font-mono);
+  font: 500 var(--text-small)/1 var(--font-mono);
   color: var(--text-secondary);
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -623,7 +623,7 @@ html[data-resizing] .live-split {
   background: color-mix(in oklab, var(--warning) 8%, var(--surface-1));
   color: var(--text-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-body);
   text-align: left;
   cursor: pointer;
 }
@@ -803,14 +803,14 @@ html[data-resizing] .live-split {
   border-radius: 8px;
   background: color-mix(in oklab, var(--role) 26%, var(--surface-1));
   color: var(--text-primary);
-  font: 600 12px/1 var(--font-sans);
+  font: 600 var(--text-small)/1 var(--font-sans);
 }
 .agent-node .node-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 600 13px/18px var(--font-sans);
+  font: 600 var(--text-body)/var(--text-small-lh) var(--font-sans);
   color: inherit;
 }
 .agent-node .node-model {
@@ -821,7 +821,7 @@ html[data-resizing] .live-split {
   overflow: hidden;
   white-space: nowrap;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
 }
 .agent-node .node-model > span:first-child {
@@ -838,7 +838,7 @@ html[data-resizing] .live-split {
 }
 .agent-node .node-status {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .agent-node .node-act {
   display: flex;
@@ -846,7 +846,7 @@ html[data-resizing] .live-split {
   gap: 6px;
   min-width: 0;
   min-height: 16px;
-  font: 400 12px/16px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -886,7 +886,7 @@ html[data-resizing] .live-split {
   justify-content: space-between;
   gap: 8px;
   margin-top: 2px;
-  font: 400 12px/16px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
   color: var(--text-tertiary);
 }
 .agent-node[data-style='card'].is-working {
@@ -929,7 +929,7 @@ html[data-resizing] .live-split {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .agent-node[data-volume='report'] .node-mark {
   grid-row: auto;
@@ -937,12 +937,12 @@ html[data-resizing] .live-split {
   height: 18px;
 }
 .agent-node[data-volume] .node-name {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
 }
 .agent-node[data-volume] .node-act {
   grid-column: 2 / -1;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .agent-node[data-volume='report'] .node-act {
   display: none;
@@ -980,7 +980,7 @@ html[data-resizing] .live-split {
   border-radius: 999px;
   background: var(--surface-1);
   color: var(--text-secondary);
-  font: 500 12px/1 var(--font-sans);
+  font: 500 var(--text-small)/1 var(--font-sans);
   cursor: pointer;
 }
 .done-group .done-pill:hover {
@@ -1021,7 +1021,7 @@ html[data-resizing] .live-split {
   border-radius: var(--radius-lg);
   color: var(--text-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-body);
   text-align: left;
   cursor: pointer;
 }
@@ -1100,14 +1100,14 @@ html[data-resizing] .live-split {
   border-radius: 7px;
   background: color-mix(in oklab, var(--role, var(--accent)) 26%, var(--surface-1));
   color: var(--text-primary);
-  font: 600 12px/1 var(--font-sans);
+  font: 600 var(--text-small)/1 var(--font-sans);
 }
 .stream-who-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 600 13px/20px var(--font-sans);
+  font: 600 var(--text-body)/var(--text-body-lh) var(--font-sans);
   color: var(--text-primary);
 }
 .live-stream .entry.text.stream-item {
@@ -1140,7 +1140,7 @@ html[data-resizing] .live-split {
   gap: 8px;
   min-width: 0;
   padding: 3px 8px 3px 2px;
-  font: 400 12px/20px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-body-lh) var(--font-mono);
   color: var(--text-secondary);
   cursor: default;
 }
@@ -1170,7 +1170,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .stream-tool-state {
   flex: none;
-  font: 400 12px/20px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-body-lh) var(--font-mono);
 }
 .stream-tool-state.is-running {
   color: var(--working-text);
@@ -1202,7 +1202,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   border-radius: var(--radius-md);
   background: var(--surface-1);
   border: 1px solid var(--border-subtle);
-  font: 400 12px/16px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1216,7 +1216,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   gap: 8px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 20px;
 }
 .stream-line-text {
@@ -1267,7 +1267,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   align-items: baseline;
   gap: 8px;
   margin: 0 0 6px;
-  font: 600 12px/16px var(--font-sans);
+  font: 600 var(--text-small)/var(--text-caption-lh) var(--font-sans);
   color: var(--text-secondary);
 }
 .live-group-count {
@@ -1302,7 +1302,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .live-row-meta {
   min-width: 0;
@@ -1310,12 +1310,12 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .live-row-end {
   flex: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 /* Agents (Part A): the bar (filter, search, sort), the rows, then the selected agent's details. */
@@ -1390,7 +1390,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--border-default);
-  font: 600 12px/1 var(--font-sans);
+  font: 600 var(--text-small)/1 var(--font-sans);
 }
 .agent-row-text {
   min-width: 0;
@@ -1402,13 +1402,13 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 .agent-row-doing {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .agent-row-end {
@@ -1416,14 +1416,14 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .agent-row-tokens {
-  font: 400 12px/14px var(--font-mono);
+  font: 400 var(--text-small)/1.2 var(--font-mono);
   color: var(--text-tertiary);
 }
 .agent-row-cost {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-tertiary);
 }
 .agent-list-empty,
@@ -1431,7 +1431,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   margin: 0;
   padding: 8px 16px;
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .live-agent-details {
   margin: 8px 16px 16px;
@@ -1471,13 +1471,13 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   flex-direction: column;
   gap: 2px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 .live-agent-details .agent-staffing-body {
   padding: 4px 0 0 16px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 /* A selected "+ N finished": its reports as rows. */
 .finished-list {
@@ -1492,7 +1492,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   gap: 8px;
   padding-bottom: 6px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .finished-row {
   display: grid;
@@ -1528,7 +1528,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .finished-sub,
 .finished-meta {
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 .finished-meta {
@@ -1551,7 +1551,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-plan-auto {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .live-plan-progress {
   display: flex;
@@ -1569,7 +1569,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-plan-progress .mono {
   flex: none;
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .live-plan-blocked {
   padding: 8px 12px;
@@ -1625,11 +1625,11 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .live-plan-meta {
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 .live-plan-word {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -1665,7 +1665,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   gap: 0 8px;
   padding: 5px 16px;
   border-top: 1px solid var(--border-subtle);
-  font: 400 12px/18px var(--font-mono);
+  font: 400 var(--text-small)/var(--text-small-lh) var(--font-mono);
   color: var(--text-secondary);
 }
 .live-log-time {
@@ -1732,7 +1732,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   margin: 0;
   padding: 8px 16px 0;
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .run-usage > .panel-note,
 .run-usage > .usage-signals,
@@ -1750,7 +1750,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   flex-direction: column;
   gap: 4px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .usage-signals li {
   display: flex;
@@ -1761,7 +1761,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   padding: 8px 12px;
   border: 1px solid var(--warning-border);
   border-radius: var(--radius-md);
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 .usage-unpriced p,
@@ -1785,7 +1785,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .usage-fact dt {
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .usage-fact dd {
   margin: 0;
@@ -1804,7 +1804,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .usage-sub,
 .usage-nr-tag {
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .usage-more {
   margin-top: 12px;

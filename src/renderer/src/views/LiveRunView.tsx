@@ -180,7 +180,8 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
       <div className="live-head" data-testid="run-strip">
         <RunTabs project={project} />
       </div>
-      <div className="live-panel" id="run-panel" role="tabpanel" aria-labelledby={`run-tab-${runId ?? 'new'}`}>
+      {/* Named, not labelled by a tab id: the tab carries the newest run of a chain, the view may show an earlier one. */}
+      <div className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
         {runId ? (
           <ReactFlowProvider key={`${project.id}:${chainKey}`}>
             <RunView project={project} runId={runId} />
@@ -402,7 +403,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     } catch {
       /* storage unavailable */
     }
-    return { collapsed: closed, noRoom: false, auto: false }
+    return { collapsed: closed, noRoom: false, auto: false, fits: true }
   })
   // Only the user's own Hide (saved choice) is 'hidden', with the composer hidden too. A window too narrow for the dock
   // (no saved choice) or with no room at all is 'rail': the old layout, the composer and its settings row stay under the
@@ -417,13 +418,21 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const drawerBodyId = `canvas-drawer-${useId().replace(/:/g, '')}`
   // Focus follows a show only when the user asked by keyboard (the button was activated with Enter or Space).
   const focusAfterShow = useRef(false)
+  // No room for a 360 px panel beside a 280 px canvas: a request to see the conversation (the rail's Show, the
+  // "Needs you" line, Ctrl+. / Alt+D) shows it on the stage instead, the conversation layout ("Show agents" goes back).
+  const dockCannotOpen = !!sidePanel && !dockReport.fits
+  const showConversationOnStage = (): void => setRunLayout(runId, 'conversation')
   const showDock = (byKeyboard: boolean): void => {
+    if (dockCannotOpen) {
+      showConversationOnStage()
+      return
+    }
     if (!dockClosed) return
     focusAfterShow.current = byKeyboard
     setDockShowRequest((n) => n + 1)
   }
   const onDockState = useCallback(
-    (s: DockReport) => setDockReport((was) => (was.collapsed === s.collapsed && was.noRoom === s.noRoom && was.auto === s.auto ? was : s)),
+    (s: DockReport) => setDockReport((was) => (was.collapsed === s.collapsed && was.noRoom === s.noRoom && was.auto === s.auto && was.fits === s.fits ? was : s)),
     []
   )
   const focusDockComposer = useCallback((): void => {
@@ -792,6 +801,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // --working and carries the signal dot (at most 12, none under reduced motion or Pause motion), instead of a moving dash.
   const workingColor = useCssVar('--working')
   const motionPaused = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-motion-paused')
+  const runMoving = status === 'running' && !run.summary.hold
   const edges: Edge[] = useMemo(() => {
     const shown = new Set(visibleAgents.map((a) => a.id))
     const liveShape = volume ? 'smoothstep' : EDGE_TYPE[options.edges]
@@ -815,8 +825,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             ...roundedCorners
           }
         }
-        const stroke = live && workingColor ? workingColor : color
-        const signal = live && !reducedMotion && !motionPaused && signals < 12
+        // Only an agent that is working in a run that is moving gets the working colour and the dot: a waiting agent or a
+        // held, paused or ended run shows what it is (Review M2).
+        const working = isWorkingAgent(a.state) && runMoving
+        const stroke = working && workingColor ? workingColor : color
+        const signal = working && !reducedMotion && !motionPaused && signals < 12
         if (signal) signals++
         return {
           id: `e-${a.parentId}-${a.id}`,
@@ -897,7 +910,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       })
     }
     return [...agentEdges, ...groupEdges, ...messageEdges.values()]
-  }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
+  }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, runMoving, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
   // Live.md 4: a click selects (canvas, Agents tab, Usage scope). From the Conversation tab it also shows the Agents tab, where
   // the selected agent's details now live (they used to be the panel's header); any other tab keeps the user's choice.
@@ -1764,7 +1777,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           </div>
         </div>
         {sidePanel && (
-          <LiveDock showRequest={dockShowRequest} hideFocus={focusDockButton} onStateChange={onDockState} revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival}>
+          <LiveDock showRequest={dockShowRequest} hideFocus={focusDockButton} onStateChange={onDockState} revealOn={selectedAgentId} revealOnMount={!hadSidePanel.current && sidePanel && !!selectedAgentId} arrival={usageArrival} onShowWithoutRoom={showConversationOnStage}>
             {({ hide }) => (
               <LiveRunContext.Provider value={liveContext}>
                 <div
