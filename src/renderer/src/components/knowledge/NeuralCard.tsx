@@ -17,7 +17,7 @@ export interface NeuralCardData {
 
 /**
  * The hover / keyboard-focus card (the board's `.og-gtip`; docs/design/knowledge-graph-2.md section 1.5): kind, links
- * and who recorded it; the name; the excerpt; "Comes up N times"; the top relations; "Click to open". Decorative: the
+ * and who recorded it; the name; the excerpt; "Comes up N times"; the top relations; "Click or press Enter to open". Decorative: the
  * option's spoken name says the same, so the card is aria-hidden and takes no pointer events. Its position is set by
  * the canvas (cardPlacement); it pops in (motion-pop) unless it moves straight from another node. All text is text.
  */
@@ -47,7 +47,7 @@ export function NeuralCard({ data, cardRef, instant }: { data: NeuralCardData; c
           {data.shared}
         </p>
       )}
-      <p className="neural-card-open">Click to open</p>
+      <p className="neural-card-open">Click or press Enter to open</p>
     </div>
   )
 }

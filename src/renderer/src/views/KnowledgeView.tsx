@@ -726,7 +726,10 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
         testId="knowledge-filters-more-panel"
       >
         <div className="knowledge-switch-row">
-          <span aria-hidden="true">Show retired</span>
+          {/* The words toggle too; the switch itself carries the name. */}
+          <span aria-hidden="true" onClick={() => changeFilter({ showRetired: !filter.showRetired })}>
+            Show retired
+          </span>
           <Switch checked={filter.showRetired} label="Show retired" testId="knowledge-show-retired" onChange={(v) => changeFilter({ showRetired: v })} />
         </div>
       </Popover>
@@ -849,7 +852,9 @@ export default function KnowledgeView({ project }: { project: Project }): ReactE
           ))}
         </span>
         <span className="knowledge-switch-row knowledge-graph-switch">
-          <span aria-hidden="true">Inferred links</span>
+          <span aria-hidden="true" onClick={() => changeShowInferred(!showInferred)}>
+            Inferred links
+          </span>
           <Switch checked={showInferred} label="Show inferred links" testId="knowledge-inferred-links" onChange={changeShowInferred} />
         </span>
       </div>

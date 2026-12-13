@@ -316,7 +316,7 @@ export function KnowledgeDetail({
           )
         }
         onSelect={onSelect}
-        onShowInGraph={onShowInGraph ? () => onShowInGraph(node.id) : undefined}
+        onShowInGraph={onShowInGraph && (!node.retired || showRetired) ? () => onShowInGraph(node.id) : undefined}
         onError={onError}
         announce={announce}
       />

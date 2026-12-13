@@ -38,7 +38,8 @@ function pageFiles(): string[] {
   const dir = join(SRC, 'components/knowledge')
   for (const f of readdirSync(dir)) if (/\.(tsx|ts)$/.test(f) && !f.endsWith('.test.ts')) out.push(join(dir, f))
   for (const f of readdirSync(join(SRC, 'styles'))) if (/^knowledge.*\.css$/.test(f) && f !== 'knowledge-run.css') out.push(join(SRC, 'styles', f))
-  for (const f of ['knowledge.mjs', 'knowledge-graph.mjs']) out.push(join(ROOT, 'e2e', f))
+  // Every e2e script that drives this page.
+  for (const f of readdirSync(join(ROOT, 'e2e'))) if (f.endsWith('.mjs') && /knowledge-(view|row|add-note|count)/.test(readFileSync(join(ROOT, 'e2e', f), 'utf8'))) out.push(join(ROOT, 'e2e', f))
   return out
 }
 

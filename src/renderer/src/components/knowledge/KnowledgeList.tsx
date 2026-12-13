@@ -4,7 +4,7 @@ import { ArchiveRestore, Archive, ArrowRight, Pencil } from 'lucide-react'
 import type { KnowledgeItem } from '../../lib/knowledge'
 import { itemName, itemRetired } from '../../lib/knowledge'
 import type { TypeAhead } from '../../lib/knowledgeList'
-import { WINDOW_THRESHOLD, edgeRow, flatEntries, isTypeAheadKey, nextTypeAhead, rowIndexOf, scrollTopFor, stepRow, typeAheadMatch, windowRange } from '../../lib/knowledgeList'
+import { ROW_PX, WINDOW_THRESHOLD, edgeRow, flatEntries, isTypeAheadKey, nextTypeAhead, rowIndexOf, scrollTopFor, stepRow, typeAheadMatch, windowRange } from '../../lib/knowledgeList'
 import { useArrival } from '../../lib/useArrival'
 import { isMenuKey } from '../../lib/contextMenu'
 import { ContextMenu, nativeWins, useContextMenu, type MenuEntry, type OpenOptions } from '../ui/ContextMenu'
@@ -67,6 +67,8 @@ export function KnowledgeList({
 
   // ---- windowing ----
   const [view, setView] = useState({ top: 0, height: 0 })
+  // The rendered row height (it follows the text size setting); the windowing maths use it instead of a constant.
+  const [rowPx, setRowPx] = useState(ROW_PX)
   useLayoutEffect(() => {
     const el = listRef.current
     if (!el) return undefined
@@ -77,7 +79,7 @@ export function KnowledgeList({
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  const range = useMemo(() => windowRange(entries, view.top, view.height), [entries, view])
+  const range = useMemo(() => windowRange(entries, view.top, view.height, undefined, rowPx), [entries, view, rowPx])
 
   // ---- roving focus (one Tab stop) ----
   // The current row's id (not its element: windowing may unmount and remount it).
@@ -89,7 +91,15 @@ export function KnowledgeList({
     const options = Array.from(el.querySelectorAll<HTMLElement>('[role=option]'))
     if (options.length === 0) return
     if (!current.current || !rows.some((r) => r.item.id === current.current)) current.current = rows[0]?.item.id ?? null
-    for (const o of options) o.tabIndex = o.dataset.id === current.current ? 0 : -1
+    let stop = false
+    for (const o of options) {
+      o.tabIndex = o.dataset.id === current.current ? 0 : -1
+      if (o.tabIndex === 0) stop = true
+    }
+    // The current row is windowed out: the first rendered row keeps the list in the Tab order (onFocus moves on to it).
+    if (!stop) options[0].tabIndex = 0
+    const h = options[0].offsetHeight
+    if (h > 0 && h !== rowPx) setRowPx(h)
   })
   // Focus a row once it is rendered (keyboard moves and focusRow may target a row outside the window).
   useLayoutEffect(() => {
@@ -106,7 +116,7 @@ export function KnowledgeList({
       const e = entries[index]
       const el = listRef.current
       if (!e || e.type !== 'row' || !el) return
-      const top = scrollTopFor(entries, index, el.scrollTop, el.clientHeight)
+      const top = scrollTopFor(entries, index, el.scrollTop, el.clientHeight, rowPx)
       if (top !== el.scrollTop) {
         el.scrollTop = top
         setView({ top, height: el.clientHeight })
@@ -114,7 +124,7 @@ export function KnowledgeList({
       current.current = e.item.id
       setPendingFocus(e.item.id)
     },
-    [entries]
+    [entries, rowPx]
   )
 
   useImperativeHandle(

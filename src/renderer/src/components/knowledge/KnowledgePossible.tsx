@@ -49,6 +49,9 @@ export function KnowledgePossible({
 }): ReactElement | null {
   const uid = useId()
   const sectionRef = useRef<HTMLDivElement>(null)
+  /** A row by its link id, compared as data (no selector is built from an id). */
+  const rowEl = (id: string | null | undefined): HTMLElement | undefined =>
+    id ? Array.from(sectionRef.current?.querySelectorAll<HTMLElement>('[data-testid=knowledge-possible-row]') ?? []).find((el) => el.dataset.link === id) : undefined
   const [expanded, setExpanded] = useState(false)
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const [words, setWords] = useState<Record<string, string>>({})
@@ -89,7 +92,7 @@ export function KnowledgePossible({
     const next = rowAfterRemoval(t.order, rows.map((r) => r.link.id), t.id)
     requestAnimationFrame(() => {
       const target = next ? (openRef.current.has(next) ? 'knowledge-possible-confirm' : 'knowledge-possible-review') : null
-      const el = (next && target ? sectionRef.current?.querySelector<HTMLElement>(`[data-testid=knowledge-possible-row][data-link="${next}"] [data-testid=${target}]`) : null) ?? document.querySelector<HTMLElement>(ADD_RELATION)
+      const el = (target ? rowEl(next)?.querySelector<HTMLElement>(`[data-testid=${target}]`) : null) ?? document.querySelector<HTMLElement>(ADD_RELATION)
       el?.focus()
     })
   }, [rows])
@@ -97,7 +100,7 @@ export function KnowledgePossible({
   if (rows.length === 0) return failed ? <FailedLoad onRetry={onRetry} /> : null
 
   const wordOf = (r: PossibleRow): string => words[r.link.id] ?? initialWord(r.link)
-  const wordField = (id: string): HTMLElement | null | undefined => sectionRef.current?.querySelector<HTMLElement>(`[data-link="${id}"] [data-testid=knowledge-possible-word]`)
+  const wordField = (id: string): HTMLElement | null | undefined => rowEl(id)?.querySelector<HTMLElement>('[data-testid=knowledge-possible-word]')
   const toggle = (id: string): void => {
     setOpen((s) => {
       const next = new Set(s)
@@ -192,7 +195,7 @@ export function KnowledgePossible({
                 </Chip>
               </span>
               <div className="knowledge-possible-review">
-                <Disclosure label="Review this link" open={isOpen} onToggle={() => toggle(id)} headTestId="knowledge-possible-review">
+                <Disclosure label={`Review the link with ${r.other.name}`} open={isOpen} onToggle={() => toggle(id)} headTestId="knowledge-possible-review">
                 <form
                   className="knowledge-possible-form"
                   aria-label={`Inferred link with ${r.other.name}`}
@@ -259,7 +262,7 @@ export function KnowledgePossible({
             onClick={() => {
               const first = rows[POSSIBLE_VISIBLE]?.link.id
               setExpanded(true)
-              requestAnimationFrame(() => requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>(`[data-link="${first}"] [data-testid=knowledge-possible-review]`)?.focus()))
+              requestAnimationFrame(() => requestAnimationFrame(() => rowEl(first)?.querySelector<HTMLElement>('[data-testid=knowledge-possible-review]')?.focus()))
             }}
           >
             {moreLabel(hidden)}

@@ -262,7 +262,7 @@ try {
   check((await card.getAttribute('data-id')) === janeId, 'the card names the hovered node')
   const cardText = (await card.innerText()).replace(/\s+/g, ' ')
   check(/Jane Doe/.test(cardText) && /Person · \d+ links? · You/.test(cardText), 'the card holds the name and "Kind · N links · recorded by"', cardText)
-  check(/Click to open/.test(cardText), 'the card ends with "Click to open"', cardText)
+  check(/Click or press Enter to open$/.test(cardText.trim()), 'the card ends with "Click or press Enter to open"', cardText)
   check(Math.round((await card.boundingBox()).width) === 236, 'the card is 236 px wide (the board\'s hover card)', String((await card.boundingBox()).width))
   const countText = ((await page.locator('[data-testid=knowledge-neural-card-count]').innerText()) ?? '').trim()
   check(/^Comes up (once|\d+ times): /.test(countText) && /relation/.test(countText), 'the card says how often it comes up', countText)
@@ -511,7 +511,7 @@ try {
   check((await activeTestId()) === 'knowledge-neural-fit', 'Zoom in, then Fit to view', await activeTestId())
   check((await page.locator('[data-testid=knowledge-neural-fit]').getAttribute('aria-label')) === 'Fit to view' && /^\d+%$/.test(((await page.locator('[data-testid=knowledge-neural-zoom-pct]').innerText()) ?? '').trim()), 'the zoom group reads −, the zoom percent, +, Fit (named Fit to view)')
   const keyText = ((await page.locator('[data-testid=knowledge-neural-key]').innerText()) ?? '').replace(/\s+/g, ' ').trim()
-  check(keyText === 'Recorded Inferred by the team', 'the key says "Recorded" and "Inferred by the team" (it replaces the Legend popover)', keyText)
+  check(keyText === 'Recorded Inferred from the text', 'the key says "Recorded" and "Inferred from the text" (it replaces the Legend popover)', keyText)
   check((await page.locator('[data-testid^="knowledge-neural-leg"]').count()) === 0, 'there is no Legend popover')
   const chipKinds = await page.locator('[data-testid=knowledge-filters] [data-testid=knowledge-kind]').count()
   check(chipKinds === 12, 'the kind chips name every drawn kind (12 with the new one, no Notes)', String(chipKinds))
@@ -799,6 +799,23 @@ try {
   check(await until(async () => (await num('data-drawn')) === 61, 8000), 'the button limits the graph again (the opened item stays)', String(await attr('data-drawn')))
   // A small graph has no note at all (the 67-item graph above never limited).
   await noPageScroll('1600x1000 limit')
+
+  // ======== 17. A windowed list (over 100 rows): rows keep their height and the last row can be reached ========
+  await page.evaluate(async (id) => {
+    for (let i = 100; i < 150; i++) await window.orgai.knowledge.saveNode({ projectId: id, kind: 'person', name: `Limit item ${String(i).padStart(3, '0')}` })
+  }, limitProject.id)
+  await openList()
+  check(await until(async () => (await lead()) === '150 items', 8000), 'the list counts 150 items', await lead())
+  const win = await page.locator('[data-testid=knowledge-list]').evaluate((ul) => {
+    const rows = [...ul.querySelectorAll('[role=option]')]
+    const hs = rows.map((r) => r.getBoundingClientRect().height)
+    return { rendered: rows.length, minH: Math.min(...hs), maxH: Math.max(...hs), scrollH: ul.scrollHeight }
+  })
+  check(win.rendered < 150 && win.minH === win.maxH && win.minH >= 50, 'past 100 rows the list renders a window of rows, all one height (rows never shrink)', JSON.stringify(win))
+  check(Math.abs(win.scrollH - 150 * win.minH) <= win.minH, 'the scroll height covers every row', JSON.stringify(win))
+  await page.locator('[data-testid=knowledge-row]').first().focus()
+  await page.keyboard.press('End')
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.querySelector('[data-testid=knowledge-row-name]')?.textContent)) === 'Limit item 149', 3000), 'End reaches the last row through the window', await activeTestId())
 } catch (e) {
   console.error(e)
   process.exitCode = 1

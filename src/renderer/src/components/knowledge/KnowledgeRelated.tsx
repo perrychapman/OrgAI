@@ -136,7 +136,7 @@ export function KnowledgeRelated({
                 </span>
                 <span className="ui-row-main">
                   {other ? (
-                    <button type="button" className="ui-row-title knowledge-row-link" data-testid="knowledge-relation-link" data-target={other.id} title={name} aria-label={linkName(name, meta, 'Recorded')} onClick={() => onSelect(other.id)}>
+                    <button type="button" className="ui-row-title knowledge-row-link" data-testid="knowledge-relation-link" data-target={other.id} title={name} aria-label={linkName(name, r.edge.retired ? `${meta}, retired` : meta, 'Recorded')} onClick={() => onSelect(other.id)}>
                       {name}
                     </button>
                   ) : (

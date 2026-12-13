@@ -4,8 +4,8 @@ import { flushSync } from 'react-dom'
 import { ZoomIn, ZoomOut } from 'lucide-react'
 import type { KnowledgeGraph as KnowledgeGraphData, KnowledgeInferredResult } from '@shared/types'
 import { KNOWLEDGE_KEY_RE } from '@shared/types'
-import { applyFilter, itemsOf, searchRank, type KnowledgeFilter } from '../../lib/knowledge'
-import { boardMark, cardMetaLine, nodeColor } from '../../lib/knowledgeBoard'
+import { applyFilter, itemsOf, searchRank, sourceOf, type KnowledgeFilter } from '../../lib/knowledge'
+import { boardMark, cardMetaLine, nodeColor, recordedBy } from '../../lib/knowledgeBoard'
 import { useReducedMotion } from '../../lib/canvas'
 import {
   RecallGate,
@@ -489,9 +489,6 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     return [...set].sort((a, b) => a - b)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, drawn, drawnCount, focusId, selectedId, hoverId, lastFocused, tabStop, forceId, emphasis.active, nbrs])
-  if (drawnCount <= OPTIONS_ALL_UP_TO && forceId !== null) {
-    /* every drawn node renders already */
-  }
   const ranks = useMemo(() => {
     const out = new Int32Array(drawn.length)
     let n = 0
@@ -503,7 +500,8 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     let s = spokenCache.get(i)
     if (s === undefined) {
       const rows = relationRows(model, i, drawn, filter.showRetired).slice(0, 3)
-      s = spokenName({ name: model.names[i], kind: model.nodes[i].kind, retired: !!model.nodes[i].retired, appearance: model.appearances[i], relations: rows.map((r) => r.text) })
+      const nd = model.nodes[i]
+      s = spokenName({ name: model.names[i], kind: nd.kind, retired: !!nd.retired, appearance: model.appearances[i], relations: rows.map((r) => r.text), recordedBy: recordedBy(sourceOf(nd.source)) })
       spokenCache.set(i, s)
     }
     return s
@@ -788,7 +786,7 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
         </span>
         <span className="neural-key-item">
           <span className="neural-key-line is-inferred" aria-hidden="true" />
-          Inferred by the team
+          Inferred from the text
         </span>
       </div>
     </div>

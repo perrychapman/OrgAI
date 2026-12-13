@@ -145,7 +145,7 @@
   flex-direction: column;
   gap: 3px;
   font-size: var(--text-caption);
-  line-height: 18px;
+  line-height: var(--text-small-lh);
 }
 .neural-card p,
 .neural-card ul {
@@ -155,8 +155,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
 .neural-card-kind .knowledge-kind-mark {
@@ -198,7 +198,7 @@
 }
 .neural-card-more,
 .neural-card-open {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
 
@@ -266,7 +266,7 @@
   min-width: 40px;
   text-align: center;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
 .neural-limit {

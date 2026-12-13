@@ -61,8 +61,11 @@ describe('flat list and windowing', () => {
     expect(entries.map((e) => e.item.id)).toEqual(['kn_a', 'kn_j', 'kn_joe'])
     expect(entries.every((e) => entryHeight(e) === ROW_PX)).toBe(true)
     const { offsets, total } = entryOffsets(entries)
-    expect(offsets).toEqual([0, 52, 104])
-    expect(total).toBe(156)
+    expect(offsets).toEqual([0, 53, 106])
+    expect(total).toBe(159)
+    // A measured row (a larger text size) replaces the default height.
+    expect(entryOffsets(entries, 60)).toEqual({ offsets: [0, 60, 120], total: 180 })
+    expect(entryHeight(entries[0], 0)).toBe(ROW_PX)
   })
 
   it('renders everything at or under the threshold and windows past it', () => {
@@ -71,7 +74,7 @@ describe('flat list and windowing', () => {
     const many = itemsOf({ nodes: Array.from({ length: 150 }, (_, i) => node(`kn_${i}`, 'person', `P${String(i).padStart(3, '0')}`)) }, [])
     const entries = flatEntries(many)
     const r = windowRange(entries, ROW_PX * 50, 440, 20)
-    // Row k at 52k: the first row whose bottom passes 2600 is k = 50, so the slice starts 20 rows earlier at 30.
+    // Row k at ROW_PX * k: the first row whose bottom passes 50 rows is k = 50, so the slice starts 20 rows earlier at 30.
     expect(r.start).toBe(30)
     expect(r.end).toBeGreaterThan(60)
     expect(r.end).toBeLessThan(entries.length)
@@ -81,12 +84,18 @@ describe('flat list and windowing', () => {
     const last = windowRange(entries, 10_000, 440, 20)
     expect(last.end).toBe(entries.length)
     expect(last.bottomPad).toBe(0)
+    // With a measured row height the spacers follow it.
+    const tall = windowRange(entries, 60 * 50, 440, 20, 60)
+    expect(tall.start).toBe(30)
+    expect(tall.topPad).toBe(60 * 30)
+    expect(tall.topPad + (tall.end - tall.start) * 60 + tall.bottomPad).toBe(150 * 60)
   })
 
   it('scrollTopFor moves as little as needed', () => {
     const entries = flatEntries(items())
     expect(scrollTopFor(entries, 0, 0, 100)).toBe(0)
-    expect(scrollTopFor(entries, 2, 0, 100)).toBe(104 + 52 - 100)
+    expect(scrollTopFor(entries, 2, 0, 100)).toBe(2 * ROW_PX + ROW_PX - 100)
+    expect(scrollTopFor(entries, 2, 0, 100, 60)).toBe(180 - 100)
     expect(scrollTopFor(entries, 2, 60, 100)).toBe(60)
     expect(scrollTopFor(entries, 0, 30, 100)).toBe(0)
     expect(scrollTopFor(entries, 9, 60, 100)).toBe(60)

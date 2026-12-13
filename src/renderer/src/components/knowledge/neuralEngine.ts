@@ -534,6 +534,7 @@ export class NeuralEngine {
   /** The Fit to view button: animated, and the next window resize refits again. */
   fitNow(): void {
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = false
     this.resizeBase = null
     this.host.userMoved()
@@ -542,6 +543,7 @@ export class NeuralEngine {
 
   zoomBy(factor: number): void {
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = true
     this.resizeBase = null
     this.host.userMoved()
@@ -831,6 +833,7 @@ export class NeuralEngine {
       if (!d.moved && Math.hypot(dx, dy) >= 4) {
         d.moved = true
         this.autoFit = false
+        this.pendingReveal = null
         this.userView = true
         this.resizeBase = null
         this.anim = null
@@ -866,6 +869,7 @@ export class NeuralEngine {
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
     const factor = Math.exp(-e.deltaY * unit * 0.0015)
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = true
     this.resizeBase = null
     this.anim = null

@@ -16,10 +16,12 @@ export const WINDOW_THRESHOLD = 100
 /** Rows rendered beyond each edge of the viewport while windowing. */
 export const WINDOW_OVERSCAN_ROWS = 20
 /**
- * The fixed row height the windowing math and knowledge-page.css agree on (px): a kit row with a title and a meta line
- * (7 px padding, 20 px title, 18 px meta, 7 px padding). The list is flat (no kind groups since the app redesign).
+ * The row height at the default text size (px): a kit row with a title and a meta line (1 px hairline, 7 px padding,
+ * 20 px title, 18 px meta, 7 px padding; knowledge-page.css derives it from the line-height tokens). The list measures
+ * its rendered row and passes that height, so a larger text size keeps the windowing exact. The list is flat (no kind
+ * groups since the app redesign).
  */
-export const ROW_PX = 52
+export const ROW_PX = 53
 
 export type ListEntry = { type: 'row'; key: string; item: KnowledgeItem }
 
@@ -28,18 +30,18 @@ export function flatEntries(items: readonly KnowledgeItem[]): ListEntry[] {
   return items.map((item) => ({ type: 'row', key: item.id, item }))
 }
 
-/** Every row is ROW_PX high. */
-export function entryHeight(_e: ListEntry): number {
-  return ROW_PX
+/** Every row is one height: the measured one, else ROW_PX. */
+export function entryHeight(_e: ListEntry, rowPx = ROW_PX): number {
+  return rowPx > 0 ? rowPx : ROW_PX
 }
 
 /** The top offset of every entry plus the total height. */
-export function entryOffsets(entries: readonly ListEntry[]): { offsets: number[]; total: number } {
+export function entryOffsets(entries: readonly ListEntry[], rowPx = ROW_PX): { offsets: number[]; total: number } {
   const offsets: number[] = []
   let y = 0
   for (const e of entries) {
     offsets.push(y)
-    y += entryHeight(e)
+    y += entryHeight(e, rowPx)
   }
   return { offsets, total: y }
 }
@@ -58,14 +60,14 @@ export interface WindowRange {
  * The entries to render for a scroll position: the ones inside the viewport plus `overscan` entries on each side.
  * With `entries.length` at or under the threshold everything is rendered.
  */
-export function windowRange(entries: readonly ListEntry[], scrollTop: number, viewport: number, overscan = WINDOW_OVERSCAN_ROWS): WindowRange {
+export function windowRange(entries: readonly ListEntry[], scrollTop: number, viewport: number, overscan = WINDOW_OVERSCAN_ROWS, rowPx = ROW_PX): WindowRange {
   const n = entries.length
   const rows = entries.reduce((c, e) => c + (e.type === 'row' ? 1 : 0), 0)
   if (rows <= WINDOW_THRESHOLD) return { start: 0, end: n, topPad: 0, bottomPad: 0 }
-  const { offsets, total } = entryOffsets(entries)
+  const { offsets, total } = entryOffsets(entries, rowPx)
   const top = Math.max(0, scrollTop)
   const bottom = top + Math.max(0, viewport)
-  let first = offsets.findIndex((y, i) => y + entryHeight(entries[i]) > top)
+  let first = offsets.findIndex((y, i) => y + entryHeight(entries[i], rowPx) > top)
   if (first < 0) first = n - 1
   let last = first
   while (last + 1 < n && offsets[last + 1] < bottom) last++
@@ -77,12 +79,12 @@ export function windowRange(entries: readonly ListEntry[], scrollTop: number, vi
 }
 
 /** The scrollTop that shows entry `index` whole inside a viewport, moving as little as possible; `current` when it already does. */
-export function scrollTopFor(entries: readonly ListEntry[], index: number, current: number, viewport: number): number {
-  const { offsets } = entryOffsets(entries)
+export function scrollTopFor(entries: readonly ListEntry[], index: number, current: number, viewport: number, rowPx = ROW_PX): number {
+  const { offsets } = entryOffsets(entries, rowPx)
   const e = entries[index]
   if (!e) return current
   const y = offsets[index]
-  const h = entryHeight(e)
+  const h = entryHeight(e, rowPx)
   if (y < current) return Math.max(0, y)
   if (y + h > current + viewport) return Math.max(0, y + h - viewport)
   return current

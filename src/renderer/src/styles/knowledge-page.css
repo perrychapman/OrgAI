@@ -71,6 +71,9 @@
   color: var(--text-secondary);
   white-space: nowrap;
 }
+.knowledge-switch-row > span {
+  cursor: pointer;
+}
 .knowledge-more {
   padding: var(--space-3);
 }
@@ -138,17 +141,25 @@
   margin: 0;
   padding: 0 0 var(--space-1h);
   list-style: none;
+  /* The list scrolls itself when it windows; the browser's scroll anchoring would move it again when the spacers change. */
+  overflow-anchor: none;
 }
 .knowledge-list:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+/* The list is the kit's flex column and its own scroller: rows and spacers keep their height (never shrink). */
+.knowledge-list > li {
+  flex: none;
+}
 .knowledge-spacer {
   display: block;
 }
+/* Hairline + padding + title + meta (lib/knowledgeList.ts ROW_PX at the default text size; the list measures it). */
 .knowledge-row.ui-row {
   box-sizing: border-box;
-  height: 52px;
+  height: calc(var(--text-body-lh) + var(--text-small-lh) + 15px);
+  min-height: 0;
   flex-wrap: nowrap;
   cursor: pointer;
 }
@@ -203,8 +214,9 @@
   margin: 0;
   max-width: 30ch;
   font-family: var(--font-display);
-  font-size: 22px;
-  line-height: 30px;
+  /* The board's 22/30, kept on the ramp so the text size setting scales it. */
+  font-size: calc(var(--text-title-lg) + 2px);
+  line-height: calc(var(--text-title-lg-lh) + 2px);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.01em;
   color: var(--text-primary);
@@ -213,8 +225,8 @@
 }
 .knowledge-detail-text {
   margin: 0;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--text-title-sm);
+  line-height: calc(var(--text-title-sm-lh) + 2px);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
   white-space: pre-wrap;

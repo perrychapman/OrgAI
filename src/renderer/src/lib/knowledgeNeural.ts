@@ -1238,11 +1238,12 @@ export function sharedNeighbourLine(model: Pick<NeuralModel, 'edges' | 'names' |
 
 /**
  * The option's spoken name (section 1.8): "Acme Corp, organisation. Comes up 14 times: 9 relations, 4 mentions, 1 note.
- * Top relations: Jane Doe works at this, owns Billing platform. Press Enter to open." Retired adds ", retired".
+ * Top relations: Jane Doe works at this, owns Billing platform. Press Enter to open." Retired adds ", retired". With
+ * `recordedBy` (the hover card's "recorded by", which the card shows), "Recorded by Analyst." follows the kind.
  */
-export function spokenName(input: { name: string; kind: string; retired: boolean; appearance: KnowledgeAppearance; relations: readonly string[] }): string {
+export function spokenName(input: { name: string; kind: string; retired: boolean; appearance: KnowledgeAppearance; relations: readonly string[]; recordedBy?: string }): string {
   const kind = cleanLabel(kindLabel(input.kind)).toLowerCase()
-  const head = `${input.name}, ${kind}${input.retired ? ', retired' : ''}.`
+  const head = `${input.name}, ${kind}${input.retired ? ', retired' : ''}.${input.recordedBy ? ` Recorded by ${input.recordedBy}.` : ''}`
   const rel = input.relations.length ? ` Top relations: ${input.relations.join(', ')}.` : ''
   return `${head} ${comesUpLine(input.appearance)}${rel} Press Enter to open.`
 }
