@@ -162,11 +162,12 @@ fixes that change the notes above".
   `impl-project-home.md` (written before those contracts landed): the git calls are `window.orgai.gitInfo.*`, not
   `projects.gitSummary`; the nightly bar and the spend section exist; "Spend this month" now has a limit line from the
   project's monthly cap (no bar), because `maxMonthlyUsd` exists. Still not built: "tests passing" and "Dependencies up to date" (not recorded).
-  Start boxes never start a run (`mergeDraftText` adds to the draft). A connection is never called "Connected".
-  Dashboard layout (2026-11-30, `impl-project-home.md` "Dashboard layout"): sections are `HomeSection` tiles in the
+  Start boxes never start a run (`mergeDraftText` adds to the draft) [superseded 2026-12-13 by app redesign P1: project
+  home Start run starts at once, see the Home "Start run" line below]. A connection is never called "Connected".
+  Dashboard layout (2026-11-30, superseded 2026-12-13 by app redesign P1: kit grid and cards, the box above them; `impl-project-home.md` "Dashboard layout"): sections are `HomeSection` tiles in the
   `.home-tiles` grid (1-4 aligned columns from the `home` container width, rows share a height, `size` lead / wide span
   two, lead first) inside the one scroller `.home-scroll`; the box is `HomeDock`, docked under it, the shared `Composer`
-  on `newRunDraftKey` with `handoff` (Start / Enter open New run, the draft stays, never sends) and `pasteAnywhere`
+  on `newRunDraftKey` with `handoff` (then: Start / Enter open New run, the draft stays, never sends) and `pasteAnywhere`
   (also on NewRunPage: an image pasted with focus outside any text field, inside `[data-paste-scope]`, joins the draft;
   rules in `lib/composerPaste.ts`). Checked by `projectHome.test.ts`, `composerPaste.test.ts`, `e2e/home-checks.mjs`,
   `e2e/limits-checks.mjs` (via `maintenance.mjs`) and `e2e/run-start.mjs` section P with synthetic clipboard events; a
@@ -217,7 +218,8 @@ fixes that change the notes above".
   One assistant's team 'single'; the store's `startRun`, so main's caps, per-run limit and checks apply) and opens Live; it
   opens New run instead whenever `startGate` (`components/home/homeModel.ts`) names a reason (setup pending, not the
   selected project, no usable default, a daily or monthly cap reached, spend unreadable under a cap, an open decision,
-  folder settings to review); a held key, a repeat and a double click start one run at most; main's refusal shows in the box
+  folder settings to review), refuses a press while it is still reading the spend under a cap; a held key, a repeat and a
+  double click start one run at most; main's refusal shows in the box
   with `role=alert`. Checked by `components/home/startRun.test.ts`, `homeModel.test.ts` and `e2e/home-checks.mjs` (per-project,
   engagement, engagement2) on the mock adapter; live providers unverified. "Save as a schedule" carries what a schedule can hold
   (model, permission mode except Bypass, limit, single) and names what it could not carry (`scheduleSeed`,

@@ -1,20 +1,20 @@
-// Token-free. Mock adapter, temp ORGAI_DATA_DIR. The redesigned Dashboard (docs/design/dashboard-usage-redesign/project/dashboard.md
-// and motion.md): Briefing hero card, Needs you and Right now (fixed regions), then the arrangeable sections Your week, Pick up,
-// Up next, Projects, Engagements, Commits this week and To-dos (layout v2, localStorage `orgai.dashboardLayout`).
+// Token-free. Mock adapter, temp ORGAI_DATA_DIR. Home as rebuilt by the app redesign (stream P1,
+// docs/design/app-design-system/pages/Main.md, impl/P1.md): the context row (status sentence, New chat, New project, Customise),
+// the ask box, Needs you and Working now (fixed regions), then the arrangeable cards Your week, Commits this week, Pick up,
+// To-dos, Up next and Projects (layout v2, localStorage `orgai.dashboardLayout`; a saved Engagements id is dropped).
 // Check names carry a tag:
-//  BR  Briefing: the greeting (an h2, no full stop) with and without a name in every hour band, the visible status sentence,
-//      the since line, quick actions in order Continue / New chat / New project / Customise, the setup line and its popover,
-//      Team pulse (caption, nodes, signals), Pause motion (aria-pressed, data-motion-paused), no app-facts footer.
+//  BR  the context row: the greeting with and without a name in every hour band, the status sentence, the since part,
+//      the actions New chat / New project / Customise, the setup popover, Pause motion (in Customise; aria-pressed).
 //  A7  the name: Add your name popover (focus, Enter saves, Esc cancels, maxLength, zero-width refused, clearing, Settings field).
-//  NY  Needs you: rows equal the sidebar bell, count span, inline Allow once / Deny only when the whole request is visible,
+//  NY  Needs you: rows equal the sidebar bell, count, inline Deny / Allow once only when the whole request is visible,
 //      order by kind, a row does not move, a compound command is answered inline.
-//  RN  Right now: one row per run, waiting run says it, no raw command.
-//  WK  Your week: four stat cards (one button each, Usage opens on 7 days with the right metric), activity map (text alternative,
-//      today column), Pick up (state word, Continue / Open names carry the run title), Up next, To-dos.
+//  RN  Working now: one row per run (a button), waiting run says it, no raw command.
+//  WK  Your week: four stat tiles (kit StatTile, one button each, Usage opens on 7 days with the right metric), the activity
+//      grid (kit ActivityGrid), Pick up (state word, Continue / Open names carry the run title), Up next, To-dos.
 //  PR  Projects: pin by keyboard (aria-pressed, constant name), pinned first, data-pinned edge; More menu, delete confirm.
-//  CU  Customise: move / hide / show, focus figure persists, Reset layout, Needs you and Right now are never in the controls,
+//  CU  Customise: move / hide / show, focus figure persists, Reset layout, Needs you and Working now are never in the controls,
 //      reload keeps the layout, corrupt storage loads a valid layout, a version 1 layout migrates.
-//  EM  empty regions are not drawn.   MO  page arrival (hero class while arriving, none on return) and reduced motion.
+//  EM  empty cards are not drawn.   MO  page arrival (cards rise while arriving, none on return) and reduced motion.
 //  SZ  both window sizes and both themes: no horizontal overflow, one page scroll.
 // Multi-day history: the mock puts every run on one day, so a phase near the end closes the app, shifts some run records in
 // the script's own throwaway data dir back by whole days (nothing in src is touched), relaunches and checks the activity map
@@ -22,7 +22,7 @@
 // Not covered here (unit tests or later): the IPC argument of Allow once, the 25th pin, a second real window (a synthetic storage
 // event stands in), the other brief variants (`dashboardBrief` unit tests), plan limits off the mock adapter, a failed name save.
 // Kept from the earlier script: first launch Tab order, New project dialog and Escape, the tile More menu and delete confirm,
-// New run from the menu, Enter on a band agent row opens the agent, both sizes and themes, relaunch with a run cut while waiting.
+// New run from the menu, Enter on a Working now row opens the run, both sizes and themes, relaunch with a run cut while waiting.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { TMP, check, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, projectTab, relaunch, removeFixture, runRecordsDir, screenshot, setThemeAndWait, setWindowSize, sleep, t, checkRadio } from './lib.mjs'

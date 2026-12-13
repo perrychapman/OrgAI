@@ -68,7 +68,11 @@ export function focusAfterDone(listSelector: string, checkboxTestId: string, ind
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       const boxes = [...document.querySelectorAll<HTMLElement>(`${listSelector} [data-testid=${checkboxTestId}]`)]
-      const target = boxes[Math.min(index, boxes.length - 1)] ?? document.getElementById(headingId)
+      // Only when focus was lost with the row (the body, or a node no longer in the page): never pull it from where the person went.
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement && active.isConnected) return
+      const target = boxes[Math.min(index, boxes.length - 1)] ?? document.getElementById(headingId) ?? document.querySelector<HTMLElement>('main h1')
+      if (target && !target.hasAttribute('tabindex') && !target.matches('input, button, a')) target.tabIndex = -1
       target?.focus({ preventScroll: true })
     })
   )

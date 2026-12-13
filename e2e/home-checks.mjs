@@ -6,7 +6,7 @@
 // these checks hold its guards: an explicit press starts exactly one run and opens Live; a held key, a repeated key and a
 // double click start one at most; an open decision or a reached spending cap opens New run instead with the reason in view
 // and starts nothing; Configure run always opens New run and starts nothing.
-import { check, sleep, t, until } from './lib.mjs'
+import { check, log, sleep, t, until } from './lib.mjs'
 
 const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
 
@@ -348,7 +348,7 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
       check(shown && /daily spending limit/.test(errText) && (await err.getAttribute('role')) === 'alert', `${tag}: main's refusal shows in the box as its own sentence (role=alert)`, errText)
       check((await runCount(page, pid)) === before && (await page.locator(FIELD).inputValue()) === 'Refused by main', `${tag}: after main's refusal nothing started and the draft is kept`)
       await page.locator(FIELD).fill('')
-    } else check(true, `${tag}: (this Home re-read the spend at once; main's refusal path is covered by startRun.test.ts)`)
+    } else log(`note: ${tag}: this Home re-read the spend at once, so main's refusal path was not reached here (startRun.test.ts covers the rethrow)`)
     // A fresh Home reads the project's spend again.
     await page.locator('[data-testid=tab-history]').click()
     await sleep(400)
