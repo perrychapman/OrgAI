@@ -48,16 +48,16 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | Stream | Needs | State | Issue | Landed at | Note |
 | --- | --- | --- | --- | --- | --- |
 | P1 Home and project homes | F3, F6, F7 | not started | #87 | | |
-| P2 Usage and Trends | F3, F6 | not started | #88 | | |
-| P3 Needs you | F2, F6 | not started | #89 | | |
+| P2 Usage and Trends | F3, F6 | landed | #88 | `8f40ee31` | CI run 49085439796 green on `a7a9e2a4`. Both pages on the chart kit only; [impl/P2.md](impl/P2.md). Reviewer: no Critical or High. Not walked yet. Open: account-row rules still in `usage.css` for the shell; caps and plan limits with a real login unverified; Columns keeps its Table button as the stop before each plot (no screen reader tried) |
+| P3 Needs you | F2, F6 | landed | #89 | `a4eb54e1` | CI run 49085439796 green on `a7a9e2a4`. Message client and the decision card API for P12; [impl/P3.md](impl/P3.md). Reviewer: no Critical or High. Not walked yet. Open: the visible word is still "Inbox" (SPEC section 9 item 9 says "Needs you": goes in C1); questions keep select then Submit |
 | P4 Chat and helpers | F6, F7, A1 | landed | #90 | `a9149129` | CI run 49079263263 green on `07163894`. One-screen Chat and helpers in `views/ChatView.tsx`; [impl/P4.md](impl/P4.md) lists what P12 may now delete from `LiveRunView.tsx`. Reviewer: no Critical or High. Not walked yet. Open: a second Send can start a second paid session if the screen fails to show one main already started (older store pattern); helpers now send on Enter (owner to confirm) |
 | P5 Schedules | F2, F3, F6, A3, A4 | not started | #91 | | |
 | P6 To-dos | F2, F6, A5, A6, A7 | not started | #92 | | |
 | P7 History | F2, F6 | not started | #93 | | |
-| P8 Files | F2, F6 | not started | #94 | | |
-| P9 Knowledge | F2, F6 | not started | #95 | | |
+| P8 Files | F2, F6 | landed | #94 | `b2073876` | CI run 49085439796 green on `a7a9e2a4`. List beside viewer, a toolbar per file type, Present; [impl/P8.md](impl/P8.md). Reviewer: no Critical or High. Not walked yet. Open: the old outputs stylesheets stay until P12 (they style the run view output pane) |
+| P9 Knowledge | F2, F6 | landed | #95 | `9d1b5f56` | CI run 49085439796 green on `a7a9e2a4`. Kit primitives only, hover cards, Show in graph; [impl/P9.md](impl/P9.md). Reviewer not blocked after two Highs fixed. Not walked yet. Open: "Used in" left out; one column below about 860 px of page width |
 | P10 Team | F2, F6 | not started | #96 | | |
-| P11 New run and New project | F6, F7 | not started | #97 | | |
+| P11 New run and New project | F6, F7 | landed | #97 | `a7a9e2a4` | CI run 49085439796 green on `a7a9e2a4`. One-column New run with the banner box and Spending limit presets; New project on the shared form; the + per sidebar group preselects the kind; [impl/P11.md](impl/P11.md). Reviewer: no Critical or High. Not walked yet. Open: preset amounts and wording are owner questions; `new-run.css` can now be deleted (C1) |
 | P12 Run view | F3, F4, F6, F7, P3, A2, A9 to A12. Its last deletions wait for P4, P8, P9 and P10 | not started | #98 | | |
 | P13 App settings | F8 | landed | #99 | `cdd5b5b3` | CI run 49071789629 green on `7b10b10b`. Six app panes on the frame blocks; [impl/P13.md](impl/P13.md). Reviewer not blocked. Merged by hand with P15 in `settings.css` (one class name both streams added is scoped per user). Not walked yet. Open: atlas entries for the Terminal link and "Warn me at"; template Use, tile menu and Customise are owner decisions |
 | P14 AI providers | F8 | landed | #100 | `22375d17` | CI run 49068240422 green on `9cc68ea2`. A tile per provider with a pop-up each; [impl/P14.md](impl/P14.md). Reviewer: no Critical or High (last Medium fix not re-reviewed). Not walked yet. Open: Costs card not built (lives in the App settings view); the old proxy key "Clear" route is gone (owner to confirm); timed test steps seen only in unit tests |
