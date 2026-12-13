@@ -88,7 +88,6 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
         <SettingRow
           id="theme-mode-row"
           title="Colour mode"
-          width="select"
           control={
             <div data-testid="theme-mode-cards">
               <SegmentedControl label="Colour mode" value={appearance.theme} options={MODES} onChange={(theme) => onChange({ theme })} />
@@ -99,7 +98,6 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
           title="Accent colour"
           id="accent-title"
           description="Working, waiting and done keep their own colours."
-          width="select"
           control={
             <span className="settings-inline-value">
               <ChoiceCards
@@ -147,7 +145,6 @@ export function AppearanceSection({ appearance, onChange }: { appearance: Appear
           id="motion-row"
           title="Motion"
           description="Reduced drops ambient movement. Your computer's reduce-motion setting always wins."
-          width="select"
           control={<SegmentedControl label="Motion" value={appearance.reduceMotion} options={MOTION_OPTIONS} onChange={(reduceMotion) => onChange({ reduceMotion })} />}
         />
         <SettingRow

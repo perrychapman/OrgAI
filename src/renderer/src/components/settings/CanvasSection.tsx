@@ -121,7 +121,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Layout"
-                      width="select"
                       control={
                         <div data-testid="canvas-layout">
                           <SegmentedControl label="Layout" value={canvas.layout} options={LAYOUT_OPTIONS} onChange={(layout) => change({ layout })} />
@@ -131,7 +130,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       title="Lines"
                       description="In the radial layout, right angles draw straight."
-                      width="select"
                       control={
                         <div data-testid="canvas-edges">
                           <SegmentedControl label="Lines" value={canvas.edges} options={EDGE_OPTIONS} onChange={(edges) => change({ edges })} />
@@ -142,7 +140,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                       <SettingRow
                         title="Agent drawing"
                         description="Smaller styles fit more agents. Details move to the tooltip and side panel."
-                        width="select"
                         control={
                           <div data-testid="canvas-node-style">
                             <SegmentedControl label="Agent drawing" value={effectiveNodeStyle(canvas.nodeStyle)} options={styleOptions} onChange={(nodeStyle) => change({ nodeStyle })} />

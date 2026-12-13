@@ -59,18 +59,11 @@ export function ConnectorTile({ info, onOpen, selected, easeInTitle }: { info: C
       data-custom={isCustom ? 'true' : undefined}
     >
       <div className="connector-tile-head">
-        <ConnectorLogo def={def} />
-        <span className="connector-name" title={isCustom ? def.name : undefined}>
+        <ConnectorLogo def={def} size="sm" />
+        <span className="connector-name" title={def.name}>
           {def.name}
         </span>
-        {/* A "Sign in" badge would repeat the "Sign in" button; under "Needs a token" or "Needs your own app" the group title already says the method. */}
-        {available ? (
-          !(ease === 'signIn' || easeInTitle) && (
-            <span className="connector-tile-state" data-ease={ease} data-testid="connector-ease-wrap">
-              <EaseBadge ease={ease} />
-            </span>
-          )
-        ) : (
+        {!available && (
           <span className="connector-tile-state" data-testid="connector-state" data-tone={chip.tone}>
             <Status state={STATE[info.state]}>{account ? 'Connected' : chip.label}</Status>
           </span>
@@ -80,10 +73,16 @@ export function ConnectorTile({ info, onOpen, selected, easeInTitle }: { info: C
         {account ? `${account} · ${def.description}` : def.description}
       </span>
       <div className="connector-tile-act">
-        {isCustom && <CustomBadge info={info} />}
         <Button size="sm" variant={action.primary ? 'primary' : 'secondary'} testId="connector-action" ariaLabel={action.aria} onClick={onOpen}>
           {action.label}
         </Button>
+        {/* A "Sign in" badge would repeat the "Sign in" button; under "Needs a token" or "Needs your own app" the group title already says the method. */}
+        {available && !(ease === 'signIn' || easeInTitle) && (
+          <span data-ease={ease} data-testid="connector-ease-wrap">
+            <EaseBadge ease={ease} />
+          </span>
+        )}
+        {isCustom && <CustomBadge info={info} />}
       </div>
     </li>
   )
