@@ -525,78 +525,49 @@
   }
 }
 
-/* ---------- Accent swatches (App settings > Appearance) ---------- */
-.setting-row-control .accent-swatches + .input {
-  flex: none;
-  width: 96px;
+/* ---------- App panes (P13, pages/Settings.md parts 1 to 6): layout inside the frame's blocks only ---------- */
+/* Rows kept together inside a SettingsRowsCard (General > Advanced's two starting tiers): a hairline between them too. */
+.settings-rows-group > * + * {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
 }
-.accent-swatches {
+/* A live region that must stay mounted in a card of rows: it takes no room until it says something. */
+.settings-rows > .settings-rows-live:empty {
+  padding: 0;
+  border-top: 0;
+}
+/* Search and filter chips in a card's top row (Services, Skills, Templates). */
+.settings-list-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.accent-swatch {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-full);
-  border: 2px solid var(--border-default);
-  background: var(--swatch);
-  cursor: pointer;
-  padding: 0;
-}
-.accent-swatch:hover {
-  border-color: var(--border-strong);
-}
-.accent-swatch[aria-pressed='true'] {
-  border-color: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--surface-0);
-}
-.accent-swatch.custom {
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border-style: dashed;
-  background: transparent;
-  color: var(--text-secondary);
-}
-.accent-swatch.custom[aria-pressed='true'] {
-  border-style: solid;
-  color: var(--text-primary);
-}
-.accent-swatch:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-/* ---------- About ---------- */
-.about-list {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
-  align-items: center;
-}
-.about-list dt {
-  color: var(--text-faint);
-}
-.about-list dd {
-  margin: 0;
+  gap: var(--space-2) var(--space-3);
   min-width: 0;
+}
+.settings-list-tools > .ui-search {
+  flex: 0 1 260px;
+}
+.settings-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.settings-list-tools > .settings-block-hint {
+  margin-left: auto;
+}
+/* A second meta line (a description) held to one line. */
+.settings-clamp {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .about-path {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-}
-/* "Not sure where something is? Ask OrgAI about itself" (self-help). */
-.about-ask {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-4) 0 0;
-  font-size: var(--text-small);
 }
 
 /* Notes inside an older settings card (App settings sections not yet on F2 cards). */
@@ -847,263 +818,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* ---------- App settings > Appearance (ui-overhaul Appearance board) ---------- */
-.appearance-layout {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-  align-items: flex-start;
-}
-.appearance-main {
-  flex: 999 1 420px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.appearance-modes-card {
-  padding: var(--space-3);
-}
-.appearance-modes-card > * {
-  padding: 0;
-}
-.appearance-modes {
-  display: grid;
-  /* Three cards stay on one row down to the 1024 px window (two and one orphan looked unfinished). */
-  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
-  gap: var(--space-3);
-}
-.appearance-mode {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-xl);
-  border: 1.5px solid var(--border-subtle);
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-.appearance-mode:hover {
-  border-color: var(--border-strong);
-}
-.appearance-mode.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.appearance-mode-input {
-  position: absolute;
-  opacity: 0;
-  inset: 0;
-  margin: 0;
-  cursor: pointer;
-}
-.appearance-mode:has(.appearance-mode-input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-/* Thumbnails show the mode itself, whatever the current theme is, so they mix from black and white. */
-.appearance-mode-art {
-  --art-ground: color-mix(in srgb, black 86%, var(--accent));
-  --art-pane: color-mix(in srgb, white 14%, transparent);
-  height: 76px;
-  border-radius: var(--radius-md);
-  background: var(--art-ground);
-  border: 1px solid var(--border-subtle);
-  padding: var(--space-2);
-  display: flex;
-  gap: var(--space-1h);
-}
-.appearance-mode[data-mode='light'] .appearance-mode-art {
-  --art-ground: color-mix(in srgb, white 92%, var(--accent));
-  --art-pane: color-mix(in srgb, black 10%, transparent);
-}
-.appearance-mode[data-mode='system'] .appearance-mode-art {
-  --art-pane: color-mix(in srgb, white 30%, color-mix(in srgb, black 30%, transparent));
-  background: linear-gradient(90deg, color-mix(in srgb, black 86%, var(--accent)) 50%, color-mix(in srgb, white 92%, var(--accent)) 50%);
-  /* Cover the border too: by default the gradient repeats under the right border and drew a dark line at the edge. */
-  background-origin: border-box;
-}
-.appearance-mode-pane {
-  width: 26%;
-  border-radius: var(--radius-sm);
-  background: var(--art-pane);
-}
-.appearance-mode-body {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
-  padding-top: var(--space-1h);
-}
-.appearance-mode-bar {
-  width: 44%;
-  height: 10px;
-  border-radius: var(--radius-xs);
-  background: var(--accent);
-}
-.appearance-mode-tiles {
-  display: flex;
-  gap: var(--space-1);
-  width: 100%;
-}
-.appearance-mode-tiles > span {
-  flex: 1 1 0;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  background: var(--art-pane);
-}
-.appearance-mode-label {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: 0 var(--space-1) var(--space-0h);
-}
-.appearance-mode-name {
-  flex: 1 1 auto;
-  font-weight: var(--weight-semibold);
-}
-.appearance-mode-check {
-  flex: none;
-  color: var(--accent-text);
-}
-.appearance-mode-note {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.appearance-preview {
-  flex: 1 1 240px;
-  max-width: 340px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  position: sticky;
-  top: 0;
-}
-.appearance-preview-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  background: var(--glass, var(--surface-2));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-}
-.appearance-preview-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.appearance-preview-avatar {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-lg);
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--text-on-accent);
-  font-weight: var(--weight-semibold);
-}
-.appearance-preview-who {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.appearance-preview-name {
-  font-weight: var(--weight-semibold);
-}
-.appearance-preview-doing {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.appearance-preview-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1h) var(--space-2);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  font-size: var(--text-small);
-}
-.appearance-preview-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.appearance-preview-row.is-working .appearance-preview-dot {
-  background: var(--working, var(--info));
-}
-.appearance-preview-row.is-working {
-  color: var(--working-text, var(--text-primary));
-}
-.appearance-preview-row.is-waiting {
-  background: var(--warning-soft);
-  border-color: var(--warning-border);
-  color: var(--warning-text);
-}
-.appearance-preview-row.is-waiting .appearance-preview-dot {
-  background: var(--warning-text);
-}
-.appearance-preview-row.is-done .appearance-preview-dot {
-  background: var(--success-text);
-}
-.appearance-preview-row.is-done {
-  color: var(--text-tertiary);
-}
-.appearance-preview-dot.is-live {
-  animation: appearance-live var(--dur-pulse) var(--ease-in-out) infinite;
-}
-@keyframes appearance-live {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .appearance-preview-dot.is-live {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='on'] .appearance-preview-dot.is-live {
-  animation: none;
-}
-.appearance-preview-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-.appearance-preview-btn {
-  height: 28px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-md);
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  border: 1px solid var(--border-strong);
-}
-.appearance-preview-btn.is-primary {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--text-on-accent);
-}
-.appearance-preview-note {
-  margin: 0;
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
 }
 
 /* ---------- Gallery with a detail panel (SettingsGallery: Providers, Tools, Skills, Templates boards) ---------- */
@@ -1547,11 +1261,6 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-@media (forced-colors: active) {
-  .settings-gallery-tile.is-selected {
-    outline: 2px solid Highlight;
-  }
-}
 
 /* ---------- Project settings panes (P15, docs/design/app-design-system/impl/P15.md) ---------- */
 /* Each pane is a stack of F2 cards (SettingsRowsCard, ProjectCard). Lists run to the card edges like the boards. */
@@ -1578,10 +1287,80 @@
 .settings-bleed {
   margin-inline: calc(-1 * var(--space-4));
 }
-.settings-plain-list {
+.settings-plain-list:not(.ui-list):not(fieldset) {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  overflow-wrap: anywhere;
+}
+.ui-list.settings-plain-list,
+fieldset.settings-plain-list {
   margin-block: 0;
   padding-inline-start: 0;
   list-style: none;
+}
+ul.settings-plain-ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-dialog-subtitle {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.settings-skeleton {
+  display: grid;
+  gap: var(--space-2);
+}
+.settings-skeleton > .skeleton {
+  height: 44px;
+}
+/* A gallery card's full-width children (search row, group header, empty line) span every tile column. */
+.settings-tiles > .settings-tiles-full {
+  grid-column: 1 / -1;
+}
+.settings-tile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.settings-tile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-semibold);
+}
+.settings-tile-line {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.settings-tile-line.is-quiet {
+  color: var(--text-tertiary);
+}
+.settings-tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-1);
+}
+/* About > Updates: the version row, then progress, feedback and the release notes under it. */
+.settings-row-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 fieldset.settings-plain-list,
 fieldset.pconn-list {

@@ -1,20 +1,5 @@
 /* Practice kit (App settings > Templates and kit; engagement-2 section 8). Tokens only. */
 
-.kit-last {
-  margin: 0;
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-}
-.kit-status:empty {
-  display: none;
-}
-.kit-saved {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  overflow-wrap: anywhere;
-}
 .kit-left-out,
 .kit-failed,
 .kit-file-notes,

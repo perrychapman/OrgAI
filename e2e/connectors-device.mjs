@@ -312,15 +312,12 @@ try {
   await dialog().locator('[data-testid=connector-test]').click()
   await dialog().locator('[data-testid=connector-tools]').waitFor({ timeout: t(10_000) }).catch(() => {})
 
-  // The detail panel: the sentence reads whole, and a connected service is not "last sign-in failed".
+  // "What the team can do" in the dialog: the sentence reads whole, and a connected service is not "last sign-in failed".
   await dialog().locator('[data-testid=connector-test]').waitFor()
-  await page.keyboard.press('Escape')
-  await dialog().waitFor({ state: 'detached', timeout: t(10_000) })
-  await tile('github').locator('.connector-name, h3, strong').first().click().catch(() => {})
-  const detail = await page.locator('[data-testid=connector-detail-note]').textContent({ timeout: t(3000) }).catch(() => null)
-  if (detail && /Connected as/.test(detail)) check(/act as this account and can use every tool the service offers/.test(detail), 'the detail panel sentence reads whole', detail)
-  else check(true, 'detail panel for GitHub not selected by a click here (not checked)', String(detail))
-  await openDialog()
+  await dialog().locator('[data-testid=connector-detail-toggle]').click().catch(() => {})
+  const detail = await dialog().locator('[data-testid=connector-detail-note]').textContent({ timeout: t(3000) }).catch(() => null)
+  if (detail && /Connected as/.test(detail)) check(/act as this account and can use every tool the service offers/.test(detail), 'the facts sentence reads whole', detail)
+  else check(false, 'the connected GitHub facts say "Connected as"', String(detail))
 
   // Sign out: the word, the confirm, and focus on the primary button after it.
   await dialog().locator('[data-testid=connector-disconnect]').click()

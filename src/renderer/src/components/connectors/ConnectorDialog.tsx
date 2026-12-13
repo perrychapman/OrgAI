@@ -38,6 +38,7 @@ import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { presetOf, type UserConnectorDef, type UserConnectorVariant } from '../../lib/mcpScope'
 import { DeviceCodeStep, focusIsLost, useDeviceSignIn } from '../mcp/DeviceSignIn'
 import { errMessage } from '../mcp/mcpHelpers'
+import { ConnectorDetail } from './ConnectorDetail'
 import { ConnectorLogo } from './ConnectorLogo'
 import { CustomBadge, EaseBadge } from './ConnectorTile'
 import { useConnectors } from './useConnectors'
@@ -474,17 +475,17 @@ export default function ConnectorDialog({
           </p>
         )}
         {form && auth.kind === 'oauthClient' && !haveClient && (
-          <button
-            type="button"
-            className="link-btn connector-have"
-            data-testid="connector-have-client"
+          <Button
+            variant="link"
+            className="connector-have"
+            testId="connector-have-client"
             onClick={() => {
               setHaveClient(true)
               document.getElementById(`${ids}-cid`)?.focus()
             }}
           >
             I already have a client ID
-          </button>
+          </Button>
         )}
         {/* One slot at the top, in this order: the code step while a sign-in waits, the failure and its way out when one
             ended (so neither is below the access list at 1024x640), and, once connected, who is signed in and with what
@@ -629,6 +630,8 @@ export default function ConnectorDialog({
           </form>
         )}
         {tokenFirst && extras}
+
+        {phase !== 'waiting' && <ConnectorDetail info={live} />}
 
         {/* Sign out and Remove only once there is something to sign out of: never while a sign-in is waiting, and not for a
             sign-in entry that never connected (a failed attempt removes the entry it made, so nothing is left half-added). */}

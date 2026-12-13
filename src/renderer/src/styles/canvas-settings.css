@@ -200,53 +200,12 @@
   transform: translateY(-50%);
 }
 
-/* Customise disclosure */
-.canvas-customise {
-  display: grid;
-  gap: 0;
-}
-
-/* The collapsed body keeps no gap behind it; the spacing travels inside the clipped child. */
-.canvas-customise > .motion-collapse > div {
-  padding-top: var(--space-2);
-}
-
-.canvas-customise-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  justify-self: start;
-  padding: var(--space-1) var(--space-2);
-  color: var(--text-primary);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font: inherit;
-  font-size: var(--text-body);
+/* The settings card's "Graph styles" heading (Appearance > Canvas). */
+.canvas-section-subtitle {
+  margin: 0;
+  font-size: var(--text-small);
   font-weight: var(--weight-semibold);
-  cursor: pointer;
-}
-
-.canvas-customise-toggle:hover {
-  background: var(--surface-2);
-}
-
-.canvas-customise-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.canvas-customise-toggle .canvas-customise-chevron {
-  display: inline-flex;
-  transition: rotate var(--dur-fast) var(--ease-out);
-}
-
-.canvas-customise-toggle[aria-expanded='true'] .canvas-customise-chevron {
-  rotate: 90deg;
-}
-
-.canvas-field {
-  display: contents;
+  color: var(--text-primary);
 }
 
 /* Popover */

@@ -80,17 +80,20 @@ try {
   check((await search.inputValue()) === '', 'a connector deep link clears the search that hid the tile')
   check(/Showing GitHub/.test((await page.locator('[data-testid=connector-announce]').textContent()) ?? ''), 'a connector deep link announces "Showing GitHub"')
 
-  // Tools board detail panel: follows the focused tile; says what the team could do and what this setup is not for.
-  const detail = page.locator('[data-testid=connector-detail]')
-  check((await detail.getAttribute('data-connector')) === 'github', 'the detail panel describes the deep-linked tile')
-  check(/^Selected service: GitHub$/.test((await detail.getAttribute('aria-label')) ?? ''), 'the detail panel is named for the service')
-  check((await detail.locator('[data-testid=connector-detail-can] .settings-detail-label').textContent()) === 'The team could', 'a service not added yet lists what the team could do')
+  // What the team can do (the old detail panel, now a closed disclosure at the end of the connect dialog, Settings.md P3.6).
+  await tile('github').locator('[data-testid=connector-action]').click()
+  const detail = page.locator('[data-testid=connector-dialog] [data-testid=connector-detail]')
+  await detail.waitFor({ timeout: 5_000 })
+  check((await detail.getAttribute('data-connector')) === 'github', 'the dialog describes the service it opened for')
+  check(/^About GitHub$/.test((await detail.getAttribute('aria-label')) ?? ''), 'the facts are named for the service')
+  const factsToggle = detail.locator('[data-testid=connector-detail-toggle]')
+  check((await factsToggle.getAttribute('aria-expanded')) === 'false', 'the facts start closed, below the sign-in steps')
+  await factsToggle.click()
+  check((await detail.locator('[data-testid=connector-detail-can] h3').textContent()) === 'The team could', 'a service not added yet lists what the team could do')
   check((await detail.locator('[data-testid=connector-detail-can] li').count()) >= 1, 'the could list has at least one line from the preset')
-  await page.keyboard.press('ArrowRight')
-  await sleep(150)
-  const movedTo = await page.evaluate(() => document.activeElement?.closest('[data-testid=connector-tile]')?.getAttribute('data-connector'))
-  check(!!movedTo && (await detail.getAttribute('data-connector')) === movedTo, 'arrowing to another tile moves the detail panel with it', String(movedTo))
-  check((await detail.locator('[data-testid=connector-detail-action]').textContent())?.trim() === (await tile(movedTo).locator('[data-testid=connector-action]').textContent())?.trim(), 'the panel offers the same action as the tile')
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=connector-dialog]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
+  await sleep(200)
 
   // method badge, ordering, filters, ranked search, live count, roving focus
   const easeText = async (id) => ((await tile(id).locator('[data-testid=connector-ease]').textContent()) ?? '').trim()
@@ -117,15 +120,15 @@ try {
   check(tileH < 110, 'a tile is compact (under 110 px)', String(tileH))
   const tabStops = await page.locator('[data-testid=connector-action]').evaluateAll((els) => els.filter((e) => e.tabIndex === 0).length)
   check(tabStops === 1, 'the tile grid is one tab stop (roving focus)', String(tabStops))
-  const easyChip = page.locator('[data-testid=connector-filter][data-filter=easy]')
+  const easyChip = page.locator('[data-testid=connector-filter].connector-filter-easy')
   check((await easyChip.getAttribute('aria-pressed')) === 'false', 'Easy sign-in chip starts unpressed')
   await easyChip.click()
   check((await easyChip.getAttribute('aria-pressed')) === 'true', 'Easy sign-in chip is pressed after a click')
   const easyEases = await page.locator('[data-testid=connector-tile]').evaluateAll((els) => els.map((e) => e.getAttribute('data-ease')))
   check(easyEases.length > 0 && easyEases.every((e) => e === 'signIn' || e === 'none'), 'the Easy sign-in filter shows only sign-in and no-sign-in services')
-  await page.locator('[data-testid=connector-filter][data-filter=all]').click()
+  await page.locator('[data-testid=connector-filter].connector-filter-all').click()
   // Easy sign-in combines with a category chip.
-  const catChips = page.locator('[data-testid=connector-filter]:not([data-filter=all]):not([data-filter=easy]):not([data-filter=connected])')
+  const catChips = page.locator('[data-testid=connector-filter]:not(.connector-filter-all):not(.connector-filter-easy):not(.connector-filter-connected):not(.connector-filter-custom)')
   if ((await catChips.count()) > 0) {
     await catChips.first().click()
     const catOnly = await page.locator('[data-testid=connector-tile]').count()
@@ -133,7 +136,7 @@ try {
     const bothEases = await page.locator('[data-testid=connector-tile]').evaluateAll((els) => els.map((e) => e.getAttribute('data-ease')))
     check((await easyChip.getAttribute('aria-pressed')) === 'true' && (await catChips.first().getAttribute('aria-pressed')) === 'true', 'Easy sign-in and a category chip are pressed together')
     check(bothEases.length <= catOnly && bothEases.every((e) => e === 'signIn' || e === 'none'), 'Easy sign-in plus a category shows only easy services inside that category', `${bothEases.length}/${catOnly}`)
-    await page.locator('[data-testid=connector-filter][data-filter=all]').click()
+    await page.locator('[data-testid=connector-filter].connector-filter-all').click()
     check((await easyChip.getAttribute('aria-pressed')) === 'false', 'All resets Easy sign-in and the category')
   }
   await search.fill('postgres')
@@ -171,7 +174,7 @@ try {
   check((await dialog().locator('[data-testid=connector-tools] li').count()) >= 1, 'Check connection lists tools')
   await closeDialog()
   check((await tile('notion').getAttribute('data-state')) === 'connected', 'Notion tile is connected')
-  check(/mock@example\.com/.test((await tile('notion').locator('[data-testid=connector-state]').textContent()) ?? ''), 'Notion tile shows the account')
+  check(/^Connected$/.test(((await tile('notion').locator('[data-testid=connector-state]').textContent()) ?? '').trim()) && /mock@example\.com/.test((await tile('notion').locator('.connector-desc').textContent()) ?? ''), 'Notion tile says Connected and shows the account on its line')
 
   // ---- oauthClient kind: Slack ----
   await openDialog('slack')
@@ -378,29 +381,9 @@ try {
       await openGallery()
       await noHScroll(`gallery ${tag}`)
       const cols = await page.locator('.connector-grid').first().evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-      // Tools board: the detail panel shares the row at wide sizes, so the grid is two columns there.
-      check(w >= 1600 ? cols >= 2 : cols >= 1, `gallery uses ${w >= 1600 ? 'at least 2' : 'at least 1'} columns at ${tag}`, String(cols))
-      if (w >= 1600) {
-        const g = await page.locator('.connectors-gallery .settings-gallery-main').boundingBox()
-        const d = await page.locator('[data-testid=connector-detail]').boundingBox()
-        check(!!g && !!d && d.x >= g.x + g.width - 1, `the detail panel sits beside the gallery at ${tag}`, JSON.stringify({ g, d }))
-      }
+      // Services card: 220 px tiles fill the card (Settings.md 3, gallery card), so a wide window shows at least three.
+      check(w >= 1600 ? cols >= 3 : cols >= 1, `gallery uses ${w >= 1600 ? 'at least 3' : 'at least 1'} columns at ${tag}`, String(cols))
       await shot(`gallery-${tag}`)
-      if (w < 1600) {
-        // M10: stacked below the grid, the panel comes into view when a tile is picked; focus stays on the tile.
-        const last = page.locator('[data-testid=connector-tile]').last()
-        await last.scrollIntoViewIfNeeded()
-        await last.click({ position: { x: 12, y: 12 } })
-        await sleep(500)
-        const seen = await page.evaluate(() => {
-          const d = document.querySelector('[data-testid=connector-detail]')
-          const r = d?.getBoundingClientRect()
-          return { top: r?.top ?? -1, bottom: r?.bottom ?? -1, h: window.innerHeight, tileFocus: !!document.activeElement?.closest?.('[data-testid=connector-tile]'), win: document.documentElement.scrollTop }
-        })
-        check(seen.top >= 0 && seen.top < seen.h - 100 && seen.bottom > 100, `M10 picking a tile brings "The team can / cannot" into view at ${tag}`, JSON.stringify(seen))
-        check(seen.win === 0, `M10 the window itself did not scroll at ${tag}`, JSON.stringify(seen))
-        await shot(`gallery-detail-${tag}`)
-      }
       await openDialog('github')
       await noHScroll(`token dialog ${tag}`)
       await shot(`dialog-token-${tag}`)
