@@ -70,7 +70,7 @@ const darkBody = blockBody(css, ":root, :root[data-theme='dark']")
 const lightBody = blockBody(css, ":root[data-theme='light']")
 const systemBody = blockBody(media, ":root[data-theme='system']")
 
-const NEW_THEME_TOKENS = ['--brand-ui-from', '--brand-ui-to', '--surface-0', '--surface-1', '--surface-2', '--surface-3', '--border-subtle', '--border-default', '--border-strong', '--border-input', '--text-tertiary', '--code-bg']
+const NEW_THEME_TOKENS = ['--surface-0', '--surface-1', '--surface-2', '--surface-3', '--border-subtle', '--border-default', '--border-strong', '--border-input', '--text-tertiary', '--code-bg']
 
 describe('brand tokens (ui-review-2.md C)', () => {
   it('every theme block defines the new tokens', () => {
@@ -85,18 +85,12 @@ describe('brand tokens (ui-review-2.md C)', () => {
 
   it('defines the invariant brand tokens', () => {
     expect(css).toMatch(/--gradient-mark:\s*linear-gradient\(135deg,\s*#7c5cff,\s*#2bb0ff\)/)
-    expect(css).toMatch(/--gradient-ui:\s*linear-gradient\(90deg,\s*var\(--brand-ui-from\),\s*var\(--brand-ui-to\)\)/)
+    expect(css).not.toMatch(/--gradient-ui|--brand-ui-/)
     expect(css).toMatch(/--text-caption:\s*12px/)
     expect(css).toMatch(/--topbar-h:\s*48px/)
     expect(css).not.toMatch(/--weight-display/)
   })
 
-  it('light and system share the themed gradient stops', () => {
-    for (const body of [lightBody, systemBody]) {
-      expect(value(body, '--brand-ui-from')).toBe('#6a4cf0')
-      expect(value(body, '--brand-ui-to')).toBe('#1a86d9')
-    }
-  })
 
   for (const [name, body] of [['dark', darkBody], ['light', lightBody]] as const) {
     describe(`contrast, ${name}`, () => {
@@ -121,10 +115,6 @@ describe('brand tokens (ui-review-2.md C)', () => {
 
       it('white on the accent set passes 4.5', () => {
         for (const t of ['--accent', '--accent-active']) expect(contrast('#ffffff', v(t))).toBeGreaterThanOrEqual(4.5)
-      })
-
-      it('gradient stops pass 3 against the page surface', () => {
-        for (const t of ['--brand-ui-from', '--brand-ui-to']) expect(contrast(v(t), v('--surface-0'))).toBeGreaterThanOrEqual(3)
       })
 
       it('input borders pass 3 on the field and on surface-2', () => {

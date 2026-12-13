@@ -156,34 +156,6 @@
 .topbar-trust {
   flex: 0 0 auto;
 }
-
-/* Compact (frame under 480 px tall, or the tray flags it): the glance stays visible with the body collapsed; the
-   command and the scope list stay behind Details. Two lines at most for the effect sentence. */
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
-  display: block;
-  max-height: none;
-  overflow: visible;
-  padding-bottom: var(--space-1h);
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-detail,
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-helper {
-  display: none;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-glance {
-  margin-bottom: 0;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-auto-denied-reason {
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission .perm-effect-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 @container frame (max-height: 479px) {
   .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
     display: block;
@@ -213,12 +185,10 @@
 }
 /* A folder offer is longer than the one-line glance: in the compact collapsed card its body stays the scroller (never
    visible overflow cut by the card under the footer) and its sentence is shown whole, not clamped. */
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer),
 .decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer) {
   overflow: auto;
   max-height: min(30cqh, 200px);
 }
-.frame-tray[data-compact='true'] .decision-card.kind-permission .perm-folder-offer .perm-effect-text,
 .decision-card.kind-permission .perm-folder-offer .perm-effect-text {
   display: block;
   overflow: visible;

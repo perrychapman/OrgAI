@@ -8,11 +8,6 @@
 .row.wrap {
   flex-wrap: wrap;
 }
-.grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
 
 
 /* ---------- Shared UI pieces (components/ui) ---------- */
@@ -72,8 +67,7 @@
 /* ---------- Spacing utilities on the --space-* scale (replace inline margins) ---------- */
 .stack-1,
 .stack-2,
-.stack-3,
-.stack-4 {
+.stack-3 {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -86,9 +80,6 @@
 }
 .stack-3 {
   gap: var(--space-3);
-}
-.stack-4 {
-  gap: var(--space-4);
 }
 .row.gap-1 {
   gap: var(--space-1);
@@ -111,9 +102,4 @@
 .row > .grow {
   flex: 1;
   min-width: 0;
-}
-
-
-.maint-subject {
-  font-size: var(--text-small);
 }

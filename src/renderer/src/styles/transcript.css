@@ -244,23 +244,6 @@
   gap: var(--space-2);
 }
 
-/* No separator characters: a wrapped line never starts or ends with a dot; the gap separates the items. */
-/* Shared with the proposal card's key/value block. */
-.agent-summary {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-default);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
-  font-size: var(--text-small);
-}
-.agent-summary .k {
-  color: var(--text-tertiary);
-}
-.agent-summary .v {
-  font-family: var(--font-mono);
-}
-
 /* ---------- Markdown in transcript entries ---------- */
 
 .entry.text,
@@ -425,15 +408,6 @@
   font-size: var(--text-small);
   overflow: auto;
 }
-.plan-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.plan-goal {
-  color: var(--text-primary);
-  font-weight: var(--weight-semibold);
-}
 .plan-blocked {
   border: 1px solid var(--warning-border);
   background: var(--warning-soft);
@@ -441,138 +415,7 @@
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
 }
-.plan-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.plan-step {
-  display: flex;
-  gap: var(--space-2);
-  align-items: flex-start;
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-}
-.plan-step.in_progress {
-  border-color: var(--accent-soft-border);
-  background: var(--accent-soft);
-}
-.plan-step.done .plan-title,
-.plan-step.skipped .plan-title {
-  color: var(--text-tertiary);
-}
-.plan-step.skipped .plan-title {
-  text-decoration: line-through;
-}
-.plan-step.blocked {
-  border-color: var(--warning-border);
-}
-.plan-icon {
-  flex: none;
-  display: inline-flex;
-  margin-top: var(--space-0h);
-  color: var(--text-tertiary);
-}
-.plan-step.in_progress .plan-icon {
-  color: var(--accent-text);
-}
-.plan-step.done .plan-icon {
-  color: var(--success-text);
-}
-.plan-step.blocked .plan-icon {
-  color: var(--warning-text);
-}
-.plan-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.plan-title {
-  color: var(--text-primary);
-  word-break: break-word;
-}
-.plan-pills {
-  gap: var(--space-1h);
-  flex-wrap: wrap;
-}
-.plan-owner {
-  margin-left: var(--space-2);
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.plan-note {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
-.plan-state,
-.plan-staff {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-  word-break: break-word;
-}
-.plan-state[data-state='running'],
-.plan-state[data-state='ready'] {
-  color: var(--accent-text);
-}
-.plan-summary {
-  border-top: 1px solid var(--border-default);
-  padding-top: 8px;
-  color: var(--text-secondary);
-}
-
-/* Side-panel header: name and role once, then the compact underline tabs under them. */
-.side-header.side-header-col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
-  padding-bottom: 0;
-}
-.side-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.side-role {
-  flex: none;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-tertiary);
-}
-.side-header .tabs-list {
-  margin-inline: calc(var(--space-1) * -1);
-}
 /* Five tabs (Transcript, Plan, Usage, Knowledge, Logs) must fit a 280 px panel without clipping the last. */
-@container (max-width: 340px) {
-  .side-header .tabs-list.compact {
-    gap: var(--space-0h);
-  }
-  .side-header .tabs-list.compact .tabs-tab {
-    font-size: var(--text-small);
-    /* Six tabs (with Agents and Files) are 18 px too wide for a 270 px dock in Inter: less padding, never a cut word. */
-    padding-inline: var(--space-0h);
-  }
-}
-/* "Show thinking" sits at the end of the title line (it used to take a 30 px row of its own under the agent details). */
-.side-title-end {
-  margin-left: auto;
-  flex: none;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-.side-title:has(.side-title-end) {
-  align-items: center;
-}
 .md .md-link-host {
   color: var(--text-secondary);
   text-decoration: none;
@@ -581,15 +424,6 @@
 .md .md-image-alt {
   color: var(--text-tertiary);
   font-size: var(--text-caption);
-}
-
-/* Status badge in History: a dot in the badge's text colour, next to the status word. */
-.badge .status-dot {
-  width: var(--space-1h);
-  height: var(--space-1h);
-  border-radius: var(--radius-full);
-  background: currentColor;
-  flex: none;
 }
 
 /* A row appended while the user follows the end (motion.md 3.11): fade + 4px rise, no stagger. */

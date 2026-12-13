@@ -1,20 +1,15 @@
 /**
  * Pure models for the Usage page's dashboard layer (docs/design/usage-app.md "Dashboard rework", option D of
- * docs/design/usage-dashboard-options.md): KPI sparklines, the KPI metric switch, legend toggles, the previous-period
- * overlay and table sorting. No DOM, no React; the components draw what these decide and the tests pin it.
+ * docs/design/usage-dashboard-options.md): KPI sparklines, the metric switch, legend toggles and table sorting. No DOM,
+ * no React; the components draw what these decide and the tests pin it.
  *
- * Unknown is never zero: a sparkline bucket whose cost is unknown is a gap with a hollow dot, an overlay bucket whose
- * cost is unknown is reported as unknown, and a table cell with no value sorts after every value in both directions.
+ * Unknown is never zero: a sparkline bucket whose cost is unknown is a gap with a hollow dot, and a table cell with no
+ * value sorts after every value in both directions.
  */
 import type { UsageOverviewTrendPoint } from '@shared/types'
-import { formatTokens } from './cost'
-import { cacheHit, segmentsOf, tokenSum, type BucketSlot, type Metric, type Segment } from './usageCharts'
-import type { SummarySignal } from './usagePage'
+import { cacheHit, tokenSum, type BucketSlot, type Metric } from './usageCharts'
 
 // ---------- metric switch ----------
-
-/** The KPI tiles that also choose what the spend chart stacks. */
-export const KPI_METRIC: Partial<Record<SummarySignal, Metric>> = { cost: 'cost', tokens: 'tokens', runs: 'runs' }
 
 /** The metric in force: the user's choice, else tokens when no bucket has a known price, else cost. */
 export function resolveMetric(chosen: Metric | null, unpriced: boolean): Metric {
@@ -28,39 +23,10 @@ export function metricAnnouncement(m: Metric): string {
   return `Chart shows ${METRIC_WORD[m].toLowerCase()}.`
 }
 
-// ---------- deltas ----------
-
-export type DeltaDirection = 'up' | 'down' | 'same'
-
-/** The direction a summary delta sentence states ("up 12% on ...", "down 3 points ...", "about the same as ..."). */
-export function deltaDirection(delta: string | null): DeltaDirection | null {
-  if (!delta) return null
-  if (delta.startsWith('up ')) return 'up'
-  if (delta.startsWith('down ')) return 'down'
-  if (delta.startsWith('about the same')) return 'same'
-  return null
-}
-
-/**
- * The one-line form of a delta for the KPI band, shown after its arrow: "400% vs previous 30 days", "3 points vs ...",
- * "same as previous 30 days". The full sentence stays the accessible text (the arrow is decorative).
- */
-export function shortDelta(delta: string): string {
-  const m = /^(up|down) (.+?) on (?:the )?(.+)$/.exec(delta)
-  if (m) return `${m[2]} vs ${m[3]}`
-  const s = /^about the same as (?:the )?(.+)$/.exec(delta)
-  if (s) return `same as ${s[1]}`
-  return delta
-}
-
 // ---------- sparklines ----------
 
 /** The KPI signals a trend point can draw; cost per run is a median of rows and has no per-bucket figure. */
 export type SparkSignal = 'cost' | 'tokens' | 'runs' | 'cache' | 'wall'
-
-export function sparkSignal(s: SummarySignal): SparkSignal | null {
-  return s === 'cost-per-run' ? null : s
-}
 
 /**
  * One bucket of a sparkline. `value` null is a gap. Kinds: known, partial (a lower bound), unknown (runs with no
@@ -149,11 +115,6 @@ export function sparkShape(points: readonly SparkPoint[], w: number, h: number, 
 
 // ---------- legend toggles ----------
 
-/** The segments still drawn with some series hidden (keys are project ids or OTHER_KEY). */
-export function visibleSegments(segments: readonly Segment[], hidden: ReadonlySet<string>): Segment[] {
-  return hidden.size === 0 ? [...segments] : segments.filter((s) => !hidden.has(s.key))
-}
-
 /**
  * Hides or shows one legend series. Hiding the last visible one is refused (an empty chart answers nothing).
  * `keys` are the legend's keys in order.
@@ -173,48 +134,6 @@ export function toggleSeries(hidden: ReadonlySet<string>, key: string, keys: rea
 export function seriesAnnouncement(name: string, nowHidden: boolean, refused = false): string {
   if (refused) return `${name} stays: at least one series stays on the chart.`
   return nowHidden ? `${name} hidden from the chart.` : `${name} shown on the chart.`
-}
-
-// ---------- previous-period overlay ----------
-
-/** Previous-period slots aligned to the current ones by position (bucket 1 to bucket 1); missing ones are null. */
-export function alignPrevious(current: readonly BucketSlot[], previous: readonly BucketSlot[]): (BucketSlot | null)[] {
-  return current.map((_, i) => previous[i] ?? null)
-}
-
-export interface OverlayFigure {
-  /** The value on the chart's scale (known part only for cost). */
-  value: number
-  /** known, partial (lower bound), unknown (runs but no price), empty (no runs). */
-  state: 'known' | 'partial' | 'unknown' | 'empty'
-  runs: number
-}
-
-/** A previous bucket's total under the chart's metric, series map and hidden series (so it compares like with like). */
-export function overlayFigure(slot: BucketSlot | null, series: ReadonlyMap<string, number>, metric: Metric, hidden: ReadonlySet<string>): OverlayFigure {
-  const p = slot?.point
-  if (!p || p.runs === 0) return { value: 0, state: 'empty', runs: 0 }
-  const segs = visibleSegments(segmentsOf(p.byProject, series, metric), hidden)
-  const value = segs.reduce((n, s) => n + s.value, 0)
-  const runs = segs.reduce((n, s) => n + s.runs, 0)
-  if (metric !== 'cost') return { value, state: value > 0 ? 'known' : 'empty', runs }
-  const unknown = segs.some((s) => s.state === 'unknown' || s.state === 'partial')
-  if (value <= 0) return { value: 0, state: unknown ? 'unknown' : 'empty', runs }
-  return { value, state: unknown ? 'partial' : 'known', runs }
-}
-
-/** The overlay's maximum, so the chart's scale covers both periods. */
-export function overlayMax(figures: readonly OverlayFigure[]): number {
-  return figures.reduce((m, f) => Math.max(m, f.value), 0)
-}
-
-/** "Previous period: $4.20+" for the readout; costs come in already formatted by the caller. */
-export function overlayReadout(f: OverlayFigure, metric: Metric, costText: string): string {
-  if (f.state === 'empty') return 'Previous period: no runs.'
-  if (metric === 'runs') return `Previous period: ${f.runs} ${f.runs === 1 ? 'run' : 'runs'}.`
-  if (metric === 'tokens') return `Previous period: ${formatTokens(f.value)} tokens.`
-  if (f.state === 'unknown') return 'Previous period: not priced.'
-  return `Previous period: ${costText}.`
 }
 
 // ---------- table sorting ----------
@@ -259,31 +178,7 @@ export function sortAnnouncement(label: string, dir: SortDir, numeric: boolean):
   return `Sorted by ${label}, ${how}.`
 }
 
-// ---------- KPI tile chips and scrub (usage dashboard increment 3) ----------
-
-/** The delta chip: a glyph and a sign so direction never rests on colour. "up 400% on ..." -> ▲ 400%; points -> "4 pts". */
-export function deltaChip(delta: string | null): { glyph: string; text: string } | null {
-  const dir = deltaDirection(delta)
-  if (!delta || !dir) return null
-  if (dir === 'same') return { glyph: '●', text: '0%' }
-  const m = /^(?:up|down) (\d+%|\d+ points?) on /.exec(delta)
-  if (!m) return null
-  return { glyph: dir === 'up' ? '▲' : '▼', text: m[1]!.replace(/ points?$/, ' pts') }
-}
-
-/** The muted tail of a chip: "vs prev. 30 d". Null when the sentence has no comparison span. */
-export function deltaVs(delta: string | null): string | null {
-  if (!delta) return null
-  const m = /\b(?:on|as) (?:the )?(.+)$/.exec(delta)
-  if (!m) return null
-  return `vs ${m[1]!.replace(/\bprevious\b/, 'prev.').replace(/\b(\d+) days?\b/, '$1 d')}`
-}
-
-/** "from 3 of 4 runs" -> "3 of 4 priced"; null when the line is not that shape. */
-export function pricedChip(line: string): string | null {
-  const m = /^from (\d+) of (\d+) runs?$/.exec(line)
-  return m ? `${m[1]} of ${m[2]} priced` : null
-}
+// ---------- scrub (usage dashboard increment 3) ----------
 
 /** The bucket slot nearest to a pointer: `frac` is 0..1 across the sparkline, `count` the number of points. */
 export function scrubSlot(frac: number, count: number): number | null {
@@ -303,7 +198,3 @@ export function sparkXY(points: readonly SparkPoint[], i: number, w: number, h: 
   return { x, y: r1(base - Math.max(2, (p.value / max) * (base - pad))) }
 }
 
-/** A tile shows a sparkline only with at least three buckets that carry a value. */
-export function sparkDrawable(points: readonly SparkPoint[]): boolean {
-  return points.filter((p) => p.value !== null).length >= 3
-}

@@ -21,6 +21,7 @@ import {
   type RunSortKey
 } from '../../lib/usageRuns'
 import { useAppStore } from '../../store/useAppStore'
+import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import type { UsageData } from '../../lib/usageOverview'
 import { CostValue as CostText } from './CostValue'
@@ -215,13 +216,13 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
         </table>
       </div>
       {remaining > 0 && (
-        <button type="button" className="btn ghost sm usage-more-btn" data-testid="usage-runs-more" onClick={() => {
+        <Button variant="ghost" size="sm" className="usage-more-btn" testId="usage-runs-more" onClick={() => {
             const next = sorted[shown]
             if (next) focusAfterMore.current = { id: next.runId, index: shown }
             setShown(sorted.length)
           }}>
           Show {remaining.toLocaleString()} more
-        </button>
+        </Button>
       )}
     </>
   )

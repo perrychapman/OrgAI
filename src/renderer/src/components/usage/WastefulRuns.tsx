@@ -7,6 +7,7 @@ import { reasonParts } from '../../lib/usageDefinitions'
 import { rowCostInput, rowKindWord, rowName, rowStatusWord, rowTime } from '../../lib/usageRuns'
 import type { UsageData } from '../../lib/usageOverview'
 import { useAppStore } from '../../store/useAppStore'
+import { Button } from '../ui/Button'
 import DefinedTerm from './DefinedTerm'
 import { CostValue } from './CostValue'
 import type { WastefulSort } from './panelProps'
@@ -203,17 +204,18 @@ export default function WastefulRuns({ data, sort, onSort, focusSeq }: { data: U
             </TableWrap>
             {anyUnknown && <p className="usage-muted">Unpriced runs come last, by tokens.</p>}
             {more > 0 && (
-              <button
-                type="button"
-                className="btn ghost sm usage-more-btn"
-                data-testid="usage-wasteful-more"
+              <Button
+                variant="ghost"
+                size="sm"
+                className="usage-more-btn"
+                testId="usage-wasteful-more"
                 onClick={() => {
                   focusAfterMore.current = entries[WASTEFUL_SHOWN]?.row.runId ?? null
                   setExpanded(true)
                 }}
               >
                 Show {more} more
-              </button>
+              </Button>
             )}
           </>
         )}

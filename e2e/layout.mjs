@@ -649,7 +649,7 @@ try {
   await sleep(600)
   log('side panel handles:', await spHandle.count())
   if (await spHandle.count()) {
-    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0))
+    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0))
     const before = await panelW()
     await spHandle.focus()
     await page.keyboard.press('ArrowLeft')

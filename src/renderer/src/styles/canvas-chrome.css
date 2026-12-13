@@ -179,31 +179,7 @@
 
 /* ---------- Reduced motion: no loop survives and no decorative element lingers ---------- */
 
-@media (prefers-reduced-motion: reduce) {
-  .agent-row-dot[data-breathe] {
-    animation: none;
-  }
-  .plan-strip-seg[data-status='in_progress']::after {
-    animation: none;
-    display: none;
-  }
-}
-:root[data-reduce-motion='on'] .agent-row-dot[data-breathe] {
-  animation: none;
-}
-:root[data-reduce-motion='on'] .plan-strip-seg[data-status='in_progress']::after {
-  animation: none;
-  display: none;
-}
-
 @media (forced-colors: active) {
-  .plan-strip-seg {
-    border: 1px solid CanvasText;
-  }
-  .plan-strip-seg[data-status='done'],
-  .plan-strip-seg[data-status='in_progress'] {
-    background: Highlight;
-  }
   .agent-row[aria-current='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -311,7 +287,6 @@
 .live-view[data-kind='engagement'] :is(.run-hold-title, .agent-focus-name, .agent-focus h2, .agent-focus h3) {
   font-family: var(--font-serif);
 }
-.live-view[data-kind='engagement'] .plan-strip-seg[data-status='in_progress'] { background-color: var(--eng); }
 .live-view[data-kind='engagement'] .react-flow__node.selected,
 .live-view[data-kind='engagement'] .agent-row[aria-current='true'] {
   border-color: var(--eng-line);

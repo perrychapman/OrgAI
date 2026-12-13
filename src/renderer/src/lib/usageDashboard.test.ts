@@ -1,26 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { deltaChip, deltaVs, pricedChip, scrubSlot, sparkDrawable, sparkXY } from './usageDashboard'
+import { scrubSlot, sparkXY } from './usageDashboard'
 import type { UsageOverviewTrendPoint, UsageTrendProjectSlice } from '@shared/types'
 import { OTHER_KEY, formatTick, readoutText, segmentReadout, segmentsOf, type BucketSlot } from './usageCharts'
 import {
-  alignPrevious,
   ariaSort,
-  deltaDirection,
   metricAnnouncement,
   nextSort,
-  overlayFigure,
-  overlayMax,
-  overlayReadout,
   resolveMetric,
   seriesAnnouncement,
-  shortDelta,
   sortAnnouncement,
   sortRows,
   sparkSeries,
   sparkShape,
-  sparkSignal,
-  toggleSeries,
-  visibleSegments
+  toggleSeries
 } from './usageDashboard'
 
 const T = (n: number, cacheRead = 0) => ({ input: n, output: 0, cacheRead, cacheWrite: 0 })
@@ -49,27 +41,7 @@ describe('metric switch', () => {
   })
 })
 
-describe('deltaDirection', () => {
-  it('reads the sentence the summary model writes', () => {
-    expect(deltaDirection('up 12% on the previous 30 days')).toBe('up')
-    expect(deltaDirection('down 3 points on the previous 30 days')).toBe('down')
-    expect(deltaDirection('about the same as the previous 30 days')).toBe('same')
-    expect(deltaDirection(null)).toBeNull()
-  })
-  it('shortens to one line for the band', () => {
-    expect(shortDelta('up 400% on the previous 30 days')).toBe('400% vs previous 30 days')
-    expect(shortDelta('down 3 points on the previous 7 days')).toBe('3 points vs previous 7 days')
-    expect(shortDelta('about the same as the previous 30 days')).toBe('same as previous 30 days')
-    expect(shortDelta('up 5% on last month')).toBe('5% vs last month')
-    expect(shortDelta('something else')).toBe('something else')
-  })
-})
-
 describe('sparklines', () => {
-  it('has no sparkline for cost per run (a median has no per-bucket figure)', () => {
-    expect(sparkSignal('cost-per-run')).toBeNull()
-    expect(sparkSignal('cache')).toBe('cache')
-  })
   it('keeps unknown cost distinct from zero and empty buckets at zero', () => {
     const s = sparkSeries([slot(point({ costUsd: 2 })), slot(point({ costUsd: null, costUnknownRuns: 1 })), slot(null), slot(point({ costUsd: 1, costUnknownRuns: 1 }))], 'cost')
     expect(s).toEqual([
@@ -125,37 +97,10 @@ describe('legend toggles', () => {
   it('drops hidden keys that left the legend', () => {
     expect([...toggleSeries(new Set(['gone']), 'a', keys).hidden]).toEqual(['a'])
   })
-  it('filters segments and words the announcement', () => {
-    const segs = segmentsOf([slice('a', 1), slice('b', 2)], new Map([['a', 0], ['b', 1]]), 'cost')
-    expect(visibleSegments(segs, new Set(['a'])).map((s) => s.key)).toEqual(['b'])
+  it('words the announcement', () => {
     expect(seriesAnnouncement('Billing', true)).toBe('Billing hidden from the chart.')
     expect(seriesAnnouncement('Billing', false)).toBe('Billing shown on the chart.')
     expect(seriesAnnouncement('Billing', false, true)).toMatch(/at least one series/)
-  })
-})
-
-describe('previous-period overlay', () => {
-  const series = new Map([['a', 0], ['b', 1]])
-  it('aligns by position and pads with null', () => {
-    const cur = [slot(null, 10), slot(null, 11), slot(null, 12)]
-    const prev = [slot(point(), 0), slot(null, 1)]
-    const al = alignPrevious(cur, prev)
-    expect(al.map((s) => s?.start ?? null)).toEqual([0, 1, null])
-  })
-  it('totals the visible series under the metric and keeps unknown cost unknown', () => {
-    const p = point({ byProject: [slice('a', 2, { runs: 2 }), slice('b', null, { runs: 1 })] })
-    expect(overlayFigure(slot(p), series, 'cost', new Set())).toEqual({ value: 2, state: 'partial', runs: 3 })
-    expect(overlayFigure(slot(p), series, 'cost', new Set(['b']))).toEqual({ value: 2, state: 'known', runs: 2 })
-    expect(overlayFigure(slot(p), series, 'cost', new Set(['a']))).toEqual({ value: 0, state: 'unknown', runs: 1 })
-    expect(overlayFigure(slot(p), series, 'runs', new Set())).toEqual({ value: 3, state: 'known', runs: 3 })
-    expect(overlayFigure(null, series, 'cost', new Set())).toEqual({ value: 0, state: 'empty', runs: 0 })
-    expect(overlayMax([{ value: 2, state: 'known', runs: 1 }, { value: 5, state: 'partial', runs: 1 }])).toBe(5)
-  })
-  it('words the readout without a made-up zero', () => {
-    expect(overlayReadout({ value: 0, state: 'unknown', runs: 1 }, 'cost', '$0.00')).toBe('Previous period: not priced.')
-    expect(overlayReadout({ value: 0, state: 'empty', runs: 0 }, 'cost', '')).toBe('Previous period: no runs.')
-    expect(overlayReadout({ value: 2, state: 'partial', runs: 2 }, 'cost', '$2.00+')).toBe('Previous period: $2.00+.')
-    expect(overlayReadout({ value: 2, state: 'known', runs: 1 }, 'runs', '')).toBe('Previous period: 1 run.')
   })
 })
 
@@ -185,24 +130,7 @@ describe('table sorting', () => {
   })
 })
 
-describe('KPI tile chips and scrub', () => {
-  it('builds the delta chip with a glyph and sign', () => {
-    expect(deltaChip('up 400% on previous 30 days')).toEqual({ glyph: '▲', text: '400%' })
-    expect(deltaChip('down 12% on previous 30 days')).toEqual({ glyph: '▼', text: '12%' })
-    expect(deltaChip('up 4 points on previous 30 days')).toEqual({ glyph: '▲', text: '4 pts' })
-    expect(deltaChip('down 1 point on previous 7 days')).toEqual({ glyph: '▼', text: '1 pts' })
-    expect(deltaChip('about the same as previous 30 days')).toEqual({ glyph: '●', text: '0%' })
-    expect(deltaChip(null)).toBeNull()
-  })
-  it('shortens the comparison span', () => {
-    expect(deltaVs('up 400% on previous 30 days')).toBe('vs prev. 30 d')
-    expect(deltaVs('about the same as previous 7 days')).toBe('vs prev. 7 d')
-    expect(deltaVs(null)).toBeNull()
-  })
-  it('words the priced chip', () => {
-    expect(pricedChip('from 7 of 10 runs')).toBe('7 of 10 priced')
-    expect(pricedChip('other')).toBeNull()
-  })
+describe('scrub', () => {
   it('maps a pointer fraction to a slot', () => {
     expect(scrubSlot(0, 5)).toBe(0)
     expect(scrubSlot(1, 5)).toBe(4)
@@ -210,7 +138,7 @@ describe('KPI tile chips and scrub', () => {
     expect(scrubSlot(-1, 5)).toBe(0)
     expect(scrubSlot(0.5, 0)).toBeNull()
   })
-  it('places points and needs three values to draw', () => {
+  it('places points', () => {
     const pts = [
       { value: 0, kind: 'empty' as const },
       { value: null, kind: 'unknown' as const },
@@ -218,7 +146,5 @@ describe('KPI tile chips and scrub', () => {
     ]
     expect(sparkXY(pts, 1, 100, 20)?.y).toBe(18)
     expect(sparkXY(pts, 2, 100, 20)?.x).toBe(98)
-    expect(sparkDrawable(pts)).toBe(false)
-    expect(sparkDrawable([...pts, { value: 1, kind: 'known' as const }])).toBe(true)
   })
 })

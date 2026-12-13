@@ -109,9 +109,7 @@
   --scrollbar-thumb-hover: #3a4258;
   --brand-from: #7c5cff;
   --brand-to: #2bb0ff;
-  --brand-ui-from: #7c5cff;
-  --brand-ui-to: #2bb0ff;
-  /* Hero card aura (dashboard-usage-redesign tokens.json): brand-ui-from at 18% top left, brand-ui-to at 12% bottom right.
+  /* Hero card aura (dashboard-usage-redesign tokens.json): #7c5cff at 18% top left, #2bb0ff at 12% bottom right.
      Behind the Briefing and Pacing cards only; text sits on surface-1 through it. */
   --aura-from: #7c5cff2e;
   --aura-to: #2bb0ff1f;
@@ -285,8 +283,6 @@
   --scrollbar-thumb-hover: #a9b2c6;
   --brand-from: #7c5cff;
   --brand-to: #2bb0ff;
-  --brand-ui-from: #6a4cf0;
-  --brand-ui-to: #1a86d9;
   --aura-from: #6a4cf01f;
   --aura-to: #1a86d914;
 
@@ -452,8 +448,6 @@
     --scrollbar-thumb-hover: #a9b2c6;
     --brand-from: #7c5cff;
     --brand-to: #2bb0ff;
-    --brand-ui-from: #6a4cf0;
-    --brand-ui-to: #1a86d9;
     --aura-from: #6a4cf01f;
     --aura-to: #1a86d914;
 
@@ -687,10 +681,8 @@
   --dash-strip-today: var(--accent-text);
   --inset-border-strong: inset 0 0 0 1px var(--border-strong);
 
-  /* Brand gradients (docs/design/ui-review-2.md C.2). --gradient-mark is for the mark only; --gradient-ui is the
-     2 px tab indicator, usage bar and empty-state glyph, never behind text, borders or focus rings. */
+  /* Brand gradient (docs/design/ui-review-2.md C.2): --gradient-mark is for the logo mark only. */
   --gradient-mark: linear-gradient(135deg, #7c5cff, #2bb0ff);
-  --gradient-ui: linear-gradient(90deg, var(--brand-ui-from), var(--brand-ui-to));
 
   /* Text on the fixed brand gradient. */
   --text-on-brand: #ffffff;
@@ -1161,7 +1153,7 @@
  * so badges, worktree lines, avatars and legacy TSX colours inside nodes stay readable on the dark backdrop.
  * The toolbar, tray and side panel stay light. --focus-ring follows --canvas-focus-ring (declared on :root).
  */
-:root[data-theme='light'][data-canvas-pattern='terminal'] :is(.frame-stage, .canvas-preview),
+:root[data-theme='light'][data-canvas-pattern='terminal'] :is(.live-stage, .canvas-preview),
 :root[data-theme='light'] [data-canvas-thumb='terminal'] {
   color-scheme: dark;
   --surface-0: #0b0d12;
@@ -1400,7 +1392,7 @@
     --canvas-minimap-mask: color-mix(in srgb, var(--surface-0) 65%, transparent);
   }
 
-  :root[data-theme='system'][data-canvas-pattern='terminal'] :is(.frame-stage, .canvas-preview),
+  :root[data-theme='system'][data-canvas-pattern='terminal'] :is(.live-stage, .canvas-preview),
   :root[data-theme='system'] [data-canvas-thumb='terminal'] {
     color-scheme: dark;
     --surface-0: #0b0d12;

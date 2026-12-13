@@ -150,12 +150,6 @@
   flex-direction: column;
   gap: var(--space-2);
 }
-.org-diff-summary {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-}
 .org-diff-group {
   display: flex;
   flex-direction: column;
@@ -321,25 +315,6 @@
   padding: 12px 14px;
   box-shadow: var(--elev-2);
   font-size: var(--text-small);
-}
-.pause-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-}
-.pause-title .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--warning);
-}
-.pause-reason {
-  color: var(--text-secondary);
-}
-.pause-when {
-  color: var(--warning-text);
 }
 .pause-error {
   color: var(--danger-text);
@@ -735,22 +710,6 @@ article.decision-card.is-message .msg-reply {
 .decision-deny .btn.danger:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--danger-soft);
 }
-.question-text {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-weight: var(--weight-semibold);
-}
-
-/* Compact (frame under 480 px tall, or the tray flags it): the body hides behind Details; head and footer stay. */
-.frame-tray[data-compact='true'] .decision-details {
-  display: inline-flex;
-}
-.frame-tray[data-compact='true'] .decision-card[data-expanded='false'] .decision-body {
-  display: none;
-}
-.frame-tray[data-compact='true'] .decision-body {
-  max-height: min(30cqh, 200px);
-}
 @container frame (max-height: 479px) {
   .decision-details {
     display: inline-flex;
@@ -762,40 +721,10 @@ article.decision-card.is-message .msg-reply {
     max-height: min(30cqh, 200px);
   }
 }
-/* Compact, proposal expanded: the tray has taken the frame (layout.css), so the body gets at least 200 px and grows
-   with the room; the tray scrolls only when even that does not fit. */
-.frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] {
-  flex: 1 1 auto;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
-  flex: 1 1 0;
-  min-height: 200px;
-  max-height: none;
-  overflow: auto;
-}
-/* Compact: a tighter head and footer, so the body (the question's options) keeps the room. */
-.frame-tray[data-compact='true'] .decision-head {
-  padding: var(--space-2) var(--space-3) var(--space-1);
-  gap: var(--space-0h);
-}
-.frame-tray[data-compact='true'] .decision-footer {
-  padding: var(--space-1h) var(--space-3);
-}
 /* Inline cards (a question): the options and the note are the action, so the body shows at every size. Details then
    covers the helper text only. The card keeps room for its footer: the tray scrolls before the footer is cut. */
 .decision-card[data-inline='true'] {
   min-height: 200px;
-}
-.frame-tray[data-compact='true'] .decision-card[data-inline='true'] .decision-body {
-  display: block;
-  max-height: none;
-}
-.frame-tray[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .decision-helper,
-.frame-tray[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .question-full {
-  display: none;
-}
-.frame-tray[data-compact='true'] .decision-card[data-inline='true'][data-expanded='true'] .decision-helper {
-  display: block;
 }
 @container frame (max-height: 479px) {
   .decision-card[data-inline='true'] .decision-body {
@@ -876,19 +805,6 @@ article.decision-card.is-message .msg-reply {
 }
 .question-full[data-multiline='true'] .question-full-rest {
   font-weight: var(--weight-regular);
-}
-.decision-tool-input {
-  margin: 0;
-  padding: var(--space-1h) var(--space-2);
-  background: var(--field-bg);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 160px;
-  overflow: auto;
 }
 /* Several waiting (Components board "Decision tray"): an amber row with a breathing dot, the count in words, the list
    of chips and Previous / n of N / Next. */
@@ -995,14 +911,6 @@ article.decision-card.is-message .msg-reply {
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-.skill-prop-md {
-  max-height: var(--scroll-region-max);
-  overflow: auto;
-  margin-top: var(--space-2);
-  padding: var(--space-2);
-  background: var(--field-bg);
-  border-radius: var(--radius-md);
-}
 
 /* Save as project dialog. */
 .save-project {
@@ -1018,34 +926,6 @@ article.decision-card.is-message .msg-reply {
    Entries apply only to arrivals (the components decide); every duration is a token, so reduced motion makes all of this
    instant. Nothing here blocks input: a leaving node is inert and gone within --dur-fast. */
 
-/* The tray opens (height and opacity) while the user is on the run. Opacity and block size only; interpolate-size is on :root. */
-@keyframes tray-open {
-  from {
-    block-size: 0;
-    padding-block: 0;
-    opacity: 0;
-  }
-}
-.frame-tray[data-arrive='true'] {
-  animation: tray-open var(--dur-base) var(--ease-in-out) backwards;
-}
-/* The tray empties: fade and fold shut together, then the component unmounts it. */
-.frame-tray[data-state='out'] {
-  block-size: 0;
-  min-block-size: 0;
-  padding-block: 0;
-  opacity: 0;
-  overflow: clip;
-  border-top-width: 0;
-  transition:
-    block-size var(--dur-fast) var(--ease-in),
-    padding-block var(--dur-fast) var(--ease-in),
-    opacity var(--dur-fast) var(--ease-in);
-}
-/* The arriving card: 12 px rise plus the one-shot ring on the wrapper, which takes the card's corners. */
-.frame-tray > .decision.motion-ring {
-  border-radius: var(--radius-lg);
-}
 /* Under reduced motion the ring is not drawn at all. */
 @media (prefers-reduced-motion: reduce) {
   .motion-ring::after {

@@ -1,9 +1,8 @@
 /*
  * What is left of the old editor layout after the Team page moved to team.css (app redesign P10). Every rule here is
  * used by another stream's component and goes when that component is rebuilt: `.editor` (SettingsView's `.editor.single`
- * and the layout.css frame rules, P12/F8), `.side` (SidePanel, P12), `.side-header` (TranscriptPanel, P12), `.field-label`
- * (SaveAsProjectDialog, KnowledgeRelated, ScheduleEditor), and the React Flow focus and selection rules the run view's
- * chart shares with the org chart.
+ * and the layout.css rule for it), `.field-label` (SaveAsProjectDialog, KnowledgeRelated, ScheduleEditor), and the React
+ * Flow focus and selection rules the run view's chart shares with the org chart.
  */
 
 .editor {
@@ -11,44 +10,6 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--side-panel-w, 360px);
-}
-.side {
-  border-left: 1px solid var(--border-default);
-  background: var(--surface-1);
-  overflow: auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.side-header {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-default);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  position: sticky;
-  top: 0;
-  background: var(--surface-1);
-  z-index: var(--z-sticky);
-}
-.side-header h2 {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@container side (max-width: 320px) {
-  .side-header {
-    padding: var(--space-3) var(--space-2);
-    gap: var(--space-1h);
-  }
-}
-.side-header .grow {
-  flex: 1;
-  min-width: 0;
 }
 .field-label {
   font-size: var(--text-caption);

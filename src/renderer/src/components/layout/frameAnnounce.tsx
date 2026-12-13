@@ -2,9 +2,8 @@ import type { ReactElement, ReactNode } from 'react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 /**
- * The one polite announcer a canvas page owns, and the "compact" flag its decision cards read. It lived inside
- * CanvasFrame; it is its own module so the run view (which no longer draws CanvasFrame) and the Team page (which still
- * does) share one context. CanvasFrame re-exports everything here, so importers did not change.
+ * The one polite announcer a canvas page owns (the run view provides it, `FrameProvider` in LiveRunView), and the
+ * "compact" flag its decision cards read.
  */
 const FrameContext = createContext<{ compact: boolean; announce: ((text: string) => void) | null }>({ compact: false, announce: null })
 

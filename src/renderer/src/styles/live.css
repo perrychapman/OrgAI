@@ -1984,8 +1984,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 
 /* ---------- Compact decisions (a conversation area under 570 px tall: data-compact on .live-decisions) ----------
-   The same rules cards.css and permissions.css give the old tray (.frame-tray[data-compact]), scoped to the run view's
-   decisions: a card's body folds behind Details (a proposal lands on Details first, so its contents are seen before
+   The decision cards' compact rules, scoped to the run view's decisions: a card's body folds behind Details (a proposal lands on Details first, so its contents are seen before
    Approve), heads and footers tighten, a permission keeps its one-line glance. The cards themselves are P3's. */
 .live-decisions[data-compact='true'] .decision-details {
   display: inline-flex;

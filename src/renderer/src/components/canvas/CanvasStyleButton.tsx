@@ -5,7 +5,7 @@ import { applyCanvasStyle, isScenePresentation, shownStyle, styleLabel, useCanva
 import { canvasAnnouncement, presentationLabel, saveCanvas, SCENE_PALETTE_OPTIONS } from '../../lib/canvasSettings'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../../lib/settingsTarget'
 import { useAppStore } from '../../store/useAppStore'
-import { useFrameAnnounce } from '../layout/CanvasFrame'
+import { useFrameAnnounce } from '../layout/frameAnnounce'
 import { Button } from '../ui/Button'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
