@@ -33,6 +33,7 @@ import type {
 } from '@shared/types'
 import { agentProducedNothing, cleanPlanStepGraph, cleanRunStaffing, emptyTokens, totalTokens } from '@shared/defaults'
 import { agentLabel } from '@shared/view/agentTree'
+import { cleanUsageSeries } from './usageSeries'
 import { isBuiltinConnectionId, RUN_KIND_LABELS, RUN_NO_RESULT_AGENTS_MAX, USAGE_CSV_COLUMNS, USAGE_OVERVIEW_CSV_COLUMNS, USAGE_OVERVIEW_MAX_PROJECT_IDS, USAGE_REMOVED_PROJECT_NAME, USAGE_STATS_DEFAULT_LIMIT, USAGE_STATS_MAX_LIMIT } from '@shared/types'
 
 /**
@@ -712,7 +713,20 @@ export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): 
     summary = { ...summary, usage: adjusted }
     changed = true
   }
-  return changed ? { ...record, summary, agents } : record
+  // F5 A10: a stored usage series is read through its bounds (an old build or a hand-edited file); junk reads as absent.
+  let usageSeries = record.usageSeries
+  if (usageSeries !== undefined) {
+    const clean = cleanUsageSeries(usageSeries)
+    if (JSON.stringify(clean) !== JSON.stringify(usageSeries)) {
+      usageSeries = clean
+      changed = true
+    }
+  }
+  if (!changed) return record
+  const out: RunRecord = { ...record, summary, agents }
+  if (usageSeries) out.usageSeries = usageSeries
+  else delete out.usageSeries
+  return out
 }
 
 // ---------- usageStats ----------

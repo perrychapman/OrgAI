@@ -6,7 +6,7 @@ import {
   type AgentInstance,
   type RunUsagePoint,
   type RunUsageSeries
-} from '../../shared/types'
+} from '@shared/types'
 import { appendUsagePoint, cleanUsageSeries, sameUsage, usagePointOf } from './usageSeries'
 
 function agent(id: string, input: number, costUsd: number | null, partial = false): AgentInstance {
@@ -110,6 +110,13 @@ describe('appendUsagePoint', () => {
     const s = appendUsagePoint(undefined, pt(0, 10))!
     expect(appendUsagePoint(s, pt(5, 20), { final: true })!.points).toHaveLength(2)
     expect(appendUsagePoint(s, pt(5, 10), { final: true })).toBeUndefined()
+  })
+
+  it('a final point in the same millisecond replaces the last one, so a stored series still cleans whole', () => {
+    const s = appendUsagePoint(appendUsagePoint(undefined, pt(0, 10))!, pt(30_000, 20))!
+    const out = appendUsagePoint(s, pt(30_000, 35), { final: true })!
+    expect(out.points.map((p) => [p.at, p.tokens])).toEqual([[0, 10], [30_000, 35]])
+    expect(cleanUsageSeries(JSON.parse(JSON.stringify(out)))).toEqual(out)
   })
 
   it('thins on overflow: first and last kept, interval doubles, cap holds over 10000 appends', () => {

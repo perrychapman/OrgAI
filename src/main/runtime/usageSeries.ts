@@ -1,4 +1,4 @@
-import { totalTokens } from '../../shared/defaults'
+import { totalTokens } from '@shared/defaults'
 import {
   RUN_USAGE_SAMPLE_INTERVAL_MS,
   RUN_USAGE_SERIES_MAX_AGENTS,
@@ -8,7 +8,7 @@ import {
   type RunUsageAgentPoint,
   type RunUsagePoint,
   type RunUsageSeries
-} from '../../shared/types'
+} from '@shared/types'
 
 /** F5 A10: pure building and bounding of a run's usage time series. No timers, no clock: time is passed in. */
 
@@ -103,7 +103,8 @@ function bound(points: RunUsagePoint[], intervalMs: number): RunUsageSeries {
 
 /**
  * The series with `point` added, or undefined when nothing changes: same usage as the last point, or (not final) closer
- * than intervalMs to it. A final point is appended whenever its usage differs, however close. Never mutates the input.
+ * than intervalMs to it. A final point is appended whenever its usage differs, however close (one at or before the last
+ * point's time replaces it, keeping its time). Never mutates the input.
  */
 export function appendUsagePoint(
   series: RunUsageSeries | undefined,
@@ -114,6 +115,8 @@ export function appendUsagePoint(
   if (!series || !last) return { intervalMs: RUN_USAGE_SAMPLE_INTERVAL_MS, points: [point] }
   if (sameUsage(last, point)) return undefined
   if (!opts?.final && point.at - last.at < series.intervalMs) return undefined
+  // A final point in the same millisecond as the last one (or a clock that went back) replaces it, so `at` keeps rising.
+  if (point.at <= last.at) return { intervalMs: series.intervalMs, points: [...series.points.slice(0, -1), { ...point, at: last.at }] }
   return bound([...series.points, point], series.intervalMs)
 }
 

@@ -165,6 +165,9 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type RootTurnEnd, type CompletionInput, 
 import type { DelegationGate, RunManagerScheduleHooks, SelfKnowledgeHooks } from './types'
 import type { RunManagerTodoHooks, RuntimeTodoAccess } from './types'
 import type { SkillSpec, TodoItem, TodoScope } from '@shared/types'
+import { RUN_USAGE_SAMPLE_INTERVAL_MS } from '@shared/types'
+import { appendUsagePoint, usagePointOf } from './usageSeries'
+import { stampPlanStepTimes } from './planTimes'
 import type { EvolvePostRunResult, EvolveStrategy } from '@shared/types'
 import { OPEN_IN_APP_MIN_INTERVAL_MS, OPEN_IN_APP_PER_RUN_MAX, type AppNavigateEvent, type AppNavigateOutcome, type AppReferenceQuery } from '@shared/types'
 import { atlasPath, atlasSurface, isAtlasSurfaceId, type AtlasSurfaceId } from '@shared/view/atlas'
@@ -180,7 +183,7 @@ import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
 import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply, sameApprovedPlan } from './continuation'
 import { EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
-import { isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
+import { activityKindFor, isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
 import { modelHandoff } from './modelHandoff'
 import { defaultEndedBy, execOutcomeFor, execQuiescent } from './execSettle'
@@ -622,6 +625,11 @@ interface ActiveRun {
   trailing?: TrailingStretch
   /** Trailing timer for the throttled run.usage event. */
   usageTimer?: ReturnType<typeof setTimeout>
+  /**
+   * F5 A10: the usage sampler (every RUN_USAGE_SAMPLE_INTERVAL_MS) while the run lives. Armed by the first usage change,
+   * cleared when the run ends, pauses or is torn down (a resumed run re-arms it on its next usage change).
+   */
+  usageSampler?: ReturnType<typeof setInterval>
   /** When run.usage was last published (epoch ms; 0 = never). */
   lastUsageAt: number
   /** summary.usage changed since it was last published and saved. */
@@ -2327,7 +2335,7 @@ export class RunManager {
 
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
       // Usage is computed by the host; an adapter's run.usage is dropped.
-      if (raw.type === 'run.usage' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
+      if (raw.type === 'run.usage' || raw.type === 'run.usageSeries' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).
       if (raw.type === 'run.hold' || raw.type === 'run.spendWarning') return
       // The provider is retrying (adapters): RunSummary.providerRetry follows it; the event is rebuilt, never passed through.
@@ -2395,6 +2403,8 @@ export class RunManager {
         // Priced into a copy (never the adapter's object) before it is recorded or broadcast. The delegation display is the ledger's.
         const priced = priceAgent({ ...agent, connection: on }, pricingFor(on))
         delete priced.delegation
+        // F5 A9: the kind is RunManager's, read back from activity.ts's own decision for this string (never the adapter's value).
+        priced.activityKind = activityKindFor(priced, active.record.agents[agent.id])
         const compacted = active.compactions?.get(agent.id)
         if (compacted) priced.compactions = compacted
         else delete priced.compactions
@@ -2466,6 +2476,9 @@ export class RunManager {
       if (e.type === 'agent.upsert' || e.type === 'run.cost' || e.type === 'run.status' || e.type === 'plan.updated' || e.type === 'skill.used') {
         if (closing) this.closeTimers(active)
         this.refreshUsage(active, closing)
+        // F5 A10: the series takes a last point and its sampler stops when the run ends or pauses; otherwise it runs.
+        if (closing) this.stopUsageSampler(active, true)
+        else this.armUsageSampler(active)
       }
       // Root and cut-off reports read Finished / Stopped / Failed instead of "Waiting for you".
       if (outcome) {
@@ -2521,7 +2534,8 @@ export class RunManager {
     // it is the plan the user approved; a replacing set_plan asks again.
     const storePlan = async (plan: RunPlan, approved: boolean): Promise<void> => {
       const previous = active.record.plan
-      const next = structuredClone(plan)
+      // F5 A11: step times are main's: whatever the tool input says is dropped, then stamped from the stored plan and now.
+      const next = stampPlanStepTimes(previous, structuredClone(plan), Date.now())
       if (approved && active.summary.planning === 'approve') next.approvedAt = Date.now()
       else if (typeof previous?.approvedAt === 'number' && sameApprovedPlan(previous, next)) next.approvedAt = previous.approvedAt
       else delete next.approvedAt
@@ -4987,6 +5001,46 @@ export class RunManager {
     else a.usageTimer = setTimeout(() => this.publishUsage(a), wait)
   }
 
+  /** F5 A10: start the usage sampler of a live run (no-op when it runs, or when the run ended, paused or was torn down). */
+  private armUsageSampler(a: ActiveRun): void {
+    if (a.tornDown) return
+    if (a.usageSampler) {
+      // The series starts at the first spend, not at the next tick.
+      if (!a.record.usageSeries) this.sampleUsage(a, false)
+      return
+    }
+    const s = a.summary.status
+    if (s === 'finished' || s === 'error' || s === 'paused') return
+    a.usageSampler = setInterval(() => this.sampleUsage(a, false), RUN_USAGE_SAMPLE_INTERVAL_MS)
+    a.usageSampler.unref?.()
+    // The first point marks where the run's usage started being sampled.
+    this.sampleUsage(a, false)
+  }
+
+  /** F5 A10: stop the sampler; `final` takes one last point (the run ended, paused or was torn down). */
+  private stopUsageSampler(a: ActiveRun, final: boolean): void {
+    if (a.usageSampler) clearInterval(a.usageSampler)
+    a.usageSampler = undefined
+    if (final) this.sampleUsage(a, true)
+  }
+
+  /**
+   * F5 A10: one sample of the run's cumulative usage into RunRecord.usageSeries (bounded by appendUsagePoint), recorded,
+   * saved with the record's flush and broadcast as run.usageSeries. Nothing happens when usage did not change, when the
+   * last point is closer than the series' interval (unless final), or before anything was spent.
+   */
+  private sampleUsage(a: ActiveRun, final: boolean): void {
+    const usage = a.summary.usage
+    if (!usage) return
+    const point = usagePointOf(Object.values(a.record.agents), usage, Date.now())
+    if (!a.record.usageSeries && point.tokens === 0 && !point.costUsd) return
+    const series = appendUsagePoint(a.record.usageSeries, point, { final })
+    if (!series) return
+    const e: RunEvent = { type: 'run.usageSeries', runId: a.summary.id, series }
+    this.recordEvent(a, e)
+    this.broadcast(e)
+  }
+
   private publishUsage(a: ActiveRun): void {
     if (a.usageTimer) clearTimeout(a.usageTimer)
     a.usageTimer = undefined
@@ -5033,6 +5087,8 @@ export class RunManager {
     // Always recompute after the timers close so waitingMs / idleMs / limitHoldMs are final (publish skips no-op changes).
     this.closeTimers(active)
     this.refreshUsage(active, true)
+    // F5 A10: no sampler outlives its run; the last point goes into the record before it is flushed below.
+    this.stopUsageSampler(active, true)
     // A stopped run's pending title is dropped; a run that ended on its own may still get its title afterwards.
     if (active.userStopped) active.titleAbort?.abort()
     // Servers approved for this run only (and their secrets) are forgotten.
@@ -5129,6 +5185,9 @@ export class RunManager {
         break
       case 'run.roster':
         r.roster = e.roster
+        break
+      case 'run.usageSeries':
+        r.usageSeries = e.series
         break
       case 'run.title':
         // record.summary is the live summary object; this only schedules the save.
