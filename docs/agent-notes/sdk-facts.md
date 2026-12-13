@@ -510,3 +510,29 @@ smoke run, no tokens spent.
   exhaustively; Read's PDF page images arriving through `tool_result` go through the existing bounded media normalizer;
   `ClaudeDesign` tool types were removed and were never used; `PreSkillShellCommand` hooks do not apply since sessions set
   `disableSkillShellExecution`; the new `Interrupt` hook is not registered.
+
+## Interim stops of a report with work of its own (observed in a live run, 2026-12-12; NOT verified by a smoke script)
+
+- Observed four times in one OrgAI run (SDK 0.3.339, Windows): a lead report in an isolation worktree, with reports of its
+  own started in the background (or a background Bash), ended its turn; the orchestrator got a task notification saying
+  the lead "stopped with background work of its own still running ... may resume on its own", and the lead was in fact
+  resumed later (when a child finished, or when the orchestrator sent it a message) and kept working in its worktree. The
+  full sentence, read from the bundled `claude.exe`: "This agent stopped with background work of its own still running. It
+  may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result
+  below may be interim." A second string nearby: messages that "arrived after this run's last step, too late for the
+  result below. The agent is being resumed with them and will notify again." So a subagent's `completed` notification is
+  not its end while it has live descendants or queued messages: the same task id can run and notify again.
+- Which side removes what: the CLI creates the isolation worktree and locks it (`claude agent agent-<id> (pid <n>)`); in
+  this run the removal that went wrong was OrgAI's own (`removeWorktree` after a merge: "could not be removed (the folder
+  could not be deleted); OrgAI removes it once it is idle"), not the SDK's. Whether the CLI itself removes an isolation
+  worktree that has no changes when its agent stops was not checked.
+- From the typings (0.3.339, not seen live): `system` `background_tasks_changed` carries the full set of live background
+  tasks (REPLACE semantics, entries with `task_id`, `run_id`, `task_type`, `parent_task_id`, `ambient`; reset to empty when
+  the CLI process restarts; `ambient` covers every `skip_transcript` task); `run_id` is new per run of a task ("A resumed
+  task keeps its task_id and gets a new one"); SubagentStop and Stop carry `background_tasks` (in-flight work of the whole
+  session, so not per agent).
+- Not known: whether SubagentStop fires for an interim stop (OrgAI handles both it and the notification), whether a resumed
+  lead gets a `task_started` (OrgAI also takes its first hook as the sign), how soon after its work ends the CLI resumes it
+  (OrgAI waits at most 30 s), and whether a SendMessage always resumes a stopped report. OrgAI's guard does not depend on
+  these: it never merges or removes a report the adapter still sees busy, refuses tool calls from a copy that is gone or
+  lost its `.git`, and removes a copy all or nothing (core-runtime.md "Leads that end a turn with work still running").

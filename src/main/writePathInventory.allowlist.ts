@@ -293,6 +293,7 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/repoLock.ts:release:rmSync': REPO_LOCK_PRIMITIVE,
   'src/main/runtime/runManager.ts:RunManager.start:mkdirSync': 'single owner',
   'src/main/runtime/worktrees.ts:evacuateNested:mkdirSync': 'single owner',
+  'src/main/runtime/worktrees.ts:moveCopyAside:renameSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:removeMergeScratch:rmSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:newMergeScratchPath:mkdirSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:newMergeScratchPath:mkdtempSync': SCRATCH_TEMP,

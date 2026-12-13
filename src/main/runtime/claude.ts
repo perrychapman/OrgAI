@@ -297,6 +297,9 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** Denial text when the harness could not check whether a report's copy is still its own (the check threw). */
+export const TOOL_REFUSAL_CHECK_FAILED =
+  'Refused by the harness: it could not check that this copy is still yours. End your turn now and say in your report what is left to do.'
 /** The harness row after a reply the CLI kept although it was cut short (SDKAssistantMessage.aborted). */
 export const ABORTED_REPLY_NOTE = 'This reply was cut off before it finished.'
 /** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
@@ -415,6 +418,14 @@ export const REPORT_HANDBACK_GRACE_MS = 1500
  * itself (sdk-facts check 12). Until that turn's init arrives, at most this long, the session is not quiescent.
  */
 export const BACKGROUND_HANDBACK_WAIT_MS = 30_000
+/** Background tasks tracked per launching report (ownedTasks) and in the CLI's level set (levelTasks); the oldest goes first. */
+const OWNED_TASKS_MAX = 1000
+/** Harness notes held for one report until its next tool call (IntegratorHost.tellAgent), how long each may be, and for how many reports. */
+const AGENT_NOTES_PER_AGENT = 5
+const AGENT_NOTE_MAX_CHARS = 4000
+const AGENT_NOTES_AGENTS_MAX = 200
+/** How deep busyWith follows reports under reports, and how far a recheck walks up the parents. */
+const REPORT_TREE_DEPTH_MAX = 32
 /**
  * SubagentStart carries the agent id but not the Agent call's tool_use_id; task_started carries both and is sent just
  * before it, but stream messages and hook calls reach the session unordered. The hook waits this long for the link.
@@ -1995,7 +2006,30 @@ export class ClaudeSession implements RuntimeSession {
    */
   private stoppedBeforeStart = new Map<string, string>()
   /**
-   * Context pack on Claude: each agent's complete text Reads (contextPack.ts ReadTextStore, bounded per agent), the
+   * Leads that end a turn with work still running (core-runtime.md, 2026-12-12). Reports whose activation ended (their
+   * SubagentStop, or the notification that finished them) and that have shown no sign of a new one since (task_started's
+   * resume, a hook carrying their agent_id). A stream message is no such sign: stream messages reach the session after
+   * hooks, so an assistant message of the activation that just ended can arrive after its SubagentStop.
+   */
+  private stoppedReports = new Set<string>()
+  /** Background tasks (shell, monitor, MCP, workflow) a report launched: task id -> that report (task_started parent_task_id), until the task ends. */
+  private ownedTasks = new Map<string, string>()
+  /**
+   * The CLI's level set of live background tasks that a report launched (system background_tasks_changed, REPLACE
+   * semantics, sdk.d.ts; not seen live): task id -> the launching report, and whether the task is a subagent. Reset when
+   * the CLI process restarts. A task's end edge (task_updated, task_notification) takes it out as well.
+   */
+  private levelTasks = new Map<string, { owner: string; agent: boolean }>()
+  /**
+   * Stopped reports the CLI may be about to resume (work of theirs ended, or a SendMessage was sent to them): busy until
+   * they resume or BACKGROUND_HANDBACK_WAIT_MS passes, then rechecked. Timers are unref'd and cleared on resume, interrupt
+   * and session end.
+   */
+  private resumeWaits = new Map<string, { why: 'handback' | 'message'; timer: ReturnType<typeof setTimeout> }>()
+  /** Harness notes for one report (IntegratorHost.tellAgent): ride on its next tool call as additional context. */
+  private agentNotes = new Map<string, string[]>()
+  /**
+   * Context pack on Claude:each agent's complete text Reads (contextPack.ts ReadTextStore, bounded per agent), the
    * only source of a pack; dropped when the agent ends.
    */
   private readTexts = new ReadTextStore()
@@ -2049,7 +2083,9 @@ export class ClaudeSession implements RuntimeSession {
         a.worktree = info
         this.upsert(a)
       },
-      notify: (text) => this.notifyOrchestrator(text)
+      notify: (text) => this.notifyOrchestrator(text),
+      busyWith: (id) => this.busyWith(id),
+      tellAgent: (id, text) => this.tellAgent(id, text)
     })
     // Background bridged reports (delegate_agent background: true) are not subagents of this session but still count.
     const live = (): number => this.liveReportCount()
@@ -2165,6 +2201,8 @@ export class ClaudeSession implements RuntimeSession {
     // interrupt kills them (sdk.d.ts, not checked live), and stopTask makes sure. They are settled here, not integrated.
     this.stopBackgroundReports('Interrupted', true)
     this.stopHarnessBackgroundedShells()
+    // No hand-back resumes a stopped report after an interrupt: the waits end now and their reports are rechecked.
+    this.dropResumeWaits()
   }
 
   /**
@@ -2533,6 +2571,8 @@ export class ClaudeSession implements RuntimeSession {
       this.heldNotices.length === 0 &&
       this.input.peek().length === 0 &&
       !this.integrator.hasPendingWork() &&
+      // A stopped report the CLI may be about to resume (bounded): its branch merges after that, so the run is not over yet.
+      this.resumeWaits.size === 0 &&
       !this.handBackPending()
     return {
       rootTurnGen: this.rootTurnGen,
@@ -2549,6 +2589,9 @@ export class ClaudeSession implements RuntimeSession {
     this.continuation.dispose()
     this.clearRestartTimers()
     this.stopUsagePolling()
+    // The session's end (run()'s finally) rechecks every report; no wait outlives the session.
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
     this.input.end()
     this.abort.abort()
     this.cleanupPlugins()
@@ -2726,6 +2769,8 @@ export class ClaudeSession implements RuntimeSession {
     }
     if (a.state === 'done' || a.state === 'error') return
     this.stoppedBackground.add(agentId)
+    this.stoppedReports.delete(agentId)
+    this.clearResumeWait(agentId)
     this.ctx.delegation?.ended(agentId)
     this.staffingBook.ended(agentId, { failed: false })
     this.handbacks.delete(agentId)
@@ -2735,6 +2780,8 @@ export class ClaudeSession implements RuntimeSession {
     a.endedAt = Date.now()
     this.upsert(a)
     this.noteActivity('report')
+    // A report of its lead's that is no longer running: the lead may be waiting on it.
+    this.workEnded(a.parentId)
   }
 
   /**
@@ -2758,6 +2805,215 @@ export class ClaudeSession implements RuntimeSession {
       if (stop && typeof q?.stopTask === 'function') void q.stopTask.call(this.q, id).catch(() => {})
     }
     this.log('info', `${activity}: ${ids.length} background report${ids.length === 1 ? '' : 's'} stopped before reporting.`)
+  }
+
+  // ---------- reports that end a turn with work still running (core-runtime.md, 2026-12-12) ----------
+
+  /**
+   * IntegratorHost.busyWith: what `agentId` still has going, or null. A report whose turn ends with any of these is not
+   * finished (its branch is not merged, its copy not removed), and each one ends on its own: (a) reports it spawned that
+   * are running, or stopped with work of their own going (isolated or not); (b) background tasks it launched (task_started
+   * parent_task_id, and the CLI's level set background_tasks_changed; ambient tasks never count); (c, d) a bounded wait for
+   * the CLI to resume it with a hand-back or a SendMessage (resumeWaits). A report the harness stopped is never busy.
+   */
+  private busyWith(agentId: string, depth = 0): string | null {
+    if (agentId === ROOT_ID || depth > REPORT_TREE_DEPTH_MAX || this.stoppedBackground.has(agentId)) return null
+    const reports = new Set<string>()
+    for (const c of this.agents.values()) {
+      if (c.parentId !== agentId || c.id === agentId || c.id === ROOT_ID || this.stoppedBackground.has(c.id)) continue
+      if (this.reportRunning(c) || this.busyWith(c.id, depth + 1)) reports.add(c.id)
+    }
+    let commands = 0
+    for (const [taskId, t] of this.levelTasks) {
+      if (t.owner !== agentId || taskId === agentId) continue
+      if (t.agent) {
+        if (!this.stoppedBackground.has(taskId)) reports.add(taskId)
+      } else if (!this.ownedTasks.has(taskId)) commands += 1
+    }
+    for (const owner of this.ownedTasks.values()) if (owner === agentId) commands += 1
+    const parts: string[] = []
+    if (reports.size) parts.push(`${reports.size} report${reports.size === 1 ? '' : 's'} still running`)
+    if (commands) parts.push(commands === 1 ? 'a background command still running' : `${commands} background commands still running`)
+    const wait = this.resumeWaits.get(agentId)
+    if (wait) parts.push(wait.why === 'message' ? 'a message it is about to be resumed with' : 'a hand-back it is about to be resumed with')
+    return parts.length ? parts.join(', ') : null
+  }
+
+  /** A report's activation is running: not ended (stoppedReports) and its row neither done nor failed. */
+  private reportRunning(a: AgentInstance): boolean {
+    return !this.stoppedReports.has(a.id) && a.state !== 'done' && a.state !== 'error'
+  }
+
+  /**
+   * Something `agentId` had going ended (a report it spawned, a background task, a wait). A report that has stopped may be
+   * resumed with it by the CLI, so it is busy for a bounded wait (resumeWaits); it and the reports above it are rechecked
+   * (the integrator ignores any that are not waiting).
+   */
+  private workEnded(agentId: string | null | undefined): void {
+    if (!agentId || agentId === ROOT_ID) return
+    if (this.stoppedReports.has(agentId) && !this.stoppedBackground.has(agentId)) this.startResumeWait(agentId, 'handback')
+    this.recheckUp(agentId)
+  }
+
+  /** integrator.recheck for `agentId` and every report above it (a parent may be waiting on what changed below it). */
+  private recheckUp(agentId: string | null | undefined): void {
+    const seen = new Set<string>()
+    let id = agentId
+    while (id && id !== ROOT_ID && !seen.has(id) && seen.size < REPORT_TREE_DEPTH_MAX) {
+      seen.add(id)
+      void this.integrator.recheck(id)
+      id = this.agents.get(id)?.parentId
+    }
+  }
+
+  /** The CLI may be about to resume the stopped report `agentId`: busy until it does, or BACKGROUND_HANDBACK_WAIT_MS passes. */
+  private startResumeWait(agentId: string, why: 'handback' | 'message'): void {
+    if (this.ending || this.abort.signal.aborted) return
+    const prior = this.resumeWaits.get(agentId)
+    if (prior) clearTimeout(prior.timer)
+    else if (this.resumeWaits.size >= OWNED_TASKS_MAX) {
+      // Bounded: the oldest wait ends now (rechecked) rather than the map growing.
+      const [oldest, w] = this.resumeWaits.entries().next().value!
+      clearTimeout(w.timer)
+      this.resumeWaits.delete(oldest)
+      this.recheckUp(oldest)
+    }
+    const timer = setTimeout(() => {
+      if (this.resumeWaits.get(agentId)?.timer !== timer) return
+      this.resumeWaits.delete(agentId)
+      this.recheckUp(agentId)
+    }, BACKGROUND_HANDBACK_WAIT_MS)
+    // Never keeps the process alive by itself.
+    ;(timer as { unref?: () => void }).unref?.()
+    this.resumeWaits.delete(agentId)
+    this.resumeWaits.set(agentId, { why, timer })
+  }
+
+  private clearResumeWait(agentId: string): void {
+    const w = this.resumeWaits.get(agentId)
+    if (!w) return
+    clearTimeout(w.timer)
+    this.resumeWaits.delete(agentId)
+  }
+
+  /** Interrupt: every wait ends now and its report is rechecked (no hand-back resumes a report after it). */
+  private dropResumeWaits(): void {
+    const ids = [...this.resumeWaits.keys()]
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
+    for (const id of ids) this.recheckUp(id)
+  }
+
+  /**
+   * The session ended: the CLI process is gone, so nothing runs in the background and nothing resumes. Every tracked task
+   * and wait is dropped and every report rechecked, so a report waiting only on those is integrated now and none waits
+   * for ever (one whose isolated reports are still unsettled keeps waiting for them, as before).
+   */
+  private endWorkTracking(): void {
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
+    this.ownedTasks.clear()
+    this.levelTasks.clear()
+    this.agentNotes.clear()
+    for (const a of this.agents.values()) if (a.id !== ROOT_ID) void this.integrator.recheck(a.id)
+  }
+
+  /** A background task a report launched started (task_started with parent_task_id; ambient tasks are left out). */
+  private noteOwnedTask(taskId: string, owner: string | undefined): void {
+    if (!owner || owner === ROOT_ID || owner === taskId) return
+    this.ownedTasks.delete(taskId)
+    if (this.ownedTasks.size >= OWNED_TASKS_MAX) {
+      const [oldest, was] = this.ownedTasks.entries().next().value!
+      this.ownedTasks.delete(oldest)
+      this.recheckUp(was)
+    }
+    this.ownedTasks.set(taskId, owner)
+  }
+
+  /** A task ended (task_updated end, task_notification): the report that launched it may be waiting on it. */
+  private ownedTaskEnded(taskId: string): void {
+    const owners = new Set<string>()
+    const owned = this.ownedTasks.get(taskId)
+    if (owned !== undefined) {
+      this.ownedTasks.delete(taskId)
+      owners.add(owned)
+    }
+    const level = this.levelTasks.get(taskId)
+    if (level) {
+      this.levelTasks.delete(taskId)
+      owners.add(level.owner)
+    }
+    for (const o of owners) this.workEnded(o)
+  }
+
+  /**
+   * system background_tasks_changed (sdk.d.ts SDKBackgroundTasksChangedMessage, not seen live): the full set of live
+   * background tasks, REPLACE semantics. Only tasks a report launched are kept (parent_task_id), never ambient ones; a
+   * report whose task left the set may be waiting on it.
+   */
+  private backgroundLevel(tasks: unknown): void {
+    const next = new Map<string, { owner: string; agent: boolean }>()
+    for (const raw of Array.isArray(tasks) ? tasks : []) {
+      if (next.size >= OWNED_TASKS_MAX) break
+      if (!raw || typeof raw !== 'object') continue
+      const t = raw as { task_id?: unknown; task_type?: unknown; parent_task_id?: unknown; ambient?: unknown }
+      // background_tasks_changed entries carry no skip_transcript field; the typings define ambient as "every skip_transcript
+      // task plus every live-update watcher", so this is the same notion of activity as task_started's (ambient || skip_transcript).
+      if (typeof t.task_id !== 'string' || !t.task_id || t.ambient === true) continue
+      if (typeof t.parent_task_id !== 'string' || !t.parent_task_id || t.parent_task_id === ROOT_ID || t.parent_task_id === t.task_id) continue
+      next.set(t.task_id, { owner: t.parent_task_id, agent: t.task_type === 'local_agent' })
+    }
+    const left = new Set<string>()
+    for (const [id, t] of this.levelTasks) if (!next.has(id)) left.add(t.owner)
+    this.levelTasks = next
+    for (const owner of left) this.workEnded(owner)
+  }
+
+  /** The CLI process restarted (a rebuilt query): its level set starts empty (sdk.d.ts); reports that waited on it are rechecked. */
+  private resetBackgroundLevel(): void {
+    const owners = new Set([...this.levelTasks.values()].map((t) => t.owner))
+    this.levelTasks = new Map()
+    for (const o of owners) this.recheckUp(o)
+  }
+
+  /**
+   * The first sign of a new activation of a report that had stopped (a hook carrying its agent_id, task_started's resume):
+   * it is not waiting for a resume any more, its branch is active again (WorktreeIntegrator.agentResumed: a report waiting
+   * for its work, or set to merge before git started, merges at its next finish; a delegation-held branch is unheld), the
+   * delegation ledger counts it as working again (as at task_started's resume) and its row shows it working.
+   */
+  private noteResumed(agentId: string): void {
+    if (agentId === ROOT_ID || this.stoppedBackground.has(agentId) || !this.stoppedReports.has(agentId)) return
+    this.resumedNow(agentId)
+    this.setState(agentId, 'thinking', 'Thinking…')
+  }
+
+  /** What every resume does (noteResumed, task_started's resume branch). */
+  private resumedNow(agentId: string): void {
+    this.stoppedReports.delete(agentId)
+    this.clearResumeWait(agentId)
+    this.integrator.agentResumed(agentId)
+    this.handbacks.delete(agentId)
+    this.ctx.delegation?.resumed(agentId)
+  }
+
+  /**
+   * IntegratorHost.tellAgent: a harness note for one report (its child's branch kept on a conflict, held, refused or
+   * discarded; a resumed report of its refused). Rides on its next tool call as additional context (bounded per report and
+   * in all) and is shown on its transcript; if it never calls a tool again, the orchestrator was told anyway.
+   */
+  private tellAgent(agentId: string, text: string): void {
+    if (!agentId || agentId === ROOT_ID || this.ending || typeof text !== 'string' || !text) return
+    let notes = this.agentNotes.get(agentId)
+    if (!notes) {
+      if (this.agentNotes.size >= AGENT_NOTES_AGENTS_MAX) this.agentNotes.delete(this.agentNotes.keys().next().value!)
+      notes = []
+      this.agentNotes.set(agentId, notes)
+    }
+    if (notes.length >= AGENT_NOTES_PER_AGENT) notes.shift()
+    const note = text.slice(0, AGENT_NOTE_MAX_CHARS)
+    notes.push(note)
+    if (this.agents.has(agentId)) this.transcript(agentId, { kind: 'system', text: note }, { source: 'harness' })
   }
 
   /** Remember `toolUseId` as one a task_notification may end `agentId` under (bounded per agent and in all). */
@@ -3283,6 +3539,8 @@ export class ClaudeSession implements RuntimeSession {
     if (!m) return
     // A SendMessage to a finished report resumes it; its activation's notification may come under this call.
     if (toolUseId && m.to && m.to !== ROOT_ID && this.agents.has(m.to)) this.noteReportEndId(m.to, toolUseId)
+    // The CLI resumes a stopped report with a message sent to it: it is not finished until it runs or the wait passes.
+    if (m.to && m.to !== ROOT_ID && m.to !== fromId && this.stoppedReports.has(m.to) && !this.stoppedBackground.has(m.to)) this.startResumeWait(m.to, 'message')
     this.emit({ type: 'agent.message', runId: this.ctx.run.id, ...m })
     this.transcript(fromId, { kind: 'system', text: messageTranscriptText(m) })
   }
@@ -4134,11 +4392,34 @@ export class ClaudeSession implements RuntimeSession {
     const preToolUse: HookCallback = async (raw) => {
       const input = raw as PreToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      // A hook from a report that had stopped is the first sign of its new activation (hooks reach the session in the
+      // CLI's order, so it follows that report's SubagentStop): its branch is active again before this call is judged.
+      // Bookkeeping only, no allow path.
+      if (input.agent_id) this.noteResumed(input.agent_id)
       // Self-control gate first (cli-spec 3.4(1)): the orgai command and OrgAI's control files are denied before every
       // other check, rule, hook-allow path and permission mode (bypassPermissions included).
       const selfCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : this.agentCwd(agentId)
       const selfDenial = this.selfControlDenial(agentId, input.tool_name, input.tool_input, selfCwd)
       if (selfDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: selfDenial } }
+      // A report whose copy is being merged or is gone, or whose working folder is an agent copy that is no longer a git
+      // worktree, may not act: from such a folder git walks up to another checkout (WorktreeIntegrator.toolRefusal, which
+      // tells the orchestrator and the parent once). Every tool, the Agent spawn included; only its hand-back is let
+      // through, so it can end and report what is left. A report the harness stopped is denied further down. Never the root.
+      if (input.agent_id && input.tool_name !== HANDBACK_TOOL && !this.stoppedBackground.has(input.agent_id)) {
+        // The folder test reads only the hook's own cwd (where the CLI runs this agent), never a guessed worktree path.
+        // SDK hook errors are non-blocking, so a throwing check must deny, never fall through to an allow path.
+        let refusal: string | null | undefined
+        try {
+          refusal = this.integrator.toolRefusal(input.agent_id, typeof input.cwd === 'string' && input.cwd ? input.cwd : undefined)
+        } catch {
+          this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): the copy check failed.`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: TOOL_REFUSAL_CHECK_FAILED } }
+        }
+        if (refusal) {
+          this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): its copy is no longer its own.`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal } }
+        }
+      }
       if (typeof input.tool_use_id === 'string' && input.tool_use_id) {
         if (this.hookCwds.size >= DENIED_CALL_SIGHTINGS) this.hookCwds.delete(this.hookCwds.keys().next().value!)
         this.hookCwds.set(input.tool_use_id, selfCwd)
@@ -4574,6 +4855,8 @@ export class ClaudeSession implements RuntimeSession {
       const input = raw as SubagentStartHookInput
       // A report the harness stopped before it started stays settled: no live row, no pack.
       if (this.stoppedBackground.has(input.agent_id)) return {}
+      // Should the CLI start a resumed report with this hook too (not seen live), that is a sign of its new activation.
+      this.noteResumed(input.agent_id)
       const role = this.roleOfSlug(input.agent_type)
       const existing = this.agents.get(input.agent_id)
       if (!existing) this.noteActivity('subagent')
@@ -4601,6 +4884,13 @@ export class ClaudeSession implements RuntimeSession {
       const a = this.ensureAgent(input.agent_id, { roleSlug: input.agent_type })
       // A repeated stop of an activation that already finished (the CLI asking it again to hand back): nothing new to record.
       if (a.state === 'done' && input.stop_hook_active) return {}
+      // A stop of a report still counted as stopped: an activation ran that showed no sign of starting (no task_started, no
+      // tool call). It ran all the same, so it is not waiting for a resume, and its branch is judged afresh below.
+      if (this.stoppedReports.has(a.id)) {
+        this.stoppedReports.delete(a.id)
+        this.clearResumeWait(a.id)
+        this.integrator.agentResumed(a.id)
+      }
       // The report is what SubagentHandback delivered in this activation, else the closing text. A handed-back report has
       // already reached the caller and a block would be ignored, so the verdict is final (PreToolUse made the provisional one).
       const handback = this.handbacks.get(a.id)
@@ -4623,7 +4913,11 @@ export class ClaudeSession implements RuntimeSession {
       this.staffingBook.ended(a.id, { failed })
       this.partial.clear(a.id, true)
       this.upsert(a)
+      this.stoppedReports.add(a.id)
       this.reportFinished(a.id)
+      // Its lead may be waiting on it: the lead's wait for a hand-back starts before this report's own merge settles it.
+      this.workEnded(a.parentId)
+      // Integrated only when nothing of its own is still going (IntegratorHost.busyWith); otherwise it waits, not finished.
       if (failed) void this.integrator.holdFailed(a.id, decision.missing ?? 'required reports missing')
       else void this.integrator.onSubagentFinished(a.id)
       return {}
@@ -4647,13 +4941,16 @@ export class ClaudeSession implements RuntimeSession {
     }
 
     // A report's answered auto mode cards ride on its next tool call as additional context (whatever the decision; a
-    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered).
+    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered). So do harness notes
+    // for that report (tellAgent: what happened to its own report's branch).
     const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
       const out = await preToolUse(raw, toolUseId, options)
       const agentId = (raw as PreToolUseHookInput).agent_id
-      const notes = agentId ? this.deniedAnswers.get(agentId) : undefined
-      if (!agentId || !notes?.length) return out
+      if (!agentId) return out
+      const notes = [...(this.deniedAnswers.get(agentId) ?? []), ...(this.agentNotes.get(agentId) ?? [])]
+      if (!notes.length) return out
       this.deniedAnswers.delete(agentId)
+      this.agentNotes.delete(agentId)
       const prior = 'hookSpecificOutput' in out && out.hookSpecificOutput?.hookEventName === 'PreToolUse' ? out.hookSpecificOutput : { hookEventName: 'PreToolUse' as const }
       return { ...out, hookSpecificOutput: { ...prior, additionalContext: notes.join('\n\n') } }
     }
@@ -5350,6 +5647,8 @@ export class ClaudeSession implements RuntimeSession {
 
   /** A non-subagent task ended; the last one to end lets a waiting MCP restart go ahead. */
   private backgroundTaskEnded(taskId: string): void {
+    // A report that launched it may be waiting on it (busyWith).
+    this.ownedTaskEnded(taskId)
     for (const [toolUseId, id] of this.rootShellTasks) {
       if (id !== taskId) continue
       this.rootShellTasks.delete(toolUseId)
@@ -5734,6 +6033,8 @@ export class ClaudeSession implements RuntimeSession {
     this.spawnModes.clear()
     this.spawnsCutByInterrupt.clear()
     this.restarts += 1
+    // A new CLI process: its level set of background tasks starts empty (sdk.d.ts background_tasks_changed).
+    this.resetBackgroundLevel()
     this.queryInitSeen = false
     // No turn of the old query is running any more (review M2): the new query's init marks the next one.
     this.turnInFlight = false
@@ -6300,6 +6601,8 @@ export class ClaudeSession implements RuntimeSession {
           this.upsert(a)
         }
       }
+      // Nothing runs or resumes after the session: no report waits for its background work for ever.
+      this.endWorkTracking()
     }
   }
 
@@ -6464,7 +6767,12 @@ export class ClaudeSession implements RuntimeSession {
           // counted until they end, because an MCP restart would kill them (review M5). Ambient tasks (watchers,
           // housekeeping) are left out: the SDK says they are not activity, and some never end.
           if (msg.task_type && msg.task_type !== 'local_agent') {
-            if (!msg.ambient && !msg.skip_transcript) this.backgroundTasks.add(msg.task_id)
+            if (!msg.ambient && !msg.skip_transcript) {
+              this.backgroundTasks.add(msg.task_id)
+              // Launched by a report (sdk-facts check 12: owned_by_subagent, parent_task_id): that report is not finished
+              // while it runs, even if its turn ends (busyWith).
+              this.noteOwnedTask(msg.task_id, msg.parent_task_id)
+            }
             // A root shell call's task: kept for an interrupt, and asked again when a message is waiting on it.
             if (msg.tool_use_id && this.rootShellCalls.has(msg.tool_use_id)) {
               this.rootShellTasks.set(msg.tool_use_id, msg.task_id)
@@ -6550,12 +6858,13 @@ export class ClaudeSession implements RuntimeSession {
               }
             }
           } else {
-            // A resume (SendMessage to a finished subagent): a delegation-held branch is active again; the gate is asked at its next stop.
-            // A background report the harness stopped is a live agent again too.
-            this.stoppedBackground.delete(msg.task_id)
-            this.integrator.unhold(msg.task_id)
-            this.handbacks.delete(msg.task_id)
-            this.ctx.delegation?.resumed(msg.task_id)
+            // A resume (SendMessage to a finished subagent, or the CLI resuming a report with its own work's hand-back): its
+            // branch is active again (agentResumed: a report waiting for its work, or set to merge before git started, merges
+            // at its next finish; a delegation-held branch is unheld); the gate is asked at its next stop. A background report
+            // the harness stopped is a live agent again too. A hook of the same activation may have seen the resume first
+            // (stream messages lag hooks; noteResumed): then it is not done twice.
+            const wasStopped = this.stoppedBackground.delete(msg.task_id)
+            if (wasStopped || this.stoppedReports.has(msg.task_id)) this.resumedNow(msg.task_id)
             this.setState(msg.task_id, 'thinking', 'Thinking…')
           }
         } else if (msg.subtype === 'permission_denied') {
@@ -6585,6 +6894,8 @@ export class ClaudeSession implements RuntimeSession {
         } else if (msg.subtype === 'task_updated') {
           const st = msg.patch?.status
           if (st === 'completed' || st === 'failed' || st === 'killed') this.backgroundTaskEnded(msg.task_id)
+        } else if (msg.subtype === 'background_tasks_changed') {
+          this.backgroundLevel(msg.tasks)
         } else if (msg.subtype === 'task_notification') {
           this.backgroundTaskEnded(msg.task_id)
           // A notification is a report's end only under its own Agent call: a report's own background Bash notifies too,
@@ -6626,8 +6937,11 @@ export class ClaudeSession implements RuntimeSession {
             this.readTexts.forget(a.id)
             this.staffingBook.ended(a.id, { failed: msg.status === 'failed' })
             this.upsert(a)
+            this.stoppedReports.add(a.id)
             if (firstFinish) this.reportFinished(a.id)
             else this.noteActivity('report')
+            // As at SubagentStop: its lead's wait first, then its own branch, merged only when nothing of its own is going.
+            this.workEnded(a.parentId)
             void this.integrator.onSubagentFinished(a.id)
             if (background) this.backgroundReported(a.id, msg.status)
           }
@@ -6688,8 +7002,10 @@ export class ClaudeSession implements RuntimeSession {
           } else if (this.costRates) a.costUsd = costOf(perAgent.values(), this.costRates)
         }
         if (msg.message.model) a.model = msg.message.model
-        // A background report can wake an idle orchestrator into a new turn.
-        if ((a.state === 'idle' || a.state === 'done') && !this.stoppedBackground.has(agentId)) {
+        // A background report can wake an idle orchestrator into a new turn. A report that stopped stays shown as stopped:
+        // its new activation starts at task_started or a hook (noteResumed), and a message reaching the session after its
+        // SubagentStop is one of the activation that just ended (stream messages lag hooks).
+        if ((a.state === 'idle' || a.state === 'done') && !this.stoppedBackground.has(agentId) && !this.stoppedReports.has(agentId)) {
           a.state = 'thinking'
           a.activity = 'Thinking…'
           if (agentId === ROOT_ID) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
