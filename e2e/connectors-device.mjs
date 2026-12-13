@@ -81,7 +81,7 @@ try {
   await openDialog()
 
   // ---- the choices in plain words, grouped ----
-  const variantText = async (id) => ((await dialog().locator(`[data-testid=connector-variant][data-variant=${id}]`).textContent()) ?? '').replace(/\s+/g, ' ')
+  const variantText = async (id) => ((await dialog().locator(`[data-testid=connector-variant][data-variant=${id}]`).innerText()) ?? '').replace(/\s+/g, ' ')
   check(await dialog().locator('[data-testid=connector-variant][data-variant=signin-readonly] input').isChecked(), 'the read-only sign-in is preselected')
   const headings = await dialog().locator('[data-testid=connector-variant-group] h3').allTextContents()
   check(JSON.stringify(headings) === JSON.stringify(['Sign in with GitHub', 'Paste a token', 'Use your own GitHub app']), 'the six choices sit under three plain headings', JSON.stringify(headings))
@@ -89,19 +89,28 @@ try {
   check(groupLines.length === 3 && groupLines.every((l) => l.trim().length > 10), 'each group has one explaining line', JSON.stringify(groupLines))
   check(/register their own app/.test(groupLines[2] ?? ''), 'the own-app group says it is for organisations that register their own app', groupLines[2] ?? '')
   check((await dialog().locator('[data-testid=connector-variant-group][data-group=signIn] [data-testid=connector-variant]').count()) === 2, 'two sign-in choices sit in the first group')
-  const mainRo = ((await dialog().locator('[data-testid=connector-variant][data-variant=signin-readonly] .connector-variant-text > span').first().textContent()) ?? '').replace(/\s+/g, ' ')
-  check(/permission that includes writing/.test(mainRo) && /limits this connection to reading/.test(mainRo), 'the read-only sign-in says GitHub is asked for permission that includes writing and OrgAI limits it to reading', mainRo)
-  check(!/scope|header|X-MCP-Readonly|enforced/i.test(mainRo), 'the main read-only sentence has no scope, header, X-MCP-Readonly or "enforced"', mainRo)
-  const detailRo = (await dialog().locator('[data-testid=connector-variant][data-variant=signin-readonly] [data-testid=connector-variant-detail]').textContent()) ?? ''
-  check(/repo/.test(detailRo) && /header OrgAI sends \(X-MCP-Readonly\)/.test(detailRo), 'a detail line names the permission and the header', detailRo)
-  check(/^Personal access token/.test((await variantText('readonly')).trim()), 'the token variant says "Personal access token"', await variantText('readonly'))
-  check(/^Your own GitHub app/.test((await variantText('app-readonly')).trim()), 'the own-app variant says "Your own GitHub app"', await variantText('app-readonly'))
+  // Settings review M4: each choice is a short plain label and one plain sentence; scopes and headers are one closed "Technical details".
+  const shortRo = (await variantText('signin-readonly')).trim()
+  check(/^Read only \(recommended\) Agents can look things up but cannot create, edit or delete anything\.$/.test(shortRo), 'the read-only sign-in is a short label and one plain sentence', shortRo)
+  check(!/scope|header|X-MCP-Readonly|enforced|\brepo\b/i.test(shortRo), 'the visible read-only choice has no scope, header or X-MCP-Readonly', shortRo)
+  check((await variantText('signin-full')).trim().startsWith('Read and change Agents can also create, edit or delete things'), 'the full sign-in reads "Read and change" with one plain sentence', await variantText('signin-full'))
+  check((await dialog().locator('[data-testid=connector-variant][data-variant=readonly]').evaluate((el) => el.closest('[data-testid=connector-variant-group]')?.getAttribute('data-group'))) === 'token' && (await dialog().locator('[data-testid=connector-variant][data-variant=app-readonly]').evaluate((el) => el.closest('[data-testid=connector-variant-group]')?.getAttribute('data-group'))) === 'ownApp', 'the token and own-app choices sit under their own headings with the same short labels')
+  const tech = dialog().locator('[data-testid=connector-tech]')
+  check((await tech.count()) === 1 && (await tech.evaluate((el) => !el.open)), 'one "Technical details" disclosure is closed at first')
+  check(!/X-MCP-Readonly|"repo" scope/.test((await dialog().innerText()) ?? ''), 'no scope or header name shows while Technical details is closed')
+  check(!((await dialog().locator('[data-testid=connector-ease]').getAttribute('class')) ?? '').includes('tone-success') && /Not signed in/.test((await dialog().locator('[data-testid=connector-ease]').textContent()) ?? ''), 'the chip beside "by GitHub" says "Not signed in" and is not success-coloured')
   check((await connectBtn().textContent())?.trim() === 'Sign in with GitHub', 'the primary action reads "Sign in with GitHub"', (await connectBtn().textContent()) ?? '')
   check((await dialog().locator('input[type=password], input#client-id').count()) === 0, 'no client id, secret or token field for the sign-in')
   check((await focused()) === 'connector-connect', 'focus starts on "Sign in with GitHub"', String(await focused()))
   const startText = (await dialog().innerText()) ?? ''
   check(!/Unverified|integration guide|dynamic client registration|tried live|callback URL/i.test(startText), 'no maintainer note shows in the dialog', startText.match(/.{0,40}(Unverified|integration guide|tried live).{0,40}/i)?.[0] ?? '')
   check(/organisation owner may need to approve OrgAI's GitHub app/.test(startText), 'one plain line says an organisation owner may need to approve the app')
+  await tech.locator('summary').click()
+  const detailRo = ((await tech.locator('li[data-variant=signin-readonly] [data-testid=connector-variant-detail]').textContent()) ?? '').replace(/\s+/g, ' ')
+  check(/permission that includes writing/.test(detailRo) && /limits this connection to reading/.test(detailRo) && /repo/.test(detailRo) && /header OrgAI sends \(X-MCP-Readonly\)/.test(detailRo), 'Technical details names the permission, the limit and the header', detailRo)
+  await tech.locator('summary').click()
+  check(await tech.evaluate((el) => !el.open), 'Technical details closes again')
+  await connectBtn().focus()
   await noRemove('start')
 
   // ---- attempt 1 (declined) at 1024x640, started from the keyboard with key repeat: only one sign-in starts ----

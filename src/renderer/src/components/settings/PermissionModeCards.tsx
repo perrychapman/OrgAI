@@ -3,7 +3,7 @@ import { useId, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { PermissionMode } from '@shared/types'
 import { PERMISSION_MODE_SHORT } from '../../lib/settingsCopy'
-import { PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE } from '../../lib/permissionWords'
+import { PERMISSION_MODE_ORDER, PERMISSION_TITLE, RECOMMENDED_PERMISSION_MODE } from '../../lib/permissionWords'
 import { PERMISSION_MODE_TRADEOFF } from '../../lib/permissionCopy'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { Chip } from '../ui/Chip'
@@ -14,9 +14,9 @@ import { ProjectCard } from './ProjectCard'
 import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 
-/** The three modes shown as cards; the rest sit under "More options". Order: most prompts first, like the board. */
-export const PRIMARY_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'auto']
-export const MORE_MODES: readonly PermissionMode[] = ['dontAsk', 'plan', 'bypassPermissions']
+/** The three modes shown as cards; the rest sit under "More options". Order: most prompts first (lib/permissionWords PERMISSION_MODE_ORDER, also General's select). */
+export const PRIMARY_MODES: readonly PermissionMode[] = PERMISSION_MODE_ORDER.slice(0, 3)
+export const MORE_MODES: readonly PermissionMode[] = PERMISSION_MODE_ORDER.slice(3)
 
 /**
  * Plain-language card titles (ui-overhaul Settings board). The exact mode name (PERMISSION_MODE_SHORT, the name run
@@ -83,14 +83,16 @@ function ModeTile({
   const id = useId()
   const cls = tileClass({ selected: on, className: `pmode-tile${mode === chosen && !on ? ' is-pending' : ''}${danger ? ' is-danger' : ''}` })
   return (
-    <label className={cls} data-testid="permission-mode-card" data-mode={mode}>
+    // One name per mode (the title the run selector and every chip use). The exact mode name that the CLI and older run records
+    // use is a tooltip only, never a second line that reads as another mode (Settings review M3).
+    <label className={cls} data-testid="permission-mode-card" data-mode={mode} title={`Exact mode name: ${PERMISSION_MODE_SHORT[mode]}`}>
       <input
         type="radio"
         className="pmode-input"
         name={name}
         value={mode}
         checked={mode === chosen}
-        aria-labelledby={`${id}-t ${id}-m`}
+        aria-labelledby={`${id}-t`}
         aria-describedby={recommended || on || danger ? `${id}-g ${id}-d` : `${id}-d`}
         // Arrow keys move the checked radio (native radio group behaviour) without saving: the pick waits for Enter,
         // Space; Escape or leaving the group drops the preview. A pointer click (detail > 0) saves at once, as before.
@@ -123,9 +125,6 @@ function ModeTile({
           {danger && <span className="pmode-danger">Dangerous: only for throwaway folders</span>}
         </span>
       )}
-      <span className="pmode-name mono" id={`${id}-m`} data-testid="permission-mode-name">
-        {PERMISSION_MODE_SHORT[mode]}
-      </span>
       <span id={`${id}-d`} className="pmode-desc" data-testid={on ? 'permission-mode-tradeoff' : undefined}>
         {PERMISSION_MODE_TRADEOFF[mode]}
       </span>

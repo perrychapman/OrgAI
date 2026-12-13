@@ -103,10 +103,11 @@ export function CliCommandRow(): ReactElement | null {
         title="orgai command"
         description={
           <>
-            Installs the terminal command with npm. It keeps its own projects and settings.
+            {/* What is installed now comes first, in one line; what the row does follows (Settings review M6). */}
             <span className="cli-shim-status" data-testid="cli-command-status" data-state={state} role="status">
               {line}
             </span>
+            <span className="cli-shim-about">Installs the terminal command with npm. It keeps its own projects and settings.</span>
             {view?.removeByHand && (
               <span className="cli-shim-notice" data-testid="cli-command-old-by-hand">
                 {view.removeByHand}
@@ -138,17 +139,23 @@ export function CliCommandRow(): ReactElement | null {
                   {view.installLabel}
                 </Button>
               )}
-              {offerRemove && (
-                <Button size="sm" testId="cli-command-remove-old" inert={busy !== null} ariaLabel="Remove the old orgai command" onClick={() => act('remove')}>
-                  Remove the old orgai command
-                </Button>
-              )}
             </>
           ) : null
         }
       />
+      {/* The old command has its own sentence and its own button: only when one was found, never beside Install as if it were the
+          other half of one choice. */}
+      {offerRemove && (
+        <div className="cli-old" data-testid="cli-command-old">
+          <span className="cli-old-text">An old orgai command from an earlier OrgAI is still on this computer.</span>
+          <Button size="sm" testId="cli-command-remove-old" inert={busy !== null} onClick={() => act('remove')}>
+            Remove the old command
+          </Button>
+        </div>
+      )}
       {command && (
         <div className="cli-command-copy">
+          <span className="cli-command-or">Or run this in a terminal:</span>
           <code className="cli-shim-path-hint" data-testid="cli-command-text">
             {command}
           </code>

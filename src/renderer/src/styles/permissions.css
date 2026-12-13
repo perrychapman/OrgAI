@@ -43,15 +43,32 @@
   color: var(--warning-text);
   font-weight: var(--weight-semibold);
 }
+/* One scope sentence, then the rule it covers on its own labelled line (Daily review M7). */
 .perm-effect {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+/* The words before the colon are the name of the button the sentence belongs to. */
+.perm-scope-name {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.perm-rules-row {
+  display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
+.perm-rules-label {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
 .perm-effect-text {
-  flex: 1 1 260px;
+  flex: 0 1 auto;
   margin: 0;
   min-width: 0;
   font-size: var(--text-small);

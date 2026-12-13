@@ -166,7 +166,7 @@ export function ConnectorGallery(): ReactElement {
         }
       >
         <p className="settings-block-hint">
-          Sign-in stays on this computer. <span data-testid="mcp-library-assist-cost">The Tools helper sets a tool up with you. It uses {assistModel} and counts toward your usage.</span>
+          Sign-in stays on this computer. <span data-testid="mcp-library-assist-cost">The Tools helper sets a tool up with you. It runs on {assistModel} and counts toward your usage.</span>
         </p>
         {assistRun && (
           <p className="settings-block-hint" data-testid="mcp-library-assist-banner">

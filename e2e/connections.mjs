@@ -123,13 +123,25 @@ try {
       // General: the model rows are always visible (the Advanced disclosure is gone)
       await page.getByRole('tab', { name: 'General', exact: true }).click()
       await page.locator('[data-testid=new-projects-section]').waitFor({ timeout: 10_000 })
-      const modeSel = page.locator('[data-testid=default-mode-select]')
+      // Settings review M5: the nav stays beside the pane at 1024 px wide (stacked it took 40% of the screen), so the first card
+      // starts in the top third of the window.
+      {
+        const frame = await page.evaluate(() => {
+          const nav = document.querySelector('.settings-navcell')?.getBoundingClientRect()
+          const pane = document.querySelector('.settings-pane')
+          const first = pane?.querySelector(':scope > :not(.settings-pane-error)')?.getBoundingClientRect()
+          return { navRight: nav?.right ?? -1, paneLeft: pane?.getBoundingClientRect().left ?? -1, firstTop: first?.top ?? -1, navTop: nav?.top ?? -1 }
+        })
+        check(frame.navRight <= frame.paneLeft + 1 && Math.abs(frame.navTop - frame.firstTop) < 40, `the settings nav sits beside the pane at ${w}x${h} ${theme}`, JSON.stringify(frame))
+        check(frame.firstTop > 0 && frame.firstTop < h / 3, `the first settings card starts in the top third at ${w}x${h} ${theme}`, JSON.stringify(frame))
+      }
+      const modeSel =page.locator('[data-testid=default-mode-select]')
       check((await modeSel.count()) === 1, 'Permission mode select (default-mode-select) is in New projects')
       const mb = await modeSel.boundingBox()
       check(!!mb && mb.width >= 170 && mb.width <= 250, `Permission mode select is about 240 px wide at ${w}x${h} ${theme}`, JSON.stringify(mb))
       // N8: the same short names as the project's mode select (lib/settingsCopy.ts PERMISSION_MODE_SHORT).
       const appModes = (await modeSel.locator('option').allTextContents()).map((t) => t.trim())
-      check(JSON.stringify(appModes) === JSON.stringify(['Go ahead within the rules', 'Edit freely, ask for commands', 'Ask before risky actions', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
+      check(JSON.stringify(appModes) === JSON.stringify(['Ask before risky actions', 'Edit freely, ask for commands', 'Go ahead within the rules', 'Never ask', 'Plan only', 'Skip all checks']), `default-mode-select uses the plain mode titles at ${w}x${h} ${theme}`, appModes.join(' | '))
       check(/Projects can override these\./.test((await page.locator('[data-testid=new-projects-section]').textContent()) ?? ''), 'New projects lead reads as specced')
       await shot(`general-${w}x${h}-${theme}`)
       for (const name of ['Orchestrator starting tier', 'Report starting tier']) {
@@ -152,8 +164,8 @@ try {
       check(!!nb && nb.x >= 0 && nb.x + nb.width <= w + 0.5, `Assistant models note inside the viewport at ${w}x${h} ${theme}`, JSON.stringify(nb))
       await shot(`general-advanced-${w}x${h}-${theme}`)
       const tierLabels = await page.locator('[data-testid=setup-model-row-select] option').evaluateAll((os) => os.map((o) => (o.textContent ?? '').trim()))
-      check(['Top', 'Deep', 'Everyday', 'Fast'].every((t) => tierLabels.some((l) => l.startsWith(`${t} tier`))) && tierLabels.every((l) => !/^(deep|everyday|fast|top)$/i.test(l)), `model selects list the four tiers with labels, not raw ids at ${w}x${h} ${theme}`, tierLabels.join(' | '))
-      const resolved = tierLabels.filter((l) => /^(Top|Deep|Everyday|Fast) tier \(.+\)$/.test(l))
+      check(['Most capable', 'Advanced', 'Standard', 'Fast'].every((t) => tierLabels.some((l) => l.startsWith(t))) && tierLabels.every((l) => !/^(deep|everyday|fast|top)$/.test(l)), `model selects list the four tiers with labels, not raw ids at ${w}x${h} ${theme}`, tierLabels.join(' | '))
+      const resolved = tierLabels.filter((l) => /^(Most capable|Advanced|Standard|Fast) \(.+\)$/.test(l))
       check(resolved.length > 0, `tier options name the model they resolve to on the default connection at ${w}x${h} ${theme}`, tierLabels.join(' | '))
       // The selected tier label must fit its select (no ellipsis on the label itself).
       const clipped = await page.evaluate(() => {

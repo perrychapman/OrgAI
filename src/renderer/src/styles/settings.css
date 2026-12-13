@@ -137,6 +137,17 @@
   top: var(--space-3);
   z-index: var(--z-sticky);
 }
+/* The kit stacks a 3-column cell above a 9-column one at 1100 px or less (kit/frame.css). The app's smallest window is 1024 px
+   wide, so there the nav stays beside the pane (stacked it took 40% of a 1024x640 screen before the first card); only below
+   that, the 760 px emulated case, does it stack as the one-row strip further down. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .ui-grid.settings-grid-frame > .c3 {
+    grid-column: span 3;
+  }
+  .ui-grid.settings-grid-frame > .c9 {
+    grid-column: span 9;
+  }
+}
 @media (max-height: 820px) {
   .settings-navcell {
     position: static;
@@ -742,9 +753,33 @@
   outline-offset: 2px;
   border-radius: 2px;
 }
+.cli-shim-about {
+  display: block;
+  margin-top: var(--space-1);
+}
 .cli-shim .setting-row-control {
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+/* The old command found on this computer: its own sentence and its own button, below the install row. */
+.cli-old {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.cli-old-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.cli-command-or {
+  flex: 0 0 100%;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
 }
 .cli-shim-btn {
   display: inline-flex;
@@ -780,6 +815,7 @@
 }
 .cli-command-copy {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -1604,10 +1640,6 @@ fieldset.pconn-list {
 .pmode-title {
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
-}
-.pmode-name {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
 }
 .pmode-desc {
   font-size: var(--text-small);

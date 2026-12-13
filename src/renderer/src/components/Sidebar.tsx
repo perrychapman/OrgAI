@@ -29,6 +29,7 @@ import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../lib/setting
 import { devBuildLabel, isDevBuild } from '../lib/buildChannel'
 import { contentIsRail, useSidebarCollapsed } from '../lib/useSidebarCollapsed'
 import { useBellCue } from '../lib/useBellCue'
+import { useWholeRows } from '../lib/useWholeRows'
 import UsageMeter, { accountRowView, SpendBar, UsageBar, type AccountRowInput } from './UsageMeter'
 import { connectionLabel, isProxyId } from '../lib/connectionLabel'
 import { currentConnection, reportsSpend, spendLevel, spendRowFigure, spendRowLabel, spendSentence, } from '../lib/usage'
@@ -628,6 +629,9 @@ export default function Sidebar({
 
   const hasCode = grouping.code.length > 0
   const hasEngagements = grouping.engagement.items.length > 0
+  // The rail's project list shows whole rows only (lib/useWholeRows). Re-measured when its rows or the rows above change.
+  const groupsRef = useRef<HTMLDivElement>(null)
+  useWholeRows(groupsRef, rail, [grouping.code.length, grouping.engagement.items.length, needsCount])
 
   return (
     <aside className="ui-side" id="sidebar" tabIndex={-1} aria-label="Sidebar" data-collapsed={rail ? 'true' : 'false'}>
@@ -701,8 +705,8 @@ export default function Sidebar({
             className="ui-nav-item"
             data-testid="nav-inbox"
             aria-current={view === 'inbox' ? 'page' : undefined}
-            aria-label={rail ? (needsCount > 0 ? `Inbox, ${needsCount} waiting on you` : 'Inbox') : undefined}
-            title={rail ? 'Inbox' : undefined}
+            aria-label={rail ? (needsCount > 0 ? `Needs you, ${needsCount} waiting` : 'Needs you') : undefined}
+            title={rail ? 'Needs you' : undefined}
             onClick={() => setView('inbox')}
           >
             <Icon icon={Inbox} size="sm" />
@@ -714,13 +718,13 @@ export default function Sidebar({
               )
             ) : (
               <>
-                <span className="ui-nav-name">Inbox</span>
+                <span className="ui-nav-name">Needs you</span>
                 {needsCount > 0 && (
                   <span className="needs-count" data-ping={bellCue.ping ? '' : undefined} onAnimationEnd={bellCue.onPingEnd}>
                     <Badge tone="attention" testId="nav-inbox-count">
                       <span aria-hidden="true">{needsCount}</span>
                     </Badge>
-                    <span className="sr-only">{`, ${needsCount} waiting on you`}</span>
+                    <span className="sr-only">{`, ${needsCount} waiting`}</span>
                   </span>
                 )}
               </>
@@ -798,7 +802,7 @@ export default function Sidebar({
       </nav>
 
       {/* The two project groups scroll on their own so the app nav and the account row stay in view. */}
-      <div className="ui-side-groups">
+      <div className="ui-side-groups" ref={groupsRef}>
         {rail && (
           <div className="ui-nav-rail-add">
             <Popover

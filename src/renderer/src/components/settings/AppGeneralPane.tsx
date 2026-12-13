@@ -16,7 +16,7 @@ import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
 import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { SETTINGS_COPY } from '../../lib/settingsCopy'
-import { permissionTitle } from '../../lib/permissionWords'
+import { PERMISSION_MODE_ORDER, permissionTitle } from '../../lib/permissionWords'
 import { connectionLabel, defaultChangeAnnouncement } from '../../lib/connectionLabel'
 import { PERMISSION_MODE_TRADEOFF } from '../../lib/permissionCopy'
 import { modelSettingGroups, modelSources } from '../../lib/assistantModels'
@@ -141,7 +141,7 @@ function SpendWarnRow({ value: stored, onSave }: { value: number | null | undefi
     <SettingRow
       id="spend-warn-row"
       title="Warn me at"
-      description="Warns in the run and the Inbox when spending reaches this share of a project's limit. Applies to every project."
+      description="Warns in the run and in Needs you when spending reaches this share of a project's limit. Applies to every project."
       width="select"
       control={
         <Select
@@ -374,7 +374,7 @@ export function AppGeneralPane({
               testId="default-mode-select"
               describedBy={settingDescId('default-mode-row')}
               value={info.defaultPermissionMode}
-              options={PERMISSION_MODE_OPTIONS.map((o) => ({ value: o.value, label: permissionTitle(o.value) }))}
+              options={PERMISSION_MODE_ORDER.filter((m) => PERMISSION_MODE_OPTIONS.some((o) => o.value === m)).map((m) => ({ value: m, label: permissionTitle(m) }))}
               onChange={(v) => patch({ defaultPermissionMode: v as PermissionMode })}
             />
           }

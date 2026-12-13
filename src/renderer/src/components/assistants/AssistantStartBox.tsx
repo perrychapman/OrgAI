@@ -37,6 +37,8 @@ const CHAT_BASELINE: PermissionMode = 'default'
 const HELPER_BUILD_LABEL = "Let it build a server in its workspace, in OrgAI's data folder"
 /** The helper start refuses a permission mode (F5 A1): this is main's own sentence for it. */
 const HELPER_MODE_NOTE = 'The MCP and Skill assistants keep their own permission mode.'
+/** The visible line under the box: what the "Permissions: Set by the helper" chip means. */
+export const HELPER_MODE_LINE = 'The helper keeps its own permission mode, so you cannot change it here.'
 
 const EMPTY_CHAT: ChatStartChoices = { folder: '', team: 'single', allowEdits: false }
 
@@ -231,6 +233,10 @@ export default function AssistantStartBox({ id, project }: { id: VirtualProjectI
         <ChatStartOptions value={chatChoices} onChange={setChatChoices} extra={defaultsLink} />
       ) : (
         <div className="chat-options">
+          {/* The chip above says "Set by the helper"; this line says what that means, in view and not only in a hover title. */}
+          <p className="chat-hint" data-testid="helper-mode-note">
+            {HELPER_MODE_LINE}
+          </p>
           {id === 'harness' && (
             <div className="chat-switch-row">
               <div className="chat-switch-text">

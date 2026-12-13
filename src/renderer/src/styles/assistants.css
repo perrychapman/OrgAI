@@ -368,6 +368,9 @@
   padding-top: 0;
   border-top: 0;
 }
+.chat-live-bar > .chat-hint {
+  margin: var(--space-1) 0 0;
+}
 .chat-live-bar .ui-setbar.dock > * {
   flex: 0 1 auto;
   min-width: 0;

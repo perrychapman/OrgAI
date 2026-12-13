@@ -173,6 +173,10 @@ try {
         check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-model-change]`).count()) === 1 && (await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-effort-change]`).count()) === 1, `${label} offers Model and Effort before the first message ${tag}`)
         if (id === 'quick') check((await page.locator('[data-testid=assistant-start-quick] [data-testid=run-permission-change]').count()) === 1, `Chat offers Permissions before the first message ${tag}`)
         else check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-permission-change]`).count()) === 0 && (await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-permission-static]`).count()) === 1, `${label} shows Permissions as a static chip, no selector ${tag}`)
+        if (id !== 'quick') {
+          const note = page.locator(`[data-testid=assistant-start-${id}] [data-testid=helper-mode-note]`)
+          check((await note.isVisible()) && /keeps its own permission mode.*cannot change it here/.test((await note.innerText()).replace(/\s+/g, ' ')), `${label} says in view, not only in a hover title, that its permission mode is its own and cannot be changed ${tag}`)
+        }
         check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=chat-example]`).count()) === 3, `${label} shows three suggestion chips ${tag}`)
         const fitStart = await page.evaluate((sel) => {
           const box = document.querySelector(`${sel} .composer`)?.getBoundingClientRect()
@@ -264,7 +268,7 @@ try {
         await page.locator('[data-testid=add-service-assist]').click().catch(() => {})
         const hint = page.locator('[data-testid=mcp-assist-model-hint]')
         const hintText = await hint.innerText().catch(() => '')
-        check(/Runs on .+ tier \(.+\) via /.test(hintText), `MCP assist dialog hint names the resolved model and the connection ${tag}`, hintText)
+        check(/Runs on (Most capable|Advanced|Standard|Fast) \(.+\) via /.test(hintText), `MCP assist dialog hint names the resolved model and the connection ${tag}`, hintText)
         await hint.getByRole('button', { name: 'Change in App settings' }).click().catch(() => {})
         await sleep(1500)
         const hd = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
@@ -810,6 +814,7 @@ try {
       check((await page.locator('[data-testid=assistant-new]').innerText().catch(() => '')).trim() === 'New session', 'the top bar reads "New session" on the Skills helper')
       check(!/unattended/i.test(await page.locator('[data-testid=chat-thread]').innerText().catch(() => '')), 'the Skills helper session says nothing about "unattended"')
       check((await page.locator('[data-testid=chat-thread] [data-testid=run-permission-change]').count()) === 0 && (await page.locator('[data-testid=chat-thread] [data-testid=run-permission-static]').count()) === 1, 'a live Skills helper session shows Permissions as a static chip, no selector')
+      check(await page.locator('[data-testid=chat-thread] [data-testid=helper-mode-note]').isVisible().catch(() => false), 'a live Skills helper session also says in view that its permission mode cannot be changed here')
       const card = page.locator('article.decision-card', { has: page.locator('[data-testid=proposal-skill-item]') }).first()
       await card.getByRole('button', { name: 'Approve' }).click()
       // Wait for the card to resolve and the link to appear (a fixed 2 s was too short on the loaded macOS runner).

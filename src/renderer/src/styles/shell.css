@@ -791,6 +791,13 @@ button.brand-lockup-expand:focus-visible {
   display: flex;
   width: 100%;
 }
+/* The rail's list scrolls to whole rows: its height is cut to the last whole row (lib/useWholeRows) and the scroll snaps to row starts. */
+.ui-side[data-collapsed='true'] .ui-side-groups {
+  scroll-snap-type: y proximity;
+}
+.ui-side[data-collapsed='true'] .ui-side-groups :is(.ui-nav-item, .ui-nav-rail-add) {
+  scroll-snap-align: start;
+}
 .ui-nav-rail-add {
   display: flex;
   flex: none;
