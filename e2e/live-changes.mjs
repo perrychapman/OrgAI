@@ -286,7 +286,7 @@ try {
   )
   // The renderer's project list only learns of a server saved behind its back after a reload.
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await page.locator('.react-flow__node', { hasText: roleName }).first().click()

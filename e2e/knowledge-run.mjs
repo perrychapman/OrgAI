@@ -715,7 +715,7 @@ try {
 
   // A reload drops the events (the main process keeps the run): the transcript lines stand in, and the switch stayed off.
   await page.reload()
-  await page.waitForSelector('.sidebar')
+  await page.waitForSelector('#sidebar')
   await openProject(page, C)
   await openSettingsPane('Basics')
   check((await page.locator('[data-testid=knowledge-auto-context]').getAttribute('aria-checked')) === 'false', 'off survives a reload')

@@ -199,7 +199,7 @@ try {
   const copies = backdateRuns([runIds.aPrice, runIds.aPlain, runIds.bPlain, runIds.bPrice], [3, 6, 11, 20, 34, 41, 52])
   log('backdated copies', copies)
   ;({ app, page, shot } = await launch({ shotPrefix: 'usage-app-b', clearPrefs: false }))
-  await page.waitForSelector('.sidebar')
+  await page.waitForSelector('#sidebar')
 
   // ---------- 1. Entry ----------
   await setSize(1600, 1000)
@@ -427,7 +427,7 @@ try {
     await runOpen.click()
     await page.waitForSelector('[data-testid=run-meta]', { timeout: t(15_000) })
     check((await T('side-tab-usage').getAttribute('aria-selected')) === 'true', 'drilldown: a run opened from All runs selects the Usage side tab')
-    await page.locator('.sidebar [data-testid=nav-usage]').click()
+    await page.locator('#sidebar [data-testid=nav-usage]').click()
     await settle()
     check((await chips()).some((c) => c.kind === 'project'), 'drilldown: going back to Usage keeps the filters (store)', JSON.stringify(await chips()))
   }
@@ -1192,7 +1192,7 @@ try {
       check(cover.top >= cover.barBottom - 1, `layout ${tag}: the sticky filter bar does not cover a focused element`, JSON.stringify(cover))
       await page.evaluate(() => document.querySelector('.usage-scroll')?.scrollTo(0, 0))
       if (w === 1024) {
-        const railW = await page.evaluate(() => document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0)
+        const railW = await page.evaluate(() => document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0)
         check(railW <= 70, `layout ${tag}: the sidebar is the rail`, String(railW))
         check((await clean(await T('nav-usage').getAttribute('aria-label') ?? '')) === 'Usage' || /Usage/.test(await T('nav-usage').innerText().catch(() => '')) || /Usage/.test((await T('nav-usage').getAttribute('title')) ?? ''), `layout ${tag}: the rail item is named Usage`)
       }
