@@ -277,6 +277,7 @@ function SkillDetail({
   const { entry } = info
   const hint = skillElevatedHint(skillScriptPaths(entry.files))
   const used = usedByList(info.usedBy)
+  const uid = useId()
   const [body, setBody] = useState<string | null>(null)
   const [bodyError, setBodyError] = useState<string | null>(null)
   useEffect(() => {
@@ -326,8 +327,8 @@ function SkillDetail({
         ) : (
           entry.description && <p className="settings-block-hint">{entry.description}</p>
         )}
-        <section className="stack-2" data-testid="skill-library-preview" aria-labelledby={`${entry.id}-instr`}>
-          <h3 className="settings-dialog-subtitle" id={`${entry.id}-instr`}>
+        <section className="stack-2" data-testid="skill-library-preview" aria-labelledby={`${uid}-instr`}>
+          <h3 className="settings-dialog-subtitle" id={`${uid}-instr`}>
             Instructions
           </h3>
           {bodyError ? (
@@ -346,8 +347,8 @@ function SkillDetail({
             </p>
           )}
         </section>
-        <section className="stack-2" data-testid="skill-library-used-by" aria-labelledby={`${entry.id}-used`}>
-          <h3 className="settings-dialog-subtitle" id={`${entry.id}-used`}>
+        <section className="stack-2" data-testid="skill-library-used-by" aria-labelledby={`${uid}-used`}>
+          <h3 className="settings-dialog-subtitle" id={`${uid}-used`}>
             Projects and roles that use it
           </h3>
           {used.length === 0 ? (

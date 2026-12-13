@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Copy, Plus, Save, Trash2 } from 'lucide-react'
 import type { OrgTemplateInfo } from '@shared/types'
 import { openNewProject, selectedProject, useAppStore } from '../../store/useAppStore'
@@ -46,6 +46,7 @@ export default function TemplatesSection(): ReactElement {
   const [removeError, setRemoveError] = useState<string | null>(null)
   const [duplicateFailed, setDuplicateFailed] = useState(false)
   const [open, setOpen] = useState<string | null>(null)
+  const uid = useId()
   const [saving, setSaving] = useState(false)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<string | null>(null)
@@ -193,7 +194,7 @@ export default function TemplatesSection(): ReactElement {
                         {[templateKindLabel(t.kind), usedLine(t.appliedCount) ?? (t.builtIn ? 'Read only' : savedDateLine(t.updatedAt))].join(' · ')}
                       </p>
                       <div className="settings-tile-actions">
-                        <Button size="sm" variant="primary" testId="template-use" ariaLabel={`Start a new project with ${t.name}`} onClick={openNewProject}>
+                        <Button size="sm" variant="primary" testId="template-use" ariaLabel={`Use ${t.name}: opens New project, where you pick it`} title="Opens New project, where you pick this template" onClick={openNewProject}>
                           Use
                         </Button>
                         <Button size="sm" testId="template-open" ariaLabel={`Details of ${t.name}`} onClick={() => setOpen(t.id)}>
@@ -233,8 +234,8 @@ export default function TemplatesSection(): ReactElement {
           <div className="stack-3" data-testid="template-detail" data-template={current.id}>
             {current.description && <p className="settings-block-hint">{current.description}</p>}
             {current.builtIn && <p className="settings-block-hint">Duplicate it to change it.</p>}
-            <section className="stack-2" aria-labelledby={`${current.id}-team`}>
-              <h3 className="settings-dialog-subtitle" id={`${current.id}-team`}>
+            <section className="stack-2" aria-labelledby={`${uid}-team`}>
+              <h3 className="settings-dialog-subtitle" id={`${uid}-team`}>
                 The team ({roleCountText(current.roleCount)})
               </h3>
               {current.roleNames.length === 0 ? (

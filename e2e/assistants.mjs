@@ -235,9 +235,9 @@ try {
       await openAssistant('quick')
       await page.locator('[data-testid=chat-model-change]').click().catch(() => {})
       await sleep(700)
-      check(await visible('[data-testid=skill-assist-model-row-select]'), `chat-model-change opens General with the assistant model rows visible (${tag})`)
       const focusedHeading = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
-      check(/Assistant models/i.test(focusedHeading), `focus is on the Assistant models group heading ${tag}`, focusedHeading)
+      check(/Assistant models/i.test(focusedHeading), `focus is on the Assistant models row title ${tag}`, focusedHeading)
+      check(await visible('[data-testid=assistant-models-choose]'), `chat-model-change opens General with Assistant models > Choose in view (${tag})`)
       // N1: the deep link scrolls only the settings scroller, never the window or the app shell (checked after the
       // 900 ms re-land too).
       await sleep(800)
@@ -279,9 +279,13 @@ try {
       await openAppSettings(page)
       await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
       await sleep(700)
-      check(await visible('[data-testid=skill-assist-model-row-select]'), `General has the Skill assistant model row ${tag}`)
-      check(await visible('[data-testid=quick-run-model-row-select]'), `General has the Chat model row ${tag}`)
+      await page.locator('[data-testid=assistant-models-choose]').click().catch(() => {})
+      await sleep(400)
+      check(await visible('[data-testid=skill-assist-model-row-select]'), `General > Assistant models has the Skill assistant model row ${tag}`)
+      check(await visible('[data-testid=quick-run-model-row-select]'), `General > Assistant models has the Chat model row ${tag}`)
       await shot(`general-advanced-${w}x${h}-${theme}`)
+      await page.keyboard.press('Escape')
+      await sleep(300)
     }
   }
 
@@ -305,12 +309,12 @@ try {
         await openAppSettings(page)
         await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
         await sleep(1000)
+        await page.locator('[data-testid=assistant-models-choose]').click()
+        await page.locator('[data-testid=assistant-models-dialog]').waitFor({ timeout: 5_000 })
         for (const rowId of ['setup-model-row', 'mcp-assist-model-row', 'skill-assist-model-row', 'quick-run-model-row']) {
           const sel = page.locator(`[data-testid=${rowId}-select]`)
-          if (!(await sel.count())) {
-            log(`SKIP ${rowId}-select absent`)
-            continue
-          }
+          check((await sel.count()) === 1, `${rowId}-select is in the Assistant models pop-up ${tag}`)
+          if (!(await sel.count())) continue
           const groups = await sel.evaluate((s) => [...s.querySelectorAll('optgroup')].map((g) => ({ label: g.label, options: [...g.querySelectorAll('option')].map((o) => o.textContent ?? '') })))
           const labels = groups.map((g) => g.label)
           check(labels[0] === 'Tiers' && labels.includes('Anthropic') && labels.includes(PROXY_NAME), `${rowId} lists a group per connection, tiers first ${tag}`, labels.join(' | '))
@@ -318,6 +322,8 @@ try {
           check(!!px && px.options.some((o) => / · GPT$/.test(o)) && px.options.some((o) => / · Other$/.test(o)) && px.options.some((o) => / · Claude$/.test(o)), `${rowId} proxy group names each model's family ${tag}`, JSON.stringify(px?.options))
           check(!!px && px.options.every((o) => !o.includes(PROXY_NAME)), `${rowId} does not repeat the proxy name on each option ${tag}`)
         }
+        await page.keyboard.press('Escape')
+        await sleep(300)
       }
     }
     // Pick a non-Claude model for an assistant, make the proxy the default, and read the "Runs on" line.
@@ -326,9 +332,12 @@ try {
     await openAppSettings(page)
     await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
     await sleep(400)
+    await page.locator('[data-testid=assistant-models-choose]').click()
     const skillSel = page.locator('[data-testid=skill-assist-model-row-select]')
     await skillSel.selectOption('gpt-6-sol')
     await sleep(900)
+    await page.keyboard.press('Escape')
+    await sleep(300)
     const saved = await page.evaluate(async () => (await window.orgai.settings.get()).skillAssistModel)
     check(saved === 'gpt-6-sol', 'picking a GPT model saves it for the Skill assistant', String(saved))
     await page.evaluate((id) => window.orgai.connections.setDefault(id), proxyId)

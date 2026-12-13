@@ -193,7 +193,7 @@ try {
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-assistant-models')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true' && (await page.locator('#appsettings-section-assistant-models').isVisible()), 'assistant-models deep link lands on General with the assistant models visible')
-        check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models .ui-card-h > h2') === true), 'assistant-models deep link focuses the Advanced card heading')
+        check(await page.evaluate(() => document.activeElement?.matches('#appsettings-section-assistant-models .setting-row-title') === true && document.activeElement?.textContent?.trim() === 'Assistant models'), 'assistant-models deep link focuses the Assistant models row title')
         await page.getByRole('tab', { name: 'About and updates', exact: true }).click()
         await deepLink('appsettings-section-defaults')
         check((await page.getByRole('tab', { name: 'General', exact: true }).getAttribute('aria-selected')) === 'true', 'the removed Defaults id opens General')

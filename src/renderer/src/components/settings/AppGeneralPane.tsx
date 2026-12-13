@@ -27,6 +27,8 @@ import { cleanIpcError } from '../../lib/ipcError'
 export const SPENDING_SECTION_ID = 'appsettings-section-spending'
 /** DOM id of the tier rows inside the Advanced card (the former "New projects (advanced)" section). */
 export const NEW_PROJECTS_ADVANCED_ID = 'appsettings-section-new-projects-advanced'
+/** DOM id of the Advanced card (the assistant models row inside it keeps the atlas's `assistantModels` id). */
+const ADVANCED_SECTION_ID = 'appsettings-section-general-advanced'
 
 const WARN_OPTIONS = [
   { value: 'off', label: 'Off' },
@@ -114,17 +116,24 @@ function DisplayNameRow({ stored, onSaved }: { stored: string | undefined; onSav
 }
 
 /**
- * "Warn me at" (AppSettings.spendWarnPercent, app-wide; moved here from the project Spending limits pane,
- * ProjectSettings.md 3.4). Saved at once through the page's tracked save; a failure keeps the earlier value and says why.
+ * "Warn me at" (AppSettings.spendWarnPercent, app-wide; its home per ProjectSettings.md 3.4, where P15 replaces the
+ * project Spending limits row with a link to SPENDING_SECTION_ID). Saved at once through the page's tracked save; a failure keeps the earlier value and says why.
  */
-function SpendWarnRow({ value, onSave }: { value: number | null | undefined; onSave: (pct: number | null) => Promise<void> }): ReactElement {
+function SpendWarnRow({ value: stored, onSave }: { value: number | null | undefined; onSave: (pct: number | null) => Promise<void> }): ReactElement {
   const [error, setError] = useState<string | null>(null)
+  // The choice shows at once while it saves (never disabled: that would drop keyboard focus); a failure goes back to the stored value.
+  const [saving, setSaving] = useState<number | null | undefined>(undefined)
+  const value = saving !== undefined ? saving : stored
   const save = async (v: string): Promise<void> => {
+    const pct = v === 'off' ? null : Number(v)
     setError(null)
+    setSaving(pct)
     try {
-      await onSave(v === 'off' ? null : Number(v))
+      await onSave(pct)
     } catch (e) {
       setError(cleanIpcError(e))
+    } finally {
+      setSaving(undefined)
     }
   }
   const options = value != null && !WARN_OPTIONS.some((o) => o.value === String(value)) ? [...WARN_OPTIONS, { value: String(value), label: `${value}% of a limit` }] : WARN_OPTIONS
@@ -190,6 +199,9 @@ export function AppGeneralPane({
   const [modelsOpen, setModelsOpen] = useState(false)
   const [providerError, setProviderError] = useState<string | null>(null)
   const [said, setSaid] = useState('')
+  // A default set elsewhere (a provider card, another window) makes an earlier refusal here stale.
+  const defaultChanges = useAppStore((s) => s.defaultConnectionChanges)
+  useEffect(() => setProviderError(null), [defaultChanges])
   useEffect(() => {
     void loadConnections()
     void loadDefaultConnection()
@@ -375,17 +387,20 @@ export function AppGeneralPane({
         <SpendWarnRow value={info.spendWarnPercent ?? null} onSave={(spendWarnPercent) => saveNow({ spendWarnPercent })} />
       </SettingsRowsCard>
 
-      <SettingsRowsCard id={APP_SETTINGS_SECTIONS.assistantModels} title="Advanced" testId="appsettings-section-advanced">
-        <SettingRow
-          id="assistant-models-row"
-          title="Assistant models"
-          description="Chat and the two helpers, and the model that sets up projects."
-          control={
-            <Button size="sm" testId="assistant-models-choose" ariaDescribedBy={settingDescId('assistant-models-row')} onClick={() => setModelsOpen(true)}>
-              Choose
-            </Button>
-          }
-        />
+      <SettingsRowsCard id={ADVANCED_SECTION_ID} title="Advanced" testId="appsettings-section-advanced">
+        {/* The deep-link target of every "Change in App settings" model link: it lands on this row's title. */}
+        <div id={APP_SETTINGS_SECTIONS.assistantModels}>
+          <SettingRow
+            id="assistant-models-row"
+            title="Assistant models"
+            description="Chat and the two helpers, and the model that sets up projects."
+            control={
+              <Button size="sm" testId="assistant-models-choose" ariaDescribedBy={settingDescId('assistant-models-row')} onClick={() => setModelsOpen(true)}>
+                Choose
+              </Button>
+            }
+          />
+        </div>
         <div id={NEW_PROJECTS_ADVANCED_ID} className="settings-rows-group">
           <SettingRow
             id="default-root-model-row"
@@ -414,7 +429,16 @@ export function AppGeneralPane({
             control={
               <span className="settings-inline-value">
                 <CopyButton text={appInfo.dataDir} label="Copy data folder path" />
-                <Button size="sm" onClick={() => void window.orgai.app.openPath(appInfo.dataDir).then((err) => onError(err || null))}>
+                <Button
+                  size="sm"
+                  ariaLabel="Open data folder"
+                  onClick={() =>
+                    void window.orgai.app
+                      .openPath(appInfo.dataDir)
+                      .then((err) => err && onError(err))
+                      .catch((e: Error) => onError(e.message))
+                  }
+                >
                   Open
                 </Button>
               </span>

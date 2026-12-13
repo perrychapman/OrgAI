@@ -218,9 +218,11 @@ export default function AppSettingsView(): ReactElement {
     timer.current = null
     try {
       const result = await useAppStore.getState().trackSave(() => window.orgai.settings.set({ ...base, ...p }))
-      setInfo(result)
+      if (!pending.current) setInfo(result)
       setError(null)
     } catch (e) {
+      // Any edit queued with it was not saved either: say so on the page, and show what is really stored.
+      setError((e as Error).message)
       void window.orgai.settings.get().then(setInfo).catch(() => undefined)
       throw e
     }

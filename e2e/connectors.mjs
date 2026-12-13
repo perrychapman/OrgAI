@@ -89,7 +89,7 @@ try {
   const factsToggle = detail.locator('[data-testid=connector-detail-toggle]')
   check((await factsToggle.getAttribute('aria-expanded')) === 'false', 'the facts start closed, below the sign-in steps')
   await factsToggle.click()
-  check((await detail.locator('[data-testid=connector-detail-can] h4').textContent()) === 'The team could', 'a service not added yet lists what the team could do')
+  check((await detail.locator('[data-testid=connector-detail-can] h3').textContent()) === 'The team could', 'a service not added yet lists what the team could do')
   check((await detail.locator('[data-testid=connector-detail-can] li').count()) >= 1, 'the could list has at least one line from the preset')
   await page.keyboard.press('Escape')
   await page.locator('[data-testid=connector-dialog]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})

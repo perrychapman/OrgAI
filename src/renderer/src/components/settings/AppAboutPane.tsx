@@ -35,7 +35,12 @@ export function AppAboutPane({ autoCheck, onAutoCheckChange, onError }: { autoCh
       onError((e as Error).message)
     }
   }
-  const openPath = (path: string): void => void window.orgai.app.openPath(path).then((err) => onError(err || null))
+  // Only a failure touches the page's error line; opening a folder never clears an unrelated error.
+  const openPath = (path: string): void =>
+    void window.orgai.app
+      .openPath(path)
+      .then((err) => err && onError(err))
+      .catch((e: Error) => onError(e.message))
   return (
     <>
       <UpdatesSection autoCheck={autoCheck} onAutoCheckChange={onAutoCheckChange} />
@@ -135,7 +140,7 @@ export function AppAboutPane({ autoCheck, onAutoCheckChange, onError }: { autoCh
             control={
               <span className="settings-inline-value">
                 <CopyButton text={path} label={`Copy ${name.toLowerCase()} path`} />
-                <Button size="sm" onClick={() => openPath(path)}>
+                <Button size="sm" ariaLabel={`Open ${name.toLowerCase()}`} onClick={() => openPath(path)}>
                   Open
                 </Button>
               </span>
@@ -154,7 +159,7 @@ export function AppAboutPane({ autoCheck, onAutoCheckChange, onError }: { autoCh
               onClick={() =>
                 void window.orgai.about
                   .openLicences()
-                  .then((err) => onError(err || null))
+                  .then((err) => err && onError(err))
                   .catch((e: Error) => onError(e.message))
               }
             >

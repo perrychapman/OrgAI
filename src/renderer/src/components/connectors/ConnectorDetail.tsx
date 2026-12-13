@@ -6,7 +6,7 @@ import { mcpServersForRole } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
 import { Chip } from '../ui/Chip'
 import { Disclosure } from '../ui/Disclosure'
-import { CATEGORY_LABELS, hasSignInVariant, noteForUser, stateChip, tileAction } from '../../lib/connectors'
+import { CATEGORY_LABELS, stateChip, tileAction } from '../../lib/connectors'
 import { savedFailureWords } from '../../lib/connectorFlow'
 import { toolCapabilities, variantOf } from './toolCapabilities'
 
@@ -15,7 +15,7 @@ function FactList({ title, items, testId }: { title: string; items: string[]; te
   if (items.length === 0) return null
   return (
     <div className="stack-1" data-testid={testId}>
-      <h4 className="connector-facts-label">{title}</h4>
+      <h3 className="connector-facts-label">{title}</h3>
       <ul className="settings-plain-list">
         {items.map((t, i) => (
           <li key={i}>{t}</li>
@@ -28,7 +28,7 @@ function FactList({ title, items, testId }: { title: string; items: string[]; te
 function FactChips({ title, chips, empty }: { title: string; chips: string[]; empty: string }): ReactElement {
   return (
     <div className="stack-1">
-      <h4 className="connector-facts-label">{title}</h4>
+      <h3 className="connector-facts-label">{title}</h3>
       {chips.length === 0 ? (
         <p className="settings-block-hint">{empty}</p>
       ) : (
@@ -46,8 +46,8 @@ function FactChips({ title, chips, empty }: { title: string; chips: string[]; em
 
 /**
  * "What the team can do" (Settings.md P3.6: the gallery's detail panel moved into the connect dialog): the service's
- * state in words, what the team can (or could) do with it and what this connection is not set up for, the notes a user
- * can act on, and which projects and roles use it. A closed disclosure at the end of the dialog, so the sign-in steps
+ * state in words, what the team can (or could) do with it and what this connection is not set up for, and which
+ * projects and roles use it. A closed disclosure at the end of the dialog, so the sign-in steps
  * stay at the top. Read-only; nothing here changes anything.
  */
 export function ConnectorDetail({ info }: { info: ConnectorInfo }): ReactElement {
@@ -75,8 +75,7 @@ export function ConnectorDetail({ info }: { info: ConnectorInfo }): ReactElement
     return out
   }, [projects, libraryId])
 
-  // A service with a sign-in shows only the notes a user can act on (the maintainer caveats stay in the catalogue).
-  const notes = hasSignInVariant(def) ? noteForUser(def.notes, def.name, { strict: true }) : (def.notes ?? [])
+  // The service's notes are not repeated here: the connect dialog already lists them under the access choices.
   const failureText = savedFailureWords(info.library?.auth, def.name) ?? info.library?.auth.error
   const scope = info.state === 'available' ? 'Not added' : caps.projects.length === 0 ? 'Added, no project uses it yet' : `Used in ${caps.projects.length} ${caps.projects.length === 1 ? 'project' : 'projects'}`
   const note =
@@ -106,7 +105,6 @@ export function ConnectorDetail({ info }: { info: ConnectorInfo }): ReactElement
               {info.state === 'available' ? 'Starts as' : 'Set up as'} "{variant.label}". {def.variants.length - 1} other {def.variants.length === 2 ? 'option' : 'options'} under {action.label}.
             </p>
           )}
-          <FactList title="Good to know" items={notes} testId="connector-detail-notes" />
           {info.state !== 'available' && <FactChips title="Projects that use it" chips={caps.projects} empty="None yet" />}
           {info.state !== 'available' && <FactChips title="Roles that use it" chips={roles} empty="None yet" />}
         </div>
