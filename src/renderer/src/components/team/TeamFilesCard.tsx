@@ -21,7 +21,7 @@ import {
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { useAnnounceOnce, useFrameCompact } from '../layout/CanvasFrame'
 import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
 import { Icon } from '../ui/Icon'
 import { ClampText } from '../proposals/ClampText'
@@ -180,7 +180,7 @@ export default function TeamFilesCard({
           <Badge tone="accent">Team files</Badge>
           {status.firstSeen && <Badge tone="info">First time seen here</Badge>}
           {/* Not a decision: a way to ask the Team assistant about these files, kept in the head, away from Approve and Reject. */}
-          <button type="button" className="link-btn team-files-assistant-link" data-testid="team-files-assistant-toggle" aria-expanded={assistantOpen} onClick={onToggleAssistant}>
+          <button type="button" className={buttonClass('link', 'sm', 'team-files-assistant-link')} data-testid="team-files-assistant-toggle" aria-expanded={assistantOpen} onClick={onToggleAssistant}>
             {assistantOpen ? 'Hide Team assistant' : 'Ask the Team assistant'}
           </button>
         </div>

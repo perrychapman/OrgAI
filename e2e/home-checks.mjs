@@ -256,7 +256,7 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
 
   // Team Edit -> Team tab; To-dos link -> To-dos tab.
   await page.locator('[data-testid=home-team-edit]').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
   check(await tabIs(page, /^Team/), `${tag}: the team's Edit opens the Team tab`)
   await openHome(page)
   await page.locator('[data-testid=home-todos-open]').click()
@@ -409,7 +409,7 @@ export async function engagementHomeChecks({ app, page, shot, name, client, purp
   check(await tabIs(page, /^Settings/),`${tag}: "Edit the description" opens the engagement plan in Settings`)
   await openHome(page)
   await page.locator('[data-testid=eng-open-team]').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
   check(await tabIs(page, /^Team/), `${tag}: the team's Open opens the Team tab`)
   await openHome(page)
   const know = page.locator('[data-testid=eng-add-knowledge]')
@@ -421,7 +421,7 @@ export async function engagementHomeChecks({ app, page, shot, name, client, purp
   }
   await page.locator('[data-testid=eng-manage-connections]').click().then(
     async () => {
-      await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+      await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
       check(true, `${tag}: Connections > Manage opens where connections are managed (Team catalog)`)
       await openHome(page)
     },

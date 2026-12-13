@@ -86,7 +86,7 @@ export default function TeamDock({
       )}
       <div className="team-dock-head">
         <div className="team-panel-tabs" data-testid="team-panel-tabs">
-          <Tabs tabs={PANEL_TABS} value={tab} onChange={(id) => onTabChange(id as PanelTab)} label="Panel shows" idPrefix="team-panel" compact />
+          <Tabs tabs={PANEL_TABS} value={tab} onChange={(id) => onTabChange(id as PanelTab)} label="Team panel" idPrefix="team-panel" compact />
         </div>
         <Button variant="ghost" size="sm" icon={PanelRightClose} onClick={hide} testId="team-panel-hide">
           Hide panel

@@ -272,7 +272,7 @@ export function AppliedRow({
       <span className="team-sug-done">
         <Status state="done">Added to {who}</Status>
         <span>
-          <strong>{clampText(info.name, 60)}</strong>
+          Applied <strong>{clampText(info.name, 60)}</strong>
           {info.access === 'full' ? ' (can read and change)' : ''}.
           {needs ? ` It stays off until you ${needs.signIn ? 'sign in' : info.connectorId ? 'add a token' : `add ${needs.secrets.map((s) => clampText(s, 40)).join(', ')}`}.` : ''}
         </span>
@@ -312,7 +312,9 @@ export function DismissedRow({ name, recId, onUndo }: { name: string; recId?: st
   return (
     <div className="team-sug is-gone" ref={rootRef} data-testid="capability-dismissed" data-rec={recId}>
       <span className="team-sug-done">
-        Dismissed <strong>{clampText(name, 60)}</strong>
+        <span>
+          Dismissed <strong>{clampText(name, 60)}</strong>
+        </span>
       </span>
       <span className="team-sug-end">
         <Button size="sm" variant="ghost" icon={Undo2} ariaLabel={`Undo dismissing ${name}`} testId="capability-dismiss-undo" onClick={onUndo}>

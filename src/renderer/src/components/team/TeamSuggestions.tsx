@@ -653,7 +653,7 @@ export default function TeamSuggestions({
                   </Button>
                 </div>
               )}
-              {(openRecs.length > 0 || shown.length > 0) && (
+              {result && phase !== 'error' && (
                 <div className="team-results-row">
                   <h3 className="ui-sect-h" ref={resultRef} tabIndex={-1} data-testid="team-results-head">
                     {openRecs.length === 0

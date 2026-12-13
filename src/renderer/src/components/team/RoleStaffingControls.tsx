@@ -17,7 +17,7 @@ export function RoleConcurrency({ role, onChange }: { role: Role; onChange: (pat
   const n = roleConcurrency(role)
   const labelId = `role-concurrency-${role.id}`
   return (
-    <div className="role-trow">
+    <div className="role-trow" data-testid="role-concurrency">
       <span className="role-trow-text">
         <span className="role-trow-label" id={labelId}>
           How many at once
@@ -26,7 +26,7 @@ export function RoleConcurrency({ role, onChange }: { role: Role; onChange: (pat
           {concurrencyText(n)}
         </span>
       </span>
-      <span className="ui-stepper" role="group" aria-labelledby={labelId} data-testid="role-concurrency">
+      <span className="ui-stepper" role="group" aria-labelledby={labelId}>
         <button
           type="button"
           aria-label="Fewer at once"
