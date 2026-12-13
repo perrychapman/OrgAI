@@ -50,13 +50,15 @@ const mainText = () => page.evaluate(() => document.querySelector('#main-content
 
 /** Back on the To-dos tab, press Start session on the changelog item and wait for the composer. */
 const startChangelogAgain = async () => {
-  await T('tab-todos').click()
+  await todosEntry().click()
   await T('todos-view').waitFor({ timeout: 10_000 })
   await row('Draft the changelog').locator('[data-testid=todo-start]').click()
   await page.locator('.composer textarea').first().waitFor({ timeout: 10_000 })
 }
+/** A project's To-dos tab, or on the Chat screen (P4: no tabs) its top bar To-dos button. */
+const todosEntry = () => page.locator('[data-testid=tab-todos], [data-testid=assistant-todos]').first()
 async function openTodosTab() {
-  await T('tab-todos').click()
+  await todosEntry().click()
   await T('todos-view').waitFor({ timeout: 10_000 })
   await until(async () => (await T('todos-loading').count()) === 0, 10_000)
 }
@@ -241,7 +243,7 @@ try {
   check((await runsOf('quick')).length === chatBefore, '3 nothing was sent on Chat')
   await shot('chat-start-prefill')
   await chatField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+  await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: 20_000 }).catch(() => {})
   const chatLinked = await until(async () => (await store(CSCOPE)).find((i) => i.title === 'Ask about the weather')?.startedRunIds?.[0], 30_000)
   check(!!chatLinked && (await runsOf('quick')).some((r) => r.id === chatLinked), '3 startedRunIds[0] is the new Chat run', String(chatLinked))
   check((await store(CSCOPE)).find((i) => i.title === 'Ask about the weather')?.status === 'open', '3 the Chat item stays open')
@@ -252,7 +254,7 @@ try {
   await T('assistant-start-quick').waitFor({ timeout: 10_000 })
   await chatField().fill('Please remember this [mock:todo]')
   await chatField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 })
+  await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: 20_000 })
   check(!!(await until(async () => addedShown(await mainText()), 30_000)), '4 the mock confirms the added to-do in the transcript')
   check(!!(await until(async () => (await store(CSCOPE)).some((i) => i.title === AGENT_TITLE && i.createdBy === 'agent'), 10_000)), '4 the item is stored with createdBy agent')
   const toasts = await page.locator('.toast, [data-testid=toast]').count()

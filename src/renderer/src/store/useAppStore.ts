@@ -65,7 +65,7 @@ import type {
 } from '@shared/types'
 import { HARNESS_PROJECT_ID, QUICK_PROJECT_ID, SKILLS_PROJECT_ID, VIRTUAL_PROJECT_IDS, isVirtualProjectId, parseRunWindowHash } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
-import type { ProjectKind, QuickRunInput, QuickRunPromoteResult, SkillAssistInput, VirtualProjectId } from '@shared/types'
+import type { McpAssistInput, ProjectKind, QuickRunInput, QuickRunPromoteResult, SkillAssistInput, VirtualProjectId } from '@shared/types'
 import type { OrgTemplateInfo, OrgTemplateSaveInput, ProjectRemoveResult, RunTeam, TeamFilesStatus } from '@shared/types'
 import { displayProject, type RunLayout } from '../lib/assistants'
 import { countsAsSessionChange } from '../lib/chatPermissions'
@@ -360,8 +360,11 @@ interface AppState {
   /** Show a project's settings on its MCP servers section, optionally on one server. */
   openProjectMcp(projectId: string, serverId?: string, opts?: { edit?: boolean }): void
   clearMcpFocus(): void
-  /** Start the library-level MCP assistant (a harness run), select the MCP assistant row and show the run; resolves with its summary. */
-  startLibraryAssist(instruction?: string, allowBuild?: boolean): Promise<RunSummary>
+  /**
+   * Start the library-level MCP assistant (a harness run), select the MCP assistant row and show the run; resolves with its
+   * summary. `choices`: the Tools helper's start model and effort (F5 A1; main refuses a permission mode for helpers).
+   */
+  startLibraryAssist(instruction?: string, allowBuild?: boolean, choices?: Pick<McpAssistInput, 'modelSelection' | 'effort'>): Promise<RunSummary>
   selectedProjectId: string | null
   view: View
   /**
@@ -2071,8 +2074,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ knowledgeFocus: null })
   },
 
-  async startLibraryAssist(instruction, allowBuild) {
-    const summary = await window.orgai.mcp.startAssist({ scope: 'library', instruction, ...(allowBuild ? { allowBuild: true } : {}) })
+  async startLibraryAssist(instruction, allowBuild, choices) {
+    const summary = await window.orgai.mcp.startAssist({
+      scope: 'library',
+      instruction,
+      ...(allowBuild ? { allowBuild: true } : {}),
+      ...(choices?.modelSelection ? { modelSelection: choices.modelSelection } : {}),
+      ...(choices?.effort ? { effort: choices.effort } : {})
+    })
     await showStartedAssistant(summary, HARNESS_PROJECT_ID)
     return summary
   },

@@ -86,7 +86,8 @@ async function startChat(prompt) {
   await T('assistant-start-quick').waitFor({ timeout: t(10_000) })
   await startField().fill(prompt)
   await startField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) })
+  // Chat is one screen (P4): the conversation opens in place.
+  await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: t(20_000) })
 }
 
 /**
@@ -102,7 +103,7 @@ async function awaitSchedulesCard(ms = 40_000) {
   if (await visible('[data-testid=proposal-schedules]')) return
   const diag = await page
     .evaluate(async () => {
-      const tab = document.querySelector('.run-tab[aria-selected=true]')
+      const tab = document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-status]')
       const scheduled = !!document.querySelector('[data-testid=run-meta-scheduled]')
       const cards = Array.from(document.querySelectorAll('.decision-card')).map((c) => ({ kind: c.getAttribute('data-kind'), expanded: c.getAttribute('data-expanded') }))
       return { tab: tab?.textContent?.slice(0, 80), scheduledRun: scheduled, cards, main: (document.querySelector('#main-content')?.textContent ?? '').slice(-300) }
@@ -322,7 +323,8 @@ try {
     await rowB.locator('[data-testid=schedule-history-toggle]').click()
     await rowB.locator('[data-testid=schedule-history-open]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
     await rowB.locator('[data-testid=schedule-history-open]').first().click()
-    await page.waitForSelector('[data-testid=run-meta]', { timeout: t(20_000) }).catch(() => {})
+    // A Chat run opens on the Chat screen (P4), whose header carries the Scheduled chip.
+    await page.waitForSelector('[data-testid=run-meta], [data-testid=chat-thread]', { timeout: t(20_000) }).catch(() => {})
     const chatChip = await metaChip('run-meta-scheduled')
     check(await chatChip.isVisible().catch(() => false), '5 the Chat run meta shows the Scheduled label (in the row or its "more" menu)')
     check(/Scheduled: E2E chat ask/.test(clean(await chatChip.innerText().catch(() => ''))), '5 the label names the Chat schedule')

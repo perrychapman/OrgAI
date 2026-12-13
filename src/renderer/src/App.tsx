@@ -18,6 +18,7 @@ import { SaveIndicator } from './components/layout/SaveIndicator'
 import './styles/run-tabs.css'
 import './styles/assistants.css'
 import LiveRunView from './views/LiveRunView'
+import ChatView from './views/ChatView'
 import AppSettingsView from './views/AppSettingsView'
 import UsageView from './views/UsageView'
 import SchedulesView from './views/SchedulesView'
@@ -262,6 +263,13 @@ export default function App(): ReactElement {
             <InboxView />
           ) : view === 'projects' || !project ? (
             <DashboardView />
+          ) : isVirtual && activeSection === 'run' ? (
+            // Chat and the helpers (P4): one screen with its own top bar, no project tabs (views/ChatView.tsx).
+            <>
+              <AppBanners />
+              <AppNavigateBanner />
+              <ChatView key={project.id} project={project} />
+            </>
           ) : (
             <>
               {/* The wrapper keeps the legacy `main .topbar h1` focus lookups working; `display: contents` (shell.css C1) leaves
