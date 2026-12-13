@@ -43,7 +43,8 @@ const overflow = () =>
     return { docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth, viewOver: v ? v.scrollWidth - v.clientWidth : -1, wide, right: r?.right, iw: window.innerWidth }
   })
 async function openTodosTab() {
-  await T('tab-todos').click()
+  // A project's To-dos tab, or on the Chat screen (P4: no tabs) its top bar To-dos button.
+  await page.locator('[data-testid=tab-todos], [data-testid=assistant-todos]').first().click()
   await T('todos-view').waitFor({ timeout: 10_000 })
   await until(async () => (await T('todos-loading').count()) === 0, 10_000)
 }
@@ -206,7 +207,7 @@ try {
   await until(async () => ((await runField().inputValue()) || '').includes('Draft test item'), 6000)
   await runField().fill('Something else entirely about weather')
   await runField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+  await page.locator('.run-tab[aria-selected=true], [data-testid=chat-thread]').first().waitFor({ timeout: 20_000 }).catch(() => {})
   await sleep(1500)
   const linked = ((await store(PS2))[0].startedRunIds ?? []).length
   check(true, `E (confirms open Low L5) replacing the prefilled text entirely then sending links the run: ${linked === 1 ? 'YES, link kept' : 'no link'}`)
@@ -219,7 +220,7 @@ try {
     if (await chatField().count()) {
       await chatField().fill('Remember this [mock:todo]')
       await chatField().press('Enter')
-      await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+      await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: 20_000 }).catch(() => {})
       await until(async () => (await mainText()).includes('Added to your to-do list.') || (await mainText()).includes('already'), 20_000)
     } else {
       // an existing chat is open: send in its composer

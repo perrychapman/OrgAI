@@ -74,8 +74,10 @@ async function askFromMenu(tag) {
 async function startChat(prompt) {
   await startField().fill(prompt)
   await startField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
+  await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
 }
+/** The id of the Chat run on screen (Chat opens a conversation in place: P4's chat-thread carries data-run). */
+const shownChatRun = () => page.locator('[data-testid=chat-thread]').first().getAttribute('data-run').catch(() => null)
 
 /** Push an AppNavigateEvent from main exactly as DesktopHooks.navigate does (channel 'app:navigate'). */
 const pushNavigate = (event) =>
@@ -88,7 +90,7 @@ const pushNavigate = (event) =>
  * main's push is simulated. App settings > Appearance, a project's Settings > Limits, a menu path, an unknown project.
  */
 async function pushedNavigation(tag, project) {
-  const runId = await page.locator('.run-tab-wrap[data-run]').first().getAttribute('data-run').catch(() => null)
+  const runId = await shownChatRun()
   check(!!runId, `a Chat run is on screen to ask ${tag}`)
   if (!runId) return
   await pushNavigate({ surfaceId: 'app-settings-general-appearance', runId, agentLabel: 'Assistant' })
@@ -114,7 +116,7 @@ async function pushedNavigation(tag, project) {
   await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer'), null, { timeout: t(5000) }).catch(() => {})
   check(!(await visible('[data-testid=app-navigate-banner]')), `Back to chat clears the banner ${tag}`)
   check(await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer')), `Back to chat focuses the composer ${tag}`)
-  check((await page.locator(`.run-tab-wrap[data-run="${runId}"] .run-tab[aria-selected=true]`).count()) === 1, `Back to chat shows the run that asked ${tag}`)
+  check((await page.locator(`[data-testid=chat-thread][data-run="${runId}"]`).count()) === 1, `Back to chat shows the run that asked ${tag}`)
 
   if (project) {
     await sleep(2100)
@@ -144,7 +146,7 @@ async function pushedNavigation(tag, project) {
  * (and the Models pane) land on the Models and Runs panes. Main's push is simulated; needs a Chat run on screen.
  */
 async function projectPaneNavigation(tag, project) {
-  const runId = await page.locator('.run-tab-wrap[data-run]').first().getAttribute('data-run').catch(() => null)
+  const runId = await shownChatRun()
   check(!!runId && !!project, `a Chat run is on screen to ask about project panes ${tag}`)
   if (!runId || !project) return
   for (const [surfaceId, pane, crumb, anchor] of [
@@ -187,13 +189,14 @@ try {
     // ---- entry points ----
     await askFromMenu(`${tag} dark`)
     const chips = await page.locator('[data-testid=chat-example]').evaluateAll((els) => els.map((e) => e.getAttribute('data-example')))
-    check(chips.length === 3 && chips.includes('theme'), `the Chat start page shows three example chips ${tag}`, chips.join(','))
-    check(await visible('.chat-examples-hint'), `the start page hint names what Chat can answer ${tag}`)
-    // Keyboard: the theme chip by Tab order and Enter.
-    await focusChip('theme')
+    check(chips.length === 3 && chips.includes('schedules'), `the Chat new-chat screen shows three suggestion chips, one about OrgAI itself ${tag}`, chips.join(','))
+    check((await page.locator('[data-testid=assistant-start-quick] [role=group][aria-label=Suggestions] [data-testid=chat-example]').count()) === 3, `the chips sit in a group named Suggestions ${tag}`)
+    // Keyboard: the OrgAI question chip by Enter; it replaces the seed, fills the box and never sends.
+    await focusChip('schedules')
     await page.keyboard.press('Enter')
     await sleep(150)
-    check((await startField().inputValue()) === 'Where do I change the theme?', `Enter on a chip fills the instruction ${tag}`)
+    check((await startField().inputValue()) === 'How do schedules work?', `Enter on a chip fills the instruction ${tag}`)
+    check((await page.locator('[data-testid=chat-thread]').count()) === 0, `a chip never sends ${tag}`)
     check((await activeTestId()) !== 'chat-example', `focus moves to the field after a chip ${tag}`)
     check(await noPageScroll(), `the Chat start page does not scroll the page ${tag}`)
     await shot(`start-${w}x${h}-dark`)
@@ -243,7 +246,7 @@ try {
     check(!(await visible('[data-testid=app-navigate-banner]')), `Back to chat clears the banner ${tag}`)
     await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer'), null, { timeout: t(5000) }).catch(() => {})
     check(await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer')), `Back to chat focuses the composer ${tag}`)
-    check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, `Back to chat shows the run ${tag}`)
+    check((await page.locator('[data-testid=chat-thread]').count()) === 1, `Back to chat shows the run ${tag}`)
 
     // The App settings card: Setting / Now / New, the theme row, Apply and Decline in view.
     const card = page.locator('article.decision-card', { has: page.locator('[data-testid=appsettings-proposal]') }).first()

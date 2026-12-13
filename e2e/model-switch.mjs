@@ -19,7 +19,7 @@ const start = async (kind, projectId, marker) => page.evaluate(async ({ kind, pr
 async function viewShowsMainStatus() {
   const status = await page.evaluate(async (id) => (await window.orgai.runs.get(id)).summary.status, viewRunId)
   await view.waitForFunction((want) => document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus === want, status, { timeout: t(15000) }).catch(async (error) => {
-    const shown = await view.evaluate(() => ({ status: document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus, tab: document.querySelector('.run-tab[aria-selected=true]')?.closest('[data-run]')?.getAttribute('data-run') })).catch(() => ({}))
+    const shown = await view.evaluate(() => ({ status: document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus, tab: document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-thread]')?.closest('[data-run]')?.getAttribute('data-run') })).catch(() => ({}))
     throw new Error(`run window status never matched main for ${viewRunId}: main "${status}", window ${JSON.stringify(shown)}. ${error.message}`)
   })
 }
@@ -54,7 +54,8 @@ async function open(run) {
   await view.locator('[data-testid=live-model-change]').waitFor({ timeout: t(20000) })
   // The window must show the run it was opened for. A second window once settled onto another window's remembered tab
   // (shared localStorage) and every later status check compared the wrong run (CI macOS: viewShowsMainStatus timed out).
-  await view.waitForFunction((id) => document.querySelector('.run-tab[aria-selected=true]')?.closest('[data-run]')?.getAttribute('data-run') === id, run.id, { timeout: t(15000) })
+  // A work or setup run shows its selected run tab; Chat and the helpers show the conversation in place (P4: chat-thread).
+  await view.waitForFunction((id) => document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-thread]')?.closest('[data-run]')?.getAttribute('data-run') === id, run.id, { timeout: t(15000) })
   await view.evaluate(() => {
     window.modelFocusTrace = []
     window.modelStatusLog = []

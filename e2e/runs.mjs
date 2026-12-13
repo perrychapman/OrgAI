@@ -1201,14 +1201,16 @@ try {
   // An assistant tab outlives its session: a Chat left live when OrgAI quits comes back as the viewed tab after the
   // relaunch (not the start page), survives leave-and-return, and Send continues it in the same tab (checked below).
   const chatRow = () => page.locator('[data-testid=nav-assistant][data-id=quick]')
-  const selectedChain = () => page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
+  // Chat is one screen (P4): the conversation opens in place and carries its chain and run, no run tabs.
+  const chatThread = () => page.locator('[data-testid=chat-thread]').first()
+  const selectedChain = () => chatThread().getAttribute('data-chain').catch(() => null)
   await chatRow().click()
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').waitFor({ timeout: t(10_000) })
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').fill('Chat that outlives its session')
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').press('Enter')
-  await page.locator('.run-tablist .run-tab-wrap.selected').first().waitFor({ timeout: t(20_000) })
+  await chatThread().waitFor({ timeout: t(20_000) })
   const chatChain = await selectedChain()
-  check(!!chatChain, 'a Chat run tab opens', String(chatChain))
+  check(!!chatChain, 'a Chat conversation opens in place', String(chatChain))
   await openProject(page, NAME)
 
   // Closing OrgAI while a run is live: after relaunch the run reads Ended when OrgAI closed and Send continues it in the same tab.
@@ -1261,19 +1263,19 @@ try {
   // The Chat cut by the relaunch: its tab is back and viewed (not the start page), it survives leave-and-return, and
   // Send continues it in the same tab.
   await chatRow().click()
-  await page.locator('.run-tablist .run-tab-wrap.selected').first().waitFor({ timeout: t(15_000) }).catch(() => {})
-  check((await selectedChain()) === chatChain, 'after a relaunch the Chat row shows the ended chat tab that was viewed', `${chatChain} -> ${await selectedChain()}`)
-  check((await page.locator('[data-testid=assistant-start-quick]').count()) === 0, 'the Chat row does not fall back to the start page for an ended chat')
-  const chatTabs = await settledTotal()
+  await chatThread().waitFor({ timeout: t(15_000) }).catch(() => {})
+  check((await selectedChain()) === chatChain, 'after a relaunch the Chat row shows the ended chat that was viewed', `${chatChain} -> ${await selectedChain()}`)
+  check((await page.locator('[data-testid=assistant-start-quick]').count()) === 0, 'the Chat row does not fall back to the greeting for an ended chat')
   await openProject(page, NAME)
   await chatRow().click()
   await sleep(800)
-  check((await selectedChain()) === chatChain, 'leave and return keeps the ended chat tab', `${chatChain} -> ${await selectedChain()}`)
-  const chatRunBefore = await selectedRun()
-  await page.locator('.composer textarea').first().fill('Pick the chat up')
-  await page.locator('.composer textarea').first().press('Enter')
-  const chatTabsAfter = await totalAfterContinue(chatRunBefore, chatTabs)
-  check((await selectedChain()) === chatChain && chatTabsAfter === chatTabs, 'Send from the restored ended chat continues in the same tab', `${chatChain} -> ${await selectedChain()}, ${chatTabs} -> ${chatTabsAfter}`)
+  check((await selectedChain()) === chatChain, 'leave and return keeps the ended chat', `${chatChain} -> ${await selectedChain()}`)
+  const chatRunBefore = await chatThread().getAttribute('data-run')
+  await page.locator('.chat-live-box .composer textarea').first().fill('Pick the chat up')
+  await page.locator('.chat-live-box .composer textarea').first().press('Enter')
+  // The conversation moves to the successor run (data-run changes) and stays one conversation (data-chain kept).
+  await page.waitForFunction((was) => document.querySelector('[data-testid=chat-thread]')?.getAttribute('data-run') !== was, chatRunBefore, { timeout: t(15_000) }).catch(() => {})
+  check((await selectedChain()) === chatChain && (await chatThread().getAttribute('data-run')) !== chatRunBefore && (await page.locator('[data-testid=chat-thread]').count()) === 1, 'Send from the restored ended chat continues the same conversation in place', `${chatChain} -> ${await selectedChain()}`)
   const chatDivider = page.locator('[data-testid=chain-divider]').first()
   await chatDivider.waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await chatDivider.count()) === 1, 'the continued chat shows a continuation divider')

@@ -1244,11 +1244,12 @@ async function runChat() {
   await start.waitFor({ timeout: t(10_000) })
   await start.fill('Say hello in one short sentence.')
   await start.press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) })
+  // Chat is one screen (P4): the conversation opens in place.
+  await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: t(20_000) })
   await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
   await settleMotion(page)
   check((await page.locator(tid('output-pane-toggle')).count()) === 0 && (await pane().count()) === 0, `${tag}: Chat run: no output-pane-toggle and no pane`)
-  check((await page.locator('.frame-stage').count()) === 1, `${tag}: Chat run: the run view itself is up (the check is not vacuous)`)
+  check((await page.locator('[data-testid=chat-thread] [data-testid=conversation-transcript]').count()) === 1, `${tag}: Chat run: the conversation itself is up (the check is not vacuous)`)
 }
 
 // =====================================================================================================================
