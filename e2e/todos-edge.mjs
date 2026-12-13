@@ -134,6 +134,11 @@ try {
   check(capErr.length > 0, 'B the 201st item shows an inline refusal', capErr)
   check((await T('todo-add-input').inputValue()) === 'The 201st item', 'B the typed text is kept after the cap refusal')
   check((await store(PS)).length === 200 && (await rows()) === 200, 'B nothing was added past 200')
+  // P6: a full list refuses Break it down before any model call (nothing spent, no draft).
+  await T('todo-add-input').fill('Plan more work [mock:todo-breakdown]')
+  await T('todo-breakdown').click()
+  await T('todo-breakdown-error').waitFor({ timeout: 5000 }).catch(() => {})
+  check(/200/.test((await T('todo-breakdown-error').innerText().catch(() => '')).trim()) && (await T('todo-draft').count()) === 0, 'B a full list refuses Break it down with a sentence and shows no draft')
   await T('todo-add-input').fill('')
 
   // ---------- C. Rapid toggling ----------

@@ -58,7 +58,7 @@ export default function TodoSuggestionsCard({
                   )}
                 </div>
                 <span className="ui-row-end">
-                  <Button size="sm" ariaLabel={`Add ${name}`} loading={busyId === s.id} inert={!writable || (busyId !== null && busyId !== s.id)} onClick={() => onAccept(s)} testId="todo-suggestion-add">
+                  <Button size="sm" ariaLabel={`Add ${name}`} inert={!writable || busyId !== null} onClick={() => onAccept(s)} testId="todo-suggestion-add">
                     Add
                   </Button>
                   <Button variant="ghost" size="sm" ariaLabel={`Dismiss ${name}`} inert={busyId !== null} onClick={() => onDismiss(s)} testId="todo-suggestion-dismiss">

@@ -8,7 +8,8 @@ import { isBreakDownKey } from './todoBoard'
  * The To-dos ask box (`.ui-composer` look, pages/Todos.md section 3): one field for a to-do or a goal. Enter adds the text
  * as one to-do (free); Shift+Enter is a new line; "Break it down" (or Ctrl+Enter, one draft per key press) asks the model
  * for several and spends. The hint says so before the press. While a draft runs, Break it down is busy and Cancel stops
- * it. The add error replaces the hint and keeps the text.
+ * it. The add error shows above the hint (the cost line never goes) and keeps the text. Results are spoken by the page's
+ * one live region, so the error lines here are not alerts.
  */
 export default function TodoAskBox({
   id,
@@ -56,7 +57,7 @@ export default function TodoAskBox({
     // A held Enter adds once.
     if (!e.repeat) onAdd()
   }
-  const describedBy = [error ? errorId : hintId, breakDownError ? draftErrorId : ''].filter(Boolean).join(' ')
+  const describedBy = [error ? errorId : '', hintId, breakDownError ? draftErrorId : ''].filter(Boolean).join(' ')
   return (
     <div className="todos-ask">
       <div className="ui-composer todos-ask-box">
@@ -75,18 +76,17 @@ export default function TodoAskBox({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
         />
+        {error && (
+          <p className="field-error todos-ask-error" id={errorId} data-testid="todo-add-error">
+            {error}
+          </p>
+        )}
         <div className="ui-line">
-          {error ? (
-            <p className="field-error todos-ask-hint" id={errorId} data-testid="todo-add-error">
-              {error}
-            </p>
-          ) : (
-            <p className="ui-hint todos-ask-hint" id={hintId} data-testid="todo-add-hint">
-              Break it down asks the model and may cost money. Nothing is added until you accept the draft.
-            </p>
-          )}
+          <p className="ui-hint todos-ask-hint" id={hintId} data-testid="todo-add-hint">
+            Break it down asks the model and may cost money. Nothing is added until you accept the draft.
+          </p>
           <span className="todos-ask-actions">
-            <Button icon={Plus} inert={disabled || adding || !writable} loading={adding} onClick={onAdd} testId="todo-add">
+            <Button icon={Plus} inert={disabled || adding || !writable} onClick={onAdd} testId="todo-add">
               Add as one to-do
             </Button>
             {drafting ? (
@@ -103,7 +103,7 @@ export default function TodoAskBox({
                 variant="primary"
                 icon={Sparkles}
                 inert={disabled || empty || !writable}
-                ariaDescribedBy={empty ? reasonId : error ? undefined : hintId}
+                ariaDescribedBy={empty ? `${reasonId} ${hintId}` : hintId}
                 onClick={onBreakDown}
                 testId="todo-breakdown"
               >
@@ -119,7 +119,7 @@ export default function TodoAskBox({
         )}
       </div>
       {breakDownError && (
-        <p className="field-error" id={draftErrorId} role="alert" data-testid="todo-breakdown-error">
+        <p className="field-error" id={draftErrorId} data-testid="todo-breakdown-error">
           {breakDownError}
         </p>
       )}

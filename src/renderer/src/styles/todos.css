@@ -28,6 +28,9 @@
 .todos-ask-box textarea:disabled {
   color: var(--text-disabled);
 }
+.todos-ask-error {
+  margin: 0;
+}
 .todos-ask-hint {
   flex: 1 1 220px;
   min-width: 0;

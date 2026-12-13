@@ -98,6 +98,8 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
   const busyIds = useRef(new Set<string>())
   const sugBusy = useRef(false)
   const draftAdding = useRef(false)
+  const addBusy = useRef(false)
+  const askingReplace = useRef(false)
   const addId = useId()
 
   useEffect(() => {
@@ -202,13 +204,14 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
 
   // ---------- Add as one to-do (free) ----------
   const add = async (): Promise<void> => {
-    if (adding || !writable) return
+    if (addBusy.current || !writable) return
     const cleaned = cleanTodoText({ title: addText })
     if (!cleaned.ok) {
       setAddError(cleaned.problem)
       say(cleaned.problem)
       return
     }
+    addBusy.current = true
     setAdding(true)
     setAddError(null)
     setNote(null)
@@ -222,6 +225,7 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
       setAddError(message)
       say(message)
     } finally {
+      addBusy.current = false
       setAdding(false)
     }
   }
@@ -234,15 +238,36 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
       say('Type a goal first.')
       return
     }
+    // A full list cannot take anything a draft proposes: refuse before the call, so nothing is spent.
+    if (list.length >= TODOS_MAX_PER_SCOPE) {
+      const message = `This list already holds ${TODOS_MAX_PER_SCOPE} to-dos. Clear done ones or delete some before you break down a goal.`
+      useTodosStore.getState().setDraftError(scope, message)
+      say(message)
+      return
+    }
     setDraftAddError(null)
     setDraftLeaving(false)
+    if (useTodosStore.getState().draftByScope[key]?.status !== 'running') say('Drafting…')
     const out = await useTodosStore.getState().breakDown(scope, goal)
     if (out.kind === 'ready') say(out.count === 0 ? 'The draft is empty.' : `Draft ready, ${out.count} to-do${out.count === 1 ? '' : 's'}.`)
     else if (out.kind === 'failed') say(out.error)
   }
-  const pressBreakDown = (): void => {
+  const pressBreakDown = async (): Promise<void> => {
     // The draft card never takes focus from the text field; a press on the button hands focus back to it.
     document.getElementById(addId)?.focus()
+    if (askingReplace.current) return
+    // A draft waiting on the user is not dropped (and paid for again) without asking.
+    if (useTodosStore.getState().draftByScope[key]?.status === 'ready' && !draftLeaving) {
+      askingReplace.current = true
+      const ok = await confirm({
+        title: 'Replace the draft?',
+        body: 'Break it down asks the model again, which may cost money. The rows in “Drafted for you” and your changes to them are dropped.',
+        confirmLabel: 'Replace draft',
+        confirmTestId: 'todo-replace-ai-draft-confirm'
+      })
+      askingReplace.current = false
+      if (!ok) return
+    }
     void breakDown()
   }
   const cancelDraft = (): void => {
@@ -566,7 +591,7 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
                   if (draftError) useTodosStore.getState().clearDraftError(scope)
                 }}
                 onAdd={() => void add()}
-                onBreakDown={pressBreakDown}
+                onBreakDown={() => void pressBreakDown()}
                 onCancel={cancelDraft}
                 adding={adding}
                 drafting={draft?.status === 'running'}

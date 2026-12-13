@@ -272,6 +272,12 @@ try {
   await page.keyboard.up('Enter')
   await page.keyboard.up('Control')
   check(idsOnce.length > 0 && (await draftIds()) === idsOnce, '2b a held Ctrl+Enter drafts once', `${idsOnce} vs ${await draftIds()}`)
+  // Break it down over a waiting draft asks first; Cancel keeps the draft and spends nothing.
+  await T('todo-breakdown').click()
+  check(!!(await until(async () => (await T('todo-replace-ai-draft-confirm').count()) > 0, 5000)), '2b Break it down over a waiting draft asks before replacing it')
+  await page.keyboard.press('Escape')
+  await sleep(500)
+  check((await draftIds()) === idsOnce, '2b cancelling the replace keeps the draft as it was')
   const beforeDiscard = await listLen()
   await T('todo-draft-discard').click()
   check(!!(await until(async () => (await T('todo-draft').count()) === 0, 5000)), '2b Discard drops the draft')

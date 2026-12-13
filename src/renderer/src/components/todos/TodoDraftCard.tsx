@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactElement } from 'react'
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { clampLabel } from '@shared/view/clampLabel'
 import { Card } from '../ui/Card'
 import { Button } from '../ui/Button'
@@ -45,15 +45,33 @@ export default function TodoDraftCard({
   onDiscard: () => void
 }): ReactElement {
   const [editing, setEditing] = useState<string | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  // After a row's editor closes (Save or Cancel), focus goes back to that row's Edit button.
+  const refocus = useRef<string | null>(null)
+  const againId = useId()
+  useEffect(() => {
+    const id = refocus.current
+    if (editing !== null || !id) return
+    refocus.current = null
+    listRef.current?.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-testid="todo-draft-edit"]`)?.focus()
+  }, [editing])
+  const closeEditor = (draftId: string): void => {
+    refocus.current = draftId
+    setEditing(null)
+  }
   const ticked = items.filter((r) => r.include).length
+  // The buttons stay focusable while busy (inert, not disabled), so focus never drops to the page.
   const foot = (
     <div className="ui-line">
-      <Button variant="primary" loading={busy === 'adding'} inert={ticked === 0 || !writable || busy !== null} onClick={onAdd} testId="todo-draft-add">
+      <Button variant="primary" inert={ticked === 0 || !writable || busy !== null || editing !== null} onClick={onAdd} testId="todo-draft-add">
         {addCountLabel(ticked)}
       </Button>
-      <Button inert={busy !== null} onClick={onDraftAgain} title="Asks the model again. It may cost money." testId="todo-draft-again">
+      <Button inert={busy !== null} onClick={onDraftAgain} ariaDescribedBy={againId} testId="todo-draft-again">
         Draft again
       </Button>
+      <span className="sr-only" id={againId}>
+        Asks the model again. It may cost money.
+      </span>
       <Button variant="ghost" inert={busy === 'adding'} onClick={onDiscard} testId="todo-draft-discard">
         Discard
       </Button>
@@ -72,7 +90,7 @@ export default function TodoDraftCard({
       footer={foot}
     >
       {error && (
-        <p className="field-error" role="alert" data-testid="todo-draft-error">
+        <p className="field-error" data-testid="todo-draft-error">
           {error}
         </p>
       )}
@@ -81,7 +99,7 @@ export default function TodoDraftCard({
           The assistant found nothing new to add. Try other words, or add it as one to-do.
         </p>
       ) : (
-        <ul className="ui-list todos-items" aria-label="Drafted to-dos" data-testid="todo-draft-list">
+        <ul className="ui-list todos-items" aria-label="Drafted to-dos" data-testid="todo-draft-list" ref={listRef}>
           {items.map((r, i) => (
             <li
               key={r.draftId}
@@ -96,10 +114,10 @@ export default function TodoDraftCard({
                   detail={r.detail}
                   onSave={async (edits) => {
                     onEdit(r.draftId, edits)
-                    setEditing(null)
+                    closeEditor(r.draftId)
                     return null
                   }}
-                  onCancel={() => setEditing(null)}
+                  onCancel={() => closeEditor(r.draftId)}
                 />
               ) : (
                 <>

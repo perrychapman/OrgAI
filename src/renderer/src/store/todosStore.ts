@@ -64,6 +64,8 @@ interface TodosStore {
   cancelDraft(scope: TodoScope): void
   discardDraft(scope: TodoScope): void
   clearDraftError(scope: TodoScope): void
+  /** Shows a refusal the renderer decided before any call (nothing was spent). */
+  setDraftError(scope: TodoScope, message: string): void
   updateDraftRow(scope: TodoScope, draftId: string, patch: Partial<Omit<TodoDraftRow, 'draftId'>>): void
   /** Removes rows (added to the list); the draft goes when its last row does. */
   dropDraftRows(scope: TodoScope, draftIds: readonly string[]): void
@@ -83,8 +85,9 @@ export function newDraftRequestId(): string {
 /** The draft rows of a result: every item ticked. */
 export function draftRowsOf(result: TodoBreakDownResult): TodoDraftRow[] {
   const items = Array.isArray(result?.items) ? result.items : []
+  const seen = new Set<string>()
   return items
-    .filter((i) => i && typeof i.draftId === 'string' && typeof i.title === 'string')
+    .filter((i) => i && typeof i.draftId === 'string' && typeof i.title === 'string' && !seen.has(i.draftId) && !!seen.add(i.draftId))
     .map((i) => ({ draftId: i.draftId, title: i.title, ...(typeof i.why === 'string' && i.why ? { why: i.why } : {}), include: true }))
 }
 
@@ -208,6 +211,10 @@ export const useTodosStore = create<TodosStore>((set, get) => ({
   clearDraftError(scope) {
     const key = todoScopeKey(scope)
     set((s) => ({ draftErrorByScope: without(s.draftErrorByScope, key) }))
+  },
+  setDraftError(scope, message) {
+    const key = todoScopeKey(scope)
+    set((s) => ({ draftErrorByScope: { ...s.draftErrorByScope, [key]: message } }))
   },
   updateDraftRow(scope, draftId, patch) {
     const key = todoScopeKey(scope)
