@@ -3,7 +3,7 @@ import { launch, size, shot, theme, sleep, setScript, plain, three, OUT } from '
 const { app, page } = await launch()
 const log = (...a) => console.log(...a)
 const measure = (tag) => page.evaluate((tag) => {
-  const sels = { topbar: '.project-topbar', strip: '[data-testid=run-strip]', toolbar: '.frame-toolbar', stage: '.frame-stage', tray: '.frame-tray', composer: '.composer', side: '.side-panel', sidebar: '.sidebar', sbfoot: '.sidebar-footer', brand: '.sidebar-brand, .brand, .sidebar > :first-child', main: '.main, main' }
+  const sels = { topbar: 'main .ui-top', strip: '[data-testid=run-strip]', toolbar: '.frame-toolbar', stage: '.frame-stage', tray: '.frame-tray', composer: '.composer', side: '.side-panel', sidebar: '.sidebar', sbfoot: '.sidebar-footer', brand: '.sidebar-brand, .brand, .sidebar > :first-child', main: '.main, main' }
   const out = { tag, vw: innerWidth, vh: innerHeight }
   for (const [k, s] of Object.entries(sels)) { const e = document.querySelector(s); if (e) { const r = e.getBoundingClientRect(); out[k] = [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)].join(',') } }
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 }

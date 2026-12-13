@@ -168,7 +168,7 @@ try {
   check(await waitForClient('Acme Corporation'), 'editing the client saves it')
   check(clean(await page.locator('[data-testid=project-client]').first().innerText()) === 'Acme Corporation', 'the topbar follows the edited client')
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, AUDIT)
   await openSettingsPane('Basics')
   check((await page.locator('[data-testid=project-client-input]').inputValue()) === 'Acme Corporation', 'the edited client survives a reload')
@@ -238,14 +238,15 @@ try {
 
   // ---- Sidebar grouping, wide ----
   await gotoProjects(page)
-  const groups = page.locator('.sidebar [data-testid=nav-client-group]')
+  const groups = page.locator('#sidebar [data-testid=nav-client-group]')
   check((await groups.count()) === 2, 'sidebar: two client headers for two clients (case-insensitive merge)', String(await groups.count()))
-  const acme = page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]')
-  check(clean(await acme.innerText()).startsWith('Acme Corp (2)'), 'the header reads "<Client> (N)"', clean(await acme.innerText().catch(() => '')))
+  const acme = page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]')
+  // The header shows the first-seen spelling in the saved order (the sidebar order is stable now), so compare without case.
+  check(clean(await acme.innerText()).toLowerCase().startsWith('acme corp (2)'), 'the header reads "<Client> (N)"', clean(await acme.innerText().catch(() => '')))
   check((await acme.getAttribute('aria-expanded')) === 'true', 'headers start expanded')
-  check(clean(await page.locator('.sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code', 'code projects sit under a quiet "Code" label')
-  const auditRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`)
-  const taxRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${TAX}"]`)
+  check(clean(await page.locator('#sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code projects', 'code projects sit under the "Code projects" group label')
+  const auditRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`)
+  const taxRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${TAX}"]`)
   check((await auditRow.isVisible()) && (await taxRow.isVisible()), 'rows under an expanded header are visible')
   await shot('sidebar-grouped-dark')
   await acme.click()
@@ -257,17 +258,17 @@ try {
   const stored = await page.evaluate(() => localStorage.getItem('orgai.sidebarClientGroups'))
   check(!!stored && stored.includes('acme corp'), 'collapse state is stored in orgai.sidebarClientGroups', String(stored))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
-  check((await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').getAttribute('aria-expanded')) === 'false', 'collapse state survives a reload')
-  await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').focus()
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
+  check((await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').getAttribute('aria-expanded')) === 'false', 'collapse state survives a reload')
+  await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').focus()
   await page.keyboard.press('Enter')
   await auditRow.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
-  check((await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').getAttribute('aria-expanded')) === 'true' && (await auditRow.isVisible()), 'Enter on a focused header expands it again')
+  check((await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').getAttribute('aria-expanded')) === 'true' && (await auditRow.isVisible()), 'Enter on a focused header expands it again')
 
   // Engagement rows carry a kind mark; code rows do not.
   check((await auditRow.getAttribute('data-kind')) === 'engagement' && (await auditRow.locator('[data-testid=nav-kind-mark]').count()) === 1, 'sidebar: an engagement row has data-kind=engagement and a kind mark')
   check(clean(await auditRow.locator('[data-testid=nav-kind-mark] [role=img]').getAttribute('aria-label')) === 'Engagement', 'sidebar: the kind mark is labelled "Engagement"')
-  const codeRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${CODE}"]`)
+  const codeRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${CODE}"]`)
   check((await codeRow.getAttribute('data-kind')) === null && (await codeRow.locator('[data-testid=nav-kind-mark]').count()) === 0, 'sidebar: a code row has no kind mark')
 
   // One client plus a code project still shows headers (the engagements are told apart from code).
@@ -278,13 +279,13 @@ try {
   await page.locator('[data-testid=project-client-input]').press('Tab')
   await waitForClient('Acme Corp', BIRCH)
   await sleep(300)
-  check((await page.locator('.sidebar [data-testid=nav-client-group]').count()) === 1 && clean(await page.locator('.sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code', 'sidebar: one client plus a code project shows a client header and the Code label')
+  check((await page.locator('#sidebar [data-testid=nav-client-group]').count()) === 0 && clean(await page.locator('#sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code projects' && (await page.locator('#sidebar nav[aria-label=Engagements] [data-testid=nav-project]').count()) >= 2, 'sidebar: one client plus a code project shows no client header (the Engagements group is flat) and the Code projects label')
   await shot('sidebar-one-client-dark')
   await page.locator('[data-testid=project-client-input]').fill(taxClient)
   await page.locator('[data-testid=project-client-input]').press('Tab')
   await waitForClient(taxClient, BIRCH)
   await sleep(300)
-  check((await page.locator('.sidebar [data-testid=nav-client-group]').count()) === 2, 'sidebar: the second client is back, two headers again')
+  check((await page.locator('#sidebar [data-testid=nav-client-group]').count()) === 2, 'sidebar: the second client is back, two headers again')
 
   // ---- Dashboard tile ----
   await gotoProjects(page)
@@ -358,18 +359,18 @@ try {
       await setTheme(theme)
       await gotoProjects(page)
       const rail = w < 1180
-      const headerCount = await page.locator('.sidebar [data-testid=nav-client-group]').count()
-      const dividers = await page.locator('.sidebar hr.nav-client-divider').count()
+      const headerCount = await page.locator('#sidebar [data-testid=nav-client-group]').count()
+      const dividers = await page.locator('#sidebar hr.ui-nav-divider').count()
       check(rail ? headerCount === 0 && dividers >= 1 : headerCount === 2 && dividers === 0, `${tag}: sidebar ${rail ? 'rail has dividers and no headers' : 'shows client headers'}`, `headers ${headerCount}, dividers ${dividers}`)
-      const marks = await page.locator('.sidebar [data-testid=nav-project][data-kind=engagement]').count()
-      const codeMarks = await page.locator(`.sidebar [data-testid=nav-project][data-name="${CODE}"][data-kind]`).count()
+      const marks = await page.locator('#sidebar [data-testid=nav-project][data-kind=engagement]').count()
+      const codeMarks = await page.locator(`#sidebar [data-testid=nav-project][data-name="${CODE}"][data-kind]`).count()
       check(marks >= 3 && codeMarks === 0, `${tag}: engagement rows are marked in the ${rail ? 'rail' : 'list'}, the code row is not`, `${marks} marked, ${codeMarks} code marked`)
       if (rail) {
-        const t = (await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('title')) ?? ''
-        const lbl = (await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('aria-label')) ?? ''
+        const t = (await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('title')) ?? ''
+        const lbl = (await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('aria-label')) ?? ''
         check(t.startsWith(`${AUDIT} · Engagement`) && /engagement$/.test(lbl), `${tag}: the rail tooltip and name say Engagement`, `${t} | ${lbl}`)
       } else {
-        check((await page.locator('.sidebar [data-testid=nav-kind-mark]').first().isVisible()), `${tag}: the kind mark is visible`)
+        check((await page.locator('#sidebar [data-testid=nav-kind-mark]').first().isVisible()), `${tag}: the kind mark is visible`)
       }
       const tileBox = await page.evaluate((n) => {
         const t = document.querySelector(`[data-testid=project-tile][data-name="${n}"]`)
@@ -404,11 +405,11 @@ try {
       await form.waitFor({ state: 'hidden' }).catch(() => {})
 
       if (!rail) await openProject(page, AUDIT)
-      else await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).first().click()
+      else await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).first().click()
       await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 10_000 })
       const topbar = await page.evaluate(() => {
         const c = document.querySelector('[data-testid=project-client]')
-        const bar = document.querySelector('.project-topbar')
+        const bar = document.querySelector('main .ui-top')
         if (!c || !bar) return null
         const cr = c.getBoundingClientRect()
         const br = bar.getBoundingClientRect()
@@ -426,18 +427,18 @@ try {
   // ---- The sidebar name opens Home, a run row opens that run (an engagement and a code project, a live run present). ----
   await setSize(1600, 1000)
   await setTheme('dark')
-  const nameRow = (n) => page.locator(`.sidebar [data-testid=nav-project][data-name="${n}"]`).first()
+  const nameRow = (n) => page.locator(`#sidebar [data-testid=nav-project][data-name="${n}"]`).first()
   const navTab = (id) => page.locator(`[data-testid=tab-${id}]`).first().getAttribute('aria-selected')
   const auditPid = (await findProject(page, AUDIT)).id
   await page.evaluate((id) => window.orgai.runs.start({ projectId: id, prompt: 'Sidebar navigation probe' }), auditPid)
-  await page.locator(`.sidebar [data-testid=nav-run]`).first().waitFor({ state: 'attached', timeout: t(15_000) })
+  await page.locator(`#sidebar [data-testid=nav-run]`).first().waitFor({ state: 'attached', timeout: t(15_000) })
   await nameRow(CODE).click()
   check(await until(async () => (await page.locator('[data-testid=project-home]').count()) === 1, 10_000), 'sidebar: the code project name opens its Home')
   await nameRow(AUDIT).click()
   check(await until(async () => (await page.locator('[data-testid=engagement-home]').count()) === 1 && (await navTab('home')) === 'true', 10_000), 'sidebar: the engagement name opens its Home although a run is live')
   await sleep(500)
   check((await page.locator('[data-testid=engagement-home]').count()) === 1, 'sidebar: Home stays shown once the project has settled')
-  await page.locator('.sidebar [data-testid=nav-run]').first().click()
+  await page.locator('#sidebar [data-testid=nav-run]').first().click()
   check(await until(async () => (await page.locator('[data-testid=engagement-home]').count()) === 0 && (await navTab('live')) === 'true', 10_000), 'sidebar: a run row opens that run, not Home')
   await nameRow(AUDIT).focus()
   await page.keyboard.press('Enter')

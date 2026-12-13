@@ -170,7 +170,7 @@ try {
         const el = document.querySelector('[data-testid=topbar-folder-trust]')
         const b = el?.getBoundingClientRect()
         const top = b ? document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) : null
-        const bar = document.querySelector('.project-topbar')
+        const bar = document.querySelector('main .ui-top')
         return { inView: !!b && b.left >= 0 && b.right <= window.innerWidth && b.top >= 0 && b.bottom <= window.innerHeight, topmost: !!el && !!top && el.contains(top), barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 0 }
       })
       check(r.inView && r.topmost && r.barOverflow <= 0, `${tag} ${tab}: topbar pointer is in view, topmost, and the bar does not overflow`, JSON.stringify(r))

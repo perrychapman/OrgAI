@@ -75,10 +75,10 @@ try {
   // lands while the window is still resizing can hit the rail's Expand button (which persists an explicit choice), so
   // wait for the full sidebar first.
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
-  const toggle = page.locator('.sidebar button.nav-chevron').first()
+  const toggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await sleep(200)
-  check((await page.locator('.sidebar .nav-runs .nav-run').count()) === 2, 'sidebar project row lists its two open runs')
+  check((await page.locator('#sidebar .ui-subs [data-testid=nav-run]').count()) === 2, 'sidebar project row lists its two open runs')
   await shot('two-runs')
 
   // Hash deep link: a second window scoped to R1.
@@ -456,7 +456,7 @@ try {
       stage: Math.round(document.querySelector('.frame-stage')?.getBoundingClientRect().width ?? 0),
       gap: Math.round((document.querySelector('.side-panel')?.getBoundingClientRect().left ?? 0) - (document.querySelector('.run-body .react-flow')?.getBoundingClientRect().right ?? 0)),
       composerInPanel: (() => { const c = document.querySelector('.run-body > .live-composer-region')?.getBoundingClientRect(); const p = document.querySelector('.side-panel')?.getBoundingClientRect(); return !!c && !!p && c.left >= p.left - 1 && c.top >= p.bottom - 1 })(),
-      sidebar: Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0)
+      sidebar: Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0)
     }))
     check((await page.locator('[data-testid=sidebar-resize]').count()) === 0 && (await geo()).sidebar <= 60, 'no sidebar resize handle while the sidebar is a rail (1024)', JSON.stringify({ explicitSidebarChoice: await page.evaluate(() => localStorage.getItem('orgai.sidebar')), ...(await geo()), ...(await envDiag()) }))
     const g0 = await geo()
@@ -683,10 +683,10 @@ try {
   check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the metadata line shows facts (row plus its "more" menu), not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${moreName} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
   check((await page.locator('[data-testid=run-meta-status]').isVisible()) && (/^\d+ more details? about this run$/.test(moreName) || !moreName), 'the row keeps the status visible and names how many facts the "more" menu holds', moreName)
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
-  const sbToggle = page.locator('.sidebar button.nav-chevron').first()
+  const sbToggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await sbToggle.getAttribute('aria-expanded')) !== 'true') await sbToggle.click()
   await sleep(200)
-  const sbRow = (await page.locator('.sidebar .nav-runs .nav-run-title').allInnerTexts()).map((t) => t.trim())
+  const sbRow = (await page.locator('#sidebar .ui-subs .ui-sub-title').allInnerTexts()).map((t) => t.trim())
   check(sbRow.includes(TITLE), 'the sidebar row shows the title', sbRow.join(' | '))
   await shot('run-title')
 
@@ -924,7 +924,7 @@ try {
   check((await findProject(page, NAME)).runMessaging === false, 'switch saved runMessaging=false')
   log('sidebar choice writes this run:', JSON.stringify(await page.evaluate(() => window.__sidebarSets)))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
   await openProject(page, NAME)
   await tabsBar().getByRole('tab', { name: 'Settings', exact: true }).click()
   await page.getByRole('tab', { name: 'Runs', exact: true }).click()
@@ -1224,7 +1224,7 @@ try {
   const totalBeforeQuit = await settledTotal()
   check(tabsBeforeQuit.length > 0, 'open tabs are remembered before quitting', JSON.stringify(tabsBeforeQuit))
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'runs-relaunch' }))
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
   await openProject(page, NAME)
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
   const cut = page.locator('.run-tablist [role="tab"]', { hasText: 'Cut by quitting' }).first()

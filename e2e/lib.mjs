@@ -440,7 +440,8 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
     if (m.type() === 'error') log('console.error:', m.text().slice(0, 200))
   })
   page.on('pageerror', (e) => log('pageerror:', e.message.slice(0, 200)))
-  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+  // The sidebar (F6: aside#sidebar.ui-side) is the shell's first paint.
+  await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   await ensureDefaultViewport(app, page)
   // E2E_CPU_THROTTLE=4 slows the renderer four times (CDP Emulation.setCPUThrottlingRate), to reproduce on a fast machine the
   // races a slow CI runner shows. Opt-in; nothing changes without it.
@@ -461,7 +462,7 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
   if (cleared.length) {
     log('cleared stale UI preferences from a shared data dir:', cleared.join(', '))
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   }
   // First launch opens on the three setup steps (FirstLaunch, ui-overhaul Welcome). Scripts start past them, on the
   // start choice and its New project form, unless they ask for the steps with `welcome: true`.
@@ -472,7 +473,7 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
     })
     if (onSetup) {
       await page.reload()
-      await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+      await page.waitForSelector('#sidebar', { timeout: t(60_000) })
     }
   }
   // A relaunch on existing data may open on the dashboard or a run.
@@ -504,8 +505,8 @@ export async function gotoProjects(page) {
   // The Home row (data-testid nav-home, also in the rail) first; older trees fall back to the Dashboard / Projects row.
   await page
     .locator('[data-testid=nav-home]')
-    .or(page.locator('.sidebar .nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
-    .or(page.locator('.sidebar [aria-label="Dashboard"], .sidebar [aria-label="All projects"]'))
+    .or(page.locator('#sidebar .ui-nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
+    .or(page.locator('#sidebar [aria-label="Dashboard"], #sidebar [aria-label="All projects"]'))
     .first()
     .click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: t(10_000) })
@@ -756,7 +757,7 @@ export async function findProject(page, name) {
 
 /** Open a project from the sidebar and land on its Live tab. The name row itself opens the project's Home. */
 export async function openProject(page, name) {
-  await page.locator(`.sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first().click()
+  await page.locator(`#sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first().click()
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: t(10_000) })
   await page.locator('[data-testid=tab-live]').click()
 }

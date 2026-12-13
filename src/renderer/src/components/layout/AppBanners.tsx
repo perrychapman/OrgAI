@@ -9,7 +9,6 @@ import { openUpdates } from '../../lib/menuActions'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../../lib/settingsTarget'
 import { Banner, BannerPresence } from '../ui/Banner'
 import { Button } from '../ui/Button'
-import '../../styles/banners.css'
 
 /** Whether the network looks reachable, following the browser's online and offline events. `recheck` reads it again. */
 export function useOnline(): { online: boolean; recheck: () => boolean } {
@@ -107,7 +106,7 @@ export default function AppBanners(): ReactElement | null {
     else signInAnnouncedFor = null
   }, [needSignIn])
 
-  // Always mounted so a leaving banner can finish its exit; the empty wrapper takes no space (banners.css).
+  // Always mounted so a leaving banner can finish its exit; the empty wrapper takes no space (shell.css).
   return (
     <div className="app-banners" data-testid="app-banners">
       <BannerPresence show={!online}>
