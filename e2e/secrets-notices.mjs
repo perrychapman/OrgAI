@@ -42,7 +42,7 @@ const relaunchApp = async () => {
 const focusInfo = () =>
   page.evaluate(() => {
     const a = document.activeElement
-    return { tag: a?.tagName ?? '', testid: a?.getAttribute('data-testid') ?? '', h1: !!a?.matches?.('main .topbar h1'), body: a === document.body }
+    return { tag: a?.tagName ?? '', testid: a?.getAttribute('data-testid') ?? '', h1: !!a?.matches?.('.ui-top h1'), body: a === document.body }
   })
 const saveSecrets = async () => {
   await page.evaluate(async () => {

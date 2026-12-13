@@ -627,6 +627,10 @@
   max-height: 50%;
   min-height: 160px;
 }
+/* While the approval card is open the chart gives up height so the change list keeps room to be read (1024x640). */
+.team-col:has(> .team-files-card) > .team-canvas {
+  min-height: 180px;
+}
 .team-files-assistant-link {
   margin-left: auto;
 }
