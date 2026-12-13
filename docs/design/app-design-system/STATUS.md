@@ -68,5 +68,5 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | Stream | Needs | State | Issue | Landed at | Note |
 | --- | --- | --- | --- | --- | --- |
 | C1 Sweep | every page stream | landed | #102 | `954aec9f` | CI run on `21454503` green (2026-12-13). 84 stylesheets and 33,840 lines (from 100 and 41,801). What remains and who still uses it: [impl/C1.md](impl/C1.md) |
-| C2 Whole-app check | C1 | not started | #103 | | |
+| C2 Whole-app check | C1 | in progress | #103 | `69a62070` | Full `e2e:free` chain by manual dispatch, three runs: the third (run 49156371813) is green on windows-latest; on macos-15 one check failed (`run-start` "who-limit runs to the end", a click on Start that timed out; it passed there in the run before), re-run started. Five racy checks were fixed in `69a62070`. No single visual pass against the boards was done: each stream and four walks looked at their own pages |
 | C3 Records | C2 | in progress | #104 | `1a58e584` | Documents updated and on dev ([impl/C3.md](impl/C3.md) has the open list). Still to do: the team skill updates (proposed to the owner), README screenshots, the CLAUDE.md line on the canvas drawer status after the owner changes |
