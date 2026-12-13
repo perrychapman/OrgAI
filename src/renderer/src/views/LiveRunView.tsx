@@ -865,7 +865,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const liveRow = (modelOnly: boolean): ReactElement => (
     <RunSettingsRow surface="live">
       <LiveModelSwitch key={runId} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
-      {!modelOnly && <LiveEffortControl key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
+      {!modelOnly && sendMode !== 'new' && <LiveEffortControl key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {!modelOnly && sendMode !== 'new' && <LivePermissionMode key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {!modelOnly && liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
     </RunSettingsRow>

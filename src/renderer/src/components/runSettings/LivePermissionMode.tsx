@@ -133,7 +133,7 @@ export function LivePermissionMode({ run, project, onRunChanged }: { run: RunSum
     setNote(null)
     setAnnouncement('')
     try {
-      // A thrown refusal propagates to PermissionModeControl, which shows it and keeps the popover open.
+      // A thrown refusal propagates to PermissionModeControl, which shows it in its note (the menu has already closed).
       // PermissionModeControl already confirmed a widening against `inForce` before calling this.
       record(target, await window.orgai.runs.setPermissionMode({ runId: run.id, mode: target }), false, inForce)
     } finally {

@@ -1,5 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
-import { primaryButton } from './composerForm'
+import { STRAY_CLICK_MS, isStrayPrimaryClick, primaryButton } from './composerForm'
+
+describe('isStrayPrimaryClick (review M1: a double click on a menu option never presses Send)', () => {
+  it('drops the second click of a double click right after a menu closed', () => {
+    expect(isStrayPrimaryClick(2, 30, 'send')).toBe(true)
+    expect(isStrayPrimaryClick(3, STRAY_CLICK_MS - 1, 'send')).toBe(true)
+  })
+  it('keeps a single click, and a double click long after any menu closed', () => {
+    expect(isStrayPrimaryClick(1, 10, 'send')).toBe(false)
+    expect(isStrayPrimaryClick(2, STRAY_CLICK_MS, 'send')).toBe(false)
+    expect(isStrayPrimaryClick(2, Infinity, 'send')).toBe(false)
+  })
+  it('a second click never presses Stop (it replaced Send under the pointer)', () => {
+    expect(isStrayPrimaryClick(2, Infinity, 'stop')).toBe(true)
+    expect(isStrayPrimaryClick(1, 0, 'stop')).toBe(false)
+  })
+})
 
 describe('primaryButton', () => {
   it('sends by default and follows canSend', () => {

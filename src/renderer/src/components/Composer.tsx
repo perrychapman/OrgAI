@@ -11,7 +11,7 @@ import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
-import { primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
+import { isStrayPrimaryClick, primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
 import '../styles/message-box.css'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
@@ -164,6 +164,15 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
       window.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', clear)
     }
+  }, [])
+  // When a popover (a selector menu) last closed: the second click of a double click on a menu option must not press Send.
+  const menuClosedAt = useRef(-Infinity)
+  useEffect(() => {
+    const onToggle = (e: Event): void => {
+      if ((e as ToggleEvent).newState === 'closed') menuClosedAt.current = performance.now()
+    }
+    document.addEventListener('toggle', onToggle, true)
+    return () => document.removeEventListener('toggle', onToggle, true)
   }, [])
   // Button takes no aria-describedby; point the Send button at the reason it is disabled.
   useEffect(() => {
@@ -328,7 +337,16 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
           {settings && <div className="composer-foot-settings">{settings}</div>}
           {!(side && sendInSide) && (
-            <span ref={sendRef} className="composer-send">
+            <span
+              ref={sendRef}
+              className="composer-send"
+              onClickCapture={(e) => {
+                if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, primary.action)) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }
+              }}
+            >
               <Button
                 variant={primary.variant}
                 size={form === 'compact' ? 'sm' : undefined}

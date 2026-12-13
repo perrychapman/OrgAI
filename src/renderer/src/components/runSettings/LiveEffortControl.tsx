@@ -73,6 +73,10 @@ function LiveEffortSelector({ run, project, onRunChanged }: { run: RunSummary; p
     // A saved level is a word about an ended session: once the run continues it is no longer "next".
     if (!effortSessionEnded(run.status)) setSaved(null)
   }, [run.status])
+  // Review L2: a late success (a run.effort event after "did not answer in time") makes a refusal for that level stale.
+  useEffect(() => {
+    setNote((current) => (current && run.rootEffort === current.effort ? null : current))
+  }, [run.rootEffort])
 
   const shown = liveEffortShown(run, project, saved)
   const focusTrigger = (): void => {

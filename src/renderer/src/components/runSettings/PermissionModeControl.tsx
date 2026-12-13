@@ -29,8 +29,8 @@ export const PERMISSION_FOOT_CHANGED = 'Changed for this run only.'
 /**
  * The permissions selector and its menu, shared by the New run page (a draft) and the live composer (the run's mode).
  *
- * - The trigger shows the mode's full title (permissionTitle: "Ask before risky actions"), with a shield icon; in the narrow
- *   dock it shows the one word (permissionValueText). The full title, the exact mode name and the help line are in the
+ * - The trigger shows the label and the mode's full title (permissionTitle: "Ask before risky actions"); in the narrow
+ *   dock it is compact: a shield icon and the one word (permissionValueText). The full title, the exact mode name and the help line are in the
  *   trigger's title and accessible name and in each option.
  * - The menu is the shared Selector listbox: arrows, Home and End move focus only (a widening is never opened by passing
  *   over it), Enter or Space on an option applies it and closes the menu; there is no staged choice and no apply button.
@@ -38,8 +38,8 @@ export const PERMISSION_FOOT_CHANGED = 'Changed for this run only.'
  * - A mode that asks less than `baseline` (isWideningMode) is confirmed first, naming what stops asking (danger for
  *   Bypass), exactly once however the choice is made (click, Enter, Space, key repeat, double click: `inflight`).
  *   Cancel keeps the old value and returns focus to the trigger. A narrower mode applies at once.
- * - A permissive current mode shows a tone (warning; danger for Bypass), always with an icon and the name (never colour
- *   alone). An untouched default keeps its tone but shows no "Changed" word; only a picked change does.
+ * - A permissive current mode shows a tone (warning; danger for Bypass), always with the mode's words (never colour
+ *   alone) and, in the compact dock trigger and in the menu, a warning shield. An untouched default keeps its tone but shows no "Changed" word; only a picked change does.
  * - `onChoose` may be async (the live run's runs:setPermissionMode). A refusal or failure stays visible beside the
  *   selector (always in the NoteSlot below it, on the live bar on its notes line). The menu has already closed when the
  *   choice is made, so the note is the only place the error shows.

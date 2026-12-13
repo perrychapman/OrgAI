@@ -388,8 +388,9 @@ try {
     await until(async () => (await thumbsNow()) === 2, 5000)
     check((await thumbsNow()) === 2, 'P an image pasted with focus on a setting button joins the draft')
     // Focus in another text field (the spending limit): that field keeps the paste, nothing joins the draft.
-    const limitField = page.locator(`${START_ROW} input`).first()
-    check((await page.locator(`${START_ROW} input`).count()) >= 1, 'P the settings row has a text field (the spending limit)')
+    // F7: the spending limit stays a field below the box (its own tile) until P11 makes it a selector.
+    const limitField = page.locator(`input${T('new-run-limit')}`).first()
+    check((await limitField.count()) === 1, 'P the page has another text field (the spending limit)')
     if (await limitField.count()) {
       await limitField.focus()
       const cancelled = await paste(null, true, '5')
