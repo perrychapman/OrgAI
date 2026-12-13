@@ -197,6 +197,8 @@ try {
   await page.mouse.up()
   await gotoProjects(page)
   await page.locator('[data-testid=nav-new-project]').click()
+  // The menu body mounts when the popover opens: wait for it rather than reading the count in the same tick.
+  await page.locator('[data-testid=nav-new-project-code]').waitFor({ state: 'visible', timeout: t(5_000) }).catch(() => {})
   check((await page.locator('[data-testid=nav-new-project-code]').count()) === 1 && (await page.locator('[data-testid=nav-new-project-engagement]').count()) === 1, 'the rail + opens a small menu with New code project and New engagement')
   await page.keyboard.press('Escape')
   await shot('rail-light')

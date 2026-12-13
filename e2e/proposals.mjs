@@ -583,8 +583,9 @@ try {
   await ta.waitFor({ timeout: t(10_000) })
   await ta.fill('Staff up [mock:org-change]')
   // Scenario 4's org change session left setup unfinished, so the page offers "Start without setup" (not the primary Send).
-  // New run (app redesign P11): the one Start button sits on the line under the box.
-  await page.locator('[data-testid=new-run-start]').click()
+  // Setup is unfinished here, so New run shows the box alone and its one button reads "Start without setup" (the line with
+  // new-run-start only exists once setup is done). Selected by its name, which is what the user sees.
+  await page.getByRole('button', { name: 'Start without setup', exact: true }).click()
   const rosterCard = page.locator('.decision-card.kind-proposal')
   await rosterCard.waitFor({ timeout: t(30_000) })
   // The tester folds into a "done" group 6 s after it ended and the node is read after it finished: turn the fold off, so the
