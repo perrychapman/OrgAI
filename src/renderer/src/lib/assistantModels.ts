@@ -6,12 +6,13 @@ import { mixedFamilies, withFamily } from './modelFamily'
 import { modelForTier, settingTier } from '@shared/defaults'
 import type { TierContext } from '@shared/defaults'
 import { friendlyModelName } from '@shared/modelNames'
+import { PLAIN_TIER_WORD } from './tierWords'
 import { useAppStore } from '../store/useAppStore'
 
-/** Display name of a model setting: "Deep tier" for a tier (or a legacy alias), the catalog label for a model id, else the id. */
+/** Display name of a model setting: "Advanced" for a tier (or a legacy alias), the catalog label for a model id, else the id. */
 export function modelDisplayName(value: string, catalog?: readonly ProviderModel[]): string {
   const tier = settingTier(value)
-  if (tier) return `${MODEL_TIER_OPTIONS.find((o) => o.value === tier)?.label ?? tier} tier`
+  if (tier) return PLAIN_TIER_WORD[tier]
   return modelLabel(value, catalog)
 }
 
@@ -60,13 +61,13 @@ export function modelSources(
 
 /**
  * Options for an app-wide model setting: the four tiers first, each labelled with the model it resolves to on
- * `resolveOn` (the effective default connection) when given ("Everyday tier (sonnet)"), then one "Exact model" group of
+ * `resolveOn` (the effective default connection) when given ("Standard (sonnet)"), then one "Exact model" group of
  * concrete ids (the connection's name is added only when several connections offer models). A saved value that is none
  * of these stays selectable as written. 'inherit' is offered only when allowed.
  */
 export function modelSettingGroups(value: string, sources: readonly ModelSource[], allowInherit: boolean, resolveOn?: ModelSource): ModelSettingGroup[] {
   const tierLabel = (tier: (typeof MODEL_TIER_OPTIONS)[number]): string => {
-    const base = `${tier.label} tier`
+    const base = PLAIN_TIER_WORD[tier.value]
     const hit = resolveOn ? modelForTier(tier.value, { connection: resolveOn.id, tierModels: resolveOn.tierModels, catalog: resolveOn.catalog }) : undefined
     return hit?.model ? `${base} (${modelLabel(hit.model, resolveOn?.catalog)})` : base
   }
@@ -94,13 +95,13 @@ export function modelSettingGroups(value: string, sources: readonly ModelSource[
 
 /**
  * The row description for a model setting. A tier: what it resolves to on each usable connection
- * ("Deep → Anthropic: opus · OpenAI: gpt-5.1"). A concrete model: the connections that offer it.
+ * ("Advanced → Anthropic: opus · OpenAI: gpt-5.1"). A concrete model: the connections that offer it.
  */
 export function modelSettingDescription(value: string, sources: readonly ModelSource[]): string | undefined {
   const tier = settingTier(value)
   if (tier) {
-    const name = MODEL_TIER_OPTIONS.find((o) => o.value === tier)?.label ?? tier
-    if (!sources.length) return `${name} tier, resolved per project.`
+    const name = PLAIN_TIER_WORD[tier]
+    if (!sources.length) return `${name}, resolved per project.`
     const parts = sources.map((s) => {
       const hit = modelForTier(tier, { connection: s.id, tierModels: s.tierModels, catalog: s.catalog })
       return `${s.name}: ${hit?.model ? modelLabel(hit.model, s.catalog) : 'not mapped'}`
@@ -151,7 +152,7 @@ export function useAssistantModelName(key: AssistantKey): string {
 }
 
 /**
- * "Everyday tier (sonnet)": an assistant's model setting with the model it resolves to on `on` (the effective default
+ * "Standard (sonnet)": an assistant's model setting with the model it resolves to on `on` (the effective default
  * connection, which Chat and the MCP and Skill assistants run on). A concrete id keeps its catalog label. Pure.
  */
 export function assistantModelLabel(value: string, on?: Pick<ModelSource, 'id' | 'tierModels' | 'catalog'>): string {
@@ -163,7 +164,7 @@ export function assistantModelLabel(value: string, on?: Pick<ModelSource, 'id' |
   return hit?.model ? `${base} (${modelLabel(hit.model, on.catalog)})` : base
 }
 
-/** "Runs on Everyday tier (sonnet) via Anthropic" (no full stop): one wording for every assistant model line (N5). */
+/** "Runs on Standard (sonnet) via Anthropic" (no full stop): one wording for every assistant model line (N5). */
 export function runsOnText(label: string, connectionName?: string): string {
   return `Runs on ${label}${connectionName ? ` via ${connectionName}` : ''}`
 }

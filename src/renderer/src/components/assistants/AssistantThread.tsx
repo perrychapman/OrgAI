@@ -42,6 +42,7 @@ import { Status } from '../ui/Status'
 import { Icon } from '../ui/Icon'
 import SaveAsProjectDialog from './SaveAsProjectDialog'
 import { useSendKeyGuard } from './useSendKeyGuard'
+import { HELPER_MODE_LINE } from './AssistantStartBox'
 
 const HELPER_MODE_NOTE = 'The MCP and Skill assistants keep their own permission mode.'
 
@@ -513,6 +514,11 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
                   <StaticSetting label="Permissions" value="Set by the helper" title={HELPER_MODE_NOTE} testId="run-permission-static" note={HELPER_MODE_NOTE} icon={ShieldCheck} />
                 ))}
             </RunSettingsRow>
+            {!chat && !modelOnly && (
+              <p className="chat-hint" data-testid="helper-mode-note">
+                {HELPER_MODE_LINE}
+              </p>
+            )}
           </div>
         )}
       </div>

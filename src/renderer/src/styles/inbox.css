@@ -274,6 +274,10 @@
   }
   .inbox-layout > .inbox-dock:first-child {
     max-height: 320px;
+    /* The list keeps the height of its rows (up to the 320 px above) instead of being squeezed to one row by a tall message
+       below it: `clip`, unlike `hidden`, leaves the automatic minimum size in place, and the page scrolls instead. */
+    overflow: clip;
+    min-height: auto;
   }
   .inbox-read {
     min-height: 420px;

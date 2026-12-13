@@ -511,7 +511,7 @@ try {
   // The top nav group: Home, Inbox, Chat; Inbox navigates and Home returns. The sidebar rows keep their testids.
   await page.locator('[data-testid=nav-inbox]').click()
   await sleep(400)
-  check((await page.locator('[data-testid=nav-inbox]').getAttribute('aria-current')) === 'page' && (await page.title()) === 'Inbox · OrgAI', 'the Inbox row opens the Inbox and is the current page', await page.title())
+  check((await page.locator('[data-testid=nav-inbox]').getAttribute('aria-current')) === 'page' && (await page.title()) === 'Needs you · OrgAI', 'the Inbox row opens the Inbox and is the current page', await page.title())
   check((await page.locator('[data-testid=nav-home]').getAttribute('aria-current')) === null && (await page.locator('[data-testid=nav-project][data-name="' + NAME + '"][aria-current=page]').count()) === 0, 'on Inbox neither Home nor a project row is current')
   check((await page.locator('[data-testid=needs-you-row]').count()) === 0, 'no Needs-you bell while nothing waits')
   await page.locator('[data-testid=nav-home]').click()
@@ -552,7 +552,7 @@ try {
   await page.keyboard.press('ArrowUp')
   check((await activeOption()).id !== first.id, 'ArrowUp from the first option wraps to the last')
   const texts = await page.locator('[role=option]').allInnerTexts()
-  check(['Home', 'Inbox', 'Chat', 'Usage', 'Schedules', 'App settings', 'New project or engagement', 'New chat'].every((t) => texts.some((x) => x.includes(t))), 'the palette lists the app destinations and both create actions', texts.join(' | ').replace(/\s+/g, ' ').slice(0, 300))
+  check(['Home', 'Needs you', 'Chat', 'Usage', 'Schedules', 'App settings', 'New project or engagement', 'New chat'].every((t) => texts.some((x) => x.includes(t))), 'the palette lists the app destinations and both create actions', texts.join(' | ').replace(/\s+/g, ' ').slice(0, 300))
   check(texts.some((x) => x.includes(NAME)), 'the palette lists the project', texts.length + ' options')
   await shot('palette-open')
   await page.keyboard.type('usag')

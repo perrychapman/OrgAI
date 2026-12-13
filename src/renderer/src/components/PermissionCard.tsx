@@ -11,7 +11,7 @@ import { isHiddenCommand, permissionTitle, shellSegments } from '../lib/decision
 import { AUTO_DENIED_LABEL, AUTO_DENIED_ONCE, folderOfferCopy, folderOfferOf, noRuleLine, permissionLocation, permissionOffer, referenceEffect, referenceLocation, ruleChip, scopeCopy } from '../lib/permissionCopy'
 import { projectKindOf } from '@shared/defaults'
 import { useAnnounceOnce } from './layout/CanvasFrame'
-import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScopeCopy, SESSION_CHIPS_LABEL } from '../lib/chatPermissions'
+import { chatLocationLine, chatPlace, quickReadOnlyLine, scopeLimit, sessionScopeCopy } from '../lib/chatPermissions'
 import { PROJECT_SETTINGS_SECTIONS } from '../lib/settingsTarget'
 import { openProjectSettings } from '../lib/openProjectSettings'
 import { useAppStore } from '../store/useAppStore'
@@ -48,6 +48,22 @@ function showHidden(s: string): string {
     const cp = c.codePointAt(0) ?? 0
     return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`
   })
+}
+
+/**
+ * One scope sentence ("Allow for session: auto-accepts file edits until you end this session."). The words before the colon
+ * name the button the sentence belongs to, so they are drawn as that button's name; the text reads the same as before.
+ * Anything without such a lead passes through as plain text.
+ */
+function ScopeText({ text }: { text: string }): ReactElement {
+  const m = /^((?:Allow|Always allow)[^:]{0,60}:)(\s+[\s\S]*)$/.exec(text)
+  if (!m) return <>{text}</>
+  return (
+    <>
+      <span className="perm-scope-name">{m[1]}</span>
+      {m[2]}
+    </>
+  )
 }
 
 /**
@@ -177,6 +193,11 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   const offer = permissionOffer(request)
   const { referenceFolder, autoDenied } = offer
   const autoId = useId()
+  // Each scope sentence is the description of its own button (aria-describedby), so it is heard on that button, not only read above.
+  const onceId = useId()
+  const sessionId = useId()
+  const projectScopeId = useId()
+  const chipsId = useId()
   const limit = scopeLimit(request)
   const canScope = offer.canScope && limit !== 'once'
   const sessionOnly = canScope && limit === 'session'
@@ -249,13 +270,26 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
             {showFolderOffer ? (
               <>
                 {/* Honest about what the session answer grants: with a mode switch or rule beside the folder, the full sentence. */}
-                <li>{folderOffer?.extras && copy.session ? copy.session : 'Allow for this run: this folder, until the run ends. Nothing is saved.'}</li>
-                <li>{copy.once}</li>
+                <li>
+                  <ScopeText text={folderOffer?.extras && copy.session ? copy.session : 'Allow for this run: this folder, until the run ends. Nothing is saved.'} />
+                </li>
+                <li id={onceId}>
+                  <ScopeText text={copy.once} />
+                </li>
               </>
             ) : canScope && copy.session && !sessionGlance ? (
-              <li>{copy.session}</li>
+              <>
+                <li id={onceId}>
+                  <ScopeText text={copy.once} />
+                </li>
+                <li id={sessionId}>
+                  <ScopeText text={copy.session} />
+                </li>
+              </>
             ) : (
-              <li>{autoDenied ? AUTO_DENIED_ONCE : copy.once}</li>
+              <li id={onceId}>
+                <ScopeText text={autoDenied ? AUTO_DENIED_ONCE : copy.once} />
+              </li>
             )}
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
@@ -268,7 +302,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       }
       primary={
         // Allow once keeps the card's focus and primary look: Enter must never be a lasting, project-wide grant.
-        <Button variant="primary" size="sm" disabled={busy} testId={offerCopy ? 'perm-allow-once' : undefined} ariaDescribedBy={autoDenied ? autoId : undefined} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
+        <Button variant="primary" size="sm" disabled={busy} testId={offerCopy ? 'perm-allow-once' : undefined} ariaDescribedBy={autoDenied ? autoId : onceId} onClick={() => send({ behavior: 'allow', scope: 'once' })}>
           Allow once
         </Button>
       }
@@ -284,11 +318,11 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
           </>
         ) : canScope && !!copy.session ? (
           <>
-            <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
+            <Button size="sm" disabled={busy} ariaDescribedBy={sessionId} onClick={() => send({ behavior: 'allow', scope: 'session' })}>
               Allow for session
             </Button>
             {!sessionOnly && showProjectButton && (
-              <Button size="sm" disabled={busy} onClick={() => send({ behavior: 'allow', scope: 'project' })}>
+              <Button size="sm" disabled={busy} ariaDescribedBy={projectScopeId} onClick={() => send({ behavior: 'allow', scope: 'project' })}>
                 Always allow in this project
               </Button>
             )}
@@ -351,25 +385,31 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
         {/* Other suggestions beside the folder (a mode switch, a rule) are saved by the same answer: their sentence stays. */}
         {showEffect && (!showFolderOffer || folderOffer?.extras) && (
           <div className="perm-effect">
-            <p className="perm-effect-text" data-testid={sessionGlance ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
-              {effectText}
+            <p className="perm-effect-text" id={sessionGlance ? sessionId : projectScopeId} data-testid={sessionGlance ? 'perm-scope-session' : 'perm-scope-project'} title={effectText}>
+              <ScopeText text={effectText as string} />
             </p>
             {chips.length > 0 && (
-              <ul className="perm-rules" aria-label={sessionGlance ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
-                {chips.map((c) => (
-                  <li
-                    key={c.text}
-                    className="perm-rule"
-                    data-testid="perm-rule-chip"
-                    data-whole-tool={c.wholeTool ? 'true' : undefined}
-                    data-broad={c.broad ? 'true' : undefined}
-                    title={c.wholeTool ? `Approves every ${c.text} call, whatever its input` : c.broad ? 'Approves every tool of this server, including tools it adds later' : undefined}
-                  >
-                    <code>{c.text}</code>
-                    {c.wholeTool && <span className="perm-rule-whole">whole tool</span>}
-                  </li>
-                ))}
-              </ul>
+              // The rule is its own labelled line under the sentence, never beside it: "session" and "project" in one line read as one promise.
+              <div className="perm-rules-row">
+                <span className="perm-rules-label" id={chipsId}>
+                  {sessionGlance ? 'Rule used for this session' : 'Rule Always allow would save'}
+                </span>
+                <ul className="perm-rules" aria-labelledby={chipsId}>
+                  {chips.map((c) => (
+                    <li
+                      key={c.text}
+                      className="perm-rule"
+                      data-testid="perm-rule-chip"
+                      data-whole-tool={c.wholeTool ? 'true' : undefined}
+                      data-broad={c.broad ? 'true' : undefined}
+                      title={c.wholeTool ? `Approves every ${c.text} call, whatever its input` : c.broad ? 'Approves every tool of this server, including tools it adds later' : undefined}
+                    >
+                      <code>{c.text}</code>
+                      {c.wholeTool && <span className="perm-rule-whole">whole tool</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         )}

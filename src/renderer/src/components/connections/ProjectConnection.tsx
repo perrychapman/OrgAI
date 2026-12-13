@@ -48,7 +48,7 @@ export function rolesLineFor(project: Project, everyday: string | undefined): st
   const defaultCount = rolesOn - ownCount
   return ownCount > 0
     ? `${defaultCount} ${defaultCount === 1 ? 'role uses' : 'roles use'} ${connectionLabel(current)} by default · ${ownCount} ${ownCount === 1 ? 'runs' : 'run'} on ${ownCount === 1 ? 'its own connection' : 'their own connections'}`
-    : `${rolesOn} ${rolesOn === 1 ? 'role uses' : 'roles use'} ${connectionLabel(current)} by default${everyday ? ` · Everyday tier: ${everyday}` : ''}`
+    : `${rolesOn} ${rolesOn === 1 ? 'role uses' : 'roles use'} ${connectionLabel(current)} by default${everyday ? ` · Standard: ${everyday}` : ''}`
 }
 
 /**

@@ -42,7 +42,7 @@ describe('buildPaletteItems', () => {
     expect(items.find((i) => i.id === 'project:p2')?.hint).toBe('Engagement · Acme Corp')
     expect(items.find((i) => i.id === 'project:p1')?.hint).toBe('Code project')
     expect(items.find((i) => i.id === 'run:r1')).toMatchObject({ attention: true, hint: 'Notes API' })
-    expect(items.find((i) => i.id === 'view:inbox')?.hint).toBe('3 waiting on you')
+    expect(items.find((i) => i.id === 'view:inbox')?.hint).toBe('3 waiting')
   })
 })
 

@@ -74,7 +74,7 @@ function inReplyBar(t: EventTarget | null): boolean {
 }
 
 /**
- * Inbox ("Needs you" on the board; the visible word stays "Inbox" until a rename is recorded, impl/P3.md), a message
+ * Needs you (id and file names keep "inbox"; the rename is SPEC section 9 item 9), a message
  * client (docs/design/app-design-system/pages/Inbox.md): every decision waiting on the user across projects, the runs that
  * finished since the user last looked, and this session's answered decisions. The list is the single source of the
  * "waiting" number: the sidebar badge, the Needs-you popover and this page count the same decisions. The open message of a
@@ -499,7 +499,7 @@ export default function InboxView(): ReactElement {
 
   return (
     <div className="inbox-root" data-testid="inbox-view" ref={rootRef}>
-      <TopBar title="Inbox" back={nav.back} forward={nav.forward} />
+      <TopBar title="Needs you" back={nav.back} forward={nav.forward} />
       <div className="inbox-scroll">
         <div className="ui-page is-full inbox-frame">
           <InboxContext

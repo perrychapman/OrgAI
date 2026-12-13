@@ -162,7 +162,16 @@ try {
       const details = page.locator(`${CARD} .decision-details`)
       if (await details.isVisible()) await details.click()
       const scopes = await page.locator(`${CARD} [data-testid=perm-scopes] li`).allInnerTexts()
-      check(scopes.length === 1 && /until you end this session\.$/.test(scopes[0] ?? ''), `the scope list explains session ${tag}`, scopes.join(' | '))
+      // Allow once then Allow for session, in the buttons' order, each sentence led by its button's name (Daily review M7).
+      check(scopes.length === 2 && /^Allow once: this call only\.$/.test(scopes[0] ?? '') && /^Allow for session: .*until you end this session\.$/.test(scopes[1] ?? ''), `the scope list explains once and session, in the buttons' order ${tag}`, scopes.join(' | '))
+      check((await page.locator(`${CARD} [data-testid=perm-scopes] li .perm-scope-name`).allInnerTexts()).join('|') === 'Allow once:|Allow for session:', `each scope line starts with the name of its own button ${tag}`)
+      // The rule chips sit on their own labelled line under the sentence, not beside it.
+      const rowBox = await page.locator(`${CARD} .perm-rules-row`).first().boundingBox()
+      const sentenceBox = await page.locator(`${CARD} [data-testid=perm-scope-project]`).boundingBox()
+      check(!!rowBox && !!sentenceBox && rowBox.y >= sentenceBox.y + sentenceBox.height - 1 && /Rule Always allow would save/.test(await page.locator(`${CARD} .perm-rules-label`).first().innerText()), `the rule chip has its own labelled line below the Always allow sentence ${tag}`, JSON.stringify({ rowBox, sentenceBox }))
+      // Each answer button is described by its own sentence.
+      const described = async (name) => page.locator(`${CARD} .decision-footer`).getByRole('button', { name, exact: true }).evaluate((b) => (b.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' '))
+      check(/this call only/.test(await described('Allow once')) && /until you end this session/.test(await described('Allow for session')) && /stops asking for/.test(await described('Always allow in this project')), `each answer button is described by its own scope sentence ${tag}`)
       check(await page.locator(`${CARD} [data-testid=perm-settings-link]`).isVisible(), `the Fewer prompts link shows with the scope list ${tag}`)
       await answer('Allow once')
     }
@@ -539,8 +548,11 @@ try {
   // N8: one short-name table for the permission mode on both settings pages.
   {
     await paneTab('Permissions')
-    const projectModes = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-name]').allTextContents()
-    check(projectModes.includes('Ask for everything risky') && projectModes.includes('Auto-accept edits'), 'the project mode cards use the shared short names', projectModes.join(' | '))
+    // Settings review M3: one name per mode. The exact mode name is a tooltip, not a second line; General lists the same order.
+    const tileTitles = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-card] .pmode-title').allTextContents()
+    check((await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-name]').count()) === 0 && tileTitles.join('|') === 'Ask before risky actions|Edit freely, ask for commands|Go ahead within the rules', 'the project mode tiles show one name each, in the pane order', tileTitles.join(' | '))
+    const tileTips = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-card]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
+    check(tileTips.includes('Exact mode name: Ask for everything risky') && tileTips.includes('Exact mode name: Auto-accept edits'), 'the exact mode names stay as tooltips on the tiles', tileTips.join(' | '))
     // ui-overhaul mode cards: a pick saves, the effects table follows, More options toggles, Bypass asks first.
     const before = (await findProject(page, NAME))?.permissionMode
     const card = (m) => page.locator(`[data-testid=permission-mode-card][data-mode=${m}]`)

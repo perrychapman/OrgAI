@@ -110,6 +110,14 @@ export function variantGroups(def: Pick<ConnectorDef, 'name' | 'variants'>): Var
   return groups
 }
 
+/**
+ * A choice's label under a heading that already names the way in ("Sign in with GitHub" > "Read only"): what agents may do,
+ * and "(recommended)" on the connector's default.
+ */
+export function variantShortLabel(v: Pick<ConnectorVariant, 'readOnly'>, recommended: boolean): string {
+  return `${v.readOnly ? 'Read only' : 'Read and change'}${recommended ? ' (recommended)' : ''}`
+}
+
 /** One sentence under the variant choice, in plain words. */
 export function variantExplain(v: Pick<ConnectorVariant, 'readOnly'>): string {
   return v.readOnly

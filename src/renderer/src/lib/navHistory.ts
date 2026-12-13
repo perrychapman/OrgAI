@@ -134,7 +134,7 @@ export const TAB_NAMES: Record<string, string> = {
 
 const APP_NAMES: Record<string, string> = {
   projects: 'Home',
-  inbox: 'Inbox',
+  inbox: 'Needs you',
   usage: 'Usage',
   schedules: 'Schedules',
   appSettings: 'App settings'

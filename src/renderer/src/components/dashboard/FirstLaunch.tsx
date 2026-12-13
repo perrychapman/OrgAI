@@ -36,7 +36,10 @@ const OPTIONS: { value: Start; title: string; text: string }[] = [
 /** Where the setup was when the user left Home (e.g. to sign in); kept for this window only. */
 let resumeAt: { stage: WelcomeStage; work: WorkKind; connection: ConnectionId | null; ask: PermissionMode | null } | null = null
 
-type ConnectState = { label: string; ready: boolean; detail: string }
+/** The last New project request this screen acted on (module level: a request is answered once, also across remounts). */
+let consumedRequest = 0
+
+type ConnectState ={ label: string; ready: boolean; detail: string }
 
 /** The real default connection, for the start stage's side card. */
 function useConnectState(): ConnectState {
@@ -113,7 +116,7 @@ function Choice({
  * Then the start choice (Start a project / Chat now) with the inline New project form, as before. "Skip setup" goes
  * straight there. Finishing or skipping is remembered (lib/welcome WELCOME_DONE_KEY).
  */
-export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): ReactElement {
+export function FirstLaunch({ mockAvailable, onAnnounce }: { mockAvailable: boolean; onAnnounce?: (text: string) => void }): ReactElement {
   const setView = useAppStore((s) => s.setView)
   const connections = useAppStore((s) => s.connections)
   const loadConnections = useAppStore((s) => s.loadConnections)
@@ -163,6 +166,39 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
     else headingRef.current?.focus()
   }, [stage])
   const startRef = useRef<HTMLFieldSetElement>(null)
+  const formBoxRef = useRef<HTMLDivElement>(null)
+  // The sidebar's + (and the palette / menu "New project") ask for the form. Here the form is the page, so the press leaves the
+  // setup steps (like Skip setup), shows the form on the asked kind and moves the cursor into it, saying so once.
+  const request = useAppStore((s) => s.newProjectRequest)
+  const requestedKind = useAppStore((s) => s.newProjectKind)
+  const [focusSeq, setFocusSeq] = useState(0)
+  const askedKind = useRef<ProjectKind | null>(null)
+  useEffect(() => {
+    if (request <= consumedRequest) return
+    consumedRequest = request
+    askedKind.current = requestedKind
+    if (stage !== 'start') {
+      writeWelcomeDone()
+      setStage('start')
+    }
+    setStart('project')
+    setFocusSeq((n) => n + 1)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request])
+  useEffect(() => {
+    if (focusSeq === 0 || stage !== 'start') return undefined
+    const kind = askedKind.current
+    // A frame later: the form applies the asked kind (and a hidden panel is shown) in this same commit.
+    const raf = requestAnimationFrame(() => {
+      const radios = formBoxRef.current?.querySelectorAll<HTMLInputElement>('[data-testid=project-kind] input[type=radio]')
+      const target = Array.from(radios ?? []).find((r) => (kind ? r.value === kind : r.checked)) ?? radios?.[0]
+      if (!target || target.disabled) return
+      target.focus()
+      onAnnounce?.(kind === 'code' ? 'Code project chosen. Fill in the form below.' : kind === 'engagement' ? 'Engagement chosen. Fill in the form below.' : 'New project form. Choose what the project is for.')
+    })
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSeq, stage])
   /** Set once the user picked or confirmed a kind of work on step 2; Skip before that leaves the form's own kind alone. */
   const workChosen = useRef(resumeAt?.stage === 3)
 
@@ -338,7 +374,7 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
             ))}
           </div>
         </fieldset>
-        <div className="dash-first-panel" hidden={start !== 'project'}>
+        <div className="dash-first-panel" hidden={start !== 'project'} ref={formBoxRef}>
           <NewProjectForm mockAvailable={mockAvailable} variant="inline" autoFocus={false} onKindChange={setFormKind} />
         </div>
         {start === 'chat' && (

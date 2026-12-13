@@ -293,7 +293,7 @@ export default function DashboardView(): ReactElement {
             <DashboardLive announce={announce} />
             {!empty && customising && <CustomiseBar focus={layout.focus} onFocus={chooseFocus} onReset={reset} motionPaused={layout.motionPaused} onMotionPaused={pauseMotion} />}
             {empty ? (
-              <FirstLaunch mockAvailable={mockAvailable} />
+              <FirstLaunch mockAvailable={mockAvailable} onAnnounce={say} />
             ) : (
               <Grid testId="dash-work">
                 <HomeHero />

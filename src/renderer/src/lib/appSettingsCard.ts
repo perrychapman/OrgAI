@@ -9,6 +9,7 @@ import { permissionTitle } from './permissionWords'
 import { APP_SETTING_DOCS, atlasPath, type AtlasSurfaceId } from '@shared/view/atlas'
 import { oneLine } from './decisionTitle'
 import { showHidden } from './hiddenChars'
+import { PLAIN_TIER_WORD } from './tierWords'
 
 // The canvas option words are the ones App settings > Canvas shows (components/settings/CanvasSection.tsx keeps its
 // tables private; keep these in step with it).
@@ -53,7 +54,7 @@ export function formatAppSettingValue(field: AppSettingsProposableField, value: 
   if (MODEL_FIELDS.has(field) || field === 'defaultRootModel') {
     if (typeof value === 'string') {
       const tier = MODEL_TIER_OPTIONS.find((o) => o.value === value)
-      return tier ? `${tier.label.replace(/ tier$/i, '')} tier` : showHidden(oneLine(value, 80))
+      return tier ? PLAIN_TIER_WORD[tier.value] : showHidden(oneLine(value, 80))
     }
   }
   if (field.startsWith('appearance.') && field !== 'appearance.accent' && typeof value === 'string') return WORDS[value] ?? showHidden(oneLine(value, 60))

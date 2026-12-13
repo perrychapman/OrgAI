@@ -1782,7 +1782,7 @@ async function setName(name) {
     check(/(No team has|\d+ teams? (has|have)) a run going/.test(ibClean(await I('inbox-empty').innerText())), 'IB the empty state says how many teams have a run going', ibClean(await I('inbox-empty').innerText()))
     check((await summary()).text === '0 to answer · 0 to read', 'IB the summary reads 0 to answer · 0 to read', (await summary()).text)
     check((await I('inbox-answer-order').count()) === 0 && (await I('inbox-mark-read').count()) === 0 && (await I('inbox-detail-pane').count()) === 0, 'IB no "Answer in order", no "Mark all read" and no message grid while the Inbox is empty')
-    check((await ip.locator('main .ui-top h1').innerText()).trim() === 'Inbox', 'IB the page title is the h1 of the shared top bar (visible word stays "Inbox")')
+    check((await ip.locator('main .ui-top h1').innerText()).trim() === 'Needs you', 'IB the page title is the h1 of the shared top bar (the page is named "Needs you")')
 
     // ---- Two projects, each with a run that asks for permission.
     const projA = await createProject(ip, { path: ibRepoA, name: IB_A })

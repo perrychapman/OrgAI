@@ -72,6 +72,23 @@ try {
   check((await page.locator('[data-testid=nav-new-project]').getAttribute('aria-label')) === 'New code project' && (await page.locator('[data-testid=nav-new-engagement]').getAttribute('aria-label')) === 'New engagement', 'the group + buttons are named New code project and New engagement')
   check(clean(await page.locator('[data-testid=nav-client-code-label]').innerText()) === 'Code projects' && (await page.locator('#sidebar nav[aria-label="Engagements"] .ui-nav-label').getAttribute('title')) === 'Client work: documents and notes, not code changes', 'the group labels read Code projects and Engagements (with its plain-words title)')
 
+  // ---- First launch: the + beside a group shows the form on that kind and puts the cursor in it (Daily review M1) ----
+  const kindState = () =>
+    page.evaluate(() => {
+      const a = document.activeElement
+      const chosen = [...document.querySelectorAll('[data-testid=dashboard] [data-testid=project-kind-option]')].find((l) => l.querySelector('input')?.checked)
+      return { chosen: chosen?.getAttribute('data-kind') ?? '', focusKind: a?.closest?.('[data-testid=project-kind-option]')?.getAttribute('data-kind') ?? '', focusIn: !!a?.closest?.('[data-testid=new-project-form]') }
+    })
+  await page.locator('[data-testid=nav-new-engagement]').click()
+  check(await until(async () => (await kindState()).focusKind === 'engagement', 4000, 100), 'first launch: the + beside Engagements chooses the Engagement tile and puts focus on it', JSON.stringify(await kindState()))
+  check((await kindState()).chosen === 'engagement', 'first launch: the Engagement tile is checked after that press')
+  await page.locator('[data-testid=nav-new-project]').click()
+  check(await until(async () => (await kindState()).focusKind === 'code', 4000, 100), 'first launch: the + beside Code projects chooses the Code project tile and puts focus on it', JSON.stringify(await kindState()))
+  check((await kindState()).chosen === 'code', 'first launch: the Code project tile is checked after that press')
+  await page.locator('[data-testid=nav-empty-new-engagement]').click()
+  check(await until(async () => (await kindState()).focusKind === 'engagement', 4000, 100), 'first launch: the "New engagement" link under the empty group does the same')
+  check(clean(await page.locator('[data-testid=dashboard-live]').innerText().catch(() => '')).includes('Engagement chosen'), 'first launch: the press is announced ("Engagement chosen")')
+
   // ---- Projects: a new project lands first in its group ----
   const a = await createProject(page, { mode: 'existing', path: repoA, name: A })
   const b = await createProject(page, { mode: 'existing', path: repoB, name: B })

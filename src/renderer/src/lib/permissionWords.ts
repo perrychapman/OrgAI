@@ -17,6 +17,9 @@ export const PERMISSION_TITLE: Record<PermissionMode, string> = {
   bypassPermissions: 'Skip all checks'
 }
 
+/** Every mode in the order the Permissions pane lists them (most prompts first); General's select uses the same order. */
+export const PERMISSION_MODE_ORDER: readonly PermissionMode[] = ['default', 'acceptEdits', 'auto', 'dontAsk', 'plan', 'bypassPermissions']
+
 /**
  * One word per mode for a chip's visible value (the run settings row). The full title, the exact mode name and the help
  * line stay in the chip's title and accessible name and in the picker's options, so nothing is hidden.

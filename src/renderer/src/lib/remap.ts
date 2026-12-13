@@ -1,7 +1,8 @@
 import type { ConnectionId, ConnectionInfo, ModelFamily, ModelRef, ModelTier, ProviderModel, Project, RemapChange, RemapResult } from '@shared/types'
-import { MODEL_TIERS, MODEL_TIER_OPTIONS } from '@shared/types'
+import { MODEL_TIERS } from '@shared/types'
 import { adapterForFamily, adapterForProject, mixedFamilyRefusal, modelFamily, roleConnection, tierForModel } from '@shared/defaults'
 import { isPinned, ownConnection, roleProblems } from './roleConnection'
+import { PLAIN_TIER_WORD } from './tierWords'
 
 /** One project's predicted or applied model changes, for the notice and the preview dialog. */
 export interface ProjectChanges {
@@ -108,13 +109,13 @@ export function tierMappingLines(
   connectionName: string
 ): TierMappingLine[] {
   return MODEL_TIERS.map((tier) => {
-    const label = MODEL_TIER_OPTIONS.find((o) => o.value === tier)?.label ?? tier
+    const label = PLAIN_TIER_WORD[tier]
     const model = tierModels[tier]
     const count = roles.filter((r) => roleTier(r) === tier).length
     const text = model
       ? `${label}: ${model}`
       : count > 0
-        ? `${label} is not mapped on ${connectionName}, so ${count === 1 ? 'the role' : 'roles'} on ${label} ${count === 1 ? 'keeps its' : 'keep their'} current model. To change that, pick a ${label} model under Model tiers on its card in Settings > AI providers.`
+        ? `${label} is not mapped on ${connectionName}, so ${count === 1 ? 'the role' : 'roles'} on ${label} ${count === 1 ? 'keeps its' : 'keep their'} current model. To change that, pick a model for ${label} under Model tiers on its card in Settings > AI providers.`
         : `${label} is not mapped on ${connectionName}. No role uses it; pick a model under Model tiers on its card in Settings > AI providers if you want one.`
     return { tier, tierLabel: label, model, roles: count, text }
   })

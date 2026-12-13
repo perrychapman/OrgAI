@@ -14,12 +14,16 @@ const EASE_ICON: Record<ConnectorEase, LucideIcon> = { signIn: LogIn, none: Zap,
 /** A service's state as the shared Status word and dot (the shape differs too, so colour is never the only signal). */
 const STATE: Record<ConnectorInfo['state'], StatusState> = { connected: 'done', needsSetup: 'needs', error: 'failed', available: 'idle' }
 
-/** The method badge (icon and words): how much work connecting this service takes. */
-export function EaseBadge({ ease }: { ease: ConnectorEase }): ReactElement {
+/**
+ * The method badge (icon and words): how much work connecting this service takes. In a dialog of a service that is not
+ * connected (`state`), the chip sits beside "by <vendor>" and reads as the service's state, so it is neutral, never the
+ * green of "connected", and the sign-in method says what is true: "Not signed in".
+ */
+export function EaseBadge({ ease, state }: { ease: ConnectorEase; state?: boolean }): ReactElement {
   const b = EASE_BADGE[ease]
   return (
-    <Badge tone={b.tone} icon={EASE_ICON[ease]} testId="connector-ease">
-      {b.label}
+    <Badge tone={state && b.tone === 'success' ? 'neutral' : b.tone} icon={EASE_ICON[ease]} testId="connector-ease">
+      {state && ease === 'signIn' ? 'Not signed in' : b.label}
     </Badge>
   )
 }

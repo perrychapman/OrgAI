@@ -270,6 +270,27 @@
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
 }
+/* "Technical details" after the grouped choices: scopes and headers, closed until asked for. */
+.connector-tech {
+  margin-top: var(--space-2);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.connector-tech > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.connector-tech-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
 /* A failed sign-in: the sentence and its way out, where the code step was (top of the body). */
 .connector-failure {
   display: flex;

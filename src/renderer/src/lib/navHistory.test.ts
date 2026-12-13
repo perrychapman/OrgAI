@@ -191,7 +191,7 @@ describe('placeLabel and moveAnnouncement', () => {
   }
 
   it('names the app-level places', () => {
-    expect(placeLabel(app('inbox'), lookup)).toBe('Inbox')
+    expect(placeLabel(app('inbox'), lookup)).toBe('Needs you')
     expect(placeLabel(app('projects'), lookup)).toBe('Home')
     expect(placeLabel(app('usage'), lookup)).toBe('Usage')
     expect(placeLabel(app('schedules'), lookup)).toBe('Schedules')

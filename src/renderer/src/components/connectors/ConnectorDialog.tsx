@@ -31,7 +31,8 @@ import {
   splitVariantText,
   variantCommandLine,
   variantExplain,
-  variantGroups
+  variantGroups,
+  variantShortLabel
 } from '../../lib/connectors'
 import { authFailure, connectStep, devicePending, disconnectKind, savedFailureWords, testFailure, tokenFallbackVariant } from '../../lib/connectorFlow'
 import { hasHidden, showHidden } from '../../lib/hiddenChars'
@@ -327,6 +328,10 @@ export default function ConnectorDialog({
   }
   const waitingCode = form && isDevice && devicePending(device.state) ? device.state : null
   const groups = form ? variantGroups(def) : null
+  // Under a heading that already names the way in ("Sign in with GitHub", "Paste a token"), each choice is a short plain label and
+  // one plain sentence. What the catalogue says about scopes and headers is one "Technical details" disclosure after the
+  // choices, so it is neither a paragraph per radio nor an extra Tab stop per choice (Settings review M4).
+  const grouped = groups !== null
   const renderVariant = (v: ConnectorVariant): ReactElement => {
     const text = splitVariantText(v.description)
     return (
@@ -334,13 +339,19 @@ export default function ConnectorDialog({
         <input type="radio" name={`${ids}-variant`} value={v.id} checked={v.id === variant.id} onChange={() => pickVariant(v.id)} />
         <span className="connector-variant-text">
           <strong>
-            {v.label} <span className="muted">· {accessWords(v)}</span>
+            {grouped ? (
+              variantShortLabel(v, v.id === def.defaultVariant)
+            ) : (
+              <>
+                {v.label} <span className="muted">· {accessWords(v)}</span>
+              </>
+            )}
           </strong>
           <span className="muted">
-            {text.main ? `${text.main} ` : ''}
+            {!grouped && text.main ? `${text.main} ` : ''}
             {variantExplain(v)}
           </span>
-          {text.detail && (
+          {!grouped && text.detail && (
             <span className="muted connector-variant-detail" data-testid="connector-variant-detail">
               {text.detail}
             </span>
@@ -349,6 +360,7 @@ export default function ConnectorDialog({
       </label>
     )
   }
+  const technical = grouped ? def.variants.map((v) => ({ v, text: splitVariantText(v.description) })).filter((x) => x.text.main || x.text.detail) : []
   const whyId = `${ids}-why`
   // One stable slot (always before the form), so a change between a token and an own-app variant keeps the focused radio mounted.
   const variantsBlock = multi ? (
@@ -367,6 +379,21 @@ export default function ConnectorDialog({
             </div>
           ))
         : def.variants.map(renderVariant)}
+      {technical.length > 0 && (
+        <details className="connector-tech" data-testid="connector-tech">
+          <summary>Technical details</summary>
+          <ul className="connector-tech-list">
+            {technical.map(({ v, text }) => (
+              <li key={v.id} data-variant={v.id}>
+                <strong>{v.label}.</strong>{' '}
+                <span className="muted" data-testid="connector-variant-detail">
+                  {[text.main, text.detail].filter(Boolean).join(' ')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {connected && (
         <p id={lockedId} className="muted connector-locked" data-testid="connector-locked">
           {auth.kind === 'none'
@@ -463,7 +490,7 @@ export default function ConnectorDialog({
             {!preset && <span className="connector-dlg-vendor">by {def.vendor}</span>}
             <div className="connector-badges">
               {preset && <CustomBadge info={live} />}
-              {!connected && <EaseBadge ease={ease} />}
+              {!connected && <EaseBadge ease={ease} state />}
               {def.status === 'preview' && <Badge>Preview</Badge>}
             </div>
           </div>

@@ -168,7 +168,7 @@ export default function App(): ReactElement {
     if (view === 'appSettings') document.title = 'App settings · OrgAI'
     else if (view === 'usage') document.title = 'Usage · OrgAI'
     else if (view === 'schedules') document.title = 'Schedules · OrgAI'
-    else if (view === 'inbox') document.title = 'Inbox · OrgAI'
+    else if (view === 'inbox') document.title = 'Needs you · OrgAI'
     else if (!where || view === 'projects') document.title = 'OrgAI'
     else if (run && view === 'run') document.title = `${where} · ${runTag(runIndex)}: ${displayRunName(first)} · OrgAI`
     else document.title = `${where} · OrgAI`

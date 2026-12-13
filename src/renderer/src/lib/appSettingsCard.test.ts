@@ -18,7 +18,7 @@ describe('formatAppSettingValue', () => {
     expect(formatAppSettingValue('appearance.canvas.edges', 'orthogonal')).toBe('Right angle')
     expect(formatAppSettingValue('appearance.canvas.nodeStyle', 'hex')).toBe('Honeycomb')
     expect(formatAppSettingValue('defaultPermissionMode', 'default')).toBe('Ask before risky actions')
-    expect(formatAppSettingValue('setupModel', 'deep')).toBe('Deep tier')
+    expect(formatAppSettingValue('setupModel', 'deep')).toBe('Advanced')
     expect(formatAppSettingValue('defaultReportModel', 'claude-x')).toBe('claude-x')
     expect(formatAppSettingValue('defaultKeepRuns', 40)).toBe('40')
     expect(formatAppSettingValue('appearance.accent', '#336699')).toBe('#336699')
