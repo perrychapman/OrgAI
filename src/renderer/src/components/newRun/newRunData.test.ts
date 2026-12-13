@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunSummary } from '@shared/types'
-import { parseRunLimit, pickUpRuns, roleNamesLine, scheduleSeed, shortScheduleName, teamGroups, validExcluded, whoCountText } from './newRunData'
+import { SPEND_CUSTOM, SPEND_DEFAULT, parseRunLimit, pickUpRuns, roleNamesLine, scheduleSeed, shortScheduleName, spendLimitChoice, spendLimitOptions, teamGroups, validExcluded, whoCountText } from './newRunData'
 
 describe('schedule seed', () => {
   const base = { projectId: 'p', prompt: 'Check the dependencies for known problems and open a summary', single: false, projectMode: 'default' as const, pickedMode: null, pickedModel: null, limitUsd: null, excludedCount: 0, pickedEffort: false, pickedGoal: false }
@@ -95,6 +95,44 @@ describe('parseRunLimit', () => {
   })
   it('refuses zero, negative and text', () => {
     for (const t of ['0', '-1', 'abc', '0.001']) expect(parseRunLimit(t).ok).toBe(false)
+  })
+})
+
+describe('spendLimitOptions', () => {
+  it('offers the project cap, amounts strictly below it and Custom, never No limit, for a capped project', () => {
+    const o = spendLimitOptions(5)
+    expect(o.map((x) => [x.value, x.label, x.text])).toEqual([
+      [SPEND_DEFAULT, '$5.00', ''],
+      ['1', '$1.00', '1'],
+      ['2.5', '$2.50', '2.5'],
+      [SPEND_CUSTOM, 'Custom', '']
+    ])
+    for (const x of o) if (x.text) expect(parseRunLimit(x.text, 5)).toEqual({ ok: true, usd: Number(x.text) })
+    expect(o.some((x) => /no limit/i.test(x.label))).toBe(false)
+  })
+  it('never offers an amount at or above a small cap', () => {
+    expect(spendLimitOptions(1).map((x) => x.label)).toEqual(['$1.00', '$0.50', 'Custom'])
+    expect(spendLimitOptions(2).map((x) => x.label)).toEqual(['$2.00', '$1.00', 'Custom'])
+    expect(spendLimitOptions(0.01).map((x) => x.label)).toEqual(['$0.01', 'Custom'])
+    for (const cap of [0.01, 0.5, 1, 2, 3.33, 5, 100]) {
+      for (const x of spendLimitOptions(cap)) if (x.text) expect(Number(x.text)).toBeLessThan(cap)
+    }
+  })
+  it('never shows a cap above what it is', () => {
+    expect(spendLimitOptions(10.005)[0].label).toBe('$10.00')
+  })
+  it('offers No limit only for a project without a cap', () => {
+    for (const cap of [undefined, 0, -1, Number.NaN]) {
+      expect(spendLimitOptions(cap).map((x) => x.label)).toEqual(['No limit', '$1.00', '$5.00', 'Custom'])
+    }
+  })
+  it('reads the shown choice from the typed text', () => {
+    const o = spendLimitOptions(5)
+    expect(spendLimitChoice(o, '', false)).toBe(SPEND_DEFAULT)
+    expect(spendLimitChoice(o, '2.50', false)).toBe('2.5')
+    expect(spendLimitChoice(o, '$1', false)).toBe('1')
+    expect(spendLimitChoice(o, '3', false)).toBe(SPEND_CUSTOM)
+    expect(spendLimitChoice(o, '', true)).toBe(SPEND_CUSTOM)
   })
 })
 

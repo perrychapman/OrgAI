@@ -93,7 +93,7 @@ try {
     check((await form.locator('[data-testid=project-kind-option]').count()) === 2 && checkedKinds === 0, 'first launch: two kind cards, none chosen')
     check(await form.locator('button[type=submit]').isDisabled(), 'first launch: submit is disabled until a kind is chosen')
     check(/Choose what this project is for\./.test(await form.innerText()), 'first launch: the submit says why it is disabled')
-    check(clean(await form.locator('fieldset.project-kind legend').innerText()) === 'What is this project for?', 'the kind fieldset is named "What is this project for?"')
+    check(clean(await form.locator('[data-testid=project-kind] legend').innerText()) === 'What is this project for?', 'the kind fieldset is named "What is this project for?"')
     check((await form.getByLabel('Name', { exact: true }).count()) === 0, 'first launch: no name or folder fields before a kind is chosen')
     await shot('first-launch')
     await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')

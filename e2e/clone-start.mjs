@@ -104,7 +104,7 @@ async function topmostAt(testId, label) {
 async function choiceInView(label, sel = '[data-testid=setup-choice]') {
   const r = await page.evaluate((s) => {
     const c = document.querySelector(s)?.getBoundingClientRect()
-    const bar = document.querySelector('.form-submit')?.getBoundingClientRect()
+    const bar = document.querySelector('[data-testid=new-project-foot]')?.getBoundingClientRect()
     return { top: c?.top ?? null, bottom: c?.bottom ?? null, barTop: bar?.top ?? null, h: window.innerHeight }
   }, sel)
   check(r.top !== null && r.top >= 0 && r.bottom <= r.barTop + 1, `${label}: the setup choice is in view above Create`, JSON.stringify(r))
@@ -128,7 +128,7 @@ try {
     await page.keyboard.press('Tab')
     check((await activeTestId()) === 'repo-source', 'the segment is one tab stop: Tab lands on Repository', String(await activeTestId()))
     check(await isInert(tid('new-project-submit')), 'submit is inert before the clone')
-    check((await form.locator('.form-submit .hint').innerText()).includes('Clone the repository first.'), 'submit says why')
+    check((await form.locator('[data-testid=new-project-foot] .ui-hint').innerText()).includes('Clone the repository first.'), 'submit says why')
     check((await tid('use-mock').count()) === 0 && (await tid('architect-setup').count()) === 0, 'no setup choice before the clone')
 
     // H1: a failed fork-and-clone on the inline form keeps its error (with the fork's address) above the sticky rows.
@@ -171,8 +171,8 @@ try {
     check((await textOf('new-project-status')).startsWith('Cloned.'), 'the polite status says it was cloned', await textOf('new-project-status'))
     check((await page.locator('input[placeholder*="Defaults to the folder name"]').count()) === 1, 'the name field appears')
     await layoutOk('inline after clone 1024')
-    await choiceInView('inline after clone 1024', '.form-options')
-    await pickSetup(page.locator('[data-testid=dashboard] form.project-form'), true)
+    await choiceInView('inline after clone 1024', '.np-start')
+    await pickSetup(page.locator('[data-testid=dashboard] [data-testid=new-project-form]'), true)
     await tid('new-project-submit').click()
     await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
     const p = await findProject(page, 'first')
@@ -443,7 +443,7 @@ try {
     await page.keyboard.press('Escape')
     await sleep(200)
     check((await tid('repo-clone-progress').count()) === 1, 'Esc on the question keeps cloning')
-    await tid('new-project-dialog').locator('form .form-submit').getByRole('button', { name: 'Cancel', exact: true }).click()
+    await tid('new-project-dialog').locator('[data-testid=new-project-foot]').getByRole('button', { name: 'Cancel', exact: true }).click()
     await tid('repo-clone-stop-confirm').waitFor({ timeout: 5_000 })
     await tid('repo-clone-stop-confirm').click()
     await tid('new-project-dialog').locator('form').waitFor({ state: 'detached', timeout: 5_000 })

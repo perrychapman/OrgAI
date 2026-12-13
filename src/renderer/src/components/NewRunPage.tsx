@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Effort, PermissionMode, PlanningMode, Project, StaffingGoal } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
@@ -14,11 +14,15 @@ import { linkedStart, useTodoDraftLinked } from '../lib/todoStart'
 import TodoDraftNote from './todos/TodoDraftNote'
 import { promptLine, runTag } from '../lib/runLabels'
 import { displayRunName, isOrgChangeRun } from '../lib/orgChange'
+import { navBack, useNavState } from '../lib/useNavHistory'
 import { Button } from './ui/Button'
+import { Card } from './ui/Card'
 import { EmptyState } from './ui/EmptyState'
+import { Page } from './ui/Page'
+import { PageContext } from './ui/PageContext'
+import { Row } from './ui/Row'
 import TeamFilesPointer from './team/TeamFilesPointer'
 import Composer from './Composer'
-import type { ComposerSendApi } from './Composer'
 import { goalToSend, selectedGoal, showsGoalChoice } from '../lib/runGoal'
 import { staffingGoalOf } from '@shared/defaults'
 import { PlanningControl } from './runSettings/PlanningControl'
@@ -33,16 +37,12 @@ import { StartModelControl } from './runSettings/StartModelControl'
 import { EffortControl } from './runSettings/EffortControl'
 import { PermissionModeControl } from './runSettings/PermissionModeControl'
 import { GoalControl } from './runSettings/GoalControl'
-import { SettingTile } from './newRun/SettingTile'
 import { PickUpList } from './newRun/PickUpList'
-import { WhoWorksPanel } from './newRun/WhoWorksPanel'
-import { SpendLimitControl } from './newRun/SpendLimitControl'
+import { WhoWorksLine, useStrayClickGuard } from './newRun/WhoWorksLine'
+import { SpendLimitSelector } from './newRun/SpendLimitSelector'
 import { parseRunLimit, scheduleSeed, teamGroups, validExcluded } from './newRun/newRunData'
 import ScheduleEditor from './schedules/ScheduleEditor'
-import '../styles/new-run.css'
-
-/** The page is laid out in two columns (task, then who will work on it with the one Start) from this width. */
-const SIDE_BY_SIDE_MIN_PX = 800
+import '../styles/new-run-page.css'
 
 const SCAFFOLD_PROMPT =
   'The project folder is empty or nearly empty. If it is not a git repository yet, run git init and make an initial commit before delegating, so reports can work in isolated worktrees. Then scaffold the project according to .orgai/ARCHITECTURE.md: create the structure, tooling, build and test commands, and a minimal end-to-end slice that runs. Keep every decision consistent with the architecture document, and report what you created.'
@@ -61,8 +61,11 @@ function readNewRunMode(projectId: string): NewRunMode {
 }
 
 /**
- * The blank page behind "+": a draft of a new run. Nothing of any other run shows here; Start can only start a new
- * run. Other open runs of the project are listed as links that switch tab.
+ * The blank page behind "+": a draft of a new run (docs/design/app-design-system/pages/NewRun.md). One column: the context
+ * row (nothing is sent until you start, Cancel), the task box with the banner of run settings as its foot (Model, Effort,
+ * Permissions, Planning, Goal, Spending limit, Reset), then one line with who works on it, the likely cost and time and the
+ * page's one Start. Nothing of any other run shows here; Start can only start a new run. Other open runs of the project are
+ * listed as rows that switch tab.
  */
 export default function NewRunPage({ project }: { project: Project }): ReactElement {
   const todoNoteId = useId()
@@ -102,7 +105,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const needsSetup = setupPending(project)
   const kind = projectKindOf(project)
   const engagement = kind === 'engagement'
-  const rootName =project.roles.find((r) => r.reportsTo === null)?.name ?? 'the orchestrator'
+  const rootName = project.roles.find((r) => r.reportsTo === null)?.name ?? 'the orchestrator'
   const canChooseMode = !needsSetup && !isVirtualProjectId(project.id)
   // A caller (Home's Start) may ask for a mode for this opening only: read once, never written to the sticky choice.
   const [mode, setModeState] = useState<NewRunMode>(() => {
@@ -143,9 +146,11 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
     setPickedModeBaseline(null)
   }
   // Who will work on it: the groups the user turned off (their roles and everyone below stay out of this run), and the
-  // optional spending limit for this run only. Both belong to this draft like the picks above.
+  // optional spending limit for this run only (the amount typed or chosen; `limitCustom` while the amount field is open).
+  // Both belong to this draft like the picks above.
   const [offGroups, setOffGroups] = useState<string[]>([])
   const [limitText, setLimitText] = useState('')
+  const [limitCustom, setLimitCustom] = useState(false)
   const groups = useMemo(() => teamGroups(project.roles), [project.roles])
   const excluded = useMemo(() => (ask ? [] : validExcluded(groups, offGroups)), [ask, groups, offGroups])
   const limit = parseRunLimit(limitText, project.maxBudgetUsd)
@@ -155,6 +160,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   useEffect(() => {
     if (!showPlanning) setPlanning('quick')
   }, [showPlanning])
+  // Reset (and a start, and a project change): every pick of this draft back to the project's own settings. The task text stays.
   const resetPicks = (): void => {
     setPlanning('quick')
     setPickedGoal(null)
@@ -162,6 +168,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
     setPickedEffort(null)
     setOffGroups([])
     setLimitText('')
+    setLimitCustom(false)
     resetMode()
   }
   useEffect(resetPicks, [project.id])
@@ -203,50 +210,44 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
     }
   }
 
+  // The banner, the line under the box and its Start: only where this page can choose how the run goes.
   const wide = canChooseMode
-
-  // Two columns when the window has room: then the aside carries the page's one Start; narrower, the composer keeps it.
-  const colsRef = useRef<HTMLDivElement>(null)
-  const [sideBySide, setSideBySide] = useState(false)
-  useLayoutEffect(() => {
-    const el = colsRef.current
-    if (!el) return undefined
-    const measure = (): void => setSideBySide(el.offsetWidth >= SIDE_BY_SIDE_MIN_PX)
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [wide])
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const draftText = useAppStore((s) => s.composerDrafts[newRunDraftKey(project.id)]?.text ?? '')
   const startLabel = ask ? 'Ask' : 'Start run'
-  // Two columns: inside the composer element, carrying the page's one Start. One column: after the settings, no Start of its own.
-  const whoPanel = (api: ComposerSendApi | null): ReactElement => (
-    <WhoWorksPanel
-      project={project}
-      mode={ask ? 'ask' : 'team'}
-      rootName={rootName}
-      excluded={excluded}
-      onToggleGroup={(id, on) => setOffGroups((cur) => (on ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
-      send={api}
-      startLabel={startLabel}
-      limitUsd={limit.ok ? limit.usd : null}
-      onSchedule={() => setScheduleOpen(true)}
-    />
-  )
-
-  const lead = ask ? (
-    <p className="nr-lead" data-testid="new-run-ask-lead">
-      {askLead}
-    </p>
-  ) : (
-    <p className="nr-lead">{newRunLead(kind, rootName) ?? 'The orchestrator plans the task and hands parts to its team.'}</p>
-  )
+  const limitErrorId = useId()
+  const guardBelow = useStrayClickGuard()
+  // Cancel leaves the page; the draft text stays saved (composerDrafts). Back to the previous place, else the project's Home.
+  const nav = useNavState()
+  const cancel = (): void => {
+    if (nav.canBack) navBack('button')
+    else useAppStore.getState().setView('home')
+  }
 
   return (
     // data-paste-scope: an image pasted anywhere on this page (focus on a setting, a button or nowhere) joins the draft.
-    <div className="new-run" data-paste-scope="">
-      <div className={`new-run-inner${wide ? ' new-run-inner--wide' : ''}`}>
+    <div className="new-run nr-root" data-paste-scope="">
+      <Page width="mid" testId="new-run-page">
+        <PageContext
+          summary={
+            <>
+              Nothing is sent until you start.
+              {wide && (
+                <>
+                  {' '}
+                  <span data-testid="run-settings-note">Settings apply to this run only.</span>
+                </>
+              )}
+            </>
+          }
+          actions={
+            virtual ? undefined : (
+              <Button variant="ghost" onClick={cancel} testId="new-run-cancel" title="Leave this page. The task text stays saved.">
+                Cancel
+              </Button>
+            )
+          }
+        />
         <TeamFilesPointer projectId={project.id} />
         {needsSetup ? (
           <EmptyState
@@ -282,130 +283,187 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
           </Banner>
         )}
 
-        <div ref={colsRef} className={wide ? `nr-cols nr-cols--${sideBySide ? 'side' : 'stack'} motion-enter-lg` : undefined}>
-          <div className={wide ? 'nr-main' : 'nr-single'}>
-            {wide && (
-              <>
-                <h2 className="nr-heading" data-testid="new-run-heading">
-                  {ask ? 'What do you want to ask?' : 'What should the team do?'}
-                </h2>
-                {lead}
-              </>
-            )}
-        <Composer
-          form="banner"
-          settings={
-            canChooseMode ? (
-              <RunSettingsRow surface="start">
-                <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
-                <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
-                <PermissionModeControl
-                  value={shownMode}
-                  choices={permissionChoices}
-                  baseline={project.permissionMode}
-                  isDefault={pickedMode === null}
-                  defaultMode={project.permissionMode}
-                  onChoose={(m) => {
-                    const same = m === project.permissionMode
-                    setPickedMode(same ? null : m)
-                    setPickedModeBaseline(same ? null : project.permissionMode)
-                  }}
-                />
-                {showPlanning && <PlanningControl value={planning} onChange={setPlanning} />}
-                {showGoal && <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />}
-              </RunSettingsRow>
-            ) : undefined
-          }
-          draftKey={newRunDraftKey(project.id)}
-          modeLabel={ask ? 'New question' : 'New run'}
-          primaryLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : 'Start'}
-          primaryVariant={needsSetup ? 'secondary' : 'primary'}
-          plainPlaceholder
-          placeholder={ask ? 'Ask a question or give a small task' : 'Describe the task'}
-          modeSwitch={
-            canChooseMode ? (
-              <span className="new-run-mode" data-testid="new-run-mode">
-                <SegmentedControl<NewRunMode>
-                  label="Who does it"
-                  value={mode}
-                  options={[
-                    { value: 'team', label: 'Team' },
-                    { value: 'ask', label: 'Ask one assistant' }
-                  ]}
-                  onChange={setMode}
-                />
-              </span>
-            ) : undefined
-          }
-          notices={
-            needsSetup ? (
-              <p className="new-run-mode-desc" data-testid="new-run-skip-setup">
-                Skips the Architect: the run uses the current team and settings.
-              </p>
-            ) : undefined
-          }
-          autoFocus
-          pasteAnywhere
-          describedBy={todoDrafted ? todoNoteId : undefined}
-          focusToken={focusToken}
-          sendInSide={wide && sideBySide}
-          side={wide && sideBySide ? (api) => whoPanel(api) : undefined}
-          onFail={(err) => err instanceof DeclinedStart}
-          onSubmit={linkedStart(newRunDraftKey(project.id), async (text, images) => {
-            // A staged mode that asks less than the project's mode now and was not confirmed against it is confirmed first.
-            if (canChooseMode && pickedMode && isWideningMode(project.permissionMode, pickedMode) && pickedModeBaseline !== project.permissionMode) {
-              const accepted = await confirm(wideningConfirmOptions(project.permissionMode, pickedMode))
-              if (!accepted) {
-                resetMode()
-                throw new DeclinedStart()
-              }
-              // The confirmation covered those two values only: if either moved meanwhile, nothing is sent.
-              if (modeNow.current.project !== project.permissionMode || modeNow.current.picked !== pickedMode) throw new DeclinedStart()
+        <div className={wide ? 'nr-task motion-enter-lg' : 'nr-task'}>
+          <Composer
+            form="banner"
+            settings={
+              canChooseMode ? (
+                <RunSettingsRow surface="start">
+                  <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
+                  <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
+                  <PermissionModeControl
+                    value={shownMode}
+                    choices={permissionChoices}
+                    baseline={project.permissionMode}
+                    isDefault={pickedMode === null}
+                    defaultMode={project.permissionMode}
+                    onChoose={(m) => {
+                      const same = m === project.permissionMode
+                      setPickedMode(same ? null : m)
+                      setPickedModeBaseline(same ? null : project.permissionMode)
+                    }}
+                  />
+                  {showPlanning && <PlanningControl value={planning} onChange={setPlanning} />}
+                  {showGoal && <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />}
+                  <SpendLimitSelector
+                    text={limitText}
+                    custom={limitCustom}
+                    projectCapUsd={project.maxBudgetUsd}
+                    errorId={limitErrorId}
+                    onPick={(next) => {
+                      setLimitText(next.text)
+                      setLimitCustom(next.custom)
+                    }}
+                  />
+                  <span className="nr-reset">
+                    <Button variant="ghost" size="sm" onClick={resetPicks} testId="new-run-reset" title="Back to this project's settings. The task text stays.">
+                      Reset
+                    </Button>
+                  </span>
+                </RunSettingsRow>
+              ) : undefined
             }
-            // A limit that cannot apply is refused here, with its reason and the draft kept (main would only narrow it silently).
-            if (canChooseMode && !limit.ok) throw new Error(limit.problem)
-            const sendGoal = goalToSend(project, ask, pickedGoal)
-            // Setup pending and virtual projects show no settings row, so nothing of the draft applies there.
-            const choices = canChooseMode
-              ? startChoicesToSend(
-                  { ...EMPTY_RUN_SETTINGS, model: pickedModel ? { model: pickedModel.model, connection: pickedModel.connection } : null, effort: pickedEffort, permissionMode: pickedMode },
-                  { model: defaultModel, effort: defaultEffort, permissionMode: project.permissionMode },
-                  runAdapter
-                )
-              : {}
-            // The run this start opened (startRun shows it); unchanged means nothing started, so no to-do is linked.
-            const shownBefore = useAppStore.getState().activeRunByProject[project.id]
-            await startRun(text, {
-              ...(images ? { images } : {}),
-              ...(ask ? { team: 'single' as const } : {}),
-              ...(sendGoal ? { goal: sendGoal } : {}),
-              ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
-              ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),
-              ...planningToSend(planning, showPlanning),
-              ...choices
-            })
-            // Started: the next draft begins from the project's defaults again. A refused start throws above and keeps every pick.
-            resetPicks()
-            const shown = useAppStore.getState().activeRunByProject[project.id]
-            return shown !== shownBefore ? shown : undefined
-          }, (runId) => runId)}
-        />
-        {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : sideBySide ? startLabel : 'Start'} />}
-
-            {canChooseMode && (
-              <>
-                <SettingTile label="Spending limit" help="Pauses and asks at the limit. Only lower than the project’s.">
-                  <SpendLimitControl value={limitText} onChange={setLimitText} projectCapUsd={project.maxBudgetUsd} />
-                </SettingTile>
-                <p className="run-settings-note" data-testid="run-settings-note">
-                  Applies to this run only.
+            draftKey={newRunDraftKey(project.id)}
+            modeLabel={ask ? 'New question' : 'New run'}
+            primaryLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel}
+            primaryVariant={needsSetup ? 'secondary' : 'primary'}
+            placeholder={ask ? 'Ask a question or give a small task' : 'What should the team do?'}
+            fieldLabel={wide ? 'Task' : undefined}
+            notices={
+              needsSetup ? (
+                <p className="ui-hint" data-testid="new-run-skip-setup">
+                  Skips the Architect: the run uses the current team and settings.
                 </p>
-              </>
-            )}
+              ) : undefined
+            }
+            autoFocus
+            pasteAnywhere
+            describedBy={todoDrafted ? todoNoteId : undefined}
+            focusToken={focusToken}
+            sendInSide={wide}
+            side={
+              wide
+                ? (api) => (
+                    <WhoWorksLine
+                      project={project}
+                      mode={ask ? 'ask' : 'team'}
+                      rootName={rootName}
+                      excluded={excluded}
+                      onToggleGroup={(id, on) => setOffGroups((cur) => (on ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
+                      send={api}
+                      startLabel={startLabel}
+                      limitUsd={limit.ok ? limit.usd : null}
+                      onSchedule={() => setScheduleOpen(true)}
+                      askLead={askLead}
+                      modeSwitch={
+                        <span className="nr-mode" data-testid="new-run-mode">
+                          <SegmentedControl<NewRunMode>
+                            label="Who does it"
+                            value={mode}
+                            options={[
+                              { value: 'team', label: 'Team' },
+                              { value: 'ask', label: 'Ask one assistant' }
+                            ]}
+                            onChange={setMode}
+                          />
+                        </span>
+                      }
+                      before={
+                        !limit.ok ? (
+                          // Not an alert: it updates while typing; the amount field points at it (aria-invalid, aria-describedby).
+                          <p className="field-error nr-limit-error" id={limitErrorId} data-testid="new-run-limit-error">
+                            {limit.problem}
+                          </p>
+                        ) : undefined
+                      }
+                    />
+                  )
+                : undefined
+            }
+            onFail={(err) => err instanceof DeclinedStart}
+            onSubmit={linkedStart(newRunDraftKey(project.id), async (text, images) => {
+              // A staged mode that asks less than the project's mode now and was not confirmed against it is confirmed first.
+              if (canChooseMode && pickedMode && isWideningMode(project.permissionMode, pickedMode) && pickedModeBaseline !== project.permissionMode) {
+                const accepted = await confirm(wideningConfirmOptions(project.permissionMode, pickedMode))
+                if (!accepted) {
+                  resetMode()
+                  throw new DeclinedStart()
+                }
+                // The confirmation covered those two values only: if either moved meanwhile, nothing is sent.
+                if (modeNow.current.project !== project.permissionMode || modeNow.current.picked !== pickedMode) throw new DeclinedStart()
+              }
+              // A limit that cannot apply is refused here, with its reason and the draft kept (main would only narrow it silently).
+              if (canChooseMode && !limit.ok) throw new Error(limit.problem)
+              const sendGoal = goalToSend(project, ask, pickedGoal)
+              // Setup pending and virtual projects show no settings row, so nothing of the draft applies there.
+              const choices = canChooseMode
+                ? startChoicesToSend(
+                    { ...EMPTY_RUN_SETTINGS, model: pickedModel ? { model: pickedModel.model, connection: pickedModel.connection } : null, effort: pickedEffort, permissionMode: pickedMode },
+                    { model: defaultModel, effort: defaultEffort, permissionMode: project.permissionMode },
+                    runAdapter
+                  )
+                : {}
+              // The run this start opened (startRun shows it); unchanged means nothing started, so no to-do is linked.
+              const shownBefore = useAppStore.getState().activeRunByProject[project.id]
+              await startRun(text, {
+                ...(images ? { images } : {}),
+                ...(ask ? { team: 'single' as const } : {}),
+                ...(sendGoal ? { goal: sendGoal } : {}),
+                ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
+                ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),
+                ...planningToSend(planning, showPlanning),
+                ...choices
+              })
+              // Started: the next draft begins from the project's defaults again. A refused start throws above and keeps every pick.
+              resetPicks()
+              const shown = useAppStore.getState().activeRunByProject[project.id]
+              return shown !== shownBefore ? shown : undefined
+            }, (runId) => runId)}
+          />
+          {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel} />}
+        </div>
 
-            {canChooseMode && <PickUpList project={project} />}
-            {wide && !sideBySide && whoPanel(null)}
-          </div>
+        {/* Under the banner's downward menus too: a stray second click never opens a run or fills the box from a to-do. */}
+        <div className="nr-below" onClickCapture={guardBelow}>
+        {canChooseMode && <PickUpList project={project} />}
+
+        {others.length > 0 && (
+          <Card title={otherRunsHeading(others.length, others.filter((o) => o.waiting).length)} testId="new-run-others">
+            <div className="ui-list">
+              {others.map((o) => (
+                <Row
+                  key={o.id}
+                  as="button"
+                  title={`${runTag(indexes.get(o.id))}: ${displayRunName(o)}${o.waiting ? ' (needs you)' : ''}`}
+                  meta={promptLine(o.prompt)}
+                  tone={o.waiting ? 'needs' : undefined}
+                  onClick={() => void openRun(o.id)}
+                />
+              ))}
+            </div>
+          </Card>
+        )}
+
+        {!needsSetup && !engagement && project.setup?.kind === 'new' && project.setup.state === 'complete' && !project.setup.scaffoldedAt && (
+          <Card
+            title="Scaffold the project"
+            testId="new-run-scaffold"
+            action={
+              <Button variant="primary" loading={busy} onClick={() => void scaffold()}>
+                {busy ? 'Starting…' : 'Scaffold the project'}
+              </Button>
+            }
+          >
+            <p className="ui-hint">
+              Setup is complete and the folder is empty. The team can build the initial structure from the approved architecture.{' '}
+              {project.permissionMode === 'auto'
+                ? "It goes ahead within the rules: the model's safety check approves each call and asks only when unsure."
+                : project.permissionMode === 'acceptEdits'
+                  ? 'File edits go ahead without asking; commands still ask.'
+                  : 'Approvals follow the project permission mode.'}
+            </p>
+          </Card>
+        )}
         </div>
 
         {dialog}
@@ -432,40 +490,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             }}
           />
         )}
-
-        {others.length > 0 && (
-          <section className="new-run-others" aria-label="Other runs of this project">
-            <h3>
-              {otherRunsHeading(others.length, others.filter((o) => o.waiting).length)}
-            </h3>
-            <ul>
-              {others.map((o) => (
-                <li key={o.id}>
-                  <button type="button" className="link-btn" title={promptLine(o.prompt)} onClick={() => void openRun(o.id)}>
-                    {`${runTag(indexes.get(o.id))}: ${displayRunName(o)}${o.waiting ? ' (needs you)' : ''}`}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {!needsSetup && !engagement && project.setup?.kind === 'new' && project.setup.state === 'complete' && !project.setup.scaffoldedAt && (
-          <section className="new-run-scaffold">
-            <p>
-              Setup is complete and the folder is empty. The team can build the initial structure from the approved architecture.{' '}
-              {project.permissionMode === 'auto'
-                ? "It goes ahead within the rules: the model's safety check approves each call and asks only when unsure."
-                : project.permissionMode === 'acceptEdits'
-                  ? 'File edits go ahead without asking; commands still ask.'
-                  : 'Approvals follow the project permission mode.'}
-            </p>
-            <Button variant="primary" loading={busy} onClick={() => void scaffold()}>
-              {busy ? 'Starting…' : 'Scaffold the project'}
-            </Button>
-          </section>
-        )}
-      </div>
+      </Page>
     </div>
   )
 }

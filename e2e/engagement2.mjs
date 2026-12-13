@@ -356,8 +356,8 @@ try {
   check(/One assistant answers/.test(await page.locator('[data-testid=new-run-ask-lead]').innerText()), 'Ask mode shows its lead (new-run-ask-lead)')
   const modeBox = await page.locator('[data-testid=new-run-mode]').boundingBox()
   check(!!modeBox && modeBox.height < 40, `the Team / Ask switch is one row (height ${modeBox?.height})`)
-  const modeLabelCut = await page.locator('.composer-mode-label').evaluate((el) => el.scrollWidth > el.clientWidth)
-  check(!modeLabelCut, 'the Ask mode label is not cut')
+  // P11: the box's mode label is kept for assistive tech (it describes the field) and is not drawn; the line carries the switch.
+  check(clean(await page.locator('.composer-mode-label').textContent()) === 'New question', 'the Ask mode label says "New question"')
   // The Ask page's own line (new-run-mode-desc) is gone; the lead above carries the description, the settings row sits in the composer.
   const leadCut = await page.locator('[data-testid=new-run-ask-lead]').evaluate((el) => el.scrollWidth > el.clientWidth)
   check(!leadCut && /one assistant/i.test(await page.locator('[data-testid=new-run-ask-lead]').innerText()), 'the Ask lead (new-run-ask-lead) is whole')

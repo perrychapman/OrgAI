@@ -116,7 +116,7 @@ try {
   await setSize(1600, 1000)
   await gotoProjects(page)
   check(await visible('[data-testid=dash-start-choice]'), 'first launch shows the start choice')
-  check((await page.locator('[data-testid=dashboard] form.project-form').count()) === 1, 'first launch shows the inline project form')
+  check((await page.locator('[data-testid=dashboard] [data-testid=new-project-form]').count()) === 1, 'first launch shows the inline project form')
   await shot('projects-empty-1600x1000')
   await page.locator('[data-testid=dash-start-choice]').getByRole('radio', { name: 'Chat now' }).check({ force: true })
   check(await visible('[data-testid=empty-chat-now]'), 'choosing Chat now shows the Chat now button')

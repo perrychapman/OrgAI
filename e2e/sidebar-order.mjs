@@ -86,6 +86,19 @@ try {
   check(!!s0 && s0.v === 1 && sameList(s0.code, [B, A].map((n) => (n === A ? a.id : b.id))) && sameList(s0.engagement, [e.id]), 'the order on screen is saved once (orgai.sidebarOrder)', JSON.stringify(s0))
   await shot('groups-dark')
 
+  // ---- P11: the + beside each group opens New project on that group's kind (code first: the last kind used is engagement) ----
+  for (const [plus, kind] of [['nav-new-project', 'code'], ['nav-new-engagement', 'engagement']]) {
+    await page.locator(`#sidebar [data-testid=${plus}]`).click()
+    const form = page.locator('[data-testid=new-project-dialog] [data-testid=new-project-form]')
+    await form.waitFor({ timeout: t(10_000) })
+    const radio = form.locator(`[data-testid=project-kind-option][data-kind=${kind}] input[type=radio]`)
+    check(await until(() => radio.isChecked(), 3000, 100), `the ${plus} button opens New project on ${kind}`)
+    check(await until(() => radio.evaluate((el) => el === document.activeElement), 3000, 100), `focus lands on the ${kind} kind`)
+    await page.keyboard.press('Escape')
+    await form.waitFor({ state: 'detached', timeout: t(5000) })
+  }
+  check((await names('Code projects')).length === 2 && (await names('Engagements')).length === 1, 'closing the New project dialog creates nothing')
+
   // ---- Keyboard: Alt+Down moves the row, keeps focus, says so ----
   await row(B).focus()
   check((await row(B).getAttribute('aria-keyshortcuts')) === 'Alt+ArrowUp Alt+ArrowDown', 'a project row advertises Alt+ArrowUp / Alt+ArrowDown')
