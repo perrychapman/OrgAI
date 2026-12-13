@@ -2,9 +2,9 @@ import { launch, size, shot, theme, sleep, setScript, plain, three } from './p2-
 const { app, page } = await launch()
 const log = (...a) => console.log(...a)
 const start = async (t) => { const ta = page.locator('.composer textarea'); await ta.fill(t); await page.locator('.composer .btn.primary').click() }
-const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('.sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
+const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('#sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
 const setSide = async (want) => { const cur = await page.evaluate(() => document.querySelector('.side-panel')?.dataset.collapsed); if (cur === undefined) return; if ((cur === 'true') !== (want === 'collapsed')) { await page.locator('.side-panel button').first().click(); await sleep(500) } }
-const openProject = async (n) => { const el = page.locator(`.sidebar [data-testid=nav-project][data-name="${n}"]`); await el.click(); await sleep(400) }
+const openProject = async (n) => { const el = page.locator(`#sidebar [data-testid=nav-project][data-name="${n}"]`); await el.click(); await sleep(400) }
 await theme(page, 'dark')
 await size(app, page, 1424, 881)
 await setSidebar('open')
@@ -39,7 +39,7 @@ await page.getByRole('tab', { name: 'Live', exact: true }).click(); await sleep(
 setScript(three); await page.keyboard.press('Control+t'); await sleep(400); await start('Add rate limiting to the API'); await sleep(6000)
 await shot(page, '21-decisions-light-1424')
 await page.getByText('Needs you · 3').click(); await sleep(400); await shot(page, '22-needs-light-1424'); await page.keyboard.press('Escape')
-await page.locator('.sidebar-footer button').first().click(); await sleep(400); await shot(page, '22-account-light-1424'); await page.keyboard.press('Escape')
+await page.locator('.ui-side-foot button').first().click(); await sleep(400); await shot(page, '22-account-light-1424'); await page.keyboard.press('Escape')
 await size(app, page, 1600, 1000); await sleep(500)
 await shot(page, '21-decisions-light-1600')
 await size(app, page, 1024, 640); await sleep(500)
@@ -51,7 +51,7 @@ await page.getByRole('tab', { name: 'History', exact: true }).click(); await sle
 await shot(page, '23-history-light-1024')
 await page.getByRole('tab', { name: 'Org chart', exact: true }).click(); await sleep(800)
 await shot(page, '23-org-light-1024')
-await page.locator('.sidebar [aria-label="All projects"], .sidebar .nav-item').first().click(); await sleep(600)
+await page.locator('#sidebar [aria-label="All projects"], #sidebar .ui-nav-item').first().click(); await sleep(600)
 await shot(page, '24-projects-light-1024')
 await size(app, page, 1600, 1000); await sleep(500)
 await shot(page, '24-projects-light-1600')

@@ -9,7 +9,7 @@ import { usageIsStale, windowLabel } from '../dashboard/dashboardProjects'
 import { useNow } from '../dashboard/useDashboardData'
 
 /**
- * The plan limits in use, shared by the Dashboard Briefing and the Usage Pacing header (PlanGauge README): one entry per
+ * The plan limits in use, shared by the Dashboard Briefing and the Usage Pacing header: one entry per
  * connection in use that reports something (its tightest window, or a proxy's budget), none under the mock adapter or
  * for API keys. Callers show at most `LIMITS_MAX` and "+N more".
  */

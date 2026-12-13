@@ -119,7 +119,7 @@ async function launch(dataDir, extraEnv = {}) {
   page.on('dialog', (d) => void d.accept())
   let tShell = null
   try {
-    await page.waitForSelector('.sidebar, [data-testid=welcome-setup], [data-testid=dashboard]', { timeout: 90_000 })
+    await page.waitForSelector('#sidebar, [data-testid=welcome-setup], [data-testid=dashboard]', { timeout: 90_000 })
     tShell = performance.now() - t0
   } catch {
     /* renderer did not draw; main marks still count */

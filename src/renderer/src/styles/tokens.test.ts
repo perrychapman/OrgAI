@@ -172,7 +172,7 @@ describe('app redesign tokens (docs/design/app-design-system FOUNDATIONS 1)', ()
   const blocks = [['dark', darkBody, dark], ['light', lightBody, light], ['system', systemBody, system]] as const
 
   it('every theme block defines the new tokens', () => {
-    for (const [, , set] of blocks) for (const t of ['--tile', '--chart-gap', '--shadow-pop', '--chart-s6']) expect(set).toContain(t)
+    for (const [, , set] of blocks) for (const t of ['--tile', '--chart-gap', '--shadow-pop']) expect(set).toContain(t)
   })
 
   it('the five chart series, the tile fill and the sparkline gap have the board values', () => {

@@ -5,8 +5,8 @@ import { statusOfRun } from './runStatus'
 /**
  * The day ledger behind Your week (docs/design/dashboard-usage-redesign dashboard.md): pure, summaries in, one bucket per
  * local calendar day out. A run counts on the local day it started, with its whole cost and working time; nothing is split
- * at midnight. The 14-day bar strip that used to draw these is retired; the stat cards (lib/weekRecap.ts), the project
- * tiles (lib/projectSparkline.ts) and the commit chart share this core.
+ * at midnight. The 14-day bar strip that used to draw these is retired; the stat cards (lib/weekRecap.ts) and the commit
+ * chart share this core.
  */
 
 export type Outcome = 'finished' | 'failed' | 'stopped' | 'open' | 'paused'

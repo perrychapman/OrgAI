@@ -48,7 +48,7 @@ export const SETTINGS_COPY = {
   },
   planGuard: {
     label: 'Plan guard',
-    description: 'Everyday tier past 80% of the weekly window.'
+    description: 'Standard tier past 80% of the weekly window.'
   },
   windowShare: {
     label: 'Stop at a share of the five-hour window (%)',

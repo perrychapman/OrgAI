@@ -234,9 +234,6 @@
 .sched-row-meta .ui-status {
   font-size: inherit;
 }
-.sched-abs {
-  color: var(--text-tertiary);
-}
 .sched-unread {
   display: inline-flex;
   align-items: center;
@@ -559,11 +556,6 @@
 .sched-radio input,
 .sched-day input {
   accent-color: var(--accent);
-}
-.sched-edits-hint {
-  margin: 0;
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
 }
 .sched-folder {
   display: flex;

@@ -5,15 +5,15 @@ const start = async (t) => { const ta = page.locator('.composer textarea'); awai
 const active = () => page.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return 'body'; const r = e.getBoundingClientRect(); const vis = r.width > 0 && r.bottom > 0 && r.top < innerHeight; return `${e.tagName.toLowerCase()}.${String(e.className).split(' ')[0]} "${(e.getAttribute('aria-label') || e.innerText || e.title || '').trim().slice(0, 36).replace(/\n/g, ' ')}" @${Math.round(r.x)},${Math.round(r.y)} ${vis ? '' : 'OFFSCREEN'}` })
 await theme(page, 'dark')
 await size(app, page, 1024, 640)
-const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('.sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
-await page.locator('.sidebar [data-testid=nav-project][data-name="Notes API"]').click()
+const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('#sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
+await page.locator('#sidebar [data-testid=nav-project][data-name="Notes API"]').click()
 await page.getByRole('tab', { name: 'Live', exact: true }).click()
 setScript(three); await start('Add rate limiting to the API'); await sleep(6000)
 await setSidebar('rail')
 const sidecol = await page.evaluate(() => document.querySelector('.side-panel').dataset.collapsed)
 log('side collapsed?', sidecol)
 // rail: DOM
-log('rail controls:', await page.evaluate(() => [...document.querySelectorAll('.sidebar button, .sidebar a, .sidebar [tabindex]')].map((b) => `${b.className.split(' ')[0]}:${b.getAttribute('aria-label') || b.innerText.trim().slice(0, 20)}`).join(' | ')))
+log('rail controls:', await page.evaluate(() => [...document.querySelectorAll('#sidebar button, #sidebar a, #sidebar [tabindex]')].map((b) => `${b.className.split(' ')[0]}:${b.getAttribute('aria-label') || b.innerText.trim().slice(0, 20)}`).join(' | ')))
 log('brand lockup in rail:', await page.evaluate(() => { const b = document.querySelector('.brand-lockup'); return b.outerHTML.replace(/src="[^"]+"/, 'src=…').slice(0, 300) + ' title=' + (b.closest('[title]')?.title ?? '') }))
 // keyboard pass
 await page.evaluate(() => { document.activeElement?.blur(); document.body.setAttribute('tabindex', '-1'); document.body.focus() })

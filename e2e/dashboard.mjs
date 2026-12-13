@@ -1119,7 +1119,7 @@ try {
   // going, and re-sorts of the tiles. It only feeds the check details below; no assertion depends on it. CI failed these
   // three checks once the MO block's emulateMedia({ reducedMotion: null }) handed the page from Playwright's default
   // no-preference to the runner's own setting, evidently reduce: the menu items then transitioned their inherited
-  // visibility as the panel unhid, so focus() did nothing (fixed in ui.css .ctx-menu *; e2e/context-menus.mjs checks both
+  // visibility as the panel unhid, so focus() did nothing (fixed in the kit's .ctx-menu rules; e2e/context-menus.mjs checks both
   // reduced-motion paths).
   await page.evaluate(() => {
     const t0 = performance.now()

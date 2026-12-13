@@ -29,8 +29,8 @@ export type NavTarget =
   | { kind: 'usage'; section?: 'usage-efficiency' | 'usage-runs' }
   /** The app-wide Schedules page (docs/design/schedules.md section 5). */
   | { kind: 'schedules' }
-  /** App settings: `target` is a pane or section id (requestAppSettingsSection); `advanced` opens that disclosure first. */
-  | { kind: 'app'; target: string; advanced?: 'app-general' | 'app-connections' }
+  /** App settings: `target` is a pane or section id (requestAppSettingsSection). */
+  | { kind: 'app'; target: string }
   | {
       kind: 'project'
       view: ProjectViewId
@@ -38,8 +38,6 @@ export type NavTarget =
       pane?: ProjectSettingsPane
       /** Section deep link inside the pane (requestProjectSettingsSection). */
       section?: ProjectSettingsSection
-      /** The pane's Advanced disclosure to open (only Spending limits still has one until the page rebuild). */
-      advanced?: 'project-limits'
       /** Open the New run page. */
       draft?: true
     }
@@ -49,10 +47,10 @@ export type NavTarget =
   | { kind: 'shell'; what: 'sidebar' | 'needs-you' | 'account' | 'shortcuts' }
   | { kind: 'menu' }
 
-const app = (target: string, advanced?: 'app-general' | 'app-connections'): NavTarget => ({ kind: 'app', target, ...(advanced ? { advanced } : {}) })
+const app = (target: string): NavTarget => ({ kind: 'app', target })
 const proj = (view: ProjectViewId, extra: Omit<Extract<NavTarget, { kind: 'project' }>, 'kind' | 'view'> = {}): NavTarget => ({ kind: 'project', view, ...extra })
-const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection, advanced?: 'project-limits'): NavTarget =>
-  proj('settings', { pane, ...(section ? { section } : {}), ...(advanced ? { advanced } : {}) })
+const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection): NavTarget =>
+  proj('settings', { pane, ...(section ? { section } : {}) })
 
 /** One target per atlas surface. */
 export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {

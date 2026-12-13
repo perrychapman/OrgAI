@@ -1,212 +1,9 @@
 /*
- * What is left of the old Dashboard stylesheets after the app redesign rebuilt Home (stream P1, impl/P1.md): the New
- * project form and its From GitHub panel (P11 rebuilds them, then deletes this file), the first-launch choice
- * (FirstLaunch, not redesigned) and the maintenance list. Home and the project homes are styles/home.css.
+ * What is left of the old Dashboard stylesheets after the app redesign rebuilt Home and the New project form: the From
+ * GitHub panel (components/dashboard/RepoStartPanel) and the first-launch choice (FirstLaunch, not redesigned).
  */
 
-/* ---------- New project form (components/dashboard/NewProjectForm) ---------- */
-
-.project-form {
-  width: 100%;
-  max-width: 640px;
-  container-type: inline-size;
-}
-.project-form .seg {
-  margin-bottom: 14px;
-}
-.project-form .project-kind {
-  border: 0;
-  margin: 0 0 14px;
-  padding: 0;
-  min-width: 0;
-}
-.project-kind legend {
-  padding: 0;
-  margin-bottom: var(--space-2);
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-}
-.project-kind-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-@container (max-width: 520px) {
-  .project-kind-options {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.project-kind-option {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-2);
-  row-gap: var(--space-1);
-  align-items: start;
-  /* Both cards stretch to the taller one; the spare height stays at the bottom, not between title and text. */
-  align-content: start;
-  padding: var(--space-3);
-  background: var(--surface-1);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-.project-kind-option input {
-  grid-row: 1 / span 2;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-}
-.project-kind-option:hover {
-  border-color: var(--border-strong);
-}
-.project-kind-option:has(input:checked) {
-  border-color: var(--accent-border);
-  background: var(--accent-faint);
-}
-.project-kind-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.project-kind-title {
-  /* The mono (Code) and serif (Engagement) titles differ in size: one row height keeps both texts on one line. */
-  min-height: var(--text-title-sm-lh);
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-}
-.project-kind-text {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-.ref-folders {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.ref-folder-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.ref-folder-list:empty {
-  display: none;
-}
-.ref-folder-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-}
-.ref-folder-path {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-}
-.ref-folder-add {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.ref-folder-add > .grow {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-.form-title {
-  margin: 0 0 12px;
-  font-size: var(--text-title-sm);
-}
-.form-options {
-  margin: 4px 0 16px;
-}
-.form-connection {
-  margin: 0 0 12px;
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
-.form-submit {
-  gap: 12px;
-}
-.form-submit .hint {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
-
-/* ---------- Maintenance panel ---------- */
-
-.maint-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.maint-row {
-  background: var(--surface-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: var(--text-small);
-}
-.maint-row code {
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-}
-
-/* ---------- New project form inside the dialog or a page panel ---------- */
-
-/* Inside the dialog the dialog is the card: no second border, fill or padding. */
-.project-form.in-dialog {
-  max-width: none;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-.project-form.in-panel {
-  max-width: none;
-}
-
-/* The submit row stays in view while the form scrolls. The dialog body drops its bottom padding, or the fields would
-   show through under the row; scroll-padding keeps a focused field from landing behind it. */
-.project-form.in-dialog .form-submit,
-.project-form.in-panel .form-submit {
-  position: sticky;
-  bottom: 0;
-  padding-block: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-}
-.project-form.in-dialog .form-submit {
-  padding-bottom: var(--space-3);
-}
-.dialog-body:has(> .project-form.in-dialog) {
-  padding-bottom: 0;
-  scroll-padding-bottom: calc(var(--space-8) + var(--space-4));
-}
-
 /* ---------- New project form: From GitHub (components/dashboard/RepoStartPanel) ---------- */
-
-/* On a short window the panel needs the room: the chosen kind's card drops its description, which radios still read out. */
-@media (max-height: 720px) {
-  .project-form.in-dialog:has(.repo-start) .project-kind-text {
-    display: none;
-  }
-  .project-form.in-dialog:has(.repo-start) .project-kind-option input {
-    grid-row: auto;
-  }
-}
 
 /* A fieldset only to lock its controls while a clone runs. */
 .repo-lock {
@@ -284,15 +81,11 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.repo-config,
-.repo-tail-hint {
+.repo-config {
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-}
-.repo-tail-hint {
-  margin: 0 0 var(--space-3);
 }
 /* The step's own button (with its errors and status) stays in view too, just above the sticky submit row. NewProjectForm
    measures that row into --form-submit-h; the fallback is only for the first frame. */
@@ -307,9 +100,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-.dialog-body:has(> .project-form.in-dialog .repo-action, > .project-form.in-dialog .repo-progress-block) {
-  scroll-padding-bottom: calc(var(--space-8) * 4);
 }
 .repo-progress {
   width: 100%;
@@ -335,21 +125,6 @@
 .repo-action .hint {
   font-size: var(--text-caption);
   color: var(--text-secondary);
-}
-.repo-offer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-}
-.repo-offer > .field-msg {
-  flex: 1 1 240px;
-  min-width: 0;
 }
 
 /* ---------- First launch ---------- */
@@ -429,13 +204,4 @@
 }
 .dash-first-panel[hidden] {
   display: none;
-}
-
-/* The sticky submit row never covers a control: anything inside the form's options, the kind cards, the Project type
-   choice and the fields scrolls clear of it (focus, scrollIntoView and keyboard moves all honour scroll-margin). On a
-   short window the kind and Project type radios sat under the row when focused or scrolled to (macOS CI, 1024x684).
-   --form-submit-h is measured in NewProjectForm. */
-.project-form.in-panel :is(.form-options, .project-kind, .repo-lock, .field) :is(input, select, textarea, label, .hint, .import-choice),
-.project-form.in-dialog :is(.form-options, .project-kind, .repo-lock, .field) :is(input, select, textarea, label, .hint, .import-choice) {
-  scroll-margin-bottom: calc(var(--form-submit-h, calc(var(--space-8) + var(--space-3))) + var(--space-3));
 }
