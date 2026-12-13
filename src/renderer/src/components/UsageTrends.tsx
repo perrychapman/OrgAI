@@ -109,7 +109,14 @@ function trendLabels(points: readonly UsageTrendPoint[], bucket: TrendBucket, ru
  * sparklines, one Columns chart per day or week with its table, and By role and By kind tables with share meters. Figures
  * and the chart come only from the chart kit; unknown cost is never $0.
  */
-export default function UsageTrends({ projectId }: { projectId: string }): ReactElement {
+export default function UsageTrends({
+  projectId,
+  viewSwitch
+}: {
+  projectId: string
+  /** History's Runs / Trends switch (RunHistory owns it); drawn first in the filters of Trends' context row (Trends.md section 2). */
+  viewSwitch?: ReactNode
+}): ReactElement {
   const [range, setRange] = useState<TrendsRange>(() => loadRange(projectId))
   const [bucket, setBucket] = useState<TrendBucket>('day')
   const [metric, setMetric] = useState<TrendMetric>('tokens')
@@ -244,6 +251,7 @@ export default function UsageTrends({ projectId }: { projectId: string }): React
           {sentence}
         </p>
         <div className="ui-ctx-filters">
+          {viewSwitch}
           <SegmentedControl<RangeChoice>
             label="Range"
             value={range.kind === 'month' ? 'month' : (String(range.days) as RangeChoice)}
