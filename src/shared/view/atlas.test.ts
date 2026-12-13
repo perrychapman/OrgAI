@@ -172,7 +172,12 @@ describe('project settings panes (six panes, app redesign A8)', () => {
       [PROJECT_SETTINGS_SECTIONS.allowedFolders]: 'permissions',
       [PROJECT_SETTINGS_SECTIONS.rules]: 'permissions',
       [PROJECT_SETTINGS_SECTIONS.teamAssistant]: 'runs',
-      [PROJECT_SETTINGS_SECTIONS.maintenance]: 'maintenance'
+      [PROJECT_SETTINGS_SECTIONS.maintenance]: 'maintenance',
+      [PROJECT_SETTINGS_SECTIONS.planGuard]: 'limits',
+      [PROJECT_SETTINGS_SECTIONS.periodLimits]: 'limits',
+      [PROJECT_SETTINGS_SECTIONS.staffing]: 'models',
+      [PROJECT_SETTINGS_SECTIONS.runSize]: 'runs',
+      [PROJECT_SETTINGS_SECTIONS.folderTrust]: 'permissions'
     }
     expect(Object.keys(expected).sort()).toEqual(Object.values(PROJECT_SETTINGS_SECTIONS).sort())
     for (const [section, pane] of Object.entries(expected)) expect(projectPaneForSection(section), section).toBe(pane)
