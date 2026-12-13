@@ -10,6 +10,7 @@ import { gitExecutable, neutralCwd, system32Path } from '../host/systemBinaries'
 import { trackChildProcess } from '../host/shutdown'
 import { REPORT_BRANCH_PREFIX } from './branchNames'
 import { recordOrgAiMove, type HeadState } from './orgaiMoves'
+import { displayPath, parseNumstatZ, statFieldsOf, type ChangedFileStatFields } from './numstat'
 import type { MergeDecision, PendingWorktree, WorktreeDiff, WorktreeInfo } from '@shared/types'
 
 /**
@@ -57,6 +58,12 @@ const ADD_PATHSPEC = ['--', '.', ...NEVER_COMMIT.flatMap((d) => [`:(exclude)${d}
 
 export function isGitRepo(root: string): boolean {
   return existsSync(join(root, '.git'))
+}
+
+/** `info` with exactly these stat fields: earlier ones are dropped so a stale list never survives. */
+function withStatFields(info: WorktreeInfo, fields: ChangedFileStatFields): WorktreeInfo {
+  const { changedFileStats: _s, changedFileStatsOmitted: _o, ...rest } = info
+  return { ...rest, ...fields }
 }
 
 function git(root: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
@@ -1292,7 +1299,7 @@ export async function integrateWorktree(
   info: WorktreeInfo,
   commitMessage: string,
   /** Optional gate before merging (review-before-merge). Not called when there is nothing to merge. */
-  review?: (changedFiles: string[], tip: string) => Promise<GateDecision>,
+  review?: (changedFiles: string[], tip: string, stats?: ChangedFileStatFields) => Promise<GateDecision>,
   opts: IntegrateOptions = {}
 ): Promise<IntegrateResult> {
   const wt = info.path
@@ -1300,7 +1307,7 @@ export async function integrateWorktree(
   // The target's lock is held for the git work but not while the user reviews the merge, which can take as
   // long as the user likes; another run's merge into the same checkout then waits only for git.
   // `tip` is the branch's commit recorded before the gate (review card, test command) runs; that commit is what merges.
-  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
+  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; statFields: ChangedFileStatFields; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
     if (!existsSync(wt)) {
       return { info: { ...info, status: 'removed' }, message: 'Worktree was already removed; nothing to integrate.' }
     }
@@ -1331,31 +1338,47 @@ export async function integrateWorktree(
         // Fixed text for the orchestrator: the removal's own sentence can carry a lock's reason.
         if (e instanceof WorktreeRemovalError) {
           return {
-            info: { ...info, status: 'empty', changedFiles: [] },
+            info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] },
             message: `The report made no changes. Its copy at ${wt} could not be removed (${REMOVE_FAILURE_SENTENCES[e.failure ?? 'git-refused']}), so branch ${info.branch} was kept; OrgAI removes it once it is idle and its run has ended.`
           }
         }
         throw e
       }
-      return { info: { ...info, status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
+      return { info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
     }
 
-    const changed = await git(root, ['diff', '--name-only', `${head.out}...${info.branch}`])
-    const changedFiles = changed.ok ? changed.out.split(/\r?\n/).filter(Boolean) : []
+    // One call gives the names (a rename lists its new path, as --name-only does) and the per-file counts.
+    // No external diff driver or textconv runs (repository config never runs a program here). Line counting reads every
+    // blob, so a failure (a timeout on huge files) falls back to the names alone; with neither, nothing merges (the merge's
+    // attribute check needs the list).
+    const range = `${head.out}...${info.branch}`
+    const changed = await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', range])
+    let parsed = changed.ok ? parseNumstatZ(changed.out) : undefined
+    if (!parsed) {
+      const names = await git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
+      if (!names.ok) return { info: { ...info, status: 'conflict' }, message: `Could not read the changes on branch ${info.branch}; it is kept at ${wt}.` }
+      parsed = { changedFiles: names.out.split('\0').filter(Boolean), stats: [], omitted: 0 }
+    }
+    const changedFiles = parsed.changedFiles
+    const statFields = statFieldsOf(parsed)
     const tip = await branchTip(root, info.branch)
     if (!tip) return { info: { ...info, status: 'conflict' }, message: `Could not read branch ${info.branch}; it is kept at ${wt}.` }
     // Without a review gate the merge follows under the same lock.
-    return review ? { changedFiles, tip, carried } : { changedFiles, tip, carried, merged: await mergeInto(root, info, commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
+    return review
+      ? { changedFiles, statFields, tip, carried }
+      : { changedFiles, statFields, tip, carried, merged: await mergeInto(root, withStatFields(info, statFields), commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
   })
   if ('info' in prepared) return prepared
   if (prepared.merged) return prepared.merged
   const { changedFiles } = prepared
+  // From here every result carries the stats beside changedFiles.
+  info = withStatFields(info, prepared.statFields)
   let approvedTip = prepared.tip
   let carried: readonly string[] = prepared.carried
   let verifyRoot: (() => Promise<string | undefined>) | undefined
 
   if (review) {
-    const decision = await review(changedFiles, prepared.tip)
+    const decision = await review(changedFiles, prepared.tip, prepared.statFields)
     if (decision.behavior === 'merge' && decision.sha) approvedTip = decision.sha
     if (decision.behavior === 'merge') {
       verifyRoot = decision.verify
@@ -1480,7 +1503,7 @@ async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string
   }
   return {
     info: { ...info, status: 'merged', changedFiles },
-    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
+    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).map(displayPath).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
   }
 }
 
@@ -1733,7 +1756,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     if (typeof there === 'string') return there
     const filters = [...here.filter, ...there.filter]
     if (filters.length) {
-      const named = [...new Set(filters.map((b) => `${b.path} (filter=${b.value})`))].slice(0, 3).join(', ')
+      const named = [...new Set(filters.map((b) => `${displayPath(b.path)} (filter=${b.value})`))].slice(0, 3).join(', ')
       return (
         `a filter is set for ${named}${filters.length > 3 ? ', ...' : ''} (git-lfs, or another clean/smudge filter). OrgAI's merge runs no filter program, so it would write the stored form of those files ` +
         `(for git-lfs, pointer files instead of the content) and the folder would show them as modified. Merge it by hand with git in the project folder (git merge ${sha.slice(0, 12)}), where your filters run; the branch is kept.`
@@ -1741,7 +1764,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     }
     const bad = [...here.merge, ...there.merge]
     if (!bad.length) return undefined
-    const named = [...new Set(bad.map((b) => `${b.path} (merge=${b.value})`))].slice(0, 3).join(', ')
+    const named = [...new Set(bad.map((b) => `${displayPath(b.path)} (merge=${b.value})`))].slice(0, 3).join(', ')
     return `a merge attribute selects a custom merge for ${named}${bad.length > 3 ? ', ...' : ''}, which could make the merged content differ from the reviewed commit. Only git's own text merge is used here: remove the merge attribute (in .gitattributes or .git/info/attributes), then integrate again.`
   } finally {
     removeMergeScratch(scratch)
@@ -1783,7 +1806,8 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   const [stat, patch, names] = await Promise.all([
     git(root, ['diff', '--stat', range]),
     git(root, ['diff', range]),
-    git(root, ['diff', '--name-only', range])
+    // NUL-separated and unquoted, as integrateWorktree reads them (F5 A12), so the card's list matches changedFileStats.
+    git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
   ])
   let text = patch.ok ? patch.out : `Could not compute the diff: ${patch.err}`
   if (Buffer.byteLength(text, 'utf8') > MAX_PATCH_BYTES) {
@@ -1793,7 +1817,7 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   return {
     stat: stat.ok ? stat.out : stat.err,
     patch: text,
-    changedFiles: names.ok ? names.out.split(/\r?\n/).filter(Boolean) : []
+    changedFiles: names.ok ? names.out.split('\0').filter(Boolean) : []
   }
 }
 

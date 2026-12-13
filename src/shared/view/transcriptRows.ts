@@ -5,6 +5,7 @@ import { ENGAGEMENT_CONTEXT_TOOL, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL } from '
 import { normalizeKnowledgeKey } from '@shared/knowledge'
 import { continuationDivider, type ContinuationDivider } from './runChains'
 import { keyWords, kindGroupLabel } from './knowledge'
+import { toolKindOf, type ToolKind as SharedToolKind } from './activityKind'
 
 /** One row of a chain's merged feed: an entry of one member, or the divider where a continuation starts. */
 export type FeedItem =
@@ -86,7 +87,8 @@ function capFeed(items: FeedItem[], newestId: string | undefined, max: number): 
   return cut > 0 ? [{ kind: 'omitted', count: cut }, ...kept] : kept
 }
 
-export type ToolKind = 'ask' | 'plan' | 'propose' | 'permission' | 'edit' | 'read' | 'run' | 'search' | 'agent' | 'message' | 'knowledge' | 'other'
+/** The row kinds come from the one table in activityKind.ts (F5 A9), shared with AgentInstance.activityKind. */
+export type ToolKind = SharedToolKind
 
 export interface ToolRow {
   /** One human line, e.g. "Edited src/x.ts". */
@@ -281,7 +283,7 @@ export function humanizeToolUse(name: string, input: unknown): ToolRow {
     const n = count(i.servers) ?? count(i.proposals) ?? count(i.changes) ?? count(i.items) ?? count(i.roles) ?? count(i.plugins)
     return row('propose', n ? `Proposed ${proposalNoun(bare)} (${n})` : `Proposed ${proposalNoun(bare)}`)
   }
-  return row('other', `Used ${toolWords(name)}`)
+  return row(toolKindOf(bare), `Used ${toolWords(name)}`)
 }
 
 /** A short headline for a tool result: the first non-empty line, capped. */

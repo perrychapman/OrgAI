@@ -1,6 +1,7 @@
 import type { AgentInstance, MergeReview, WorktreeInfo, WorktreeStatus } from '@shared/types'
 import { ROOT_AGENT_ID, type RuntimeContext } from './types'
 import { INTEGRATE_TOOL } from './harnessTools'
+import type { ChangedFileStatFields } from './numstat'
 import { branchTip, commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateWorktree, mergeCarriedConfigArgs, prepareRepo, type GateDecision, type IntegrateOptions, type IntegrateResult } from './worktrees'
 import { runTestGate, testGateCommand, testGateMissingCommand } from './testGate'
 import { attributeDirsOf, folderChangeNote, pinDriftMessage, pinRoot, rootDrift, rootVerdict, type RootPin } from './rootPin'
@@ -444,11 +445,15 @@ export class WorktreeIntegrator {
     agentId: string | null,
     info: WorktreeInfo,
     targetRoot: string = this.root
-  ): ((changedFiles: string[], tip: string) => Promise<GateDecision>) | undefined {
+  ): ((changedFiles: string[], tip: string, stats?: ChangedFileStatFields) => Promise<GateDecision>) | undefined {
     const testCommand = testGateCommand(this.ctx.project)
     const missingCommand = testGateMissingCommand(this.ctx.project)
     if (!this.ctx.project.reviewMerges && !testCommand && !missingCommand) return undefined
-    return async (changedFiles, tip) => {
+    return async (changedFiles, tip, stats) => {
+      // The per-file counts travel beside changedFiles on every state this gate sets.
+      const setState = (status: 'review' | 'merging'): void => {
+        if (agentId) this.set(agentId, { ...info, ...(stats ?? {}), status, changedFiles })
+      }
       const owner = agentId ? this.host.agent(agentId) : undefined
       const ownerName = owner?.name ?? agentId ?? undefined
       // Tests are required but no command is set: an untested merge is not what the project asked for, so refuse it
@@ -471,7 +476,7 @@ export class WorktreeIntegrator {
       let gateCarried: readonly string[] | undefined
       for (let round = 1; round <= MERGE_REVIEW_ROUNDS; round++) {
         const checks: NonNullable<MergeReview['checks']> = { tests: 'unknown', review: 'unknown' }
-        if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+        setState('review')
         const diff = await diffWorktree(targetRoot, info.branch, approved)
         const into = targetRoot === this.root ? '' : ` into ${info.parentBranch ?? targetRoot}`
         this.log('info', `${ownerName ?? info.branch}: waiting for the user to review ${info.branch} before merging${into}.`)
@@ -486,7 +491,7 @@ export class WorktreeIntegrator {
           checks
         })
         if (decision.behavior !== 'merge') return decision
-        if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+        setState('merging')
         let verify: (() => Promise<string | undefined>) | undefined
         // The settings the merge carries from the user's git config: read where the root pin is read, before any test command
         // runs (runTests); with no test command no repository code runs here, so they are read now, after the approval.
@@ -502,7 +507,7 @@ export class WorktreeIntegrator {
             // cannot tell them apart). The user is asked once more, with the reason, before the merge lands in it as it is.
             this.log('warn', `${ownerName ?? info.branch}: the project folder changed while the tests ran; asking the user again.`)
             const again = await diffWorktree(targetRoot, info.branch, approved)
-            if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+            setState('review')
             const second = await this.ctx.requestMergeReview({
               agentId: agentId ?? ROOT_AGENT_ID,
               agentName: ownerName ?? info.branch,
@@ -514,7 +519,7 @@ export class WorktreeIntegrator {
               checks: { tests: 'passed', review: 'unknown' }
             })
             if (second.behavior !== 'merge') return second
-            if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+            setState('merging')
             // The state the user just approved: the soft parts are read now, the config, hooks and attributes stay as they were.
             const seen = gate.reask.pin
             const fresh = await withRepoLock(targetRoot, () => pinRoot(targetRoot, { attrDirs: seen.attrDirs }))

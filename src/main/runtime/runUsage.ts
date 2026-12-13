@@ -33,7 +33,9 @@ import type {
 } from '@shared/types'
 import { agentProducedNothing, cleanPlanStepGraph, cleanRunStaffing, emptyTokens, totalTokens } from '@shared/defaults'
 import { agentLabel } from '@shared/view/agentTree'
-import { isBuiltinConnectionId, RUN_KIND_LABELS, RUN_NO_RESULT_AGENTS_MAX, USAGE_CSV_COLUMNS, USAGE_OVERVIEW_CSV_COLUMNS, USAGE_OVERVIEW_MAX_PROJECT_IDS, USAGE_REMOVED_PROJECT_NAME, USAGE_STATS_DEFAULT_LIMIT, USAGE_STATS_MAX_LIMIT } from '@shared/types'
+import { cleanUsageSeries } from './usageSeries'
+import type { WorktreeInfo } from '@shared/types'
+import { CHANGED_FILE_STATS_MAX, isActivityKind, isBuiltinConnectionId, RUN_KIND_LABELS, RUN_NO_RESULT_AGENTS_MAX, USAGE_CSV_COLUMNS, USAGE_OVERVIEW_CSV_COLUMNS, USAGE_OVERVIEW_MAX_PROJECT_IDS, USAGE_REMOVED_PROJECT_NAME, USAGE_STATS_DEFAULT_LIMIT, USAGE_STATS_MAX_LIMIT } from '@shared/types'
 
 /**
  * Vendor-neutral usage metrics: the adapter-facing tally helpers (below, used by claude.ts, codex.ts and mock.ts),
@@ -648,6 +650,42 @@ export function adjustStoredUsage(summary: RunSummary, agents: readonly AgentIns
  * Fill AgentInstance.usage and RunSummary.usage on a record saved before usage tracking (legacy: true), and clean the
  * stored plan graph and staffing (cleanStoredGraph). Idempotent; returns the record itself when nothing changes.
  */
+const isStoredTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+const isCount = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0)
+
+/**
+ * A stored agent's main-owned display fields through their bounds: activityKind one of ACTIVITY_KINDS (else absent),
+ * worktree.changedFileStats at most CHANGED_FILE_STATS_MAX well-formed entries (else absent) and a whole positive
+ * changedFileStatsOmitted. The same object when nothing changes.
+ */
+export function cleanStoredAgentFields(a: AgentInstance): AgentInstance {
+  let out = a
+  if (a.activityKind !== undefined && !isActivityKind(a.activityKind)) {
+    out = { ...out }
+    delete out.activityKind
+  }
+  const wt = a.worktree
+  if (wt && (wt.changedFileStats !== undefined || wt.changedFileStatsOmitted !== undefined)) {
+    const stats = wt.changedFileStats
+    const statsOk =
+      stats === undefined ||
+      (Array.isArray(stats) &&
+        stats.length <= CHANGED_FILE_STATS_MAX &&
+        stats.every((s) => s && typeof s === 'object' && typeof s.path === 'string' && isCount(s.added) && isCount(s.removed) && (s.renamedFrom === undefined || typeof s.renamedFrom === 'string')))
+    const omitted = wt.changedFileStatsOmitted
+    const omittedOk = omitted === undefined || (typeof omitted === 'number' && Number.isInteger(omitted) && omitted > 0)
+    if (!statsOk || !omittedOk) {
+      const next: WorktreeInfo = { ...wt }
+      if (!statsOk) {
+        delete next.changedFileStats
+        delete next.changedFileStatsOmitted
+      } else delete next.changedFileStatsOmitted
+      out = { ...out, worktree: next }
+    }
+  }
+  return out
+}
+
 export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): RunRecord {
   const record = cleanStoredGraph(input)
   let changed = record !== input
@@ -658,12 +696,26 @@ export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): 
       changed = true
       continue
     }
-    if (a.usage) {
-      agents[id] = a
-    } else {
-      agents[id] = { ...a, usage: usageFromLegacyAgent(a, true) }
-      changed = true
+    let agent = a.usage ? a : { ...a, usage: usageFromLegacyAgent(a, true) }
+    // F5 A9 / A12: main-owned display fields read through their bounds (an old build or a hand-edited file).
+    const fixed = cleanStoredAgentFields(agent)
+    if (fixed !== agent) agent = fixed
+    if (agent !== a) changed = true
+    agents[id] = agent
+  }
+  // F5 A11: stored step times are kept only when they are times.
+  let plan = record.plan
+  if (plan && Array.isArray(plan.steps) && plan.steps.some((s) => (s.startedAt !== undefined && !isStoredTime(s.startedAt)) || (s.endedAt !== undefined && !isStoredTime(s.endedAt)))) {
+    plan = {
+      ...plan,
+      steps: plan.steps.map((s) => {
+        const out = { ...s }
+        if (out.startedAt !== undefined && !isStoredTime(out.startedAt)) delete out.startedAt
+        if (out.endedAt !== undefined && !isStoredTime(out.endedAt)) delete out.endedAt
+        return out
+      })
     }
+    changed = true
   }
   let summary = record.summary
   if (!summary.usage) {
@@ -712,7 +764,20 @@ export function normalizeRunRecord(input: RunRecord, now: number = Date.now()): 
     summary = { ...summary, usage: adjusted }
     changed = true
   }
-  return changed ? { ...record, summary, agents } : record
+  // F5 A10: a stored usage series is read through its bounds (an old build or a hand-edited file); junk reads as absent.
+  let usageSeries = record.usageSeries
+  if (usageSeries !== undefined) {
+    const clean = cleanUsageSeries(usageSeries)
+    if (JSON.stringify(clean) !== JSON.stringify(usageSeries)) {
+      usageSeries = clean
+      changed = true
+    }
+  }
+  if (!changed) return record
+  const out: RunRecord = { ...record, summary, agents, ...(plan ? { plan } : {}) }
+  if (usageSeries) out.usageSeries = usageSeries
+  else delete out.usageSeries
+  return out
 }
 
 // ---------- usageStats ----------

@@ -3204,6 +3204,18 @@ export type AgentState =
   | 'done'
   | 'error'
 
+/**
+ * F5 A9: what kind of thing an agent is doing (AgentInstance.activityKind), for an icon on its card. The tool kinds are
+ * the transcript's (`src/shared/view/activityKind.ts` holds the one table both read); 'skill' = loading a skill,
+ * 'thinking' = the adapter said the agent is starting or thinking, 'other' = the neutral kind for anything the harness
+ * cannot name (an MCP tool, an adapter's own sentence, a settled agent). Never a guess from the activity text.
+ */
+export type ActivityKind = 'ask' | 'plan' | 'propose' | 'permission' | 'edit' | 'read' | 'run' | 'search' | 'agent' | 'message' | 'knowledge' | 'skill' | 'thinking' | 'other'
+export const ACTIVITY_KINDS: readonly ActivityKind[] = ['ask', 'plan', 'propose', 'permission', 'edit', 'read', 'run', 'search', 'agent', 'message', 'knowledge', 'skill', 'thinking', 'other']
+export function isActivityKind(v: unknown): v is ActivityKind {
+  return typeof v === 'string' && (ACTIVITY_KINDS as readonly string[]).includes(v)
+}
+
 export interface AgentInstance {
   /** Required-delegation display state (set by RunManager from the ledger). */
   delegation?: { verdict?: DelegationVerdict; missing: string[]; corrected: boolean; nativeSpawns: number }
@@ -3218,6 +3230,12 @@ export interface AgentInstance {
   state: AgentState
   /** One-line description of what the agent is doing right now. */
   activity: string
+  /**
+   * F5 A9: the kind of `activity`. Main-owned: RunManager sets it on every agent.upsert from the decision activity.ts made
+   * when it wrote the activity string (`activityKindFor`); an adapter's own value is replaced. Absent on records saved
+   * before 2026-12-12: read as 'other'.
+   */
+  activityKind?: ActivityKind
   model?: string
   /** Total prompt tokens (uncached input + cache read + cache write). Kept for older readers; see `usage`. */
   inputTokens: number
@@ -3281,11 +3299,34 @@ export type WorktreeStatus =
   | 'held' // the user chose to hold it; branch kept for later
   | 'waiting-children' // the agent finished; its branch merges after its own isolated reports are integrated
 
+/** F5 A12: most files with line counts on one WorktreeInfo (changedFileStats). */
+export const CHANGED_FILE_STATS_MAX = 300
+
+/**
+ * F5 A12: one changed file of a report's branch with its line counts (`git diff --numstat`). `added` and `removed` are
+ * null together for a binary file (git prints "-"). `renamedFrom` = the old path when git saw a rename.
+ */
+export interface ChangedFileStat {
+  path: string
+  added: number | null
+  removed: number | null
+  renamedFrom?: string
+}
+
 export interface WorktreeInfo {
   path: string
   branch: string
   status: WorktreeStatus
   changedFiles?: string[]
+  /**
+   * F5 A12: added and removed line counts per changed file, from the same `git diff` that fills changedFiles (no other
+   * git call, nothing computed on read). Same order as changedFiles, at most CHANGED_FILE_STATS_MAX entries; the count
+   * of files left out is changedFileStatsOmitted. Absent when the diff was not read (older records, a removed or
+   * conflicted branch before its diff). Paths are git's text: show as plain text, never open or resolve them.
+   */
+  changedFileStats?: ChangedFileStat[]
+  /** F5 A12: changed files past CHANGED_FILE_STATS_MAX that have no entry in changedFileStats. Absent = none. */
+  changedFileStatsOmitted?: number
   /** Where the branch merges when the agent finishes. Absent means 'main' (older records). */
   mergeTarget?: 'main' | 'parent'
   /** Nested isolation: the isolated agent that spawned this one; its worktree is the merge target. */
@@ -3815,6 +3856,18 @@ export interface PlanStep {
   paths?: string[]
   /** The orchestrator's pick for who does the step (role, tier, effort). The harness clamps it before it applies. */
   staff?: PlanStepStaff
+  /**
+   * F5 A11: when the step first went in_progress (epoch ms). Main-owned: RunManager stamps it when it stores a plan
+   * (`stampPlanStepTimes`); a value in a plan tool's input is dropped. Absent = it never went in_progress in a plan main
+   * stored (a step marked done straight from pending has no start: its duration is unknown, never invented).
+   */
+  startedAt?: number
+  /**
+   * F5 A11: when the step last reached done or skipped. Main-owned like startedAt. A reopened step (done or skipped
+   * back to pending, in_progress or blocked) loses endedAt and keeps its first startedAt, so a step finished again spans
+   * from its first start to its last end, the reopened time included.
+   */
+  endedAt?: number
 }
 
 /**
@@ -4001,6 +4054,55 @@ export interface RunRecord {
    * fall back to the project's roles as before. Persisted with the record and restored on relaunch.
    */
   roster?: RunRosterRole[]
+  /**
+   * F5 A10: the run's usage over time (cost and tokens every RUN_USAGE_SAMPLE_INTERVAL_MS), kept by RunManager while
+   * the run lives and persisted with the record (not on the summary or the index). Bounded: RUN_USAGE_SERIES_MAX_POINTS
+   * points of at most RUN_USAGE_SERIES_MAX_AGENTS agents each. Absent on runs saved before 2026-12-12 and on runs that
+   * spent nothing. Live updates ride the `run.usageSeries` event.
+   */
+  usageSeries?: RunUsageSeries
+}
+
+/** F5 A10: how often RunManager samples a live run's usage. */
+export const RUN_USAGE_SAMPLE_INTERVAL_MS = 30_000
+/** F5 A10: most points in RunUsageSeries.points; past it every other point is dropped and intervalMs doubles. */
+export const RUN_USAGE_SERIES_MAX_POINTS = 120
+/** F5 A10: most agents named in one point; the rest are summed in RunUsagePoint.other. */
+export const RUN_USAGE_SERIES_MAX_AGENTS = 8
+
+/** F5 A10: cumulative usage of one agent at a sample time. */
+export interface RunUsageAgentPoint {
+  /** AgentInstance.id. */
+  agentId: string
+  /** totalTokens of the agent's usage (input, output, cache read and cache write). */
+  tokens: number
+  /** null = unknown (tokens spent, no price), never 0 for spent tokens. */
+  costUsd: number | null
+  /** Some of its models had no price: costUsd is a lower bound. */
+  costPartial?: true
+}
+
+/**
+ * F5 A10: one sample: the run's cumulative usage since it started, at `at`. Values only grow between points of one
+ * series (a column per interval is the difference of two points). Cost follows RunUsage: null = unknown, costPartial =
+ * a lower bound.
+ */
+export interface RunUsagePoint {
+  at: number
+  tokens: number
+  costUsd: number | null
+  costPartial?: true
+  /** The agents with the most tokens at this point, at most RUN_USAGE_SERIES_MAX_AGENTS, most first. */
+  agents: RunUsageAgentPoint[]
+  /** The agents past the cap, summed. Absent when none. */
+  other?: { agents: number; tokens: number; costUsd: number | null; costPartial?: true }
+}
+
+/** F5 A10: RunRecord.usageSeries. Points oldest first, at least intervalMs apart (the last one may be closer: the run's end). */
+export interface RunUsageSeries {
+  /** RUN_USAGE_SAMPLE_INTERVAL_MS, doubled each time the series was thinned to stay within its cap. */
+  intervalMs: number
+  points: RunUsagePoint[]
 }
 
 /**
@@ -4405,6 +4507,11 @@ export type RunEvent =
    * about once per second while live, and once more when the run ends. Agent-level usage rides agent.upsert.
    */
   | { type: 'run.usage'; runId: string; usage: RunUsage }
+  /**
+   * F5 A10: RunRecord.usageSeries changed (a new sample, or the series was thinned). RunManager only (an adapter's is
+   * dropped); the whole bounded series, at most once per RUN_USAGE_SAMPLE_INTERVAL_MS plus once when the run ends.
+   */
+  | { type: 'run.usageSeries'; runId: string; series: RunUsageSeries }
   | { type: 'log'; runId: string; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'proposal.request'; runId: string; proposal: Proposal }
   | { type: 'proposal.resolved'; runId: string; proposalId: string; decision: ProposalOutcome; cancelled?: true; decidedBy?: DecidedBy }
