@@ -1046,33 +1046,35 @@ try {
   const timeCard = cardFacts.find((c) => c.stat === 'time')
   check(Number(runsCard?.value) >= 3, 'WK the Runs card counts the runs of the week', JSON.stringify(runsCard))
   check(/^(\d+h )?\d+m|^\d+s|^Not measured/.test(timeCard?.value ?? ''), 'WK the Agent time card shows a duration or "Not measured"', JSON.stringify(timeCard))
-  // Each card opens Usage on the same 7 days: Spend with the cost metric pressed, Runs with the runs metric, Agent time on the period alone.
+  // Each card opens Usage on Week (the last 7 days): Spend with the Cost metric chosen, Runs with the Runs metric, Agent
+  // time on the period alone. App redesign P2: the period is Today / Week / Month / Last month and the metric is the
+  // Spend over time card's "Chart shows" control.
   const usageFacts = () =>
     page.evaluate(() => ({
       period: [...document.querySelectorAll('[data-testid=usage-period] input[type=radio]')].find((i) => i.checked)?.parentElement?.textContent?.trim() ?? '',
-      pressed: [...document.querySelectorAll('[data-testid=usage-kpi-metric]')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.getAttribute('data-metric')),
-      h1: document.querySelector('main .topbar h1')?.textContent?.trim() ?? ''
+      pressed: [...document.querySelectorAll('[data-testid=usage-spend-metric] input[type=radio]')].filter((i) => i.checked).map((i) => i.value),
+      h1: document.querySelector('[data-testid=usage-view] .ui-top h1')?.textContent?.trim() ?? ''
     }))
   const openCard = async (stat, wantPressed) => {
     await gotoProjects(page)
     await T(`dash-stat-${stat}`).waitFor({ timeout: t(10_000) })
     await T(`dash-stat-${stat}`).click()
     await T('usage-period').waitFor({ timeout: t(15_000) })
-    await until(async () => (await usageFacts()).period === '7 days' && (wantPressed === null || (await usageFacts()).pressed.join() === wantPressed), 8000, 100)
+    await until(async () => (await usageFacts()).period === 'Week' && (wantPressed === null || (await usageFacts()).pressed.join() === wantPressed), 8000, 100)
     return usageFacts()
   }
   const usTime = await openCard('time', null)
-  check(usTime.h1 === 'Usage' && usTime.period === '7 days', 'WK the Agent time card opens Usage on 7 days', JSON.stringify(usTime))
+  check(usTime.h1 === 'Usage' && usTime.period === 'Week', 'WK the Agent time card opens Usage on Week', JSON.stringify(usTime))
   const usSpend = await openCard('spend', 'cost')
-  check(usSpend.period === '7 days' && usSpend.pressed.join() === 'cost', 'WK the Spend card opens Usage on 7 days with the Cost metric pressed', JSON.stringify(usSpend))
+  check(usSpend.period === 'Week' && usSpend.pressed.join() === 'cost', 'WK the Spend card opens Usage on Week with the Cost metric chosen', JSON.stringify(usSpend))
   const usRuns = await openCard('runs', 'runs')
-  check(usRuns.period === '7 days' && usRuns.pressed.join() === 'runs', 'WK the Runs card opens Usage on 7 days with the Runs metric pressed', JSON.stringify(usRuns))
+  check(usRuns.period === 'Week' && usRuns.pressed.join() === 'runs', 'WK the Runs card opens Usage on Week with the Runs metric chosen', JSON.stringify(usRuns))
   // Keyboard: a card is a native button, Enter opens it.
   await gotoProjects(page)
   await T('dash-stat-spend').focus()
   await page.keyboard.press('Enter')
   await T('usage-period').waitFor({ timeout: t(15_000) })
-  check((await usageFacts()).period === '7 days', 'WK Enter on a stat card opens Usage')
+  check((await usageFacts()).period === 'Week', 'WK Enter on a stat card opens Usage')
   // The activity map: 14 local days across, six blocks down, a text alternative, today's column marked.
   await gotoProjects(page)
   await T('dash-heat').waitFor({ timeout: t(10_000) })
@@ -1104,8 +1106,9 @@ try {
   check(Number(runsCard?.value) === heat.total, 'WK on a one-day history the Runs card equals the map total', `${runsCard?.value} vs ${heat.total}`)
   await T('dash-week-usage').click()
   await T('usage-period').waitFor({ timeout: t(15_000) })
-  await until(async () => (await usageFacts()).period === '30 days', 8000, 100)
-  check((await usageFacts()).period === '30 days', 'WK the map link opens Usage on 30 days', JSON.stringify(await usageFacts()))
+  // The map link still asks for 30 days (Home's code); the Usage page shows it as Month (OPEN-QUESTIONS 17).
+  await until(async () => (await usageFacts()).period === 'Month', 8000, 100)
+  check((await usageFacts()).period === 'Month', 'WK the map link opens Usage on Month', JSON.stringify(await usageFacts()))
   await gotoProjects(page)
   await shot('week-1600x1000')
 

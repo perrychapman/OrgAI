@@ -383,7 +383,7 @@ function TrendsBody({
   return (
     <TrendsArrival signature={`${rangeToKey(range)}|${bucket}|${stats.runs.length}`}>
       {(arriving) => {
-        const draw = arriving || drawSeq > 0
+        const draw = (arriving || drawSeq > 0) && !still
         const common = { arriving, still, drawSeq, size: 'card' as const }
         const band = (slot: number): { className?: string; style?: CSSProperties } => (arriving ? { className: 'motion-arrive-band', style: { '--i': slot } as CSSProperties } : {})
         const sp = (k: 'runs' | 'tokens' | 'cost', id: string) => ({ points: sparkOf(points, k), draw, drawKey: drawSeq, testId: id })

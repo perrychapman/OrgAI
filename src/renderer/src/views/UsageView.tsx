@@ -566,7 +566,8 @@ export default function UsageView(): ReactElement {
                 <ArrivalScope signature={`${state.settledKey ?? ''}|${data.matchedRuns}|${data.totals.cost.costUsd ?? 'unknown'}`}>
                   {(arriving) => {
                     const drawSeq = filterSeq + metricSeq
-                    const draw = arriving || drawSeq > 0
+                    // Reduced motion and Pause motion show end states: nothing draws.
+                    const draw = (arriving || drawSeq > 0) && !still
                     if (noRuns) {
                       return <EmptyFiltered model={emptyModel(filters, chips, anyRuns?.lastAt ?? null, barNow)} onClear={onClearAll} onUseMonth={useMonth} />
                     }
