@@ -3,7 +3,7 @@
 /* Shared motion recipes (docs/design/motion.md 2.1): keyframes, .motion-* classes, disclosure and collapse. */
 @import './motion.css';
 /* The primitives kit (docs/design/app-design-system/FOUNDATIONS.md 2, CSS-MIGRATION 2.2): above every feature partial,
-   so a page or the shell can build on it. legacy.css holds the old .card and .chip until their last page moves. */
+   so a page or the shell can build on it. legacy.css holds the old .chip and .card-block until their last pages move. */
 @import './kit/base.css';
 @import './kit/legacy.css';
 @import './kit/controls.css';
@@ -15,7 +15,6 @@
 @import './kit/frame.css';
 /* The app shell (F6): frame, brand lockup, app banners, sidebar, top bar. */
 @import './shell.css';
-@import './instruments.css';
 @import './settings.css';
 @import './connections.css';
 @import './mcp.css';
@@ -255,12 +254,6 @@ samp {
   border: 1px solid var(--border);
   color: var(--text-dim);
   word-break: break-all;
-}
-
-/* Unattended (auto permission mode) marker in the live toolbar. */
-.pill.unattended {
-  color: var(--ok);
-  border-color: var(--success-border);
 }
 
 /* Agent-to-agent messages: a dashed, animated edge distinct from the reporting lines. */

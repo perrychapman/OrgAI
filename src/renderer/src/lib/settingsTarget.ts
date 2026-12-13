@@ -9,7 +9,6 @@ export {
   PROJECT_SECTION_EVENT,
   PROJECT_SETTINGS_PANES,
   PROJECT_SETTINGS_SECTIONS,
-  advancedPaneForSection,
   appPaneForSection,
   normalizeProjectPane,
   projectPaneForSection

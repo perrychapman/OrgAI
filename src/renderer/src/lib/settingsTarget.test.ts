@@ -4,7 +4,6 @@ import {
   APP_SETTINGS_SECTIONS,
   PROJECT_SETTINGS_PANES,
   PROJECT_SETTINGS_SECTIONS,
-  advancedPaneForSection,
   normalizeProjectPane,
   projectPaneForSection,
   requestProjectSettingsSection,
@@ -30,20 +29,12 @@ describe('appPaneForSection', () => {
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.appearance)).toBe('general')
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.notifications)).toBe('general')
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.canvas)).toBe('general')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.canvas)).toBeUndefined()
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.about)).toBe('about')
   })
   it('returns undefined for the removed Defaults pane and its rows (the page opens on General)', () => {
     expect(appPaneForSection('appsettings-section-usage')).toBeUndefined()
     expect(appPaneForSection('appsettings-section-defaults')).toBeUndefined()
     expect(appPaneForSection('defaults')).toBeUndefined()
-  })
-  it('names the Advanced disclosure a deep link must open first', () => {
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.assistantModels)).toBe('app-general')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.costs)).toBe('app-connections')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.modelPrices)).toBe('app-connections')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.connections)).toBeUndefined()
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.newProjects)).toBeUndefined()
   })
   it('maps a pane id to itself', () => {
     for (const p of Object.values(APP_SETTINGS_PANES)) expect(appPaneForSection(p)).toBe(p)
@@ -170,7 +161,6 @@ describe('re-exports of the shared tables', () => {
     expect(target.PROJECT_SETTINGS_PANES).toBe(atlas.PROJECT_SETTINGS_PANES)
     expect(target.PROJECT_SETTINGS_SECTIONS).toBe(atlas.PROJECT_SETTINGS_SECTIONS)
     expect(target.PROJECT_SECTION_EVENT).toBe(atlas.PROJECT_SECTION_EVENT)
-    expect(target.advancedPaneForSection).toBe(atlas.advancedPaneForSection)
     expect(target.appPaneForSection).toBe(atlas.appPaneForSection)
     expect(target.projectPaneForSection).toBe(atlas.projectPaneForSection)
     expect(target.normalizeProjectPane).toBe(atlas.normalizeProjectPane)

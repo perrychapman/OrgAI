@@ -29,7 +29,7 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-/* New run, two columns: the composer is display: contents and its field is the box (new-run.css draws the card). */
+/* New run, two columns: the composer is display: contents and its field is the box (the New run page draws the card). */
 .composer.ui-composer.composer--with-side > .composer-field {
   border-color: var(--border-default);
 }

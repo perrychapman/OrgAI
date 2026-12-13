@@ -440,11 +440,6 @@ try {
     await page.locator('.settings-pane-title').waitFor({ timeout: 10_000 })
     await sleep(300)
   }
-  const setAdvanced = (pane, open) =>
-    page.evaluate(([p, o]) => {
-      const el = document.querySelector(`details[data-testid=settings-advanced][data-pane="${p}"]`)
-      if (el) el.open = o
-    }, [pane, open])
   /** Tab stops from the pane h2 to the end of the pane: visible, enabled, tabbable controls (radios count once per name). */
   const tabStops = () =>
     page.evaluate(() => {
@@ -500,7 +495,7 @@ try {
       const cards = await page.locator('[data-testid=permission-mode-cards]').boundingBox()
       check(!!cards && cards.y + cards.height <= h, `the mode tiles are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
       const atRest = await Promise.all(['permission-mode-effects', 'reference-folders-section', 'allowed-folders-section', 'rules-section'].map((id) => page.locator(`[data-testid=${id}]`).count()))
-      check(atRest.every((n) => n === 1) && (await page.locator('[role=tabpanel] details[data-testid=settings-advanced]').count()) === 0, `Permissions shows every card at rest, no disclosure ${tag} ${theme}`, atRest.join(','))
+      check(atRest.every((n) => n === 1), `Permissions shows every card at rest ${tag} ${theme}`, atRest.join(','))
       const perm = await tabStops()
       check(perm.includes('Permission mode') || perm.length > 0, `Permissions is reachable by keyboard ${tag} ${theme}`, perm.join(' | '))
       await shot(`pane-permissions-${tag}-${theme}`)
@@ -527,7 +522,6 @@ try {
   // N2: with a five-hour share set the line names it; cleared again afterwards.
   {
     await paneTab('Spending limits')
-    await setAdvanced('project-limits', true)
     const share = page.getByLabel('Stop at a share of the five-hour window (%)', { exact: true })
     await share.fill('30')
     await sleep(600)
@@ -536,13 +530,11 @@ try {
     await share.fill('')
     await sleep(600)
     check(!/five-hour/.test(await page.locator('[data-testid=plan-guard-line]').innerText()), 'clearing the share drops the five-hour sentence')
-    await setAdvanced('project-limits', false)
   }
 
   // P15: Spending limits has no Advanced disclosure; staffing, plan guard and run caps sit in their own panes.
   {
     await paneTab('Spending limits')
-    check((await page.locator('details[data-testid=settings-advanced]').count()) === 0, 'Spending limits has no Advanced disclosure')
   }
 
   // N8: one short-name table for the permission mode on both settings pages.
@@ -609,9 +601,7 @@ try {
   // (Branches board "Where work happens"), no longer in Permissions > Advanced.
   {
     await paneTab('Permissions')
-    await setAdvanced('project-permissions', true)
     check((await page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true }).count()) === 0, 'worktree isolation is no longer in Permissions > Advanced')
-    await setAdvanced('project-permissions', false)
     await paneTab('Branches')
     await page.locator('[data-testid=work-copies-section]').waitFor({ timeout: 5000 }).catch(() => {})
     const iso = page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true })
@@ -652,11 +642,9 @@ try {
 
     // Day and month caps (Limits board): at rest when metered, in Advanced on a plan; saved to the project.
     await paneTab('Spending limits')
-    if (!(await page.locator('[data-testid=limit-day-input]').isVisible().catch(() => false))) await setAdvanced('project-limits', true)
     // The caps show only once main measures project spend (LimitsSection PERIOD_CAPS_LIVE).
     if ((await page.locator('[data-testid=limit-day-input]').count()) === 0) {
       check(true, 'day and month caps are held back until project spend is measured; the caps check was skipped')
-      await setAdvanced('project-limits', false)
     } else {
     await page.locator('[data-testid=limit-day-input]').fill('12.5')
     await page.locator('[data-testid=limit-day-input]').press('Enter')
@@ -670,7 +658,6 @@ try {
     await page.locator('[data-testid=limit-day-input]').press('Enter')
     await sleep(800)
     check((await findProject(page, NAME))?.maxDailyUsd === undefined, 'clearing the day limit removes it')
-    await setAdvanced('project-limits', false)
     }
   }
 
@@ -684,7 +671,6 @@ try {
     await page.locator('[data-testid=team-assistant-select]').waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     await sleep(500)
     check((await page.getByRole('tab', { name: 'Runs', exact: true }).getAttribute('aria-selected')) === 'true', 'Team assistant settings opens the Runs pane')
-    check(await page.evaluate(() => document.querySelector('details[data-testid=settings-advanced][data-pane="project-permissions"]') === null), 'the Permissions pane has no Advanced disclosure any more')
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-assistant-select'), 'Team assistant settings focuses the Team assistant select')
     const teamShift = await windowShift(page)
     check(teamShift.ok, 'Team assistant settings leaves the window unshifted', JSON.stringify(teamShift))
@@ -704,12 +690,10 @@ try {
         const tag = `${w}x${h} ${theme}`
         await paneTab('Spending limits')
         for (const open of [false, true]) {
-          await setAdvanced('project-limits', open)
           await sleep(200)
           const text = await page.locator('[role=tabpanel]').innerText()
           check(!/five-hour|weekly/i.test(text), `Limits has no five-hour or weekly text on an API-key project, Advanced ${open ? 'open' : 'closed'} ${tag}`, text.slice(0, 200))
         }
-        await setAdvanced('project-limits', false)
         check((await page.locator('[data-testid=plan-guard-line]').count()) === 0, `no plan guard line on an API-key project ${tag}`)
         check((await page.getByRole('spinbutton', { name: 'Estimated-cost cap per run' }).count()) === 1, `the cost cap is visible at rest on an API-key project ${tag}`)
         if (w === 1600 && theme === 'dark') await shot('pane-limits-metered')

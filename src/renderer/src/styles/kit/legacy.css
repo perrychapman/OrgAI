@@ -1,4 +1,4 @@
-/* Temporary (CSS-MIGRATION 2.3 step 2): the old static .chip, .card and .card-block, kept until their last page moves to Chip and Card. Deleted at close-out. Do not add rules here. */
+/* Temporary (CSS-MIGRATION 2.3 step 2): the old static .chip (Team found panel, Import skills dialog) and .card-block (MCP and Skills lists), kept until their last pages move to Chip and Card. Deleted at close-out. Do not add rules here. */
 
 .chip {
   display: inline-flex;
@@ -12,40 +12,10 @@
   color: var(--text-secondary);
   font-weight: var(--weight-semibold);
 }
-.chip.setup {
-  color: var(--warning-text);
-  border-color: var(--warning-border);
-}
 .chip.warn {
   color: var(--warning-text);
   border-color: var(--warning-border);
 }
-.chip.danger {
-  color: var(--danger-text);
-  border-color: var(--danger-border);
-}
-
-/* A card is a glass panel over the ambient ground (UI overhaul). */
-.card {
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--elev-1);
-  padding: 16px;
-}
-
-/* A clickable card tile has only its boundary as a cue: use the 3:1 input border, not the soft glass line. */
-.card:is(button, a[href], [role='button'], [role='link']):not(:disabled) {
-  border-color: var(--border-input);
-}
-
-.card.danger {
-  border-color: var(--danger-border);
-  color: var(--danger-text);
-}
-
 
 .card-block {
   background: var(--surface-2);

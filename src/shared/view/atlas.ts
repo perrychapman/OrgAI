@@ -183,19 +183,13 @@ export const APP_SETTINGS_SECTIONS = {
 } as const
 
 /**
- * Legacy table: the Advanced disclosures (SettingsAdvanced pane keys) are gone from General and AI providers, so no
- * section needs one opened and deep links land on the visible card. The ids stay so `advancedPaneForSection` and
- * older callers keep resolving; the renderer's opener finds no disclosure and the frame scrolls and focuses instead.
+ * Legacy table: the Advanced disclosures are gone from General and AI providers, so no section needs one opened and
+ * deep links land on the visible card. AppSettingsView still reads the ids as landing sections.
  */
 export const ADVANCED_SECTIONS: Readonly<Record<string, 'app-general' | 'app-connections'>> = {
   [APP_SETTINGS_SECTIONS.assistantModels]: 'app-general',
   [APP_SETTINGS_SECTIONS.costs]: 'app-connections',
   [APP_SETTINGS_SECTIONS.modelPrices]: 'app-connections'
-}
-
-/** The App settings Advanced pane key holding a section, or undefined when the section is visible at rest. */
-export function advancedPaneForSection(id: string): 'app-general' | 'app-connections' | undefined {
-  return ADVANCED_SECTIONS[id]
 }
 
 /** Panes of the App settings page (one is shown at a time), in nav order. */
@@ -1488,7 +1482,7 @@ export const APP_SETTING_DOCS: Readonly<Record<keyof AppSettings, AtlasSettingDo
   displayName: { summary: 'Your own name, shown only in the Home greeting. Optional, up to 40 characters, kept on this computer and never sent to a model.', surface: 'dashboard', control: 'user' },
   // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). Surfaces move to the new settings pages when the renderer lands them.
   playSound: { summary: 'Play a sound when something needs you. Off unless turned on.', surface: 'none', control: 'user' },
-  spendWarnPercent: { summary: 'Warn in the run (and the Inbox) when spending reaches this percent of a limit, for example 80. Off unless set. Set in General, Spending ("Warn me at").', surface: 'app-settings-general-spending', control: 'user' },
+  spendWarnPercent: { summary: 'Warn in the run (and Needs you) when spending reaches this percent of a limit, for example 80. Off unless set. Set in General, Spending ("Warn me at").', surface: 'app-settings-general-spending', control: 'user' },
   openAtLogin: { summary: 'Start OrgAI when you sign in to this computer. Off unless turned on.', surface: 'none', control: 'user' },
   closeBehavior: { summary: 'What closing the last window does: quit (the default) or keep running in the background while runs or schedules are live.', surface: 'none', control: 'user' },
   keepAwakeDuringRuns: { summary: 'Keep the computer from sleeping while a run is live. Off unless turned on.', surface: 'none', control: 'user' },

@@ -171,13 +171,12 @@
 
   /* Usage charts (app redesign, SPEC 10): the theme's own family (violet, blue, cyan) plus pink and teal; a sixth
      series folds into Other. Each series is 3:1 or more on #161a26 (SPEC 10); the worst neighbour separation is 10.1.
-     --chart-s6 is kept only until P5 (Schedules) stops using it; C1 deletes it. --chart-hatch is the --surface-1 gap. */
+     --chart-hatch is the --surface-1 gap. */
   --chart-s1: #9388ff;
   --chart-s2: #0267c7;
   --chart-s3: #05acd1;
   --chart-s4: #c04688;
   --chart-s5: #1bb2ab;
-  --chart-s6: #0b7a74;
   --chart-gap: #12151f;
   --chart-other: #5e687d;
   --chart-unknown: var(--text-tertiary);
@@ -339,14 +338,12 @@
   --neural-node-ink: #12151f;
   --neural-dim-opacity: 0.25;
 
-  /* Usage charts (app redesign, SPEC 10): 3:1 or more on #fafbfd; worst neighbour separation 12.2.
-     --chart-s6 is kept until P5 stops using it; C1 deletes it. */
+  /* Usage charts (app redesign, SPEC 10): 3:1 or more on #fafbfd; worst neighbour separation 12.2. */
   --chart-s1: #6353c5;
   --chart-s2: #56a0fc;
   --chart-s3: #0388a5;
   --chart-s4: #971c65;
   --chart-s5: #04a19b;
-  --chart-s6: #14857f;
   --chart-gap: #fafbfd;
   --chart-other: #8890a4;
   --chart-unknown: var(--text-tertiary);
@@ -512,7 +509,6 @@
     --chart-s3: #0388a5;
     --chart-s4: #971c65;
     --chart-s5: #04a19b;
-    --chart-s6: #14857f;
     --chart-gap: #fafbfd;
     --chart-other: #8890a4;
     --chart-unknown: var(--text-tertiary);
@@ -696,10 +692,8 @@
   --gradient-mark: linear-gradient(135deg, #7c5cff, #2bb0ff);
   --gradient-ui: linear-gradient(90deg, var(--brand-ui-from), var(--brand-ui-to));
 
-  /* Text on the fixed brand gradient. --text-on-role is retired (.avatar is tinted); the alias stays only for the
-     saturated chips in dashboard.css .roles until brief 3B restyles them. */
+  /* Text on the fixed brand gradient. */
   --text-on-brand: #ffffff;
-  --text-on-role: #ffffff;
 }
 
 /* Reduced motion (docs/design/motion.md 3): system preference or AppearanceSettings.reduceMotion = 'on'. Entries lose

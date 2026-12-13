@@ -129,20 +129,18 @@ export const RULES = [
   { match: [`${S}onboarding.css`, `${C}dashboard/FirstLaunch.tsx`], scripts: ['dashboard', 'assistants', 'folder-trust', ...PROJECT_FORM], why: 'first launch, New project kinds and the folder review (ui-overhaul)' },
   { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement', 'context-menus'], why: 'project tile (client display, More menu)' },
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },
-  { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}attentionTiles*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}gauge*`, `${L}heroStats*`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}projectShare*`, `${L}resumeRows*`, `${L}scheduleRail*`, `${L}sinceSummary*`, `${L}teamPulse*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
+  { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}resumeRows*`, `${L}sinceSummary*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
   { match: [`${C}limits/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'plan gauges (Dashboard Briefing, Usage pacing)' },
   { match: [`${C}charts/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'chart kit (app redesign F3): built for Home, Usage and Trends (P1, P2), which move onto it' },
 
   { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
   { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
   { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`, `${S}output-*.css`], scripts: OUTPUTS, why: 'Outputs' },
-  // The old usage Sparkline is still drawn by Home's Your week (dashboard/StatCards.tsx) until P1 moves onto the kit.
-  { match: [`${C}usage/Sparkline.tsx`], scripts: ['dashboard', ...USAGE], why: 'usage Sparkline (still on Home)' },
   // History > Trends (app redesign P2): its Export menu and scope sentence are also driven by engagement2. Narrow, before the Usage rule.
   { match: [`${C}UsageTrends.tsx`, `${L}trends.ts`, `${S}history-trends.css`], scripts: [...USAGE, 'engagement2'], why: 'History > Trends' },
   { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}modelPrices.ts`, `${S}usage*.css`], scripts: USAGE, why: 'Usage pages' },
   { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'connectors-device', 'presets', 'team'], why: 'Connectors' },
-  { match: [`${C}connections/**`, `${S}connections.css`, `${S}project-connection.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`, `${C}ProviderAuthPicker.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
+  { match: [`${C}connections/**`, `${S}connections.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
   // Device sign-in step: shared by the connector dialog and the MCP authorize control (first match wins over mcp/**).
   { match: [`${C}mcp/DeviceSignIn.tsx`, `${C}mcp/McpAuth.tsx`, `${C}mcp/McpLibrarySection.tsx`, `${C}mcp/McpSection.tsx`, `${C}mcp/TestResultPanel.tsx`, `${C}ui/ExtLink.tsx`], scripts: ['connectors-device', 'connectors', 'per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP sign-in controls, the device sign-in step and the rows that mount them' },
   { match: [`${C}mcp/**`, `${C}McpInstallCard.tsx`, `${S}mcp*.css`, `${L}mcp*.ts`], scripts: ['per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP settings and install card' },
@@ -154,7 +152,6 @@ export const RULES = [
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
   { match: [`${C}history/**`, `${S}history.css`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (app redesign P7)' },
   { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run-page.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs', 'schedules'], why: 'New run page (app redesign P11): banner, line under the box, Save as a schedule' },
-  { match: [`${S}new-run.css`], scripts: ['assistants', 'self-help'], why: 'the assistants\' start pages (what is left of the old New run stylesheet until P4 removes its imports)' },
   // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
   // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
   { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
@@ -179,7 +176,7 @@ export const RULES = [
   // The primitives kit (docs/design/app-design-system, F2): every page draws with it; the full chain runs in CI for main.
   { match: [`${S}shell.css`, `${C}layout/BrandLockup.tsx`], scripts: ['layout', 'menu', 'dashboard', 'context-menus'], why: 'app shell: frame, brand lockup, sidebar and top bar styles (F6)' },
   { match: [`${S}kit/**`, `${S}global.css`], scripts: ['layout', 'runs', 'context-menus', 'dashboard', 'proposals', 'permissions', 'motion'], why: 'primitives kit stylesheets (every page)' },
-  { match: [`${S}motion.css`, `${L}motion.ts`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
+  { match: [`${S}motion.css`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
 
   // ---- main process, narrow areas ----
   { match: ['src/main/updater*.ts'], scripts: ['menu', 'updates'], why: 'desktop updater (updates.mjs drives it through ORGAI_UPDATE_MOCK; Help > Check for Updates…)' },

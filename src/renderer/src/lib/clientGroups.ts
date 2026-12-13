@@ -41,7 +41,7 @@ export function clientKey(client: string): string {
  * Row order within a group is the input order. With fewer than two distinct clients there is one group per
  * non-empty kind but `showHeaders` is false, so the caller renders today's flat list.
  */
-export function groupByClient<T extends ClientGroupItem>(items: T[]): ClientGrouping<T> {
+function groupByClient<T extends ClientGroupItem>(items: T[]): ClientGrouping<T> {
   const clients = new Map<string, ClientGroup<T>>()
   const other: T[] = []
   const code: T[] = []
@@ -84,7 +84,6 @@ export interface ProjectGroups<T extends ClientGroupItem> {
 /**
  * The sidebar's two fixed groups: code projects, then engagements. Engagements split into client sub-groups only when
  * two or more clients exist. Pure; input order (the saved sidebar order) is kept inside every group.
- * `groupByClient` stays for the Usage page's project filter.
  */
 export function groupProjects<T extends ClientGroupItem>(items: T[]): ProjectGroups<T> {
   const code: T[] = []

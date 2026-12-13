@@ -168,8 +168,7 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
 }
-.chat-summary,
-.chat-default-line {
+.chat-summary {
   margin: 0;
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);

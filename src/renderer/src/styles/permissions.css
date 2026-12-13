@@ -223,13 +223,6 @@
   display: block;
   overflow: visible;
 }
-
-/* New project form rows wrap like the settings rows: the end of the path is never cut. */
-.ref-folders .ref-folder-path {
-  flex: 1 1 12ch;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 /* Folder config trust: the review dialog. All content is plain text from the folder. */
 .trust-dialog {
   display: flex;

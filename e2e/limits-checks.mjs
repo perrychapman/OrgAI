@@ -59,7 +59,6 @@ export async function limitsChecks({ app, page, shot, name }) {
   ]) {
     check(await visible(sel), `${tag}: ${what} is visible at rest`)
   }
-  check((await page.locator('details[data-testid=settings-advanced]').count()) === 0, `${tag}: no Advanced disclosure on Spending limits`)
   check(await page.getByRole('radiogroup', { name: 'When a limit is reached' }).isVisible(), `${tag}: "When a limit is reached" is visible at rest`)
   // "Warn me at" applies to every project: it moves to App settings (P13) and this pane then only links there. Until
   // that card lands the row stays here (LimitsSection WARN_ME_AT_IN_APP_SETTINGS); either way it is reachable.

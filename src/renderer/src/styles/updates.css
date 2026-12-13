@@ -65,9 +65,6 @@
   margin-top: auto;
   flex: none;
 }
-.update-notice-slot + .sidebar-footer {
-  margin-top: 0;
-}
 .update-notice {
   display: flex;
   align-items: center;
@@ -87,15 +84,4 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.sidebar[data-collapsed='true'] .update-notice-slot {
-  display: flex;
-  justify-content: center;
-  padding-block: var(--space-1);
-}
-.sidebar[data-collapsed='true'] .update-notice-slot:not(:has(.icon-btn)) {
-  padding: 0;
-}
-.sidebar[data-collapsed='true'] .update-notice-slot .icon-btn {
-  color: var(--accent-text);
 }

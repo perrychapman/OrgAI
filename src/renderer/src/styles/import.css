@@ -1,11 +1,4 @@
 /* ---------- Agent import: review dialog, org chart notices, new-project choice ---------- */
-
-.frame-top {
-  grid-area: toolbar;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
 .import-notices {
   display: flex;
   flex-direction: column;
@@ -173,11 +166,6 @@
 .import-prompt pre:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-.form-mock {
-  margin-top: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-default);
 }
 
 /* ---------- Import agents dialog (P10, a wide Dialog): two columns ----------

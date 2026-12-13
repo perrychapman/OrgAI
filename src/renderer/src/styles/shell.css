@@ -182,7 +182,7 @@ button.brand-lockup-expand:focus-visible {
   box-shadow: 0 0 0 2px var(--surface-1);
 }
 
-/* ---------- App-wide banners (AppBanners.tsx; banners.css folded in): offline, sign in, update ready. In flow, never over content. ---------- */
+/* ---------- App-wide banners (AppBanners.tsx): offline, sign in, update ready. In flow, never over content. ---------- */
 .app-banners {
   flex: none;
   display: flex;
@@ -220,7 +220,6 @@ button.brand-lockup-expand:focus-visible {
     padding: var(--space-2) 14px 0;
   }
 }
-
 
 /* ===== F6 REGION B1 (sidebar, owned by the sidebar engineer) ===== */
 /*
@@ -1031,32 +1030,7 @@ button.brand-lockup-expand:focus-visible {
   align-self: flex-start;
   transform-origin: left center;
 }
-
-/*
- * INTERIM: the legacy page header of Home, Usage, Schedules and App settings (a plain `.topbar` with an h1) until each
- * page's stream draws F2's <TopBar>. It matches .ui-top (48 px, 24 px sides, glass, hairline, display-face title).
- * Delete this block with the last `.topbar` user. Inbox's `.inbox-header` only takes the history buttons' room below.
- */
-.topbar:not(.shell-top) {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1) var(--gutter);
-  min-height: var(--topbar-h);
-  padding: var(--space-1) var(--space-6);
-  border-bottom: 1px solid var(--glass-line);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-}
-.topbar:not(.shell-top) h1 {
-  margin: 0;
-  flex-shrink: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-page-title);
-  line-height: var(--text-page-title-lh);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-}
+/* The project page header (App.tsx `.topbar.shell-top`): its status pill, spacer and Saved indicator. */
 .topbar .pill {
   white-space: nowrap;
   min-width: 0;
@@ -1076,12 +1050,6 @@ button.brand-lockup-expand:focus-visible {
   flex: 0 0 auto;
   min-width: 0;
   position: relative;
-}
-@media (max-width: 760px) {
-  .topbar:not(.shell-top) {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
 }
 
 /* Interim Back / Forward over the left edge of a legacy header (App.tsx InterimHistory). The anchor has no height: it
@@ -1103,20 +1071,15 @@ button.brand-lockup-expand:focus-visible {
   height: var(--topbar-h);
 }
 /* A page that already draws F2's <TopBar> without useNavButtons() (App settings until P13 adds it) gets the same room. */
-.main-route[data-legacy-top] .topbar:not(.shell-top),
-.main-route[data-legacy-top] .inbox-header,
+
 .main-route[data-legacy-top] .ui-top {
   padding-left: calc(var(--space-6) + 58px + var(--space-3));
-}
-.main-route[data-legacy-top] .inbox-header {
-  min-height: var(--topbar-h);
 }
 @media (max-width: 760px) {
   .shell-hist {
     left: 14px;
   }
-  .main-route[data-legacy-top] .topbar:not(.shell-top),
-  .main-route[data-legacy-top] .inbox-header,
+  
   .main-route[data-legacy-top] .ui-top {
     padding-left: calc(14px + 58px + var(--space-2));
   }

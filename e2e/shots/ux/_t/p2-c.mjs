@@ -2,7 +2,7 @@ import { launch, size, shot, theme, rect, sleep, setScript, plain, three } from 
 const { app, page } = await launch()
 await theme(page, 'dark')
 await size(app, page, 1424, 881)
-await page.locator('.sidebar [data-testid=nav-project]', { hasText: 'Notes API' }).click()
+await page.locator('#sidebar [data-testid=nav-project]', { hasText: 'Notes API' }).click()
 await page.getByRole('tab', { name: 'Live', exact: true }).click()
 await sleep(700)
 await shot(page, '04-live-empty-dark-1424')

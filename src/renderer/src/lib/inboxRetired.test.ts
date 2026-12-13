@@ -6,9 +6,6 @@ import { describe, expect, it } from 'vitest'
  * P3 (impl/P3.md): the old Inbox layout's classes and the old decision-card one-offs are gone for good (CSS-MIGRATION
  * 2.4, the lasting proof). Test ids that kept their name (`inbox-row`, `inbox-detail`, `inbox-empty`, `inbox-keys`,
  * `perm-rule-chip`...) are attributes, not classes, and are not checked here.
- *
- * `styles/shell.css` still names `.inbox-header` in its interim-history rules: Shell's file, listed as a request in
- * impl/P3.md, so it is skipped until Shell removes those rules.
  */
 const RETIRED = [
   'inbox-header',
@@ -52,7 +49,6 @@ const RETIRED = [
 ]
 
 const ROOT = join(__dirname, '..')
-const SKIP = new Set(['styles/shell.css'])
 
 function files(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -68,7 +64,6 @@ describe('retired Inbox and decision-card classes (P3)', () => {
     const hits: string[] = []
     for (const f of files(ROOT)) {
       const rel = relative(ROOT, f).replace(/\\/g, '/')
-      if (SKIP.has(rel)) continue
       const text = readFileSync(f, 'utf8')
       for (const name of RETIRED) {
         // A class: a CSS selector, or a word inside a className string. A data-testid of the same name is not a class.

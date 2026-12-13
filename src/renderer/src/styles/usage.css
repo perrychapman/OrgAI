@@ -87,18 +87,6 @@
 .account-fig[data-level='danger'] .account-fig-value {
   color: var(--danger);
 }
-@container sidebar-footer (max-width: 240px) {
-  .account-name {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
 
 .usage-meter {
   display: flex;

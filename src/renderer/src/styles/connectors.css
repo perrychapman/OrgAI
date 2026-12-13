@@ -153,8 +153,7 @@
   color: var(--text-primary);
 }
 .connector-logo .brand-mark,
-.conn-mark .brand-mark,
-.pconn-mark .brand-mark {
+.conn-mark .brand-mark {
   width: 60%;
   height: 60%;
   display: block;
