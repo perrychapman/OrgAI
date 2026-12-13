@@ -175,6 +175,12 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
     askFocus({ kind: 'add' })
   }, [items, editing, say, askFocus])
 
+  // The full-list refusal goes once the list has room again (cleared done, deleted elsewhere).
+  const fullListError = draftError?.startsWith(`This list already holds ${TODOS_MAX_PER_SCOPE} to-dos.`) ?? false
+  useEffect(() => {
+    if (fullListError && items && items.length < TODOS_MAX_PER_SCOPE) useTodosStore.getState().clearDraftError(scope)
+  }, [fullListError, items, scope])
+
   const setRowError = (id: string, message: string | null): void =>
     setRowErrors((cur) => {
       if (message === null) {
@@ -239,7 +245,8 @@ export default function TodosView({ project }: { project: Project }): ReactEleme
       return
     }
     // A full list cannot take anything a draft proposes: refuse before the call, so nothing is spent.
-    if (list.length >= TODOS_MAX_PER_SCOPE) {
+    // Read now, not from the render: a confirm may have waited while the list changed.
+    if ((useTodosStore.getState().byScope[key] ?? []).length >= TODOS_MAX_PER_SCOPE) {
       const message = `This list already holds ${TODOS_MAX_PER_SCOPE} to-dos. Clear done ones or delete some before you break down a goal.`
       useTodosStore.getState().setDraftError(scope, message)
       say(message)
