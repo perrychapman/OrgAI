@@ -1,0 +1,214 @@
+/* ---------- Message box (Composer.tsx, F7) ----------
+   One element, three forms (data-form): page (Chat, project Home), banner (New run: the settings bar is the foot of the box),
+   compact (the run view: .live-composer-region is the box). Layout inside: mode row, notices, error, images, the field, then
+   one foot row (.composer-foot): Attach, the settings bar, a spacer and the primary button.
+   Exactly one focus highlight per box (FOUNDATIONS rule 3.3): the border turns --accent-hover on focus, and keyboard focus adds the
+   2 px ring on the same box. run.css and live-model-switch.css still style `.composer`; the doubled-up selectors below win. */
+
+/* ---------- Page and banner: the kit box (.ui-composer) ---------- */
+.composer.ui-composer[data-form='page'],
+.composer.ui-composer[data-form='banner'] {
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: none;
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+.composer.ui-composer[data-form='page'] > .composer-field,
+.composer.ui-composer[data-form='banner'] > .composer-field {
+  gap: var(--space-2);
+}
+.composer.ui-composer[data-form='page']:focus-within,
+.composer.ui-composer[data-form='banner']:focus-within {
+  border-color: var(--accent-hover);
+}
+.composer.ui-composer[data-form='page']:has(textarea:focus-visible),
+.composer.ui-composer[data-form='banner']:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* New run, two columns: the composer is display: contents and its field is the box (new-run.css draws the card). */
+.composer.ui-composer.composer--with-side > .composer-field {
+  border-color: var(--border-default);
+}
+.composer.ui-composer.composer--with-side:focus-within > .composer-field {
+  border-color: var(--accent-hover);
+}
+.composer.ui-composer.composer--with-side:has(textarea:focus-visible) > .composer-field {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.composer.ui-composer.composer--with-side.drag > .composer-field {
+  outline: 2px dashed var(--accent);
+  outline-offset: calc(-1 * var(--space-1));
+}
+
+/* ---------- Foot row: Attach, settings, spacer, primary button ---------- */
+.composer.ui-composer .composer-foot.composer-actions {
+  display: flex; /* run.css makes it display: contents in short windows */
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.composer-foot > * {
+  flex: none;
+}
+/* The settings bar's items join the foot row directly, so the row wraps as one and Send stays at the end of the last line.
+   The foot owns the hairline: the bar draws none. */
+.composer-foot > .composer-foot-settings,
+.composer-foot .ui-setbar {
+  display: contents;
+}
+.composer-foot .ui-setbar {
+  border-top: 0;
+  padding-top: 0;
+}
+.composer-foot > .composer-send {
+  margin-inline-start: auto;
+}
+.composer.ui-composer .composer-row .btn {
+  flex: none;
+}
+.composer.ui-composer .composer-row {
+  flex-direction: column; /* the field alone: the foot row holds Attach and Send now */
+}
+.composer.ui-composer .composer-row textarea {
+  flex: none;
+  width: 100%;
+}
+
+/* ---------- Compact: the region is the box ---------- */
+.composer.ui-composer[data-form='compact'] {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+.composer.ui-composer[data-form='compact']:focus-within,
+.composer.ui-composer[data-form='compact']:has(textarea:focus-visible) {
+  border: 0;
+  outline: none;
+}
+.composer.ui-composer[data-form='compact'] .composer-foot.composer-actions {
+  padding-top: 0;
+  border-top: 0;
+}
+.composer.ui-composer[data-form='compact'] .composer-row textarea {
+  outline: none;
+}
+
+/* Short windows, compact form: Attach, the field and Send share one line again so the box stays low and the canvas keeps its
+   room (this was run.css's short-window rule; the foot row is a sibling of the field now, so a grid does it). */
+@media (max-height: 760px) {
+  .composer.ui-composer[data-form='compact'] > .composer-field {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-auto-flow: row dense;
+    align-items: center;
+    column-gap: var(--space-1);
+    row-gap: var(--space-1);
+  }
+  .composer.ui-composer[data-form='compact'] > .composer-field > * {
+    grid-column: 1 / -1;
+  }
+  .composer.ui-composer[data-form='compact'] > .composer-field > .composer-row {
+    grid-column: 2;
+  }
+  .composer.ui-composer[data-form='compact'] > .composer-field > .composer-foot.composer-actions {
+    display: contents;
+  }
+  .composer.ui-composer[data-form='compact'] .composer-foot > :first-child {
+    grid-column: 1;
+  }
+  .composer.ui-composer[data-form='compact'] .composer-foot > .composer-send {
+    grid-column: 3;
+    margin-inline-start: 0;
+  }
+}
+
+/* ---------- The run view's region (copied from live-model-switch.css, which goes away) ---------- */
+.live-composer-region {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+  max-height: 45vh;
+  overflow-y: auto;
+  overflow-x: hidden; /* rows inside shrink themselves; the card never grows a sideways scrollbar */
+  /* The region is the card: the composer and the settings bar inside it are one glass surface. */
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-1);
+  margin: var(--space-2) var(--space-3);
+}
+.run-body.run-body[data-side-wide='true'] > .live-composer-region {
+  border-left: 1px solid var(--glass-line);
+}
+.live-composer-region > .composer {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+/* The one focus highlight of the run view's box sits on the region: border colour on focus in the field, the ring for keyboard
+   focus. A focused chip in the settings bar keeps its own ring and does not also colour the region. */
+.live-composer-region.live-composer-region:has(.composer:focus-within) {
+  border-color: var(--accent-hover);
+}
+.live-composer-region.live-composer-region:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The live settings bar sits under the box in the same region. It is mounted at one stable position (after the composer or the
+   ended notice) so the model picker never remounts mid-switch. It shrinks to the region: never a sideways scroll. */
+.live-composer-bar {
+  min-width: 0;
+  margin: 0 var(--space-3);
+  padding: 10px 0 var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.live-composer-bar:empty {
+  display: none;
+}
+.live-composer-bar .ui-setbar {
+  min-width: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.live-composer-bar .ui-setbar.dock {
+  flex-wrap: nowrap;
+}
+/* Items shrink, the model last: it keeps the most room. */
+.live-composer-bar .ui-setbar.dock > * {
+  flex: 0 3 auto;
+  min-width: 0;
+}
+.live-composer-bar .ui-setbar.dock > :first-child {
+  flex: 1 1 auto;
+}
+.run-body.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .run-settings-row,
+.run-body.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .ui-setbar {
+  max-width: 90ch;
+  margin-inline: auto;
+}
