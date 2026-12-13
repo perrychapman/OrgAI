@@ -288,7 +288,14 @@ export default function ProxyProvider({
               }
             >
               {testing ? (
-                <ProgressSteps column steps={testSteps(Date.now() - testingSince)} label={`Testing ${name}`} statusLabel={`Testing ${name}`} testId="proxy-test-steps" />
+                <>
+                  {/* The steps move on a timer, not on events (B11): hidden from assistive tech so no step is announced
+                      as current without a fact behind it; the status line says only that the test is running. */}
+                  <div aria-hidden="true">
+                    <ProgressSteps column steps={testSteps(Date.now() - testingSince)} label={`Testing ${name}`} statusLabel="" testId="proxy-test-steps" />
+                  </div>
+                  <p className="sr-only" role="status">{`Testing ${name}`}</p>
+                </>
               ) : lines.length > 0 ? (
                 <>
                   <ul className="pp-checks motion-fade" data-testid="proxy-checks" aria-label="What the last test found">
@@ -308,6 +315,9 @@ export default function ProxyProvider({
                     </p>
                   )}
                 </>
+              ) : info.status.checkedAt ? (
+                // Tested, but main reported no checks (no key, a key it cannot read): say what it reported.
+                <p className="ui-hint">{statusDetail ?? 'The last test reported no checks.'}</p>
               ) : (
                 <p className="ui-hint">Not tested yet. Test and connect to use this proxy.</p>
               )}

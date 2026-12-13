@@ -542,6 +542,13 @@ try {
   check(/Key saved\. Test and connect to apply\./.test((await lg.locator('[data-testid=proxy-notice]').textContent()) ?? ''), 'saving a key says to test and connect')
   await sleep(200)
   check(await page.evaluate(() => document.activeElement?.matches('[data-testid=proxy-test]') === true), 'focus moves to Test and connect after Save key (M6)', await page.evaluate(() => { const a = document.activeElement; return `${a?.tagName}#${a?.getAttribute('data-testid') ?? ''}.${a?.className ?? ''}` }))
+  // Escape while replacing a saved key cancels the replace (the typed text goes) and leaves the pop-up open.
+  await lg.getByRole('button', { name: 'Replace', exact: true }).click()
+  await lg.locator('input[type=password]').fill('typed-not-saved')
+  await page.keyboard.press('Escape')
+  await sleep(200)
+  check((await page.locator('[data-testid=provider-dialog][open]').count()) === 1 && (await lg.locator('input[type=password]').count()) === 0, 'Escape in a key being replaced cancels the replace and keeps the pop-up open')
+  check(!((await lg.innerHTML()) ?? '').includes('typed-not-saved'), 'the cancelled key text is not left in the pop-up')
   await lg.locator('[data-testid=proxy-test]').click()
   await page.waitForFunction(() => document.querySelector('[data-testid=connection-card][data-name="Lite gateway"] [data-testid=proxy-check][data-check=models]'), null, { timeout: 15_000 })
   check((await lg.locator('[data-testid=proxy-check][data-ok=true]').count()) === 3, 'the good key passes all three checks')
@@ -630,7 +637,8 @@ try {
       const other = (await sel.locator('option:not([disabled])').evaluateAll((os) => os.map((o) => o.value))).filter((v) => v && v !== cur)
       if (!other.length) continue
       await sel.selectOption(other[other.length - 1])
-      await sleep(300)
+      // A pick settles for half a second before it is committed (keyboard browsing must not save each option).
+      await preview.waitFor({ timeout: 3000 }).catch(() => {})
       if (await preview.count()) {
         previewed = true
         break
@@ -638,8 +646,11 @@ try {
     }
     check(previewed, 'a tier pick that moves project roles opens the remap preview before anything is saved')
     if (previewed) {
-      await page.locator('[data-testid=remap-preview][open]').getByRole('button', { name: 'Cancel', exact: true }).click()
+      // Escape closes only the preview, never the provider pop-up behind it (review M1).
+      await page.keyboard.press('Escape')
       await preview.waitFor({ state: 'detached', timeout: 5000 })
+      await sleep(200)
+      check((await page.locator('[data-testid=provider-dialog][open]').count()) === 1, 'Escape on the remap preview leaves the provider pop-up open')
       check((await mg.locator('[data-testid=tier-staged]').count()) === 1, 'cancelling the preview keeps the pick staged with Apply mapping and Discard')
       await mg.locator('[data-testid=tier-staged]').getByRole('button', { name: 'Discard', exact: true }).click()
       check((await mg.locator('[data-testid=tier-staged]').count()) === 0, 'Discard drops the staged pick')
@@ -652,6 +663,12 @@ try {
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
   await pickProxy('Mock gateway')
+  await mg.locator('[data-testid=proxy-remove]').click()
+  await page.locator('[data-testid=proxy-remove-confirm]').waitFor({ timeout: 5000 })
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=proxy-remove-confirm]').waitFor({ state: 'detached', timeout: 5000 })
+  await sleep(200)
+  check((await mg.count()) === 1 && (await page.locator('[data-testid=provider-dialog][open]').count()) === 1, 'Escape on the Remove confirm keeps the proxy and its pop-up open')
   await mg.locator('[data-testid=proxy-remove]').click()
   await page.locator('[data-testid=proxy-remove-confirm]').click()
   await mg.waitFor({ state: 'detached', timeout: 10_000 })

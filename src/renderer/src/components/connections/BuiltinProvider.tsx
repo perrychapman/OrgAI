@@ -18,6 +18,7 @@ import { DefaultGroup, Group, ModelsGroup, StatusBanners, errText } from './Prov
 import { PopupFrame } from './PopupFrame'
 import { planMeters, providerName } from './providerModel'
 import { useProvidersPane } from './providersPane'
+import { useConnectionsAnnounce } from './announce'
 
 const DISCONNECTED: Record<string, string> = {
   anthropic: 'Signed out. Your Claude Code login is unchanged.',
@@ -316,6 +317,7 @@ function AnthropicSignIn({ conn, connected, busy, onSave, onSaveProbe, onConnect
 
 function OpenAISignInGroup({ conn, state, connected, busy, onSave, onSaveProbe, onConnect, onDisconnect }: SignInProps<OpenAIConnection> & { state: ConnectionInfo['status']['state'] }): ReactElement {
   const pane = useProvidersPane()
+  const announce = useConnectionsAnnounce()
   const { method, start, signing, error } = pane.openai
   const [envVar, setEnvVar] = useState(conn.auth.kind === 'apiKey' ? conn.auth.envVar : 'OPENAI_API_KEY')
   const isKey = conn.auth.kind === 'apiKey'
@@ -325,6 +327,8 @@ function OpenAISignInGroup({ conn, state, connected, busy, onSave, onSaveProbe, 
     try {
       const res = await window.orgai.connections.login('openai', method)
       pane.setOpenAI({ start: res })
+      // The code box appears with its text, which a screen reader does not read out by itself (review L2).
+      if (res.method === 'deviceCode') announce('Code ready. Go to the address shown and enter the code.')
     } catch (e) {
       pane.setOpenAI({ signing: false, error: errText(e) })
     }
@@ -417,8 +421,10 @@ function OpenAISignInGroup({ conn, state, connected, busy, onSave, onSaveProbe, 
                     <span className="pp-spacer" />
                     <CopyButton text={start.userCode} label="Copy code" />
                   </div>
-                  <div className="ui-line" role="status" aria-live="polite">
-                    <Status state="working">Waiting for approval…</Status>
+                  <div className="ui-line">
+                    <span role="status">
+                      <Status state="working">Waiting for approval…</Status>
+                    </span>
                     <span className="pp-spacer" />
                     <Button size="sm" onClick={() => void cancel()}>
                       Cancel

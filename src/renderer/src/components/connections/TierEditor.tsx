@@ -18,6 +18,8 @@ import { Group } from './ProviderParts'
 import { TIER_HINT, rolesText, tierWord } from './providerModel'
 
 type Draft = Partial<Record<ModelTier, ModelRef>>
+/** How long a pick rests before it is committed (keyboard browsing of a closed select changes it once per option). */
+const PICK_SETTLE_MS = 500
 const same = (a: Draft, b: Draft): boolean => MODEL_TIER_OPTIONS.every((o) => (a[o.value] ?? '') === (b[o.value] ?? ''))
 
 /**
@@ -83,8 +85,10 @@ export default function TierEditor({
     return n
   }, [projects, id])
 
+  const inFlight = useRef(false)
   const apply = async (next: Draft): Promise<void> => {
     setBusy(true)
+    inFlight.current = true
     setError(null)
     try {
       await onSave({ ...info.connection, tierModels: next } as ProviderConnection)
@@ -96,18 +100,61 @@ export default function TierEditor({
         if (!a || a === document.body || !a.isConnected) rows.current?.querySelector<HTMLElement>('select')?.focus()
       })
     } catch (e) {
-      // Nothing was applied: the pick stays staged with Apply mapping and Discard, and the reason is shown.
-      setError(cleanIpcError(e))
+      // Nothing was applied: the pick stays staged with Apply mapping and Discard, and the reason is shown and announced.
+      const msg = cleanIpcError(e)
+      setError(msg)
+      announce(`Mapping not applied on ${nameOf}: ${msg}`)
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
 
+  // A pick settles before it is committed: arrow keys on a closed native select fire a change per option on Windows, so
+  // browsing must not save each option on the way (review M2). The latest pick is committed after a short pause, when
+  // focus leaves the picker, or when the pop-up closes; one save at a time.
+  const pendingPick = useRef<Draft | null>(null)
+  const [pending, setPending] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const commit = (): void => {
+    clearTimeout(timer.current)
+    const next = pendingPick.current
+    if (!next) return
+    if (inFlight.current) {
+      timer.current = setTimeout(() => commitRef.current(), 200)
+      return
+    }
+    pendingPick.current = null
+    setPending(false)
+    if (affectedFor(next).some((a) => a.changes.length > 0)) setPreview(true)
+    else void apply(next)
+  }
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+  const affectedRef = useRef(affectedFor)
+  affectedRef.current = affectedFor
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+  useEffect(
+    () => () => {
+      // Closing the pop-up right after a pick still saves it when no project role moves; one that needs the preview is dropped.
+      clearTimeout(timer.current)
+      const next = pendingPick.current
+      if (next && !inFlight.current && !affectedRef.current(next).some((a) => a.changes.length > 0)) void saveRef.current({ ...info.connection, tierModels: next } as ProviderConnection).catch(() => undefined)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
+
   const pick = (tier: ModelTier, value: string): void => {
     const next = { ...draft, [tier]: value }
     setDraft(next)
-    if (affectedFor(next).some((a) => a.changes.length > 0)) setPreview(true)
-    else void apply(next)
+    // Edits already staged (Reset, a cancelled preview, a failed apply) stay staged: Apply mapping applies them together.
+    if (dirty && !pendingPick.current && !inFlight.current) return
+    pendingPick.current = next
+    setPending(true)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => commitRef.current(), PICK_SETTLE_MS)
   }
 
   // "Automatic" while every mapped tier follows the catalog (autoTiers covers all of them).
@@ -128,7 +175,11 @@ export default function TierEditor({
             </Chip>
           )}
           <span className="pp-spacer" />
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(defaultTierModels(models))}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+              pendingPick.current = null
+              setPending(false)
+              setDraft(defaultTierModels(models))
+            }}>
             Reset
           </Button>
         </>
@@ -148,7 +199,7 @@ export default function TierEditor({
                 <span className="pp-tier-name">{tierWord(o.value)}</span>
                 <span className="ui-hint">{roles ? `${TIER_HINT[o.value]} · ${roles}` : TIER_HINT[o.value]}</span>
               </div>
-              <div className="pp-tier-pick">
+              <div className="pp-tier-pick" onBlur={() => commitRef.current()}>
                 {auto && (
                   <Chip as="span" title="Chosen automatically; moves to a newer model when one is discovered. Choosing a model makes it manual." data-testid="tier-auto">
                     Auto
@@ -174,11 +225,18 @@ export default function TierEditor({
       </div>
       <p className="ui-hint">Auto moves to a newer model when one appears. Pick a model to keep it fixed.</p>
       {stale.length > 0 && <Banner tone="warning">Some tiers point at models that are no longer in the catalog.</Banner>}
-      {dirty && !busy && (
+      {dirty && !busy && !pending && (
         <div className="ui-line pp-staged" data-testid="tier-staged">
           <span className="ui-hint">Not applied yet.</span>
           <span className="pp-spacer" />
-          <Button size="sm" onClick={() => setDraft(saved)}>
+          <Button
+            size="sm"
+            onClick={() => {
+              pendingPick.current = null
+              setPending(false)
+              setDraft(saved)
+            }}
+          >
             Discard
           </Button>
           <Button size="sm" variant="primary" onClick={() => (hasImpact ? setPreview(true) : void apply(draft))}>
@@ -186,7 +244,7 @@ export default function TierEditor({
           </Button>
         </div>
       )}
-      {error && <p className="ui-hint invalid-text">{error}</p>}
+      {error && <p className="ui-hint invalid-text" data-testid="tier-error">{error}</p>}
       <RemapPreviewDialog open={preview} projects={affected} busy={busy} error={error} onCancel={() => setPreview(false)} onConfirm={() => void apply(draft)} />
     </Group>
   )
