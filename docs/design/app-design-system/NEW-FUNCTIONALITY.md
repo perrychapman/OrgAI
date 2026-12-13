@@ -33,9 +33,12 @@ a change that can raise spend needs the Reviewer; every new model call gets a mo
 | A10 | The run's Usage tab shows spend every 30 seconds, sparklines and "on pace for" | A run stores totals, not a series. | RunManager keeps samples; a bounded series on the run's usage | P12 ([RunTabs](pages/RunTabs.md)) | No |
 | A11 | The run's Plan tab shows how long each step took | `PlanStep` has no times. | Start and end times on a step, written where the plan is updated | P12 | No |
 | A12 | The run's Files tab lists files changed in the repository with line counts | `worktree.changedFiles` has names only. | Counts per file from the existing diff, as a typed result | P12 | No |
+| A13 | A PDF a run makes opens in the app, page by page, and can be marked up | The app has no PDF reader. `pdf` is not a preview kind (`src/shared/types.ts:8999`), main refuses to read one (`src/main/outputs/sniff.ts:19`) and notes are refused for it (`src/main/outputs/service.ts:1077`). | A `pdf` preview that hands the file's bytes to the renderer within a size cap; a PDF reader bundled with the app that draws pages to canvas with script evaluation off; `pdf` joins the preview kinds; notes on a PDF take the region and ink anchors with a page number. The content security policy is not changed. | P8, P16 ([FileSheet](pages/FileSheet.md)) | Yes: a new dependency, and it renders an untrusted file |
+| A14 | A Word file shows as its own pages: page size, margins, header and footer, "Page n of N", the file's own fonts and colours | The `document` preview is blocks made from the converter's HTML (`src/shared/types.ts:9418`): no page setup, no header or footer, no colour or size on a run. | Read the section properties and the header and footer parts from the file (`jszip` is already a dependency) and add them to the `document` preview; runs gain optional `color`, `sizePt` and `font`, as `SlideRun` has. Colours as `#rrggbb` only, fonts as a hint. | P8, P16 ([FileSheet](pages/FileSheet.md)) | No |
 
 Order inside F5: A8 first (small, unblocks F8 and P15), then A1 and A2 together (the message box needs them), then A3
-to A7, then A9 to A12. Each lands with unit tests on fake adapters, as the repo's runtime tests do.
+to A7, then A9 to A12. Each lands with unit tests on fake adapters, as the repo's runtime tests do. A13 and A14 were
+added on 2026-12-12 for the file sheet. They come last, each with fixture files beside the other preview fixtures.
 
 ## Part B. Drawn, but no data behind it yet
 
@@ -77,6 +80,8 @@ until the owner decides ([pages/ProjectSettings.md](pages/ProjectSettings.md) se
 | F6 Shell | The + beside a group opens New project on that kind. Sessions listed under their project. | [Shell](pages/Shell.md) |
 | F7 Message box | One message box in three forms (page, banner, compact) with selectors that apply on choice. No second focus ring. | [Chat](pages/Chat.md), [NewRun](pages/NewRun.md), [Live](pages/Live.md) |
 | F8 Settings frame | The "Saved" note from the store's save status; search inside project settings | [Settings](pages/Settings.md), [ProjectSettings](pages/ProjectSettings.md) |
+| P16 File sheet | The **file card** in the conversation where an agent made a file, and the same card as a **peek** on the canvas when the file does not open; a tab strip for the run's files; Larger in place; the canvas making room; mark-up as a mode. | [FileSheet](pages/FileSheet.md) |
+| P8 Files | The bar for each kind of file in two forms, full and compact; a Word page on white paper in both themes. | [FileSheet](pages/FileSheet.md), [Files](pages/Files.md) |
 | P1 | **Start run** on a project home starts at once with the project's defaults; **Configure run** opens New run. The guards are in [pages/Project.md](pages/Project.md) section 5.1. Reviewer required. | [Project](pages/Project.md), [Engagement](pages/Engagement.md) |
 | P1 | A Needs you card on a code project home, with in-place Allow once and Deny; every running run listed | [Project](pages/Project.md) |
 | P2 | Period filter Today / Week / Month / Last month; change lines on every tile; chart options in one popover; Export as one menu | [Usage](pages/Usage.md), [Trends](pages/Trends.md) |

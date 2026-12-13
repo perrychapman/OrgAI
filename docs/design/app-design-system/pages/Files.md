@@ -101,6 +101,9 @@ The Grid view keeps today's `OutputsGrid` content. Not designed: the board draws
 
 ### Toolbar and stage per type
 
+Added 2026-12-12: the same viewers open in the run's file sheet. For it P8 also builds a compact form of each toolbar,
+the Word page on white paper and the PDF view: [FileSheet](FileSheet.md) sections 3.3, 3.4 and 5.2.
+
 One row, `.og-pv-bar`: view switch first, then tools, copy and export pushed right (`spacer`). Controls are 28 px (`is-sm`).
 
 #### Markdown, Word, plain text (state `Files`, `Files.m1`)

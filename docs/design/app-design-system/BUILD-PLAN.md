@@ -21,7 +21,7 @@ graph LR
   F2 --> F6[F6 Shell]
   F2 --> F7[F7 Message box and selectors]
   F2 --> F8[F8 Settings frame]
-  F6 --> P[Wave 1: page streams P1 to P15]
+  F6 --> P[Wave 1: page streams P1 to P16]
   F3 --> P
   F4 --> P
   F7 --> P
@@ -33,7 +33,7 @@ graph LR
 | Wave | Streams | Agents at once |
 | --- | --- | --- |
 | 0. Foundation | F1 alone, then F2, F3, F4 and F5 together, then F6, F7 and F8 together | 1, then 4, then 3 (F5 may still be running) |
-| 1. Pages | P1 to P15, each as soon as its "needs" column is met | up to 15 |
+| 1. Pages | P1 to P16, each as soon as its "needs" column is met | up to 16 |
 | 2. Close-out | C1 to C3 | 1 to 3 |
 
 ## 2. Rules that keep parallel work safe
@@ -91,20 +91,23 @@ Every stream here can run at the same time as every other, once the streams in i
 | **P5 Schedules** | [Schedules](pages/Schedules.md) | `views/SchedulesView.tsx`, `components/schedules/*`, `styles/schedules.css` | F2, F3 (outcome strip), F6, and F5 items A3 and A4 for the draft and "Uses". Stops using `--chart-s6` (`lib/schedulesBoard.ts:191`) | `schedules` |
 | **P6 To-dos** | [Todos](pages/Todos.md) | `views/TodosView.tsx`, `components/todos/*`, `styles/todos.css`, `store/todosStore.ts` | F2, F6, and F5 items A5 to A7 for the draft, the origin and suggestions | `todos`, `todos-edge` |
 | **P7 History** | [History](pages/History.md) | `components/RunHistory.tsx`, `components/history/*`, `styles/history.css` | F2, F6 | `runs`, `schedules` |
-| **P8 Files** | [Files](pages/Files.md) | `views/OutputsView.tsx`, `components/outputs/*`, `styles/outputs*.css`, `styles/output-*.css`, `lib/output*.ts` | F2, F6 | `outputs`, `outputs-versions`, `outputs-notes`, `outputs-slides` |
+| **P8 Files** | [Files](pages/Files.md); the viewers and the bar of [FileSheet](pages/FileSheet.md) sections 3.3, 3.4 and 5.2 | `views/OutputsView.tsx`, `components/outputs/*` except `pane/*`, `FileCard.tsx`, `useOutputAnnouncements.ts` and `revealOutputsTab.ts` (P16), `styles/outputs*.css`, `lib/output*.ts` except `lib/outputPane.ts` (P16) | F2, F6. The PDF view waits for F5 item A13 and Word page setup for A14; the rest does not | `outputs`, `outputs-versions`, `outputs-notes`, `outputs-slides` |
 | **P9 Knowledge** | [Knowledge](pages/Knowledge.md) | `views/KnowledgeView.tsx`, `components/knowledge/*`, `styles/knowledge*.css`, `lib/knowledge*.ts` | F2, F6 | `knowledge`, `knowledge-graph`, `knowledge-run`, `context-menus` |
 | **P10 Team** | [Team](pages/Team.md), [TeamRole](pages/TeamRole.md), [TeamAssistant](pages/TeamAssistant.md) | `views/TeamView.tsx`, `components/team/*`, `RoleInspector.tsx`, `RoleModelPicker.tsx`, `RoleNode.tsx`, `components/import/*`, `styles/team*.css`, `styles/roleEditor.css`, `styles/editor.css`, `styles/import.css` | F2, F6. **Reviewer** if the default check of the Team assistant changes what spends | `team`, `org-change`, `multi-provider`, `live-changes`, `import`, `team-files` |
 | **P11 New run and New project** | [NewRun](pages/NewRun.md), [NewProject](pages/NewProject.md) | `components/NewRunPage.tsx`, `components/newRun/*`, `styles/new-run.css`, `components/dashboard/NewProjectForm.tsx`, `components/dashboard/NewProjectDialog.tsx`, `styles/onboarding.css` | F6, F7 | `run-start`, `dashboard`, `per-project`, `runs`, `layout`, `engagement`, `engagement2`, `clone-start`, `import`, `team-files`, `project-connection` |
-| **P12 Run view** | [Live](pages/Live.md), [RunTabs](pages/RunTabs.md) | `views/LiveRunView.tsx`, `RunTabs.tsx`, `RunActions.tsx`, `RunDetailTabs.tsx`, `RunMeta.tsx`, `RunLabel.tsx`, `TranscriptPanel.tsx`, `UsagePanel.tsx`, `AgentNode.tsx`, `DoneGroupNode.tsx`, `FinishedList.tsx`, `DecisionTray.tsx`, `components/layout/CanvasFrame.tsx`, `components/layout/SidePanel.tsx`, `components/canvas/*` except the scenes, `lib/layout.ts`, `styles/run.css`, `run-header.css`, `run-hold.css`, `run-tabs.css`, `usage-tab.css`, `transcript.css`, `canvas-chrome.css`, `canvas-drawer.css`, `agent-focus.css`, `layout.css`, `knowledge-run.css` | F3, F4, F6, F7, P3 for the decision cards, and F5 items A2 and A9 to A12 for the parts that need them | `runs`, `run-start`, `run-hold`, `canvas-drawer`, `model-switch`, `org-change`, `menu`, `usage`, `canvas`, `transcript-media`, `motion`, `live-changes` |
+| **P12 Run view** | [Live](pages/Live.md), [RunTabs](pages/RunTabs.md) | `views/LiveRunView.tsx`, `RunTabs.tsx`, `RunActions.tsx`, `RunDetailTabs.tsx`, `RunMeta.tsx`, `RunLabel.tsx`, `TranscriptPanel.tsx`, `UsagePanel.tsx`, `AgentNode.tsx`, `DoneGroupNode.tsx`, `FinishedList.tsx`, `DecisionTray.tsx`, `components/layout/CanvasFrame.tsx`, `components/layout/SidePanel.tsx`, `components/canvas/*` except the scenes, `lib/layout.ts`, `styles/run.css`, `run-header.css`, `run-hold.css`, `run-tabs.css`, `usage-tab.css`, `transcript.css`, `canvas-chrome.css`, `canvas-drawer.css`, `agent-focus.css`, `layout.css`, `knowledge-run.css` | F3, F4, F6, F7, P3 for the decision cards, and F5 items A2 and A9 to A12 for the parts that need them. P16 for the file sheet, the card and the peek, which P12 places | `runs`, `run-start`, `run-hold`, `canvas-drawer`, `model-switch`, `org-change`, `menu`, `usage`, `canvas`, `transcript-media`, `motion`, `live-changes` |
 | **P13 App settings** | [Settings](pages/Settings.md) | the app panes' section components in `components/settings/*`, `components/connectors/*`, `components/mcp/*`, `components/skills/*`, `components/templates/*`, `components/kit/*`, `components/updates/*`, `styles/connectors.css`, `styles/mcp.css`, `styles/mcp-library.css`, `styles/skill-library.css`, `styles/kit.css`, `styles/updates.css`, `styles/model-prices.css`, `styles/canvas-settings.css` | F8 | `connectors`, `skills`, `presets`, `updates`, `secrets-notices`, `install-row`, `canvas`, `per-project`, `self-help` |
 | **P14 AI providers** | [Providers](pages/Providers.md) | `components/connections/*` except `ProjectConnection.tsx`, `components/ProviderAuthPicker.tsx`, `styles/connections.css`, `lib/proxy*.ts` | F8 | `connections`, `multi-provider`, `project-connection` |
 | **P15 Project settings** | [ProjectSettings](pages/ProjectSettings.md) | `components/settings/ProjectSettingsPanes.tsx` and the project section components, `components/limits/*`, `components/PermissionRulesPanel.tsx`, `components/connections/ProjectConnection.tsx`, `components/Remap*.tsx`, `components/FolderTrustNotice.tsx`, `styles/project-connection.css`, `styles/permissions.css` | F8, and F5 item A8. **Reviewer** for limits, the test gate and permission changes | `per-project`, `project-connection`, `permissions`, `maintenance`, `folder-trust`, `team-files`, `usage`, `engagement`, `engagement2` |
+| **P16 File sheet** | [FileSheet](pages/FileSheet.md) | `components/outputs/pane/*`, new `components/outputs/FileCard.tsx`, `components/outputs/useOutputAnnouncements.ts`, `components/outputs/revealOutputsTab.ts`, `lib/outputPane.ts`, `styles/output-pane.css`, `styles/output-marks.css`, `styles/output-ink.css` | F2, F4, and P8 for the viewers and the compact bar. Added 2026-12-12 | `outputs`, `outputs-notes`, `outputs-slides`, `runs`; `outputs-pane` by hand (it is not in the free chain) |
 
 ### Where two streams meet
 
 | Shared thing | Owner | Users | How they stay apart |
 | --- | --- | --- | --- |
 | Decision cards (permission, question, rule request, merge review, proposal) | P3 | P12 (the run view's tray) | P3 restyles the cards first. P12 places them and does not edit them. |
+| The file sheet, the file card and the peek | P16 | P12 (the run view) | P16 ships the components. P12 mounts the sheet in the stage overlay, puts the card in the conversation, removes the Files button from the canvas toolbar and makes the canvas give room. Neither edits the other's files. |
+| The viewers and the bar for each kind of file | P8 | P16 | P8 ships the bar in two forms, full for the Files tab and compact for the sheet, and the Word and PDF looks. P16 passes props; it does not fork a viewer. |
 | The message box and its selectors | F7 | P1 (ask box), P4, P11, P12 | F7 ships the three forms: page, banner, compact. Pages pass props; they do not fork it. |
 | `components/settings/*` | P13 (app sections), P15 (project sections) | both | Split by file: [pages/Settings.md](pages/Settings.md) and [pages/ProjectSettings.md](pages/ProjectSettings.md) name each section component. The frame is F8's. |
 | `components/connections/*` | P14, except `ProjectConnection.tsx` (P15) | both | Split by file. `TierEditor` and `ModelList` are P14's; P15 uses them as they are. |
@@ -151,6 +154,9 @@ Runtime Lead for F5. [ORGAI.md](ORGAI.md) section 2 turns this table into seven 
 | Foundation merged | up to 15 | P1 to P15. If fewer agents are available, start with P12 (largest), P1 and P2 (most visible), P10, then the rest |
 | Pages merged | 1 to 3 | C1, C2, C3 |
 
+P16 File sheet was added on 2026-12-12. It starts when P8 has landed, and P12 places it; if P12 lands first, the
+placement is a small change in P12's files, made by P12's owner.
+
 The page streams differ a lot in size. From the existing code: the run view (`views/LiveRunView.tsx` alone is 1,696
 lines) and Team (`views/TeamView.tsx`, 1,279 lines, with 28 files in `components/team/`) are the largest; Files has the
 most components (55 in `components/outputs/`); To-dos, History and New project are the smallest.
@@ -174,7 +180,7 @@ Every one of the 100 files in `src/renderer/src/styles/` (41,801 lines), with th
 | **P5** | `schedules.css` | 677 |
 | **P6** | `todos.css` | 253 |
 | **P7** | `history.css` | 725 |
-| **P8** | `outputs.css`, `outputs-view.css`, `outputs-preview.css`, `outputs-versions.css`, `outputs-diagram.css`, `outputs-edit.css`, `outputs-notes.css`, `outputs-revise.css`, `outputs-slides.css` (kept), `outputs-compare.css`, `output-pane.css`, `output-marks.css`, `output-ink.css` (kept); new on dev, not in the count: `outputs-document.css`, `outputs-sheet.css`, `outputs-text.css` (638 lines, section 9) | 4,459 |
+| **P8** | `outputs.css`, `outputs-view.css`, `outputs-preview.css`, `outputs-versions.css`, `outputs-diagram.css`, `outputs-edit.css`, `outputs-notes.css`, `outputs-revise.css`, `outputs-slides.css` (kept), `outputs-compare.css`; new on dev, not in the count: `outputs-document.css`, `outputs-sheet.css`, `outputs-text.css` (638 lines, section 9) | 3,763 |
 | **P9** | `knowledge.css`, `knowledge-mark.css`, `knowledge-neural.css` (kept) | 1,244 |
 | **P10** | `team.css`, `teamHeader.css`, `teamStartFrom.css`, `teamFiles.css`, `teamFound.css`, `roleEditor.css`, `editor.css`, `import.css` | 3,817 |
 | **P11** | `onboarding.css`, `new-run.css` | 971 |
@@ -182,6 +188,7 @@ Every one of the 100 files in `src/renderer/src/styles/` (41,801 lines), with th
 | **P13** | `updates.css`, `model-prices.css`, `kit.css`, `canvas-settings.css`, `connectors.css`, `mcp.css`, `mcp-library.css`, `skill-library.css` | 3,315 |
 | **P14** | `connections.css` | 746 |
 | **P15** | `project-connection.css`, `permissions.css` | 565 |
+| **P16** | `output-pane.css`, `output-marks.css`, `output-ink.css` (kept) | 696 |
 | Nobody: the scenes keep their styles | `canvas.css`, `flow.css`, `office.css`, `factory.css`, `factory-chrome.css`, `factory-sample.css` | 1,398 |
 
 Files that two streams must split:

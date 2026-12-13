@@ -70,3 +70,15 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | C1 Sweep | every page stream | not started | #102 | | |
 | C2 Whole-app check | C1 | not started | #103 | | |
 | C3 Records | C2 | not started | #104 | | |
+
+## Added after approval (2026-12-12): the file sheet
+
+Work added to the plan after the first issues were made ([FileSheet](pages/FileSheet.md)). The Orchestrator updates these rows
+as it does the others.
+
+| Stream or item | Needs | State | Issue | Landed at | Note |
+| --- | --- | --- | --- | --- | --- |
+| P16 File sheet | F2, F4, P8 for the viewers and the compact bar. P12 places it | not started | #107 | | |
+| P8 Files: viewer additions (the bar in two forms, Word paper, the PDF view) | F2; A13 for the PDF view; A14 for Word page setup | not started | #106 | | Same files as P8 (#94): one claim at a time |
+| A13 PDF preview | P8 viewer additions | not started | #105 | | Reviewer |
+| A14 Word page setup and styles | P8 viewer additions | not started | #105 | | |
