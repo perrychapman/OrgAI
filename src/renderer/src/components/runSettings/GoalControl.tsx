@@ -1,62 +1,53 @@
 import type { ReactElement } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { Target } from 'lucide-react'
 import type { StaffingGoal } from '@shared/types'
 import { useTriggerAttrs } from './triggerAttrs'
-import { Icon } from '../ui/Icon'
-import { Popover } from '../ui/Popover'
-import { SegmentedControl } from '../ui/SegmentedControl'
-import { GOAL_HELP, GOAL_LABEL, GOAL_OPTIONS } from '../../lib/runGoal'
-import '../../styles/run-settings.css'
+import { Selector } from '../ui/Selector'
+import { useSettingsBar } from '../ui/SettingsBar'
+import { StaticSetting } from './StaticSetting'
+import { goalGroups } from './selectorOptions'
+import { GOAL_HELP, GOAL_LABEL } from '../../lib/runGoal'
+import '../../styles/run-selectors.css'
 
-/** Live run: the goal the run started with, as text. */
+/** Live run: the goal the run started with, as a static chip (staffing was decided at start). */
 export function GoalReadOnly({ goal }: { goal: StaffingGoal }): ReactElement {
   return (
-    <span className="run-chip run-chip--static" data-testid="run-goal-readonly" title={GOAL_HELP[goal]}>
-      <span className="run-chip__label">Goal:</span>
-      <span className="run-chip__value">{GOAL_LABEL[goal]}</span>
-      <span className="sr-only">. Set when the run started; it cannot change during a run.</span>
-    </span>
+    <StaticSetting
+      label="Goal"
+      value={GOAL_LABEL[goal]}
+      title={`${GOAL_HELP[goal]} Set when the run started.`}
+      testId="run-goal-readonly"
+      note="The goal was set when the run started; it cannot change during a run."
+      icon={Target}
+    />
   )
 }
 
 /**
- * The New run page's goal chip: what the lead should optimise staffing for. The wrapper keeps `new-run-goal` and the help
- * line `new-run-goal-help` (existing e2e). `isDefault` is true while the shown goal is the project's own.
+ * The New run page's goal selector: what the lead should optimise staffing for. The wrapper keeps `new-run-goal` and the
+ * footer line `new-run-goal-help` (existing e2e); each option carries its own help. `isDefault` is true while the shown goal is the
+ * project's own.
  */
 export function GoalControl({ goal, isDefault, onChange }: { goal: StaffingGoal; isDefault: boolean; onChange: (next: StaffingGoal) => void }): ReactElement {
+  const { dock } = useSettingsBar()
   const attrs = useTriggerAttrs({ 'data-default': isDefault ? 'true' : 'false' })
   return (
     <span ref={attrs} className="run-setting run-setting--goal" data-testid="new-run-goal">
-      <Popover
-        placement="bottom-start"
-        label="Goal for this run"
-        triggerTestId="run-goal-change"
-        testId="run-goal-picker"
-        className="run-goal-picker"
-        triggerClassName="run-chip"
-        triggerTitle={`${GOAL_HELP[goal]}${isDefault ? ' This is the project default.' : ''}`}
-        trigger={
-          <>
-            <span className="run-chip__label">Goal:</span>
-            <span className="run-chip__value" data-testid="run-goal-current">
-              {GOAL_LABEL[goal]}
-            </span>
-            {!isDefault && <span className="run-chip__state">Changed</span>}
-            <Icon icon={ChevronDown} size="xs" />
-          </>
-        }
-      >
-        <div className="run-popover-stack">
-          <span className="run-popover-legend" aria-hidden="true">
-            Optimise for
-          </span>
-          <SegmentedControl<StaffingGoal> label="Optimise for" value={goal} options={GOAL_OPTIONS} onChange={onChange} />
-          <p className="run-popover-help" data-testid="new-run-goal-help">
-            {GOAL_HELP[goal]}
-            {isDefault ? ' This is the project default.' : ''}
-          </p>
-        </div>
-      </Popover>
+      <Selector
+        label="Goal"
+        icon={Target}
+        compact={dock}
+        value={goal}
+        valueLabel={GOAL_LABEL[goal]}
+        valueTestId="run-goal-current"
+        note={!isDefault && !dock ? 'Changed' : undefined}
+        title={`${GOAL_HELP[goal]}${isDefault ? ' This is the project default.' : ''}`}
+        testId="run-goal-change"
+        menuTestId="run-goal-picker"
+        groups={goalGroups()}
+        footer={<span data-testid="new-run-goal-help">What the lead optimises staffing for. {isDefault ? 'This is the project default.' : 'Changed for this run only.'}</span>}
+        onChange={(value) => onChange(value as StaffingGoal)}
+      />
     </span>
   )
 }
