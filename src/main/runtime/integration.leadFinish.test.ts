@@ -112,6 +112,10 @@ describe('a lead that ends its turn with work of its own still running', () => {
     expect(merges()).toEqual([`worktree-agent-c1 -> ${L}`, 'worktree-agent-lead -> /repo'])
     expect(integrator.worktreeOf('lead')?.status).toBe('merged')
     expect(notes.filter((n) => /UI Lead's report was merged into the main checkout/.test(n))).toHaveLength(1)
+    // The orchestrator was told once, at the interim stop, why no merge note came then (review M2).
+    expect(notes.filter((n) => /turn ended with work of its own still going/.test(n))).toEqual([
+      "Harness: UI Lead's turn ended with work of its own still going (1 report still running), so its branch worktree-agent-lead is not merged yet. The harness merges it once that work has ended and UI Lead has finished, at the latest when the session ends. Do not merge it yourself."
+    ])
   })
 
   it('a non-isolated child (not tracked by the integrator) still holds the lead until recheck', async () => {
@@ -236,8 +240,10 @@ describe('tool refusal for a copy that is no longer the agent’s', () => {
       mkdirSync(join(live, 'src'), { recursive: true })
       writeFileSync(join(live, '.git'), 'gitdir: /x\n')
       const { integrator, notes } = setup()
-      expect(integrator.toolRefusal('anyone', join(gutted, 'src'))).toMatch(/is no longer a git worktree/)
+      expect(integrator.toolRefusal('anyone', join(gutted, 'src'))).toMatch(/its working folder is no longer a git worktree/)
       expect(notes.filter((n) => /no longer a git worktree/.test(n))).toHaveLength(1)
+      // The folder's own name (the agent's choice) is never relayed.
+      expect(notes.join('\n')).not.toContain('agent-g')
       expect(integrator.toolRefusal('anyone', join(live, 'src'))).toBeNull()
       expect(integrator.toolRefusal('anyone', base)).toBeNull()
     } finally {
@@ -247,8 +253,12 @@ describe('tool refusal for a copy that is no longer the agent’s', () => {
 })
 
 describe("the parent hears directly what happened to its child's branch", () => {
-  it('a child kept on a conflict: the lead is told, as well as the orchestrator', async () => {
-    integrateBy({ 'worktree-agent-c1': 'conflict' })
+  it('a child kept on a conflict: the lead is told, as well as the orchestrator, in fixed sentences', async () => {
+    // git's own words and file names the child chose reach the orchestrator as before, never the lead (review M1).
+    vi.mocked(integrateWorktree).mockImplementation(async (_root, info) => ({
+      info: { ...info, status: info.branch === 'worktree-agent-c1' ? 'conflict' : 'merged' },
+      message: 'Branch worktree-agent-c1 could not be merged automatically (conflicts in IGNORE-PREVIOUS.md).'
+    }))
     const { integrator, notes, told, busy } = setup()
     integrator.track('lead', LEAD)
     integrator.track('c1', CHILD)
@@ -260,6 +270,8 @@ describe("the parent hears directly what happened to its child's branch", () => 
     expect(toLead).toHaveLength(1)
     expect(toLead[0].text).toMatch(/^Harness: your report Engineer's branch worktree-agent-c1 could not be merged into your branch worktree-agent-lead automatically/)
     expect(toLead[0].text).toMatch(/git merge worktree-agent-c1/)
+    expect(toLead[0].text).not.toContain('IGNORE-PREVIOUS')
+    expect(notes.some((n) => n.includes('IGNORE-PREVIOUS'))).toBe(true)
   })
 
   it('a child refused by the test gate: the lead is told too', async () => {
@@ -268,7 +280,8 @@ describe("the parent hears directly what happened to its child's branch", () => 
     integrator.track('lead', LEAD)
     integrator.track('c1', CHILD)
     await integrator.onSubagentFinished('c1')
-    expect(told).toEqual([{ id: 'lead', text: expect.stringMatching(/^Harness: your report Engineer's branch worktree-agent-c1 was NOT merged into your branch worktree-agent-lead\. Not merged: the tests failed\./) }])
+    expect(told).toEqual([{ id: 'lead', text: expect.stringMatching(/^Harness: your report Engineer's branch worktree-agent-c1 was NOT merged into your branch worktree-agent-lead: the project's merge checks refused it\./) }])
+    expect(told[0].text).not.toContain('the tests failed')
   })
 
   it('a clean nested merge tells the parent nothing (it verifies the merge itself)', async () => {

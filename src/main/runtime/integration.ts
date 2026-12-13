@@ -103,6 +103,8 @@ export class WorktreeIntegrator {
   private pendingGit = new Set<string>()
   /** `${agentId}:${status}` of the refusals already told to the orchestrator and the parent (once each). */
   private refusalsTold = new Set<string>()
+  /** Agents the orchestrator was told are not merged yet because of work of their own still going (once each). */
+  private deferralTold = new Set<string>()
 
   constructor(
     private ctx: RuntimeContext,
@@ -260,6 +262,15 @@ export class WorktreeIntegrator {
     if (busy) {
       // Not finished: the turn ended with its own work still going, and it may be resumed with it. Nothing is merged or removed.
       this.log('info', `${name} ended its turn with work of its own still going (${busy}); its branch ${wt.branch} merges once that has ended and it has finished.`)
+      // The orchestrator hears once per report why no merge note comes yet (a background command can run for the whole session).
+      if (!this.deferralTold.has(agentId)) {
+        if (this.deferralTold.size >= 500) this.deferralTold.delete(this.deferralTold.values().next().value!)
+        this.deferralTold.add(agentId)
+        this.host.notify(
+          `Harness: ${name}'s turn ended with work of its own still going (${busy}), so its branch ${wt.branch} is not merged yet. ` +
+            `The harness merges it once that work has ended and ${name} has finished, at the latest when the session ends. Do not merge it yourself.`
+        )
+      }
     } else {
       this.log('info', `${name} finished; its branch ${wt.branch} merges after its ${waitingOn} isolated report${waitingOn === 1 ? '' : 's'} are integrated into it.`)
     }
@@ -363,9 +374,9 @@ export class WorktreeIntegrator {
       why = wt.status === 'merged' ? `its branch ${wt.branch} was already merged and its copy removed` : `its copy (branch ${wt.branch}) was already removed`
       key = 'gone'
     } else {
-      const orphan = cwd ? orphanedAgentCopy(cwd) : null
-      if (orphan) {
-        why = `its working folder ${orphan} is no longer a git worktree`
+      // No path in the text: the folder name below `.claude/worktrees` is the agent's own choice (review L3).
+      if (cwd && orphanedAgentCopy(cwd)) {
+        why = 'its working folder is no longer a git worktree'
         key = 'orphan'
       }
     }
@@ -466,10 +477,14 @@ export class WorktreeIntegrator {
     this.host.notify(
       `Harness: ${name}'s report was NOT merged${into}. ${message} Its changes are not in the checkout; do not build on them and do not merge branch ${info.branch} yourself.`
     )
-    if (parent) this.tellParent(parent, `Harness: your report ${name}'s branch ${info.branch} was NOT merged into your branch ${parent.branch}. ${message} Its changes are not in your worktree; do not build on them. Say so in your own report.`)
+    if (parent) this.tellParent(parent, `Harness: your report ${name}'s branch ${info.branch} was NOT merged into your branch ${parent.branch}: the project's merge checks refused it. Its changes are not in your worktree; do not build on them. Say so in your own report.`)
   }
 
-  /** A nested report's parent hears what happened to its child's branch directly (it is the one building on it). */
+  /**
+   * A nested report's parent hears what happened to its child's branch directly (it is the one building on it). Fixed
+   * sentences with harness-made branch names only: integrateWorktree's message can carry git's output and file names chosen
+   * by the child, which reach the orchestrator but never a lead as a harness note (review M1).
+   */
   private tellParent(parent: NonNullable<MergeTarget['parent']>, text: string): void {
     this.tellAgentSafe(parent.id, text)
   }
@@ -522,7 +537,7 @@ export class WorktreeIntegrator {
       )
       this.tellParent(
         parent,
-        `Harness: your report ${name}'s branch ${info.branch} could not be merged into your branch ${parent.branch} automatically. ${message} ` +
+        `Harness: your report ${name}'s branch ${info.branch} could not be merged into your branch ${parent.branch} automatically. ` +
           `It was kept on its branch; its changes are NOT in your worktree. Either merge it yourself in your own worktree (git merge ${info.branch}, resolve the conflicts, commit) ` +
           `so they travel with your branch, or leave it and say in your report that ${info.branch} is still pending.`
       )

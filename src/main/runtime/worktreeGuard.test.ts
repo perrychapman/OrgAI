@@ -33,6 +33,9 @@ describe('enclosingAgentCopy', () => {
     const odd = join(base, '.Claude', 'Worktrees', 'agent-x', 'src')
     expect(enclosingAgentCopy(odd, 'win32')).toBe(join(base, '.Claude', 'Worktrees', 'agent-x'))
     expect(enclosingAgentCopy(odd, 'linux')).toBeNull()
+    const upper = join(base, '.claude', 'worktrees', 'AGENT-X', 'src')
+    expect(enclosingAgentCopy(upper, 'win32')).toBe(join(base, '.claude', 'worktrees', 'AGENT-X'))
+    expect(enclosingAgentCopy(upper, 'linux')).toBeNull()
   })
 })
 

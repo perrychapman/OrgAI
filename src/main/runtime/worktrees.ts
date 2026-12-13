@@ -591,6 +591,7 @@ export type RemoveFailure =
   | 'unlock-failed'
   | 'links'
   | 'in-use'
+  | 'move-refused'
   | 'submodules'
   | 'git-busy'
   | 'git-delete'
@@ -610,6 +611,7 @@ export const REMOVE_FAILURE_SENTENCES: Readonly<Record<RemoveFailure, string>> =
   'unlock-failed': 'its agent lock could not be released',
   links: 'the links inside it could not be checked or removed',
   'in-use': 'a program or an agent is still using it',
+  'move-refused': 'git would not move it aside before removing it',
   submodules: 'it contains a submodule, which git cannot move aside before removing it',
   'git-busy': 'it is locked by another program',
   'git-delete': 'git could not delete the folder',
@@ -1018,7 +1020,18 @@ async function moveCopyAside(root: string, copy: string, carried: string[], gitO
   }
   if (!aside) return { failure: 'in-use' }
   const moved = await gitGuarded(root, [...carried, 'worktree', 'move', copy, aside], gitOpts)
-  if (moved.ok) return { path: aside }
+  if (moved.ok) {
+    // git moves a copy INTO a folder that already exists at the destination (`<aside>/<name>`), so something made at the
+    // aside name after the check above (a folder or a link) would leave the copy elsewhere and `remove` aimed at the wrong
+    // folder (review L1). The move counts only when git lists exactly `aside` and it is a real folder with the copy's `.git`.
+    if (await movedExactlyTo(root, aside)) return { path: aside }
+    const inside = join(aside, basename(copy))
+    const entries = await listWorktreeEntries(root)
+    if (entries?.some((e, i) => i > 0 && pathKey(e.path) === pathKey(inside)) && !lstatOrNullSafe(copy)) {
+      await gitGuarded(root, [...carried, 'worktree', 'move', inside, copy], gitOpts)
+    }
+    return { failure: 'move-refused' }
+  }
   if (!existsSync(copy) && existsSync(aside)) {
     // The folder moved and git failed afterwards: put it back where its record says it is.
     try {
@@ -1027,7 +1040,28 @@ async function moveCopyAside(root: string, copy: string, carried: string[], gitO
       /* the folder stays at the aside path; the next sweep or removal finds it there */
     }
   }
-  return { failure: /submodule/i.test(moved.err) ? 'submodules' : 'in-use' }
+  if (/submodule/i.test(moved.err)) return { failure: 'submodules' }
+  // A rename refused by the system (a program has its working folder or a file open in the copy) is `in-use`; any other
+  // refusal by git (the destination exists, a lock, a failed check) has its own kind (review L2). Never git's words.
+  return { failure: /failed to move|permission denied|access is denied|resource busy|being used by another process|invalid argument/i.test(moved.err) ? 'in-use' : 'move-refused' }
+}
+
+/** lstat, or null when nothing is there or it cannot be read. */
+function lstatOrNullSafe(path: string): Stats | null {
+  try {
+    return lstatOrNull(path)
+  } catch {
+    return null
+  }
+}
+
+/** After `git worktree move <copy> <aside>`: git lists exactly `aside`, which is a real folder (not a link) holding a `.git` entry. */
+async function movedExactlyTo(root: string, aside: string): Promise<boolean> {
+  const entries = await listWorktreeEntries(root)
+  if (!entries?.some((e, i) => i > 0 && pathKey(e.path) === pathKey(aside))) return false
+  const st = lstatOrNullSafe(aside)
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return false
+  return lstatOrNullSafe(join(aside, '.git')) !== null
 }
 
 /** After a failed removal of a copy that was moved aside and is still registered: move it back to the agent's path (best effort). */

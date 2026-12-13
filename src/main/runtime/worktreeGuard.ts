@@ -21,7 +21,8 @@ export function enclosingAgentCopy(cwd: string, platform: NodeJS.Platform = proc
   for (let i = 0; i < LONGEST_WALK; i++) {
     const parent = dirname(cur)
     if (parent === cur) return null
-    if (basename(cur).startsWith('agent-') && sameName(basename(parent), 'worktrees', platform) && sameName(basename(dirname(parent)), '.claude', platform)) return cur
+    // The `agent-` prefix is folded like the folder names (review L4). Not covered: a Windows 8.3 short name of any part.
+    if (sameName(basename(cur).slice(0, 6), 'agent-', platform) && sameName(basename(parent), 'worktrees', platform) && sameName(basename(dirname(parent)), '.claude', platform)) return cur
     cur = parent
   }
   return null
