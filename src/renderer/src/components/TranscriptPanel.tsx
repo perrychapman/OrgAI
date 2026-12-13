@@ -45,7 +45,7 @@ interface Props {
   lead?: ReactNode
   /** Thinking entries show (the "Show thinking" toggle at the top of the Conversation tab). */
   showThinking?: boolean
-  /** Drawn after the newest items, outside the live log (the run view's decisions). */
+  /** Drawn at the end of the conversation, under the stream and outside its scroller and live log (the run view's decisions). */
   tail?: ReactNode
   /** Changes when the tail changes (a decision arrived): the stream follows its end to show it. */
   tailKey?: string
@@ -643,7 +643,6 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
             </div>
           )}
         </div>
-        {tail}
       </div>
       {follow.away && (
         <div className="conversation-jump motion-enter">
@@ -652,6 +651,8 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           </Button>
         </div>
       )}
+      {/* The decisions sit at the end of the conversation, pinned under the stream (never scrolled away by new items). */}
+      {tail}
     </div>
   )
 }

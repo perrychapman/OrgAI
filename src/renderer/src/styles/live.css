@@ -1994,3 +1994,61 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
   max-height: max(200px, 40vh);
 }
+
+/* The decisions pinned at the end of the conversation, under its scroller: they take the room they need (up to most of the
+   panel, then they scroll inside), and the stream above keeps the rest. Nothing arriving in the stream moves them. */
+.conversation-body > .live-decisions {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: calc(100% - 44px);
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+/* In a short conversation (compact) a waiting card may take the whole body: the stream above gives way first, and comes
+   back once the card is answered. */
+.conversation-body > .live-decisions[data-compact='true'] {
+  max-height: 100%;
+}
+/* While a card waits there, the rows that are not the decision give way: the box's mode and hint lines (its field and
+   controls stay) and the Show thinking row (it comes back with the stream). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region :is(.composer-mode, .composer-hint),
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-tabs-tools {
+  display: none;
+}
+/* In the run's own view the card's run label is the least needed fact on its head line: it shortens first, so the
+   kind chips stay on one line instead of wrapping the head to two. */
+.live-decisions[data-compact='true'] .decision-meta {
+  flex-wrap: nowrap;
+}
+.live-decisions[data-compact='true'] .decision-meta > * {
+  flex-shrink: 0;
+}
+.live-decisions[data-compact='true'] .decision-meta > .decision-run {
+  flex: 1 1 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.live-decisions[data-compact='true'] .decision-meta > .decision-who {
+  flex-shrink: 1;
+}
+/* The stream may give way entirely (no clipped sliver of its padding left above the card). */
+.conversation-body:has(> .live-decisions[data-compact='true'] .decision-card) > .live-stream {
+  padding-block: 0;
+}
+/* The card fits the region the way it fits a tray (P3: its body scrolls between the head and the answer row), but its
+   body never shrinks below a few lines; under that the region itself scrolls. */
+.conversation-body > .live-decisions .decision-body {
+  min-height: 64px;
+}
+.live-conversation-stage .conversation-body > .live-decisions,
+.live-tabs[data-variant='stage'] .conversation-body > .live-decisions {
+  width: 100%;
+  max-width: 90ch;
+  margin-inline: auto;
+  box-sizing: border-box;
+}

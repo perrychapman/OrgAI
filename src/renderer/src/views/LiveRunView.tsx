@@ -1444,7 +1444,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const [compactDecisions, setCompactDecisions] = useState(false)
   useEffect(() => {
     const root = bodyRef.current
-    const el = root?.querySelector<HTMLElement>(sidePanel ? '.live-dock .live-stream' : '.live-stage .live-stream')
+    const el = root?.querySelector<HTMLElement>(sidePanel ? '.live-dock .conversation-body' : '.live-stage .conversation-body')
     if (!el || typeof ResizeObserver === 'undefined') return undefined
     const read = (): void => {
       if (el.clientHeight === 0) return
