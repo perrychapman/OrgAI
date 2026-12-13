@@ -98,8 +98,9 @@ export function KnowledgeList({
     }
     // The current row is windowed out: the first rendered row keeps the list in the Tab order (onFocus moves on to it).
     if (!stop) options[0].tabIndex = 0
-    const h = options[0].offsetHeight
-    if (h > 0 && h !== rowPx) setRowPx(h)
+    // getBoundingClientRect keeps a fractional height (offsetHeight rounds), so the spacers never drift.
+    const h = options[0].getBoundingClientRect().height
+    if (h > 0 && Math.abs(h - rowPx) > 0.01) setRowPx(h)
   })
   // Focus a row once it is rendered (keyboard moves and focusRow may target a row outside the window).
   useLayoutEffect(() => {

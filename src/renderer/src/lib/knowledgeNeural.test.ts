@@ -484,6 +484,8 @@ describe('texts', () => {
     const s = spokenName({ name: 'Acme Corp', kind: 'organisation', retired: false, appearance: { relations: 9, mentions: 4, notes: 1, total: 14 }, relations: ['Jane Doe works at this', 'owns Billing platform'] })
     expect(s).toBe('Acme Corp, organisation. Comes up 14 times: 9 relations, 4 mentions, 1 note. Top relations: Jane Doe works at this, owns Billing platform. Press Enter to open.')
     expect(spokenName({ name: 'X', kind: 'open-question', retired: true, appearance: { relations: 0, mentions: 0, notes: 0, total: 0 }, relations: [] })).toBe('X, open question, retired. Not connected to anything yet. Press Enter to open.')
+    // Who recorded it, as the hover card shows (P9 Knowledge).
+    expect(spokenName({ name: 'X', kind: 'person', retired: false, appearance: { relations: 0, mentions: 0, notes: 0, total: 0 }, relations: [], recordedBy: 'Analyst' })).toBe('X, person. Recorded by Analyst. Not connected to anything yet. Press Enter to open.')
   })
 })
 
