@@ -11,11 +11,12 @@ import {
   slotTooltip,
   type ColumnSeries,
   type ColumnSlot,
-  type ColumnsModelInput
+  type ColumnsModelInput,
+  type CountUnit
 } from './columnsModel'
 import './charts.css'
 
-export type { ColumnSeries, ColumnSlot, ColumnSegment } from './columnsModel'
+export type { ColumnSeries, ColumnSlot, ColumnSegment, CountUnit } from './columnsModel'
 
 export interface ColumnsProps {
   /** One per time bucket, empty ones included (the axis never skips). */
@@ -49,6 +50,8 @@ export interface ColumnsProps {
   drawKey: number
   /** Slots rendered when the data has fewer (default 31: enough for 31 days or 24 hours). */
   poolSize?: number
+  /** The counted thing on the 'runs' metric ("commit" / "commits"); default run / runs. */
+  unit?: CountUnit
   testId?: string
   plotTestId?: string
   tooltipTestId?: string
@@ -91,7 +94,8 @@ export function Columns(props: ColumnsProps): ReactElement {
     ...(props.nowIndex !== undefined ? { nowIndex: props.nowIndex } : {}),
     ...(props.previous ? { previous: props.previous } : {}),
     ...(props.pickedIndex !== undefined ? { pickedIndex: props.pickedIndex } : {}),
-    ...(props.poolSize !== undefined ? { poolSize: props.poolSize } : {})
+    ...(props.poolSize !== undefined ? { poolSize: props.poolSize } : {}),
+    ...(props.unit ? { unit: props.unit } : {})
   }
   const view = columnsView(model)
   const n = view.count

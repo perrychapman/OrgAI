@@ -101,3 +101,13 @@ describe('Columns markup', () => {
     expect(d).toContain('chart-slot is-picked')
   })
 })
+
+describe('Columns count unit', () => {
+  it('takes a unit on the count metric without changing the drawing', () => {
+    const one = [{ key: 'billing', name: 'Commits', index: 0 }]
+    const slots = [slot('A', 3, { segments: [{ key: 'billing', value: 3, state: 'known' }] })]
+    const plain = renderToStaticMarkup(<Columns {...props(slots, { metric: 'runs', series: one })} />)
+    const withUnit = renderToStaticMarkup(<Columns {...props(slots, { metric: 'runs', series: one, unit: { one: 'commit', many: 'commits' } })} />)
+    expect(withUnit).toBe(plain)
+  })
+})
