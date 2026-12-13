@@ -106,7 +106,7 @@ try {
   check(![proxyId, otherId].includes(projM.provider.connection) && ![proxyId, otherId].includes(projR.provider.connection), 'neither project is on a test proxy')
   // The proxies appear in the open views once the store reloads its connection list.
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
 
   const pinnedM = await pinReviewer(M, proxyId)
   check(pinnedM?.connection === proxyId, 'picking the proxy in Runs on stores Role.connection', String(pinnedM?.connection))

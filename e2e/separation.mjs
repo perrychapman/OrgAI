@@ -287,7 +287,7 @@ try {
   check(status.code === 0 && statusDoc?.schemaVersion === 1 && statusDoc?.liveInboxAvailable === false, 'orgai status answers beside the running one (exit 0, saved state, no live inbox)', `${status.code} ${status.out.slice(0, 160)} ${status.err.slice(0, 160)}`)
   check(typeof statusDoc?.host?.dataDir === 'string' && fs.realpathSync(statusDoc.host.dataDir) === fs.realpathSync(path.join(B, 'data')), 'its status describes folder B\'s host, not the app\'s')
   session = await launch({ shotPrefix: 'separation', clearPrefs: false })
-  check(await session.page.locator('.sidebar').count() > 0, 'the app starts again on A while the orgai command runs')
+  check(await session.page.locator('#sidebar').count() > 0, 'the app starts again on A while the orgai command runs')
   heldStillRuns('after the app started again')
   const settingsAgain = await session.page.evaluate(() => window.orgai.settings.get())
   check(settingsAgain.appearance.theme === 'light', 'the app kept its own setting across the restart')
@@ -304,7 +304,7 @@ try {
     held.child.kill('SIGKILL')
     await Promise.race([held.done, after(15_000)])
   }
-  check(!session.page.isClosed() && (await session.page.locator('.sidebar').count()) > 0, 'stopping the orgai command leaves the app running')
+  check(!session.page.isClosed() && (await session.page.locator('#sidebar').count()) > 0, 'stopping the orgai command leaves the app running')
 
   // ---------- B is free: the CLI changes things, the app does not see them ----------
   const secB = await cli(['secrets', 'status', '--output-format', 'json'], { env: { ORGAI_CLI_DATA_DIR: B } })

@@ -29,7 +29,7 @@ export async function limitsChecks({ app, page, shot, name }) {
   }
   const reload = async () => {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, name)
     await reopen()
   }

@@ -213,7 +213,7 @@ try {
   await sleep(800)
   const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
   check(overflow.sw <= overflow.cw, 'live view has no horizontal page scroll', `${overflow.sw}/${overflow.cw}`)
-  check(await page.locator('.sidebar').isVisible(), 'sidebar stays visible with a long path')
+  check(await page.locator('#sidebar').isVisible(), 'sidebar stays visible with a long path')
   const pillBox = await page.locator('[data-testid=project-folder]').boundingBox()
   const vw = await page.evaluate(() => window.innerWidth)
   check(!!pillBox && pillBox.x + pillBox.width <= vw, 'folder name fits in the window', JSON.stringify(pillBox))
@@ -244,7 +244,7 @@ try {
   const live = await findProject(page, NAME)
   await page.evaluate((p) => window.orgai.projects.save({ ...p, provider: { ...p.provider, id: 'mock' } }), live)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await projectTab(page, 'Live').click()
   const ta = page.locator('.composer textarea')
@@ -294,7 +294,7 @@ try {
   const withImages = imageDirs()
   check(withImages.length >= 1, 'sent image is stored on disk under runs/<id>/images', withImages.join(','))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   // The newest run is opened by an async restore after the reload: wait for its tab, then read, rather than read once after a pause.
   await page.locator('.run-tab[aria-selected="true"]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
@@ -354,17 +354,20 @@ try {
       await sleep(300)
       const m = await page.evaluate(() => {
         const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), stage: r('.frame-stage'), frame: r('.canvas-frame'), topbar: r('main .topbar'), composer: r('.composer'), side: document.querySelector('.side-panel')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.run-body > .side-panel').length, layout: document.querySelector('.run-body')?.getAttribute('data-layout'), flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') }
+        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), stage: r('.frame-stage'), frame: r('.canvas-frame'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.side-panel')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.run-body > .side-panel').length, layout: document.querySelector('.run-body')?.getAttribute('data-layout'), flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') }
       })
       const inside = (b) => !!b && b.l >= -0.5 && b.r <= m.iw + 0.5 && b.t >= -0.5 && b.b <= m.ih + 0.5
       const shellM = await page.evaluate(() => {
         const hh = (sel) => document.querySelector(sel)?.getBoundingClientRect().height
-        return { topbar: hh('main .topbar'), brand: hh('.sidebar .brand-lockup'), footer: hh('.sidebar-footer'), side: document.querySelector('.sidebar')?.getBoundingClientRect().width }
+        return { topbar: hh('main .ui-top'), brand: hh('#sidebar .brand-lockup'), footer: hh('#sidebar .ui-side-foot'), side: document.querySelector('#sidebar')?.getBoundingClientRect().width }
       })
       check(Math.abs(shellM.topbar - 48) <= 1, `topbar is 48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
-      check(Math.abs(shellM.brand - 48) <= 1, `brand row is 48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
+      // F6 (pages/Shell.md, orgai.css .og-brand): the brand row is the mark plus padding (about 32 px); in a dev build on the
+      // mock adapter the MOCK and Dev tags stack on two lines (about 46 px) rather than clip.
+      check(shellM.brand >= 28 && shellM.brand <= 48, `brand row is 28-48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
       check(w < 1180 ? Math.abs(shellM.side - 56) <= 1 : Math.abs(shellM.side - 232) <= 1, `sidebar is ${w < 1180 ? 'a 56 px rail' : '232 px wide'} at ${w}x${h} ${theme}`, JSON.stringify(shellM))
-      if (w >= 1180) check(shellM.footer < 80, `sidebar footer is under 80 px at ${w}x${h} ${theme}`, JSON.stringify(shellM))
+      // The app nav (Usage, Schedules, Settings) is three 32 px rows stacked (Shell.md section 2, item 7).
+      if (w >= 1180) check(shellM.footer >= 96 && shellM.footer <= 112, `sidebar app nav is three rows (96-112 px) at ${w}x${h} ${theme}`, JSON.stringify(shellM))
       // package.json carries a -dev version on dev branches, so the badge is expected there; a release version has none.
       const pkgVersion = JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
       const wantDev = /^\d+\.\d+\.\d+-.*dev/i.test(pkgVersion)
@@ -372,12 +375,12 @@ try {
       check((await devBadge.count()) === (wantDev ? 1 : 0), `dev build badge ${wantDev ? 'shows' : 'is absent'} for version ${pkgVersion} at ${w}x${h} ${theme}`)
       if (wantDev) {
         const bb = await devBadge.boundingBox()
-        const sb = await page.locator('.sidebar').boundingBox()
+        const sb = await page.locator('#sidebar').boundingBox()
         const label = w < 1180 ? await page.locator('.brand-lockup-expand').getAttribute('aria-label') : await page.locator('.brand-lockup-devtag').getAttribute('aria-label')
         check(!!bb && !!sb && bb.x >= sb.x && bb.x + bb.width <= sb.x + sb.width + 0.5, `dev badge sits inside the sidebar at ${w}x${h} ${theme}`, JSON.stringify({ bb, sb }))
         check(String(label).includes(`Dev build ${pkgVersion}`), `dev badge label names the version at ${w}x${h} ${theme}`, String(label))
       }
-      check((await page.locator('main .topbar .badge').count()) === 0, `no status badge in the topbar on Live at ${w}x${h} ${theme}`)
+      check((await page.locator('main .ui-top .badge').count()) === 0, `no status badge in the topbar on Live at ${w}x${h} ${theme}`)
       check(m.sw <= m.cw, `no horizontal scroll with runs at ${w}x${h} ${theme}`, JSON.stringify(m))
       check(inside(m.tabs), `run tabs inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.tabs))
       check(inside(m.strip), `run strip inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.strip))
@@ -388,9 +391,9 @@ try {
       const headerFit = async () =>
         page.evaluate(() => {
           const rc = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom } }
-          const top = document.querySelector('main .project-topbar')
+          const top = document.querySelector('main .ui-top')
           const strip = document.querySelector('[data-testid=run-strip]')
-          const items = ['h1', '.kind-chip', '.project-folder', '.topbar-tabs', '.topbar-needs', '.save-indicator', '.topbar-settings']
+          const items = ['[data-testid=topbar-back]', '[data-testid=topbar-forward]', 'h1', '[data-testid=project-kind-chip]', '.project-folder', '[role=tablist]', '.topbar-needs', '.save-indicator']
             .map((s) => [s, top.querySelector(s)]).filter(([, e]) => e && e.getBoundingClientRect().width > 0)
           const tb = rc(top)
           const problems = []
@@ -402,7 +405,7 @@ try {
           if (strip && rc(strip).t < tb.b - 0.5) problems.push('the run strip starts inside the topbar')
           const h1 = top.querySelector('h1')
           if (h1.scrollWidth > h1.clientWidth + 1 && (getComputedStyle(h1).textOverflow !== 'ellipsis' || !h1.title)) problems.push('the project name is clipped without an ellipsis and a title')
-          const chip = top.querySelector('.kind-chip')
+          const chip = top.querySelector('[data-testid=project-kind-chip]')
           if (chip && !chip.title) problems.push('the kind chip has no full-name title')
           return problems
         })
@@ -485,7 +488,7 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1000))
   await sleep(300)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   const stops = []
   await page.evaluate(() => document.querySelector('.skip-link')?.focus())
@@ -510,9 +513,13 @@ try {
   await page.locator('[data-testid=nav-home]').click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: 10_000 })
   check((await page.locator('[data-testid=nav-home]').innerText()).trim() === 'Home', 'the Home row reads "Home"')
-  check((await page.locator('[data-testid=nav-assistant][data-id=quick]').innerText()).includes('Chat') && (await page.locator('.sidebar-assistants [data-testid=nav-assistant]').count()) === 2, 'Chat leads the nav group and two helpers sit in their own group')
-  check((await page.getByRole('button', { name: 'New project or engagement', exact: true }).count()) === 1, 'the Projects heading has its New project or engagement button')
-  await page.getByRole('button', { name: 'New project or engagement', exact: true }).click()
+  check((await page.locator('[data-testid=nav-assistant][data-id=quick]').innerText()).includes('Chat') && (await page.locator('#sidebar nav[aria-label=Helpers] [data-testid=nav-assistant]').count()) === 2, 'Chat leads the nav group and two helpers sit in their own group')
+  check(
+    (await page.locator('#sidebar nav[aria-label="Code projects"] [data-testid=nav-new-project]').getAttribute('aria-label')) === 'New code project' &&
+      (await page.locator('#sidebar nav[aria-label=Engagements] [data-testid=nav-new-engagement]').getAttribute('aria-label')) === 'New engagement',
+    'each project group (Code projects, Engagements) has its own + button'
+  )
+  await page.locator('[data-testid=nav-new-project]').click()
   await page.locator('[data-testid=new-project-dialog], [data-testid=new-project-form]').first().waitFor({ timeout: 10_000 }).catch(() => {})
   check((await page.locator('[data-testid=new-project-dialog], form.card').count()) >= 1, 'the + button opens the new-project form')
   await page.keyboard.press('Escape')
@@ -587,7 +594,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
 
   // Ctrl/Cmd+B toggles the sidebar between the 232 px column and the 56 px rail, and the choice survives a reload.
-  const sideW = () => page.evaluate(() => Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0))
+  const sideW = () => page.evaluate(() => Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0))
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
   const wide = await sideW()
   await page.keyboard.press(`${mod}+b`)
@@ -595,7 +602,7 @@ try {
   const narrow = await sideW()
   check(Math.abs(wide - 232) <= 1 && Math.abs(narrow - 56) <= 1, 'Ctrl/Cmd+B collapses the sidebar to the rail', `${wide} -> ${narrow}`)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - 56) <= 1, 'the collapsed sidebar persists across a reload', String(await sideW()))
   await page.keyboard.press(`${mod}+b`)
@@ -603,7 +610,7 @@ try {
   await until(async () => Math.abs((await sideW()) - 232) <= 1, 5_000, 100)
   check(Math.abs((await sideW()) - 232) <= 1, 'Ctrl/Cmd+B expands the sidebar again', String(await sideW()))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - 232) <= 1, 'the expanded sidebar persists across a reload')
 
@@ -624,7 +631,7 @@ try {
   await sleep(100)
   check(Math.abs((await sideW()) - (dragged - 16)) <= 1, 'ArrowLeft narrows the sidebar by 16 px', String(await sideW()))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - (dragged - 16)) <= 1, 'the dragged sidebar width persists across a reload', String(await sideW()))
   await page.locator('[data-testid=sidebar-resize]').dblclick()
@@ -670,7 +677,7 @@ try {
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'Settings > Appearance Light flips data-theme to light')
   await shot('settings-appearance-light')
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'the chosen theme persists across a reload')
   const themeProj = await findProject(page, NAME)
@@ -684,7 +691,7 @@ try {
     }
     check(!!win2, 'a second window opens for the theme check')
     if (win2) {
-      await win2.waitForSelector('.sidebar, [data-testid=run-strip]', { timeout: 20_000 }).catch(() => {})
+      await win2.waitForSelector('#sidebar, [data-testid=run-strip]', { timeout: 20_000 }).catch(() => {})
       await sleep(600)
       check((await win2.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'the second window uses the saved light theme')
       await win2.close().catch(() => {})
