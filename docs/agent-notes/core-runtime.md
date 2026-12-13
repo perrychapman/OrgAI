@@ -1121,6 +1121,90 @@ is unverified.
   `numstat.test.ts`, `worktrees.test.ts` (a real temporary repository), `mockChangedFileStats.test.ts`; renames and binary
   files through real git, and a numstat failure, are not exercised.
 
+## Leads that end a turn with work still running (2026-12-12)
+
+What was wrong (seen four times in one live run, Claude adapter, Windows; security-relevant, not filed publicly):
+- A lead (an isolated report that delegates, its reports started in the background) ended its turn while its own reports or
+  a background shell command still ran. The CLI calls that stop interim (its notification text, read from the bundled
+  `claude.exe` of SDK 0.3.339: "This agent stopped with background work of its own still running. It may resume on its
+  own when that work completes or reports, and the same task-id notifies again if it does; the result below may be
+  interim."). `claude.ts` took SubagentStop / that notification as final and called `onSubagentFinished`. The integrator
+  waited only for tracked isolated children, so a lead waiting on a reader, a shell command or a hand-back was merged into
+  the main checkout at once, and a lead waiting on isolated children was merged right after the last child merged into it,
+  while the CLI was resuming it with that child's hand-back.
+- The removal then half-failed: `git worktree remove --force` deletes entries in name order, the copy's `.git` link near
+  the start, and stopped at `node_modules` (a file in use); `removeWorktree`'s `git worktree prune` dropped the record (no
+  `.git` any more) and `deleteTree` failed ("the folder could not be deleted"). The lead was resumed into that folder; with
+  no `.git` there, git walked up to the main checkout (`<main>/.claude/worktrees/agent-x` is inside it): one lead ran
+  `git apply --3way` against main that way, and main received half-finished work during the orchestrator's gate.
+- Codex had the same hole (`codex.ts`: a lead's completed turn was finished; a child's report, delivered with `deliverTo`,
+  started a new turn in a copy being merged). Shown by `codexLeadFinish.test.ts` failing on the old code.
+- Separately: a nested report whose branch was kept on a conflict was reported only to the orchestrator, never to its lead.
+- Also seen, not changed here: a lead's `node_modules` emptied when a child ran `npm ci`. The project's checked-in
+  `.claude/settings.json` sets `worktree.symlinkDirectories: ["node_modules"]`, so Claude Code makes each copy's
+  `node_modules` a junction to the checkout it was cut from, and `npm ci` empties a junction's target. Removal does not
+  follow it (links are unlinked before git runs; `worktrees.test.ts` "a normal removal of a copy holding a junction leaves
+  the target alone"). Open item: brief agents to run `npm ci` only where `node_modules` is a real folder, or drop the setting.
+
+The rule now:
+- A report is finished only when it has really ended. `IntegratorHost.busyWith(agentId)` is the adapter's account of what
+  it still has going; while it answers, `onSubagentFinished` puts the copy in `waiting-children`, nothing is merged or
+  removed, and the orchestrator is told once why no merge note comes yet. Claude: live reports it spawned (isolated or not,
+  or stopped with work of their own), background tasks it launched (`task_started` `parent_task_id`, and the level signal
+  `background_tasks_changed`; ambient tasks never count), and a wait of at most `BACKGROUND_HANDBACK_WAIT_MS` (30 s) for the
+  CLI to resume it after its work ended or a SendMessage was sent to it. Codex: live reports, a turn of its own, a delivery
+  queued or in flight to it, reports held for it. Every reason ends on its own or at session end (Claude
+  `endWorkTracking`, Codex `close`), and the adapter calls `recheck` when one ends.
+- `agentResumed` at the first sign of a new activation (Claude: a hook carrying its `agent_id`, SubagentStart, the resume
+  `task_started`; Codex: a delivery or turn start): `waiting-children` goes back to `active`, and a merge set up but not yet
+  at git is called off (checked again inside the per-directory section right before `integrateWorktree`). It merges at its
+  next finish. What a waiting lead committed so far stays committed.
+- `toolRefusal(agentId, cwd)`: a report whose copy is `merging` / `review` / `merged` / `empty` / `removed`, or whose working
+  folder is a `.claude/worktrees/agent-*` folder that is gone or has no `.git` entry (`worktreeGuard.ts`, nearest copy
+  decides, lstat only), gets every tool call refused (Claude: PreToolUse, everything but `SubagentHandback`, the Agent spawn
+  included, denied as well if the check throws; Codex: tool calls, command, file-change and permission approvals, and
+  `deliverTo` will not wake it). The orchestrator, and for a nested report its parent, is told once. The resume itself is
+  not re-created into a fresh copy: it is refused, so its work is re-delegated. The root is never refused.
+- Removal is all or nothing at the agent's path (`removeWorktree`): a copy that still has its `.git` entry is first moved
+  aside with `git worktree move` to a fresh sibling `agent-<rest>-removing-<8 hex>` and git removes it there. On Windows the
+  rename fails while a process has its working folder or an open handle in it: failure `in-use`, nothing changed, the record
+  and the `.git` link stay. A move git refuses otherwise is `move-refused`, a copy holding a submodule is `submodules` (kept;
+  `remove --force` used to take it). A move that did not land exactly on the aside folder (git moves into an existing folder)
+  is undone and refused. If the removal at the aside path fails with the record still there, the copy is moved back.
+- The parent hears directly (`IntegratorHost.tellAgent`; Claude: additional context on its next tool call; Codex: a harness
+  message) when its child's branch was kept on a conflict, held, refused by the merge checks or discarded, in fixed sentences
+  with harness-made branch names only (git's output and the child's file names still go only to the orchestrator).
+- Unchanged: a report that ends with nothing of its own going commits and merges exactly as before; the orchestrator's own
+  integrate tool and the maintenance paths are untouched (they gain only the move-aside removal).
+
+How each fact was checked:
+- The interim-stop text: read from the bundled `claude.exe` (SDK 0.3.339); when the CLI resumes a lead, whether SubagentStop
+  fires for an interim stop, whether a resumed lead gets `task_started`, and the `background_tasks_changed` frames are typings
+  or observation only (sdk-facts.md "Interim stops of a report with work of its own", 2026-12-12).
+- The rule: `integration.leadFinish.test.ts` (fake host; the reproduction fails on the old rule with two merges, the lead's
+  right after its child's), `integration.leadFinishGit.test.ts` (real git: lead and nested child, one merge into main after
+  the lead really finished, both copies and branches gone, no aside folder left; fails on the old rule because the lead's copy
+  is removed when its child merges), `worktreeGuard.test.ts`.
+- Adapters: `claudeLeadFinish.test.ts` (fake SDK query: nested child, reader child, owned Bash, level set, interrupt,
+  SendMessage, refusal, a cwd without `.git`, parent note, a throwing check; each failed on the old `claude.ts`) and
+  `codexLeadFinish.test.ts` (fake app-server; each failed on the old `codex.ts`).
+- Removal: `worktrees.test.ts`, real git: on Windows a child process holding its cwd in the copy keeps the copy whole and
+  registered (`in-use`, `.git` there, `rev-parse --show-toplevel` is the copy) and the removal succeeds once it exits; the
+  old code returned `delete-failed` with `.git` gone. A submodule copy is kept; a copy already without `.git` takes the old
+  path.
+- Security review (Reviewer, 2026-12-12): no Critical or High. Fixed after it: M1 (git output in parent notes), M2 (the
+  deferral note), L1 (verify the move landed), L2 (`move-refused`), L3 (no folder name in refusal notes), L4 (`agent-` folded),
+  L5 (a throwing check denies), L7 (ambient covers skip_transcript, per the typings). Left: the orchestrator's conflict message
+  still carries up to 300 characters of git's stderr (older behaviour); Codex commands that run in its sandbox without an
+  approval never reach the refusal gate (containment there rests on no merge while a turn or delivery is live, and on
+  `deliverTo` never waking a gone copy); a hook arriving after SubagentStop without a real resume leaves the branch `active`
+  until the next run reports it.
+
+Unverified live: every provider behaviour above (no smoke script or live provider was run); a rename blocked by a deep open
+file rather than a working folder; macOS and Linux (there a rename with a process inside succeeds, the process is left in a
+deleted folder and git fails there rather than walking up); the move-back after a failed remove at the aside path (no test can
+force it); the L1 and L2 branches of `moveCopyAside` (no test plants a folder at the random aside name).
+
 ## Factory Floor mock (`[mock:factory-floor]`)
 
 Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
