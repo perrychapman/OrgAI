@@ -86,6 +86,8 @@ function harnessToolDetail(name: string, input: unknown): string | undefined {
 
 /** Most activity strings whose kind is remembered (oldest dropped first). */
 export const ACTIVITY_KIND_MEMO_MAX = 512
+/** Longest activity string whose kind is remembered. */
+export const ACTIVITY_KIND_MEMO_MAX_CHARS = 300
 const kindByActivity = new Map<string, ActivityKind>()
 
 /**
@@ -94,6 +96,8 @@ const kindByActivity = new Map<string, ActivityKind>()
  * choose a kind. Bounded; a string seen again moves to the newest end.
  */
 function withKind(activity: string, kind: ActivityKind): string {
+  // A string this long is not kept (its agent reads 'other'): the memo holds short lines only.
+  if (activity.length > ACTIVITY_KIND_MEMO_MAX_CHARS) return activity
   kindByActivity.delete(activity)
   kindByActivity.set(activity, kind)
   if (kindByActivity.size > ACTIVITY_KIND_MEMO_MAX) {
@@ -133,6 +137,14 @@ export function describeTool(name: string, input: unknown, opts: { harness?: boo
     return detail ? withKind(detail, toolKindOf(name)) : harnessToolActivity(name)
   }
   return withKind(describeBuiltinTool(name, input), toolKindOf(name))
+}
+
+/**
+ * One provider item that changes several files at once (Codex fileChange): "Writing 3 files" when every change adds a
+ * file, else "Editing 3 files", with the edit kind. One file reads as describeTool('Write' | 'Edit').
+ */
+export function describeFileChanges(count: number, allAdds: boolean): string {
+  return withKind(`${allAdds ? 'Writing' : 'Editing'} ${count} files`, 'edit')
 }
 
 function describeBuiltinTool(name: string, input: unknown): string {
