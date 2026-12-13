@@ -1569,8 +1569,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex: 0 1 260px;
+  flex: 0 1 auto;
   min-width: 0;
+}
+.team-scope > .ui-label {
+  flex: none;
 }
 .team-scope .select {
   flex: 0 1 170px;
