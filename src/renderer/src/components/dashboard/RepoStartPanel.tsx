@@ -254,10 +254,9 @@ export function RepoStartPanel({
         </div>
         {children}
         <div>
-          <button
-            type="button"
-            className="link-btn"
-            data-testid="repo-clone-another"
+          <Button
+            variant="link"
+            testId="repo-clone-another"
             onClick={() => {
               forgetRepoClone()
               onForgetAdopted()
@@ -265,7 +264,7 @@ export function RepoStartPanel({
             }}
           >
             Clone a different repository
-          </button>
+          </Button>
         </div>
       </div>
     )

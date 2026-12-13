@@ -6,7 +6,7 @@ export const SIDEBAR_W = { min: 200, max: 420, def: 232 } as const
 export const PANEL_W = { min: 280 } as const
 /** The canvas next to a side panel never gets narrower than this. */
 export const CANVAS_MIN_PX = 280
-/** From this panel width the Live view moves the composer into the panel column (SidePanel sets data-side-wide). */
+/** From this panel width the Live view moves the composer into the panel column. */
 export const PANEL_WIDE_PX = 480
 /** Hysteresis: once wide, the panel stays wide until it is narrower than this, so a drag across 480 does not flip the layout back and forth. */
 export const PANEL_NARROW_PX = 448

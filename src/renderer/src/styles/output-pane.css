@@ -93,8 +93,7 @@
   left: 0;
   width: 8px;
 }
-.output-pane > .resize-handle::before,
-.outputs > .side-panel > .resize-handle::before {
+.output-pane > .resize-handle::before {
   opacity: 1;
   width: 4px;
   height: 32px;
@@ -106,14 +105,10 @@
 }
 .output-pane > .resize-handle:hover::before,
 .output-pane > .resize-handle:focus-visible::before,
-html[data-resizing] .output-pane > .resize-handle::before,
-.outputs > .side-panel > .resize-handle:hover::before,
-.outputs > .side-panel > .resize-handle:focus-visible::before,
-html[data-resizing] .outputs > .side-panel > .resize-handle::before {
+html[data-resizing] .output-pane > .resize-handle::before {
   background: var(--accent);
 }
-.output-pane > .resize-handle:focus-visible,
-.outputs > .side-panel > .resize-handle:focus-visible {
+.output-pane > .resize-handle:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
@@ -123,16 +118,12 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
   user-select: none;
 }
 @media (forced-colors: active) {
-  .output-pane > .resize-handle::before,
-  .outputs > .side-panel > .resize-handle::before {
+  .output-pane > .resize-handle::before {
     background: ButtonText;
   }
   .output-pane > .resize-handle:hover::before,
   .output-pane > .resize-handle:focus-visible::before,
-  html[data-resizing] .output-pane > .resize-handle::before,
-  .outputs > .side-panel > .resize-handle:hover::before,
-  .outputs > .side-panel > .resize-handle:focus-visible::before,
-  html[data-resizing] .outputs > .side-panel > .resize-handle::before {
+  html[data-resizing] .output-pane > .resize-handle::before {
     background: Highlight;
   }
 }

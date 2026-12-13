@@ -34,8 +34,7 @@
 }
 
 .output-preview-lead,
-.output-preview-note,
-.output-quiet {
+.output-preview-note {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
@@ -96,10 +95,6 @@
   flex: 1 1 auto;
   padding: var(--space-3) var(--space-4);
 }
-
-/* ---------- Base rules for the document, sheet and text previews ----------
-   Every preview renders inside .output-preview[data-look]; the per-kind looks (outputs-text.css, outputs-document.css,
-   outputs-sheet.css) override these. What stays here is layout and the defaults the looks build on. */
 
 /* ---------- Document ---------- */
 

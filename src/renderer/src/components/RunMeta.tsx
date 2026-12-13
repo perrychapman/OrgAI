@@ -208,7 +208,7 @@ function WallTimeChip({ startedAt, endedAt, working }: { startedAt: number; ende
 
 /**
  * The run details' polite announcements, made through the canvas frame's one live line: Chat access turning to
- * "session", the note under the run header, new outputs. Rendered once per run view inside the CanvasFrame (the drawer),
+ * "session", the note under the run header, new outputs. Rendered once per run view inside the FrameProvider (the drawer),
  * so they are said whether the details line is on screen (the dock), in a closed popover, or not drawn at all.
  */
 export function RunMetaAnnouncer({ run }: { run: RunState }): null {

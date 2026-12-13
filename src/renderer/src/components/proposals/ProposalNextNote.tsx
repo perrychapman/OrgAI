@@ -22,7 +22,7 @@ function focusAfterDismiss(root: Element | null): void {
     composer.focus({ preventScroll: true })
     return
   }
-  const stage = root?.querySelector<HTMLElement>('.frame-stage') ?? null
+  const stage = root?.querySelector<HTMLElement>('.live-stage') ?? null
   if (!stage) return
   if (!stage.hasAttribute('tabindex')) stage.tabIndex = -1
   stage.focus({ preventScroll: true })

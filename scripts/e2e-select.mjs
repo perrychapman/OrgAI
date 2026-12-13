@@ -147,14 +147,14 @@ export const RULES = [
   { match: [`${C}skills/**`, `${S}skill-library.css`, `${L}skills.ts`, `${L}skillProposal.ts`], scripts: ['skills', 'live-changes'], why: 'Skills' },
   { match: [`${C}LiveChangeNote.tsx`, `${R}store/liveChangeStore.ts`, `${L}liveRunChange.ts`], scripts: ['live-changes', 'skills', 'connectors'], why: 'live run change status line' },
   // Run view pieces (UI overhaul, docs/design/ui-overhaul/impl-run.md): before the broad canvas, proposals and lib rules (first match wins).
-  { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`, `${S}run-header.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
+  { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
   { match: [`${C}proposals/ProposalNextNote.tsx`], scripts: ['proposals', 'runs', 'self-help'], why: 'proposal next-step note above the run body' },
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
   { match: [`${C}history/**`, `${S}history.css`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (app redesign P7)' },
   { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run-page.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs', 'schedules'], why: 'New run page (app redesign P11): banner, line under the box, Save as a schedule' },
   // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
   // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
-  { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
+  { match: [`${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
   // Narrow before the broad canvas rule below (first match wins): the Factory Floor 3D scene (docs/design/factory-floor.md 10.5).
   { match: [`${C}canvas/factory/**`, `${L}factory/**`, `${S}factory*.css`, `${R}assets/factory/**`, 'e2e/factory-floor.mjs'], scripts: ['factory-floor', 'canvas'], why: 'Factory Floor 3D scene' },
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },

@@ -48,8 +48,7 @@
 
 
 /* Code block (`.og-code`): quiet well on --surface-0. Existing callers wrap long lines; `.ui-code` scrolls instead. */
-.code-block,
-.ui-code {
+.code-block {
   margin: 0;
   background: var(--surface-0);
   border: 1px solid var(--border-subtle);
@@ -62,11 +61,6 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
-}
-.ui-code {
-  overflow-x: auto;
-  overflow-wrap: normal;
-  white-space: pre;
 }
 
 
@@ -397,9 +391,6 @@ button.ui-row:hover {
 }
 
 /* ---------- Sections, disclosure, native details, facts ---------- */
-.ui-sects {
-  gap: 18px;
-}
 .ui-sect {
   display: flex;
   flex-direction: column;
@@ -415,15 +406,6 @@ button.ui-row:hover {
   line-height: var(--text-body-lh);
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
-}
-.ui-sects .ui-row,
-.ui-sects .ui-group {
-  padding-left: 0;
-  padding-right: 0;
-}
-.ui-sects .ui-group {
-  border-top: 0;
-  padding-top: var(--space-1);
 }
 .ui-disc {
   display: flex;

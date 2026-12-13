@@ -5,6 +5,7 @@ import { formatTokens } from '../../lib/cost'
 import { HOST_END_NOTE, type StatusWord } from '../../lib/runStatus'
 import { rowCacheHit, rowCostInput, rowName } from '../../lib/usageRuns'
 import { useAppStore } from '../../store/useAppStore'
+import { Button } from '../ui/Button'
 
 /**
  * The result of a run: a dot and the status word (lib/runStatus.ts words only). The word is always visible beside the dot,
@@ -89,9 +90,9 @@ export function RunDetailRow({ id, colSpan, open, row, why }: { id: string; colS
               </dl>
               {unpriced && <p className="usage-run-unpriced">Not priced: no known price for this model, so it is left out of cost totals.</p>}
               {!row.projectRemoved && (
-                <button type="button" className="btn ghost sm" data-testid="usage-run-open" onClick={() => void openRun(row.projectId, row.runId)}>
+                <Button variant="ghost" size="sm" testId="usage-run-open" onClick={() => void openRun(row.projectId, row.runId)}>
                   Open run
-                </button>
+                </Button>
               )}
             </div>
           </div>

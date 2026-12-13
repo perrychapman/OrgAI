@@ -7,7 +7,7 @@ import { hasHidden, showHidden } from '../../lib/hiddenChars'
 import { diffSkillsProposal, type SkillCurrent, type SkillGroup, type SkillRowItem, type SkillRowView } from '../../lib/skillProposal'
 import { Badge } from '../ui/Badge'
 import { ClampText } from './ClampText'
-import { useAnnounceOnce, useFrameAnnounce } from '../layout/CanvasFrame'
+import { useAnnounceOnce, useFrameAnnounce } from '../layout/frameAnnounce'
 
 const ICONS: Record<SkillGroup, typeof Plus | undefined> = { create: Plus, link: Plus, grant: Pencil, update: Pencil, remove: Minus }
 

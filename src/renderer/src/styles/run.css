@@ -18,44 +18,6 @@
   transform: translateY(-2px);
   box-shadow: var(--elev-2);
 }
-/* The state dot (card style): cyan working, amber waiting, green done, red failed, neutral queued. Shape and the state words stay too. */
-.agent-node .state-dot {
-  flex: none;
-  align-self: flex-start;
-  margin-top: 3px;
-  width: 9px;
-  height: 9px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.agent-node.state-thinking .state-dot,
-.agent-node.state-tool .state-dot,
-.agent-node.state-delegating .state-dot,
-.agent-node.state-starting .state-dot {
-  background: var(--working);
-  box-shadow: 0 0 0 3px var(--working-soft);
-}
-.agent-node.state-waiting .state-dot {
-  background: var(--warning);
-  box-shadow: 0 0 0 3px var(--warning-soft);
-}
-.agent-node.state-done .state-dot {
-  background: var(--success);
-}
-.agent-node.state-error .state-dot {
-  background: var(--danger);
-}
-/* The pulse is the board's expanding ring (a-pulse), only on the first 12 working nodes; waiting always breathes. Compositor-cheap: the ring is a box-shadow on a 9 px dot. */
-[data-breathe].state-thinking .state-dot,
-[data-breathe].state-tool .state-dot,
-[data-breathe].state-delegating .state-dot,
-[data-breathe].state-starting .state-dot {
-  animation: node-pulse var(--dur-pulse) var(--ease-out) infinite;
-  animation-delay: calc(var(--i, 0) * 150ms);
-}
-.agent-node.state-waiting .state-dot {
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
 @keyframes node-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in oklab, var(--working) 55%, transparent);
@@ -69,15 +31,9 @@
   .agent-node[data-style='card']:hover {
     transform: none;
   }
-  .agent-node .state-dot {
-    animation: none !important;
-  }
 }
 :root[data-reduce-motion='on'] .agent-node[data-style='card']:hover {
   transform: none;
-}
-:root[data-reduce-motion='on'] .agent-node .state-dot {
-  animation: none !important;
 }
 /* Keyboard focus is the outline (2 px, 3 px out). Selection is drawn after the state rules below, so it wins over them. */
 .react-flow__node:focus-visible > .agent-node,
@@ -620,9 +576,6 @@
 }
 .composer-notice.info {
   color: var(--text-secondary);
-}
-.composer-notice .link-btn {
-  margin-left: var(--space-2);
 }
 /* Cut by OrgAI closing: a warning-tone plain-text notice above the field (no live-region role). */
 .composer-notice.cut {

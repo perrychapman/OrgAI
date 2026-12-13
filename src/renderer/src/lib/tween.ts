@@ -1,6 +1,6 @@
 /**
  * Pure helpers for the KPI number tween (docs/design/motion.md; usage dashboard motion plan M8). No DOM, no React.
- * The hook in useTweenedNumber.ts drives these from one requestAnimationFrame loop.
+ * The hooks in useCountUp.ts drive these from one requestAnimationFrame loop.
  */
 
 /** Relative change below which a number is not worth animating. */

@@ -1,5 +1,5 @@
 // The output pane beside the chat (docs/design/outputs-viewer.md): an overlay over the right part of the run's stage
-// (FrameStage `overlay`), showing one output of the conversation with the mark-up strip and the marks bar. It never moves
+// (`.live-stage-overlay`), showing one output of the conversation with the mark-up strip and the marks bar. It never moves
 // focus or scroll on an automatic open, never covers the composer, toolbar or decision tray (it lives inside the stage),
 // and animates transform and opacity only (none under reduced motion). The toolbar toggle is `OutputPaneToggle`.
 import type { FocusEvent, KeyboardEvent, ReactElement } from 'react'
@@ -13,7 +13,7 @@ import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
 import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
-import { useFrameAnnounce } from '../../layout/CanvasFrame'
+import { useFrameAnnounce } from '../../layout/frameAnnounce'
 import { ResizeHandle } from '../../layout/ResizeHandle'
 import { Icon } from '../../ui/Icon'
 import OutputDetail, { confirmLeaveOutput, keepDraft } from '../OutputDetail'

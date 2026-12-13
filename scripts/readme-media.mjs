@@ -321,7 +321,7 @@ const scenes = {
     rec.start()
     await hold(500)
     await startRunTyped('Add a /health endpoint to the billing service, with a test.')
-    const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]')
+    const card = page.locator('section.live-decisions article.decision-card[data-kind="permission"]')
     await card.first().waitFor({ timeout: 60_000 })
     await hold(1700)
     await click(card.first().getByRole('button', { name: 'Allow once' }))
@@ -482,7 +482,7 @@ const scenes = {
     }
     await page.locator('.composer textarea').fill('Rename the notes route to /api/notes')
     await page.locator('.composer .btn.primary').click()
-    await page.locator('section.frame-tray article.decision-card').first().waitFor({ timeout: 60_000 })
+    await page.locator('section.live-decisions article.decision-card').first().waitFor({ timeout: 60_000 })
     await gotoProjects(page)
     await page.locator('[data-testid=project-tile]').first().waitFor()
     await sleep(1500)

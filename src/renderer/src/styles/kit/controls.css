@@ -182,8 +182,7 @@
   margin-bottom: 12px;
 }
 .ui-label,
-.field label,
-.field-title {
+.field label {
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   font-weight: var(--weight-semibold);
@@ -766,16 +765,6 @@ button.ui-chip.is-selected:hover:not(:disabled) {
   background: var(--danger-soft);
   color: var(--danger-text);
 }
-
-.chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  align-items: center;
-}
-.chip-row .chip {
-  font-family: var(--font-mono);
-}
 .chip-btn {
   cursor: pointer;
 }
@@ -1183,14 +1172,6 @@ button.ui-chip.is-selected:hover:not(:disabled) {
 }
 
 /* ---------- Leftovers other pages still use ---------- */
-ul.maint-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.rule-code {
-  overflow-wrap: anywhere;
-}
 .danger-zone {
   display: flex;
   flex-direction: column;
@@ -1199,8 +1180,4 @@ ul.maint-list {
   border: 1px solid var(--danger-border);
   border-radius: var(--radius-md);
   background: var(--danger-soft);
-}
-.maint-when {
-  color: var(--text-tertiary);
-  font-size: var(--text-caption);
 }

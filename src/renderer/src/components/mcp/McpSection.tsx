@@ -388,9 +388,9 @@ export default function McpSection({ project, onSelectRole }: { project: Project
         {!empty && servers !== null && (
           <p className="hint catalog-note">
             Sign-in and tokens are managed in App settings.{' '}
-            <button type="button" className="link-btn" data-testid="catalog-open-connectors" onClick={openConnectors}>
+            <Button variant="link" testId="catalog-open-connectors" onClick={openConnectors}>
               Open Connectors
-            </button>
+            </Button>
           </p>
         )}
       </div>
@@ -661,9 +661,9 @@ function McpRow({
           <Icon icon={TriangleAlert} size="sm" />
           <span>
             Secrets not set in the library: <span className="mono">{info.missingSecrets.join(', ')}</span>.{' '}
-            <button type="button" className="link-btn" onClick={() => useAppStore.getState().openMcpLibrary(spec.libraryId)}>
+            <Button variant="link" onClick={() => useAppStore.getState().openMcpLibrary(spec.libraryId)}>
               {spec.connectorId ? 'Open in Connectors' : 'Open in library'}
-            </button>
+            </Button>
           </span>
         </p>
       )}
