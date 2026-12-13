@@ -234,10 +234,18 @@
   display: none;
 }
 
-/* ---------- Context row (Live.md 3.2): the status sentence and Run details, the actions at the right ---------- */
-.live-ctx {
+/* ---------- Run details (owner, 2026-12-13): only the Run details button sits in the canvas drawer (the tab's dot already
+   shows the state); its popover opens with the status sentence. Interrupt turn and End session are icon buttons in the
+   message box (message-box.css .composer-trail). ---------- */
+.live-drawer-status {
   flex: none;
-  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+}
+.live-details-sentence {
+  padding: 2px 8px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .live-sum {
   display: inline-flex;
@@ -262,9 +270,8 @@
 .live-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 2px;
 }
 .live-act-end {
   display: inline-flex;
@@ -484,8 +491,9 @@ html[data-resizing] .live-split {
   min-height: 0;
   min-width: 0;
   isolation: isolate;
+  /* No static dot pattern here (owner, 2026-12-13): the chart's own backdrop (CanvasBackdrop, React Flow's Background)
+     draws the dots, and they pan and zoom with the view. */
   background:
-    radial-gradient(circle, var(--border-default) 1px, transparent 1.2px) 0 0 / 22px 22px,
     radial-gradient(1200px 600px at 50% -10%, color-mix(in oklab, var(--accent) calc(var(--canvas-wash-opacity, 0) * 100%), transparent), transparent 60%),
     var(--canvas-bg);
 }

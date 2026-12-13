@@ -451,6 +451,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
         ) : (
           <Composer
             form="compact"
+            iconSend
             draftKey={chainIds[chainIds.length - 1]}
             modeLabel={modeLabel}
             primaryLabel="Send"

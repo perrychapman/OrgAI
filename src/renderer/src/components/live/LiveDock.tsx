@@ -202,7 +202,9 @@ export function LiveDock({
   return (
     <>
       {!isCollapsed && (
-        <div className="live-resizer motion-grip">
+        // The handle draws its own grip (kit .resize-handle), centred on the panel's edge. This wrapper must not also be a
+        // .motion-grip: its grip bar sat at the wrapper's top as a second one (owner, 2026-12-13).
+        <div className="live-resizer">
           <ResizeHandle
             label="Resize the side panel"
             edge="start"

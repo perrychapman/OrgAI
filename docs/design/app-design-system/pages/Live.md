@@ -96,6 +96,13 @@ sits above the stage, not over it, as today `LiveRunView.tsx:1354`).
 
 ### 3.2 Context row
 
+**(owner, 2026-12-13) There is no context row.** The canvas card and the side panel start directly under the session tabs.
+The status sentence is the first line of the Run details popover (button in the canvas drawer, section 3.3); no status
+mark or word is drawn anywhere else (the tab's dot carries the state). Interrupt turn and End session are quiet icon
+buttons in the message box, left of Send and set apart by a hairline; Send is an icon too (Start, which spends, stays
+text). Save as project and Org retrospective sit in the same slot. The table below is the old row, kept for the names,
+states and help text, which stay.
+
 | Element | Classes | Shows | States | Behaviour |
 | --- | --- | --- | --- | --- |
 | Status sentence | `p.og-sum` with `.og-status` | `<status word> <b>R15</b> · step 2 of 4 · 4m 0s · $0.60 of $5`. Word from `statusOfRun` (`src/shared/view/runStatus.ts`); step from `planProgress`; elapsed from the wall time (`liveDuration`, `RunMeta.tsx:293-305`); cost from the run total (`RunMeta.tsx:398-404`, every chain session); "of $5" is `RunSummary.runBudgetUsd` (`src/shared/types.ts:3734-3735`), left out when there is none. Before a plan: "planning". Volume layout: "22 agents" in place of the step (`LiveVolume`). | `.og-status` `is-working` Running, `is-needs` Needs you, `is-done` Finished, plain Idle / Stopped / Paused, `is-failed` Failed | Updates from the same events (6a). Unknown cost: "Not priced" or "$0.84+", never $0 (SPEC 4). Not live-region: the existing frame announcer speaks changes. |
@@ -110,13 +117,13 @@ sits above the stage, not over it, as today `LiveRunView.tsx:1354`).
 ### 3.3 Run details: every RunMeta chip and where it goes
 
 The board's sentence carries status, run, step, elapsed and cost. Everything else in `RunMeta` is not designed and is kept
-in a **Run details** popover: an `.og-btn.is-ghost.is-sm.is-icon` (Info icon, label "Run details") at the end of the status
-sentence, opening `.og-pop` listing every chip as a row with its label (today's `variant="list"`, `RunMeta.tsx:373-389`).
+in a **Run details** popover: an icon button (Info icon, label "Run details") in the canvas drawer, outside its collapsible
+body (owner, 2026-12-13; was: at the end of the status sentence), opening the sentence first and then `.og-pop` listing every chip as a row with its label (today's `variant="list"`, `RunMeta.tsx:373-389`).
 The line variant and its fold (`useMetaFold`) are no longer needed in the run view (open question 11.6).
 
 | Chip (test id) | Today | Design |
 | --- | --- | --- |
-| Status (`run-meta-status`, `data-run-status`) | drawer, never folds (`RunMeta.tsx:322-331`) | Context row `.og-status`; keep the test id and `data-run-status` on it. |
+| Status (`run-meta-status`, `data-run-status`) | drawer, never folds (`RunMeta.tsx:322-331`) | (owner, 2026-12-13) Not drawn outside the popover: it is the word in the popover's first line (test id and `data-run-status` kept there). |
 | Wall time (`run-meta-wall`) | prio 4 | Context row sentence. Words keep `wallTimeLabel` in the popover. |
 | Cost (`run-meta-cost`) | prio 2; "Cost unknown" when unpriced | Context row sentence (with limit). Popover row too. |
 | Plan steps (`run-meta-steps`, button) | prio 5, opens Plan tab | Context row sentence "step N of M"; the plan strip and its "Plan" link open the Plan tab. Popover keeps the button. |
@@ -180,7 +187,7 @@ Board drawer: `.og-chip` "Org chart ▾", `.og-zoomgrp` (− / 100% / +), Fit, F
 
 | Element | Classes | Shows | States | Behaviour |
 | --- | --- | --- | --- | --- |
-| Resizer | `.og-resizer` (role separator) | 4 × 36 px grey grip | hover, focus and drag: 72 px violet grip and a full-height line; `.og-live.is-resizing` while dragging | N6. Keep `data-testid="side-panel-resize"`. |
+| Resizer | `.og-resizer` (role separator) | one 4 × 36 px grey grip, centred vertically on the panel's left edge (owner, 2026-12-13: never a second grip at the top) | hover, focus and drag: 72 px violet grip and a full-height line; `.og-live.is-resizing` while dragging | N6. Keep `data-testid="side-panel-resize"`. |
 | Tabs | `.og-tabs.is-inset` > `.og-tab` | Conversation, Agents, Plan, Usage, Files, Knowledge, Logs | `is-active` underline | The set stays conditional (`lib/runTabs.ts:72-79`): Agents, Plan, Files, Knowledge only when the run has them. Counts today (Agents, Files, Logs errors) are not drawn: keep as `.og-count` after the label. First tab is "Conversation" (today the panel's first tab says "Transcript", `TranscriptPanel.tsx:349`; the stage strip already says "Conversation"). Keep test ids `side-tab-transcript` (rename only the label), `side-tab-agents` and the rest. |
 | Hide | not drawn | today the SidePanel Hide button | | Not designed: keep as a ghost icon button at the right end of the tab row ("Hide run panel"). |
 | Run tag and title | not drawn | today "R15 Conversation" or the selected agent's name (`TranscriptPanel.tsx:550-572`) | | Dropped: the session tab and the context row name the run. Selected-agent details move to the Agents tab (RunTabs.md). |

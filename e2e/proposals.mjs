@@ -6,7 +6,7 @@
 // Scenario 5 ([mock:org-change]): an approved org chart is usable in the same run (roster shown by name, saved, survives reload).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, endSession, finish, launch, log, makeFixtureRepo, projectTab, setThemeAndWait, setWindowSize, showFinishedAgents, sleep, t } from './lib.mjs'
+import { clickLayoutToggle, TMP, check, cleanup, createProject, endSession, finish, launch, log, makeFixtureRepo, projectTab, setThemeAndWait, setWindowSize, showFinishedAgents, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const scriptFile = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-proposals-script-')), 'script.json')
@@ -211,7 +211,7 @@ try {
   check(layout0 !== layout1 && g.expanded === 'true' && !!g.body && g.body.h >= 200 && !!g.stage && g.stage.h > 200 && !!g.tray && g.tray.l >= g.stage.r - 0.5, `the ${layout1} layout opens the card in the side panel beside a usable canvas (was ${layout0})`, JSON.stringify({ body: g.body, stage: g.stage, tray: g.tray }))
   await shot('mcp-expanded-graph-layout-1024')
   await details().click()
-  await page.locator('[data-testid=run-layout-toggle]').click()
+  await clickLayoutToggle(page)
   await sleep(400)
 
   // 1600x1000: the expanded card bounds its own body, and the summary is in the body.

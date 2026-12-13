@@ -1,8 +1,9 @@
 // Token-free. Mock adapter. The run view's canvas drawer and the run details (docs/design/ui-overhaul/impl-run-header.md
-// "Canvas drawer"): a floating glass bar at the stage's top-left with the run status, the scene switch, zoom, View and the
-// conversation buttons; collapse to a handle that keeps the status (aria-expanded, remembered across a reload); the run's
-// facts in the conversation dock's header with plain-word labels; the Run details popover while the dock is hidden or a
-// rail; the drawer never covers a scene's own controls (Pocket Office, Factory Floor) or the conversation's tabs. Both
+// "Canvas drawer"): a floating glass bar at the stage's top-left with the Run details button, the scene switch, zoom, View
+// and the conversation buttons; collapse to a handle that keeps Run details (aria-expanded, remembered across a reload); the
+// run's facts (status sentence first) with plain-word labels in the Run details popover (owner, 2026-12-13: no status
+// chip, no row between the tabs and the canvas, one resize handle, no static dots, Interrupt turn / End session / Send as
+// icons in the message box); the drawer never covers a scene's own controls (Pocket Office, Factory Floor) or the conversation's tabs. Both
 // themes, 1024x640 and 1600x1000, keyboard paths. Screenshots: e2e/shots/canvas-drawer-*.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -63,13 +64,32 @@ try {
   check(geo.position === 'absolute' && geo.left > 0 && geo.top > 0, 'the drawer floats inside the frame with a margin from its edges', JSON.stringify(geo))
   check(geo.radius > 0 && geo.width < geo.frame - 100, 'the drawer is rounded and not full width', JSON.stringify(geo))
   check(geo.role === 'toolbar' && (await drawer.getAttribute('aria-label')) === 'Canvas toolbar', 'the drawer is the canvas toolbar by role and name')
-  // P12 (Live.md 3.2): the status leads the context row's sentence; the drawer holds canvas controls only.
-  check((await page.locator(T('run-meta-status')).isVisible()) && (await page.locator(`${T('canvas-drawer')} ${T('run-meta-status')}`).count()) === 0, 'the run status is in the context row, not the drawer')
-  check((await page.locator(`${T('canvas-drawer')} ${T('run-meta')}`).count()) === 0, 'no run facts in the drawer (model, cost, time, agents moved to the dock)')
+  // Owner 2026-12-13: the drawer holds canvas controls and the one Run details button; no status chip anywhere (the tab's dot shows it).
+  check((await page.locator(`${T('canvas-drawer')} ${T('run-details')}`).isVisible()) && (await page.locator(`${T('canvas-drawer')} ${T('run-meta')}`).count()) === 1, 'the Run details button is in the drawer')
+  check((await page.locator(T('run-meta-status')).count()) === 0 && (await page.locator(`${T('canvas-drawer')} .ui-status`).count()) === 0, 'no status mark or word is drawn while the popover is closed')
+  check((await page.locator(`${T('run-actions')} button`).count()) > 0 && (await page.locator(`${T('run-actions')} button`).first().evaluate((el) => !!el.closest('.composer'))), 'the run actions are icon buttons in the message box')
   const facts = await page.locator(`${T('canvas-drawer')}`).innerText()
   check(!/\$\d|agent|Started|steps/i.test(facts), 'the drawer text holds no cost, agents, steps or start time', facts)
   check(await page.locator(`${T('canvas-drawer')} [data-testid=run-layout-toggle]`).isVisible(), 'the chat/canvas toggle is in the drawer')
   check((await page.locator(`${T('canvas-drawer')} .canvas-view-trigger`).count()) === 1, 'the View menu (styling options) is in the drawer')
+
+  // ---- Owner 2026-12-13: no row between the tabs and the canvas, one resize handle, no static dots.
+  const layoutChecks = async (tag) => {
+    const g = await page.evaluate(() => {
+      const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return { t: b.top, b: b.bottom, l: b.left, r: b.right } }
+      const stage = document.querySelector('.live-split .live-stage')
+      const cs = stage ? getComputedStyle(stage) : null
+      return { tabs: r('[data-testid=run-tabs]'), canvas: r('.live-split .live-canvas'), handle: r('[data-testid=side-panel-resize]'), dock: r('.live-split'), handles: document.querySelectorAll('[data-testid=side-panel-resize], .live-resizer .resize-handle, .motion-grip').length, grips: document.querySelectorAll('.live-split .motion-grip').length, image: cs?.backgroundImage ?? '', size: cs?.backgroundSize ?? '', ctx: document.querySelectorAll('.live-ctx, .live-view > .ui-ctx').length }
+    })
+    check(!!g.tabs && !!g.canvas && g.canvas.t - g.tabs.b >= 0 && g.canvas.t - g.tabs.b <= 12, `${tag}: the canvas starts directly under the run tabs`, JSON.stringify({ tabsBottom: g.tabs?.b, canvasTop: g.canvas?.t }))
+    check(g.ctx === 0, `${tag}: no context row between the tabs and the canvas`)
+    check(g.handles === 1 && g.grips === 0, `${tag}: exactly one resize handle for the side panel`, JSON.stringify({ handles: g.handles, grips: g.grips }))
+    const mid = g.handle ? (g.handle.t + g.handle.b) / 2 : -1
+    const cardMid = g.canvas ? (g.canvas.t + g.canvas.b) / 2 : -2
+    check(!!g.handle && Math.abs(mid - cardMid) <= 2, `${tag}: the handle is centred vertically on the panel's edge`, JSON.stringify({ mid, cardMid }))
+    check(!/circle/.test(g.image) && !/22px/.test(g.size), `${tag}: the stage has no static dot pattern (the chart's own dots pan and zoom)`, `${g.image.slice(0, 60)} | ${g.size}`)
+  }
+  await layoutChecks('1600x1000')
 
   // ---- The plan strip floats over the stage's bottom edge like the drawer over its top: in the stage's box, with a shadow, no band.
   await page.locator(T('plan-strip')).waitFor({ timeout: t(15_000) })
@@ -87,6 +107,8 @@ try {
   await page.locator(T('run-details')).click()
   const details = page.locator(T('run-details-list'))
   await details.waitFor({ timeout: t(10_000) })
+  const sentence = (await page.locator(`${T('run-details-panel')} ${T('run-sentence')}`).innerText()).replace(/\s+/g, ' ')
+  check(/^(Running|Needs you|Idle|Finished)\b/.test(sentence) && (await page.locator(`${T('run-details-panel')} ${T('run-meta-status')}`).count()) === 1, 'the popover opens with the status sentence', sentence)
   await until(async () => /\d+ agents?/.test(await details.innerText()), 5000, 100)
   const line = (await details.innerText()).replace(/\s+/g, ' ')
   check(/(Running|Open|Ran) for \d/.test(line), 'Run details says "Running for ..."', line)
@@ -115,7 +137,7 @@ try {
   await page.keyboard.press('Enter')
   await sleep(200)
   check((await toggle.getAttribute('aria-expanded')) === 'false' && (await drawer.getAttribute('data-collapsed')) === 'true', 'Enter collapses the drawer')
-  check(!(await page.locator(T('canvas-drawer-body')).isVisible()) && (await toggle.isVisible()) && (await page.locator(T('run-meta-status')).isVisible()), 'collapsed, the controls are gone, the handle stays and the status stays in the context row')
+  check(!(await page.locator(T('canvas-drawer-body')).isVisible()) && (await toggle.isVisible()) && (await page.locator(T('run-details')).isVisible()), 'collapsed, the controls are gone, the handle and Run details stay')
   check(await toggle.evaluate((el) => el === document.activeElement), 'focus stays on the toggle')
   const handle = await box(T('canvas-drawer'))
   check(!!handle && handle.r - handle.l < 260, 'the collapsed handle is small', JSON.stringify(handle))
@@ -138,7 +160,7 @@ try {
   if ((await hide.count()) > 0) {
     await hide.click()
     await page.locator(T('run-details')).waitFor({ timeout: t(5000) }).catch(() => {})
-    check(await page.locator(T('run-details')).isVisible(), 'with the dock hidden the context row offers Run details')
+    check(await page.locator(T('run-details')).isVisible(), 'with the dock hidden the drawer offers Run details')
     await page.locator(T('run-details')).focus()
     await page.keyboard.press('Enter')
     const panel = page.locator(T('run-details-panel'))
@@ -162,11 +184,12 @@ try {
 
   // ---- 1024x640: the dock is a rail; Run details reaches the facts; nothing in the drawer overflows.
   await size(1024, 640)
-  check(await page.locator(T('run-meta-status')).isVisible(), 'status shows at 1024x640')
+  check(await page.locator(T('run-details')).isVisible(), 'Run details shows at 1024x640')
   const over = await page.evaluate(() => { const d = document.querySelector('[data-testid=canvas-drawer]'); const f = document.querySelector('.live-split .live-canvas').getBoundingClientRect(); const b = d.getBoundingClientRect(); return { r: b.right, fr: f.right, sw: d.scrollWidth, cw: d.clientWidth } })
   check(over.r <= over.fr && over.sw <= over.cw + 1, 'the drawer fits inside the frame and clips no control at 1024x640', JSON.stringify(over))
+  await layoutChecks('1024x640')
   const dockState = await page.locator('.live-split').getAttribute('data-dock')
-  check(await page.locator(T('run-details')).isVisible(), `with the dock as ${dockState} the context row offers Run details`)
+  check(await page.locator(T('run-details')).isVisible(), `with the dock as ${dockState} the drawer offers Run details`)
   for (const th of ['dark', 'light']) {
     await theme(th)
     await shot(`1024-${th}`)
@@ -197,7 +220,7 @@ try {
   const d = await box(T('canvas-drawer'))
   const tabs = await box(`${T('run-stage-tabs')} [role=tablist]`)
   check(!overlaps(d, tabs), 'in the conversation layout the drawer does not cover the tabs', JSON.stringify({ d, tabs }))
-  check(await page.locator(T('run-meta')).isVisible(), 'the conversation layout shows the run facts in the context row')
+  check(await page.locator(T('run-meta')).isVisible(), 'the conversation layout keeps the Run details button')
   await shot('1600-conversation')
   await page.locator(T('run-layout-toggle')).first().click()
 } catch (e) {

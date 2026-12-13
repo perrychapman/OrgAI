@@ -749,6 +749,20 @@ export async function openViewMenu(page) {
   return panel
 }
 
+/**
+ * Press the run view's chat / canvas toggle. In a narrow canvas (1024 wide, panel open) it sits in the View menu instead of
+ * the drawer row (lib/canvasToolbar.ts, owner 2026-12-13: the Run details button took its room); both carry the same test id.
+ */
+export async function clickLayoutToggle(page) {
+  const direct = page.locator('[data-testid=canvas-drawer] [data-testid=run-layout-toggle]')
+  if ((await direct.count()) > 0) {
+    await direct.first().click()
+    return
+  }
+  const panel = await openViewMenu(page)
+  await panel.locator('[data-testid=run-layout-toggle]').click()
+}
+
 /** The project as the main process stores it, looked up by name. */
 export async function findProject(page, name) {
   const list = await page.evaluate(() => window.orgai.projects.list())

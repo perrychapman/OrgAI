@@ -14,10 +14,10 @@ export const AGENT_HANDFUL = 5
 
 /**
  * The canvas drawer (docs/design/app-design-system/pages/Live.md 3.4) floats at the stage's top-left: its collapse
- * button and the Files toggle (the output pane, counted at its widest) are always drawn, so they come off the room
- * first. The run status moved to the context row (P12), so it is no longer counted here.
+ * button, the Run details button (owner, 2026-12-13: the status is not drawn here) and the Files toggle (the output pane,
+ * counted at its widest) are always drawn, so they come off the room first.
  */
-export const DRAWER_FIXED = 28 + 4 + 72
+export const DRAWER_FIXED = 28 + 4 + 28 + 4 + 72
 /**
  * The drawer's 12 px from the frame's left edge, its own padding and border (2 x 7), and the 124 px it leaves clear at
  * the right for the minimap (live.css `.live-drawer` max-width).
@@ -122,7 +122,9 @@ function build(i: ToolbarInput, level: number, roomyFrame: boolean): ToolbarPlan
     view: canvasChrome ? (level >= 3 ? 'icon' : 'label') : 'none',
     hideFinished: chart && i.canFold,
     legend: chart,
-    layoutToggle: i.dockClosed && canvasChrome ? 'view' : 'inline',
+    // The Run details button joined the fixed controls (owner, 2026-12-13): once the View button is an icon the layout toggle
+    // moves into the View menu, so the scene switch keeps the form it had before the button came.
+    layoutToggle: canvasChrome && (i.dockClosed || level >= 3) ? 'view' : 'inline',
     dockShow: i.dockClosed ? (level >= 2 ? 'icon' : 'label') : 'none',
     loadEarlier: canvasChrome && i.scene && i.earlierToLoad > 0,
     details: i.detailsOffScreen ?? i.dockClosed,

@@ -2,7 +2,7 @@
 // (no project tabs), the new-session screens with their three selectors, Ctrl+Shift+N, the Projects view entry points, App
 // settings > General > Advanced rows, and the Chat, Tools helper and Skills helper sessions end to end, opened in place.
 import path from 'node:path'
-import { TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, t, teamPanelTab, windowShift } from './lib.mjs'
+import { clickLayoutToggle, TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, t, teamPanelTab, windowShift } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E assistants (orgai test)'
@@ -753,7 +753,7 @@ try {
     check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
     check((await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
     check((await page.locator('.live-split aside.live-dock [data-testid=side-tab-transcript]').count()) === 1 && (await page.locator('.live-split aside.live-dock [data-testid=side-tab-outputs]').count()) === 1, 'the canvas panel has Transcript and Outputs tabs')
-    await page.locator('[data-testid=run-layout-toggle]').click()
+    await clickLayoutToggle(page)
     await sleep(500)
     check(await visible('[data-testid=run-conversation]'), '"Show conversation" shows the conversation of a team work run')
     const workShape = await page.evaluate(() => ({
@@ -778,7 +778,7 @@ try {
     check(outputsFit.open && outputsFit.over <= 1 && outputsFit.inside, 'the Outputs tab opens in the stage without horizontal overflow', JSON.stringify(outputsFit))
     await setSize(1600, 1000)
     await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').click()
-    await page.locator('[data-testid=run-layout-toggle]').click()
+    await clickLayoutToggle(page)
     await sleep(500)
     check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'back on the canvas the team work run has its panel again')
     const backPanel = await page.evaluate(() => ({ rails: document.querySelectorAll('.live-split .live-dock-rail').length, tabs: document.querySelectorAll('.live-split aside.live-dock [role=tab]').length }))
