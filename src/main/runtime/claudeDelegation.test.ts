@@ -109,11 +109,12 @@ function start(over: Partial<RuntimeContext> = {}) {
   const session = new ClaudeSession(ctx)
   sessions.push(session)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const integrator = (session as any).integrator as { onSubagentFinished: (id: string) => Promise<void>; holdFailed: (id: string, r: string) => Promise<void>; unhold: (id: string) => void }
+  const integrator = (session as any).integrator as { onSubagentFinished: (id: string) => Promise<void>; holdFailed: (id: string, r: string) => Promise<void>; agentResumed: (id: string) => void }
   const onFinished = vi.spyOn(integrator, 'onSubagentFinished').mockResolvedValue()
   const holdFailed = vi.spyOn(integrator, 'holdFailed').mockResolvedValue()
-  const unhold = vi.spyOn(integrator, 'unhold')
-  return { ctx, session, onFinished, holdFailed, unhold }
+  // A resume reaches the integrator as agentResumed (which unholds a delegation-held branch, among others).
+  const resumed = vi.spyOn(integrator, 'agentResumed')
+  return { ctx, session, onFinished, holdFailed, resumed }
 }
 async function firstQuery(): Promise<Fake> {
   await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
@@ -255,16 +256,16 @@ describe('Claude delegation: PostToolUse receipts', () => {
 })
 
 describe('Claude delegation: task_started and task_notification', () => {
-  it('reports a new agent to the gate once; a later task_started for it is a resume (unhold, thinking, no noteSpawn)', async () => {
+  it('reports a new agent to the gate once; a later task_started for it is a resume (agentResumed, thinking, no noteSpawn)', async () => {
     const gate = gateMock()
-    const { ctx, unhold } = start({ delegation: gate })
+    const { ctx, resumed } = start({ delegation: gate })
     const q = await firstQuery()
     await started(ctx, q, 'w1', 'tu2', 'wrk', 'm1')
     await vi.waitFor(() => expect(gate.noteSpawn).toHaveBeenCalledExactlyOnceWith('w1', 'm1', 'r-wrk'))
     await stop(q, 'w1', 'wrk')
     expect(lastAgent(ctx, 'w1')?.state).toBe('done')
     taskStarted(q, 'w1', 'tu9', 'wrk', 'm1')
-    await vi.waitFor(() => expect(unhold).toHaveBeenCalledWith('w1'))
+    await vi.waitFor(() => expect(resumed).toHaveBeenCalledExactlyOnceWith('w1'))
     expect(gate.noteSpawn).toHaveBeenCalledTimes(1)
     expect(gate.resumed).toHaveBeenCalledExactlyOnceWith('w1')
     expect(gate.completion).toHaveBeenCalledTimes(1)
