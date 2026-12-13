@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { validModelId } from '../connections/codexAccount'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
 import { basename, dirname, join } from 'node:path'
-import type { AgentInstance, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
+import type { AgentInstance, ChangedFileStat, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
 import { CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, HARNESS_PROJECT_ID, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL, MCP_HARNESS_TOOLS, OUTPUT_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_HARNESS_TOOLS, SPAWN_TOOL } from '@shared/types'
 import { cleanRequiredReports, effortOptionsFor, mcpServersForRole, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { PermissionModeRefusal } from './permissionModeRefusal'
@@ -615,6 +615,20 @@ export const MOCK_CHAT_MCP_DECLINED = 'You declined the server.'
  * assistant says MOCK_CHAT_EDIT_DONE, then Bash `npm test` asks (allowed: MOCK_CHAT_TEST_DONE, nothing really runs;
  * denied: MOCK_CHAT_TEST_DENIED). Denied: MOCK_CHAT_EDIT_DENIED and the turn ends there.
  */
+/**
+ * Deterministic synthetic line counts for a mock worktree's files, one entry per path in the same order.
+ * Counts come from the path length; `.png`/`.bin` paths are binary (both null); "old => new" is a rename.
+ */
+export function mockChangedFileStats(files: string[]): ChangedFileStat[] {
+  return files.map((file) => {
+    const arrow = file.indexOf(' => ')
+    const path = arrow >= 0 ? file.slice(arrow + 4) : file
+    const renamed = arrow >= 0 ? { renamedFrom: file.slice(0, arrow) } : {}
+    if (/\.(png|bin)$/i.test(path)) return { path, added: null, removed: null, ...renamed }
+    return { path, added: (path.length % 7) + 3, removed: path.length % 4, ...renamed }
+  })
+}
+
 export function chatEditSteps(folder: string): MockStep[] {
   return [
     { type: 'harness', name: CHAT_HARNESS_TOOLS[0], args: {} },
@@ -2993,7 +3007,9 @@ export class MockSession implements RuntimeSession {
           path: join(this.ctx.project.path, '.claude', 'worktrees', step.agent),
           branch: `orgai/${step.agent}`,
           status: step.status,
-          ...(step.changedFiles ? { changedFiles: step.changedFiles } : {}),
+          ...(step.changedFiles
+            ? { changedFiles: step.changedFiles, changedFileStats: mockChangedFileStats(step.changedFiles) }
+            : {}),
           ...(step.mergeTarget ? { mergeTarget: step.mergeTarget } : {}),
           ...(parent ? { parentAgentId: parent.id, parentBranch: `orgai/${parent.id}` } : {})
         }
