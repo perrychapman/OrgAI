@@ -137,13 +137,13 @@
   align-items: start;
 }
 /* The nav card stays in view while the pane scrolls on tall windows (as the old rail did); short windows let it scroll. */
-.settings-nav-cell {
+.settings-navcell {
   position: sticky;
   top: var(--space-3);
   z-index: var(--z-sticky);
 }
 @media (max-height: 820px) {
-  .settings-nav-cell {
+  .settings-navcell {
     position: static;
   }
   /* Gallery detail panels (SettingsGallery, P13 / P14 replace it) scroll with the page too. */
@@ -250,7 +250,7 @@
   .settings-search {
     flex: 1 1 100%;
   }
-  .settings-nav-cell {
+  .settings-navcell {
     position: static;
   }
   /* The nav card becomes one row that scrolls sideways; the edges fade so a cut-off tab says there is more. */

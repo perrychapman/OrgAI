@@ -77,7 +77,7 @@ function SettingsNavCard({
           {heading}
         </p>
       )}
-      <div ref={listRef} className="settings-navcard-tabs" role="tablist" aria-label={label} aria-orientation={narrow ? 'horizontal' : 'vertical'} onKeyDown={onKeyDown}>
+      <div ref={listRef} className="settings-navcard-tabs" role="tablist" aria-label={`${label} sections`}aria-orientation={narrow ? 'horizontal' : 'vertical'} onKeyDown={onKeyDown}>
         {panes.map((p) => {
           const on = p.id === active
           return (
@@ -147,6 +147,10 @@ export function SettingsFrame({
   // Only a pane the user picked arrives with the view recipe; first render and deep links swap with no motion.
   const [picked, setPicked] = useState<string | null>(null)
   const pane = panes.find((p) => p.id === active) ?? panes[0]
+  // Any pane change (a pick, a deep link, a search hit) starts the new pane at the top; a section landing scrolls after.
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0
+  }, [active])
   return (
     <div className="settings-frame" data-area={group}>
       {top}
@@ -165,7 +169,7 @@ export function SettingsFrame({
       <div className="settings-scroll" ref={scroller}>
         <div className="ui-page settings-page">
           <div className="ui-grid settings-grid-frame">
-            <div className="c3 settings-nav-cell">
+            <div className="c3 settings-navcell">
               <SettingsNavCard
                 label={navLabel}
                 heading={navHeading}
