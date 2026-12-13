@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { FolderKanban, Plus } from 'lucide-react'
-import { Icon } from '../ui/Icon'
+import { Button } from '../ui/Button'
 import type { Project, RunSummary } from '@shared/types'
 import { isRunLive, useAppStore, type RunState } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
@@ -15,6 +14,7 @@ import { projectQueue } from './projectQueue'
 import { useProjectSignals, type ProjectSignal } from './useProjectSignals'
 import { buildAttentionCtx, deleteProjectBody, removeConfirmLabel } from '../../lib/dashboard'
 import { useForgetEngagement } from './useForgetEngagement'
+import { PAGE_HEADING } from './AttentionSection'
 import { combinedDecisionCount, teamDecisionsFor } from '../../lib/needsYou'
 import { useTeamAttentionItems } from '../../lib/menuActions'
 import type { TeamAttentionItem } from '../../lib/teamFiles'
@@ -26,7 +26,6 @@ import { useConfirm } from '../ui/ConfirmDialog'
 import { DashSection, sectionHeadingId, useDashboard } from './DashboardContext'
 import { ProjectTile, type PinSource, type TileModel } from './ProjectTile'
 import { costInWindow, filterProjects, idAfterRemoval, mergeSummaries, newestSummary, pinnedFirst, SEARCH_AFTER, tileChips, tileStatusKind, tileStatusLine, tileTeam, type TileChipKind } from './dashboardProjects'
-import { projectSpark } from '../../lib/projectSparkline'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 
@@ -53,7 +52,7 @@ function tileModel(project: Project, runs: readonly RunState[], history: readonl
     working,
     statusLine: tileStatusLine({ open: live.length, decisions, working, newestStartedAt: newest?.startedAt, now, agents: workingAgents }),
     statusKind: tileStatusKind({ open: live.length, decisions, working, newestStartedAt: newest?.startedAt }),
-    spark: projectSpark(summaries, now),
+    weekRuns: costInWindow(summaries, now).runs,
     team,
     pinned,
     continuable,
@@ -72,7 +71,7 @@ function tileModel(project: Project, runs: readonly RunState[], history: readonl
 function focusHeading(): void {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      const h = document.querySelector<HTMLElement>('main .topbar h1')
+      const h = document.querySelector<HTMLElement>(PAGE_HEADING)
       if (!h) return
       h.tabIndex = -1
       h.focus({ preventScroll: true })
@@ -86,7 +85,7 @@ function focusHeadingIfIdle(): void {
     requestAnimationFrame(() => {
       const active = document.activeElement
       if (active && active !== document.body && !active.closest('[data-testid=dashboard]')) return
-      const h = document.querySelector<HTMLElement>('main .topbar h1')
+      const h = document.querySelector<HTMLElement>(PAGE_HEADING)
       if (!h) return
       h.tabIndex = -1
       h.focus({ preventScroll: true })
@@ -109,7 +108,7 @@ export function ProjectsGrid({ onAnnounce, onNewProject }: { onAnnounce: (text: 
   const projects = useAppStore((s) => s.projects)
   const runs = useAppStore((s) => s.runs)
   const history = useAppStore((s) => s.historyByProject)
-  const openProject = useAppStore((s) => s.openProject)
+  const openProjectHome = useAppStore((s) => s.openProjectHome)
   const setView = useAppStore((s) => s.setView)
   const selectProject = useAppStore((s) => s.selectProject)
   const openDraft = useAppStore((s) => s.openDraft)
@@ -165,9 +164,9 @@ export function ProjectsGrid({ onAnnounce, onNewProject }: { onAnnounce: (text: 
     focusLater(() => document.querySelector<HTMLElement>(`${tileSelector(m.project.id)} [data-testid=${control}]`))
   }
 
+  // A tile opens the project's Home (app redesign Main.md "Projects").
   const open = (id: string): void => {
-    void openProject(id)
-    setView('run')
+    openProjectHome(id)
     focusHeading()
   }
 
@@ -248,27 +247,32 @@ export function ProjectsGrid({ onAnnounce, onNewProject }: { onAnnounce: (text: 
     <DashSection
       id="projects"
       testId="dash-projects"
-      className="dash-projects-region"
-      icon={FolderKanban}
       empty={projects.length === 0}
       count={filtering ? undefined : projects.length}
-      headExtra={filtering ? <span className="dash-projects-count mono">{`${shown.length} of ${projects.length}`}</span> : undefined}
+      action={
+        filtering ? (
+          <span className="hp-mono" data-testid="dash-projects-count">{`${shown.length} of ${projects.length}`}</span>
+        ) : onNewProject ? (
+          <Button variant="secondary" size="sm" testId="dash-new-project" onClick={onNewProject}>
+            New project
+          </Button>
+        ) : undefined
+      }
     >
       {searching && (
-        <div className="dash-projects-search">
+        <div className="hp-search">
           <Input type="search" aria-label="Find a project" placeholder="Find a project" value={query} onChange={setQuery} data-testid="dash-project-search" />
         </div>
       )}
       {deleteError && (
-        <p className="project-tile-error">
+        <p className="hp-row-error" role="alert">
           Could not {(() => { const p = projects.find((q) => q.id === deleteError.id); return p && projectKindOf(p) === 'engagement' ? 'forget' : 'delete' })()} {projects.find((p) => p.id === deleteError.id)?.name ?? 'the project'}: {deleteError.text}
         </p>
       )}
       {models.length === 0 ? (
-        <p className="dash-projects-none">{query.trim() ? `No project matches "${query.trim()}".` : 'No projects yet.'}</p>
+        <p className="ui-empty">{query.trim() ? `No project matches "${query.trim()}".` : 'No projects yet.'}</p>
       ) : (
-        <div className="dash-projects-fit">
-        <ul className="dash-projects-grid" aria-labelledby={sectionHeadingId('projects')}>
+        <ul className="ui-auto hp-tiles" aria-labelledby={sectionHeadingId('projects')}>
           {models.map((m, i) => (
             <ProjectTile
               key={m.project.id}
@@ -288,16 +292,7 @@ export function ProjectsGrid({ onAnnounce, onNewProject }: { onAnnounce: (text: 
               onAnnounce={onAnnounce}
             />
           ))}
-          {onNewProject && !filtering && (
-            <li className="project-tile-new-item">
-              <button type="button" className="project-tile-new motion-lift" data-testid="dash-new-project-tile" onClick={onNewProject}>
-                <Icon icon={Plus} size="sm" />
-                New project
-              </button>
-            </li>
-          )}
         </ul>
-        </div>
       )}
       {dialog}
       {forgetDialog}

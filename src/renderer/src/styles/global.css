@@ -22,9 +22,9 @@
 @import './mcp-library.css';
 @import './connectors.css';
 @import './mcp-install.css';
-@import './dashboard.css';
-/* After dashboard.css: the Needs you rows override the shared .dash-row rules. */
-@import './dashboard-needs.css';
+/* Home and the project homes (app redesign P1), then what the New project form and first launch still use until P11. */
+@import './home.css';
+@import './dashboard-projects.css';
 @import './editor.css';
 @import './flow.css';
 @import './run.css';

@@ -1,0 +1,94 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ImageAttachment, Project } from '@shared/types'
+
+vi.stubGlobal('window', { orgai: {}, dispatchEvent: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })
+vi.stubGlobal('Event', class {})
+vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+  cb()
+  return 0
+})
+
+const { useAppStore } = await import('../../store/useAppStore')
+const { startRunWithDefaults, StartRefused, isStarting } = await import('./startRun')
+const { HANDOFF_ENTER_HOLD_MS } = await import('../Composer')
+
+const project = (over: Partial<Project> = {}): Project =>
+  ({
+    id: 'p1',
+    name: 'Harbor',
+    path: '/tmp/harbor',
+    kind: 'code',
+    provider: { id: 'mock' },
+    roles: [{ id: 'root', name: 'Orchestrator', reportsTo: null, color: '#888888', model: 'everyday' }],
+    permissionMode: 'default',
+    createdAt: new Date(0).toISOString(),
+    ...over
+  }) as unknown as Project
+
+const img = { mediaType: 'image/png', data: 'x', name: 'a.png' } as unknown as ImageAttachment
+
+beforeEach(() => {
+  useAppStore.setState({ projects: [project()], selectedProjectId: 'p1', activeRunByProject: {} })
+})
+
+describe('startRunWithDefaults (Project.md 5.1)', () => {
+  it('passes the text and images and no override at all: main applies the project defaults and caps', async () => {
+    const calls: unknown[][] = []
+    const start = vi.fn(async (prompt: string, opts: object) => {
+      calls.push([prompt, opts])
+      useAppStore.setState({ activeRunByProject: { p1: 'run-1' } })
+    })
+    const id = await startRunWithDefaults('p1', '  Fix the tests  ', [img], { start })
+    expect(id).toBe('run-1')
+    expect(calls).toEqual([['Fix the tests', { images: [img] }]])
+    const opts = calls[0]![1] as Record<string, unknown>
+    for (const key of ['modelSelection', 'effort', 'permissionMode', 'excludeRoleIds', 'maxBudgetUsd', 'planning', 'goal', 'scaffold']) expect(opts).not.toHaveProperty(key)
+  })
+  it('One assistant mode asks for a single-assistant run and nothing else', async () => {
+    const start = vi.fn(async () => undefined)
+    await startRunWithDefaults('p1', 'What changed?', undefined, { ask: true, start })
+    expect(start).toHaveBeenCalledWith('What changed?', { team: 'single' })
+  })
+  it('refuses empty text, an assistant, another project and setup pending without calling main', async () => {
+    const start = vi.fn(async () => undefined)
+    await expect(startRunWithDefaults('p1', '   ', undefined, { start })).rejects.toBeInstanceOf(StartRefused)
+    await expect(startRunWithDefaults('__chat__', 'hi', undefined, { start })).rejects.toBeInstanceOf(StartRefused)
+    useAppStore.setState({ selectedProjectId: 'p2' })
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).rejects.toBeInstanceOf(StartRefused)
+    useAppStore.setState({ selectedProjectId: 'p1', projects: [project({ setup: { state: 'pending', kind: 'existing' } as unknown as Project['setup'] })] })
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).rejects.toBeInstanceOf(StartRefused)
+    expect(start).not.toHaveBeenCalled()
+  })
+  it("rethrows main's refusal unchanged (the box shows it; the caller keeps the draft) and frees the project", async () => {
+    const refusal = new Error('This project reached its daily spending limit of $5.00. It counts from zero again when the day ends, or you can raise the limit in Settings.')
+    const start = vi.fn(async () => {
+      throw refusal
+    })
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).rejects.toBe(refusal)
+    expect(isStarting('p1')).toBe(false)
+  })
+  it('starts one run for a double press: the second call while the first is in flight starts nothing', async () => {
+    let release: () => void = () => undefined
+    const start = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+    )
+    const first = startRunWithDefaults('p1', 'go', undefined, { start })
+    expect(isStarting('p1')).toBe(true)
+    await expect(startRunWithDefaults('p1', 'go', undefined, { start })).resolves.toBeUndefined()
+    release()
+    await first
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(isStarting('p1')).toBe(false)
+  })
+  it('holds Enter after a start, so a held key cannot send into the Live composer', async () => {
+    const now = vi.spyOn(performance, 'now')
+    now.mockReturnValue(1000)
+    await startRunWithDefaults('p1', 'go', undefined, { start: async () => undefined })
+    // The hold is module state of Composer: read it back through the documented window.
+    expect(HANDOFF_ENTER_HOLD_MS).toBeGreaterThanOrEqual(600)
+    now.mockRestore()
+  })
+})

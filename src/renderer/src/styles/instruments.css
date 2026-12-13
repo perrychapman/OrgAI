@@ -1,6 +1,9 @@
 /*
  * Shared instruments of the Dashboard and Usage redesign (docs/design/dashboard-usage-redesign/project): the hero card
  * aura and the plan gauge. Tokens only; both themes come from tokens.css.
+ *
+ * App redesign: Home no longer uses any rule here (stream P1, impl/P1.md). What is left serves Usage only (Pacing's
+ * hero card and plan gauges, the usage Sparkline's area); stream P2 deletes this file when Usage moves to the chart kit.
  */
 
 /* ---------- Hero card: surface-1, border-default, the aura (one per page; nothing else carries a gradient) ---------- */

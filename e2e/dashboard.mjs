@@ -46,9 +46,10 @@ const repoC = makeFixtureRepo('dash-c')
 const repoD = makeFixtureRepo('dash-d')
 
 const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim()
-const DEFAULT_ORDER = ['week', 'pickup', 'upnext', 'projects', 'engagements', 'commits', 'todos']
-const TITLES = { week: 'Your week', pickup: 'Pick up', upnext: 'Up next', projects: 'Projects', engagements: 'Engagements', commits: 'Commits this week', todos: 'To-dos' }
-const SECTION_IDS = { 'dash-needs-you': 'Waiting on you', 'dash-now': 'Working now', 'dash-week': TITLES.week, 'dash-resume': TITLES.pickup, 'dash-upnext': TITLES.upnext, 'dash-projects': TITLES.projects, 'dash-engagements': TITLES.engagements, 'dash-commits': TITLES.commits, 'dash-todos': TITLES.todos }
+// App redesign P1 (docs/design/app-design-system/pages/Main.md): the board's order; Engagements is no longer a section.
+const DEFAULT_ORDER = ['week', 'commits', 'pickup', 'todos', 'upnext', 'projects']
+const TITLES = { week: 'Your week', pickup: 'Pick up', upnext: 'Up next', projects: 'Projects', commits: 'Commits this week', todos: 'To-dos' }
+const SECTION_IDS = { 'dash-needs-you': 'Needs you', 'dash-now': 'Working now', 'dash-week': TITLES.week, 'dash-activity': 'When your team worked', 'dash-resume': TITLES.pickup, 'dash-upnext': TITLES.upnext, 'dash-projects': TITLES.projects, 'dash-commits': TITLES.commits, 'dash-todos': TITLES.todos }
 const KIND_WEIGHT = { plan: 0, question: 1, permission: 2, merge: 3, proposal: 4, install: 5, rules: 6, team: 7 }
 const REMOVED_IDS = [
   'dashboard-app-facts', 'dash-status-line', 'dash-paused', 'dash-since-clear', 'dash-now-empty', 'dash-attn-summary', 'dash-attn-tile', 'dash-attn-reply-count', 'dash-hero-stat', 'dash-hero-stats',
@@ -114,7 +115,7 @@ const activeInfo = () =>
       tag: a?.tagName ?? '',
       testid: a?.getAttribute('data-testid') ?? '',
       section: a?.closest?.('[data-testid=dash-section-controls]')?.getAttribute('data-section') ?? '',
-      inMainTopbarH1: !!a?.matches?.('main .topbar h1'),
+      inMainTopbarH1: !!a?.matches?.('main h1'),
       type: a?.getAttribute('type') ?? '',
       inChoice: !!a?.closest?.('[data-testid=dash-start-choice]'),
       inComposer: !!a?.closest?.('.composer')
@@ -157,7 +158,8 @@ const headingFacts = () =>
     })
     const wrong = present.filter((id) => (document.querySelector(`[data-testid=${id}] h2`)?.textContent ?? '').trim() !== map[id])
     // The quiet-state panels (EmptyState titles) are not sections.
-    const hs = [...document.querySelectorAll('[data-testid=dashboard] h2:not(.empty-state-title)')].filter((h) => h.offsetParent !== null).map((h) => {
+    // Visible card titles only (Your week's h2 is for assistive tech: its four tiles have no card title of their own).
+    const hs = [...document.querySelectorAll('[data-testid=dashboard] h2:not(.empty-state-title):not(.sr-only)')].filter((h) => h.offsetParent !== null).map((h) => {
       const r = h.getBoundingClientRect()
       return { text: (h.textContent ?? '').trim(), top: r.top, left: r.left }
     })
@@ -172,12 +174,9 @@ const headingFacts = () =>
 async function checkHeadings(tag) {
   const f = await headingFacts()
   check(f.h1s === 1 && f.h1 === 'Home', `A1 the page has exactly one h1 "Home" ${tag}`, JSON.stringify(f))
-  // One h2 per rendered section with its title, plus the task box's question and the Briefing's greeting (both h2).
-  check(
-    f.wrong.length === 0 && f.h2s === f.present.length + 2 && f.present.length >= 1 && f.texts[0] === 'What should your team work on?' && f.texts[1] === (await salutationText()),
-    `A1 every rendered section has one h2 with its title, after the task box's and the greeting's h2 ${tag}`,
-    JSON.stringify(f)
-  )
+  // One h2 per rendered card with its title (Your week's is visually hidden), in reading order; no other h2 on the page.
+  const weekShown = f.present.includes('dash-week') ? 1 : 0
+  check(f.wrong.length === 0 && f.h2s === f.present.length - weekShown && f.present.length >= 1, `A1 every rendered card has one h2 with its title ${tag}`, JSON.stringify(f))
   check(f.ordered, `A1 DOM order of the section headings equals their visual order ${tag}`, JSON.stringify(f))
 }
 /** The same salutation / brief rules everywhere: no "$0.00", the brief is not live, one live region. */
@@ -198,7 +197,8 @@ async function checkBrief(tag) {
   )
   // The inline New project form on first launch keeps its own progress status (new-project-status, clone and setup
   // steps; FirstLaunch is unchanged by the overhaul, spec 2.6 and the amended section 10): it is the one allowed extra.
-  const inside = regions.filter((r) => r.inDashboard && r.id !== 'new-project-status')
+  // The kit's Columns keeps its own polite readout (chart-sr) for keyboard users on the plot: also allowed.
+  const inside = regions.filter((r) => r.inDashboard && r.id !== 'new-project-status' && !r.cls.startsWith('chart-sr'))
   check(inside.length === 1 && inside[0].id === 'dashboard-live', `A5 dashboard-live is the only Dashboard aria-live / role=status element (besides the New project form's own status) ${tag}`, JSON.stringify(regions))
   const outside = regions.filter((r) => !r.inDashboard)
   if (outside.length) log(`note: live regions outside the Dashboard view ${tag}: ${JSON.stringify(outside)}`)
@@ -244,26 +244,26 @@ async function visualPassChecks(tag) {
     }
     const over = []
     // A Pick up row: the state word, the title and one caption line (three); the others two.
-    const sel = [['[data-testid=dash-resume-row]', 3], ['[data-testid=dash-today-todo]', 2], ['[data-testid=dash-upnext-row]', 2], ['[data-testid=dash-engagement]', 2]]
+    const sel = [['[data-testid=dash-resume-row]', 2], ['[data-testid=dash-today-todo]', 2], ['[data-testid=dash-upnext-row]', 2]]
     for (const [s, max] of sel) for (const el of document.querySelectorAll(s)) {
       const n = linesOf(el)
       if (n > max) over.push(`${s}:${n}:${(el.textContent ?? '').slice(0, 40)}`)
     }
-    // A project tile: name, kind line, status line and its run count (four lines at most).
+    // A project tile: name, kind line, then its status and run count on one line (three lines, four with signal chips).
     for (const el of document.querySelectorAll('[data-testid=project-tile]')) {
       const n = linesOf(el)
-      if (n > 4) over.push(`tile:${n}:${(el.textContent ?? '').slice(0, 40)}`)
+      if (n > (el.querySelector('[data-testid=tile-chips]') ? 4 : 3)) over.push(`tile:${n}:${(el.textContent ?? '').slice(0, 40)}`)
     }
     const hues = {}
     for (const b of document.querySelectorAll('[data-testid=dash-project-badge]')) {
       const p = b.getAttribute('data-project')
       if (!p) continue
-      ;(hues[p] ??= new Set()).add(`${b.getAttribute('data-hue')}|${getComputedStyle(b).backgroundColor}`)
+      ;(hues[p] ??= new Set()).add(`${b.getAttribute('data-hue')}|${getComputedStyle(b.querySelector('.ui-avatar') ?? b).backgroundColor}`)
     }
     const mixed = Object.entries(hues).filter(([, s]) => s.size > 1).map(([p, s]) => `${p}:${[...s].join('/')}`)
-    const sparks = [...document.querySelectorAll('[data-testid=tile-spark]')].map((e) => e.getAttribute('aria-label') ?? '')
+    const runsLines = [...document.querySelectorAll('[data-testid=tile-runs]')].map((e) => e.textContent ?? '')
     const commits = document.querySelector('[data-testid=dash-commits]')
-    const commitDays = document.querySelectorAll('[data-testid=dash-commits-day]').length
+    const commitDays = document.querySelectorAll('[data-testid=dash-commits-day] .chart-slot:not(.is-off)').length
     const commitsText = document.querySelector('[data-testid=dash-commits-text]')?.textContent?.trim() ?? ''
     const needs = document.querySelector('[data-testid=dash-needs-you]')
     const now = document.querySelector('[data-testid=dash-now]')
@@ -271,29 +271,30 @@ async function visualPassChecks(tag) {
       const b = li.querySelectorAll('button')
       return { stat: li.getAttribute('data-stat'), buttons: b.length, name: b[0]?.getAttribute('aria-label') ?? '' }
     })
-    const heat = document.querySelector('[data-testid=dash-heat]')
+    const heatRoot = document.querySelector('[data-testid=dash-heat]')
+    const heat = heatRoot?.matches('[role=grid]') ? heatRoot : heatRoot?.querySelector('[role=grid]')
     return {
       over,
       mixed,
       badges: Object.keys(hues).length,
-      sparks,
+      runsLines,
       commits: !!commits,
       commitDays,
       commitsText,
-      sideBeside: !!(needs && now && needs.getBoundingClientRect().left > now.getBoundingClientRect().right - 1),
+      sideBeside: !!(needs && now && now.getBoundingClientRect().left > needs.getBoundingClientRect().right - 1),
       stats,
       heatName: heat?.getAttribute('aria-label') ?? '',
-      heatToday: document.querySelectorAll('[data-testid=dash-heat-col][data-today]').length
+      heatToday: new Set([...document.querySelectorAll('[data-testid=dash-heat] [role=gridcell].is-now')].map((c) => c.getAttribute('data-date'))).size
     }
   })
   check(v.over.length === 0, `VP no row or tile has more than its text lines ${tag}`, v.over.join(' | '))
   check(v.badges >= 2 && v.mixed.length === 0, `VP a project has one identity hue in every section ${tag}`, `${v.badges} projects ${v.mixed.join(' ')}`)
-  check(v.sparks.length >= 1 && v.sparks.every((s) => /^(Runs in the last 7 days|No runs this week)/.test(s)), `VP every project sparkline has a text alternative ${tag}`, JSON.stringify(v.sparks).slice(0, 200))
+  check(v.runsLines.length >= 1 && v.runsLines.every((s) => /^\d+ runs?$/.test(s.trim())), `VP every project tile says its runs of the last 7 days ${tag}`, JSON.stringify(v.runsLines).slice(0, 200))
   check(!v.commits || (v.commitDays === 7 && v.commitsText.length > 0), `VP Commits this week, when drawn, shows its chart with a text alternative ${tag}`, JSON.stringify({ c: v.commits, d: v.commitDays, t: v.commitsText.slice(0, 80) }))
   // Decisions has no card until a run of the week carries the count, so three or four cards.
   check(v.stats.length >= 3 && v.stats.length <= 4 && ['spend', 'runs', 'time'].every((id) => v.stats.some((s) => s.stat === id)) && v.stats.every((s) => s.buttons === 1 && s.name.length > 0), `VP Your week shows its stat cards (Spend, Runs, Agent time, Decisions once counted), each one named button ${tag}`, JSON.stringify(v.stats))
   check(v.heatName.length > 0 && v.heatToday === 1, `VP the activity map has a text alternative and one marked today column ${tag}`, JSON.stringify({ n: v.heatName.slice(0, 60), t: v.heatToday }))
-  if (tag.includes('1600')) check(v.sideBeside, `VP Waiting on you sits to the right of Working now ${tag}`, JSON.stringify(v))
+  if (tag.includes('1600')) check(v.sideBeside, `VP Needs you sits to the left of Working now ${tag}`, JSON.stringify(v))
 }
 
 const NOW_OFFSET_DAY = (h, m) => `new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 1, ${h}, ${m}).getTime()`
@@ -310,10 +311,10 @@ try {
   check(await visible('[data-testid=dash-name-add]'), 'A2 first launch offers "Add your name"')
   check((await T('dashboard-app-facts').count()) === 0, 'BR there is no app-facts footer on first launch')
   const first = await headingFacts()
-  check(first.h1s === 1 && first.h1 === 'Home' && first.texts[0] === 'Welcome to OrgAI' && (await T('home-hero').count()) === 0, 'A1 first launch has exactly one h1 and the greeting h2', JSON.stringify(first))
+  check(first.h1s === 1 && first.h1 === 'Home' && first.h2s === 0 && (await T('home-hero').count()) === 0, 'A1 first launch has exactly one h1, no card and no ask box', JSON.stringify(first))
   await checkBrief('on first launch')
   await page.evaluate(() => {
-    const h = document.querySelector('main .topbar h1')
+    const h = document.querySelector('main h1')
     h.tabIndex = -1
     h.focus()
   })
@@ -365,13 +366,15 @@ try {
 
   check((await briefText()) === 'No runs yet. Open a project to start one.', 'A4 with projects and no run the brief says "No runs yet. Open a project to start one."', await briefText())
   // Empty regions are not drawn at all (outside Customise).
-  const drawnIds = await page.evaluate((ids) => ids.filter((id) => !!document.querySelector(`[data-testid="${id}"]`)), ['dash-resume', 'dash-upnext', 'dash-todos', 'dash-now', 'dash-week', 'dash-needs-you', 'dash-stats', 'dash-activity'])
-  check(drawnIds.length === 0, 'EM with nothing to show Pick up, Up next, To-dos, Right now, Your week and Needs you are not in the DOM', JSON.stringify(drawnIds))
+  const drawnIds = await page.evaluate((ids) => ids.filter((id) => !!document.querySelector(`[data-testid="${id}"]`)), ['dash-resume', 'dash-upnext', 'dash-todos', 'dash-week', 'dash-needs-you', 'dash-stat', 'dash-activity'])
+  check(drawnIds.length === 0, 'EM with nothing to show Pick up, Up next, To-dos, Your week and Needs you are not in the DOM', JSON.stringify(drawnIds))
+  check(await visible('[data-testid=dash-now] [data-testid=home-empty-now]'), 'EM Working now is a fixed region: idle, it is one muted line', await text('dash-now'))
   check((await T('dash-now-empty').count()) === 0, 'EM there is no dash-now-empty')
   check((await T('dash-section').count()) <= 3 && (await T('dash-setup').count()) === 0, 'EM no empty section slots are left in the DOM outside Customise', String(await T('dash-section').count()))
-  const quick = await page.locator('[data-testid=dash-quick-actions] > *').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? e.textContent?.trim()))
-  check(quick.join() === 'dash-continue,projects-new-chat,new-project,dash-customise', 'BR quick actions are Continue, New chat, New project, Customise in that order', quick.join())
-  check(/^Continue /.test((await T('dash-continue').getAttribute('aria-label')) ?? ''), 'BR Continue is named for its project', String(await T('dash-continue').getAttribute('aria-label')))
+  // The context row's actions (Main board): New chat, New project, Customise. "Continue {project}" survives as the ask box's default target.
+  const quick = await page.locator('[data-testid=dashboard-hero] .ui-ctx-actions > *').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? e.textContent?.trim()))
+  check(quick.join() === 'projects-new-chat,new-project,dash-customise', 'BR the context row actions are New chat, New project, Customise in that order', quick.join())
+  check((await T('dash-continue').count()) === 0, 'BR there is no Continue button (its job is the ask box default target)')
   check((await page.locator('main .topbar [data-testid=new-project], main .topbar [data-testid=projects-new-chat]').count()) === 0, 'BR New chat and New project are no longer in the topbar')
   check((await T('dash-since').count()) === 0, 'BR no since line while nothing ended since the last visit')
   check(await visible('[data-testid=dash-projects]'), 'Projects renders with projects')
@@ -381,18 +384,25 @@ try {
 
   // ---------------------------------------------------------------- HM Home task box and quiet states (Main board)
   check(await visible('[data-testid=home-hero]'), 'HM Home shows the task box')
-  check((await page.getByLabel('Task', { exact: true }).count()) === 1, 'HM the task box has the accessible name "Task"')
-  check(await T('home-start').isDisabled(), 'HM Start run is disabled while the task is empty')
-  await T('home-suggest').first().click()
-  const suggested = await T('home-task').inputValue()
-  check(suggested === 'Fix a failing test' && !(await T('home-start').isDisabled()), 'HM a "Try" chip fills the box and enables Start run', suggested)
-  const targetOptions = await T('home-target').locator('option').allInnerTexts()
-  check(targetOptions.includes(BUSY) && targetOptions.includes(WAIT) && targetOptions.some((o) => /^Chat/.test(o)), 'HM the target lists the projects and Chat', targetOptions.join('|'))
+  check((await page.getByRole('textbox', { name: 'Message', exact: true }).count()) === 1, 'HM the ask box field has the accessible name "Message"')
+  check((await T('home-task').getAttribute('placeholder')) === 'What should your team work on?', 'HM the question is the placeholder')
+  check(await T('home-start').isDisabled(), 'HM Review and start is disabled while the task is empty')
+  check((await T('home-suggest').count()) === 0 && (await T('home-chat').count()) === 0, 'HM no "Try" starters and no "Just chat" chip (Main board)')
+  await T('home-task').fill('Fix a failing test')
+  check(!(await T('home-start').isDisabled()) && (await T('home-start').innerText()).trim() === 'Review and start', 'HM typing enables Review and start')
+  await T('home-target').click()
+  await T('home-target-menu').waitFor({ timeout: t(5000) })
+  const targetOptions = await T('home-target-menu').getByRole('option').allInnerTexts()
+  check(targetOptions.some((o) => o.includes(BUSY)) && targetOptions.some((o) => o.includes(WAIT)) && targetOptions.some((o) => /^Chat/.test(o.trim())), 'HM the target menu lists the projects and Chat', targetOptions.join('|'))
+  await page.keyboard.press('Escape')
   check(/^Whole team · \d+ roles?$/.test(await text('home-scope')) && (await text('home-permission')).length > 0, 'HM the team scope and permission setting show as read-only chips', `${await text('home-scope')} / ${await text('home-permission')}`)
-  check((await T('home-hint').innerText()).trim().endsWith('+ Enter'), 'HM the shortcut hint is shown')
-  check(await visible('[data-testid=home-empty-now]') && await visible('[data-testid=home-empty-needs]'), 'HM idle Working now and Waiting on you show their quiet states')
-  check((await T('dash-open-inbox').count()) === 0, 'HM Open inbox is only drawn with decisions waiting')
-  await T('home-target').selectOption({ label: PINNED })
+  check((await T('home-scope').evaluate((e) => e.tagName)) === 'SPAN' && (await T('home-permission').evaluate((e) => e.tagName)) === 'SPAN', 'HM the default chips are not controls')
+  check(/\+ Enter/.test(await page.locator('[data-testid=home-hero] .composer-hint').innerText()), 'HM the shortcut hint is shown')
+  check((await text('home-start-note')) === 'Opens New run with this message. Nothing is sent yet.', 'HM the box is described by what its button does')
+  check(await visible('[data-testid=home-empty-now]') && (await T('dash-needs-you').count()) === 0, 'HM idle Working now shows its line; Needs you is not drawn at zero')
+  check((await T('dash-open-inbox').count()) === 0, 'HM Open all is only drawn with decisions waiting')
+  await T('home-target').click()
+  await T('home-target-menu').getByRole('option', { name: PINNED }).click()
   await T('home-task').fill('Check the home task box')
   await T('home-task').press('Control+Enter')
   await page.locator('.composer textarea').waitFor({ timeout: t(10_000) })
@@ -529,7 +539,7 @@ try {
   const plainEdge = await edgeOf(WAIT)
   check(pinEdge !== plainEdge, 'PR a pinned tile draws an accent edge an unpinned tile does not', `${pinEdge} vs ${plainEdge}`)
   check((await T('dash-resume-row').count()) === 0, 'WK a pinned project with no runs is not a Pick up row (Pick up lists runs only)')
-  check((await T('dash-continue').getAttribute('aria-label')) === `Continue ${PINNED}`, 'BR Continue names the pinned project', String(await T('dash-continue').getAttribute('aria-label')))
+  check(!!(await until(async () => (await text('home-target')).includes(PINNED), 5000)), 'BR the ask box starts on the pinned project (the old Continue button\'s job)', await text('home-target'))
 
   // Customise: entry, bar, controls, empty rows, full width.
   const customise = T('dash-customise')
@@ -537,11 +547,11 @@ try {
   await customise.click()
   await T('dash-customise-bar').waitFor({ timeout: t(5000) })
   check((await customise.getAttribute('aria-expanded')) === 'true' && clean(await customise.innerText()) === 'Done', 'A21 Customise becomes Done with aria-expanded=true')
-  check((await slotOrder()).join() === DEFAULT_ORDER.join(), 'CU customise lists all seven arrangeable sections in the default order', (await slotOrder()).join())
+  check((await slotOrder()).join() === DEFAULT_ORDER.join(), 'CU customise lists all six arrangeable sections in the default order', (await slotOrder()).join())
   const states = await page.locator('[data-testid=dash-section]').evaluateAll((els) => Object.fromEntries(els.map((e) => [e.getAttribute('data-section'), e.getAttribute('data-state')])))
-  check(states.projects === 'shown' && ['week', 'pickup', 'upnext', 'engagements', 'todos'].every((id) => states[id] === 'empty') && !('now' in states), 'EM empty sections show as empty rows only while customising', JSON.stringify(states))
+  check(states.projects === 'shown' && ['week', 'pickup', 'upnext', 'todos'].every((id) => states[id] === 'empty') && !('now' in states), 'EM empty sections show as empty rows only while customising', JSON.stringify(states))
   check(/Up next: nothing to show right now\./.test(clean(await page.locator('[data-testid=dash-section][data-section=upnext]').innerText())), 'EM an empty section reads "Up next: nothing to show right now." in customise mode')
-  check((await page.locator('[data-testid=dash-section-controls][data-section=now], [data-testid=dash-section-controls][data-section=needs]').count()) === 0 && (await page.locator('[data-testid=dash-section-controls]').count()) === DEFAULT_ORDER.length, 'CU Needs you and Right now have no controls (the seven arrangeable sections do)', String(await page.locator('[data-testid=dash-section-controls]').count()))
+  check((await page.locator('[data-testid=dash-section-controls][data-section=now], [data-testid=dash-section-controls][data-section=needs]').count()) === 0 && (await page.locator('[data-testid=dash-section-controls]').count()) === DEFAULT_ORDER.length, 'CU Needs you and Working now have no controls (the six arrangeable sections do)', String(await page.locator('[data-testid=dash-section-controls]').count()))
   const focusPick = await page.getByRole('radiogroup', { name: 'Lead figure in Your week' }).first().innerText().catch(() => '')
   check(/Spend/.test(focusPick) && /Runs/.test(focusPick) && /Agent time/.test(focusPick) && /Decisions/.test(focusPick), 'CU Customise offers the focus figure choice (Spend, Runs, Agent time, Decisions)', clean(focusPick))
   // The group has a visible caption, and a figure Your week does not draw is disabled with its reason in view (no runs carry decision counts yet).
@@ -550,7 +560,7 @@ try {
   check((await page.getByRole('radio', { name: 'Decisions' }).isDisabled()) && (await T('dash-lead-reason').isVisible()) && /no run this week has decision counts/.test(await T('dash-lead-reason').innerText()), 'CU Decisions is disabled with its reason while no run carries decision counts', clean(await T('dash-lead-reason').innerText().catch(() => '')))
   check(!(await page.getByRole('radio', { name: 'Spend' }).isDisabled()) && !(await page.getByRole('radio', { name: 'Runs' }).isDisabled()) && !(await page.getByRole('radio', { name: 'Agent time' }).isDisabled()), 'CU the figures Your week draws stay selectable')
   const widths = await page.locator('[data-testid=dash-section]').evaluateAll((els) => els.map((e) => [Math.round(e.getBoundingClientRect().left), Math.round(e.getBoundingClientRect().width), e.getAttribute('data-span')]))
-  check(widths.every((w) => w[0] === widths[0][0] && w[1] === widths[0][1] && w[2] === 'full'), 'A22 in customise mode every section is one full-width track at 1600x1000', JSON.stringify(widths))
+  check(widths.every((w) => w[0] === widths[0][0] && w[1] === widths[0][1] && w[2] === '12'), 'A22 in customise mode every section takes the full row at 1600x1000', JSON.stringify(widths))
   // Pin toggle on a tile, in customise mode.
   const pinBtn = tileOf(WAIT).locator('[data-testid=project-tile-pin]')
   check((await pinBtn.getAttribute('aria-pressed')) === 'false', 'PR the pin toggle is aria-pressed=false while unpinned')
@@ -591,7 +601,7 @@ try {
   // Keyboard-only path: Tab from the Customise button to Reset, then the first section's controls.
   await customise.focus()
   const tabPath = []
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 28; i++) {
     await page.keyboard.press('Tab')
     const a = await activeInfo()
     tabPath.push(`${a.testid}${a.section ? `@${a.section}` : ''}`)
@@ -604,24 +614,24 @@ try {
   await page.keyboard.press('Enter')
   await sleep(300)
   check((await liveHas('Your week is already first.')) && (await activeInfo()).testid === 'dash-section-up', 'CU at the top, Move up says "is already first." and keeps focus', `${await live()} ${JSON.stringify(await activeInfo())}`)
-  await ctl('todos', 'dash-section-down').focus()
+  await ctl('projects', 'dash-section-down').focus()
   await page.keyboard.press('Enter')
   await sleep(300)
-  check((await ctl('todos', 'dash-section-down').getAttribute('aria-disabled')) === 'true' && (await liveHas('To-dos is already last.')), 'CU at the bottom, Move down says "is already last."', await live())
+  check((await ctl('projects', 'dash-section-down').getAttribute('aria-disabled')) === 'true' && (await liveHas('Projects is already last.')), 'CU at the bottom, Move down says "is already last."', await live())
   // Move down: focus stays on the pressed button.
   await ctl('week', 'dash-section-down').focus()
   await page.keyboard.press('Enter')
   await sleep(400)
   let ai = await activeInfo()
-  check((await slotOrder()).join() === 'pickup,week,upnext,projects,engagements,commits,todos', 'CU Move down moves the section one place', (await slotOrder()).join())
+  check((await slotOrder()).join() === 'commits,week,pickup,todos,upnext,projects', 'CU Move down moves the section one place', (await slotOrder()).join())
   check(ai.testid === 'dash-section-down' && ai.section === 'week', 'CU after Move down focus stays on the pressed button', JSON.stringify(ai))
-  check((await liveHas('Your week moved down. Position 2 of 7.')), 'CU Move down announces "moved down. Position 2 of 7."', await live())
+  check((await liveHas('Your week moved down. Position 2 of 6.')), 'CU Move down announces "moved down. Position 2 of 6."', await live())
   await ctl('week', 'dash-section-up').focus()
   await page.keyboard.press('Enter')
   await sleep(400)
   ai = await activeInfo()
   check((await slotOrder()).join() === DEFAULT_ORDER.join() && ai.testid === 'dash-section-up' && ai.section === 'week', 'CU Move up restores the order and keeps focus on the pressed button', `${(await slotOrder()).join()} ${JSON.stringify(ai)}`)
-  check((await liveHas('moved up. Position 1 of 7.')), 'CU Move up announces "moved up. Position 1 of 7."', await live())
+  check((await liveHas('moved up. Position 1 of 6.')), 'CU Move up announces "moved up. Position 1 of 6."', await live())
   check((await page.locator('[data-testid=dash-section][data-section=week].motion-ring').count()) <= 1, 'a moved section carries at most one ring')
   // Hide and Show move focus to each other.
   await ctl('upnext', 'dash-section-hide').focus()
@@ -656,7 +666,7 @@ try {
   await page.getByRole('radio', { name: 'Agent time' }).check({ force: true })
   await sleep(300)
   const messy = await layoutOf()
-  check(messy?.order?.join() === 'week,pickup,projects,upnext,engagements,commits,todos' && messy?.hidden?.join() === 'week' && messy?.focus === 'time', 'CU a move, a hide and a focus figure are stored', JSON.stringify(messy))
+  check(messy?.order?.join() === 'week,commits,pickup,todos,projects,upnext' && messy?.hidden?.join() === 'week' && messy?.focus === 'time', 'CU a move, a hide and a focus figure are stored', JSON.stringify(messy))
   await T('dash-customise-reset').click()
   await sleep(300)
   const reset = await layoutOf()
@@ -674,7 +684,7 @@ try {
   await gotoProjects(page)
   await T('dash-customise').click()
   await T('dash-customise-bar').waitFor({ timeout: t(5000) })
-  check((await slotOrder()).join() === 'week,pickup,projects,upnext,engagements,commits,todos' && (await page.locator('[data-testid=dash-section][data-section=upnext]').getAttribute('data-state')) === 'hidden', 'CU a reload keeps the order and the hidden section', (await slotOrder()).join())
+  check((await slotOrder()).join() === 'week,commits,pickup,todos,projects,upnext' && (await page.locator('[data-testid=dash-section][data-section=upnext]').getAttribute('data-state')) === 'hidden', 'CU a reload keeps the order and the hidden section', (await slotOrder()).join())
   check(await page.getByRole('radio', { name: 'Decisions' }).isChecked(), 'CU a reload keeps the focus figure (Decisions)')
   await T('dash-customise-reset').click()
   await T('dash-customise').click()
@@ -686,7 +696,7 @@ try {
     const hide = ctl(id, 'dash-section-hide')
     if ((await hide.count()) > 0) await hide.click()
   }
-  check(!!(await until(async () => ((await layoutOf())?.hidden ?? []).length === DEFAULT_ORDER.length, 5000, 50)), 'CU all seven sections can be hidden', JSON.stringify((await layoutOf())?.hidden))
+  check(!!(await until(async () => ((await layoutOf())?.hidden ?? []).length === DEFAULT_ORDER.length, 5000, 50)), 'CU all six sections can be hidden', JSON.stringify((await layoutOf())?.hidden))
   await T('dash-customise').click()
   check(!!(await until(async () => (await T('dash-customise-bar').count()) === 0 && (await visible('[data-testid=dash-all-hidden]')), 5000, 50)), 'A21 with all six hidden and customise closed "All sections are hidden." shows')
   check(/^All sections are hidden\./.test(await text('dash-all-hidden')) && (await visible('[data-testid=dash-all-hidden-show]')), 'A21 the line has a Show sections button', await text('dash-all-hidden'))
@@ -740,98 +750,63 @@ try {
   // about 20 s) and the pace goes back once its agents are on the page.
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 2000 }))
   await startRun('Deep tree [mock:deep-tree]')
-  // While the tree runs: working agent rows and breathing marks (A25: none of it animates under reduced motion).
+  // While the tree runs: its row in Working now (one row per run; the per-agent strip is the row's tooltip, Main.md).
   await gotoProjects(page)
-  const workingEarly = await until(async () => (await page.locator('[data-testid=dash-now] [data-testid=dash-agent-row][data-state=working]').count()) >= 1, 15_000, 150)
+  const workingEarly = await until(async () => (await page.locator('[data-testid=dash-now] [data-testid=dash-running-row][data-group=working]').count()) >= 1, 15_000, 150)
   check(
     !!workingEarly,
-    'RN Right now lists at least one working agent row while the deep tree runs',
+    'RN Working now lists the deep tree run as working while it runs',
     workingEarly
       ? ''
       : JSON.stringify(
           await page.evaluate(() => ({
-            rows: [...document.querySelectorAll('[data-testid=dash-now] [data-testid^=dash-agent]')].map((r) => `${r.getAttribute('data-testid')}:${r.getAttribute('data-state') ?? r.getAttribute('data-count')}`),
             runs: [...document.querySelectorAll('[data-testid=dash-now] [data-testid=dash-running-row]')].map((r) => `${r.getAttribute('data-status')}/${r.getAttribute('data-group')}`),
-            pulse: [...document.querySelectorAll('[data-testid=dash-pulse-node]')].map((n) => n.getAttribute('data-state')),
             text: (document.querySelector('[data-testid=dash-now]')?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 300)
           }))
         )
   )
   // The run has started (its agents are on the page), so the adapter has read the script: back to the usual pace.
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 400 }))
-  // Team pulse: the live org chart in miniature (a picture with a caption; nothing in it takes focus).
-  const pulseUp = await until(async () => (await T('dash-pulse-node').count()) >= 2, 15_000, 150)
-  const pulse = await page.evaluate(() => {
-    const p = document.querySelector('[data-testid=dash-pulse]')
-    const nodes = [...document.querySelectorAll('[data-testid=dash-pulse-node]')]
-    return {
-      drawn: !!p,
-      aria: p?.querySelector('svg')?.getAttribute('aria-hidden') ?? '',
-      focusable: p ? p.querySelectorAll('a, button, [tabindex]:not([tabindex="-1"])').length : -1,
-      caption: p?.querySelector('[data-testid=dash-pulse-caption]')?.textContent?.trim() ?? '',
-      nodes: nodes.map((n) => ({ state: n.getAttribute('data-state'), agent: n.getAttribute('data-agent'), depth: n.getAttribute('data-depth') })),
-      motion: p?.hasAttribute('data-motion') ?? false
-    }
-  })
-  check(!!pulseUp && pulse.drawn && pulse.nodes.length >= 2 && pulse.nodes.every((n) => n.state && n.agent && n.depth !== null), 'BR Team pulse draws a node per agent with state, agent and depth for a live mock run', JSON.stringify(pulse).slice(0, 300))
-  check(pulse.aria === 'true' && pulse.focusable === 0 && /\d/.test(pulse.caption), 'BR Team pulse is decorative (aria-hidden picture, nothing focusable) with a caption that counts agents', JSON.stringify({ a: pulse.aria, f: pulse.focusable, c: pulse.caption }))
-  check(pulse.nodes.some((n) => n.state === 'working'), 'BR the pulse shows a working node while agents work', JSON.stringify(pulse.nodes.map((n) => n.state)))
-  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'false' && (await page.locator('.dash-page[data-motion-paused]').count()) === 0, 'BR Pause motion starts unpressed and the page is not marked paused')
+  const rowFacts = await page.locator('[data-testid=dash-now] [data-testid=dash-running-row]').first().evaluate((r) => ({
+    tag: r.tagName,
+    title: r.querySelector('.ui-row-title')?.textContent ?? '',
+    meta: r.querySelector('.ui-row-meta')?.textContent ?? '',
+    tip: r.getAttribute('title') ?? '',
+    name: r.getAttribute('aria-label') ?? '',
+    elapsed: r.querySelector('.hp-mono')?.textContent ?? ''
+  }))
+  check(rowFacts.tag === 'BUTTON' && rowFacts.title.length > 0 && rowFacts.meta.includes(' · ') && /\d/.test(rowFacts.elapsed) && rowFacts.name.length > rowFacts.title.length, 'RN a Working now row is one button: title, project and activity, elapsed time, a full accessible name', JSON.stringify(rowFacts))
+  // Pause motion lives in the Customise bar now (OPEN-QUESTIONS 50).
+  await T('dash-customise').click()
+  await T('dash-customise-bar').waitFor({ timeout: t(5000) })
+  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'false' && (await page.locator('.hp-page[data-motion-paused]').count()) === 0, 'BR Pause motion (in Customise) starts unpressed and the page is not marked paused')
   const loops = () =>
     page.evaluate(() => ({
-      breathing: document.querySelectorAll('.dash-pulse-halo[data-breathe]').length,
-      signals: document.querySelectorAll('[data-testid=dash-pulse-signal]').length,
       infinite: document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getComputedTiming?.().iterations === Infinity && !!a.effect?.target?.closest?.('[data-testid=dashboard]')).length
     }))
   const loopsNormal = await loops()
-  check(loopsNormal.breathing + loopsNormal.infinite > 0, 'MO (control) with motion on, breathing loops run while agents work', JSON.stringify(loopsNormal))
-  // One page-wide breathing budget of 12 (Right now's marks first, the pulse with the rest) and a signal made of transform keyframes only.
-  const pageBreathing = await page.evaluate(() => document.querySelectorAll('[data-testid=dashboard] [data-breathe]').length)
-  check(pageBreathing <= 12, 'MO at most 12 elements breathe on the whole Dashboard (Right now first, Team pulse with the rest)', String(pageBreathing))
-  const tripCss = await page.evaluate(() => {
-    for (const sheet of [...document.styleSheets]) {
-      try {
-        for (const rule of [...sheet.cssRules]) if (rule.type === CSSRule.KEYFRAMES_RULE && rule.name === 'dash-pulse-trip') return rule.cssText
-      } catch {
-        // cross-origin sheet: not ours
-      }
-    }
-    return ''
-  })
-  check(tripCss !== '' && /transform/.test(tripCss) && /opacity/.test(tripCss) && !/offset/.test(tripCss), 'MO the Team pulse signal animates transform and opacity only (no offset-distance)', tripCss.slice(0, 120))
+  log(`MO (control) looping animations with motion on: ${JSON.stringify(loopsNormal)}`)
   await T('dash-pause-motion').click()
   await sleep(300)
   const loopsPaused = await loops()
-  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'true' && (await page.locator('.dash-page[data-motion-paused]').count()) === 1 && clean(await text('dash-pause-motion')) === 'Pause motion', 'BR Pause motion pressed: aria-pressed true, the name stays "Pause motion" and the page carries data-motion-paused')
-  check(loopsPaused.breathing === 0 && loopsPaused.signals === 0 && loopsPaused.infinite === 0, 'MO Pause motion stops the breathing marks, the pulse halos and signals (no looping animation runs)', JSON.stringify(loopsPaused))
-  check((await T('dash-pulse-node').count()) >= 2 && /\d/.test(await text('dash-pulse-caption')), 'MO paused: the pulse keeps its static nodes and caption')
+  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'true' && (await page.locator('.hp-page[data-motion-paused]').count()) === 1 && clean(await text('dash-pause-motion')) === 'Pause motion', 'BR Pause motion pressed: aria-pressed true, the name stays "Pause motion" and the page carries data-motion-paused')
+  check(loopsPaused.infinite === 0, 'MO Pause motion stops every looping animation on Home', JSON.stringify(loopsPaused))
   check((await layoutOf())?.motionPaused === true, 'BR Pause motion is saved in the layout', JSON.stringify(await layoutOf()))
   check((await liveHas('Motion paused.')), 'BR Pause motion announces "Motion paused."', await live())
   await T('dash-pause-motion').click()
   await sleep(300)
-  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'false' && (await page.locator('.dash-page[data-motion-paused]').count()) === 0, 'BR Pause motion pressed again resumes the page')
-  // Reduced motion (Appearance): the working mark's ::after has no animation, no loop runs, the pulse is static.
-  const markAnimOf = () =>
-    page.evaluate(() => {
-      const m = document.querySelector('.dash-mark[data-state=working][data-breathe]')
-      return m ? getComputedStyle(m, '::after').animationName : 'no-mark'
-    })
-  const markNormal = await markAnimOf()
+  check((await T('dash-pause-motion').getAttribute('aria-pressed')) === 'false' && (await page.locator('.hp-page[data-motion-paused]').count()) === 0, 'BR Pause motion pressed again resumes the page')
+  await T('dash-customise').click()
+  await until(async () => (await T('dash-customise-bar').count()) === 0, 5000, 50)
+  // Reduced motion (Appearance), then the OS switch: no looping animation runs on Home.
   await setAppearance({ reduceMotion: 'on' })
-  const markAnim = await markAnimOf()
   const loopsReduced = await loops()
-  if (markAnim === 'no-mark') log('SKIP reduced-motion mark check: the working mark was gone before the setting applied')
-  else {
-    check(markAnim === 'none', 'MO with data-reduce-motion=on the working mark has no ::after animation', markAnim)
-    check(markNormal !== 'none', 'MO (control) without reduced motion the working mark does animate', markNormal)
-  }
-  check(loopsReduced.breathing === 0 && loopsReduced.signals === 0 && loopsReduced.infinite === 0, 'MO reduced motion: no pulse halo breathes, no signal travels, no infinite animation runs', JSON.stringify(loopsReduced))
+  check(loopsReduced.infinite === 0, 'MO reduced motion: no infinite animation runs on Home', JSON.stringify(loopsReduced))
   await setAppearance({ reduceMotion: 'system' })
-  // The OS switch (prefers-reduced-motion) does the same without touching Appearance.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await sleep(500)
   const loopsOs = await loops()
-  check(loopsOs.breathing === 0 && loopsOs.signals === 0 && loopsOs.infinite === 0, 'MO prefers-reduced-motion: no pulse halo breathes, no signal travels, no infinite animation runs', JSON.stringify(loopsOs))
+  check(loopsOs.infinite === 0, 'MO prefers-reduced-motion: no infinite animation runs on Home', JSON.stringify(loopsOs))
   await page.emulateMedia({ reducedMotion: null })
   const schedProject = await createProject(page, { path: repoS, name: SCHED })
   check(!!schedProject, 'fourth project created for the schedule proposal')
@@ -879,9 +854,9 @@ try {
   const rows = await T('dash-needs-row').count()
   const bell = await bellCount()
   const moreN = Number(/(\d+)/.exec(await text('dash-needs-more').catch(() => ''))?.[1] ?? 0)
-  const countN = Number(/^(\d+) decision/.exec(await text('dash-needs-count'))?.[1] ?? -1)
+  const countN = Number(/^(\d+)$/.exec(await text('dash-needs-count'))?.[1] ?? -1)
   check(rows >= 2 && rows + moreN === bell, 'NY dash-needs-row count (plus Show N more) equals the sidebar bell count', `${rows} + ${moreN} vs ${bell}`)
-  check(countN === bell, 'NY the Needs you count span says the bell count in decisions', `${await text('dash-needs-count')} vs ${bell}`)
+  check(countN === bell, 'NY the Needs you count is the bell count', `${await text('dash-needs-count')} vs ${bell}`)
   check(new RegExp(`(^| )${bell} decisions? needs? you\\.`).test(await briefText()), 'NY the Briefing status sentence says the same decision count', await briefText())
   const kinds = await needsKinds()
   check(kinds.includes('permission') && kinds.length >= 2 && new Set(kinds).size >= 2, 'A10 two kinds of decision wait (permission and the schedule proposal)', kinds.join())
@@ -889,14 +864,13 @@ try {
   const keysBefore = await needsKeys()
   await sleep(2500)
   check((await needsKeys()).join('|') === keysBefore.join('|'), 'A10 a row does not move while other events arrive', `${keysBefore.join('|')} -> ${(await needsKeys()).join('|')}`)
-  check((await visible('[data-testid=dash-open-inbox]')) && (await T('dash-open-inbox').innerText()).trim() === 'Open inbox' && (await T('home-empty-needs').count()) === 0, 'HM with decisions waiting the column offers Open inbox and no quiet state')
-  check((await visible('[data-testid=home-legend]')) && /Working.*Waiting on you.*Finished.*Queued/.test(clean(await T('home-legend').innerText())), 'HM Working now shows its legend (Working, Waiting on you, Finished, Queued)')
-  check(/^\d+ runs? · \d+ agents?/.test(await text('dash-now-counts')), 'HM Working now says "N runs · M agents"', await text('dash-now-counts'))
+  check((await visible('[data-testid=dash-open-inbox]')) && (await T('dash-open-inbox').innerText()).trim() === 'Open all', 'HM with decisions waiting Needs you offers Open all')
+  check(/^\d+$/.test(await text('dash-now-totals')) && Number(await text('dash-now-totals')) >= 1, 'HM Working now counts its runs', await text('dash-now-totals'))
   check((await T('home-empty-now').count()) === 0, 'HM with a run open Working now shows no quiet state')
-  check((await text('dash-needs-you')).startsWith('Waiting on you'), 'NY the region is called "Waiting on you"', (await text('dash-needs-you')).slice(0, 40))
-  check((await page.locator('[data-testid=dash-needs-you]').evaluate((el) => !el.closest('[data-testid=dash-section]'))) && (await page.locator('[data-testid=dash-section][data-section=now]').count()) === 1, 'NY Needs you is a fixed region outside the arrangeable slots; Right now is the one fixed slot')
-  const regions = await headingFacts()
-  check(['dash-needs-you', 'dash-now', 'dash-week', 'dash-todos'].every((id) => regions.present.includes(id)), 'EM with data Needs you, Right now, Your week and To-dos render', JSON.stringify(regions.present))
+  check((await text('dash-needs-you')).startsWith('Needs you'), 'NY the card is called "Needs you"', (await text('dash-needs-you')).slice(0, 40))
+  check((await page.locator('[data-testid=dash-needs-you]').evaluate((el) => !el.closest('[data-testid=dash-section]'))) && (await page.locator('[data-testid=dash-now]').evaluate((el) => !el.closest('[data-testid=dash-section]'))), 'NY Needs you and Working now are fixed regions outside the arrangeable slots')
+  const present = await page.evaluate(() => ['dash-needs-you', 'dash-now', 'dash-stat', 'dash-todos'].filter((id) => !!document.querySelector(`[data-testid="${id}"]`)))
+  check(present.length === 4, 'EM with data Needs you, Working now, Your week and To-dos render', JSON.stringify(present))
   // Pick up lists ended and paused runs only (the stopped Chat run may be there); a run that is still live is Right now's.
   const liveProjects = [waitId, busy?.id, schedProject?.id]
   const pickProjects = await T('dash-resume-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-project')))
@@ -908,9 +882,9 @@ try {
   check((await text('dash-now')).startsWith('Working now'), 'RN the band is called "Working now"', (await text('dash-now')).slice(0, 30))
   const runIds = await T('dash-running-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-run')))
   check(new Set(runIds).size === runIds.length, 'each run appears once in the band', JSON.stringify(runIds))
-  const waitGroup = page.locator('[data-testid=dash-now] [data-testid=dash-now-project]', { has: page.locator('h3', { hasText: WAIT }) })
-  const needsMarked = await waitGroup.locator('[data-testid=dash-running-row][data-needs]').first().waitFor({ timeout: t(5000) }).then(() => true, () => false)
-  check(needsMarked && (await waitGroup.locator('[data-testid=dash-running-row]').count()) === 1, 'A11 the waiting run is one band row marked data-needs')
+  const waitGroup = page.locator(`[data-testid=dash-now] [data-testid=dash-running-row][data-project="${waitId}"]`)
+  const needsMarked = await page.locator(`[data-testid=dash-now] [data-testid=dash-running-row][data-project="${waitId}"][data-needs]`).first().waitFor({ timeout: t(5000) }).then(() => true, () => false)
+  check(needsMarked && (await waitGroup.count()) === 1, 'A11 the waiting run is one Working now row marked data-needs')
   const waitBand = clean(await waitGroup.innerText().catch(() => ''))
   check(/Waiting on you/.test(waitBand) && !/\bcd /.test(waitBand), 'A11 the band run says "Waiting on you" and carries no raw command', waitBand)
   const bandText = await text('dash-now')
@@ -922,13 +896,11 @@ try {
   // Pinned first, then by last activity (newest run start first); a decision never reshuffles the tiles.
   check(tiles.join('|') === [PINNED, SCHED, BUSY, WAIT].join('|'), 'PR the pinned tile is first, then the projects by newest run (a decision never reorders them)', JSON.stringify(tiles))
   const tileText = clean(await tileOf(WAIT).innerText())
-  check(/\b1 decision waiting\b/.test(tileText), 'A11 the waiting tile says only its count word ("1 decision waiting")', tileText)
-  const team = await tileOf(BUSY).evaluate((li) => {
-    const row = li.querySelector('[data-testid=tile-team]')
-    return { count: Number(row?.getAttribute('data-count') ?? -1), marks: row ? row.querySelectorAll('.tile-team-root, .tile-team-mark').length : -1, more: li.querySelectorAll('[data-testid=tile-team-more]').length, hidden: row?.getAttribute('aria-hidden') ?? '', name: li.querySelector('[data-testid=project-tile-main]')?.getAttribute('aria-label') ?? '' }
-  })
-  check(team.count === 4 && team.marks === 4 && team.more === 0, 'the deep-tree project tile draws one team mark per role (4) and no "+N"', JSON.stringify(team))
-  check(team.hidden === 'true' && /team of 4: [^,]+, [^,]+, [^,]+ and 1 more/.test(team.name), 'the team row is decorative and the Open name says "team of 4: ..."', team.name)
+  const waitName = (await tileOf(WAIT).locator('[data-testid=project-tile-main]').getAttribute('aria-label')) ?? ''
+  check(/Needs you/.test(tileText) && /\b1 decision waiting\b/.test(waitName), 'A11 the waiting tile says "Needs you" and its Open name the count ("1 decision waiting")', `${tileText} / ${waitName}`)
+  const team = await tileOf(BUSY).evaluate((li) => ({ kind: li.querySelector('[data-testid=tile-kind]')?.textContent ?? '', name: li.querySelector('[data-testid=project-tile-main]')?.getAttribute('aria-label') ?? '' }))
+  check(/· 4 roles$/.test(team.kind.trim()), 'the deep-tree project tile says "4 roles" in its kind line', team.kind)
+  check(/team of 4: [^,]+, [^,]+, [^,]+ and 1 more/.test(team.name), 'the Open name says "team of 4: ..."', team.name)
   const folder = tileOf(WAIT).locator('[data-testid=tile-folder]')
   check((await folder.count()) === 1 && ((await folder.getAttribute('title')) ?? '').length > clean(await folder.innerText()).length, 'the tile folder is a name with the full path as its title')
   await page.mouse.move(1, 1)
@@ -941,7 +913,7 @@ try {
     return { wait: bg(w), busy: bg(b) }
   }, [WAIT, BUSY])
   check(bgs.wait?.state === 'decisions' && bgs.wait.bg === bgs.busy?.bg && bgs.wait.img === 'none', 'a [data-state=decisions] tile has no amber background (one tinted block)', JSON.stringify(bgs))
-  check((await tileOf(WAIT).locator(':scope > .project-tile-more [data-testid=project-tile-more]').count()) === 1, 'More sits in a direct child of the tile li')
+  check((await tileOf(WAIT).locator(':scope > .hp-tile-tools [data-testid=project-tile-more]').count()) === 1, 'More sits in the tile\'s corner tools, a direct child of the tile li')
   // Waiting rows: permission rows offer Allow once and Deny, never a wider scope.
   const permRow = page.locator('[data-testid=dash-needs-row][data-kind=permission]').first()
   check((await permRow.getAttribute('data-inline')) === 'allow', 'a short permission row offers inline Allow', String(await permRow.getAttribute('data-inline')))
@@ -968,9 +940,9 @@ try {
   await checkBrief('with decisions waiting')
   const brief1 = await briefText()
   check(/(^| )2 decisions need you\./.test(brief1) && (brief1.match(/\./g) ?? []).length <= 3, 'BR the visible status sentence says the decisions and stays short', brief1)
-  const workingNow = await page.locator('[data-testid=dash-agent-row][data-state=working]').count()
+  const workingNow = await page.locator('[data-testid=dash-running-row][data-group=working]').count()
   check(workingNow > 0 ? /agents? (is|are) working in \d+ runs?\./.test(brief1) : !/working in/.test(brief1), 'BR the status sentence says what is working, and only when something is', `${workingNow} working: ${brief1}`)
-  const statusAttn = await page.locator('[data-testid=dash-greeting-brief] .dash-brief-attn').innerText().catch(() => '')
+  const statusAttn = await page.locator('[data-testid=dash-greeting-brief] .hp-attn').innerText().catch(() => '')
   check(/decisions? need you/.test(statusAttn), 'BR the decision sentence is the one emphasised part of the status', statusAttn)
 
   // ---------------------------------------------------------------- A14 Today
@@ -983,9 +955,9 @@ try {
   const todayTodos = clean(await T('dash-today-todos').evaluate((el) => el.textContent ?? ''))
   check(/Draft the project brief/.test(todayTodos) && todayTodos.includes(PINNED), 'WK a to-do row names its list (for screen readers; the badge says it)', todayTodos.slice(0, 200))
   if (chatTodo) check(/Added by an assistant/.test(todayTodos), 'WK an assistant-added to-do says "Added by an assistant"', todayTodos.slice(0, 300))
-  const longRow = page.locator('[data-testid=dash-today-todo]', { has: page.locator('.dash-row-name', { hasText: 'Prepare the quarterly planning' }) })
+  const longRow = page.locator('[data-testid=dash-today-todo]', { has: page.locator('.ui-row-title', { hasText: 'Prepare the quarterly planning' }) })
   const longFacts = await longRow.evaluate((li) => {
-    const name = li.querySelector('.dash-row-name')
+    const name = li.querySelector('.ui-row-title')
     const btn = li.querySelector('[data-testid=dash-today-start]')
     return { clipped: name.scrollWidth > name.clientWidth, title: name.getAttribute('title') === name.textContent, btnInside: btn.getBoundingClientRect().right <= li.getBoundingClientRect().right + 1 }
   })
@@ -999,7 +971,7 @@ try {
     const sText = clean((await sBtn.getAttribute('aria-label').catch(() => '')) ?? '')
     const timeWords = clean(await page.evaluate((t) => { const [h, m] = t.split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) }, later.time))
     check((await sRow.count()) === 1 && sText.includes(timeWords) && sText.includes('E2E dash check') && sText.includes(PINNED) && /Team run\. In \d+ min\. Open schedule$/.test(sText), 'WK Up next shows the firing with its time, project, kind and how far away it is', `${sText} (wanted ${timeWords})`)
-    check((await sRow.locator('.badge, [class*=badge]').count()) >= 1 && (await T('dash-upnext-pause').count()) === 1 && (await T('dash-upnext-schedules').count()) === 1, 'WK Up next offers the away badge, Pause all and Schedules')
+    check(/\d\d:\d\d/.test(clean(await sRow.locator('.hp-mono').innerText())) && (await T('dash-upnext-pause').count()) === 1, 'WK Up next shows the firing time in mono and offers Pause all')
     // Pause all (the Schedules page's own setting): rows give way to one line with the way back.
     await T('dash-upnext-pause').click()
     check(!!(await until(async () => (await T('dash-upnext-paused').count()) === 1, 5000)) && (await T('dash-upnext-row').count()) === 0 && (await T('dash-upnext-pause').count()) === 0, 'WK Pause all swaps the rows for the paused line', await text('dash-upnext'))
@@ -1033,15 +1005,20 @@ try {
   // ---------------------------------------------------------------- A17 / A18 Your week
   const week = T('dash-week')
   await week.waitFor({ timeout: t(10_000) })
-  check((await week.locator('h2').innerText()).trim() === 'Your week', 'WK the section is called "Your week"')
+  check((await week.locator('h2').first().innerText()).trim() === 'Your week', 'WK the section is called "Your week"')
   // The stat cards: Spend leads by default, each card is one native button, none of them reads $0.00 or a bare zero cost.
   const cardFacts = await T('dash-stat').evaluateAll((els) =>
-    els.map((li) => ({ stat: li.getAttribute('data-stat'), focus: li.hasAttribute('data-focus'), buttons: li.querySelectorAll('button, a, [role=button]').length, tag: li.querySelector('button')?.tagName ?? '', name: li.querySelector('button')?.getAttribute('aria-label') ?? '', described: (document.getElementById(li.querySelector('button')?.getAttribute('aria-describedby') ?? '')?.textContent ?? '').trim(), value: li.querySelector('[data-testid=dash-stat-value]')?.textContent?.trim() ?? '', move: li.querySelector('[data-testid=dash-stat-move]')?.textContent?.trim() ?? '' }))
+    els.map((li) => {
+      // The kit's StatTile: a counted figure is drawn aria-hidden with its final text in sr-only beside it.
+      const v = li.querySelector('.chart-stat-value')
+      const shown = v?.querySelector('[aria-hidden=true]') ?? v
+      return { stat: li.getAttribute('data-stat'), focus: li.hasAttribute('data-focus'), buttons: li.querySelectorAll('button, a, [role=button]').length, tag: li.querySelector('button')?.tagName ?? '', name: li.querySelector('button')?.getAttribute('aria-label') ?? '', described: (document.getElementById(li.querySelector('button')?.getAttribute('aria-describedby') ?? '')?.textContent ?? '').trim(), value: shown?.textContent?.trim() ?? '', move: li.querySelector('.chart-delta')?.textContent?.trim() ?? '' }
+    })
   )
   check(cardFacts.length >= 3 && cardFacts[0].stat === 'spend' && cardFacts[0].focus && cardFacts.filter((c) => c.focus).length === 1, 'WK the focus figure (Spend by default) leads Your week and is the one marked card', JSON.stringify(cardFacts.map((c) => [c.stat, c.focus])))
   check(cardFacts.every((c) => c.buttons === 1 && c.tag === 'BUTTON' && !/Opens Usage/.test(c.name) && c.name.startsWith(c.stat === 'time' ? 'Agent time' : c.stat[0].toUpperCase() + c.stat.slice(1))), 'WK each stat card is one native button named with its figure and movement only (no instruction in the name)', JSON.stringify(cardFacts.map((c) => c.name)))
   check(cardFacts.every((c) => /^Opens Usage for the same 7 days\./.test(c.described)), 'WK the instruction "Opens Usage for the same 7 days" is each card\'s description (aria-describedby), not its name', JSON.stringify(cardFacts.map((c) => c.described)))
-  check(cardFacts.every((c) => c.value.length > 0 && c.move.length > 0) && !/\$0\.00/.test(cardFacts.map((c) => c.value).join(' ')), 'WK every card has a figure and a movement line and never reads $0.00', JSON.stringify(cardFacts.map((c) => [c.value, c.move])))
+  check(cardFacts.every((c) => c.value.length > 0 && (c.move.length > 0 || !/\d/.test(c.value))) &&!/\$0\.00/.test(cardFacts.map((c) => c.value).join(' ')), 'WK every card has a figure and a movement line and never reads $0.00', JSON.stringify(cardFacts.map((c) => [c.value, c.move])))
   const runsCard = cardFacts.find((c) => c.stat === 'runs')
   const timeCard = cardFacts.find((c) => c.stat === 'time')
   check(Number(runsCard?.value) >= 3, 'WK the Runs card counts the runs of the week', JSON.stringify(runsCard))
@@ -1073,57 +1050,52 @@ try {
   await page.keyboard.press('Enter')
   await T('usage-period').waitFor({ timeout: t(15_000) })
   check((await usageFacts()).period === '7 days', 'WK Enter on a stat card opens Usage')
-  // The activity map: 14 local days across, six blocks down, a text alternative, today's column marked.
+  // The activity grid (kit ActivityGrid): 14 local days across, six blocks down, a text alternative, today's column marked.
   await gotoProjects(page)
   await T('dash-heat').waitFor({ timeout: t(10_000) })
   const heat = await page.evaluate(() => {
-    const cols = [...document.querySelectorAll('[data-testid=dash-heat-col]')]
-    const cells = [...document.querySelectorAll('[data-testid=dash-heat-cell]')]
+    const root = document.querySelector('[data-testid=dash-heat]')
+    const grid = root?.matches('[role=grid]') ? root : root?.querySelector('[role=grid]')
+    const cells = [...(root?.querySelectorAll('[role=gridcell]') ?? [])]
+    const dates = [...new Set(cells.map((c) => c.getAttribute('data-date')))].sort()
     const total = cells.reduce((a, c) => a + Number(c.getAttribute('data-runs') || 0), 0)
     const d = new Date()
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    const heatEl = document.querySelector('[data-testid=dash-heat]')
     return {
-      cols: cols.length,
+      cols: dates.length,
       cells: cells.length,
       total,
-      todayCols: cols.filter((c) => c.hasAttribute('data-today')).length,
-      lastIsToday: cols[cols.length - 1]?.hasAttribute('data-today') ?? false,
-      lastKey: cols[cols.length - 1]?.getAttribute('data-date') ?? '',
+      todayCols: new Set(cells.filter((c) => c.classList.contains('is-now')).map((c) => c.getAttribute('data-date'))).size,
+      lastKey: dates[dates.length - 1] ?? '',
       key,
       states: [...new Set(cells.map((c) => c.getAttribute('data-state')))].sort().join(),
-      role: heatEl?.getAttribute('role') ?? '',
-      alt: heatEl?.getAttribute('aria-label') ?? '',
+      role: grid?.getAttribute('role') ?? '',
+      alt: grid?.getAttribute('aria-label') ?? '',
       totalText: document.querySelector('[data-testid=dash-activity-total]')?.textContent?.trim() ?? '',
       todayText: document.querySelector('[data-testid=dash-activity-today]')?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
     }
   })
-  check(heat.cols === 14 && heat.cells === 84 && heat.todayCols === 1 && heat.lastIsToday && heat.lastKey === heat.key, 'WK the activity map has 14 day columns of 6 blocks and today is the last, marked column', JSON.stringify(heat))
-  check(heat.role === 'img' && /^Runs started per four-hour block over the last 14 days\. \d+ runs? in all\. Busiest: /.test(heat.alt), 'WK the activity map is one image with a text alternative naming the busiest blocks', heat.alt)
-  check(heat.total >= 3 && heat.totalText === `${heat.total} runs · 14 days` && heat.states.includes('some') && /^Today · \d+ runs? started today\./.test(heat.todayText), 'WK the map total, cell counts and the "Today" footer agree', JSON.stringify(heat))
-  check(Number(runsCard?.value) === heat.total, 'WK on a one-day history the Runs card equals the map total', `${runsCard?.value} vs ${heat.total}`)
-  await T('dash-week-usage').click()
-  await T('usage-period').waitFor({ timeout: t(15_000) })
-  await until(async () => (await usageFacts()).period === '30 days', 8000, 100)
-  check((await usageFacts()).period === '30 days', 'WK the map link opens Usage on 30 days', JSON.stringify(await usageFacts()))
-  await gotoProjects(page)
+  check(heat.cols === 14 && heat.cells === 84 && heat.todayCols === 1 && heat.lastKey === heat.key, 'WK the activity grid has 14 days of 6 blocks and today is the last, marked column', JSON.stringify(heat))
+  check(heat.role === 'grid' && /^Runs started per four-hour block over the last 14 days\. \d+ runs? in all\. Busiest: /.test(heat.alt), 'WK the activity grid is named by a text alternative naming the busiest blocks (each cell has its own sentence)', heat.alt)
+  check(heat.total >= 3 && heat.totalText === `${heat.total} runs · 14 days` && heat.states.includes('some') && /^Today · \d+ runs? started today\./.test(heat.todayText), 'WK the grid total, cell counts and the "Today" line agree', JSON.stringify(heat))
+  check(Number(runsCard?.value) === heat.total, 'WK on a one-day history the Runs card equals the grid total', `${runsCard?.value} vs ${heat.total}`)
+  check((await T('dash-week-usage').count()) === 0, 'WK the stat tiles are the one route to Usage (no second link on the activity card)')
   await shot('week-1600x1000')
 
-  // ---------------------------------------------------------------- A22 pairs outside customise mode
+  // ---------------------------------------------------------------- A22 spans outside customise mode
   const slots = await page.locator('[data-testid=dash-section]').evaluateAll((els) =>
-    els.map((e) => ({ id: e.getAttribute('data-section'), span: e.getAttribute('data-span'), lead: e.hasAttribute('data-lead'), x: Math.round(e.getBoundingClientRect().left), y: Math.round(e.getBoundingClientRect().top), w: Math.round(e.getBoundingClientRect().width), state: e.getAttribute('data-state') }))
+    els.map((e) => ({ id: e.getAttribute('data-section'), span: e.getAttribute('data-span'), x: Math.round(e.getBoundingClientRect().left), y: Math.round(e.getBoundingClientRect().top), w: Math.round(e.getBoundingClientRect().width), state: e.getAttribute('data-state') }))
   )
-  const arrangeable = slots.filter((s) => s.id !== 'now')
-  check(arrangeable.map((s) => s.id).join() === DEFAULT_ORDER.filter((id) => arrangeable.some((s) => s.id === id)).join() && arrangeable.every((s) => s.state === 'shown'), 'EM outside customise only the shown sections are slots, in the saved order', JSON.stringify(arrangeable))
-  // The lead section (Your week, first visible) joins the left column under Needs you; the others pair two to a row or take the row.
-  const byRow = new Map()
-  for (const s of arrangeable.filter((s) => !s.lead)) byRow.set(s.y, [...(byRow.get(s.y) ?? []), s])
-  const rowsOf = [...byRow.values()]
-  const pairedOk = rowsOf.every((r) => (r.length === 1 && r[0].span === 'full') || (r.length === 2 && r.every((s) => s.span === 'half') && r[0].x < r[1].x && Math.abs(r[0].w - r[1].w) <= 2))
-  check(pairedOk, 'SZ outside customise mode two half-width sections sit side by side and the others take the row (1600x1000)', JSON.stringify(arrangeable))
-  log(`note: ${rowsOf.filter((r) => r.length === 2).length} paired row(s) of half-width sections at 1600x1000`)
-  check(slots.find((s) => s.id === 'projects')?.span === 'full', 'SZ Projects is always full width')
-  check(slots.find((s) => s.id === 'week')?.lead === false && slots.find((s) => s.id === 'week')?.span === 'full', 'SZ Your week takes the full row under the two work columns (no lead column any more)')
+  check(slots.map((s) => s.id).join() === DEFAULT_ORDER.filter((id) => slots.some((s) => s.id === id)).join() && slots.every((s) => s.state === 'shown'), 'EM outside customise only the shown cards are slots, in the saved order', JSON.stringify(slots))
+  const lists = slots.filter((s) => ['pickup', 'todos', 'upnext'].includes(s.id))
+  const listSpan = lists.length >= 3 ? '4' : lists.length === 2 ? '6' : '12'
+  check(lists.every((s) => s.span === listSpan) && new Set(lists.map((s) => s.y)).size === 1, 'SZ the list cards share one row (4 + 4 + 4 for three) at 1600x1000', JSON.stringify(lists))
+  check(slots.find((s) => s.id === 'projects')?.span === '12', 'SZ Projects takes the row')
+  const commitsSlot = slots.find((s) => s.id === 'commits')
+  if (commitsSlot) {
+    const act = await T('dash-activity').evaluate((e) => ({ y: Math.round(e.getBoundingClientRect().top), right: Math.round(e.getBoundingClientRect().right) }))
+    check(commitsSlot.span === '6' && commitsSlot.y === act.y && commitsSlot.x > act.right, 'SZ Commits this week sits beside the activity grid (6 + 6)', JSON.stringify({ commitsSlot, act }))
+  } else log('note: no commits this week in the fixture repos, so the Commits card is not drawn')
 
   // ---------------------------------------------------------------- A25 reduced motion
   await setAppearance({ reduceMotion: 'on' })
@@ -1195,26 +1167,16 @@ try {
   check(newRunLanded.h1 === BUSY && newRunLanded.focusOk && newRunLanded.composer, 'New run in the tile menu opens a draft with focus on a real element', JSON.stringify(newRunLanded))
   await gotoProjects(page)
 
-  // ---------------------------------------------------------------- The band: Enter on an agent row opens the agent
-  const doneButton = page.locator('[data-testid=dash-now] [data-testid=dash-agent-done][data-count]')
-  await doneButton.first().waitFor({ timeout: t(60_000) }).then(
-    () => check(true, 'a settled deep tree folds into a dash-agent-done group'),
-    () => check(false, 'a settled deep tree folds into a dash-agent-done group')
-  )
-  const agentRow = page.locator('[data-testid=dash-now] [data-testid=dash-agent-row][data-agent]').first()
-  if (await agentRow.count()) {
-    const agentId = await agentRow.getAttribute('data-agent')
-    await agentRow.focus()
+  // ---------------------------------------------------------------- Working now: Enter on a run row opens that run
+  const nowRow = page.locator('[data-testid=dash-now] [data-testid=dash-running-row]').first()
+  if (await nowRow.count()) {
+    const runId = await nowRow.getAttribute('data-run')
+    await nowRow.focus()
     await page.keyboard.press('Enter')
-    const landedNode = await page
-      .waitForFunction((id) => {
-        const n = document.querySelector(`.react-flow__node[data-id="${id}"]`)
-        return !!n && n.classList.contains('selected') && document.activeElement?.closest?.('.react-flow__node')?.getAttribute('data-id') === id
-      }, agentId, { timeout: t(10_000) })
-      .then(() => true, () => false)
-    check(landedNode, 'Enter on a band agent row opens the Live view with that node selected and focused', agentId)
+    const opened = await until(async () => (await page.evaluate(() => document.querySelector('[data-testid=tab-live]')?.getAttribute('aria-selected'))) === 'true', 10_000, 100)
+    check(!!opened, 'Enter on a Working now row opens that run in Live', String(runId))
     await gotoProjects(page)
-  } else check(false, 'the band lists an agent row to open')
+  } else check(false, 'Working now lists a run row to open')
 
   // Keyboard: Enter on Open lands on the heading.
   await tileOf(BUSY).locator('[data-testid=project-tile-main]').focus()
@@ -1245,9 +1207,8 @@ try {
         const now = document.querySelector('[data-testid=dash-now]')?.getBoundingClientRect()
         const hero = document.querySelector('[data-testid=dashboard-hero]').getBoundingClientRect()
         const sal = document.querySelector('[data-testid=dash-greeting-salutation]')
-        const actions = document.querySelector('[data-testid=dash-quick-actions]')?.getBoundingClientRect()
-        const pulse = document.querySelector('[data-testid=dash-pulse]')?.getBoundingClientRect()
-        const pageW = document.querySelector('.dash-page')?.clientWidth ?? 0
+        const actions = document.querySelector('[data-testid=dashboard-hero] .ui-ctx-actions')?.getBoundingClientRect()
+        const pageW = document.querySelector('.hp-page')?.clientWidth ?? 0
         // An inner scroller: a descendant of the page that scrolls on its own (the Dashboard has one page scroll).
         const inner = [...document.querySelectorAll('[data-testid=dashboard] *')]
           .filter((e) => {
@@ -1262,7 +1223,6 @@ try {
           heroRight: hero.right,
           salInside: sal.getBoundingClientRect().right <= hero.right + 1,
           actionsBottom: actions ? actions.bottom : -1,
-          pulseInside: !pulse || (pulse.right <= hero.right + 1 && pulse.left >= hero.left - 1),
           pageW,
           needsRight: n.right,
           needsLeft: n.left,
@@ -1277,12 +1237,12 @@ try {
       check(o.over <= 1 && o.docOver <= 1, `SZ the dashboard has no horizontal overflow ${tag}`, JSON.stringify({ ...m, ...o }))
       check(o.winTop === 0, `SZ the window does not scroll ${tag}`, JSON.stringify(o))
       check(m.inner.length === 0, `SZ the Dashboard has no inner scrolling column (one page scroll) ${tag}`, m.inner.join(' | '))
-      // An agent row's activity (and every child) stays inside its row, and the row inside Right now (the document-level check misses a clipped card).
+      // A Working now row (and every child) stays inside its card (the document-level check misses a clipped card).
       const rowsFit = await page.evaluate(() => {
         const now = document.querySelector('[data-testid=dash-now]')?.getBoundingClientRect()
         const bad = []
         let n = 0
-        for (const row of document.querySelectorAll('[data-testid=dash-agent-row]')) {
+        for (const row of document.querySelectorAll('[data-testid=dash-now] [data-testid=dash-running-row]')) {
           n += 1
           const r = row.getBoundingClientRect()
           if (now && r.right > now.right + 1) bad.push(`row ${Math.round(r.right)}>${Math.round(now.right)}`)
@@ -1293,13 +1253,12 @@ try {
         }
         return { n, bad }
       })
-      check(rowsFit.bad.length === 0, `SZ every agent row's text stays inside its run card ${tag}`, JSON.stringify(rowsFit))
-      check(m.salInside, `SZ a 40-character name stays inside the greeting ${tag}`, JSON.stringify(m))
-      check(m.pulseInside, `SZ the Team pulse stays inside the Briefing ${tag}`, JSON.stringify(m))
+      check(rowsFit.bad.length === 0, `SZ every Working now row stays inside its card ${tag}`, JSON.stringify(rowsFit))
+      check(m.salInside, `SZ a 40-character name stays inside the context row ${tag}`, JSON.stringify(m))
       await visualPassChecks(tag)
-      // Two work columns from an 880 px page: Working now left, Waiting on you right on the same row; one column below that.
-      const twoCols = m.pageW >= 880
-      check(m.nowLeft > 0 && (twoCols ? m.needsLeft > m.nowLeft && Math.abs(m.needsTop - m.nowTop) <= 2 : m.needsLeft <= m.nowLeft + 1 && m.needsTop > m.nowTop), `SZ the work area is ${twoCols ? 'two columns' : 'one column'} at a ${m.pageW} px page ${tag}`, JSON.stringify(m))
+      // Above a 760 px window the grid has columns: Needs you left, Working now right on the same row; one column below that.
+      const twoCols = m.pageW > 700
+      check(m.nowLeft > 0 && (twoCols ? m.nowLeft > m.needsLeft && Math.abs(m.needsTop - m.nowTop) <= 2 : m.needsLeft <= m.nowLeft + 1 && m.nowTop > m.needsTop), `SZ the work area is ${twoCols ? 'two columns' : 'one column'} at a ${m.pageW} px page ${tag}`, JSON.stringify(m))
       await checkHeadings(tag)
       check(m.heroBottom > 0 && m.actionsBottom > 0 && m.actionsBottom <= m.vh, `SZ the greeting, status and quick actions sit above the fold ${tag}`, JSON.stringify(m))
       if (h === 640) {
@@ -1366,7 +1325,7 @@ try {
   await cRow.first().waitFor({ timeout: t(15_000) })
   const cInfo = await cRow.first().evaluate((row) => ({
     inline: row.getAttribute('data-inline'),
-    lines: (row.querySelector('.dash-needs-code')?.textContent ?? '').split('\n'),
+    lines: (row.querySelector('.hp-needs-code')?.textContent ?? '').split('\n'),
     allow: row.querySelector('[data-testid=dash-needs-allow]')?.getAttribute('aria-label') ?? '',
     deny: row.querySelector('[data-testid=dash-needs-deny]')?.getAttribute('aria-label') ?? ''
   }))
@@ -1374,7 +1333,7 @@ try {
   check(cInfo.lines.length === 2 && /^cd .*agent-x$/.test(cInfo.lines[0]) && cInfo.lines[1] === '&& npm test', 'each step is shown whole on its own line with its operator', JSON.stringify(cInfo.lines))
   check(/^Allow once: .* wants to run cd .*agent-x && npm test/.test(cInfo.allow) && /^Deny: .*agent-x && npm test/.test(cInfo.deny), 'Allow once and Deny name the whole command', JSON.stringify(cInfo))
   // A11 while that command waits, the band and the tile still show no raw command.
-  const bandCompound = clean(await page.locator('[data-testid=dash-now] [data-testid=dash-now-project]', { has: page.locator('h3', { hasText: COMPOUND }) }).innerText().catch(() => ''))
+  const bandCompound = clean(await page.locator(`[data-testid=dash-now] [data-testid=dash-running-row][data-project="${compound.id}"]`).innerText().catch(() => ''))
   check(bandCompound !== '' && /Waiting on you/.test(bandCompound) && !/\bcd /.test(bandCompound), 'A11 the band run of the compound command says "Waiting on you" and not the command', bandCompound)
   check(!/\bcd /.test(clean(await tileOf(COMPOUND).innerText())), 'A11 the compound project tile carries no command')
   // A12 a held Enter on the row's main button (the Needs-you jump) never answers the decision it opens: while the key is
@@ -1425,7 +1384,7 @@ try {
   check((await T('dash-resume').locator('h2').innerText().catch(() => '')).trim() === 'Pick up', 'WK the section is called "Pick up"')
   if (wasPaused && (await pausedRow.waitFor({ timeout: t(10_000) }).then(() => true, () => false))) {
     const pAction = pausedRow.locator('[data-testid=dash-resume-action]')
-    check((await pausedRow.getAttribute('data-status')) === 'Paused' && /Paused/.test(clean(await pausedRow.locator('.dash-pick-state').innerText())), 'WK a paused run row leads with the state word "Paused"', clean(await pausedRow.innerText()))
+    check((await pausedRow.getAttribute('data-status')) === 'Paused' && /Paused/.test(clean(await pausedRow.locator('.hp-pick-word').innerText())), 'WK a paused run row leads with the state word "Paused"', clean(await pausedRow.innerText()))
     const pName = (await pAction.getAttribute('aria-label')) ?? ''
     check((await pAction.getAttribute('data-action')) === 'resume' && clean(await pAction.innerText()) === 'Continue' && /^Continue .*Limit test.* now$/.test(pName), 'WK a paused row offers Continue, named with the run title ("Continue <title> now")', pName)
     await pAction.click()
@@ -1452,9 +1411,9 @@ try {
   // A second window follows a change in the layout (the storage event).
   await T('dash-customise').click()
   const storedLayout = await layoutOf()
-  await page.evaluate(([k, cur]) => window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: JSON.stringify({ ...cur, v: 2, order: ['todos', 'week', 'pickup', 'upnext', 'projects', 'engagements', 'commits'], hidden: [] }) })), [LAYOUT_KEY, storedLayout])
+  await page.evaluate(([k, cur]) => window.dispatchEvent(new StorageEvent('storage', { key: k, newValue: JSON.stringify({ ...cur, v: 2, order: ['todos', 'week', 'commits', 'pickup', 'upnext', 'projects'], hidden: [] }) })), [LAYOUT_KEY, storedLayout])
   await sleep(300)
-  check((await slotOrder()).join() === 'todos,week,pickup,upnext,projects,engagements,commits', 'CU a storage event from another window changes the order here', (await slotOrder()).join())
+  check((await slotOrder()).join() === 'todos,week,commits,pickup,upnext,projects', 'CU a storage event from another window changes the order here', (await slotOrder()).join())
   await T('dash-customise-reset').click()
   await T('dash-customise').click()
 
@@ -1478,10 +1437,11 @@ try {
   const runKeys = resumeFacts.filter((r) => r.run).map((r) => r.run)
   check(new Set(runKeys).size === runKeys.length, 'WK each chain appears once in Pick up', JSON.stringify(runKeys))
   check((await T('dash-resume-row').locator('[data-action=new-run]').count()) === 0 && !resumeFacts.some((r) => r.kind === 'pinned'), 'WK a pinned project with no runs is not a Pick up row after a relaunch either')
-  check((await T('dash-now').count()) === 0 && (await T('dash-now-empty').count()) === 0 && (await T('home-empty-now').count()) === 1, 'RN with nothing running Working now is not rendered (its quiet state is) and there is no dash-now-empty')
+  check((await T('dash-now').count()) === 1 && (await T('dash-now-empty').count()) === 0 && (await T('home-empty-now').count()) === 1, 'RN with nothing running Working now is one muted line (a fixed region) and there is no dash-now-empty')
   // The since line: what ended after the last visit (a relaunch keeps the stored last-seen time, so the cut runs count).
-  const sinceLine = await T('dash-since').first().evaluate((el) => ({ sr: el.querySelector('.sr-only')?.textContent?.trim() ?? '', visible: el.querySelector('.dash-since-visual')?.textContent?.replace(/\s+/g, ' ').trim() ?? '', hiddenVisual: el.querySelector('.dash-since-visual')?.getAttribute('aria-hidden') })).catch(() => null)
-  check(!!sinceLine && /^Since .+: \d+ .+\.$/.test(sinceLine.sr) && sinceLine.hiddenVisual === 'true' && sinceLine.visible.startsWith('Since '), 'BR after a relaunch the since line says what ended since the last visit (screen-reader sentence, decorative visual)', JSON.stringify(sinceLine))
+  // The since line is the context row sentence's last part (Main.md: folded into the sentence), one plain sentence.
+  const sinceLine = await T('dash-since').first().evaluate((el) => ({ sr: (el.textContent ?? '').replace(/\s+/g, ' ').trim() })).catch(() => null)
+  check(!!sinceLine && /^Since .+: \d+ .+\.$/.test(sinceLine.sr), 'BR after a relaunch the status sentence ends with what ended since the last visit', JSON.stringify(sinceLine))
   check(!!sinceLine && /was waiting on you when OrgAI closed|were waiting on you when OrgAI closed/.test(sinceLine.sr), 'BR the since line says a run was waiting on you when OrgAI closed, so "Nothing needs you." never stands alone above it', JSON.stringify(sinceLine))
   check((await page.locator('[data-testid=project-tile]').first().getAttribute('data-name')) === PINNED, 'A20 the pin survives a relaunch (the pinned tile is first)')
   const goneIds = await page.evaluate((ids) => ids.filter((id) => document.querySelector(`[data-testid="${id}"]`)), REMOVED_IDS)
@@ -1491,7 +1451,7 @@ try {
   await checkHeadings('after the relaunch')
   await shot('relaunch')
   // Tiles of ended projects: "Last run <time> ago".
-  const endedStatus = clean(await tileOf(BUSY).locator('.project-tile-status-text').innerText())
+  const endedStatus = clean((await tileOf(BUSY).locator('.hp-tile-status').getAttribute('title')) ?? '')
   check(/^Last run \S/.test(endedStatus), 'an ended project tile reads "Last run <time> ago"', endedStatus)
   // Continue from Pick up opens the run with the cursor in the composer.
   await tileOf(BUSY).locator('[data-testid=project-tile-main]').click()
@@ -1516,12 +1476,6 @@ try {
   await sleep(800)
   const rowLanded = await page.evaluate(() => ({ h1: document.querySelector('main .topbar h1')?.textContent?.trim() ?? '', body: document.activeElement === document.body }))
   check(rowLanded.h1 === WAIT && !rowLanded.body, 'a row click opens the run and focus stays on a real element', JSON.stringify(rowLanded))
-  // The primary quick action continues the pinned project.
-  await gotoProjects(page)
-  await T('dash-continue').click()
-  await sleep(800)
-  const contOpened = await page.evaluate(() => ({ h1: document.querySelector('main .topbar h1')?.textContent?.trim() ?? '', body: document.activeElement === document.body }))
-  check(contOpened.h1 === PINNED && !contOpened.body, 'BR Continue in the Briefing opens the pinned project and focus stays on a real element', JSON.stringify(contOpened))
   await gotoProjects(page)
 
   // ---------------------------------------------------------------- The last decision, answered by keyboard: focus never falls to the body
@@ -1560,15 +1514,15 @@ try {
   // ---------------------------------------------------------------- MO page arrival (motion.md "Page arrival")
   const arrivalFacts = () =>
     page.evaluate(() => ({
-      hero: !!document.querySelector('[data-testid=dashboard-hero].motion-arrive-hero'),
-      bands: document.querySelectorAll('.motion-arrive-band').length,
-      draw: document.querySelectorAll('.motion-draw-col, .motion-draw-line').length,
-      flag: document.querySelector('.dash-page')?.hasAttribute('data-arriving') ?? false
+      hero: false,
+      bands: document.querySelectorAll('[data-testid=dashboard] .motion-arrive-band').length,
+      draw: document.querySelectorAll('[data-testid=dashboard] .chart-plot.is-draw, [data-testid=dashboard] .chart-meter.is-draw').length,
+      flag: document.querySelector('.hp-page')?.hasAttribute('data-arriving') ?? false
     }))
-  // The first navigation (a reload starts the session's arrival memory afresh): the hero rises while arriving, then rests.
+  // The first navigation (a reload starts the session's arrival memory afresh): the cards rise in reading order, then rest.
   await page.reload()
-  const arrived = await page.waitForSelector('[data-testid=dashboard-hero].motion-arrive-hero', { timeout: t(20_000) }).then(() => true, () => false)
-  check(arrived, 'MO on first navigation the Briefing hero carries motion-arrive-hero while the page arrives')
+  const arrived = await page.waitForSelector('[data-testid=dashboard] .motion-arrive-band', { timeout: t(20_000) }).then(() => true, () => false)
+  check(arrived, 'MO on first navigation the cards carry motion-arrive-band while the page arrives')
   await sleep(1800)
   const rested = await arrivalFacts()
   check(!rested.hero && rested.bands === 0 && rested.draw === 0 && !rested.flag, 'MO the arrival classes are gone once the page has rested (about 800 ms)', JSON.stringify(rested))
@@ -1584,10 +1538,10 @@ try {
   await page.reload()
   await page.waitForSelector('[data-testid=dashboard-hero]', { timeout: t(20_000) })
   const pausedArrival = await page.evaluate(() => ({
-    hero: !!document.querySelector('.motion-arrive-hero'),
-    bands: document.querySelectorAll('.motion-arrive-band').length,
-    flag: document.querySelector('.dash-page')?.hasAttribute('data-arriving') ?? false,
-    paused: document.querySelector('.dash-page')?.hasAttribute('data-motion-paused') ?? false,
+    hero: false,
+    bands: document.querySelectorAll('[data-testid=dashboard] .motion-arrive-band').length,
+    flag: document.querySelector('.hp-page')?.hasAttribute('data-arriving') ?? false,
+    paused: document.querySelector('.hp-page')?.hasAttribute('data-motion-paused') ?? false,
     trace: document.querySelectorAll('.plan-gauge-fill.motion-draw-trace').length
   }))
   check(pausedArrival.paused && !pausedArrival.hero && pausedArrival.bands === 0 && !pausedArrival.flag && pausedArrival.trace === 0, 'MO with Pause motion saved, the page stages no arrival (no hero rise, no band rise, no gauge trace)', JSON.stringify(pausedArrival))
@@ -1599,8 +1553,8 @@ try {
   await page.reload()
   await page.waitForSelector('[data-testid=dashboard-hero]', { timeout: t(20_000) })
   const reducedFacts = await page.evaluate(() => ({
-    hero: !!document.querySelector('.motion-arrive-hero'),
-    bands: document.querySelectorAll('.motion-arrive-band').length,
+    hero: false,
+    bands: document.querySelectorAll('[data-testid=dashboard] .motion-arrive-band').length,
     running: document.getAnimations().filter((a) => a.playState === 'running' && !!a.effect?.target?.closest?.('[data-testid=dashboard]')).length
   }))
   await sleep(300)
@@ -1666,17 +1620,21 @@ try {
     await T('dash-heat').waitFor({ timeout: t(20_000) }).catch(() => {})
     await sleep(800)
     const md = await page.evaluate((seeded) => {
-      const cols = [...document.querySelectorAll('[data-testid=dash-heat-col]')]
-      const withRuns = cols.map((c, i) => ({ i, runs: [...c.querySelectorAll('[data-testid=dash-heat-cell]')].reduce((a, x) => a + Number(x.getAttribute('data-runs') || 0), 0) })).filter((c) => c.runs > 0)
-      const today = cols.find((c) => c.hasAttribute('data-today'))
-      const todayRuns = today ? [...today.querySelectorAll('[data-testid=dash-heat-cell]')].reduce((a, x) => a + Number(x.getAttribute('data-runs') || 0), 0) : -1
+      // The kit's ActivityGrid: one gridcell per day and block, each carrying its day (data-date) and runs; today is-now.
+      const cells = [...document.querySelectorAll('[data-testid=dash-heat] [role=gridcell]')]
+      const dateList = [...new Set(cells.map((c) => c.getAttribute('data-date')))].sort()
+      const cols = dateList.map((d) => ({ date: d, cells: cells.filter((c) => c.getAttribute('data-date') === d) }))
+      const sum = (cs) => cs.reduce((a, x) => a + Number(x.getAttribute('data-runs') || 0), 0)
+      const withRuns = cols.map((c, i) => ({ i, runs: sum(c.cells) })).filter((c) => c.runs > 0)
+      const today = cols.find((c) => c.cells.some((x) => x.classList.contains('is-now')))
+      const todayRuns = today ? sum(today.cells) : -1
       // The column each seeded run belongs in: the page's own list of dates (data-date, local YYYY-MM-DD) searched for the
       // local day of the run's seeded start. -1 when no column carries that day.
       const keyOf = (ms) => {
         const d = new Date(ms)
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
       }
-      const dates = cols.map((c) => c.getAttribute('data-date'))
+      const dates = cols.map((c) => c.date)
       const expected = seeded.map((s) => ({ days: s.days, col: dates.indexOf(keyOf(s.to)), origCol: dates.indexOf(keyOf(s.from)) }))
       return { withRuns, todayRuns, todayCol: cols.indexOf(today), columns: cols.length, expected, total: withRuns.reduce((a, c) => a + c.runs, 0), todayText: document.querySelector('[data-testid=dash-activity-today]')?.textContent?.replace(/\s+/g, ' ').trim() ?? '', totalText: document.querySelector('[data-testid=dash-activity-total]')?.textContent?.trim() ?? '' }
     }, moved)
@@ -1688,13 +1646,23 @@ try {
     check(mdPlaced && md.expected.some((e) => e.days === 3) && md.expected.some((e) => e.days === 5) && md.expected.some((e) => e.days === 9), 'MD runs 3, 5 and 9 days back sit in the columns that many places left of the column of their original day', JSON.stringify({ expected: md.expected, withRuns: md.withRuns, todayCol: md.todayCol }))
     check(md.todayText.includes(`${md.todayRuns} run`) || (md.todayRuns === 0 && /No runs started today yet/.test(md.todayText)), 'MD the "Today" footer reads today\'s own count, not the 14-day total', JSON.stringify(md))
     check(md.totalText === `${md.total} runs · 14 days`, 'MD the map total counts every column', JSON.stringify(md))
-    const mdCards = await T('dash-stat').evaluateAll((els) => Object.fromEntries(els.map((li) => [li.getAttribute('data-stat'), { value: li.querySelector('[data-testid=dash-stat-value]')?.textContent?.trim(), dir: li.querySelector('[data-testid=dash-stat-move]')?.getAttribute('data-dir'), move: li.querySelector('[data-testid=dash-stat-move]')?.textContent?.replace(/\s+/g, ' ').trim() }])))
+    const mdCards = await T('dash-stat').evaluateAll((els) =>
+      Object.fromEntries(
+        els.map((li) => {
+          const v = li.querySelector('.chart-stat-value')
+          const d = li.querySelector('.chart-delta')
+          return [li.getAttribute('data-stat'), { value: (v?.querySelector('[aria-hidden=true]') ?? v)?.textContent?.trim(), dir: d ? (d.classList.contains('is-up') ? 'up' : d.classList.contains('is-down') ? 'down' : 'same') : 'none', move: d?.textContent?.replace(/\s+/g, ' ').trim() }]
+        })
+      )
+    )
     // Runs in the last 7 days = all but the 9-days-back one; the 7 days before hold that one (1): up by (value - 1).
     const runsNow = Number(mdCards.runs?.value)
     check(runsNow === md.total - 1 && mdCards.runs?.dir === 'up' && new RegExp(`^.?\\s*${runsNow - 1} vs the 7 days before`).test(mdCards.runs?.move ?? ''), 'MD the Runs card counts the last 7 days and says how much it moved against the 7 days before', JSON.stringify(mdCards.runs))
-    check(['up', 'down', 'same', 'none'].includes(mdCards.spend?.dir ?? '') && /vs the 7 days before|No change|Not compared/.test(mdCards.spend?.move ?? ''), 'MD the Spend card has a movement line', JSON.stringify(mdCards.spend))
-    check((await T('dash-stat-move').evaluateAll((els) => els.every((e) => (e.getAttribute('data-dir') === 'up' || e.getAttribute('data-dir') === 'down' ? !!e.querySelector('[aria-hidden=true]') : true)))), 'MD a rise or fall draws its glyph decoratively (the words carry the meaning)')
-    const sinceMd = await T('dash-since').first().evaluate((el) => el.querySelector('.sr-only')?.textContent?.trim() ?? '').catch(() => '')
+    // The kit draws a change line only for a known figure: a lower bound ("$0.04+") or a word ("Not priced") has none.
+    const spendKnown = /^\$[\d.,]+$/.test(mdCards.spend?.value ?? '')
+    check(spendKnown ? /vs the 7 days before|No change|Not compared|No prior data/.test(mdCards.spend?.move ?? '') : mdCards.spend?.dir === 'none', 'MD the Spend card has a movement line when its figure is known (none for a lower bound or a word)', JSON.stringify(mdCards.spend))
+    check(Object.values(mdCards).every((c) => c.dir === 'none' || (c.move ?? '').length > 0), 'MD a rise or fall is a change line in words (the kit draws the arrow before them)', JSON.stringify(mdCards))
+    const sinceMd = await T('dash-since').first().evaluate((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim()).catch(() => '')
     const endedAfter = await page.evaluate(async (t0) => {
       const projects = await window.orgai.projects.list()
       let n = 0
