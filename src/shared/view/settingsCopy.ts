@@ -87,7 +87,7 @@ export const CONNECTION_NAME: Readonly<Record<string, string>> = { anthropic: 'A
 /**
  * Plan guard line on a subscription project's Limits pane (planGuardOf; config-review spec 4.3). It says only what
  * runs: automatic and on move deep/top reports to the everyday tier near the weekly limit, a run that reaches a plan
- * limit pauses until the window resets, and a five-hour stop happens only with the Advanced share set (`maxWindowShare`).
+ * limit pauses until the window resets, and a five-hour stop happens only with the plan window share set (`maxWindowShare`).
  */
 export const PLAN_GUARD_LINE = {
   auto: 'Plan guard: automatic. Uses the everyday tier past 80% of your weekly window.',

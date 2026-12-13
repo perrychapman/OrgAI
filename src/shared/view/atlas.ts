@@ -77,12 +77,14 @@ export const ATLAS_SURFACE_IDS = [
   'app-settings-general-assistant-models',
   'app-settings-general-new-projects-advanced',
   'app-settings-general-terminal',
+  'app-settings-general-spending',
   'app-settings-connections',
   'app-settings-connections-proxies',
   'app-settings-connections-costs',
   'app-settings-connections-model-prices',
   'app-settings-connectors',
   'app-settings-connectors-custom',
+  'app-settings-connectors-github',
   'app-settings-skill-library',
   'app-settings-kit',
   'app-settings-kit-templates',
@@ -167,16 +169,24 @@ export const APP_SETTINGS_SECTIONS = {
   skillLibrary: 'skill-library',
   /** General > New projects (visible). */
   newProjects: 'appsettings-section-new-projects',
-  /** General > Advanced > "Assistant models" group (a SettingsGroup id; its heading takes focus). */
+  /** General > Advanced card > "Assistant models" row (its Choose button opens the models dialog; the row's title takes focus). */
   assistantModels: 'appsettings-section-assistant-models',
-  /** Connections > Advanced > Costs. */
+  /** AI providers > Costs (a visible card; the Advanced disclosure it was in is gone). */
   costs: 'appsettings-section-costs',
   /** Templates and kit > Team templates. */
   templates: 'appsettings-section-templates',
-  about: 'appsettings-section-about'
+  about: 'appsettings-section-about',
+  /** General > Spending: the "Warn me at" row (the card id; its heading takes focus). */
+  spending: 'appsettings-section-spending',
+  /** About and updates > the orgai command row (it was General > On this computer). */
+  terminal: 'appsettings-section-terminal'
 } as const
 
-/** The Advanced disclosure (SettingsAdvanced pane key) a section lives in; deep links open it before landing. */
+/**
+ * Legacy table: the Advanced disclosures (SettingsAdvanced pane keys) are gone from General and AI providers, so no
+ * section needs one opened and deep links land on the visible card. The ids stay so `advancedPaneForSection` and
+ * older callers keep resolving; the renderer's opener finds no disclosure and the frame scrolls and focuses instead.
+ */
 export const ADVANCED_SECTIONS: Readonly<Record<string, 'app-general' | 'app-connections'>> = {
   [APP_SETTINGS_SECTIONS.assistantModels]: 'app-general',
   [APP_SETTINGS_SECTIONS.costs]: 'app-connections',
@@ -247,7 +257,17 @@ export const PROJECT_SETTINGS_SECTIONS = {
   /** General > Context notes (engagements only). */
   contextNotes: 'settings-section-context-notes',
   /** Maintenance pane (the Home tile's "N branches waiting" chip). */
-  maintenance: 'settings-section-maintenance'
+  maintenance: 'settings-section-maintenance',
+  /** Spending limits > Plan guard (a visible card; it was under the pane's Advanced disclosure). */
+  planGuard: 'settings-section-plan-guard',
+  /** Spending limits > Limits (per run, one day, one month, what happens at a limit). */
+  periodLimits: 'settings-section-period-limits',
+  /** Models > Run staffing (staffing, goal, review, ask before a more capable model). */
+  staffing: 'settings-section-staffing',
+  /** Runs > How big a run can get (subagent depth and concurrency, most agents in one run). */
+  runSize: 'settings-section-run-size',
+  /** Permissions > This folder's own agent settings (folder config trust). */
+  folderTrust: 'settings-section-folder-trust'
 } as const
 export type ProjectSettingsSection = (typeof PROJECT_SETTINGS_SECTIONS)[keyof typeof PROJECT_SETTINGS_SECTIONS]
 
@@ -259,7 +279,12 @@ const PROJECT_SECTION_PANE: Record<ProjectSettingsSection, ProjectSettingsPane> 
   [PROJECT_SETTINGS_SECTIONS.teamAssistant]: 'runs',
   [PROJECT_SETTINGS_SECTIONS.engagementPlan]: 'general',
   [PROJECT_SETTINGS_SECTIONS.contextNotes]: 'general',
-  [PROJECT_SETTINGS_SECTIONS.maintenance]: 'maintenance'
+  [PROJECT_SETTINGS_SECTIONS.maintenance]: 'maintenance',
+  [PROJECT_SETTINGS_SECTIONS.planGuard]: 'limits',
+  [PROJECT_SETTINGS_SECTIONS.periodLimits]: 'limits',
+  [PROJECT_SETTINGS_SECTIONS.staffing]: 'models',
+  [PROJECT_SETTINGS_SECTIONS.runSize]: 'runs',
+  [PROJECT_SETTINGS_SECTIONS.folderTrust]: 'permissions'
 }
 
 /** The project Settings pane holding a section id; undefined when unknown. */
@@ -282,7 +307,9 @@ const APP_SECTION_PANE: Record<string, AppSettingsPane> = {
   [APP_SETTINGS_SECTIONS.mcpLibrary]: 'mcp-library',
   [APP_SETTINGS_SECTIONS.skillLibrary]: 'skill-library',
   [APP_SETTINGS_SECTIONS.templates]: 'kit',
-  [APP_SETTINGS_SECTIONS.about]: 'about'
+  [APP_SETTINGS_SECTIONS.about]: 'about',
+  [APP_SETTINGS_SECTIONS.spending]: 'general',
+  [APP_SETTINGS_SECTIONS.terminal]: 'about'
 }
 
 /**
@@ -693,9 +720,9 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...PRJ_SETTINGS, 'Models'],
     kind: 'pane',
     scope: 'project',
-    summary: 'Which provider and models this project\'s roles run on: the default connection, remapping the roles\' models when it changes, and the model-change notices with Undo.',
+    summary: 'Which provider and models this project\'s roles run on: the default connection, remapping the roles\' models when it changes, and the model-change notices with Undo. Run staffing (Automatic or Fixed, the goal, when the lead asks for review) and "Ask before using a more capable model" are here too.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.models }],
-    settings: ['project.provider'],
+    settings: ['project.provider', 'project.staffing', 'project.staffingGoal', 'project.reviewPolicy', 'project.askBeforeStrongerModel'],
     testIds: ['project-connection', 'project-connection-option']
   },
   {
@@ -718,7 +745,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     summary: 'How much the agents may do without asking: the permission mode, the folder\'s own agent settings, allowed and reference folders and saved permission rules.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.permissions }],
     settings: ['project.permissionMode'],
-    testIds: ['permission-mode-tradeoff', 'permissions-summary']
+    testIds: ['permission-mode-tradeoff', 'permission-mode-cards']
   },
   {
     id: 'project-settings-allowed-folders',
@@ -758,7 +785,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     kind: 'section',
     scope: 'project',
     summary: 'Review the agent settings that came with the folder and allow or stop using them. Agents ignore them until you allow them.',
-    reach: [{ via: 'button', label: 'Review', on: 'project-settings-permissions' }],
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.folderTrust }, { via: 'button', label: 'Review', on: 'project-settings-permissions' }],
     settings: ['project.folderConfigTrust'],
     testIds: ['folder-trust-section', 'folder-trust-status', 'folder-trust-review-open', 'folder-trust-dialog']
   },
@@ -768,24 +795,24 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...PRJ_SETTINGS, 'Spending limits'],
     kind: 'pane',
     scope: 'project',
-    summary: 'Caps for a run: estimated cost, how many runs to keep, subagent depth and concurrency, and the plan window share.',
+    summary: 'This month\'s spend and the monthly meter, and the spending caps (limits): estimated cost per run, one day (daily) and one month (monthly), what happens at a limit (pause or stop); the plan guard on a subscription. The "Warn me at" share is set in App settings, General, Spending.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.limits }],
     settings: [
       'project.maxBudgetUsd',
-      'project.keepRuns',
-      'project.maxSubagentDepth',
-      'project.maxConcurrentSubagents',
+      'project.maxDailyUsd',
+      'project.maxMonthlyUsd',
+      'project.onSpendLimit',
       'project.maxWindowShare'
     ]
   },
   {
     id: 'project-settings-plan-guard',
     label: 'Plan guard',
-    path: [...PRJ_SETTINGS, 'Spending limits', 'Advanced', 'Plan guard'],
+    path: [...PRJ_SETTINGS, 'Spending limits', 'Plan guard'],
     kind: 'section',
     scope: 'project',
     summary: 'Automatic, on or off: move new deep-tier reports to the everyday tier when a subscription plan window is nearly used up.',
-    reach: [{ via: 'button', label: 'Advanced settings', on: 'project-settings-limits' }],
+    reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_SECTIONS.planGuard }],
     settings: ['project.preferEverydayNearLimit'],
     testIds: ['plan-guard-line']
   },
@@ -795,9 +822,19 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...PRJ_SETTINGS, 'Runs'],
     kind: 'pane',
     scope: 'project',
-    summary: 'How a run keeps going: messaging between runs, automatic continues and keeping going until the plan is complete, and the Team assistant.',
+    summary: 'How big a run can get (subagent depth and concurrency, the most agents one run starts), keeping a run going (continues, messaging), the Team assistant and how many runs to keep.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.runs }],
-    settings: ['project.runMessaging', 'project.autoContinue', 'project.maxAutoContinues', 'project.teamReview', 'project.skillEvaluation'],
+    settings: [
+      'project.maxSubagentDepth',
+      'project.maxConcurrentSubagents',
+      'project.maxAgentsPerRun',
+      'project.keepRuns',
+      'project.runMessaging',
+      'project.autoContinue',
+      'project.maxAutoContinues',
+      'project.teamReview',
+      'project.skillEvaluation'
+    ],
     testIds: ['team-assistant-select']
   },
   {
@@ -830,13 +867,13 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...APP, 'General'],
     kind: 'pane',
     scope: 'app',
-    summary: 'Notifications and the starting values for new projects; On this computer holds the orgai command; Advanced holds the helper models.',
+    summary: 'Your name, notifications, how OrgAI runs on this computer, the starting values for new projects, the "Warn me at" spending share, and an Advanced card with the assistant models, starting model tiers and the data folder. The orgai command is in About and updates.',
     reach: [
       { via: 'sidebar', label: 'App settings' },
       { via: 'menu', action: 'open-app-settings' },
       { via: 'shortcut', label: 'Ctrl/Cmd+,' }
     ],
-    testIds: ['app-settings-button', 'settings-advanced']
+    testIds: ['app-settings-button', 'appsettings-section-advanced']
   },
   {
     id: 'app-settings-general-appearance',
@@ -896,16 +933,16 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     kind: 'section',
     scope: 'app',
     summary: 'Follow the system setting or always reduce motion.',
-    reach: [{ via: 'button', label: 'Advanced settings', on: 'app-settings-general' }],
+    reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.appearance }],
     settings: ['appearance.reduceMotion']
   },
   {
     id: 'app-settings-general-assistant-models',
-    label: 'Helper models',
-    path: [...APP, 'General', 'Advanced', 'Helper models'],
+    label: 'Assistant models',
+    path: [...APP, 'General', 'Advanced', 'Assistant models'],
     kind: 'section',
     scope: 'app',
-    summary: 'Choose the model tier for the setup interview, the Tools helper model (MCP assistant), the Skills helper model (Skill assistant) and Chat.',
+    summary: 'In the Advanced card of General: Choose opens a dialog to set the model tier for the setup interview, the Tools helper model (MCP assistant), the Skills helper model (Skill assistant) and Chat.',
     reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.assistantModels }],
     settings: ['setupModel', 'mcpAssistModel', 'skillAssistModel', 'quickRunModel'],
     testIds: ['assistant-models-note', 'skill-assist-model-row', 'quick-run-model-row']
@@ -916,21 +953,32 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...APP, 'General', 'Advanced', 'New projects (advanced)'],
     kind: 'section',
     scope: 'app',
-    summary: 'The starting model tier for a new project\'s orchestrator and for its reports.',
-    reach: [{ via: 'button', label: 'Advanced settings', on: 'app-settings-general' }],
+    summary: 'In the Advanced card of General: the starting model tier for a new project\'s orchestrator and for its reports.',
+    reach: [{ via: 'button', label: 'Orchestrator starting tier', on: 'app-settings-general' }],
     settings: ['defaultRootModel', 'defaultReportModel'],
     testIds: ['default-root-model-row', 'default-report-model-row']
   },
   {
     id: 'app-settings-general-terminal',
-    label: 'On this computer',
-    path: [...APP, 'General', 'On this computer'],
+    label: 'Terminal command',
+    path: [...APP, 'About and updates', 'Terminal command'],
     kind: 'section',
     scope: 'app',
-    summary: 'Install or update the orgai command with npm (orgai-cli, tag latest or next to match this app), copy the install command, cancel a running install, or remove the old command an older OrgAI app put on your PATH. The orgai command is a separate app with its own projects and settings.',
-    reach: [{ via: 'button', label: 'Advanced settings', on: 'app-settings-general' }],
+    summary: 'In About and updates, the last card: install or update the orgai command (the terminal command) with npm (orgai-cli, tag latest or next to match this app), copy the install command, cancel a running install, or remove the old command an older OrgAI app put on your PATH. The orgai command is a separate app with its own projects and settings.',
+    reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.terminal }],
     settings: [],
     testIds: ['cli-command-row']
+  },
+  {
+    id: 'app-settings-general-spending',
+    label: 'Warn me at',
+    path: [...APP, 'General', 'Spending', 'Warn me at'],
+    kind: 'section',
+    scope: 'app',
+    summary: 'Spending alerts: warn in the run and the Inbox when spending reaches a share of a project\'s limit (a monthly, daily or per-run cap), for every project. Off, or a percent. The caps themselves are in a project\'s Settings, Spending limits.',
+    reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.spending }],
+    settings: ['spendWarnPercent'],
+    testIds: ['appsettings-section-spending', 'spend-warn-select']
   },
   {
     id: 'app-settings-connections',
@@ -938,13 +986,13 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...APP, 'AI providers'],
     kind: 'pane',
     scope: 'app',
-    summary: 'Connect, test and disconnect providers, choose the one new projects use, and manage proxy connections. Advanced holds cost sources and model prices.',
+    summary: 'Your providers as tiles: connect, test and disconnect a provider and see its models in its pop-up, where "Use <provider> instead" or "Back to automatic" chooses the provider new projects use. Add proxy connections; the Costs and Model prices cards are further down (visible, no Advanced).',
     reach: [
       { via: 'menu', action: 'open-connections' },
       { via: 'deepLink', target: APP_SETTINGS_PANES.connections }
     ],
     settings: ['defaultConnection'],
-    testIds: ['connection-card', 'connection-make-default', 'connection-default-auto', 'default-connection-badge']
+    testIds: ['providers-card', 'provider-tile', 'provider-dialog', 'connection-make-default', 'connection-default-auto']
   },
   {
     id: 'app-settings-connections-proxies',
@@ -954,12 +1002,12 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     scope: 'app',
     summary: 'Add, test, edit and remove proxy connections that serve models over your own gateway.',
     reach: [{ via: 'button', label: 'Add proxy', on: 'app-settings-connections' }],
-    testIds: ['proxies-heading', 'proxy-add', 'proxy-dialog', 'proxy-save', 'proxy-test']
+    testIds: ['proxy-add', 'proxy-dialog', 'proxy-submit', 'proxy-test-header']
   },
   {
     id: 'app-settings-connections-costs',
     label: 'Costs',
-    path: [...APP, 'AI providers', 'Advanced', 'Costs'],
+    path: [...APP, 'AI providers', 'Costs'],
     kind: 'section',
     scope: 'app',
     summary: 'Choose whether a community price list fills in prices for models with no built-in price.',
@@ -970,7 +1018,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
   {
     id: 'app-settings-connections-model-prices',
     label: 'Model prices',
-    path: [...APP, 'AI providers', 'Advanced', 'Model prices'],
+    path: [...APP, 'AI providers', 'Model prices'],
     kind: 'section',
     scope: 'app',
     summary: 'Set your own per-model prices, which win over every other source.',
@@ -1000,6 +1048,16 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     summary: 'Add, edit, test and remove your own MCP servers, or ask the MCP assistant to configure one.',
     reach: [{ via: 'deepLink', target: APP_SETTINGS_SECTIONS.mcpLibrary }],
     testIds: ['mcp-library-assist', 'presets-section']
+  },
+  {
+    id: 'app-settings-connectors-github',
+    label: 'Sign in with GitHub',
+    path: [...APP, 'Tools and services', 'GitHub', 'Sign in with GitHub'],
+    kind: 'dialog',
+    scope: 'app',
+    summary: 'Connect the GitHub service: on the GitHub tile choose Sign in, then Sign in with GitHub. OrgAI shows a code to enter on github.com/login/device (device sign-in); you can also use a token instead. Cancel or Escape leaves the tile as it was.',
+    reach: [{ via: 'deepLink', target: APP_SETTINGS_PANES.mcpLibrary }, { via: 'button', label: 'Sign in', on: 'app-settings-connectors' }],
+    testIds: ['connector-tile', 'connector-action', 'connector-dialog']
   },
   {
     id: 'app-settings-skill-library',
@@ -1040,7 +1098,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [...APP, 'About and updates'],
     kind: 'pane',
     scope: 'app',
-    summary: 'The version, data folder and links.',
+    summary: 'Updates (check, download, install), Help (ask how OrgAI works, keyboard shortcuts, report a problem), the version, data folder and links, and the orgai terminal command row.',
     reach: [{ via: 'menu', action: 'open-about' }, { via: 'deepLink', target: APP_SETTINGS_SECTIONS.about }],
     testIds: ['about-block']
   },
@@ -1430,7 +1488,7 @@ export const APP_SETTING_DOCS: Readonly<Record<keyof AppSettings, AtlasSettingDo
   displayName: { summary: 'Your own name, shown only in the Home greeting. Optional, up to 40 characters, kept on this computer and never sent to a model.', surface: 'dashboard', control: 'user' },
   // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). Surfaces move to the new settings pages when the renderer lands them.
   playSound: { summary: 'Play a sound when something needs you. Off unless turned on.', surface: 'none', control: 'user' },
-  spendWarnPercent: { summary: 'Warn in the run (and the Inbox) when spending reaches this percent of a limit, for example 80. Off unless set.', surface: 'none', control: 'user' },
+  spendWarnPercent: { summary: 'Warn in the run (and the Inbox) when spending reaches this percent of a limit, for example 80. Off unless set. Set in General, Spending ("Warn me at").', surface: 'app-settings-general-spending', control: 'user' },
   openAtLogin: { summary: 'Start OrgAI when you sign in to this computer. Off unless turned on.', surface: 'none', control: 'user' },
   closeBehavior: { summary: 'What closing the last window does: quit (the default) or keep running in the background while runs or schedules are live.', surface: 'none', control: 'user' },
   keepAwakeDuringRuns: { summary: 'Keep the computer from sleeping while a run is live. Off unless turned on.', surface: 'none', control: 'user' },
@@ -1500,13 +1558,13 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
   },
   maxSubagentDepth: {
     summary: 'How many levels of reports may spawn their own; automatic from the org chart unless set.',
-    surface: 'project-settings-limits',
+    surface: 'project-settings-runs',
     control: 'user',
     proposable: true
   },
   maxConcurrentSubagents: {
     summary: 'The most reports running at once; automatic unless set.',
-    surface: 'project-settings-limits',
+    surface: 'project-settings-runs',
     control: 'user',
     proposable: true
   },
@@ -1522,7 +1580,7 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
     control: 'user',
     proposable: true
   },
-  keepRuns: { summary: 'How many runs to keep on disk.', surface: 'project-settings-limits', control: 'user' },
+  keepRuns: { summary: 'How many runs to keep on disk.', surface: 'project-settings-runs', control: 'user' },
   maxWindowShare: {
     summary: 'Subscription plans: stop a run at this share of the five-hour window.',
     surface: 'project-settings-limits',
@@ -1561,33 +1619,33 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
     control: 'user'
   },
   staffing: {
-    summary: 'Run staffing: Automatic (tier and effort picked per assignment, within each role\'s own setting) or Fixed (every role as configured). No screen shows it yet.',
-    surface: 'none',
+    summary: 'Run staffing: Automatic (tier and effort picked per assignment, within each role\'s own setting) or Fixed (every role as configured). In Models, under Run staffing.',
+    surface: 'project-settings-models',
     control: 'user'
   },
   staffingGoal: {
-    summary: 'Run staffing goal: balanced, speed or cost; a run may override it. No screen shows it yet.',
-    surface: 'none',
+    summary: 'Run staffing goal: balanced, speed or cost; a run may override it. In Models, under Run staffing.',
+    surface: 'project-settings-models',
     control: 'user'
   },
   reviewPolicy: {
-    summary: 'When the lead asks for review: always, by risk (the default) or never; required reports always win. No screen shows it yet.',
-    surface: 'none',
+    summary: 'When the lead asks for review: always, by risk (the default) or never; required reports always win. In Models, under Run staffing.',
+    surface: 'project-settings-models',
     control: 'user'
   },
   roles: { summary: 'The org chart\'s roles.', surface: 'project-team', control: 'user' },
-  // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). Surfaces move to the new settings pages when the renderer lands them.
-  maxDailyUsd: { summary: 'Most this project may spend in a day across all its runs and schedules. No cap unless set.', surface: 'none', control: 'user' },
-  maxMonthlyUsd: { summary: 'Most this project may spend in a calendar month across all its runs and schedules. No cap unless set.', surface: 'none', control: 'user' },
-  onSpendLimit: { summary: 'What a run does when the daily or monthly cap is reached: pause until the period resets (the default) or stop.', surface: 'none', control: 'user' },
-  maxAgentsPerRun: { summary: 'Most agents one run may start in total. No cap unless set.', surface: 'none', control: 'user' },
+  // UI overhaul (docs/design/ui-overhaul/impl-runtime.md). The redesigned project panes show these.
+  maxDailyUsd: { summary: 'Most this project may spend in a day (a daily limit or cap) across all its runs and schedules. No cap unless set. In Spending limits, "One day".', surface: 'project-settings-limits', control: 'user' },
+  maxMonthlyUsd: { summary: 'Most this project may spend in a calendar month (a monthly limit or cap) across all its runs and schedules. No cap unless set. In Spending limits, "One month".', surface: 'project-settings-limits', control: 'user' },
+  onSpendLimit: { summary: 'What a run does when the daily or monthly limit is reached: pause until the period resets (the default) or stop. In Spending limits, "When a limit is reached".', surface: 'project-settings-limits', control: 'user' },
+  maxAgentsPerRun: { summary: 'Most agents one run may start in total. No cap unless set. In Runs, "How big a run can get".', surface: 'project-settings-runs', control: 'user' },
   schedulesNearPlanLimit: { summary: 'Let scheduled runs start while the plan window is near its limit. Off unless turned on.', surface: 'none', control: 'user' },
-  mainBranch: { summary: 'The branch finished work merges into. The detected default branch unless set.', surface: 'none', control: 'user' },
-  requireTestsPass: { summary: 'Run the test command in a finished copy before merging it; a failure stops the merge. Off unless turned on.', surface: 'none', control: 'user' },
-  testCommand: { summary: 'The command that runs the tests for "Require tests to pass".', surface: 'none', control: 'user' },
-  askBeforeStrongerModel: { summary: 'Ask before automatic staffing moves work to a stronger model than the role\'s own. Off unless turned on.', surface: 'none', control: 'user' },
+  mainBranch: { summary: 'The branch finished work merges into. The detected default branch unless set.', surface: 'project-settings-maintenance', control: 'user' },
+  requireTestsPass: { summary: 'Run the test command in a finished copy before merging it; a failure stops the merge. Off unless turned on.', surface: 'project-settings-maintenance', control: 'user' },
+  testCommand: { summary: 'The command that runs the tests for "Require tests to pass".', surface: 'project-settings-maintenance', control: 'user' },
+  askBeforeStrongerModel: { summary: 'Ask before automatic staffing moves work to a stronger model than the role\'s own. Off unless turned on. In Models, under Run staffing.', surface: 'project-settings-models', control: 'user' },
   branchNamePattern: { summary: 'How OrgAI names the branches it creates for reports, for example orgai/{task}. Branches a provider names itself keep their names.', surface: 'none', control: 'user' },
-  keepFailedBranchesDays: { summary: 'Remove failed or discarded finished copies after this many days. Kept unless set.', surface: 'none', control: 'user' },
+  keepFailedBranchesDays: { summary: 'Remove failed or discarded finished copies after this many days. Kept unless set.', surface: 'project-settings-maintenance', control: 'user' },
   mcpServers: {
     summary: 'The MCP servers and connected services this project\'s roles may use.',
     surface: 'project-team-catalog-connections',
