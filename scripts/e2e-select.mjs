@@ -52,7 +52,7 @@ const KNOWLEDGE = ['knowledge', 'knowledge-graph', 'knowledge-run']
 const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides']
 const USAGE = ['usage', 'usage-app']
 const PROJECT_FORM = ['dashboard', 'layout', 'engagement', 'engagement2', 'clone-start', 'import', 'team-files', 'project-connection']
-const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'canvas-drawer', 'model-switch', 'org-change', 'menu', 'usage']
+const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'run-walkfixes', 'canvas-drawer', 'model-switch', 'org-change', 'menu', 'usage']
 
 /**
  * Each rule: `match` (globs: `**` crosses folders, `*` does not), `scripts` (names from the e2e:free chain), `why`, and
