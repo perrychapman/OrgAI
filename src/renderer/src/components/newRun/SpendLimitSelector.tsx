@@ -5,7 +5,7 @@ import { formatUsdCompact } from '@shared/view/cost'
 import { Selector } from '../ui/Selector'
 import { Input } from '../ui/Input'
 import { useTriggerAttrs } from '../runSettings/triggerAttrs'
-import { SPEND_CUSTOM, SPEND_DEFAULT, parseRunLimit, spendLimitChoice, spendLimitOptions } from './newRunData'
+import { SPEND_CUSTOM, parseRunLimit, spendLimitChoice, spendLimitOptions } from './newRunData'
 
 /**
  * The Spending limit selector of the New run banner (pages/NewRun.md): the project's own limit, amounts below it, and
@@ -33,8 +33,13 @@ export function SpendLimitSelector({
   const value = spendLimitChoice(options, text, custom)
   const parsed = parseRunLimit(text, projectCapUsd)
   const capped = typeof projectCapUsd === 'number' && projectCapUsd > 0
-  const attrs = useTriggerAttrs({ 'data-default': value === SPEND_DEFAULT ? 'true' : 'false' })
-  const shown = value === SPEND_DEFAULT ? options[0].label : value === SPEND_CUSTOM ? (parsed.ok && parsed.usd !== null ? formatUsdCompact(parsed.usd) : 'Custom') : (options.find((o) => o.value === value)?.label ?? 'Custom')
+  // The trigger says what the run will start with: nothing typed (Custom open or not) is the project's own limit.
+  const typed = text.trim() !== ''
+  const attrs = useTriggerAttrs({ 'data-default': typed ? 'false' : 'true' })
+  const shown = !typed ? options[0].label : value === SPEND_CUSTOM ? (parsed.ok && parsed.usd !== null ? formatUsdCompact(parsed.usd) : 'Custom') : (options.find((o) => o.value === value)?.label ?? 'Custom')
+  // The amount field shows while Custom is chosen, and whenever the typed amount is no preset (a cap lowered under it): a
+  // figure the run would be refused for is always visible and editable beside its error.
+  const fieldShown = custom || (value === SPEND_CUSTOM && typed)
   const fieldId = useId()
   const focusInput = (): void => document.getElementById(fieldId)?.focus()
   // Choosing Custom puts the cursor in the amount field (it mounts on that choice).
@@ -56,7 +61,7 @@ export function SpendLimitSelector({
           value={value}
           valueLabel={shown}
           valueTestId="new-run-limit-current"
-          note={value !== SPEND_DEFAULT ? 'Changed' : undefined}
+          note={typed ? 'Changed' : undefined}
           testId="new-run-limit-change"
           menuTestId="new-run-limit-picker"
           groups={[{ options: options.map((o) => ({ value: o.value, label: o.label, description: o.description, testId: 'new-run-limit-choice' })) }]}
@@ -74,7 +79,7 @@ export function SpendLimitSelector({
           }}
         />
       </span>
-      {custom && (
+      {fieldShown && (
         <span className="nr-limit-field">
           <span className="nr-limit-unit" aria-hidden="true">
             $
@@ -88,7 +93,7 @@ export function SpendLimitSelector({
             value={text}
             onChange={(t) => onPick({ text: t, custom: true })}
             aria-label="Limit for this run ($)"
-            placeholder={capped ? `Below ${formatUsdCompact(projectCapUsd)}` : 'Amount'}
+            placeholder={capped ? `Up to ${formatUsdCompact(projectCapUsd)}` : 'Amount'}
             invalid={!parsed.ok}
             aria-describedby={parsed.ok ? undefined : errorId}
             data-testid="new-run-limit"

@@ -118,6 +118,9 @@ describe('spendLimitOptions', () => {
       for (const x of spendLimitOptions(cap)) if (x.text) expect(Number(x.text)).toBeLessThan(cap)
     }
   })
+  it('never shows a cap above what it is', () => {
+    expect(spendLimitOptions(10.005)[0].label).toBe('$10.00')
+  })
   it('offers No limit only for a project without a cap', () => {
     for (const cap of [undefined, 0, -1, Number.NaN]) {
       expect(spendLimitOptions(cap).map((x) => x.label)).toEqual(['No limit', '$1.00', '$5.00', 'Custom'])

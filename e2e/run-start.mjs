@@ -522,6 +522,31 @@ try {
     await mainSize(1600, 1000)
   })
 
+  // ---------- S. stray clicks: the banner's menus open over the line (Reviewer P11 M1, L4) ----------
+  await section('stray-clicks', async () => {
+    await reopen()
+    const before = (await runsOf()).length
+    const draft = `${IDLE_MARK} stray`
+    await page.locator('.composer textarea').fill(draft)
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Ask' }).click()
+    const modeIs = async () => (await page.locator('[data-testid=new-run-mode] .seg-item.on').innerText()).replace(/\s+/g, ' ').trim()
+    check((await modeIs()) === 'Ask one assistant', 'S Ask is chosen')
+    // A menu option is chosen (the menu closes), then the second click of that double click lands on the line.
+    await page.locator(T('run-effort-change')).click()
+    await page.locator(T('run-effort-picker')).waitFor({ state: 'visible' })
+    await page.locator(`${T('run-effort-picker')} [role=option]`).nth(1).click()
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).dispatchEvent('click', { detail: 2 })
+    await page.locator(T('new-run-start')).dispatchEvent('click', { detail: 2 })
+    await sleep(700)
+    check((await modeIs()) === 'Ask one assistant', 'S the second click of a double click on a menu option does not flip Team / Ask')
+    check((await runsOf()).length === before && (await page.locator('.composer textarea').inputValue()) === draft, 'S nor does it press Start: nothing starts and the draft stays')
+    // A plain click later still works.
+    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).click()
+    check((await modeIs()) === 'Team', 'S a later click on Team works')
+    await page.locator(T('new-run-reset')).click()
+    await page.locator('.composer textarea').fill('')
+  })
+
   // ---------- V. sizes x themes ----------
   await section('visual', async () => {
     for (const [w, h] of [[1600, 1000], [1024, 640]]) {

@@ -35,6 +35,21 @@ function useMenuClosedAt(): { current: number } {
 }
 
 /**
+ * A click-capture handler for everything that sits under the banner's menus (the line, its switch and checkboxes, the cards
+ * below): the second click of a double click on a menu option, landing right after the menu closed, is dropped, so it can
+ * neither press Start nor flip Team / Ask or a group (Reviewer P11 M1).
+ */
+export function useStrayClickGuard(): (e: MouseEvent) => void {
+  const menuClosedAt = useMenuClosedAt()
+  return (e: MouseEvent): void => {
+    if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, 'send')) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+}
+
+/**
  * The line under the New run box (pages/NewRun.md "Under the box"): the Team / Ask switch, who will work on the run (role
  * avatars and names), the likely cost and time for exactly that team, then "Save as a schedule", the key hint and the page's
  * one Start (the message box's own send, drawn here through `send`). Under it the notes (where the estimate comes from, where
@@ -77,7 +92,7 @@ export function WhoWorksLine({
   const estimate = useRunEstimate(project.id, mode, excluded)
   const noteId = useId()
   const [open, setOpen] = useState(false)
-  const menuClosedAt = useMenuClosedAt()
+  const guardClick = useStrayClickGuard()
   const team = mode === 'team'
   const groups = team ? teamGroups(project.roles) : []
   const included = groups.filter((g) => !excluded.includes(g.id))
@@ -94,13 +109,8 @@ export function WhoWorksLine({
       : 'No spending limit is set for this run.'
   const live = `Likely cost ${costText(estimate)}. Likely time ${timeText(estimate)}.`
   const ready = estimate.state === 'ready'
-  // A click that is the second of a double click right after a menu closed never starts; a held key never starts twice.
-  const guardClick = (e: MouseEvent): void => {
-    if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, 'send')) {
-      e.preventDefault()
-      e.stopPropagation()
-    }
-  }
+  // A click that is the second of a double click right after a menu closed does nothing anywhere in the line (guardClick on
+  // the root); a held key never starts twice.
   const guardKey = (e: KeyboardEvent): void => {
     if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault()
@@ -108,7 +118,7 @@ export function WhoWorksLine({
     }
   }
   return (
-    <div className="nr-under" role="group" aria-label="Who will work on it" data-testid="new-run-who">
+    <div className="nr-under" data-testid="new-run-who" onClickCapture={guardClick}>
       {before}
       <div className="nr-line">
         {modeSwitch}
@@ -126,7 +136,7 @@ export function WhoWorksLine({
           <span className="nr-dot" aria-hidden="true">
             {' · '}
           </span>
-          <span className="nr-estimate" data-testid="new-run-estimate" data-state={estimate.state} aria-describedby={note ? noteId : undefined}>
+          <span className="nr-estimate" data-testid="new-run-estimate" data-state={estimate.state}>
             {ready ? 'likely ' : 'cost '}
             <span className="nr-fig" data-testid="new-run-estimate-cost">
               {costText(estimate)}
@@ -145,7 +155,7 @@ export function WhoWorksLine({
           <kbd className="kbd-hint" aria-hidden="true">
             {SEND_KEYS}
           </kbd>
-          <span className="nr-start" onClickCapture={guardClick} onKeyDownCapture={guardKey}>
+          <span className="nr-start" onKeyDownCapture={guardKey}>
             <Button variant="primary" disabled={!send.canSend} title={send.canSend ? undefined : send.reason} ariaDescribedBy={send.canSend ? undefined : send.reasonId} onClick={send.submit} testId="new-run-start">
               {startLabel}
             </Button>

@@ -124,7 +124,8 @@ export const SPEND_DEFAULT = 'default'
 export const SPEND_CUSTOM = 'custom'
 
 const cents = (n: number): string => (Math.round(n * 100) / 100).toString()
-const money = (n: number): string => `$${n.toFixed(2)}`
+/** Two decimals, rounded down: a cap with a fraction of a cent never reads as more than it is. */
+const money = (n: number): string => `$${(Math.floor(n * 100 + 1e-9) / 100).toFixed(2)}`
 
 /**
  * The Spending limit selector's choices for a project (docs/design/app-design-system/pages/NewRun.md, Spending limit).

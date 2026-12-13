@@ -38,7 +38,7 @@ import { EffortControl } from './runSettings/EffortControl'
 import { PermissionModeControl } from './runSettings/PermissionModeControl'
 import { GoalControl } from './runSettings/GoalControl'
 import { PickUpList } from './newRun/PickUpList'
-import { WhoWorksLine } from './newRun/WhoWorksLine'
+import { WhoWorksLine, useStrayClickGuard } from './newRun/WhoWorksLine'
 import { SpendLimitSelector } from './newRun/SpendLimitSelector'
 import { parseRunLimit, scheduleSeed, teamGroups, validExcluded } from './newRun/newRunData'
 import ScheduleEditor from './schedules/ScheduleEditor'
@@ -216,6 +216,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const draftText = useAppStore((s) => s.composerDrafts[newRunDraftKey(project.id)]?.text ?? '')
   const startLabel = ask ? 'Ask' : 'Start run'
   const limitErrorId = useId()
+  const guardBelow = useStrayClickGuard()
   // Cancel leaves the page; the draft text stays saved (composerDrafts). Back to the previous place, else the project's Home.
   const nav = useNavState()
   const cancel = (): void => {
@@ -369,7 +370,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                       }
                       before={
                         !limit.ok ? (
-                          <p className="field-error nr-limit-error" id={limitErrorId} role="alert" data-testid="new-run-limit-error">
+                          // Not an alert: it updates while typing; the amount field points at it (aria-invalid, aria-describedby).
+                          <p className="field-error nr-limit-error" id={limitErrorId} data-testid="new-run-limit-error">
                             {limit.problem}
                           </p>
                         ) : undefined
@@ -421,6 +423,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
           {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel} />}
         </div>
 
+        {/* Under the banner's downward menus too: a stray second click never opens a run or fills the box from a to-do. */}
+        <div className="nr-below" onClickCapture={guardBelow}>
         {canChooseMode && <PickUpList project={project} />}
 
         {others.length > 0 && (
@@ -460,6 +464,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             </p>
           </Card>
         )}
+        </div>
 
         {dialog}
         {wide && (
