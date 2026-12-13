@@ -17,7 +17,7 @@ built.
 | Stream | Needs | State | Issue | Landed at | Note |
 | --- | --- | --- | --- | --- | --- |
 | F1 Tokens | nothing | landed | #79 | `46fd49dd` | CI run 48840586257 green. Open: light `--chart-s2` `#56a0fc` is 2.59:1 on `#fafbfd`, under the 3:1 SPEC section 10 claims; board value kept ([impl/F1.md](impl/F1.md)) |
-| F2 Primitives | F1 | not started | #80 | | |
+| F2 Primitives | F1 | landed | #80 | `7d01b662` | CI run 49055497146 green. Kit in `styles/kit/`, `ui.css` and `controls.css` deleted; every primitive and its props in [impl/F2.md](impl/F2.md). Reviewer approved after fixes. Open: the new primitives have no page users yet; forced colours and screen-reader speech not tried; kit import order and brand lockup rules move with F6 |
 | F3 Chart kit | F1 | landed | #81 | `a242c75d` | CI run 48848626292 green on `58af3993`. 13 parts and `src/shared/view/costFormat.ts`; props in [impl/F3.md](impl/F3.md). Open: Columns arrow keys under NVDA / JAWS browse mode unverified (check before P2 relies on it); nothing seen in the running app, no page uses the kit yet |
 | F4 Motion | F1 | landed | #82 | `1babb43b` | CI run 48845267888 green on `9aeea1c3` (the run on `1babb43b` itself was cancelled by the next push). No page uses the new recipes yet; press scale, switch thumb and button hover timing went to F2; wiring zoom and line draw is P12's ([impl/F4.md](impl/F4.md)) |
 | F6 Shell | F2 | not started | #84 | | |
@@ -32,11 +32,11 @@ Items are the rows of [NEW-FUNCTIONALITY.md](NEW-FUNCTIONALITY.md) Part A.
 | --- | --- | --- | --- | --- | --- |
 | A1 Selectors before the first message | P4 | landed | #83 | `e940f834` | CI run 48860770761 green. Chat takes model, effort and permission mode; the MCP and Skill helpers take model and effort only and refuse a permission mode (package default, owner may change). Contract: [impl/F5-A1-A2.md](impl/F5-A1-A2.md). Live providers unverified |
 | A2 Effort on a live run | P12 | landed | #83 | `e940f834` | CI run 48860770761 green. `window.orgai.runs.setEffort`, concrete levels only (package default). Reviewed twice, no Critical or High open; live Claude rebuild unverified; open Lows in the impl note |
-| A3 Schedule draft | P5 | not started | #83 | | |
-| A4 A schedule uses skills and connectors | P5 | not started | #83 | | |
-| A5 Break a goal into to-dos | P6 | not started | #83 | | |
-| A6 Who added a to-do | P6 | not started | #83 | | |
-| A7 Team suggestions for to-dos | P6 | not started | #83 | | |
+| A3 Schedule draft | P5 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `window.orgai.drafts.schedule`; runs on the everyday model; priced drafts count toward daily and monthly caps. Open: a draft stopped before usage is reported is not counted; no output-token limit |
+| A4 A schedule uses skills and connectors | P5 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). Team schedules only; a Chat schedule with uses is refused (package default, owner may change); uses never widen what a run may use |
+| A5 Break a goal into to-dos | P6 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `window.orgai.drafts.todos`; same spend rules as A3 |
+| A6 Who added a to-do | P6 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `TodoItem.origin`, main-owned |
+| A7 Team suggestions for to-dos | P6 | landed | #83 | `a1ba2ffa` | CI run 49055497146 green on `7d01b662`. Security review approved, no Critical or High. Contract: [impl/F5-A3-A7.md](impl/F5-A3-A7.md). `window.orgai.todoSuggestions`; the tool gains `propose`, `add` stays for when the user asks (whether live models follow that is unverified) |
 | A8 Project settings panes | P15 | landed | #83 | `ae1f8f86` | CI run 48845267888 green on `9aeea1c3`. Six panes with `models` and `runs`; old pane ids map; a plain `RunsSection.tsx` lifts the old rows until P15. Staffing and run caps still sit in Spending limits > Advanced for P15 to move |
 | A9 What an agent is doing, as a kind | P12 | not started | #83 | | |
 | A10 Run usage over time | P12 | not started | #83 | | |
