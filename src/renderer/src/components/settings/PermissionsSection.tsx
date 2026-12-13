@@ -49,7 +49,7 @@ function useSectionTarget(openSummary: () => void): void {
         const section = document.getElementById(target)
         const h3 = section?.querySelector<HTMLElement>('h3')
         // A section whose title is hidden (it repeats the pane title) hands focus to the pane heading; a visible one takes it.
-        const heading = h3?.checkVisibility() ? h3 : section?.closest('[role=tabpanel]')?.querySelector<HTMLElement>('.settings-pane-title')
+        const heading = h3?.checkVisibility() ? h3 : document.querySelector<HTMLElement>('.settings-pane-title')
         scrollWithin(section, 'start')
         if (heading) {
           heading.setAttribute('tabindex', '-1')

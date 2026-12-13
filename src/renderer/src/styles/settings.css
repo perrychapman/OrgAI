@@ -1,6 +1,126 @@
-/* ---------- Settings pages (App settings and project Settings): page frame, settings menu, sections, cards, rows ---------- */
-/* ui-overhaul settings boards: a glass settings menu (App and Project groups) beside the pane; glass group cards hold the
-   rows. Glass tokens come from tokens.css (ov-foundation); the fallbacks keep the old solid surfaces until they land. */
+/* ---------- Settings frame (F8, docs/design/app-design-system/impl/F8.md): both settings areas ---------- */
+/* Top bar (App settings only), then the context row (pane sentence, search, "Saved") that stays put, then the one
+   scroller with the page: the nav card in 3 columns and the pane in 9 (`.ui-grid`: 6 + 12 at 1100 px, one column at
+   760 px, where the nav card becomes a horizontal row). Section, card and row rules further down belong to P13 / P15. */
+.settings-frame {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.settings-loading {
+  padding: var(--space-6);
+  color: var(--text-tertiary);
+}
+.settings-loading.is-error {
+  color: var(--danger-text);
+}
+/* The context row sits above the scroller (and its search results drop over the page below it). */
+.settings-ctx-wrap {
+  flex: none;
+  position: relative;
+  z-index: var(--z-sheet);
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: var(--space-2) var(--space-6) 0;
+}
+/* The pane's sentence is the area's h2 (the pane name is in an sr-only span before it): the deep-link focus target. */
+.settings-pane-title {
+  flex: 0 1 auto;
+  margin: 0;
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-regular);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+}
+.settings-pane-title:focus {
+  outline: none;
+}
+.settings-pane-title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 4px;
+}
+.settings-search {
+  position: relative;
+  flex: 0 1 260px;
+  min-width: 180px;
+}
+.settings-search > .ui-search {
+  width: 100%;
+}
+.settings-search-pop {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + var(--space-1));
+  left: 0;
+  width: max(100%, 320px);
+  max-width: min(420px, calc(100vw - var(--space-8)));
+  padding: var(--space-1);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-line, var(--border-default));
+  /* Solid, so the nav card and the pane never show through the results. */
+  background: var(--surface-2);
+  box-shadow: var(--elev-2);
+}
+.settings-search-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow: auto;
+}
+.settings-search-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-search-hit:hover,
+.settings-search-hit:focus-visible {
+  background: var(--field-bg);
+}
+.settings-search-hit:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.settings-search-label {
+  font-weight: var(--weight-semibold);
+}
+.settings-search-where {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.settings-search-empty {
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+/* On a project's Settings tab the note lives in the context row; the project top bar's indicator steps aside (F6 also
+   stops rendering it there; this keeps one live region whichever stream lands first). */
+:root:has(.settings-frame[data-area='project']) .topbar .save-indicator:not(.settings-saved) {
+  display: none;
+}
+/* "Saved": a failure keeps its whole message, wrapped, instead of running off the row. */
+.settings-saved.is-error {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 420px;
+}
+/* The one scroller of a settings area. */
 .settings-scroll {
   flex: 1;
   container-type: inline-size;
@@ -10,60 +130,36 @@
   overflow: auto;
   /* Panes with and without a scrollbar lay out at the same width, so tiles and cards do not jump between them. */
   scrollbar-gutter: stable;
-  padding: var(--space-4);
   /* Contain absolutely positioned descendants (sr-only live regions, native inputs) so they never extend the window. */
   position: relative;
 }
-.settings-loading {
-  padding: var(--space-6);
-  color: var(--text-tertiary);
-}
-.settings-loading.is-error {
-  color: var(--danger-text);
-}
-.settings-page-title {
-  margin: 0 0 var(--space-4);
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-title-lg);
-  line-height: var(--text-title-lg-lh);
-  font-weight: var(--weight-semibold);
-}
-.settings-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
+.settings-grid-frame {
   align-items: start;
 }
-
-/* Settings menu. Narrow: a scrolling glass strip, groups side by side, the active tab underlined. */
-.settings-nav {
-  display: flex;
-  align-items: stretch;
-  gap: var(--space-3);
+/* The nav card stays in view while the pane scrolls on tall windows (as the old rail did); short windows let it scroll. */
+.settings-navcell {
   position: sticky;
-  top: calc(var(--space-4) * -1);
+  top: var(--space-3);
   z-index: var(--z-sticky);
-  padding: var(--space-1) var(--space-2);
-  overflow-x: auto;
-  scrollbar-width: none;
-  background: var(--glass-strong, var(--surface-1));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  border-radius: var(--radius-xl);
 }
-.settings-nav::-webkit-scrollbar {
-  display: none;
+@media (max-height: 820px) {
+  .settings-navcell {
+    position: static;
+  }
+  /* Gallery detail panels (SettingsGallery, P13 / P14 replace it) scroll with the page too. */
+  .settings-gallery > .settings-gallery-aside {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
 }
-.settings-nav-group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
+.settings-navcard {
+  gap: var(--space-0h);
+  padding: var(--space-2);
 }
-.settings-nav-head {
-  flex: none;
-  padding: 0 var(--space-2);
+.settings-navcard-label {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-1);
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   font-weight: var(--weight-semibold);
@@ -71,23 +167,20 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
 }
-.settings-nav-tabs,
-.settings-nav-links {
+/* Positioned, so a tab's offsetLeft is measured from the list (keeping the active tab in view in the row form). */
+.settings-navcard-tabs {
+  position: relative;
   display: flex;
+  flex-direction: column;
   gap: var(--space-0h);
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
-.settings-nav-item {
-  flex: none;
+.settings-navcard-tab {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  width: 100%;
+  flex: none;
   min-height: 32px;
+  padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -95,118 +188,89 @@
   font: inherit;
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
-  padding: 0 var(--space-3);
-  cursor: pointer;
   text-align: left;
   white-space: nowrap;
+  cursor: pointer;
 }
-.settings-nav-item:hover {
+.settings-navcard-tab:hover {
   color: var(--text-primary);
   background: var(--field-bg);
 }
-.settings-nav-item.active {
+/* Active: fill, weight and an accent edge, so it never reads by colour alone. */
+.settings-navcard-tab.is-active {
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
   background: var(--field-bg);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
-.settings-nav-item:focus-visible {
+.settings-navcard-tab:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-.settings-nav-item.is-link > span {
-  flex: 1 1 auto;
-}
-.settings-nav-link-icon {
-  flex: none;
-  color: var(--text-tertiary);
-}
-@container settings-page (min-width: 640px) {
-  .settings-layout {
-    grid-template-columns: minmax(190px, 220px) minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-  .settings-nav {
-    flex-direction: column;
-    gap: var(--space-1);
-    top: 0;
-    padding: var(--space-2);
-    overflow: visible;
-  }
-  .settings-nav-group {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-0h);
-  }
-  .settings-nav-head {
-    padding: var(--space-3) var(--space-3) var(--space-1);
-    max-width: none;
-  }
-  .settings-nav-tabs,
-  .settings-nav-links {
-    flex-direction: column;
-  }
-  .settings-nav-item.active {
-    box-shadow: none;
-  }
-  .settings-nav-item:focus-visible {
-    outline-offset: 0;
+@media (forced-colors: active) {
+  .settings-navcard-tab.is-active {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
   }
 }
-/* Short windows: the rail (eleven tabs) and the gallery detail panels scroll with the page instead of sticking, so
-   nothing below the fold is pinned out of reach. */
-@media (max-height: 820px) {
-  .settings-nav {
-    position: static;
-  }
-  .settings-gallery > .settings-gallery-aside {
-    position: static;
-    max-height: none;
-    overflow: visible;
-  }
-}
-
-/* Content column (the tabpanel): a container for the sections' own container queries. */
-.settings-col {
+/* The pane (the tabpanel): a container for the sections' own container queries. */
+.settings-pane {
   container-type: inline-size;
   container-name: settings-col;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  width: 100%;
-  max-width: 860px;
+  gap: var(--gutter);
   min-width: 0;
 }
-.settings-col.is-wide {
-  max-width: 1240px;
+.settings-pane-error {
+  margin: 0;
 }
-
-/* Pane header: scope caption, the h2 (tab label) and its one line; page actions to the right. */
-.settings-pane-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-3);
-}
-.settings-pane-heading {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.settings-pane-scope {
+/* Frame blocks (SettingsBlocks.tsx): a card of rows with hairlines between them, a gallery card of tiles. */
+.settings-block-hint {
+  margin: 0;
   font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
-  overflow-wrap: anywhere;
-}
-.settings-pane-sub {
-  margin: var(--space-0h) 0 0;
-  font-size: var(--text-body);
   color: var(--text-secondary);
 }
-.settings-pane-actions {
+.settings-rows {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-rows > * {
+  padding: var(--space-3) 0;
+  min-width: 0;
+}
+.settings-rows > * + * {
+  border-top: 1px solid var(--border-subtle);
+}
+@media (max-width: 760px) {
+  .settings-ctx-wrap {
+    padding-inline: 14px;
+  }
+  .settings-search {
+    flex: 1 1 100%;
+  }
+  .settings-navcell {
+    position: static;
+  }
+  /* The nav card becomes one row that scrolls sideways; the edges fade so a cut-off tab says there is more. */
+  .settings-navcard-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-inline: var(--space-4);
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--space-4), #000 calc(100% - var(--space-4)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--space-4), #000 calc(100% - var(--space-4)), transparent);
+  }
+  .settings-navcard-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-navcard-tab {
+    min-height: 44px;
+  }
+  .settings-navcard-tab.is-active {
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
 }
 
 /* ---------- Section: title tier, lead, actions ---------- */
@@ -224,26 +288,9 @@
   justify-content: space-between;
   gap: var(--space-3);
 }
-/* Pane heading (h2, the tab name) is the first tier; section titles (h3) sit one tier below it. */
-.settings-pane-title {
-  margin: 0;
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-display);
-  line-height: var(--text-display-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-  border-radius: var(--radius-xs);
-}
-.settings-pane-title:focus {
-  outline: none;
-}
-.settings-pane-title:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 4px;
-}
 .settings-section-title,
-.settings-col .section-head h2,
-.settings-col .section-head h3 {
+.settings-pane .section-head h2,
+.settings-pane .section-head h3 {
   margin: 0;
   font-family: var(--font-display, inherit);
   font-size: var(--text-title);
@@ -302,7 +349,7 @@
   border-radius: var(--radius-xl);
 }
 /* Sections with their own blocks (providers, tools, skills, templates) take the same glass inside settings. */
-.settings-col .card-block {
+.settings-pane .card-block {
   background: var(--glass, var(--surface-2));
   -webkit-backdrop-filter: var(--glass-blur, none);
   backdrop-filter: var(--glass-blur, none);
@@ -910,113 +957,6 @@
   max-height: 240px;
   overflow: auto;
   margin: 0;
-}
-
-/* ---------- Settings top bar: search and the autosave note ---------- */
-.settings-topbar {
-  flex-wrap: wrap;
-  row-gap: var(--space-2);
-}
-.settings-topbar h1 {
-  font-family: var(--font-display, inherit);
-}
-/* The top bar (glass, so its own stacking level) sits above the page below it: the search results drop over the menu and the
-   pane, not behind them. */
-.settings-topbar {
-  position: relative;
-  z-index: var(--z-sheet);
-}
-.settings-search {
-  position: relative;
-  flex: 1 1 200px;
-  max-width: 320px;
-  min-width: 160px;
-}
-.settings-search-icon {
-  position: absolute;
-  left: var(--space-3);
-  top: 50%;
-  translate: 0 -50%;
-  color: var(--text-tertiary);
-  pointer-events: none;
-}
-.settings-search-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 var(--space-3) 0 calc(var(--space-3) + 20px);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
-  background: var(--glass, var(--field-bg));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-body);
-}
-.settings-search-input::placeholder {
-  color: var(--text-tertiary);
-}
-.settings-search-input:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-.settings-search-pop {
-  position: absolute;
-  z-index: var(--z-popover);
-  top: calc(100% + var(--space-1));
-  left: 0;
-  width: max(100%, 320px);
-  max-width: min(420px, calc(100vw - var(--space-8)));
-  padding: var(--space-1);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--glass-line, var(--border-default));
-  /* Solid: it opens inside the glass top bar, whose own backdrop filter leaves nothing for this one to blur, so a see-through
-     panel let the menu and the pane show through the results. */
-  background: var(--surface-2);
-  box-shadow: var(--elev-2);
-}
-.settings-search-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 360px;
-  overflow: auto;
-}
-.settings-search-hit {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.settings-search-hit:hover,
-.settings-search-hit:focus-visible {
-  background: var(--field-bg);
-}
-.settings-search-hit:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.settings-search-label {
-  font-weight: var(--weight-semibold);
-}
-.settings-search-where {
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.settings-search-empty {
-  margin: 0;
-  overflow-wrap: anywhere;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
 }
 
 /* A row's read-only value beside its action (General > AI provider), and a long path in a row. */
