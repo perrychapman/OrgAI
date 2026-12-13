@@ -3,6 +3,7 @@ import { useRef } from 'react'
 import { useAppStore } from '../../store/useAppStore'
 import { showHidden } from '../../lib/hiddenChars'
 import { clampLabel } from '../../lib/clampLabel'
+import { Button } from '../ui/Button'
 import { PROPOSAL_NEXT_COPY, proposalNextLead } from '../../lib/proposalNext'
 import { APP_SETTINGS_PANES, requestAppSettingsSection, requestSkillLibrary } from '../../lib/settingsTarget'
 
@@ -71,12 +72,12 @@ export default function ProposalNextNote({ runId }: { runId: string }): ReactEle
           ))}
         </ul>
       )}{' '}
-      <button type="button" className="link-btn" data-testid={nextCopy.testId} onClick={goNext}>
+      <Button variant="link" size="sm" testId={nextCopy.testId} onClick={goNext}>
         {nextCopy.action}
-      </button>
-      <button type="button" className="link-btn" onClick={dismiss} aria-label="Dismiss this note">
+      </Button>
+      <Button variant="link" size="sm" onClick={dismiss} ariaLabel="Dismiss this note">
         Dismiss
-      </button>
+      </Button>
     </div>
   )
 }

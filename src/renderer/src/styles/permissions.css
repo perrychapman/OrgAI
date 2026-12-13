@@ -59,7 +59,8 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.perm-rule-chips {
+/* The rules Always allow would save: one quiet code tag each (test id `perm-rule-chip` kept for e2e). */
+.perm-rules {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
@@ -68,19 +69,18 @@
   list-style: none;
   min-width: 0;
 }
-.perm-rule-chip {
+.perm-rule {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
-  /* 1px vertical, as the existing .decision-rule-chips code chips in cards.css. */
   padding: 1px var(--space-2);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: var(--text-small);
 }
-.perm-rule-chip > code {
+.perm-rule > code {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -106,7 +106,7 @@
   font-weight: var(--weight-semibold);
   color: var(--warning-text);
 }
-.perm-rule-chip[data-broad='true'] {
+.perm-rule[data-broad='true'] {
   border-color: var(--warning);
   background: var(--warning-soft);
   color: var(--warning-text);

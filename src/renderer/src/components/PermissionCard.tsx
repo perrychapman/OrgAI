@@ -4,7 +4,7 @@ import { FolderOpen, Lock, TriangleAlert } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import DecisionCard, { useDecisionAnswer } from './DecisionCard'
-import { Button } from './ui/Button'
+import { Button, buttonClass } from './ui/Button'
 import { Badge } from './ui/Badge'
 import { Icon } from './ui/Icon'
 import { isHiddenCommand, permissionTitle, shellSegments } from '../lib/decisionTitle'
@@ -166,7 +166,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
       else if (before) {
         const after = await listRulesQuietly(projectId as string)
         const added = after ? addedRules(before, after) : []
-        if (added.length > 0) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: added })
+        if (added.length > 0) setAlwaysAllowReceipt({ runId, projectId: projectId as string, rules: added, requestId: request.id })
       }
     })
   }
@@ -260,7 +260,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
             {/* The project effect is the glance sentence above the buttons (read once, not three times). */}
           </ul>
           {project && showSettingsLink && (
-            <button type="button" className="link-btn perm-settings-link" data-testid="perm-settings-link" onClick={() => openPermissionSettings(project.id, showFolderOffer)}>
+            <button type="button" className={buttonClass('link', 'sm', 'perm-settings-link')} data-testid="perm-settings-link" onClick={() => openPermissionSettings(project.id, showFolderOffer)}>
               {showFolderOffer ? 'Allowed folders in settings' : 'Fewer prompts: permission settings'}
             </button>
           )}
@@ -338,7 +338,7 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
                 {(fullFolder ? folderOffer.folder : folderOffer.shortFolder).split(/([\\/])/).map((part, i) => (i % 2 ? part : <bdi key={i}>{part}</bdi>))}
               </code>
               {folderOffer.shortFolder !== folderOffer.folder && (
-                <button type="button" className="link-btn" aria-expanded={fullFolder} data-testid="perm-folder-expand" onClick={() => setFullFolder((v) => !v)}>
+                <button type="button" className={buttonClass('link', 'sm')} aria-expanded={fullFolder} data-testid="perm-folder-expand" onClick={() => setFullFolder((v) => !v)}>
                   {fullFolder ? 'Show less' : 'Show full path'}
                 </button>
               )}
@@ -355,11 +355,11 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
               {effectText}
             </p>
             {chips.length > 0 && (
-              <ul className="perm-rule-chips" aria-label={sessionGlance ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
+              <ul className="perm-rules" aria-label={sessionGlance ? SESSION_CHIPS_LABEL : 'What Allow for session and Always allow approve'}>
                 {chips.map((c) => (
                   <li
                     key={c.text}
-                    className="perm-rule-chip"
+                    className="perm-rule"
                     data-testid="perm-rule-chip"
                     data-whole-tool={c.wholeTool ? 'true' : undefined}
                     data-broad={c.broad ? 'true' : undefined}

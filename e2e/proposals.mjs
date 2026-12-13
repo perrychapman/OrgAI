@@ -583,7 +583,8 @@ try {
   await ta.waitFor({ timeout: t(10_000) })
   await ta.fill('Staff up [mock:org-change]')
   // Scenario 4's org change session left setup unfinished, so the page offers "Start without setup" (not the primary Send).
-  await page.locator('.composer .composer-row .btn').click()
+  // F7 moved the send button from the field row to the foot row (`.composer-foot`); icon buttons there are `.icon-btn`.
+  await page.locator('.composer .composer-foot .btn').click()
   const rosterCard = page.locator('.decision-card.kind-proposal')
   await rosterCard.waitFor({ timeout: t(30_000) })
   // The tester folds into a "done" group 6 s after it ended and the node is read after it finished: turn the fold off, so the

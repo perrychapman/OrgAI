@@ -1810,8 +1810,9 @@ async function setName(name) {
     await openInbox()
     check((await I('inbox-empty').count()) === 1 && /Nothing is waiting on you/.test(ibClean(await I('inbox-empty').innerText())), 'IB an empty Inbox says "Nothing is waiting on you"')
     check(/(No team has|\d+ teams? (has|have)) a run going/.test(ibClean(await I('inbox-empty').innerText())), 'IB the empty state says how many teams have a run going', ibClean(await I('inbox-empty').innerText()))
-    check((await summary()).text === '0 waiting on you · 0 finished', 'IB the summary reads 0 waiting · 0 finished', (await summary()).text)
-    check((await I('inbox-answer-order').count()) === 0 && (await I('inbox-chips').count()) === 0, 'IB no "Answer in order" button or chips while the Inbox is empty')
+    check((await summary()).text === '0 to answer · 0 to read', 'IB the summary reads 0 to answer · 0 to read', (await summary()).text)
+    check((await I('inbox-answer-order').count()) === 0 && (await I('inbox-mark-read').count()) === 0 && (await I('inbox-detail-pane').count()) === 0, 'IB no "Answer in order", no "Mark all read" and no message grid while the Inbox is empty')
+    check((await ip.locator('main .ui-top h1').innerText()).trim() === 'Inbox', 'IB the page title is the h1 of the shared top bar (visible word stays "Inbox")')
 
     // ---- Two projects, each with a run that asks for permission.
     const projA = await createProject(ip, { path: ibRepoA, name: IB_A })
@@ -1829,7 +1830,7 @@ async function setName(name) {
     const n = await waitRows().count()
     const s0 = await summary()
     check(n >= 2 && n === (await badge()) && n === (await bell()) && n === s0.waiting, 'IB the Inbox rows, its summary, the sidebar badge and the Needs-you row are the same number', `${n} rows / badge ${await badge()} / bell ${await bell()} / summary ${s0.waiting}`)
-    check(/^\d+ waiting on you · 0 finished$/.test(s0.text), 'IB the summary reads "N waiting on you · M finished"', s0.text)
+    check(/^\d+ to answer · 0 to read$/.test(s0.text), 'IB the summary reads "N to answer · M to read"', s0.text)
 
     // ---- Oldest first: the run that started first is first.
     const ids0 = await rowIds()
@@ -1854,6 +1855,25 @@ async function setName(name) {
     const card = ip.locator('[data-testid=inbox-detail-pane] article.decision-card[data-kind=permission]')
     check((await card.count()) === 1, 'IB the selected permission is the real decision card', String(await card.count()))
     check((await card.locator('.decision-footer .btn.primary').count()) === 1, 'IB the card has its own primary button')
+    {
+      // The message layout: "<who> to you", the subject, a reply bar (a labelled group) with the primary first and Deny last,
+      // set apart; the pane bar with previous / next and the position.
+      const reply = card.locator('footer.msg-reply[role=group]')
+      const labels = await reply.locator('button').evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()))
+      check((await card.locator('.msg-head .msg-to').innerText()).trim() === 'to you' && (await card.locator('h2.msg-sub').count()) === 1, 'IB the open message reads "<who> to you" with the subject as its heading')
+      check((await reply.count()) === 1 && labels[0] === 'Allow once' && labels[labels.length - 1] === 'Deny' && /^Answer: /.test((await reply.getAttribute('aria-label')) ?? ''), 'IB the reply bar is a labelled group: Allow once first (primary), Deny last', JSON.stringify(labels))
+      check((await I('inbox-position').innerText()).trim() === `1 of ${await rows().count()}` && (await I('inbox-prev').getAttribute('aria-disabled')) === 'true' && (await I('inbox-next').getAttribute('aria-disabled')) === null, 'IB the pane bar says "1 of N"; previous is aria-disabled at the top', await I('inbox-position').innerText())
+      await I('inbox-next').click()
+      check((await selectedId()) === ids0[1] && (await I('inbox-position').innerText()).trim().startsWith('2 of '), 'IB the next-message button moves the selection like J', String(await selectedId()))
+      await I('inbox-prev').click()
+      check((await selectedId()) === ids0[0], 'IB the previous-message button moves back', String(await selectedId()))
+      // Reviewer M2: at an end the button keeps focus (aria-disabled), so a further Enter neither moves nor lands on a card's action.
+      await I('inbox-prev').focus()
+      await ip.keyboard.press('Enter')
+      await sleep(150)
+      check((await ip.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'inbox-prev' && (await selectedId()) === ids0[0] && (await waitRows().count()) === n, 'IB Enter on Previous at the top keeps focus there and answers nothing', String(await ip.evaluate(() => document.activeElement?.getAttribute('data-testid'))))
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+    }
     const rowsNamed = await rows().evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''))
     check(rowsNamed.every((t) => /^(Permission|Question|Rule|Proposal|Review|New tool|Plan|Team files|Finished|Failed): /.test(t) && /(run started|waiting) /.test(t)), 'IB each row is named with its kind, ask, who, project and age', JSON.stringify(rowsNamed.slice(0, 2)))
     await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
@@ -1987,13 +2007,44 @@ async function setName(name) {
     await ibUntil(async () => (await focusedRowId()) === ids0[0], 3000, 50)
     check((await focusedRowId()) === ids0[0], 'IB IBR1 Esc returns to the row', String(await focusedRowId()))
 
-    // ---- Chips and the project filter.
-    const chipTexts = await I('inbox-chips').locator('button').evaluateAll((els) => els.map((e) => ({ label: (e.textContent ?? '').replace(/\s+/g, ' ').trim(), pressed: e.getAttribute('aria-pressed') })))
-    check(chipTexts[0]?.pressed === 'true' && /^All\s*\d+$/.test(chipTexts[0].label) && chipTexts.some((c) => /^Permissions\s*\d+$/.test(c.label)) && !chipTexts.some((c) => /^Finished/.test(c.label)), 'IB the chips are a pressed group: All plus only the kinds present', JSON.stringify(chipTexts))
-    await I('inbox-chip-permission').click()
-    check((await I('inbox-chip-permission').getAttribute('aria-pressed')) === 'true' && (await I('inbox-chip-all').getAttribute('aria-pressed')) === 'false', 'IB a chip toggles aria-pressed')
-    check((await rows().count()) === n, 'IB the Permissions chip keeps the permission rows')
-    await I('inbox-chip-all').click()
+    // ---- The Show selector (replaces the chips), the search and the project filter.
+    const pickShow = async (value) => {
+      await I('inbox-filter').click()
+      await I(`inbox-filter-${value}`).waitFor({ timeout: t(3000) })
+      await I(`inbox-filter-${value}`).click()
+      // Past the row press guard (a list that just changed order ignores a pointer press for ROW_SETTLE_MS, 350 ms).
+      await sleep(450)
+    }
+    await I('inbox-filter').click()
+    await I('inbox-filter-menu').waitFor({ timeout: t(3000) })
+    const showOpts = await I('inbox-filter-menu').locator('[role=option]').evaluateAll((els) => els.map((e) => ({ label: (e.textContent ?? '').replace(/\s+/g, ' ').trim(), selected: e.getAttribute('aria-selected'), id: e.getAttribute('data-testid') })))
+    check(
+      (await I('inbox-filter').getAttribute('aria-haspopup')) === 'listbox' && (await I('inbox-filter').getAttribute('aria-expanded')) === 'true' && showOpts[0]?.selected === 'true' && /^All \(\d+\)/.test(showOpts[0].label) && showOpts.some((o) => /^To answer \(\d+\)/.test(o.label)) && showOpts.some((o) => /^To read \(0\)/.test(o.label)) && showOpts.some((o) => /^Answered \(\d+\)/.test(o.label)) && showOpts.some((o) => /^Permissions \(\d+\)/.test(o.label)),
+      'IB the Show menu is a listbox: All, To answer, To read, Answered with counts, then the kinds present',
+      JSON.stringify(showOpts)
+    )
+    await ip.keyboard.press('Escape')
+    await sleep(200)
+    await pickShow('permission')
+    check((await rows().count()) === n && /Permissions/.test(await I('inbox-filter').innerText()), 'IB Show Permissions keeps the permission rows', await I('inbox-filter').innerText())
+    await pickShow('read')
+    check((await rows().count()) === 0 && (await I('inbox-hidden-waiting').count()) === 1 && /^\d+ decisions? waiting (is|are) not shown\./.test(ibClean(await I('inbox-hidden-waiting').innerText())), 'IB Show To read hides the waiting decisions and says how many are hidden', ibClean(await I('inbox-hidden-waiting').innerText().catch(() => '')))
+    await I('inbox-show-all').click()
+    await sleep(200)
+    check((await rows().count()) === n && (await I('inbox-hidden-waiting').count()) === 0, 'IB "Show everything" brings every waiting decision back')
+    // Search: plain text over sender, project, subject and preview; the counts do not change.
+    const search = I('inbox-search')
+    await search.fill(IB_B.slice(0, 14).toUpperCase())
+    await sleep(200)
+    const searched = await rowIds()
+    check(searched.length >= 1 && searched.every((id) => id?.startsWith(`w:${runB.id}/`)) && (await summary()).waiting === n, 'IB the search filters rows by project name, case-insensitive, and leaves the summary alone', JSON.stringify(searched))
+    check((await I('inbox-hidden-waiting').count()) === 1, 'IB a search that hides waiting decisions says how many')
+    await search.fill('.*[(')
+    await sleep(200)
+    check((await rows().count()) === 0 && /Nothing matches these filters/.test(ibClean(await I('inbox-detail-pane').locator('xpath=..').innerText())), 'IB a search with pattern characters is plain text and can match nothing')
+    await search.fill('')
+    await sleep(200)
+    check((await rows().count()) === n, 'IB clearing the search brings every row back')
     const select = ip.getByRole('combobox', { name: 'Project' })
     check((await select.count()) === 1, 'IB a project filter appears when two projects have items')
     const bCount = (await rowIds()).filter((id) => id?.startsWith(`w:${runB.id}/`)).length
@@ -2001,6 +2052,13 @@ async function setName(name) {
     const onlyB = await rowIds()
     check(onlyB.length >= 1 && onlyB.every((id) => id?.startsWith(`w:${runB.id}/`)), 'IB the project filter keeps only that project\'s items', JSON.stringify(onlyB))
     check((await summary()).waiting === n, 'IB the summary and the badge ignore the filters', String((await summary()).waiting))
+    {
+      await I('inbox-filter').click()
+      await I('inbox-filter-menu').waitFor({ timeout: t(3000) })
+      const allLabel = ibClean(await I('inbox-filter-all').innerText())
+      await ip.keyboard.press('Escape')
+      check(allLabel === `All (${onlyB.length})`, 'IB the Show counts follow the project filter', allLabel)
+    }
     await select.selectOption('all')
     check((await rows().count()) === n, 'IB "All projects" brings every item back')
 
@@ -2020,12 +2078,41 @@ async function setName(name) {
       check((await I('inbox-detail-pane').isVisible()) && (await rows().first().isVisible()), `IB ${theme} ${w}x${h}: the list and the card are both on screen or reachable`)
       await launched.shot(`waiting-${theme}-${w}`)
     }
+    // 760 px (the window cannot be narrower than 1024, so by an emulated viewport): one column, the list above the message.
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme)
+      await ip.setViewportSize({ width: 760, height: 900 })
+      await sleep(500)
+      const cols = await ip.evaluate(() => {
+        const list = document.querySelector('[data-testid=inbox-list]')?.getBoundingClientRect()
+        const pane = document.querySelector('[data-testid=inbox-detail-pane]')?.getBoundingClientRect()
+        return list && pane ? { stacked: pane.top >= list.bottom - 1, overflow: document.documentElement.scrollWidth > window.innerWidth + 1 } : null
+      })
+      check(!!cols && cols.stacked && !cols.overflow, `IB ${theme} 760 px: one column, the list above the message, no horizontal overflow`, JSON.stringify(cols))
+      await launched.shot(`waiting-${theme}-760`)
+    }
+    await ip.setViewportSize({ width: 1424, height: 881 })
     await setTheme('dark')
     await setSize(1440, 900)
 
+    // ---- Keyboard order from the page title: Show, search, project, Answer in order, ONE row, then the pane bar.
+    {
+      await ip.locator('main .ui-top h1').focus()
+      const stops = []
+      for (let i = 0; i < 9; i++) {
+        await ip.keyboard.press('Tab')
+        stops.push(await ip.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName))
+      }
+      const want = ['inbox-filter', 'inbox-search', 'Project', 'inbox-answer-order', 'inbox-row', 'inbox-prev', 'inbox-next', 'inbox-open-run']
+      check(want.every((w, i) => stops[i] === w) && stops.filter((s) => s === 'inbox-row').length === 1, 'IB Tab order: Show, search, project, Answer in order, one row stop, previous, next, Open the run', JSON.stringify(stops))
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+    }
+
     // ---- Answer one in the Inbox: the next item is selected and announced.
     await rows().first().click()
-    const idsBefore = await rowIds()
+    // Waiting rows only: an answered decision stays in the list as its own row (data-group=answered, id a:...).
+    const waitIds = () => waitRows().evaluateAll((els) => els.map((e) => e.getAttribute('data-id')))
+    const idsBefore = await waitIds()
     const bellBefore = await bell()
     // By keyboard, as a hold: Enter on the row moves focus to Allow once and is released; a deliberate Enter answers exactly
     // this one while the key stays down; the held Enter then repeats and answers nothing else.
@@ -2037,7 +2124,7 @@ async function setName(name) {
     await ip.keyboard.down('Enter')
     await sleep(80)
     await ip.keyboard.down('Enter')
-    await ibUntil(async () => !(await rowIds()).includes(idsBefore[0]), 15_000)
+    await ibUntil(async () => !(await waitIds()).includes(idsBefore[0]), 15_000)
     await sleep(500)
     const heldFocus = await focusedRowId()
     for (let i = 0; i < 4; i++) {
@@ -2046,7 +2133,7 @@ async function setName(name) {
     }
     await ip.keyboard.up('Enter')
     await sleep(300)
-    const idsAfter = await rowIds()
+    const idsAfter = await waitIds()
     // Identify decisions by id, not by count: an answered [mock:fatigue] permission can be followed by a NEW one from the same run.
     // Exactly the selected decision is gone, every other earlier decision is still waiting (the held repeats answered nothing
     // more), and at most the one follow-up is new.
@@ -2063,6 +2150,28 @@ async function setName(name) {
     const afterFocus = await ip.evaluate(() => ({ body: document.activeElement === document.body, inView: !!document.activeElement?.closest?.('[data-testid=inbox-view]') }))
     check(afterFocus.inView && !afterFocus.body, 'IB focus stays in the Inbox after an answer (not on the body)', JSON.stringify(afterFocus))
     check((await ip.locator('[data-testid=inbox-detail-pane] article.decision-card').count()) === 1, 'IB the next decision is shown as its card')
+    {
+      // The answered decision stays in the list as a closed record (this session only) and never offers to answer again.
+      const answeredId = `a:${idsBefore[0].slice(2)}`
+      const answeredRow = ip.locator(`[data-testid=inbox-row][data-id="${answeredId}"]`)
+      await ibUntil(async () => (await answeredRow.count()) === 1, 5000)
+      check((await answeredRow.count()) === 1 && (await answeredRow.getAttribute('data-group')) === 'answered' && /✓ Allowed once/.test(await answeredRow.innerText()), 'IB the answered permission stays in the list, tagged with what was chosen', await answeredRow.innerText().catch(() => ''))
+      await answeredRow.click()
+      await sleep(300)
+      const pane = I('inbox-detail-pane')
+      check(
+        (await pane.locator('[data-testid=inbox-answered-status]').innerText()).trim() === 'You: Allowed once' && (await pane.locator('article.decision-card').count()) === 0 && (await pane.getByRole('button', { name: /^(Allow|Deny|Always)/ }).count()) === 0,
+        'IB an answered message shows "You: Allowed once" and no answer buttons',
+        ibClean(await pane.innerText()).slice(0, 200)
+      )
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
+      await launched.shot('answered-dark-1440')
+      await pickShow('answered')
+      check((await rows().count()) >= 1 && (await waitRows().count()) === 0 && (await ip.locator('[data-testid=inbox-row][data-group=answered]').count()) === (await rows().count()), 'IB Show Answered lists only answered decisions')
+      await pickShow('all')
+      await waitRows().first().click()
+      await sleep(200)
+    }
 
     // ---- A failed run is news until it is cleared or marked read.
     const fail1 = await startViaIpc(projA.id, 'Break it [mock:model-switch-error]')
@@ -2072,13 +2181,15 @@ async function setName(name) {
     const fin = ip.locator('[data-testid=inbox-row][data-group=finished]')
     check((await fin.count()) === 1 && (await fin.first().getAttribute('data-kind')) === 'failed', 'IB a run that ended in an error is listed under "Finished since you last looked"', String(await fin.count()))
     const s1 = await summary()
-    check(s1.finished === 1 && s1.waiting === nAfter && /1 finished$/.test(s1.text), 'IB the summary counts it as finished, not waiting', s1.text)
+    check(s1.finished === 1 && s1.waiting === nAfter && /1 to read$/.test(s1.text), 'IB the summary counts it as to read, not to answer', s1.text)
     check((await badge()) === nAfter, 'IB a finished run does not change the sidebar badge', String(await badge()))
-    check((await I('inbox-section-finished').locator('h2').innerText()).includes('Finished since you last looked'), 'IB the finished section is named')
-    await I('inbox-chip-finished').click()
-    check((await rows().count()) === 1 && (await ip.locator('[data-testid=inbox-section-waiting]').count()) === 0, 'IB the Finished chip lists only finished runs')
-    await I('inbox-chip-all').click()
+    check(/Failed/.test(await fin.first().innerText()) && /\bis-unread\b/.test((await fin.first().getAttribute('class')) ?? ''), 'IB the failed run is an unread row tagged Failed', await fin.first().innerText())
+    await pickShow('read')
+    check((await rows().count()) === 1 && (await waitRows().count()) === 0, 'IB Show To read lists only finished runs')
+    await pickShow('all')
     await fin.first().click()
+    await sleep(200)
+    check((await fin.count()) === 1 && (await summary()).finished === 0 && !/\bis-unread\b/.test((await fin.first().getAttribute('class')) ?? ''), 'IB opening an unread finished message marks it read and keeps it listed', `${await fin.count()} / ${(await summary()).finished}`)
     check((await I('inbox-finished-open').count()) === 1 && (await I('inbox-finished-clear').count()) === 1 && /Failed/.test(ibClean(await I('inbox-detail').innerText())), 'IB a finished run shows what happened with Open run and Clear', ibClean(await I('inbox-detail').innerText()).slice(0, 160))
     await launched.shot('finished-dark-1440')
     await I('inbox-finished-clear').click()
@@ -2108,6 +2219,43 @@ async function setName(name) {
     await openInbox()
     check((await fin.count()) === 0, 'IB opening a finished run marks it read')
 
+    // ---- Reviewer M3: a message that replaced the answered one by itself ignores a click for a moment (the click was aimed
+    // at the message before it). The card is answered through IPC, as if from elsewhere; the click lands at once.
+    {
+      await sleep(500)
+      await waitRows().first().click()
+      await sleep(600)
+      const before = await waitIds()
+      if (before.length >= 2) {
+        const [runId, key] = before[0].slice(2).split('/')
+        await ip.evaluate(({ r, k }) => window.orgai.runs.decide({ runId: r, requestId: k, decision: { behavior: 'allow', scope: 'once' } }), { r: runId, k: key })
+        await ibUntil(async () => !(await waitIds()).includes(before[0]) && (await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').count()) === 1, 10_000, 20)
+        const shownId = await selectedId()
+        await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').first().click()
+        await sleep(700)
+        const after = await waitIds()
+        check(shownId === before[1] && after.includes(before[1]), 'IB a click right after the next message replaced the answered one answers nothing', JSON.stringify({ shownId, before, after }))
+        await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').first().click()
+        await ibUntil(async () => !(await waitIds()).includes(before[1]), 10_000)
+        check(!(await waitIds()).includes(before[1]), 'IB once settled, the same click answers it')
+      } else log('SKIP settle guard: fewer than two decisions waiting')
+    }
+
+    // ---- A double click on the primary answers exactly one decision: the second click never reaches the next message.
+    {
+      await sleep(500)
+      await waitRows().first().click()
+      await sleep(500)
+      const before = await waitIds()
+      if (before.length >= 2) {
+        await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').first().dblclick()
+        await ibUntil(async () => !(await waitIds()).includes(before[0]), 10_000)
+        await sleep(900)
+        const after = await waitIds()
+        check(!after.includes(before[0]) && before.slice(1).every((id) => after.includes(id)), 'IB a double click on the primary answers exactly one decision', JSON.stringify({ before, after }))
+      } else log('SKIP double-click guard: fewer than two decisions waiting')
+    }
+
     // ---- Answer everything left: the empty state.
     // The mock's second card arrives a beat after the first is answered, so stop only after the list stayed empty a while.
     let quiet = 0
@@ -2119,6 +2267,11 @@ async function setName(name) {
         continue
       }
       quiet = 0
+      // Past the guards: a list that just moved ignores a row press for 350 ms, a message that replaced the answered one
+      // by itself ignores a reply press for 450 ms.
+      await sleep(500)
+      await waitRows().first().click()
+      await sleep(200)
       const primary = ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary, [data-testid=inbox-detail-pane] .inbox-main').first()
       if (!(await primary.count())) break
       await primary.click()
