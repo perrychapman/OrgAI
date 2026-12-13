@@ -239,7 +239,10 @@ async function barChecks(label) {
   const shownRows = () => detail().locator('[data-testid=output-csv-table] tbody tr:not([hidden])').count()
   check(await until(async () => (await shownRows()) === 2), `${label}: Filter rows keeps the header and the matching row`, String(await shownRows()))
   check(clean(await bar.locator('[data-testid=output-csv-count]').innerText()) === '1 of 2 rows · 2 columns', `${label}: the count follows the filter`)
-  await bar.locator('[data-testid=output-csv-filter]').fill('')
+  // Escape empties the filter and stays in the field (it does not jump to the list).
+  await bar.locator('[data-testid=output-csv-filter]').press('Escape')
+  check((await bar.locator('[data-testid=output-csv-filter]').inputValue()) === '' && (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-csv-filter', `${label}: Escape clears Filter rows and keeps focus in it`)
+  check(await until(async () => (await shownRows()) === 3), `${label}: every row is back after the filter is cleared`)
   await bar.locator('[data-testid=output-wrap]').click()
   check((await bar.locator('[data-testid=output-wrap]').getAttribute('aria-pressed')) === 'true' && (await detail().locator('.output-pv-stage').getAttribute('data-wrap')) === 'on', `${label}: Wrap is a pressed toggle`)
   await bar.locator('[data-testid=output-wrap]').click()

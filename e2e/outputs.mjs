@@ -422,6 +422,12 @@ async function runSideChecks(label, wide) {
 async function transcriptChecks(label) {
   await projectTab(page, 'Live').click()
   await page.locator('.react-flow__node').first().waitFor({ state: 'visible', timeout: t(15_000) })
+  // The output pane the run side checks left open can cover the root node at 1024x640: close it first.
+  const paneClose = page.locator('[data-testid=output-pane][data-state=open] [data-testid=output-pane-close]')
+  if (await paneClose.count()) {
+    await paneClose.first().click()
+    await page.locator('[data-testid=output-pane][data-state=open]').waitFor({ state: 'detached', timeout: t(5000) }).catch(() => {})
+  }
   await page.locator('.react-flow__node:has(.agent-node.is-root)').first().click()
   await sleep(300)
   const railed = page.locator('aside.side-panel[data-collapsed=true]')

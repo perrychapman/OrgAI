@@ -355,9 +355,13 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.output-pv-toggle[data-on='true'] {
+.output-pv-toggle[aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--text-primary);
+}
+/* The Outline menu: each heading indented by its level under the document's top heading. */
+.output-outline .output-menuitem {
+  padding-inline-start: calc(var(--space-3) + var(--level, 0) * var(--space-3));
 }
 .output-pv-find {
   display: inline-flex;

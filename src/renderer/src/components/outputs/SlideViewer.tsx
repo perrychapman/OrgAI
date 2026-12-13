@@ -198,7 +198,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
           <span data-testid="slide-view">
             <SegmentedControl<'slide' | 'grid'> label="Show" value={layout} onChange={setLayout} options={SLIDE_VIEWS} size="sm" />
           </span>
-          {layout === 'slide' && <BarToggle label="Speaker notes" pressed={notesOpen} expanded={notesOpen} controls={notesOpen ? notesId : undefined} onChange={setNotesOpen} testId="slide-notes-toggle" />}
+          {layout === 'slide' && <BarToggle label="Speaker notes" pressed={notesOpen} onChange={setNotesOpen} testId="slide-notes-toggle" />}
           {revise}
         </PreviewBar>
         {layout === 'grid' ? (

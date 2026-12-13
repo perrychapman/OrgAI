@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { OutputKind } from '@shared/types'
 import { Markdown } from '../Markdown'
 import { SegmentedControl } from '../ui/SegmentedControl'
@@ -86,7 +86,7 @@ function Pre({ display, raw, title, testId, what }: { display: string; raw: stri
  */
 function CsvTable({ rows, more, title, visible }: { rows: string[][]; more: boolean; title: string; visible?: ReadonlySet<number> }): ReactElement {
   const cols = rows.reduce((n, r) => Math.max(n, r.length), 0)
-  const grid = useGridNotes('', rows.length, cols, (r, c) => rows[r]?.[c] ?? '')
+  const grid = useGridNotes('', rows.length, cols, (r, c) => rows[r]?.[c] ?? '', visible)
   const scroller = useRef<HTMLDivElement>(null)
   useScrollToShown(scroller, findNoted, grid.noted)
   const cell = (r: number, c: number): Record<string, unknown> => {
@@ -335,6 +335,7 @@ function FilesText({
   setMdView: (v: MdView) => void
 }): ReactElement {
   const stage = useRef<HTMLDivElement>(null)
+  const countId = useId()
   const scale = useTextScale()
   const [csvView, setCsvView] = useState<CsvView>('table')
   const [filter, setFilter] = useState('')
@@ -363,12 +364,29 @@ function FilesText({
   if (kind === 'csv' && csv) {
     const shown = visibleRows?.size ?? csv.rows.length
     bar = (
-      <PreviewBar label="Table controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} /></>}>
+      <PreviewBar label="Table controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true || csv.more} /></>}>
         <span data-testid="output-csv-view">
           <SegmentedControl<CsvView> label="Show" value={csvView} onChange={setCsvView} options={CSV_VIEWS} size="sm" />
         </span>
-        {csvView === 'table' && <SearchField value={filter} onChange={setFilter} label="Filter rows" placeholder="Filter rows" testId="output-csv-filter" />}
-        <span className="output-pv-count" data-testid="output-csv-count">
+        {csvView === 'table' && (
+          <SearchField
+            value={filter}
+            onChange={setFilter}
+            label="Filter rows"
+            placeholder="Filter rows"
+            testId="output-csv-filter"
+            describedBy={countId}
+            onKeyDown={(e) => {
+              // Escape empties the filter first and stays in the field; an empty field lets Escape go back to the list.
+              if (e.key === 'Escape' && filter) {
+                e.preventDefault()
+                e.stopPropagation()
+                setFilter('')
+              }
+            }}
+          />
+        )}
+        <span id={countId} className="output-pv-count" data-testid="output-csv-count">
           {csvCountLine(csv.rows, csvView === 'table' ? shown : csv.rows.length, csv.more)}
         </span>
       </PreviewBar>
@@ -382,7 +400,7 @@ function FilesText({
   } else if (kind === 'json') {
     const ids = tree?.ok ? jsonContainerIds(tree.root) : []
     bar = (
-      <PreviewBar label="JSON controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} /></>}>
+      <PreviewBar label="JSON controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true} /></>}>
         {tree?.ok && (
           <span data-testid="output-json-view">
             <SegmentedControl<JsonView> label="Show" value={jsonView} onChange={setJsonView} options={JSON_VIEWS} size="sm" />
@@ -419,8 +437,8 @@ function FilesText({
         testId="output-pv-bar"
         end={
           <>
-            <FindTool stageRef={stage} resetKey={`${mdView}:${text.length}`} />
-            <CopyButton text={copy} />
+            <FindTool stageRef={stage} resetKey={`${mdView}:${text}`} />
+            <CopyButton text={copy} partial={truncated === true} />
           </>
         }
       >

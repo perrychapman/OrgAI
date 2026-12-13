@@ -306,9 +306,9 @@ try {
       check(paper === 'rgb(255, 255, 255)', `${label}: the slide paper is white`, paper)
       // Speaker notes from the bar.
       const notes = bar.locator('[data-testid=slide-notes-toggle]')
-      check((await notes.getAttribute('aria-expanded')) === 'false', `${label}: speaker notes start closed`)
+      check((await notes.getAttribute('aria-pressed')) === 'false', `${label}: speaker notes start closed`)
       await notes.click()
-      check((await root.locator('[data-testid=slide-notes-body]').count()) === 1 && (await notes.getAttribute('aria-expanded')) === 'true', `${label}: Speaker notes opens the notes`)
+      check((await root.locator('[data-testid=slide-notes-body]').count()) === 1 && (await notes.getAttribute('aria-pressed')) === 'true', `${label}: Speaker notes opens the notes`)
       await notes.click()
       // Grid: all slides; a pick goes back to Slide on that slide.
       await bar.locator('[data-testid=slide-view] label', { hasText: 'Grid' }).click()
@@ -329,6 +329,7 @@ try {
       check(clean(await counter.innerText()) === 'Slide 4 of 5', `${label}: ArrowRight goes on in Present`)
       await page.keyboard.press('Home')
       check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home goes to the first slide`)
+      await settleMotion(page)
       const pb = await show.boundingBox()
       const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
       check(!!pb && pb.width >= win.w - 40 && pb.height >= win.h - 40, `${label}: Present fills the window`, JSON.stringify({ pb, win }))

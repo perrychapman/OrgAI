@@ -835,9 +835,9 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     agentCurrent && tag ? (
       <>
         {before}
-        <button type="button" className="btn link sm output-run-link" data-testid="output-run-link" aria-label={`Open run ${tag}`} onClick={openRun}>
+        <Button variant="link" size="sm" className="output-run-link" testId="output-run-link" ariaLabel={`Open run ${tag}`} onClick={openRun}>
           {tag}
-        </button>
+        </Button>
         {after}
       </>
     ) : (

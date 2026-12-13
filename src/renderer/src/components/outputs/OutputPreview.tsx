@@ -84,10 +84,11 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   // The list row's one fact (NEW-FUNCTIONALITY B5), once the current version's preview has loaded: slides, CSV rows, lines.
   const ready = state.status === 'ready' ? state.preview : null
   useEffect(() => {
-    if (!ready || older !== null) return
+    // Only a preview of this very version counts (a new version arriving leaves the old preview shown for a moment).
+    if (!ready || older !== null || previewCacheFor(projectId).get(key) !== ready) return
     const csvRows = ready.kind === 'text' && output.kind === 'csv' ? parseCsv(ready.text) : null
     rememberFact(factKey(output), previewFact(ready, output.kind, csvRows && !csvRows.more ? csvDataRows(csvRows.rows) : undefined))
-  }, [ready, older, output])
+  }, [ready, older, output, projectId, key])
 
   if (missing) return null
 

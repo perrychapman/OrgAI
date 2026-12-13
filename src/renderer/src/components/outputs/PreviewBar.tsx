@@ -5,7 +5,7 @@
 import type { ReactElement, ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp, Copy, X } from 'lucide-react'
-import { COPY_FAILED, SOURCE_COPIED } from '../../lib/diagramExport'
+import { SOURCE_COPIED } from '../../lib/diagramExport'
 import { FIND_MAX, findCountText, findMatches, outlineFrom, readTextScale, stepMatch, stepTextScale, TEXT_SCALE_KEY, TEXT_SCALES, textScaleText, type OutlineItem } from '../../lib/outputViewTools'
 import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
@@ -33,33 +33,31 @@ export function PreviewBar({ label, children, end, testId }: { label: string; ch
   )
 }
 
-/** A two-state bar button (Wrap, Speaker notes): pressed state by aria-pressed, never by weight. */
-export function BarToggle({ label, pressed, onChange, testId, expanded, controls }: { label: string; pressed: boolean; onChange: (next: boolean) => void; testId?: string; expanded?: boolean; controls?: string }): ReactElement {
+/** A two-state bar button (Wrap, Speaker notes): the shared Button with aria-pressed; on is colour, never weight. */
+export function BarToggle({ label, pressed, onChange, testId }: { label: string; pressed: boolean; onChange: (next: boolean) => void; testId?: string }): ReactElement {
   return (
-    <button
-      type="button"
-      className="btn ghost sm output-pv-toggle"
-      aria-pressed={expanded === undefined ? pressed : undefined}
-      aria-expanded={expanded}
-      aria-controls={controls}
-      data-on={pressed ? 'true' : undefined}
-      data-testid={testId}
-      onClick={() => onChange(!pressed)}
-    >
+    <Button variant="ghost" size="sm" pressed={pressed} className="output-pv-toggle" testId={testId} onClick={() => onChange(!pressed)}>
       {label}
-    </button>
+    </Button>
   )
 }
 
-/** Copy `text()` to the clipboard and say so through the detail's live region. Never runs the text. */
-export function CopyButton({ text, testId = 'output-pv-copy' }: { text: () => string | null; testId?: string }): ReactElement {
+/** What Copy says (through the detail's live region). */
+export const COPIED_PART = 'Copied the part shown. Open the file for the rest.'
+export const COPY_REFUSED = 'Your computer would not copy that. Try again.'
+
+/**
+ * Copy `text()` to the clipboard and say so through the detail's live region. Never runs the text. `partial`: the preview
+ * stopped before the end of the file, so only the shown part is copied, and Copy says so.
+ */
+export function CopyButton({ text, partial = false, testId = 'output-pv-copy' }: { text: () => string | null; partial?: boolean; testId?: string }): ReactElement {
   const ctx = useOutputDetail()
   const copy = (): void => {
     const t = text()
     if (t === null) return
     navigator.clipboard.writeText(t).then(
-      () => ctx?.announce(SOURCE_COPIED),
-      () => ctx?.announce(COPY_FAILED)
+      () => ctx?.announce(partial ? COPIED_PART : SOURCE_COPIED),
+      () => ctx?.announce(COPY_REFUSED)
     )
   }
   return (
@@ -116,10 +114,11 @@ function TextSizeButtons(): ReactElement {
   const max = scale === TEXT_SCALES[TEXT_SCALES.length - 1]
   return (
     <>
-      <Button variant="secondary" size="sm" ariaLabel="Smaller text" title="Smaller text" testId="output-text-smaller" inert={min} onClick={() => step(-1)}>
+      {/* The names start with the visible text (speech users say what they see), then say what it does. */}
+      <Button variant="secondary" size="sm" ariaLabel="A− smaller text" title="Smaller text" testId="output-text-smaller" inert={min} onClick={() => step(-1)}>
         A−
       </Button>
-      <Button variant="secondary" size="sm" ariaLabel="Larger text" title="Larger text" testId="output-text-larger" inert={max} onClick={() => step(1)}>
+      <Button variant="secondary" size="sm" ariaLabel="A+ larger text" title="Larger text" testId="output-text-larger" inert={max} onClick={() => step(1)}>
         A+
       </Button>
     </>
@@ -137,7 +136,10 @@ function Outline({ stageRef }: { stageRef: RefObject<HTMLElement | null> }): Rea
   const [items, setItems] = useState<OutlineItem[]>([])
   const read = (open: boolean): void => {
     if (!open) return
-    setItems(outlineFrom(headingsOf(stageRef.current).map((h) => ({ level: Number(h.tagName.slice(1)), text: h.textContent ?? '' }))))
+    const hs = headingsOf(stageRef.current).map((h) => ({ level: Number(h.tagName.slice(1)), text: h.textContent ?? '' }))
+    // Levels are relative to the document's top heading (a Word preview shifts its headings to h4 to h6).
+    const top = Math.min(...hs.map((h) => h.level), 6)
+    setItems(outlineFrom(hs.map((h) => ({ ...h, level: h.level - top + 1 }))))
   }
   const go = (index: number, close: () => void): void => {
     close()
@@ -156,7 +158,7 @@ function Outline({ stageRef }: { stageRef: RefObject<HTMLElement | null> }): Rea
             <p className="output-menu-hint">This file has no headings.</p>
           ) : (
             items.map((it) => (
-              <button key={it.index} type="button" role="menuitem" className="output-menuitem" data-level={it.level} data-testid="output-outline-item" onClick={() => go(it.index, close)}>
+              <button key={it.index} type="button" role="menuitem" className="output-menuitem" data-level={it.level} style={{ ['--level' as string]: String(it.level - 1) }} data-testid="output-outline-item" onClick={() => go(it.index, close)}>
                 {it.text}
               </button>
             ))
@@ -184,9 +186,14 @@ type HighlightCtor = new (...r: Range[]) => unknown
 const FIND_ALL = 'output-find'
 const FIND_NOW = 'output-find-current'
 
-/** Text nodes under `root` with their start offsets in the joined text. */
+/** Text a reader does not see on the stage: screen-reader-only words, hidden rows, decorations. Find skips it. */
+const UNSEEN = '.sr-only, [aria-hidden="true"], [hidden], [data-nooff]'
+
+/** Text nodes under `root` a reader can see, with their start offsets in the joined text. */
 function textNodes(root: HTMLElement): { nodes: { t: Text; start: number }[]; all: string } {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest(UNSEEN) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+  })
   const nodes: { t: Text; start: number }[] = []
   let all = ''
   for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
@@ -228,6 +235,8 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
   const [total, setTotal] = useState(0)
   const ranges = useRef<Range[]>([])
   const button = useRef<HTMLSpanElement>(null)
+  // Notes re-split the text into marked spans: the matches are read again when they change.
+  const notes = useOutputDetail()?.notes
   const api = (CSS as unknown as { highlights?: HighlightApi }).highlights
   const Hl = (window as unknown as { Highlight?: HighlightCtor }).Highlight
 
@@ -253,7 +262,7 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
     if (api && Hl && ranges.current.length) api.set(FIND_ALL, new Hl(...ranges.current))
     else clear()
     return clear
-  }, [open, query, resetKey, stageRef, api, Hl, clear])
+  }, [open, query, resetKey, notes, stageRef, api, Hl, clear])
 
   // Mark and scroll to the current match.
   useEffect(() => {
@@ -283,7 +292,19 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
   }
   const count = findCountText(at, total, query)
   return (
-    <span className="output-pv-find" data-testid="output-find" role="search" aria-label="Find in this file">
+    // Escape anywhere in Find (the field or its buttons) closes it and returns to the Find button.
+    <span
+      className="output-pv-find"
+      data-testid="output-find"
+      role="group"
+      aria-label="Find in this file"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return
+        e.preventDefault()
+        e.stopPropagation()
+        close()
+      }}
+    >
       <SearchField
         value={query}
         onChange={setQuery}
@@ -295,10 +316,6 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             e.preventDefault()
             setAt((n) => stepMatch(n, total, e.shiftKey ? -1 : 1))
-          } else if (e.key === 'Escape') {
-            e.preventDefault()
-            e.stopPropagation()
-            close()
           }
         }}
       />
