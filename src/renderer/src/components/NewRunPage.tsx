@@ -293,6 +293,29 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               </>
             )}
         <Composer
+          form="banner"
+          settings={
+            canChooseMode ? (
+              <RunSettingsRow surface="start">
+                <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
+                <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
+                <PermissionModeControl
+                  value={shownMode}
+                  choices={permissionChoices}
+                  baseline={project.permissionMode}
+                  isDefault={pickedMode === null}
+                  defaultMode={project.permissionMode}
+                  onChoose={(m) => {
+                    const same = m === project.permissionMode
+                    setPickedMode(same ? null : m)
+                    setPickedModeBaseline(same ? null : project.permissionMode)
+                  }}
+                />
+                {showPlanning && <PlanningControl value={planning} onChange={setPlanning} />}
+                {showGoal && <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />}
+              </RunSettingsRow>
+            ) : undefined
+          }
           draftKey={newRunDraftKey(project.id)}
           modeLabel={ask ? 'New question' : 'New run'}
           primaryLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : 'Start'}
@@ -371,41 +394,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
 
             {canChooseMode && (
               <>
-                <RunSettingsRow surface="start">
-                  <SettingTile label="Model" help={ask ? undefined : 'The lead agent. Other roles keep their own.'}>
-                    <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
-                  </SettingTile>
-                  <SettingTile label="Effort">
-                    <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
-                  </SettingTile>
-                  <SettingTile label="Asking you" help={pickedMode === null ? 'From this project’s settings.' : 'Changed for this run only.'}>
-                    <PermissionModeControl
-                      value={shownMode}
-                      choices={permissionChoices}
-                      baseline={project.permissionMode}
-                      isDefault={pickedMode === null}
-                      defaultMode={project.permissionMode}
-                      onChoose={(m) => {
-                        const same = m === project.permissionMode
-                        setPickedMode(same ? null : m)
-                        setPickedModeBaseline(same ? null : project.permissionMode)
-                      }}
-                    />
-                  </SettingTile>
-                  {showPlanning && (
-                    <SettingTile label="Planning">
-                      <PlanningControl value={planning} onChange={setPlanning} />
-                    </SettingTile>
-                  )}
-                  {showGoal && (
-                    <SettingTile label="Goal">
-                      <GoalControl goal={goal} isDefault={pickedGoal === null} onChange={(g) => setPickedGoal(g === staffingGoalOf(project) ? null : g)} />
-                    </SettingTile>
-                  )}
-                  <SettingTile label="Spending limit" help="Pauses and asks at the limit. Only lower than the project’s.">
-                    <SpendLimitControl value={limitText} onChange={setLimitText} projectCapUsd={project.maxBudgetUsd} />
-                  </SettingTile>
-                </RunSettingsRow>
+                <SettingTile label="Spending limit" help="Pauses and asks at the limit. Only lower than the project’s.">
+                  <SpendLimitControl value={limitText} onChange={setLimitText} projectCapUsd={project.maxBudgetUsd} />
+                </SettingTile>
                 <p className="run-settings-note" data-testid="run-settings-note">
                   Applies to this run only.
                 </p>

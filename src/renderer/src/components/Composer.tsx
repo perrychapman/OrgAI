@@ -11,6 +11,8 @@ import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
+import { primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
+import '../styles/message-box.css'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
 
@@ -43,8 +45,12 @@ interface Props {
   placeholder: string
   /** Segmented control or other mode switch shown beside the mode label. */
   modeSwitch?: ReactNode
-  /** The run settings row: its own row between the label row and the field. */
+  /** The run settings bar: in the box's foot row, after Attach and before the primary button (Tab order: field, Attach, settings, button). */
   settings?: ReactNode
+  /** page (Chat, project Home; default), banner (New run: the settings bar is the box's foot) or compact (the run view: its region is the box). */
+  form?: ComposerForm
+  /** The primary button reads Stop (or `label`) and calls onStop; Enter in the field still sends. */
+  stop?: ComposerStop
   /** Look of the primary button ("secondary" for a start that skips a recommended step). Default primary. */
   primaryVariant?: 'primary' | 'secondary'
   /** No effect: the placeholder is always used as written (the hint line says the keys). Kept so callers still compile. */
@@ -105,7 +111,7 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -126,6 +132,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const sendRef = useRef<HTMLSpanElement>(null)
   const Label = labelAs ?? 'span'
   const canSend = (handoff || text.trim().length > 0 || images.length > 0) && !busy
+  const primary = primaryButton({ primaryLabel, primaryVariant, canSend, stop })
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -235,7 +242,8 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
 
   return (
     <div
-      className={`composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
+      className={`composer ui-composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
+      data-form={form}
       data-testid={testId}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
@@ -265,7 +273,6 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             <HintText hint={hint ?? HINT} />
           </span>
         </div>
-        {settings && <div className="composer-settings">{settings}</div>}
         {notices && <div className={`composer-notices${noticesAbsentBefore.current ? ' motion-enter' : ''}`}>{notices}</div>}
         {notice && (
           <Banner tone={notice.tone} testId="composer-error" onDismiss={() => setNotice(null)}>
@@ -316,19 +323,27 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             placeholder={fieldPlaceholder}
             rows={2}
           />
-          <div className="composer-actions">
-            <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
-            {!(side && sendInSide) && (
-              <span ref={sendRef}>
-                <Button variant={primaryVariant} disabled={!canSend} title={canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`} onClick={() => void submit()} testId={primaryTestId}>
-                  {primaryLabel}
-                </Button>
-                <span id={reasonId} className="sr-only">
-                  {canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
-                </span>
+        </div>
+        <div className="composer-foot composer-actions">
+          <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
+          {settings && <div className="composer-foot-settings">{settings}</div>}
+          {!(side && sendInSide) && (
+            <span ref={sendRef} className="composer-send">
+              <Button
+                variant={primary.variant}
+                size={form === 'compact' ? 'sm' : undefined}
+                disabled={primary.disabled}
+                title={primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`}
+                onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
+                testId={primaryTestId}
+              >
+                {primary.label}
+              </Button>
+              <span id={reasonId} className="sr-only">
+                {primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
               </span>
-            )}
-          </div>
+            </span>
+          )}
         </div>
       </div>
       {side?.({ submit: () => void submit(), canSend, busy, reason: canSend ? '' : `Type a message to enable ${primaryLabel}`, reasonId })}

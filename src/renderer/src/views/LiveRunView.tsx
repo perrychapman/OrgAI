@@ -86,10 +86,10 @@ import NewRunPage from '../components/NewRunPage'
 import Composer from '../components/Composer'
 import { LiveModelSwitch } from '../components/LiveModelSwitch'
 import { RunSettingsRow } from '../components/runSettings/RunSettingsRow'
-import { EffortReadOnly } from '../components/runSettings/EffortControl'
+import { LiveEffortControl } from '../components/runSettings/LiveEffortControl'
 import { GoalReadOnly } from '../components/runSettings/GoalControl'
 import { LivePermissionMode } from '../components/runSettings/LivePermissionMode'
-import { liveEffort, liveGoal } from '../lib/runSettings'
+import { liveGoal } from '../lib/runSettings'
 import { formatUntil, layoutCanvas } from '../lib/layout'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
 import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
@@ -865,7 +865,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const liveRow = (modelOnly: boolean): ReactElement => (
     <RunSettingsRow surface="live">
       <LiveModelSwitch key={runId} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
-      {!modelOnly && run.summary.kind === 'work' && <EffortReadOnly effort={liveEffort(run.summary, project)} />}
+      {!modelOnly && <LiveEffortControl key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {!modelOnly && sendMode !== 'new' && <LivePermissionMode key={runId} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {!modelOnly && liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
     </RunSettingsRow>
@@ -1582,9 +1582,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         </CanvasFrame>
 
         <div className="live-composer-region">
-        {/* One stable position for every branch below: a model switch in flight ends the session, which can swap the composer
-            for the ended notice, and moving the picker would cancel the switch (e2e/model-switch.mjs). */}
-        {!successor && <div className="live-composer-bar" data-testid="live-settings-bar">{liveRow(!!virtualId && sendMode === 'new')}</div>}
+        {/* The region's children are [branch, bar]: a model switch in flight ends the session, which can swap the composer for
+            the ended notice, and the bar (with its picker) keeps one stable position after it, because moving it would cancel
+            the switch (e2e/model-switch.mjs). */}
         {successor && newestRun && newestRun.id !== runId ? (
           <div className="composer composer-ended" data-testid="composer-superseded">
             <div className="composer-notice info">
@@ -1610,6 +1610,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           </div>
         ) : (
         <Composer
+          form="compact"
           draftKey={chainIds[chainIds.length - 1]}
           modeLabel={modeLabel}
           primaryLabel={primaryLabel}
@@ -1650,6 +1651,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           }}
         />
         )}
+        {!successor && <div className="live-composer-bar" data-testid="live-settings-bar">{liveRow(!!virtualId && sendMode === 'new')}</div>}
 
         </div>
         {sidePanel && (
