@@ -20,8 +20,11 @@ import { ANSWERED_CAP, answeredChoice, answeredItem, buildWaiting, decidedByText
 
 export interface AnsweredEntry {
   item: InboxItem
-  /** The rules an Always allow saved with this answer, when the permission card reported them. */
-  saved?: { projectId: string; rules: string[]; folder?: string }
+  /**
+   * The rules an Always allow saved with this answer, when the permission card reported them, or the folder a folder
+   * offer asked to save with what main said about it (`folderSaved`: true saved, false not saved, undefined not known yet).
+   */
+  saved?: { projectId: string; rules: string[]; folder?: string; folderSaved?: boolean }
   /** The remove-the-saved-rule action: idle until pressed. */
   removal?: 'busy' | 'removed' | 'failed'
 }
@@ -70,7 +73,10 @@ function record(e: ResolvedEvent): void {
   const item = answeredItem(waiting, { text: choice, by: decidedByText(e.decidedBy), at: Date.now() })
   entries = [{ item }, ...entries.filter((x) => x.item.id !== item.id)].slice(0, ANSWERED_CAP)
   emit()
+  // The card can report its saved rules before or after main's event: attach whichever came first.
+  attachReceipt(lastReceipt)
 }
+let lastReceipt: AlwaysAllowReceipt | null = null
 
 /** The Always allow receipt of a permission answered in this window: attach its saved rules to the answered entry. */
 function attachReceipt(r: AlwaysAllowReceipt | null): void {
@@ -78,7 +84,9 @@ function attachReceipt(r: AlwaysAllowReceipt | null): void {
   const id = `a:${r.runId}/${r.requestId}`
   const at = entries.findIndex((x) => x.item.id === id)
   if (at < 0 || (r.rules.length === 0 && !r.folder)) return
-  const saved = { projectId: r.projectId, rules: [...r.rules], folder: r.folder }
+  // A folder receipt is updated again when main reports the outcome (noteFolderOutcome): the entry follows it, so the
+  // Inbox never says "saved" unless main said so.
+  const saved = { projectId: r.projectId, rules: [...r.rules], folder: r.folder, folderSaved: r.folder ? r.saved : undefined }
   entries = entries.map((x, i) => (i === at ? { ...x, saved } : x))
   emit()
 }
@@ -94,7 +102,10 @@ export function startAnsweredJournal(): void {
   window.orgai.onRunEvent((e: RunEvent) => {
     if (RESOLVED.has(e.type)) record(e as unknown as ResolvedEvent)
   })
-  subscribeAlwaysAllowReceipt(attachReceipt)
+  subscribeAlwaysAllowReceipt((r) => {
+    lastReceipt = r
+    attachReceipt(r)
+  })
 }
 
 function subscribe(cb: () => void): () => void {
@@ -121,7 +132,10 @@ export async function removeSavedRules(itemId: string): Promise<void> {
   }
   set('busy')
   try {
-    for (const rule of entry.saved.rules) await window.orgai.permissions.remove({ projectId: entry.saved.projectId, rule })
+    // Only rules that are still saved: the run view's receipt may have removed them already (its state is its own).
+    const listed = await window.orgai.permissions.list(entry.saved.projectId)
+    const still = Array.isArray(listed) ? entry.saved.rules.filter((r) => listed.includes(r)) : entry.saved.rules
+    for (const rule of still) await window.orgai.permissions.remove({ projectId: entry.saved.projectId, rule })
     set('removed')
   } catch {
     set('failed')
@@ -134,5 +148,11 @@ export function resetAnsweredJournalForTests(): void {
   snapshot = new Map()
   lastRuns = []
   lastProjects = null
+  lastReceipt = null
   emit()
+}
+
+/** Test hook: the entries, newest first (unit tests only; components use `useAnsweredEntries`). */
+export function answeredEntriesForTests(): AnsweredEntry[] {
+  return entries
 }

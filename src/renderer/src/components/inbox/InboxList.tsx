@@ -46,7 +46,10 @@ function Row({
   onPress: (id: string, e: ReactMouseEvent<HTMLButtonElement>) => void
 }): ReactElement {
   const when = item.group === 'answered' ? relativeAgo(item.answer?.at ?? item.at, now) : relativeAgo(item.at, now)
-  const name = item.group === 'answered' ? `Answered: ${item.title}, ${item.who}, ${item.projectName}. ${item.answer?.text ?? ''}${item.answer?.by ? `. ${item.answer.by}` : ''}` : rowName(item, when)
+  const name =
+    item.group === 'answered'
+      ? `Answered: ${item.title}, ${item.who}, ${item.projectName}. ${item.answer?.text ?? ''}${item.answer?.by ? `. ${item.answer.by}` : ''}`
+      : `${rowName(item, when)}${item.group === 'finished' && !read ? ', unread' : ''}`
   return (
     <button
       type="button"

@@ -424,6 +424,8 @@ describe('answered (this app session)', () => {
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'session' })).toBe('Allowed for session')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'project', savedToProject: true })).toBe('Always allowed in this project')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p' })).toBe('Denied')
+    // From the command line an allow can come without a scope: the event cannot tell, so it only says "Answered".
+    expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', decidedBy: { surface: 'cli' } })).toBe('Answered')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', cancelled: true })).toBeNull()
     expect(answeredChoice({ type: 'question.resolved', runId: 'r', questionId: 'q', answer: { selected: ['50'] } })).toBe('Answered: 50')
     expect(answeredChoice({ type: 'question.resolved', runId: 'r', questionId: 'q', answer: { selected: [], text: 'line one\nline two' } })).toBe('Answered: line one line two')

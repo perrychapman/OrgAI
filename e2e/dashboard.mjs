@@ -1862,11 +1862,17 @@ async function setName(name) {
       const labels = await reply.locator('button').evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()))
       check((await card.locator('.msg-head .msg-to').innerText()).trim() === 'to you' && (await card.locator('h2.msg-sub').count()) === 1, 'IB the open message reads "<who> to you" with the subject as its heading')
       check((await reply.count()) === 1 && labels[0] === 'Allow once' && labels[labels.length - 1] === 'Deny' && /^Answer: /.test((await reply.getAttribute('aria-label')) ?? ''), 'IB the reply bar is a labelled group: Allow once first (primary), Deny last', JSON.stringify(labels))
-      check((await I('inbox-position').innerText()).trim() === `1 of ${await rows().count()}` && (await I('inbox-prev').isDisabled()) && !(await I('inbox-next').isDisabled()), 'IB the pane bar says "1 of N"; previous is disabled at the top', await I('inbox-position').innerText())
+      check((await I('inbox-position').innerText()).trim() === `1 of ${await rows().count()}` && (await I('inbox-prev').getAttribute('aria-disabled')) === 'true' && (await I('inbox-next').getAttribute('aria-disabled')) === null, 'IB the pane bar says "1 of N"; previous is aria-disabled at the top', await I('inbox-position').innerText())
       await I('inbox-next').click()
       check((await selectedId()) === ids0[1] && (await I('inbox-position').innerText()).trim().startsWith('2 of '), 'IB the next-message button moves the selection like J', String(await selectedId()))
       await I('inbox-prev').click()
       check((await selectedId()) === ids0[0], 'IB the previous-message button moves back', String(await selectedId()))
+      // Reviewer M2: at an end the button keeps focus (aria-disabled), so a further Enter neither moves nor lands on a card's action.
+      await I('inbox-prev').focus()
+      await ip.keyboard.press('Enter')
+      await sleep(150)
+      check((await ip.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'inbox-prev' && (await selectedId()) === ids0[0] && (await waitRows().count()) === n, 'IB Enter on Previous at the top keeps focus there and answers nothing', String(await ip.evaluate(() => document.activeElement?.getAttribute('data-testid'))))
+      await ip.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
     }
     const rowsNamed = await rows().evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''))
     check(rowsNamed.every((t) => /^(Permission|Question|Rule|Proposal|Review|New tool|Plan|Team files|Finished|Failed): /.test(t) && /(run started|waiting) /.test(t)), 'IB each row is named with its kind, ask, who, project and age', JSON.stringify(rowsNamed.slice(0, 2)))
@@ -2183,6 +2189,28 @@ async function setName(name) {
     check((await I('inbox-view').count()) === 0, 'IB Open run leaves the Inbox for the run')
     await openInbox()
     check((await fin.count()) === 0, 'IB opening a finished run marks it read')
+
+    // ---- Reviewer M3: a message that replaced the answered one by itself ignores a click for a moment (the click was aimed
+    // at the message before it). The card is answered through IPC, as if from elsewhere; the click lands at once.
+    {
+      await sleep(500)
+      await waitRows().first().click()
+      await sleep(600)
+      const before = await waitIds()
+      if (before.length >= 2) {
+        const [runId, key] = before[0].slice(2).split('/')
+        await ip.evaluate(({ r, k }) => window.orgai.runs.decide({ runId: r, requestId: k, decision: { behavior: 'allow', scope: 'once' } }), { r: runId, k: key })
+        await ibUntil(async () => !(await waitIds()).includes(before[0]) && (await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').count()) === 1, 10_000, 20)
+        const shownId = await selectedId()
+        await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').first().click()
+        await sleep(700)
+        const after = await waitIds()
+        check(shownId === before[1] && after.includes(before[1]), 'IB a click right after the next message replaced the answered one answers nothing', JSON.stringify({ shownId, before, after }))
+        await ip.locator('[data-testid=inbox-detail-pane] .decision-footer .btn.primary').first().click()
+        await ibUntil(async () => !(await waitIds()).includes(before[1]), 10_000)
+        check(!(await waitIds()).includes(before[1]), 'IB once settled, the same click answers it')
+      } else log('SKIP settle guard: fewer than two decisions waiting')
+    }
 
     // ---- A double click on the primary answers exactly one decision: the second click never reaches the next message.
     {

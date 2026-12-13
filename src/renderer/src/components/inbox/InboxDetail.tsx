@@ -17,6 +17,7 @@ import { openTeamFilesDecision } from '../../lib/menuActions'
 import { errorFirstLine } from '../../lib/dashboard'
 import { type InboxItem } from '../../lib/inbox'
 import { removeSavedRules, type AnsweredEntry } from '../../lib/inboxAnswered'
+import { folderReceiptText } from '../../lib/decisionCard'
 import { money } from '../../lib/usage'
 import { showHidden } from '../../lib/hiddenChars'
 import { oneLine } from '../../lib/decisionTitle'
@@ -182,9 +183,10 @@ export default function InboxDetail({
                 {item.answer?.text ?? 'Answered'}
               </span>
               <span className="msg-spacer" />
-              {saved && saved.rules.length > 0 && removal !== 'removed' && (
-                <Button variant="ghost" size="sm" testId="inbox-remove-rule" disabled={removal === 'busy'} onClick={() => void removeSavedRules(item.id)}>
-                  {many ? 'Remove the saved rules' : 'Remove the saved rule'}
+              {saved && saved.rules.length > 0 && (
+                // Stays in place (inert, still focusable) once done, so focus is not dropped to the page.
+                <Button variant="ghost" size="sm" testId="inbox-remove-rule" inert={removal === 'busy' || removal === 'removed'} onClick={() => void removeSavedRules(item.id)}>
+                  {removal === 'removed' ? (many ? 'Rules removed' : 'Rule removed') : many ? 'Remove the saved rules' : 'Remove the saved rule'}
                 </Button>
               )}
               {saved?.folder && projectExists && (
@@ -216,8 +218,11 @@ export default function InboxDetail({
             </p>
           )}
           {saved?.folder && (
+            // Never "saved" unless main reported it (the same words as the run view's receipt).
             <p className="msg-p" data-testid="inbox-saved-folder">
-              Folder allowed for the project: <code className="msg-code-inline">{saved.folder}</code>. Remove it under Allowed folders.
+              {folderReceiptText(saved.folderSaved).lead}
+              <code className="msg-code-inline">{saved.folder}</code>
+              {folderReceiptText(saved.folderSaved).tail}
             </p>
           )}
         </Message>

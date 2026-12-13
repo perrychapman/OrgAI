@@ -9,6 +9,7 @@ import { useNavButtons } from '../lib/useNavHistory'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Icon } from '../components/ui/Icon'
+import { iconButtonClass } from '../components/ui/IconButton'
 import { TopBar } from '../components/ui/TopBar'
 import InboxContext from '../components/inbox/InboxContext'
 import InboxList from '../components/inbox/InboxList'
@@ -490,6 +491,8 @@ export default function InboxView(): ReactElement {
   const listEmpty = order.length === 0
   const answeredEntry = item?.group === 'answered' ? answeredEntries.find((e) => e.item.id === item.id) : undefined
   const scope = `${effective.filter}|${effective.project}|${query.trim()}`
+  const atFirst = index <= 0
+  const atLast = index < 0 || index >= order.length - 1
 
   return (
     <div className="inbox-root" data-testid="inbox-view" ref={rootRef}>
@@ -578,10 +581,12 @@ export default function InboxView(): ReactElement {
                 data-testid="inbox-detail-pane"
               >
                 <div className="inbox-pv-bar">
-                  <button type="button" className="icon-btn sm" aria-label="Previous message" title="Previous message (K)" disabled={index <= 0} data-testid="inbox-prev" onClick={() => move(-1)}>
+                  {/* aria-disabled, not disabled: at an end focus stays on the button. A native disabled button drops focus
+                      to the body, where Enter means "go to the main action", so paging with Enter would land on Allow once. */}
+                  <button type="button" className={iconButtonClass('sm')} aria-label="Previous message" title="Previous message (K)" aria-disabled={atFirst ? 'true' : undefined} data-testid="inbox-prev" onClick={() => !atFirst && move(-1)}>
                     <Icon icon={ChevronLeft} size="sm" />
                   </button>
-                  <button type="button" className="icon-btn sm" aria-label="Next message" title="Next message (J)" disabled={index < 0 || index >= order.length - 1} data-testid="inbox-next" onClick={() => move(1)}>
+                  <button type="button" className={iconButtonClass('sm')} aria-label="Next message" title="Next message (J)" aria-disabled={atLast ? 'true' : undefined} data-testid="inbox-next" onClick={() => !atLast && move(1)}>
                     <Icon icon={ChevronRight} size="sm" />
                   </button>
                   <span className="inbox-pos" data-testid="inbox-position">

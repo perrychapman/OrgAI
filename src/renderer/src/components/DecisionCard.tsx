@@ -277,7 +277,16 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
           </div>
           {when && <span className="msg-when">{when}</span>}
         </header>
-        <div ref={bodyRef} className="msg-body decision-body" id={bodyId}>
+        <div
+          ref={bodyRef}
+          className="msg-body decision-body"
+          id={bodyId}
+          // A long proposal overflows: the body is then a named scroll region with one Tab stop, as on the card.
+          tabIndex={bodyScrolls ? 0 : undefined}
+          role={bodyScrolls ? 'group' : undefined}
+          aria-label={bodyScrolls ? `${k.label} details, scrollable` : undefined}
+          data-scrolls={bodyScrolls ? 'true' : undefined}
+        >
           {error && (
             <div className="decision-error">
               <Banner tone="danger" title="The answer was not delivered">
@@ -293,7 +302,7 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
           </div>
           <h2 className="msg-sub decision-title">{title}</h2>
           {summary && (
-            <p className="decision-summary" data-testid="decision-summary">
+            <p className="decision-summary" data-testid="decision-summary" title={summary}>
               {summary}
             </p>
           )}
