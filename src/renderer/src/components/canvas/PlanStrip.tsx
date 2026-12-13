@@ -29,8 +29,8 @@ export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onO
   const steps = plan.steps
   const cur = currentStepIndex(steps)
   const { done, total } = planProgress(plan)
-  const allDone = plan.status === 'done' || done === total
-  const lead = allDone ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : plan.status === 'blocked' ? 'Blocked' : `Step ${cur + 1} of ${total}`
+  const allDone = done === total
+  const lead = allDone ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : plan.status === 'done' ? 'Plan done' : plan.status === 'blocked' ? 'Blocked' : `Step ${cur + 1} of ${total}`
   return (
     <button type="button" className="plan-strip" data-testid="plan-strip" data-plan-status={plan.status} onClick={onOpenPlan} title="Show the plan">
       <span className="sr-only">{planStripSummary(plan)}. Show the plan.</span>

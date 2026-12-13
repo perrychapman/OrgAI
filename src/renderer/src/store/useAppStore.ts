@@ -56,6 +56,7 @@ import type {
   RunEvent,
   RunPlan,
   RunStaffing,
+  RunUsageSeries,
   RunRosterRole,
   RunSummary,
   SetupKind,
@@ -240,6 +241,8 @@ export interface RunState {
   messages: AgentMessage[]
   /** Work runs: the orchestrator's plan, once it set one. */
   plan?: RunPlan
+  /** The run's usage over time (F5 A10): from the run record, then every run.usageSeries event (the whole series each time). */
+  usageSeries?: RunUsageSeries
   /** Work runs: the latest staffing record (staffing.updated, or the run record), once one exists. Not shown yet. */
   staffing?: RunStaffing
   /** Work runs: the run's roster after an approved org change (run.roster, or the run record); absent = the project's roles (lib/runRoster.ts). */
@@ -2512,6 +2515,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           break
         case 'run.title':
           run.summary = { ...run.summary, title: e.title }
+          break
+        case 'run.usageSeries':
+          // P12: the run Usage tab reads it; each event carries the whole bounded series.
+          run.usageSeries = e.series
           break
         case 'plan.updated':
           run.plan = e.plan

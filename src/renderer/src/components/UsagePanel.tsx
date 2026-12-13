@@ -1,25 +1,35 @@
-import type { ReactElement } from 'react'
-import { useMemo } from 'react'
+import type { ReactElement, ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, Info } from 'lucide-react'
 import type { AgentInstance, KnowledgeServedUsage, RunUsage } from '@shared/types'
 import { knowledgeUsageRows } from '../lib/runKnowledge'
-import '../styles/knowledge-run.css'
 import { totalTokens } from '@shared/defaults'
+import { costFigure } from '@shared/view/costFormat'
 import { useAppStore } from '../store/useAppStore'
 import { formatTokens, sumCosts, unpricedModels, type CostInput } from '../lib/cost'
 import { requestModelPrice } from '../lib/settingsTarget'
 import { agentRow, agentRows, agentSignals, formatHitRate, roleRows, runSignals, skillLoadsFromTranscript, skillRows, timeRows, tokenRows, type AgentRow } from '../lib/usageView'
 import { connectionLabel } from '../lib/connectionLabel'
 import { noResultAgentsLine } from '../lib/usageEfficiency'
+import { planProgress, initials } from '../lib/layout'
+import { agentLabel } from '../lib/agentTree'
+import { isWorkingAgent } from '../lib/agentActivity'
+import { columnsHint, Columns, HeroTile, RankedBars, RunLanes, StatTile } from './charts'
+import { onPace, usageLanes, usageSeriesKeys, usageSlots, usageSpark, usageXLabels, type UsageMetric } from '../lib/runUsageModel'
+import { usePageArrival } from '../lib/usePageArrival'
+import { useReducedMotion } from '../lib/canvas'
+import { sentenceLimit, limitText } from './RunMeta'
 import { Cost } from './ui/Cost'
 import { Icon } from './ui/Icon'
-import { Button } from './ui/Button'
+import { Button, buttonClass } from './ui/Button'
+import { SegmentedControl } from './ui/SegmentedControl'
+import { Table, cellClass } from './ui/Table'
 
 const LEGACY_NOTE = 'Recorded before usage tracking: approximate.'
 
-function Stat({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }): ReactElement {
+function Stat({ label, children, testId }: { label: string; children: ReactNode; testId?: string }): ReactElement {
   return (
-    <div className="usage-stat" data-testid={testId}>
+    <div className="usage-fact" data-testid={testId}>
       <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
@@ -47,14 +57,16 @@ function UnpricedNote({ models, partial }: { models: CostInput['models']; partia
   if (ids.length === 0) return null
   return (
     <div className="usage-unpriced" data-testid="usage-unpriced">
-      <p>{partial ? 'The cost is a minimum: no price is known for' : 'Cost unknown: no price is known for'}:</p>
+      <p>{partial ? 'The cost is a lower bound: no price is known for' : 'Not priced: no price is known for'}:</p>
       <ul>
         {ids.slice(0, 4).map((id) => (
           <li key={id}>
-            <code className="mono" title={id}>{id}</code>
+            <code className="mono" title={id}>
+              {id}
+            </code>
             <button
               type="button"
-              className="link-btn"
+              className={buttonClass('link', 'sm')}
               data-testid="usage-set-price"
               onClick={() => {
                 requestModelPrice(id)
@@ -71,137 +83,123 @@ function UnpricedNote({ models, partial }: { models: CostInput['models']; partia
   )
 }
 
-/** Cost, tokens, time and cache hit up front; every other number folds into "More numbers". */
-function Totals({ row, run, part }: { row?: AgentRow; run?: RunUsage; part: 'summary' | 'more' }): ReactElement {
+/** Every number the totals hold, behind "More numbers" (tokens by kind, turns, tool calls, retries, times). */
+function MoreNumbers({ row, run }: { row?: AgentRow; run?: RunUsage }): ReactElement {
   const tokens = row ? row.tokens : run!.tokens
-  const cost: CostInput = row ? row.cost : run!
   const turns = row ? row.turns : run!.turns
   const toolCalls = row ? row.toolCalls : run!.toolCalls
   const retries = row ? row.retries : run!.retries
   const times = run ? timeRows(run) : []
-  const wall = times.find((t) => t.id === 'wall')
-  if (part === 'summary')
-    return (
-      <dl className="usage-grid" data-testid="usage-totals">
-        <Stat label="Cost" testId="usage-stat-cost">
-          <Cost value={cost} />
-        </Stat>
-        <Stat label="Tokens">{formatTokens(totalTokens(tokens))}</Stat>
-        {wall ? <Stat label={wall.label}>{wall.text}</Stat> : <Stat label="Turns">{turns}</Stat>}
+  return (
+    <details className="usage-more ui-disc" data-testid="usage-more">
+      <summary>More numbers</summary>
+      <dl className="usage-facts">
         <Stat label="Cache hit">
           <span title="Share of prompt tokens served from the cache">{formatHitRate(tokens)}</span>
         </Stat>
+        {tokenRows(tokens).map((t) => (
+          <Stat key={t.kind} label={t.label} testId={`usage-tokens-${t.kind}`}>
+            <span title={`${t.value.toLocaleString()} tokens`}>{t.text}</span>
+          </Stat>
+        ))}
+        <Stat label="Turns">{turns}</Stat>
+        <Stat label="Tool calls">{toolCalls}</Stat>
+        <Stat label="Retries">{retries}</Stat>
+        {run && <Stat label="Auto-continues">{run.nudges}</Stat>}
+        {times.map((t) => (
+          <Stat key={t.id} label={t.label}>
+            {t.text}
+          </Stat>
+        ))}
       </dl>
-    )
-  return (
-    <>
-      <details className="usage-more" data-testid="usage-more">
-        <summary>More numbers</summary>
-        <dl className="usage-list">
-          {tokenRows(tokens).map((t) => (
-            <Stat key={t.kind} label={t.label} testId={`usage-tokens-${t.kind}`}>
-              <span title={`${t.value.toLocaleString()} tokens`}>{t.text}</span>
-            </Stat>
-          ))}
-          {wall && <Stat label="Turns">{turns}</Stat>}
-          <Stat label="Tool calls">{toolCalls}</Stat>
-          <Stat label="Retries">{retries}</Stat>
-          {run && <Stat label="Auto-continues">{run.nudges}</Stat>}
-          {times.filter((t) => t !== wall).map((t) => <Stat key={t.id} label={t.label}>{t.text}</Stat>)}
-        </dl>
-      </details>
-    </>
+    </details>
   )
 }
 
 function AgentTable({ rows, selectedId, onSelect }: { rows: AgentRow[]; selectedId?: string; onSelect: (id: string) => void }): ReactElement {
   return (
-    <table className="usage-table" data-testid="usage-agents">
-      <caption>By agent</caption>
+    <Table label="By agent" testId="usage-agents">
       <thead>
         <tr>
           <th scope="col">Agent</th>
-          <th scope="col" className="num">Tokens</th>
-          <th scope="col" className="num">Cost</th>
-          <th scope="col" className="num opt">Turns</th>
-          <th scope="col" className="num opt">Tools</th>
-          <th scope="col" className="num opt">Retries</th>
+          <th scope="col" className={cellClass(true)}>Tokens</th>
+          <th scope="col" className={cellClass(true)}>Cost</th>
+          <th scope="col" className={cellClass(true)}>Turns</th>
+          <th scope="col" className={cellClass(true)}>Tools</th>
+          <th scope="col" className={cellClass(true)}>Retries</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.id} className={`${r.producedNothing ? 'dim' : ''}${r.id === selectedId ? ' current' : ''}`} data-testid="usage-agent-row" data-agent-id={r.id} data-dim={r.producedNothing || undefined}>
+          <tr key={r.id} className={r.id === selectedId ? 'is-current' : undefined} data-testid="usage-agent-row" data-agent-id={r.id} data-dim={r.producedNothing || undefined}>
             <th scope="row" title={r.sub ? `${r.label} (${r.sub})` : r.label}>
-              <button type="button" className="usage-link" onClick={() => onSelect(r.id)} title={`${r.sub ? `${r.label} (${r.sub})` : r.label}${r.producedNothing ? ': ended without a result' : ''}`} aria-current={r.id === selectedId ? 'true' : undefined}>
+              <button type="button" className={buttonClass('link', 'sm')} onClick={() => onSelect(r.id)} title={`${r.sub ? `${r.label} (${r.sub})` : r.label}${r.producedNothing ? ': ended without a result' : ''}`} aria-current={r.id === selectedId ? 'true' : undefined}>
                 {r.label}
               </button>
-              {r.sub && <span className="usage-sub">{r.sub}</span>}
+              {r.sub && <span className="usage-sub"> {r.sub}</span>}
               {r.producedNothing && (
                 <span className="usage-nr-tag" data-testid="usage-no-result-tag">
+                  {' '}
                   No result
                 </span>
               )}
             </th>
-            <td className="num" title={r.approximate ? LEGACY_NOTE : undefined}>
+            <td className={cellClass(true)} title={r.approximate ? LEGACY_NOTE : undefined}>
               {r.approximate ? '~' : ''}
               {formatTokens(r.total)}
             </td>
-            <td className="num">
+            <td className={cellClass(true)}>
               <Cost value={r.cost} />
             </td>
-            <td className="num opt">{r.turns}</td>
-            <td className="num opt">{r.toolCalls}</td>
-            <td className="num opt">{r.retries}</td>
+            <td className={cellClass(true)}>{r.turns}</td>
+            <td className={cellClass(true)}>{r.toolCalls}</td>
+            <td className={cellClass(true)}>{r.retries}</td>
           </tr>
         ))}
       </tbody>
-    </table>
+    </Table>
   )
 }
 
 function SkillsLoaded({ rows }: { rows: ReturnType<typeof skillRows> }): ReactElement | null {
   if (rows.length === 0) return null
   return (
-    <table className="usage-table" data-testid="usage-skills">
-      <caption>Skills loaded</caption>
+    <Table label="Skills loaded" testId="usage-skills">
       <thead>
         <tr>
           <th scope="col">Skill</th>
-          <th scope="col" className="num">Loads</th>
-          <th scope="col" className="num opt">By</th>
+          <th scope="col" className={cellClass(true)}>Loads</th>
+          <th scope="col">By</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.skillId} data-testid="usage-skill">
-            <th scope="row" title={r.name}>{r.name}</th>
-            <td className="num">{r.loadsText}</td>
-            <td className="num opt">
+            <th scope="row" title={r.name}>
+              {r.name}
+            </th>
+            <td className={cellClass(true)}>{r.loadsText}</td>
+            <td>
               {r.agentsText || r.roles}
-              {r.agentsText && r.roles && <span className="usage-sub">{r.roles}</span>}
+              {r.agentsText && r.roles && <span className="usage-sub"> {r.roles}</span>}
             </td>
           </tr>
         ))}
       </tbody>
-    </table>
+    </Table>
   )
 }
 
-/** Section 3.5: what the knowledge graph gave agents in this run. Counts only; it never claims a saving. */
+/** What the knowledge graph gave agents in this run. Counts only; it never claims a saving. */
 function KnowledgeServed({ usage }: { usage: KnowledgeServedUsage }): ReactElement {
   return (
-    <>
-      <h3 className="usage-knowledge-head" id="usage-knowledge-head">
-        Knowledge
-      </h3>
-      <dl className="usage-list" data-testid="usage-knowledge" aria-labelledby="usage-knowledge-head">
-        {knowledgeUsageRows(usage).map((r) => (
-          <Stat key={r.id} label={r.label} testId={`usage-knowledge-${r.id}`}>
-            {r.text}
-          </Stat>
-        ))}
-      </dl>
-    </>
+    <dl className="usage-facts" data-testid="usage-knowledge" aria-label="Knowledge">
+      {knowledgeUsageRows(usage).map((r) => (
+        <Stat key={r.id} label={r.label} testId={`usage-knowledge-${r.id}`}>
+          {r.text}
+        </Stat>
+      ))}
+    </dl>
   )
 }
 
@@ -209,33 +207,32 @@ function RoleTable({ run, rows: agentRowsList }: { run: RunUsage; rows: AgentRow
   const rows = roleRows(run, agentRowsList)
   if (rows.length === 0) return null
   return (
-    <table className="usage-table" data-testid="usage-roles">
-      <caption>By role</caption>
+    <Table label="By role" testId="usage-roles">
       <thead>
         <tr>
           <th scope="col">Role</th>
-          <th scope="col" className="num">Tokens</th>
-          <th scope="col" className="num">Cost</th>
-          <th scope="col" className="num opt">Agents</th>
-          <th scope="col" className="num opt">Turns</th>
-          <th scope="col" className="num opt">Tools</th>
+          <th scope="col" className={cellClass(true)}>Tokens</th>
+          <th scope="col" className={cellClass(true)}>Cost</th>
+          <th scope="col" className={cellClass(true)}>Agents</th>
+          <th scope="col" className={cellClass(true)}>Turns</th>
+          <th scope="col" className={cellClass(true)}>Tools</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.key} className={r.dim ? 'dim' : ''} data-testid="usage-role-row" data-dim={r.dim || undefined}>
+          <tr key={r.key} data-testid="usage-role-row" data-dim={r.dim || undefined}>
             <th scope="row">{r.name}</th>
-            <td className="num">{formatTokens(r.total)}</td>
-            <td className="num">
+            <td className={cellClass(true)}>{formatTokens(r.total)}</td>
+            <td className={cellClass(true)}>
               <Cost value={r.role} />
             </td>
-            <td className="num opt">{r.agents}</td>
-            <td className="num opt">{r.role.turns}</td>
-            <td className="num opt">{r.role.toolCalls}</td>
+            <td className={cellClass(true)}>{r.agents}</td>
+            <td className={cellClass(true)}>{r.role.turns}</td>
+            <td className={cellClass(true)}>{r.role.toolCalls}</td>
           </tr>
         ))}
       </tbody>
-    </table>
+    </Table>
   )
 }
 
@@ -244,40 +241,65 @@ function ConnectionTable({ run }: { run: RunUsage }): ReactElement | null {
   const rows = Object.entries(run.connections ?? {}).filter((e): e is [string, { costUsd: number | null; agents: number }] => !!e[1])
   if (rows.length < 2) return null
   return (
-    <table className="usage-table" data-testid="usage-connections">
-      <caption>By connection</caption>
+    <Table label="By connection" testId="usage-connections">
       <thead>
         <tr>
           <th scope="col">Connection</th>
-          <th scope="col" className="num">Agents</th>
-          <th scope="col" className="num">Cost</th>
+          <th scope="col" className={cellClass(true)}>Agents</th>
+          <th scope="col" className={cellClass(true)}>Cost</th>
         </tr>
       </thead>
       <tbody>
         {rows.map(([id, v]) => (
           <tr key={id} data-testid="usage-connection" data-connection={id}>
             <th scope="row">{connectionLabel(id)}</th>
-            <td className="num">{v.agents}</td>
-            <td className="num">
+            <td className={cellClass(true)}>{v.agents}</td>
+            <td className={cellClass(true)}>
               <Cost value={{ costUsd: v.costUsd, costSource: v.costUsd === null ? 'unknown' : 'computed', sourceMixed: true }} />
             </td>
           </tr>
         ))}
       </tbody>
-    </table>
+    </Table>
   )
 }
 
+/** A headed group of the tab (RunTabs.md C2: one column of sections). */
+function Section({ title, aside, children, testId }: { title: string; aside?: ReactNode; children: ReactNode; testId?: string }): ReactElement {
+  return (
+    <section className="usage-sect" data-testid={testId}>
+      <div className="usage-sect-head">
+        <h3>{title}</h3>
+        {aside}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/**
+ * The run's Usage tab (RunTabs.md Part C): a small dashboard built only from the chart kit. The cost hero against the run
+ * limit with an "on pace" projection; Tokens, Time and Agents tiles; Spend over time (Cost / Tokens) from the main-owned
+ * series; Where it went by agent; Who worked when; then every number the old panel had, in today's order. Unknown cost
+ * is never $0 and a partly priced run reads as a lower bound. Nothing here spends. Selecting an agent scopes the tab.
+ */
 export default function UsagePanel({ runId, agent }: { runId: string; agent: AgentInstance | undefined }): ReactElement {
-  const usage = useAppStore((s) => s.runs[runId]?.summary.usage)
+  const summary = useAppStore((s) => s.runs[runId]?.summary)
+  const usage = summary?.usage
   const agents = useAppStore((s) => s.runs[runId]?.agents)
+  const series = useAppStore((s) => s.runs[runId]?.usageSeries)
+  const plan = useAppStore((s) => s.runs[runId]?.plan)
   const selectAgent = useAppStore((s) => s.selectAgent)
-  const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
   const openUsage = useAppStore((s) => s.openUsage)
   const transcript = useAppStore((s) => s.runs[runId]?.transcript)
+  const selectedId = useAppStore((s) => s.selectedAgentId)
+  const reduced = useReducedMotion()
+  const [metric, setMetric] = useState<UsageMetric>('cost')
   const rows = useMemo(() => (agents ? agentRows(agents) : []), [agents])
-  // The root is selected by default, so it shows the whole run; any other agent scopes the tab to itself.
-  const scoped = agent && agent.id !== 'root' && agent.parentId ? agent : undefined
+  // The lead agent shows the whole run; any other agent selected on the chart scopes the tab to itself. The prop wins for
+  // callers that pass one; otherwise the chart's selection.
+  const chosen = (selectedId && agents ? agents[selectedId] : undefined) ?? agent
+  const scoped = chosen && chosen.id !== 'root' && chosen.parentId ? chosen : undefined
   const scopedRow = scoped ? agentRow(scoped) : undefined
   const noResultLine = useMemo(() => noResultAgentsLine(rows.filter((r) => r.producedNothing).map((r) => r.label)), [rows])
   const skills = useMemo(() => {
@@ -285,10 +307,17 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
     const seen = skillLoadsFromTranscript(transcript ?? [], scoped?.id)
     return skillRows(usage, seen, !!scoped)
   }, [usage, transcript, scoped])
+  const nameOf = (id: string): string => (agents?.[id] ? agentLabel(agents[id]) : id === 'other' ? 'Other' : 'An agent')
+  const keys = useMemo(() => usageSeriesKeys(series, nameOf), [series, agents])
+  const live = !!summary && !summary.endedAt
+  const startedAt = summary?.startedAt ?? 0
+  const slots = useMemo(() => usageSlots(series, keys, metric, startedAt), [series, keys, metric, startedAt])
+  const arriving = usePageArrival('runUsage', `${runId}:${(series?.points.length ?? 0) > 0 ? "series" : "none"}`)
+  const draw = arriving && !reduced
 
-  if (!usage && rows.length === 0) {
+  if (!summary || (!usage && rows.length === 0)) {
     return (
-      <div className="run-usage-panel" data-testid="usage-panel">
+      <div className="run-usage" data-testid="usage-panel">
         <p className="panel-note" data-testid="usage-empty">
           No usage recorded for this run yet.
         </p>
@@ -298,51 +327,139 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
 
   const legacy = usage?.legacy === true
   const fallbackCost = sumCosts(rows.map((r) => r.cost))
+  const cost: CostInput = scopedRow ? scopedRow.cost : (usage ?? fallbackCost)
+  const tokens = scopedRow ? scopedRow.total : usage ? totalTokens(usage.tokens) : rows.reduce((n, r) => n + r.total, 0)
+  const fig = costFigure(cost)
+  const limit = scoped ? null : sentenceLimit(summary)
+  const share = limit !== null && fig.value !== null ? fig.value / limit : null
+  const progress = plan ? planProgress(plan) : { done: 0, total: 0 }
+  const pace = scoped ? null : onPace({ costUsd: fig.value, partial: fig.lowerBound, live, done: progress.done, total: progress.total })
+  const wall = usage ? timeRows(usage).find((t) => t.id === 'wall') : undefined
+  const list = Object.values(agents ?? {})
+  const working = list.filter((a) => isWorkingAgent(a.state)).length
+  const top = [...rows].sort((a, b) => b.total - a.total)[0]
+  const maxCost = Math.max(0, ...rows.map((r) => r.cost.costUsd ?? 0))
+  const ranked = rows.map((r, i) => {
+    const c = costFigure(r.cost)
+    return {
+      key: r.id,
+      name: r.label,
+      value: c.text,
+      share: c.value !== null && maxCost > 0 ? c.value / maxCost : 0,
+      series: keys.findIndex((k) => k.key === r.id) >= 0 ? keys.findIndex((k) => k.key === r.id) : i % 5,
+      state: (c.kind === 'unknown' ? 'unknown' : c.lowerBound ? 'partial' : 'known') as 'known' | 'partial' | 'unknown',
+      onPress: () => selectAgent(r.id),
+      note: r.producedNothing ? 'Ended without a result' : undefined
+    }
+  })
+  const runEnd = summary.endedAt ?? Date.now()
+  const lanes = usageLanes(
+    list.map((a) => ({ id: a.id, name: agentLabel(a), mark: initials(a.name), parentId: a.parentId, startedAt: a.startedAt, endedAt: a.endedAt, producedNothing: rows.find((r) => r.id === a.id)?.producedNothing })),
+    startedAt,
+    runEnd
+  )
+  const unpricedAgents = rows.filter((r) => costFigure(r.cost).kind === 'unknown').length
 
   return (
-    <div className="run-usage-panel" data-testid="usage-panel">
-      {projectId && (
-        <p className="usage-all-link">
-          <button type="button" className="link-btn" data-testid="run-usage-all" onClick={() => openUsage({ projectIds: [projectId] })}>
+    <div className="run-usage" data-testid="usage-panel">
+      {scoped && scopedRow && (
+        <div className="usage-scope" data-testid="usage-scope">
+          <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => selectAgent('root')} testId="usage-whole-run">
+            Whole run
+          </Button>
+          <span className="usage-scope-name" title={scoped.name}>
+            {scopedRow.label}
+          </span>
+        </div>
+      )}
+      {(legacy || scopedRow?.approximate) && (
+        <p className="panel-note" data-testid="usage-legacy">
+          {LEGACY_NOTE}
+        </p>
+      )}
+      {!usage && !scoped && (
+        <p className="panel-note" data-testid="usage-legacy">
+          No run totals. Agent figures below are approximate.
+        </p>
+      )}
+      <div className="usage-figures" data-testid="usage-totals">
+        <HeroTile
+          label="Estimated cost"
+          periodWord="so far"
+          cost={cost}
+          variant="tile"
+          meter={limit !== null ? { value: share, level: 'auto', text: share !== null ? `${Math.round(share * 100)}% of the ${limitText(limit)} run limit` : `Run limit ${limitText(limit)}; the cost so far is not priced` } : null}
+          pace={pace !== null ? `On pace for about ${costFigure({ costUsd: pace, costSource: 'computed' }).text} (a projection: the cost so far over the share of plan steps done)` : null}
+          arriving={draw}
+          still={!draw}
+          drawSeq={0}
+          testId="usage-stat-cost"
+        />
+        <div className="usage-tiles">
+          <StatTile
+            label="Tokens"
+            value={formatTokens(tokens)}
+            delta={!scoped && top ? { dir: 'same', text: `${formatTokens(top.total)} by ${top.label}` } : null}
+            sparkline={series && series.points.length > 1 ? { points: usageSpark(series, 'tokens'), draw } : null}
+            size="tile"
+            arriving={draw}
+            still={!draw}
+            drawSeq={0}
+          />
+          <StatTile label={wall?.label ?? 'Time'} value={wall?.text ?? '—'} state={wall ? 'known' : 'empty'} size="tile" arriving={draw} still={!draw} drawSeq={0} />
+          <StatTile label="Agents" value={String(list.length)} delta={{ dir: 'same', text: `${working} working now` }} size="tile" arriving={draw} still={!draw} drawSeq={0} />
+        </div>
+      </div>
+      {!scoped && (
+        <Section
+          title="Spend over time"
+          testId="usage-over-time"
+          aside={<SegmentedControl size="sm" label="Measure" value={metric} options={[{ value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }]} onChange={setMetric} />}
+        >
+          {slots.length > 0 ? (
+            <Columns
+              slots={slots}
+              metric={metric}
+              series={keys}
+              height={120}
+              xLabels={usageXLabels(slots, startedAt, live)}
+              ariaLabel={`${metric === 'cost' ? 'Cost' : 'Tokens'} per ${Math.round((series?.intervalMs ?? 30_000) / 1000)} seconds, by agent`}
+              hint={columnsHint('interval', false)}
+              draw={draw}
+              drawKey={metric === 'cost' ? 0 : 1}
+              poolSize={Math.max(slots.length, 4)}
+              testId="usage-columns"
+            />
+          ) : (
+            <p className="panel-note">The run records its spend every 30 seconds once it starts spending.</p>
+          )}
+        </Section>
+      )}
+      {!scoped && rows.length > 0 && (
+        <Section title="Where it went" aside={<span className="muted">by agent</span>} testId="usage-where">
+          <RankedBars rows={ranked} draw={draw} ariaLabel="Cost by agent" limit={8} />
+        </Section>
+      )}
+      {!scoped && lanes.lanes.length > 1 && (
+        <Section title="Who worked when" testId="usage-lanes">
+          <RunLanes lanes={lanes.lanes} axis={lanes.axis} legend={['lead', 'report', 'none']} ariaLabel={`${lanes.lanes.length} agents over ${lanes.axis[lanes.axis.length - 1]?.label ?? ''}: ${lanes.lanes.map((l) => l.name).join(', ')}`} draw={draw} />
+        </Section>
+      )}
+      <p className="usage-note">
+        {unpricedAgents > 0 && (
+          <span>
+            {unpricedAgents} agent{unpricedAgents === 1 ? ' has' : 's have'} no known price, so cost is a lower bound.{' '}
+          </span>
+        )}
+        {summary.projectId && (
+          <button type="button" className={buttonClass('link', 'sm')} data-testid="run-usage-all" onClick={() => openUsage({ projectIds: [summary.projectId] })}>
             All usage
             <Icon icon={ArrowUpRight} size="xs" />
           </button>
-        </p>
-      )}
-      {scoped && scopedRow ? (
-        <>
-          <div className="usage-scope" data-testid="usage-scope">
-            <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={() => selectAgent('root')} testId="usage-whole-run">
-              Whole run
-            </Button>
-            <span className="usage-scope-name" title={scoped.name}>
-              {scopedRow.label}
-            </span>
-          </div>
-          {scopedRow.approximate && <p className="panel-note" data-testid="usage-legacy">{LEGACY_NOTE}</p>}
-          <Totals row={scopedRow} part="summary" />
-          <Signals lines={agentSignals(scopedRow)} />
-          <UnpricedNote models={scopedRow.cost.models} partial={scopedRow.cost.costUsd !== null} />
-        </>
-      ) : usage ? (
-        <>
-          {legacy && <p className="panel-note" data-testid="usage-legacy">{LEGACY_NOTE}</p>}
-          <Totals run={usage} part="summary" />
-          <Signals lines={runSignals(usage, rows)} />
-          <UnpricedNote models={usage.models} partial={usage.costUsd !== null} />
-        </>
-      ) : (
-        <>
-          <p className="panel-note" data-testid="usage-legacy">
-            No run totals. Agent figures below are approximate.
-          </p>
-          <dl className="usage-grid">
-            <Stat label="Cost">
-              <Cost value={fallbackCost} />
-            </Stat>
-          </dl>
-        </>
-      )}
+        )}
+      </p>
+      {scoped && scopedRow ? <Signals lines={agentSignals(scopedRow)} /> : usage ? <Signals lines={runSignals(usage, rows)} /> : null}
+      <UnpricedNote models={scopedRow ? scopedRow.cost.models : (usage?.models ?? [])} partial={(scopedRow ? scopedRow.cost.costUsd : usage?.costUsd) !== null} />
       {!scoped && noResultLine && (
         <p className="panel-note" data-testid="usage-no-result-line">
           {noResultLine}.
@@ -353,7 +470,7 @@ export default function UsagePanel({ runId, agent }: { runId: string; agent: Age
       {usage?.knowledge && !scoped && <KnowledgeServed usage={usage.knowledge} />}
       {usage && !scoped && <RoleTable run={usage} rows={rows} />}
       {usage && !scoped && <ConnectionTable run={usage} />}
-      {scoped && scopedRow ? <Totals row={scopedRow} part="more" /> : usage ? <Totals run={usage} part="more" /> : null}
+      {scoped && scopedRow ? <MoreNumbers row={scopedRow} /> : usage ? <MoreNumbers run={usage} /> : null}
     </div>
   )
 }

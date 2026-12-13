@@ -128,7 +128,7 @@ export function RunSentence({ run, project, agentCount, volume }: { run: RunStat
   const step = volume
     ? `${agentCount} agent${agentCount === 1 ? '' : 's'}`
     : progress && progress.total > 0
-      ? run.plan?.status === 'done'
+      ? progress.done === progress.total
         ? `${progress.total} step${progress.total === 1 ? '' : 's'} done`
         : `step ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`
       : teamRun && !summary.endedAt
