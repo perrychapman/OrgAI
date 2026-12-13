@@ -616,7 +616,7 @@ try {
 
   // The Team tab shows the role saved.
   await projectTab(page, 'Team').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
   await page.locator('.react-flow__node', { hasText: 'Roster Tester' }).first().waitFor({ timeout: t(10_000) })
   check(true, 'the Team tab shows the Roster Tester role saved')
 

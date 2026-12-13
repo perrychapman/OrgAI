@@ -120,7 +120,7 @@ async function fullFlow(w, h, theme) {
   check((await page.locator('[data-testid=architect-open]').count()) === 0, `the tray has no Design tab at ${tag}`)
   const pointer = tray.locator('[data-testid=org-change-pointer]')
   await pointer.waitFor({ timeout: 10_000 }).catch(() => {})
-  check((await tray.getAttribute('data-mode')) === 'recommend' && (await pointer.isVisible()), `the pointer shows while the tray is on Recommend at ${tag}`)
+  check(await pointer.isVisible(), `the pointer shows in the Team assistant bar at ${tag}`)
   const ptxt = await pointer.innerText()
   check(ptxt.includes(TITLE) && /is open/.test(ptxt), `the Team tray shows the pointer at ${tag}`, ptxt.replace(/\s+/g, ' '))
   check(!/\bR\?/.test(ptxt), 'the pointer has no "R?"')

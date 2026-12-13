@@ -38,21 +38,20 @@ async function selectReviewer() {
   await openModelReveal()
 }
 
-const modelFold = () => page.locator('[data-testid=role-model-advanced]')
+const modelTab = () => page.locator('[data-testid=role-tab-model]')
 /**
- * The Runs on select sits in the Model section's "Choose an exact model" reveal. It opens by itself only while the role's
- * connection is not connected (CI has no login, so it does there); on a logged-in machine it starts closed and a person
- * opens it with a click on its summary, as here. Once open it must stay open: nothing below re-opens it.
+ * The Runs on select is a row of the role panel's Model tab (TeamRole.md 3.3): Model, Exact model, Runs on, Effort. The
+ * tab stays selected while the same role stays selected: nothing below re-selects it.
  */
 async function openModelReveal() {
-  await modelFold().waitFor({ state: 'attached', timeout: t(20_000) })
-  if (!(await modelFold().evaluate((d) => d.open))) await modelFold().locator('summary').first().click()
+  await modelTab().waitFor({ state: 'attached', timeout: t(20_000) })
+  if ((await modelTab().getAttribute('aria-selected')) !== 'true') await modelTab().click()
   await page.locator('[data-testid=role-runs-on]').waitFor({ state: 'visible', timeout: t(20_000) })
 }
-/** The reveal is still open, and the Runs on select is on screen, with nothing having re-opened it. */
+/** The Model tab is still selected, and the Runs on select is on screen, with nothing having re-selected it. */
 async function revealStillOpen(what) {
-  const open = await modelFold().evaluate((d) => d.open).catch(() => false)
-  check(open, `the Model reveal stays open ${what}`)
+  const open = (await modelTab().getAttribute('aria-selected').catch(() => null)) === 'true'
+  check(open, `the Model tab stays selected ${what}`)
   await page.locator('[data-testid=role-runs-on]').waitFor({ state: 'visible', timeout: t(20_000) })
 }
 
@@ -66,12 +65,13 @@ async function pinReviewer(name, id) {
   check(/^Project default \(/.test(labels[0] ?? ''), `Runs on starts with "Project default (...)" on ${name}`, labels.join(' | '))
   check(labels.some((l) => l.startsWith(PROXY)), 'Runs on lists the proxy by its own name', labels.join(' | '))
   const order = await page.evaluate(() => {
-    const fold = document.querySelector('[data-testid=role-section-model]')
-    const runs = fold?.querySelector('[data-testid=role-runs-on]')
-    const model = fold?.querySelector('[data-testid=role-model]')
-    return !!runs && !!model && !!(runs.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const pane = document.querySelector('#role-tabs-panel-model')
+    const runs = pane?.querySelector('[data-testid=role-runs-on]')
+    const exact = pane?.querySelector('[data-testid=role-exact-model]')
+    const effort = pane?.querySelector('[data-testid=role-effort]')
+    return !!runs && !!exact && !!effort && !!(exact.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(runs.compareDocumentPosition(effort) & Node.DOCUMENT_POSITION_FOLLOWING)
   })
-  check(order, 'Runs on is the first control in the Model and effort section, above Model')
+  check(order, 'Runs on is a row of the Model tab, after Exact model and before Effort')
   await sel.selectOption(id)
   await sleep(900)
   const p = await findProject(page, name)
@@ -144,10 +144,10 @@ try {
 
   // The root has no Runs on; its Model section says where it runs.
   await page.locator('.react-flow__node', { hasText: 'Orchestrator' }).first().click()
+  // Another role opens on About: a person picks its Model tab.
+  await modelTab().waitFor({ state: 'attached', timeout: t(10_000) })
+  if ((await modelTab().getAttribute('aria-selected')) !== 'true') await modelTab().click()
   await page.waitForFunction(() => !!document.querySelector('[data-testid=role-section-model]'), undefined, { timeout: t(10_000) })
-  // Another role opens its own reveal (a person clicks the summary when it starts closed).
-  await modelFold().waitFor({ state: 'attached', timeout: t(10_000) })
-  if (!(await modelFold().evaluate((d) => d.open))) await modelFold().locator('summary').first().click()
   const rootLine = page.locator('[data-testid=role-runs-on-root]')
   await rootLine.waitFor({ timeout: t(10_000) })
   check(/The orchestrator runs on the project's connection \(.+\); change it in Project settings > Connection\./.test((await rootLine.textContent()) ?? ''), 'the root role shows its one quiet "runs on" line', (await rootLine.textContent()) ?? '')

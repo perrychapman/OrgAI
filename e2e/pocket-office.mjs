@@ -208,8 +208,8 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   check(await styleTrigger.evaluate(el => el === document.activeElement), 'Office style Escape returns focus to the View button')
   // Pocket Office is a Live and App settings presentation only: with it on app-wide the Team tab still draws its chart.
   await openTeam(page)
-  check((await page.locator('.editor [data-testid=office-scene], .editor [data-testid=canvas-style-button], .editor [data-testid=office-role-back]').count()) === 0, 'with Pocket Office on, the Team tab has no office scene, Canvas style button or Back to office')
-  check((await page.locator('.editor .frame-stage .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
+  check((await page.locator('.team-page [data-testid=office-scene], .team-page [data-testid=canvas-style-button], .team-page [data-testid=office-role-back]').count()) === 0, 'with Pocket Office on, the Team tab has no office scene, Canvas style button or Back to office')
+  check((await page.locator('.team-page .team-canvas .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
   await projectTab(page, 'Live').click()
   await scene().waitFor()
   // Reduced motion: the app setting stops the clock and every cue.
