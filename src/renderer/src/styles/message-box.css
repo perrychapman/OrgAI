@@ -3,7 +3,7 @@
    compact (the run view: .live-composer-region is the box). Layout inside: mode row, notices, error, images, the field, then
    one foot row (.composer-foot): Attach, the settings bar, a spacer and the primary button.
    Exactly one focus highlight per box (FOUNDATIONS rule 3.3): the border turns --accent-hover on focus, and keyboard focus adds the
-   2 px ring on the same box. run.css and live-model-switch.css still style `.composer`; the doubled-up selectors below win. */
+   2 px ring on the same box. run.css still styles `.composer` until P12; the doubled-up selectors below win. */
 
 /* ---------- Page and banner: the kit box (.ui-composer) ---------- */
 .composer.ui-composer[data-form='page'],
@@ -138,7 +138,7 @@
   }
 }
 
-/* ---------- The run view's region (copied from live-model-switch.css, which goes away) ---------- */
+/* ---------- The run view's region (moved from the deleted live-model-switch.css; P12 takes these) ---------- */
 .live-composer-region {
   grid-column: 1;
   grid-row: 2;
@@ -196,18 +196,12 @@
   padding-top: 0;
   border-top: 0;
 }
-.live-composer-bar .ui-setbar.dock {
-  flex-wrap: nowrap;
-}
-/* Items shrink, the model last: it keeps the most room. */
+/* The bar wraps (run-selectors.css: one line in a 290 px dock shrank the values to bare icons). An item wider than the
+   region shrinks and ends in an ellipsis; never a sideways scroll. */
 .live-composer-bar .ui-setbar.dock > * {
-  flex: 0 3 auto;
+  flex: 0 1 auto;
   min-width: 0;
 }
-.live-composer-bar .ui-setbar.dock > :first-child {
-  flex: 1 1 auto;
-}
-.run-body.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .run-settings-row,
 .run-body.run-body[data-layout='conversation'] > .live-composer-region > .live-composer-bar > .ui-setbar {
   max-width: 90ch;
   margin-inline: auto;
