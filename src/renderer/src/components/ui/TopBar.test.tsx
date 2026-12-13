@@ -19,9 +19,11 @@ describe('TopBar', () => {
   })
   it('groups Back and Forward as History, shows the shortcut tooltip and the h1 tooltip', () => {
     const html = renderToStaticMarkup(
-      <TopBar title="A long project" titleTip="A long project" back={{ onClick: () => {}, title: 'Back (Alt+Left)' }} forward={{ onClick: () => {} }} />
+      <TopBar title="A long project" titleTip="A long project" back={{ onClick: () => {}, title: 'Back (Alt+Left)', keys: 'Alt+ArrowLeft' }} forward={{ onClick: () => {} }} />
     )
     expect(html).toContain('role="group" aria-label="History"')
+    expect(html).toContain('aria-keyshortcuts="Alt+ArrowLeft"')
+    expect(html).not.toMatch(/aria-label="Forward"[^>]*aria-keyshortcuts/)
     expect(html).toContain('title="Back (Alt+Left)"')
     expect(html).toContain('title="Forward"')
     expect(html).toContain('<h1 title="A long project">A long project</h1>')

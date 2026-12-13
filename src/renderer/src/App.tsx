@@ -360,10 +360,10 @@ function InterimHistory({ back, forward }: NavButtons): ReactElement {
     // A zero-height anchor in the flow where the page's own header starts (after any banner); the group floats over its left edge.
     <div className="shell-hist-anchor">
     <div className="shell-hist" role="group" aria-label="History">
-      <button type="button" className={iconButtonClass('sm')} aria-label="Back" title={back.title} disabled={back.disabled} onClick={back.onClick} data-testid="nav-back">
+      <button type="button" className={iconButtonClass('sm')} aria-label="Back" title={back.title} aria-keyshortcuts={back.keys} disabled={back.disabled} onClick={back.onClick} data-testid="nav-back">
         <Icon icon={ChevronLeft} size="sm" />
       </button>
-      <button type="button" className={iconButtonClass('sm')} aria-label="Forward" title={forward.title} disabled={forward.disabled} onClick={forward.onClick} data-testid="nav-forward">
+      <button type="button" className={iconButtonClass('sm')} aria-label="Forward" title={forward.title} aria-keyshortcuts={forward.keys} disabled={forward.disabled} onClick={forward.onClick} data-testid="nav-forward">
         <Icon icon={ChevronRight} size="sm" />
       </button>
     </div>

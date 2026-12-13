@@ -33,6 +33,21 @@ describe('dragLayout', () => {
   it('returns the row when the pointer is outside the group', () => {
     expect(dragLayout(rects, 0, 100, false)).toEqual({ target: 0, shifts: [0, 0, 0], lineY: null })
   })
+  it('a project carrying session rows lands where the grabbed point is, not by its whole height', () => {
+    // Row 1 is a project with two session rows under it (32-126); grabbed on its head, 15 px from its top.
+    const tall = [
+      { top: 0, bottom: 30 },
+      { top: 32, bottom: 126 },
+      { top: 128, bottom: 158 }
+    ]
+    // The pointer moved 40 px up (47 -> 7), onto the top half of row 0: it lands first.
+    expect(dragLayout(tall, 1, -40, true, 15).target).toBe(0)
+    // By its middle (79 -> 39) the same move would leave it in place.
+    expect(dragLayout(tall, 1, -40, true).target).toBe(1)
+    // Down: the head has to pass the next row's middle (143).
+    expect(dragLayout(tall, 1, 90, true, 15).target).toBe(1)
+    expect(dragLayout(tall, 1, 100, true, 15).target).toBe(2)
+  })
   it('copes with one row and a bad index', () => {
     expect(dragLayout([rects[0]], 0, 50, true).target).toBe(0)
     expect(dragLayout(rects, 7, 5, true).target).toBe(7)

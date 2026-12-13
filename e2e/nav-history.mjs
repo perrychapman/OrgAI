@@ -101,6 +101,16 @@ try {
   await settle()
   check((await selectedTab()) === 'Live' && (await announce()) === before, 'Alt+Left inside a text field does nothing')
 
+  // ---- On the project tab strip Alt+Left is Back, not "previous tab" (the tablist leaves modified arrows alone) ----
+  await page.locator('[data-testid=tab-live]').focus()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await settle()
+  check(/^Back to /.test(await announce()) && (await announce()) !== before, 'Alt+Left on the focused tab strip goes Back', await announce())
+  await page.keyboard.press('Alt+ArrowRight')
+  await settle()
+  check((await selectedTab()) === 'Live' && /^Forward to /.test(await announce()), 'Alt+Right from there comes Forward to Live', `${await selectedTab()} ${await announce()}`)
+  check(await fwdBtn().isDisabled(), 'the tab strip keys left no extra place')
+
   // ---- Walk back to Usage and the very start, then forward to the end ----
   await page.locator('main h1').first().focus().catch(() => {})
   let sawUsage = false
@@ -140,6 +150,15 @@ try {
   await settle()
   check(/Live, R\d+/.test(await announce()), 'Forward names the run by its tag', await announce())
   check(await fwdBtn().isDisabled(), 'the run left exactly one place on the stack')
+  // A run view keeps closed popover menus mounted (the canvas toolbar's theme menu): they must not switch the keys off.
+  await page.locator('main h1').first().focus().catch(() => {})
+  const onRun = await announce()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await settle()
+  check((await announce()) !== onRun && /^Back to /.test(await announce()), 'Alt+Left works on a run view with its closed toolbar menus mounted', await announce())
+  await page.keyboard.press('Alt+ArrowRight')
+  await settle()
+  check(/Live, R\d+/.test(await announce()), 'Alt+Right returns to the run', await announce())
 
   // ---- Closing a run: Back skips it ----
   await page.locator('[data-testid=tab-history]').click()

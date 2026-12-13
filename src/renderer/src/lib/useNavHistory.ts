@@ -216,14 +216,32 @@ export function focusPageHeading(): void {
   h.focus({ preventScroll: true })
 }
 
-function focusAfterMove(via: 'button' | 'key'): void {
+/** When the last move began, and when the user last pressed a pointer or typed (capture listeners in `install`). */
+let moveStartedAt = 0
+let lastUserTouch = 0
+
+/** A page that swaps its heading once its data has loaded (App settings) drops the focused h1; look again this late. */
+const REFOCUS_MS = 400
+
+function focusAfterMove(via: 'button' | 'key', token: number): void {
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
+      // A text field the user clicked into or typed in after the move began keeps its focus: a move never takes focus
+      // from a field the user is typing in. A page's own autofocus (the Live composer) does not count, so a second
+      // Alt+Left still works from the heading.
+      if (typingIn(document.activeElement) && lastUserTouch > moveStartedAt) return
       if (via === 'button') {
         const a = document.activeElement
         if (a instanceof HTMLButtonElement && a.isConnected && !a.disabled && a.matches('[data-testid=nav-back], [data-testid=nav-forward], [data-testid=topbar-back], [data-testid=topbar-forward]')) return
       }
       focusPageHeading()
+      // Only when focus fell to the body (its element left the page) and no later move started: never takes focus from
+      // something the user moved to.
+      setTimeout(() => {
+        if (token !== moveToken) return
+        const a = document.activeElement
+        if (a === null || a === document.body) focusPageHeading()
+      }, REFOCUS_MS)
     })
   })
 }
@@ -235,6 +253,7 @@ function move(dir: NavDir, via: 'button' | 'key'): void {
   if (!r) return
   stack = r.stack
   moveToken += 1
+  moveStartedAt = performance.now()
   const token = moveToken
   moving = true
   moveUntil = Number.POSITIVE_INFINITY
@@ -249,7 +268,7 @@ function move(dir: NavDir, via: 'button' | 'key'): void {
     seen = placeOf(useAppStore.getState())
     schedule()
     refreshSnapshot()
-    focusAfterMove(via)
+    focusAfterMove(via, token)
   })
 }
 
@@ -267,15 +286,38 @@ export function navForward(via: 'button' | 'key' = 'button'): void {
 
 const TYPING = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'
 
+/**
+ * Whether a modal, menu or alert dialog element is on screen. F2's Popover keeps its panel (with its role) mounted while
+ * closed, hidden by the popover attribute, so a mounted role alone must not count: an always-mounted closed menu (the run
+ * view's canvas theme menu) would otherwise switch the keys off on that whole page.
+ */
+function shown(el: Element): boolean {
+  if (el.hasAttribute('popover')) {
+    try {
+      return el.matches(':popover-open')
+    } catch {
+      return true
+    }
+  }
+  if (typeof el.checkVisibility === 'function') return el.checkVisibility({ visibilityProperty: true })
+  return el.getClientRects().length > 0
+}
+
+/** A text field or rich-text editor. */
+function typingIn(el: Element | null): boolean {
+  return el instanceof HTMLElement && (el.isContentEditable || !!el.closest(TYPING))
+}
+
 /** True while the user types in a field, or something modal, a menu or a drag owns the keys. */
 function ignored(target: EventTarget | null): boolean {
-  if (target instanceof HTMLElement && (target.isContentEditable || target.closest(TYPING))) return true
-  if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]')) return true
-  if (document.querySelector('[role="menu"]')) return true
+  if (typingIn(target instanceof Element ? target : null)) return true
+  if (document.querySelector('dialog[open]')) return true
+  if ([...document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"], [role="menu"]')].some(shown)) return true
   try {
-    if (document.querySelector('[popover]:popover-open')) return true
+    // An open popover (a menu, a picker) owns the keys; a hover tooltip does not.
+    if (document.querySelector('[popover]:popover-open:not([role="tooltip"])')) return true
   } catch {
-    // :popover-open is not supported: the menu role check above still covers context menus.
+    // :popover-open is not supported: the shown-menu check above still covers context menus.
   }
   if (document.querySelector('#sidebar[data-dragging], [data-dragging]')) return true
   return false
@@ -298,14 +340,21 @@ function install(): () => void {
     if (dir < 0) navBack('key')
     else navForward('key')
   }
+  const onTouch = (): void => {
+    lastUserTouch = performance.now()
+  }
   window.addEventListener('keydown', onKey)
   window.addEventListener('mouseup', onMouse)
+  window.addEventListener('pointerdown', onTouch, true)
+  window.addEventListener('input', onTouch, true)
   const unsubscribe = useAppStore.subscribe(onStoreChange)
   // The first settled place after launch is the first entry.
   onStoreChange(useAppStore.getState())
   return () => {
     window.removeEventListener('keydown', onKey)
     window.removeEventListener('mouseup', onMouse)
+    window.removeEventListener('pointerdown', onTouch, true)
+    window.removeEventListener('input', onTouch, true)
     unsubscribe()
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
@@ -352,8 +401,15 @@ export function useNavButtons(): NavButtons {
 }
 
 export interface NavButtons {
-  back: { onClick: () => void; disabled: boolean; title: string }
-  forward: { onClick: () => void; disabled: boolean; title: string }
+  back: { onClick: () => void; disabled: boolean; title: string; keys: string }
+  forward: { onClick: () => void; disabled: boolean; title: string; keys: string }
+}
+
+/** `aria-keyshortcuts` values: Alt+Arrow everywhere, plus Cmd+[ / Cmd+] on a Mac. */
+export function navKeyShortcuts(mac: boolean): { back: string; forward: string } {
+  return mac
+    ? { back: 'Alt+ArrowLeft Meta+BracketLeft', forward: 'Alt+ArrowRight Meta+BracketRight' }
+    : { back: 'Alt+ArrowLeft', forward: 'Alt+ArrowRight' }
 }
 
 /** Tooltips naming the platform's keys: Alt+Left / Alt+Right, and Cmd+[ / Cmd+] on a Mac (Alt+Arrow works there too). */
@@ -364,10 +420,12 @@ export function navTitles(mac: boolean): { back: string; forward: string } {
 /** The same props without registering: for App's own project top bar and its interim buttons. Pages use `useNavButtons`. */
 export function useNavButtonProps(): NavButtons {
   const { canBack, canForward } = useNavState()
-  const titles = navTitles(isMacPlatform(currentPlatform()))
+  const mac = isMacPlatform(currentPlatform())
+  const titles = navTitles(mac)
+  const keys = navKeyShortcuts(mac)
   return {
-    back: { onClick: () => navBack('button'), disabled: !canBack, title: titles.back },
-    forward: { onClick: () => navForward('button'), disabled: !canForward, title: titles.forward }
+    back: { onClick: () => navBack('button'), disabled: !canBack, title: titles.back, keys: keys.back },
+    forward: { onClick: () => navForward('button'), disabled: !canForward, title: titles.forward, keys: keys.forward }
   }
 }
 

@@ -25,13 +25,13 @@
 html[data-resizing] .app {
   transition: none;
 }
-.app[data-sidebar-motion] .sidebar {
+.app[data-sidebar-motion] #sidebar.ui-side {
   overflow: hidden;
 }
-.app[data-sidebar-motion] .sidebar > :not(.resize-handle) {
+.app[data-sidebar-motion] #sidebar.ui-side > :not(.resize-handle) {
   min-width: var(--sidebar-w);
 }
-.app[data-sidebar-motion='expanding'] .sidebar :is(.sidebar-label, .nav-text, .nav-client-header, .nav-client-label, .brand-lockup-word, .account-label) {
+.app[data-sidebar-motion='expanding'] #sidebar.ui-side :is(.ui-nav-label, .ui-nav-name, .ui-nav-text, .ui-nav-client-header, .ui-jump-text, .ui-kbd, .brand-lockup-word, .account-label) {
   animation: motion-fade var(--dur-fade) var(--ease-out) var(--dur-fast) backwards;
 }
 
@@ -94,7 +94,9 @@ html,
     box-shadow: 0 0 0 1px var(--border-subtle);
   }
 }
-/* The wordmark keeps its width; the tags (MOCK, Dev) are what gives way: they wrap onto two lines, then clip. */
+/* The wordmark keeps its width; the tags (MOCK, Dev: dev and mock builds only, not designed) are what gives way. Both
+   together need about 95 px and get 87 at 232 px, so they stack on two lines and the row grows to about 46 px in such a
+   build, instead of clipping the second tag. A release build has neither tag and keeps the designed row. */
 .brand-lockup-word {
   flex: 0 0 auto;
   color: var(--text-primary);
@@ -108,11 +110,9 @@ html,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-0h) var(--space-1);
+  gap: 2px var(--space-1);
   flex: 0 1 auto;
   min-width: 0;
-  max-height: var(--control-md);
-  overflow: hidden;
 }
 .brand-lockup-trail {
   display: inline-flex;
@@ -1083,7 +1083,8 @@ button.brand-lockup-expand:focus-visible {
   position: relative;
   flex: none;
   height: 0;
-  z-index: 5;
+  /* Above F2's sticky .ui-top (z-index 4) on a page that already draws it. */
+  z-index: 6;
 }
 .shell-hist {
   position: absolute;
@@ -1094,8 +1095,10 @@ button.brand-lockup-expand:focus-visible {
   gap: 2px;
   height: var(--topbar-h);
 }
+/* A page that already draws F2's <TopBar> without useNavButtons() (App settings until P13 adds it) gets the same room. */
 .main-route[data-legacy-top] .topbar:not(.shell-top),
-.main-route[data-legacy-top] .inbox-header {
+.main-route[data-legacy-top] .inbox-header,
+.main-route[data-legacy-top] .ui-top {
   padding-left: calc(var(--space-6) + 58px + var(--space-3));
 }
 .main-route[data-legacy-top] .inbox-header {
@@ -1106,7 +1109,8 @@ button.brand-lockup-expand:focus-visible {
     left: 14px;
   }
   .main-route[data-legacy-top] .topbar:not(.shell-top),
-  .main-route[data-legacy-top] .inbox-header {
+  .main-route[data-legacy-top] .inbox-header,
+  .main-route[data-legacy-top] .ui-top {
     padding-left: calc(14px + 58px + var(--space-2));
   }
 }

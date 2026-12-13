@@ -32,15 +32,17 @@ export interface DragLayout {
 
 /**
  * Where a dragged row lands. `rects` are the rows' boxes when the drag started (any single frame), `from` the dragged
- * row's index, `dy` how far it has moved in that frame. Neighbours that make way shift by the dragged row's height plus
- * the gap between rows. Pure.
+ * row's index, `dy` how far it has moved in that frame. `anchor` is the point of the dragged row that is compared with the
+ * neighbours' middles, as an offset from its top: the point the pointer grabbed, so a project carrying session rows lands
+ * where the pointer is (default: the row's middle). Neighbours that make way shift by the dragged row's height plus the
+ * gap between rows. Pure.
  */
-export function dragLayout(rects: readonly RowBox[], from: number, dy: number, inside: boolean): DragLayout {
+export function dragLayout(rects: readonly RowBox[], from: number, dy: number, inside: boolean, anchor?: number): DragLayout {
   const n = rects.length
   const none: DragLayout = { target: from, shifts: rects.map(() => 0), lineY: null }
   if (from < 0 || from >= n || !inside) return none
   const me = rects[from]
-  const center = (me.top + me.bottom) / 2 + dy
+  const center = (anchor === undefined ? (me.top + me.bottom) / 2 : me.top + anchor) + dy
   let target = 0
   for (let i = 0; i < n; i++) {
     if (i === from) continue
@@ -103,6 +105,7 @@ export function pressRow(opts: PressOptions): void {
   let items: HTMLElement[] = []
   let rects: RowBox[] = []
   let from = -1
+  let anchor = 0
   let scroll0 = 0
   let containerTop = 0
   let line: HTMLElement | null = null
@@ -118,7 +121,7 @@ export function pressRow(opts: PressOptions): void {
     const asideBox = aside.getBoundingClientRect()
     const contentY = last.y + scrollTop()
     inside = contentY >= rects[0].top - SLACK_PX && contentY <= rects[rects.length - 1].bottom + SLACK_PX && last.x >= asideBox.left && last.x <= asideBox.right
-    layout = dragLayout(rects, from, dy, inside)
+    layout = dragLayout(rects, from, dy, inside, anchor)
     items.forEach((el, i) => {
       if (i !== from) el.style.setProperty('--reorder-shift', `${layout.shifts[i]}px`)
     })
@@ -152,6 +155,8 @@ export function pressRow(opts: PressOptions): void {
       const r = el.getBoundingClientRect()
       return { top: r.top + scroll0, bottom: r.bottom + scroll0 }
     })
+    // The grabbed point, clamped into the row: the pointer's offset from the wrapper's top at the press.
+    anchor = Math.min(Math.max(startY + scroll0 - rects[from].top, 0), rects[from].bottom - rects[from].top)
     containerTop = container.getBoundingClientRect().top + scroll0
     line = container.querySelector<HTMLElement>(':scope > .ui-dropline')
     active = true

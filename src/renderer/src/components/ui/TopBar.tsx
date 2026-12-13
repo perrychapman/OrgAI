@@ -9,6 +9,8 @@ export interface TopBarNav {
   disabled?: boolean
   /** Tooltip with the shortcut, e.g. "Back (Alt+Left)". The accessible name stays "Back" / "Forward". (F6) */
   title?: string
+  /** `aria-keyshortcuts`, e.g. "Alt+ArrowLeft". (F6) */
+  keys?: string
 }
 
 /**
@@ -35,7 +37,7 @@ export function TopBar({
   testId?: string
 }): ReactElement {
   const navButton = (nav: TopBarNav, label: 'Back' | 'Forward', testIdOf: string): ReactElement => (
-    <button type="button" className={iconButtonClass('sm')} aria-label={label} title={nav.title ?? label} disabled={nav.disabled} onClick={nav.onClick} data-testid={testIdOf}>
+    <button type="button" className={iconButtonClass('sm')} aria-label={label} title={nav.title ?? label} aria-keyshortcuts={nav.keys} disabled={nav.disabled} onClick={nav.onClick} data-testid={testIdOf}>
       <Icon icon={label === 'Back' ? ChevronLeft : ChevronRight} size="sm" />
     </button>
   )
