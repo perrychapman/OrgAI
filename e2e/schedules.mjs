@@ -514,6 +514,7 @@ try {
     await T('schedules-undo').click()
     await until(async () => !(await list()).some((s) => s.id === made?.id), 10_000)
     check(!(await list()).some((s) => s.id === made?.id) && (await list()).length === countBefore, '10 Undo removes exactly the schedule just created')
+    await until(async () => /removed/.test(clean(await T('schedules-live').innerText())), 5000, 100)
     check(/removed/.test(clean(await T('schedules-live').innerText())), '10 Undo says so', clean(await T('schedules-live').innerText()))
     check((await T('schedules-created').count()) === 0, '10 the notice goes with Undo')
 

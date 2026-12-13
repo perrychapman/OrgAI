@@ -541,6 +541,8 @@ async function sectionAssistant(page, shot) {
   // The AI choice is not remembered: closing and opening again is back on Quick check.
   await closeAssistant(page)
   await expandAssistant(page)
+  // Opening resets the mode in an effect: wait for it, a read in the same tick can still see the old choice.
+  await page.waitForFunction(() => document.querySelector('[data-testid=team-mode-quick]')?.checked === true && document.querySelector('[data-testid=team-recommend]')?.getAttribute('data-call') === 'review', null, { timeout: 5000 }).catch(() => {})
   check(await page.locator('[data-testid=team-mode-quick]').isChecked(), 'AI review is not remembered across openings')
   check((await page.locator('[data-testid=team-recommend]').getAttribute('data-call')) === 'review', 'Quick check makes the free review call')
   check((await tray.locator('[data-testid=team-include-outside]').count()) === 1, 'the outside-sources opt-in is present')
@@ -1504,6 +1506,8 @@ try {
     await page.locator('[data-testid=team-choose-ai]').click()
     check(await page.locator('[data-testid=team-mode-ai]').isChecked(), 'Choose AI review selects the AI check')
     check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Run AI review', 'and the main button then reads Run AI review')
+    // Focus moves on the next animation frame: wait for it.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend', null, { timeout: 5000 }).catch(() => {})
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend'), 'focus lands on the main button, which does not run anything by itself')
   } else log('info: the first quick check found suggestions here, so the empty result was not shown')
   await closeAssistant(page)

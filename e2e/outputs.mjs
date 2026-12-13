@@ -541,9 +541,8 @@ async function filesLookChecks(label) {
   check(!!headBox && headBox.top >= 0 && headBox.bottom <= headBox.vh && (headBox.top < headTopBefore || headTopBefore <= headBox.vh / 2), `${label}: after a click on a file row the viewer heading is inside the window (and brought up when the viewer sat in the lower half)`, JSON.stringify({ headBox, headTopBefore }))
   const head = await viewer.locator('[data-testid=output-detail-toolbar]').evaluate((bar) => ['output-edit', 'output-revise', 'output-detail-open', 'output-detail-expand', 'output-more'].map((id) => [id, !!bar.querySelector(`[data-testid=${id}]`)]))
   check(head.every(([, on]) => on), `${label}: the Markdown header shows Edit, Ask the team to revise, Open, Larger view and More`, JSON.stringify(head))
-  await viewer.locator('[data-testid=output-more]').click()
   const menu = page.locator('[data-testid=output-actions]')
-  await menu.waitFor({ state: 'visible', timeout: t(5000) })
+  await openMore(viewer.locator('[data-testid=output-more]'), menu)
   check((await menu.locator('[data-testid=output-edit], [data-testid=output-revise], [data-testid=output-open]').count()) === 0, `${label}: More leaves out what the header shows`)
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden', timeout: t(5000) }).catch(() => {})
@@ -673,14 +672,22 @@ async function historyChecks(label) {
   check(await until(async () => (await page.locator('[data-testid=run-outputs-list], [data-testid=output-detail]').count()) >= 1), `${label}: the Outputs tab shows the outputs`)
 }
 
+/** Press a More trigger until its menu is visible: a press that lands while the previous menu is still closing is a toggle that can leave it closed. */
+async function openMore(trigger, menu) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await trigger.click()
+    if (await menu.waitFor({ state: 'visible', timeout: t(4000) }).then(() => true, () => false)) return
+  }
+  await menu.waitFor({ state: 'visible', timeout: t(5000) })
+}
+
 async function actionChecks(label) {
   const rows = page.locator('[data-testid=output-row]')
   const more = page.locator('[data-testid=outputs-detail] [data-testid=output-more]')
   await rows.filter({ hasText: 'Summary' }).first().click()
   await more.first().waitFor({ timeout: t(8000) })
-  await more.first().click()
   const actions = page.locator('[data-testid=output-actions]')
-  await actions.waitFor({ state: 'visible', timeout: t(5000) })
+  await openMore(more.first(), actions)
   // Open is a header button on the Files page (pages/Files.md section 5), so More holds the rest.
   const ids = ['output-reveal', 'output-save-as', 'output-copy-path', 'output-rename', 'output-forget', 'output-delete']
   const have = await Promise.all(ids.map(async (id) => (await actions.locator(`[data-testid=${id}]`).count()) > 0))

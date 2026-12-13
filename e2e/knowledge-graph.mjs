@@ -789,6 +789,9 @@ try {
   await page.locator('[data-testid=knowledge-search]').fill('')
   check(await until(async () => (await num('data-drawn')) === 61, 6000), 'clearing the search brings the limit back', String(await attr('data-drawn')))
   // Show all: everything is drawn, the choice is a per-project view preference, and the button reads back.
+  // The count line from clearing the search is announced after a short delay: let it land first so it cannot replace Show all's sentence.
+  await until(async () => /items/.test(await status()), 4000)
+  await sleep(600)
   await limitAction().click()
   check(await until(async () => (await num('data-drawn')) === 100, 8000), 'Show all draws all 100 items', String(await attr('data-drawn')))
   check(await until(async () => (await status()) === 'Showing all 100 items.', 4000), 'Show all is announced', await status())
