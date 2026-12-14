@@ -36,6 +36,19 @@ try {
   const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
   check(ov.sw <= ov.cw, 'no horizontal scroll with the Usage tab open', JSON.stringify(ov))
   await shot('usage-tab')
+  // A run is priced from the price table as its usage is recorded. Slow CI left the mock turn running while the override
+  // below was saved and cleared, so its later usage was priced by the override and Trends showed a plain $0.0054.
+  // The mock run stays running (it never goes idle by itself), so stop it and wait for its status to leave running:
+  // after that no further usage is recorded and the unpriced figure is final.
+  await page.evaluate(async (name) => {
+    const p = (await window.orgai.projects.list()).find((x) => x.name === name)
+    for (const r of await window.orgai.runs.list(p.id)) await window.orgai.runs.stop(r.id)
+  }, NAME)
+  await page.waitForFunction(async (name) => {
+    const p = (await window.orgai.projects.list()).find((x) => x.name === name)
+    const runs = p ? await window.orgai.runs.list(p.id) : []
+    return runs.length > 0 && runs.every((r) => r.status !== 'running' && r.status !== 'starting' && r.status !== 'stopping')
+  }, NAME, { timeout: t(30_000) })
 
   // "Set a price" deep-links to Model prices with the model id filled in.
   await page.locator('[data-testid=usage-set-price]').first().click()
