@@ -491,7 +491,49 @@ try {
   check((await page.locator('[data-testid=proxies-empty]').count()) === 0, 'the empty proxies group shows no extra line (Add a proxy is the prompt)')
   check(/0 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane counts 0 proxies', (await paneFoot.textContent()) ?? '')
 
+  // Exercise OpenAI-only records in each supported size and theme, removing each fixture afterwards.
+  for (const [w, h] of sizes) {
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [w, h])
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+      const name = `OpenAI only ${w} ${theme}`
+      const url = `${MOCK}/explicit`
+      const editedUrl = `${MOCK}/edited`
+      await addBtn.focus()
+      await page.keyboard.press('Enter')
+      await dlg.waitFor({ timeout: 5000 })
+      check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'proxy-name'), `add focuses Name at ${w}x${h} ${theme}`)
+      await dlg.locator('[data-testid=proxy-name]').fill(name)
+      await dlg.locator('[data-testid=proxy-submit]').click()
+      check((await dlg.locator('.field-error').count()) > 0 && await dlg.isVisible(), `both blank URLs rejected at ${w}x${h} ${theme}`)
+      await dlg.locator('[data-testid=proxy-openai-url]').fill(`  ${url}  `)
+      await dlg.locator('[data-testid=proxy-submit]').focus()
+      await page.keyboard.press('Enter')
+      await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+      await page.waitForFunction(async (n) => (await window.orgai.connections.list()).some((c) => c.connection.name === n), name)
+      const created = await page.evaluate(async (n) => (await window.orgai.connections.list()).find((c) => c.connection.name === n).connection, name)
+      check(!!created.id && !created.anthropicBaseUrl && created.openaiBaseUrl === url, `OpenAI-only URL and id persist at ${w}x${h} ${theme}`, JSON.stringify(created))
+      await pickProxy(name)
+      const card = proxyCard(name)
+      await card.locator(`#pc-${created.id}-openaiBaseUrl`).fill(`  ${editedUrl}  `)
+      await card.locator('[data-testid=proxy-save]').focus()
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(async ({ id, url }) => (await window.orgai.connections.list()).find((c) => c.connection.id === id)?.connection.openaiBaseUrl === url, { id: created.id, url: editedUrl }, { timeout: 10000 })
+      const edited = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, created.id)
+      check(edited.id === created.id && !edited.anthropicBaseUrl && edited.openaiBaseUrl === editedUrl, `edit retains id and exact trimmed URL at ${w}x${h} ${theme}`, JSON.stringify(edited))
+      await closeProviderDialog(page)
+      await page.evaluate((id) => window.orgai.connections.removeProxy(id), created.id)
+      await page.reload()
+      await page.waitForSelector('.ui-nav-item', { timeout: 15000 })
+      await openAppSettings(page)
+      await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
+      await page.waitForSelector('[data-testid=providers-card]', { timeout: 10000 })
+    }
+  }
+
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 640))
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   await addBtn.focus()
   await page.keyboard.press('Enter')
   await dlg.waitFor({ timeout: 5000 })
