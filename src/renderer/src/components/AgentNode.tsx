@@ -153,6 +153,8 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   const working = streaming || isWorkingAgent(agent.state)
   const statusState: StatusState = needs ? 'needs' : agent.state === 'error' ? (atLimit ? 'stopped' : 'failed') : agent.state === 'done' ? 'done' : working ? 'working' : 'idle'
   const actKind = kindIcon(agent.activityKind)
+  // Keep the distinguishing number visible when sibling handles share a long prefix.
+  const numbered = agent.handle?.match(/^(.+)(-\d+)$/)
   const actText = needs && !streaming ? `Asked: ${activity.replace(/^Needs approval:\s*/i, '')}` : agent.state === 'done' && agent.activity ? `Last: ${activity}` : activity
   const cardBody = (
     <>
@@ -161,7 +163,9 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
         {agent.name}
       </span>
       <span className="node-model">
-        <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>{agent.handle ?? agent.roleSlug}</span>
+        <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>
+          {numbered ? <><span className="node-handle-prefix">{numbered[1]}</span>{numbered[2]}</> : agent.handle ?? agent.roleSlug}
+        </span>
         {shortModel && <span title={modelTip}> · {shortModel}</span>}
         {staffing && (
           <span className="agent-staffing-chip" data-testid="agent-staffing" title={`${staffing.reason}\nModel: ${staffing.model}`}>

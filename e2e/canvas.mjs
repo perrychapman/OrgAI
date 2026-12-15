@@ -644,7 +644,7 @@ try {
       ...workers.map((id) => ({ type: 'spawn', id, name: id, parent: 'lead', description: id })),
       { type: 'wait', ms: 2500 },
       ...workers.slice(0, 4).map((id) => ({ type: 'finish', id, result: 'Done.' })),
-      { type: 'wait', ms: 3000 },
+      { type: 'wait', ms: 12000 },
       { type: 'finish', id: workers[4], result: 'Done.' },
       { type: 'finish', id: 'lead', result: 'All done.' }
     ]
@@ -655,15 +655,25 @@ try {
   await page.locator('.new-run').waitFor({ timeout: 5000 })
   await page.locator('.composer textarea').fill('Chart density check')
   await page.locator('.composer .btn.primary').click()
-  const chartNodes = page.locator(`${STAGE} .agent-node`)
   await page.locator(`${STAGE} .agent-node[data-volume=report]`).nth(4).waitFor({ timeout: 15000 })
-  await sleep(600)
+  const lastWorker = page.locator(`${STAGE} .react-flow__node[data-id="worker-5"]`)
+  await lastWorker.focus()
   await shot('org-chart-busy')
-  await page.locator(`${STAGE} .agent-node.state-done`).nth(3).waitFor({ timeout: 10000 })
+  await page.waitForFunction(({ stage, ids }) => {
+    const chart = document.querySelector(stage)
+    return chart && !chart.querySelector('.agent-node[data-volume]') && ids.every((id, i) =>
+      chart.querySelector(`.react-flow__node[data-id="${id}"] .agent-node.${i === 4 ? 'is-working' : 'state-done'}`))
+  }, { stage: STAGE, ids: workers }, { timeout: 10000 })
+  check(await lastWorker.evaluate((n) => n === document.activeElement), 'the working report keeps focus when full cards return')
   await sleep(600)
-  check(await chartNodes.evaluateAll((nodes) => nodes.some((n) => n.classList.contains('is-working')) &&
-    nodes.every((n) => !n.hasAttribute('data-volume'))), 'full cards return while one report still works')
   await shot('org-chart-mostly-finished')
+  if ((await fold.getAttribute('aria-checked')) !== 'true') await fold.click()
+  await page.locator(`${STAGE} [data-testid=done-group]`).first().waitFor({ timeout: 10000 })
+  await sleep(800)
+  check(await lastWorker.locator('.agent-node.is-working:not([data-volume])').count() === 1,
+    'the remaining report keeps its full card with finished reports folded')
+  await shot('org-chart-folded')
+  await fold.click()
   await endSession(page)
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 300 }))
 

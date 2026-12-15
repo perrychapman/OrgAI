@@ -924,6 +924,14 @@ html[data-resizing] .live-split {
   flex: 0 0 auto;
   max-width: 55%;
 }
+.agent-node .node-model > span:has(.node-handle-prefix) {
+  display: flex;
+}
+.agent-node .node-handle-prefix {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .agent-node .node-model > span:not(:first-child):not(.agent-connection):not(.agent-staffing-chip) {
   flex: 0 1000000 auto;
 }

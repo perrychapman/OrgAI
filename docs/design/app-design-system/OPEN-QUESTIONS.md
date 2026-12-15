@@ -69,7 +69,7 @@ date on that point: the owner approved the canvas as drawn on 2026-12-11.
 | 38 | Knowledge | The list is grouped by kind today, flat on the board. | Flat, with the kind as a chip and a filter. |
 | 39 | Team role | Responsibilities as a list; "Can hand work back to its manager"; a field-level Undo. | A list editor over the same text; the switch is left out because it reverses a rule; Undo covers structural changes, as today. |
 | 40 | New project | The order of the kind tiles and the mode switch; several labels. | The code's order and labels. |
-| 41 | Run view | The number of agents at which the many-agents layout starts ("about eight"). | More than eight agents, or more than four under one lead. |
+| 41 | Run view | When does the Org Chart switch to compact cards? | More than eight active agents overall, or more than four active descendants under one lead. Working and waiting agents count. Finished, failed and idle agents stay out of both counts, even when visible. |
 | 42 | Run view | Which limit the status sentence shows when a run has no limit of its own. | The nearest limit that applies: run, then conversation, then project. None: no "of". |
 | 43 | Run view | Icons for today's extra event kinds (plan, propose, permission, agent, message, knowledge). | The icon of the nearest kind in [SPEC.md](SPEC.md) section 6a; listed in [pages/Live.md](pages/Live.md). |
 | 44 | App settings | Appearance: "Agents as" means the node style today and the scene on the board. | "Canvas shows" for the scene (Org chart, Office, Factory); "Agents as" stays the node style. |
