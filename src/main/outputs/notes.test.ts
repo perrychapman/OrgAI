@@ -140,7 +140,11 @@ describe('ink anchors', () => {
   it('allows ink only on drawing kinds', () => {
     const ink = cleanAnchor({ type: 'ink', tool: 'pen', strokes: [one] })
     for (const k of ['pptx', 'image', 'svg', 'mermaid'] as const) expect(() => checkAnchorKind(ink, k)).not.toThrow()
-    for (const k of ['docx', 'xlsx', 'csv', 'text', 'markdown', 'json', 'pdf', 'other'] as const) expect(() => checkAnchorKind(ink, k)).toThrow(INK_KIND_REFUSAL)
+    for (const k of ['docx', 'xlsx', 'csv', 'text', 'markdown', 'json', 'other'] as const) expect(() => checkAnchorKind(ink, k)).toThrow(INK_KIND_REFUSAL)
+    expect(() => checkAnchorKind(ink, 'pdf')).toThrow(/not valid/)
+    const pageInk = cleanAnchor({ type: 'ink', page: 2, tool: 'pen', strokes: [one] })
+    expect(() => checkAnchorKind(pageInk, 'pdf')).not.toThrow()
+    expect(() => checkAnchorKind(pageInk, 'pptx')).toThrow(/not valid/)
     expect(() => checkAnchorKind({ type: 'whole' }, 'docx')).not.toThrow()
   })
   it('addNote refuses ink on a sheet and stores it on a deck', () => {
