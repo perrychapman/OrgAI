@@ -67,6 +67,9 @@ States named `t6`, `t10` and so on are moments of a scripted run, in order.
 | Live · Knowledge (`RunKnowledge`, 1440 × 920) | [pages/RunTabs.md](pages/RunTabs.md) | [RunKnowledge.html](reference/RunKnowledge.html) | [dark](screens/RunKnowledge.dark.jpg) · [light](screens/RunKnowledge.light.jpg) | none |
 | Live · Logs (`RunLogs`, 1440 × 920) | [pages/RunTabs.md](pages/RunTabs.md) | [RunLogs.html](reference/RunLogs.html) | [dark](screens/RunLogs.dark.jpg) · [light](screens/RunLogs.light.jpg) | none |
 | Live · Many agents (plays) (`LiveVolume`, 1440 × 920) | [pages/Live.md](pages/Live.md) | [LiveVolume.html](reference/LiveVolume.html) shows early in the run | [dark](screens/LiveVolume.dark.jpg) · [light](screens/LiveVolume.light.jpg) | `t3`; `t8`; `t14`; `t19`; `t22`; `t30`; `t42` |
+| Live · A file arrives (plays) (`RunFileArrives`, 1440 × 920) | [pages/FileSheet.md](pages/FileSheet.md) | [RunFileArrives.html](reference/RunFileArrives.html) shows second 11 of the run | [dark](screens/RunFileArrives.dark.jpg) · [light](screens/RunFileArrives.light.jpg) | `t6`; `t13`; `t15`; `t17`; `t23` |
+| File sheet · Every kind of file (`RunFileTypes`, 1920 × 1970) | [pages/FileSheet.md](pages/FileSheet.md) | [RunFileTypes.html](reference/RunFileTypes.html) | [dark](screens/RunFileTypes.dark.jpg) · [light](screens/RunFileTypes.light.jpg) | none |
+| File sheet · Actions, states and motion (`RunFileActions`, 1920 × 2410) | [pages/FileSheet.md](pages/FileSheet.md) | [RunFileActions.html](reference/RunFileActions.html) | [dark](screens/RunFileActions.dark.jpg) · [light](screens/RunFileActions.light.jpg) | none |
 
 ## App settings
 

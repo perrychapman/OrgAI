@@ -121,5 +121,8 @@ the disagreement so it is fixed here.
 - **Which code it was read against.** The specs were written from the code at `7d48c13e` (the head of `main`). `dev`
   was ahead of that when this package landed. Line references were remapped to `dev` at `367c2c9a`; the changed files
   were not re-read. [BUILD-PLAN.md](BUILD-PLAN.md) section 9.1 lists what changed and which stream must read it first.
+- **Added after approval.** On 2026-12-12 the owner asked for the file sheet: what a file from a run opens in
+  ([pages/FileSheet.md](pages/FileSheet.md), stream P16, items A13 and A14). Its three boards were checked in a local
+  player, not on the canvas and not in the app. Its questions are rows 55 to 63 of [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 - **The canvas.** The design canvas is a private artifact of the owner. Agents cannot open it and do not need to:
   this folder holds the same pages.

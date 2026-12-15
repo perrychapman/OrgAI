@@ -864,5 +864,59 @@
    "screens/PsBranches.light.jpg"
   ],
   "states": []
+ },
+ {
+  "board": "RunFileArrives",
+  "title": "Live · A file arrives (plays)",
+  "group": "run",
+  "width": 1440,
+  "height": 920,
+  "kind": "scripted",
+  "main": "reference/RunFileArrives.html",
+  "screens": [
+   "screens/RunFileArrives.dark.jpg",
+   "screens/RunFileArrives.light.jpg",
+   "screens/RunFileArrives.t6.dark.jpg",
+   "screens/RunFileArrives.t13.dark.jpg",
+   "screens/RunFileArrives.t15.dark.jpg",
+   "screens/RunFileArrives.t17.dark.jpg",
+   "screens/RunFileArrives.t23.dark.jpg"
+  ],
+  "states": [
+   "t6",
+   "t13",
+   "t15",
+   "t17",
+   "t23"
+  ],
+  "mainState": "t11"
+ },
+ {
+  "board": "RunFileTypes",
+  "title": "File sheet · Every kind of file",
+  "group": "run",
+  "width": 1920,
+  "height": 1970,
+  "kind": "static",
+  "main": "reference/RunFileTypes.html",
+  "screens": [
+   "screens/RunFileTypes.dark.jpg",
+   "screens/RunFileTypes.light.jpg"
+  ],
+  "states": []
+ },
+ {
+  "board": "RunFileActions",
+  "title": "File sheet · Actions, states and motion",
+  "group": "run",
+  "width": 1920,
+  "height": 2410,
+  "kind": "static",
+  "main": "reference/RunFileActions.html",
+  "screens": [
+   "screens/RunFileActions.dark.jpg",
+   "screens/RunFileActions.light.jpg"
+  ],
+  "states": []
  }
 ]

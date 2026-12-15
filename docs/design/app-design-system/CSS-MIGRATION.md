@@ -97,9 +97,9 @@ goes when both have moved.
 | outputs-revise.css | 111 | Revise dialog, pending revision line, diagram "fix it" | outputs/diagram/DiagramError.tsx, ReviseDialog.tsx, RevisionStatus.tsx, RunMeta.tsx | Delete (`Dialog`, amber `Tile`) | Files and knowledge |
 | outputs-slides.css | 404 | slides: paper, stage, thumbnails, compare | outputs/CompareSlides.tsx, SlideStage.tsx, SlideViewer.tsx | Keep the slide paper (fixed light surface); controls to primitives | Files and knowledge |
 | outputs-compare.css | 466 | Compare viewers | outputs/Compare*.tsx | Replace (diff marks stay) | Files and knowledge |
-| output-pane.css | 257 | output pane beside the chat | outputs/pane/OutputPane.tsx | Replace | Files and knowledge (Run view depends) |
-| output-marks.css | 364 | mark-up tool strip, mark card, Marks list, Ask the team | outputs/NotesPanel.tsx, pane/* | Replace | Files and knowledge |
-| output-ink.css | 75 | ink strokes over a drawing | outputs/pane/InkLayer.tsx | Keep | Files and knowledge |
+| output-pane.css | 257 | output pane beside the chat | outputs/pane/OutputPane.tsx | Replace | P16 File sheet: replaced by `orgai.css` section 37 ([pages/FileSheet.md](pages/FileSheet.md)) |
+| output-marks.css | 364 | mark-up tool strip, mark card, Marks list, Ask the team | outputs/NotesPanel.tsx, pane/* | Replace | P16 File sheet: replaced by `orgai.css` section 37 |
+| output-ink.css | 75 | ink strokes over a drawing | outputs/pane/InkLayer.tsx | Keep | P16 File sheet: kept |
 | knowledge.css | 823 | Knowledge tab list, filters, detail, `.knowledge-toolbar` (knowledge.css:45), coral `--eng` | views/KnowledgeView.tsx | Delete (`.og-live.is-know`) | Files and knowledge |
 | knowledge-mark.css | 25 | kind mark | knowledge/KindMark.tsx | Delete (`.og-kdot` in the kit) | Files and knowledge |
 | knowledge-neural.css | 396 | Knowledge graph canvas (`--neural-*` tokens) | knowledge/KnowledgeNeural.tsx | Keep; node colours move to the chart palette (SPEC 13.2) and its chips to primitives | Files and knowledge |

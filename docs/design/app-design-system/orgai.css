@@ -1136,3 +1136,217 @@ button.og-row.is-new { background: color-mix(in oklab, var(--success) 9%, transp
 .og-pstep.is-off i { box-shadow: inset 0 0 0 1.5px var(--border-strong); background: linear-gradient(var(--text-tertiary), var(--text-tertiary)) center / 6px 1.5px no-repeat; }
 .og-pp .og-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 @media (max-width: 860px) { .og-pp-b { grid-template-columns: minmax(0, 1fr); } .og-pp-col + .og-pp-col { border-left: 0; border-top: 1px solid var(--border-subtle); } }
+
+/* ---------- 37. File sheet: a file the run made, shown beside the conversation ----------
+   Replaces the output pane. Parts: the file card (in the conversation, and alone on the canvas as the peek) and the
+   sheet: header, the file drawn the way its own app draws it, one bar of controls for that kind, one ask box.
+   The sheet lies over the canvas next to the dock. It never covers the plan strip, the drawer or the conversation. */
+
+/* 37.1 The file card. One per file in the conversation; the same card is the peek. */
+.og-fcard { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 360px; min-height: 44px; padding: 7px 12px 7px 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--tile); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.og-fcard:hover { border-color: var(--border-strong); }
+.og-fcard .og-ficon { width: 40px; }
+.og-fcard-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.og-fcard-t b { font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-fcard-t span { font-size: 12px; line-height: 16px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-fcard-s { flex: none; font: 600 12px/16px var(--font-sans); color: var(--accent-text); }
+.og-fcard.is-open { border-color: color-mix(in oklab, var(--accent) 55%, transparent); background: var(--accent-soft); }
+.og-fcard.is-open .og-fcard-s { font-weight: 400; color: var(--text-secondary); }
+.og-item .og-fcard, .og-item .og-item-sub { display: none; }
+.og-item.is-file .og-item-who { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--text-tertiary); }
+.og-item.is-file .og-fcard { display: flex; }
+.og-item.is-user.has-sub .og-item-sub { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--text-secondary); }
+.og-item-sub .og-ficon, .og-ftab .og-ficon { width: 34px; height: 18px; font-size: 8px; line-height: 10px; }
+
+/* 37.2 The sheet. */
+.og-canvas.has-fs { container-type: inline-size; --fsheet-w: clamp(380px, 45cqw, 680px); }
+.og-fsheet { position: absolute; z-index: 4; top: 12px; right: 12px; bottom: 68px; width: var(--fsheet-w); max-width: calc(100% - 24px); min-height: 0; display: flex; flex-direction: column; background: color-mix(in oklab, var(--surface-1) 88%, transparent); backdrop-filter: var(--glass-blur); border: 1px solid var(--border-default); border-radius: var(--radius-xl); box-shadow: var(--shadow-pop); contain: layout paint;
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateX(calc(var(--motion-distance) * 2));
+  transition: transform var(--dur-fast) var(--ease-in), opacity var(--dur-fast) var(--ease-in), visibility 0s linear var(--dur-fast); }
+.og-fsheet.is-open { opacity: 1; visibility: visible; pointer-events: auto; transform: none; transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out), visibility 0s; }
+.og-fsheet.is-wide { width: calc(100% - 24px); }
+@container (max-width: 559px) { .og-fsheet { width: calc(100% - 24px); } }
+.og-fsheet.is-static { position: relative; inset: auto; width: 100%; max-width: none; height: 100%; opacity: 1; visibility: visible; pointer-events: auto; transform: none; transition: none; box-shadow: none; }
+
+.og-fsheet-h { flex: none; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 8px 8px 12px; }
+.og-fsheet-h > .og-ficon { width: 40px; }
+.og-fsheet-h .og-row-main { flex: 1 1 auto; }
+.og-fsheet-h .og-row-title { font: 600 14px/20px var(--font-display); }
+.og-fsheet-h .og-row-meta { display: flex; align-items: center; gap: 6px; overflow: visible; }
+.og-fsheet-h .og-fmeta { overflow: hidden; text-overflow: ellipsis; }
+/* A version notice takes the place of the kind and author for as long as it shows. */
+.og-fsheet-h .og-row-meta:has(.og-fnew.is-on) .og-fmeta { display: none; }
+.og-fsheet-h .og-btn.is-icon { color: var(--text-secondary); }
+.og-fsheet-h .og-pop { width: 232px; }
+.og-fsheet .og-pop hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid var(--border-subtle); }
+.og-fsheet .og-pop .og-menu-i { min-height: 30px; }
+.og-fver { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 3px 0 6px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: none; color: var(--text-secondary); font: 600 11px/16px var(--font-mono); cursor: pointer; }
+.og-fver:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.og-fver svg { width: 10px; height: 10px; }
+.og-fnew { flex: none; display: none; align-items: center; height: 20px; padding: 0 8px; border: 0; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent-text); font: 600 11px/16px var(--font-sans); white-space: nowrap; cursor: pointer; }
+.og-fnew.is-on { display: inline-flex; animation: motion-pop var(--dur-base) var(--ease-out) backwards; }
+.og-fnew.is-done { background: var(--success-soft); color: var(--success-text); cursor: default; }
+
+/* Other files of this run: a strip of small tabs, only when there is more than one. A dot marks one not looked at yet. */
+.og-ftabs { flex: none; display: none; align-items: center; gap: 6px; padding: 0 12px 10px; overflow-x: auto; scrollbar-width: none; }
+.og-ftabs.is-on { display: flex; }
+.og-ftab { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: none; color: var(--text-secondary); font: 400 12px/16px var(--font-sans); white-space: nowrap; cursor: pointer; animation: motion-rise var(--dur-base) var(--ease-out) backwards; }
+.og-ftab:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.og-ftab.is-active { background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 55%, transparent); color: var(--text-primary); font-weight: 600; }
+.og-ftab.is-new::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-text); }
+
+/* The file itself. The only part that scrolls. */
+.og-fsheet-b { position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); background: color-mix(in oklab, var(--surface-0) 80%, transparent); }
+.og-fpane { display: none; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+.og-fpane.is-on { display: flex; animation: motion-fade var(--dur-base) var(--ease-out) backwards, motion-rise var(--dur-base) var(--ease-out) backwards; }
+
+/* 37.3 Each kind looks like the app it comes from.
+   Documents and slides keep their own paper and ink in both themes: a Word file is black on white whatever the app's theme. */
+.og { --paper: #ffffff; --paper-ink: #1f2328; --paper-muted: #5c6470; --paper-line: #c4c9d2; --paper-heading: #0f4761; --paper-fill: #eef2f6; --paper-mark: #ffe27a; --paper-backdrop: #06070b; --paper-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 28px rgb(0 0 0 / 0.36); }
+.og[data-theme='light'] { --paper-backdrop: #dfe3ec; --paper-shadow: 0 1px 2px rgb(16 24 40 / 0.16), 0 10px 28px rgb(16 24 40 / 0.14); }
+/* Word: pages on a desk. Under 816 px the page fills the sheet and its margins shrink; text keeps its size and reflows. */
+.og-fpane.is-page, .og-fpane.is-pdf { align-items: center; gap: 14px; padding: 14px; background: var(--paper-backdrop); container-type: inline-size; }
+.og-wpage { flex: none; width: 100%; max-width: 816px; min-height: min(1056px, 129.4cqw); display: flex; flex-direction: column; padding: clamp(22px, 10cqw, 96px) clamp(22px, 10cqw, 96px) clamp(16px, 5cqw, 48px); border-radius: 2px; background: var(--paper); color: var(--paper-ink); box-shadow: var(--paper-shadow); font: 400 12.5px/1.5 'Aptos', 'Calibri', 'Segoe UI', Carlito, sans-serif; }
+.og-wpage p { margin: 0 0 8px; text-wrap: pretty; }
+.og-wpage .w-title { margin: 0 0 2px; font: 400 26px/1.15 'Aptos Display', 'Calibri Light', 'Segoe UI Light', 'Segoe UI', sans-serif; letter-spacing: -0.01em; }
+.og-wpage .w-sub { margin: 0 0 14px; font-size: 13px; color: var(--paper-muted); }
+.og-wpage h2 { margin: 14px 0 4px; font: 400 17px/1.3 'Aptos Display', 'Calibri Light', 'Segoe UI', sans-serif; color: var(--paper-heading); }
+.og-wpage h2:first-child { margin-top: 0; }
+.og-wpage ul { margin: 0 0 8px; padding-left: 22px; }
+.og-wpage code { padding: 0 3px; border-radius: 3px; background: var(--paper-fill); font: 400 11.5px/1.4 Consolas, 'Cascadia Mono', var(--font-mono); }
+.og-wpage .w-table { width: 100%; margin: 6px 0 12px; border-collapse: collapse; font-size: 11.5px; }
+.og-wpage .w-table th, .og-wpage .w-table td { padding: 4px 8px; border: 1px solid var(--paper-line); text-align: left; overflow-wrap: anywhere; }
+.og-wpage .w-table th { background: var(--paper-fill); font-weight: 600; }
+.og-wpage .w-foot { margin-top: auto; padding-top: 18px; display: flex; justify-content: space-between; gap: 12px; font-size: 10px; color: var(--paper-muted); }
+/* PDF: fixed pages, scaled to the width. Nothing reflows; the page is a picture of itself. */
+.og-pdfpage { position: relative; flex: none; width: 100%; max-width: 816px; aspect-ratio: 8.5 / 11; overflow: hidden; background: var(--paper); color: var(--paper-ink); box-shadow: var(--paper-shadow); container-type: inline-size; }
+.og-pdfpage > div { padding: 11cqw 11.5cqw; font: 400 2.05cqw/1.5 Georgia, 'Times New Roman', serif; }
+.og-pdfpage h1 { margin: 0 0 1cqw; font: 700 4.4cqw/1.15 Georgia, 'Times New Roman', serif; }
+.og-pdfpage h2 { margin: 3.2cqw 0 1cqw; font: 700 2.6cqw/1.3 Georgia, 'Times New Roman', serif; }
+.og-pdfpage h2:first-child { margin-top: 0; }
+.og-pdfpage p { margin: 0 0 1.4cqw; } .og-pdfpage .p-sub { color: var(--paper-muted); }
+.og-pdfpage ul { margin: 0 0 1.4cqw; padding-left: 3.6cqw; }
+.og-pdfpage hr { margin: 2.2cqw 0; border: 0; border-top: 0.25cqw solid var(--paper-ink); }
+.og-pdfpage .p-foot { position: absolute; left: 11.5cqw; right: 11.5cqw; bottom: 5cqw; display: flex; justify-content: space-between; font: 400 1.6cqw/1.4 Georgia, 'Times New Roman', serif; color: var(--paper-muted); }
+/* Excel and CSV: a grid with column letters and row numbers that stay put. In the app's own surfaces, as Excel follows its theme. */
+.og-fpane.is-grid { background: var(--surface-1); }
+.og-xl { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font: 400 12px/16px var(--font-sans); font-variant-numeric: tabular-nums; }
+.og-xl th, .og-xl td { height: 24px; padding: 0 8px; border-right: 1px solid var(--border-default); border-bottom: 1px solid var(--border-default); background: var(--surface-1); color: var(--text-primary); font-weight: 400; text-align: left; white-space: nowrap; }
+.og-xl td { min-width: 72px; }
+.og-xl thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-3); color: var(--text-secondary); font-weight: 600; text-align: center; border-bottom-color: var(--border-strong); }
+.og-xl tbody th { position: sticky; left: 0; z-index: 1; min-width: 34px; background: var(--surface-3); color: var(--text-secondary); text-align: right; border-right-color: var(--border-strong); }
+.og-xl thead th:first-child { left: 0; z-index: 3; }
+.og-xl td.is-num { text-align: right; }
+.og-xl tr.is-head td { font-weight: 600; border-bottom-color: var(--border-strong); }
+.og-xl td.is-sel { outline: 2px solid var(--accent-hover); outline-offset: -2px; }
+/* Slides, diagrams, images: the thing itself on a quiet stage. */
+.og-fpane.is-stage { background: var(--paper-backdrop); }
+.og-fpane .og-slide { width: calc(100% - 28px); margin: auto 14px; border-radius: 2px; box-shadow: var(--paper-shadow); }
+.og-fpane .og-flow.is-col { flex-direction: column; flex-wrap: nowrap; padding: 20px 16px; }
+.og-fpane .og-flow.is-col > i { width: 0; height: 28px; border-top: 0; border-left: 1px solid var(--text-tertiary); }
+.og-fpane .og-flow.is-col > i::after { right: auto; top: auto; left: -4px; bottom: 0; transform: rotate(135deg); }
+.og-fpane .og-pv-img { min-height: 0; }
+/* Markdown reads as a page of text; code and data as a listing with line numbers. */
+.og-fpane .og-doc { max-width: 68ch; padding: 20px 24px 28px; font-size: 13px; line-height: 21px; }
+.og-fpane .og-doc h1 { font-size: 20px; line-height: 28px; } .og-fpane .og-doc h2 { margin-top: 18px; font-size: 14px; line-height: 20px; }
+.og-fpane .og-json { padding: 14px 16px 20px; font-size: 12px; line-height: 20px; }
+.og-fpane .og-json i { font-style: normal; color: var(--text-tertiary); user-select: none; margin-right: 14px; }
+.og-fnone { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--text-secondary); }
+.og-fnone .og-ficon { width: 56px; height: 44px; font-size: 12px; line-height: 16px; border-radius: var(--radius-md); }
+.og-fnone b { font: 600 14px/20px var(--font-display); color: var(--text-primary); }
+.og-fskel { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 24px; }
+.og-fskel i { height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--tile) 25%, var(--border-default) 50%, var(--tile) 75%) 0 0 / 200% 100%; animation: motion-sheen calc(var(--dur-pulse) * 1.2) linear infinite; }
+.og-fskel i:first-child { height: 18px; width: 55%; margin-bottom: 6px; }
+
+/* 37.4 One bar per kind, at the foot of the file, like the status bar of the app the file comes from:
+   where you are on the left, how you look at it on the right. In mark-up the tools take the left end and the extras fold away. */
+.og-fbar { flex: none; display: none; align-items: center; gap: 2px; min-height: 34px; padding: 0 6px; overflow: hidden; color: var(--text-secondary); font: 400 12px/16px var(--font-sans); white-space: nowrap; }
+.og-fbar.is-on { display: flex; }
+.og-fbar button { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 24px; min-width: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.og-fbar button:hover { background: var(--tile); color: var(--text-primary); }
+.og-fbar button.is-active { background: var(--accent-soft); color: var(--text-primary); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent); }
+.og-fbar button svg { width: 14px; height: 14px; }
+.og-fbar .og-mono { padding: 0 5px; color: var(--text-secondary); }
+.og-fbar i { flex: none; width: 1px; height: 16px; margin: 0 5px; background: var(--border-default); }
+.og-fbar-more { display: inline-flex; align-items: center; gap: 2px; }
+.og-fbar-tools { display: none; align-items: center; gap: 2px; }
+.og-fsheet.is-marking .og-fbar-tools { display: inline-flex; animation: motion-rise var(--dur-base) var(--ease-out) backwards; }
+.og-fsheet.is-marking .og-fbar-more { display: none; }
+
+/* Marks. On paper they are highlighter yellow; on the app's own surfaces they use the warning tint. */
+.og-fhl { background: none; color: inherit; border-radius: 3px; transition: background-color var(--dur-fast) linear, box-shadow var(--dur-fast) linear; }
+.og-fsheet.has-mark .og-fhl, .og-fhl.is-on { background: color-mix(in oklab, var(--warning) 30%, transparent); box-shadow: 0 0 0 2px color-mix(in oklab, var(--warning) 30%, transparent); }
+.og-fsheet.has-mark .og-wpage .og-fhl, .og-wpage .og-fhl.is-on { background: var(--paper-mark); box-shadow: 0 0 0 2px var(--paper-mark); }
+.og-fpin { display: none; align-items: center; justify-content: center; width: 16px; height: 16px; margin-left: 4px; vertical-align: 1px; border-radius: 50%; background: var(--warning); color: #12151f; font: 600 10px/16px var(--font-mono); }
+.og-fsheet.has-mark .og-fpin, .og-fpin.is-on { display: inline-flex; animation: motion-pop var(--dur-base) var(--ease-out) backwards; }
+.og-fbox { position: absolute; z-index: 1; border: 2px solid var(--warning); border-radius: 6px; background: color-mix(in oklab, var(--warning) 12%, transparent); pointer-events: none; }
+.og-fbox .og-fpin { position: absolute; top: -9px; right: -9px; display: inline-flex; margin: 0; }
+.og-fnote { position: absolute; z-index: 3; width: 232px; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: color-mix(in oklab, var(--surface-2) 96%, transparent); box-shadow: var(--shadow-pop); }
+
+/* One ask box: what should change. Marks ride along with the message. */
+.og-fask { flex: none; position: relative; display: flex; align-items: center; gap: 6px; min-height: 40px; margin: 0 10px 10px; padding: 5px; border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--glass-strong); }
+.og-fsheet-b + .og-fask { margin-top: 10px; }
+.og-fask:focus-within { border-color: var(--accent-hover); }
+.og-fask input { flex: 1; min-width: 0; height: 28px; padding: 0 4px; border: 0; outline: none; background: none; color: var(--text-primary); font: 400 13px/20px var(--font-sans); }
+.og-fask input::placeholder { color: var(--text-tertiary); }
+.og-fask-in { position: relative; flex: 1; min-width: 0; display: flex; }
+.og-fask-ghost { position: absolute; left: 4px; right: 0; top: 50%; transform: translateY(-50%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font: 400 13px/20px var(--font-sans); pointer-events: none; }
+.og-fask .og-btn.is-on { background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 55%, transparent); color: var(--text-primary); }
+.og-fask-chip { flex: none; display: none; align-items: center; height: 22px; padding: 0 8px; border: 0; border-radius: var(--radius-full); background: var(--warning-soft); color: var(--warning-text); font: 600 11px/16px var(--font-sans); white-space: nowrap; cursor: pointer; }
+.og-fask-chip.is-on { display: inline-flex; animation: motion-pop var(--dur-base) var(--ease-out) backwards; }
+.og-fask-said { display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; padding: 0 6px; color: var(--text-secondary); }
+.og-fask-said svg { color: var(--success-text); }
+.og-fask.is-sent .og-fask-said { display: flex; animation: motion-rise var(--dur-base) var(--ease-out) backwards; }
+.og-fask.is-sent :is(.og-fask-in, .og-fask-chip, .og-fask-go) { display: none; }
+.og-fask.is-held { flex-wrap: wrap; border-color: var(--warning-border); background: color-mix(in oklab, var(--warning) 7%, var(--glass-strong)); }
+.og-fask.is-held .og-fask-said { display: flex; flex: 1 1 100%; flex-wrap: wrap; padding: 6px 4px 3px 6px; border-top: 1px solid var(--warning-border); margin-top: 2px; color: var(--text-primary); } .og-fask.is-held .og-fask-said svg { color: var(--warning-text); } .og-fask.is-held .og-fask-said > span { flex: 1 1 160px; }
+
+/* 37.5 The peek: the same card, alone on the canvas, when the sheet stays shut. */
+.og-fpeek { position: absolute; z-index: 4; right: 12px; bottom: 68px; width: 340px; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border-default); border-radius: var(--radius-xl); background: color-mix(in oklab, var(--surface-1) 90%, transparent); backdrop-filter: var(--glass-blur); box-shadow: var(--shadow-pop);
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(var(--motion-distance)); transition: transform var(--dur-fast) var(--ease-in), opacity var(--dur-fast) var(--ease-in), visibility 0s linear var(--dur-fast); }
+.og-fpeek.is-on { opacity: 1; visibility: visible; pointer-events: auto; transform: none; transition: transform var(--dur-slow) var(--ease-out), opacity var(--dur-slow) var(--ease-out), visibility 0s; }
+.og-fpeek.is-static { position: relative; inset: auto; opacity: 1; visibility: visible; pointer-events: auto; transform: none; box-shadow: none; }
+.og-fpeek .og-fcard { flex: 1; width: auto; min-width: 0; max-width: none; border-color: transparent; background: none; }
+.og-fpeek .og-fcard:hover { background: var(--tile); }
+.og-fpeek .og-btn.is-icon { color: var(--text-secondary); }
+.og-fpeek.is-stack { box-shadow: var(--shadow-pop), 0 5px 0 -1px color-mix(in oklab, var(--surface-2) 90%, transparent), 0 5px 0 0 var(--border-default); }
+
+/* 37.6 The canvas makes room: the chart moves into the free strip and shrinks to fit, the minimap is put away, the drawer wraps.
+   Same time and curve as the sheet. */
+.og-canvas.has-fs .og-stage { transition: right var(--dur-slow) var(--ease-out); }
+.og-canvas.has-fs.is-fopen .og-stage { right: calc(var(--fsheet-w) + 12px); }
+.og-fit { flex: none; transform-origin: center; transition: transform var(--dur-slow) var(--ease-out); }
+.og-fit > .og-tree { width: max-content; min-width: 0; margin: 0; }
+.og-canvas.has-fs .og-minimap.is-run { transition: opacity var(--dur-fast) linear, visibility 0s linear var(--dur-fast); }
+.og-canvas.has-fs.is-fopen .og-minimap.is-run { opacity: 0; visibility: hidden; }
+.og-canvas.has-fs.is-fopen .og-drawer { max-width: calc(100% - var(--fsheet-w) - 36px); }
+@container (min-width: 1080px) { .og-canvas.is-fopen .og-fit { transform: scale(0.94); } }
+@container (min-width: 900px) and (max-width: 1079px) { .og-canvas.is-fopen .og-fit { transform: scale(0.78); } }
+@container (min-width: 760px) and (max-width: 899px) { .og-canvas.is-fopen .og-fit { transform: scale(0.62); } }
+@container (min-width: 560px) and (max-width: 759px) { .og-canvas.is-fopen .og-fit { transform: scale(0.47); } }
+.og-canvas.has-fs.is-fwide .og-stage, .og-canvas.has-fs.is-fwide .og-minimap.is-run { visibility: hidden; }
+@container (max-width: 559px) { .og-canvas.is-fopen :is(.og-stage, .og-minimap.is-run, .og-drawer) { visibility: hidden; } }
+
+/* 37.7 Boards only: the demo's jump row, and the frames that hold one sheet each on the two reference boards. */
+.og-fdemo { gap: 10px; margin: -6px 0 -4px; padding: 3px 4px 3px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); }
+.og-fdemo > .og-muted:first-child { font: 400 11px/16px var(--font-mono); }
+.og-fgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px var(--gutter); }
+.og-fcell { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.og-fcell.is-wide { grid-column: span 2; }
+.og-fcell-cap { display: flex; flex-direction: column; gap: 2px; min-height: 60px; } .og-fcell-cap b { font: 600 14px/20px var(--font-display); color: var(--text-primary); }
+.og-fframe { position: relative; height: 540px; display: flex; border-radius: var(--radius-xl); }
+.og-fframe.is-short { height: 440px; }
+.og-fframe.is-canvas { align-items: flex-end; justify-content: flex-end; padding: 12px; border: 1px solid var(--glass-line); background: radial-gradient(circle, var(--border-default) 1px, transparent 1.2px) 0 0 / 22px 22px, color-mix(in oklab, var(--surface-0) 70%, transparent); }
+.og-fsheet.is-static .og-pop { display: flex; animation: none; }
+.og-frules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gutter); }
+.og-fwire { position: relative; height: 150px; display: grid; grid-template-columns: minmax(0, 1fr) 30%; gap: 6px; padding: 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: color-mix(in oklab, var(--surface-0) 60%, transparent); }
+.og-fwire > i { border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--tile); }
+.og-fwire > i:first-child { position: relative; background: radial-gradient(circle, var(--border-default) 1px, transparent 1.2px) 0 0 / 12px 12px; }
+.og-fwire b { position: absolute; top: 14px; bottom: 34px; right: calc(30% + 16px); width: 34%; border-radius: 8px; border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent); background: var(--accent-soft); }
+.og-fwire.is-full b { left: 14px; width: auto; }
+.og-fwire.is-peek b { top: auto; bottom: 34px; height: 26px; width: 30%; }
+.og-fwire u { position: absolute; left: 14px; bottom: 14px; right: calc(30% + 16px); height: 12px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--tile); }
+@media (max-width: 1500px) { .og-fgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1100px) { .og-canvas.has-fs { min-height: 460px; } }
+@media (max-width: 760px) { .og-fgrid, .og-frules { grid-template-columns: minmax(0, 1fr); } .og-fcell.is-wide { grid-column: auto; } }
+@media (prefers-reduced-motion: reduce) { .og-fskel i { animation: none; } }

@@ -83,6 +83,15 @@ date on that point: the owner approved the canvas as drawn on 2026-12-11.
 | 52 | Every page | Agents are coloured by project hue on the boards and by role colour in the app. | Role colour. |
 | 53 | Every page | The active tab turns bold in the reference, which changes its width. | Same weight for every tab; the active one is marked by colour and underline, as segmented controls are. |
 | 54 | Every page | In light theme the reference draws soft fills at 14% to 16%; the app uses 10% to 12%. | The app's values. |
+| 55 | File sheet | The canvas makes room for the sheet: the chart shrinks into the free strip and returns on close. Today the pane covers it. | Build it, only while the canvas is at Fit. |
+| 56 | File sheet | Larger grows the sheet over the stage. Today it opens a dialog over the whole window. | In place. |
+| 57 | File sheet | The Files button in the canvas toolbar goes. | Remove it; the card and the Files tab count replace it. |
+| 58 | File sheet | The conversation's sentence with "Show" and "Revise" becomes a card. Revise moves to the sheet's ask box. | The card. |
+| 59 | File sheet | The peek: a card on the canvas when the sheet stays shut. Today the only cue is a count. | Build it; it leaves after 8 s. |
+| 60 | File sheet | A Word page is white with dark ink in the dark theme. On 2026-12-10 the UI Lead chose a dark page there so marks kept their contrast. | White, marks in highlighter yellow; the contrast pairs are measured again. |
+| 61 | File sheet, Files | The sheet has each kind's bar under the file; the Files tab has its toolbar above the file. | Leave Files as approved: one component, two forms. |
+| 62 | File sheet | Which PDF reader to bundle (item A13), and the largest PDF the app will show. | The Runtime Lead proposes both; the Reviewer approves. |
+| 63 | File sheet | A second file used to take over the pane at the start of a new burst when you were not engaged. It now only adds a tab with a dot. | The tab. |
 
 ## 4. How to answer
 

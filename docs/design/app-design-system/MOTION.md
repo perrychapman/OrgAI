@@ -211,3 +211,21 @@ nothing in the renderer should copy them (SPEC 14, 13.5).
 - The Pause motion placement (section 5) needs the owner.
 - The 10 ms bar stagger in SPEC 6d disagrees with orgai.css 14 (30 ms via `--motion-stagger`); this file follows the
   token (30 ms, capped at six), as motion.md does.
+
+## 9. Added 2026-12-12: the file sheet
+
+The sheet a run's file opens in ([pages/FileSheet.md](pages/FileSheet.md) section 7, `orgai.css` section 37) uses the
+recipes above and adds no token.
+
+| Moment | Motion | Built from |
+| --- | --- | --- |
+| The sheet arrives and leaves | slides 16 px (twice `--motion-distance`) and fades: 260 ms ease-out in, 100 ms ease-in out | `--dur-slow`, `--dur-fast` |
+| The canvas makes room | the chart's viewport fits the free strip in 260 ms, ease-out; transform only | `--dur-slow` |
+| The file, another file, another version | `motion-view` | section 2 |
+| A new tab, a version notice, a mark's number, the marks count | `motion-pop` | section 2 |
+| Mark-up tools in the bar | `motion-rise`, 160 ms; the bar's extras leave at once | section 2 |
+| The peek | rises 8 px in 260 ms; fades out in 100 ms | `--motion-distance` |
+| Larger, pages, slides, zoom | none: the width snaps, the controls act at once | |
+
+Reduced motion zeroes all of it through the tokens. Checked by sampling the sheet's opacity and position frame by
+frame in a local player, not in the app.

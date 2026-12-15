@@ -160,7 +160,7 @@ Board drawer: `.og-chip` "Org chart ▾", `.og-zoomgrp` (− / 100% / +), Fit, F
 | Scene switch (`canvas-theme-trigger`, `canvas-theme-menu`, `canvas-theme-option`) | `:1439` | "Org chart ▾" chip, opening `.og-pop` with Org chart, Pocket Office, Factory floor. Keep test ids. |
 | Find an agent (`find-agent`) | `:1440` | "Find" ghost button; opens the Agents tab and focuses its search (`openAgentFinder`). Today shown inline only with more than five agents (`lib/canvasToolbar.ts`); the board shows it always. |
 | Show filter (`agent-filter`, `agent-filter-all/working/waiting`) | `:1441` | Not designed: keep in the View menu. On `LiveVolume` the count chips (below) show the counts. |
-| Output pane toggle (`output-pane-toggle`) | `:1445` | Not designed: keep as a ghost icon button before the zoom group. |
+| Output pane toggle (`output-pane-toggle`) | `:1445` | Removed by P16: the file card and the Files tab count replace it ([FileSheet](FileSheet.md) section 1). Until P16 lands, keep it as a ghost icon button before the zoom group. |
 | Zoom out / in / Fit | `CanvasZoom` `:1683-1696`, "Fit to view" | `.og-zoomgrp` (Zoom out "−", percentage, Zoom in "+") and "Fit". The zoom percentage is new (N1). Keep the label "Fit to view" as the accessible name; the visible word is "Fit". |
 | Load earlier sessions | `:1447-1449` | Not designed: keep as a ghost button after View while there are earlier sessions. |
 | View menu (`canvas-style-button`, `canvas-style-popover`, `view-fold-row`) | `:1450-1462`, `CanvasViewMenu.tsx:85-144` | "View" ghost button, same popover and rows: Find, Show filter, zoom (when not inline), layout toggle, "Hide finished agents" switch, canvas style, legend. |
