@@ -97,6 +97,112 @@ test('main --dry-run lists the build steps (no CLI build, no install.json) and t
   }
 })
 
+function setupFixture(t) {
+  const root = fs.realpathSync.native(fakeRoot())
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const release = path.join(root, 'release')
+  fs.mkdirSync(release)
+  for (const pkg of ['electron-builder', 'electron-vite']) {
+    const dir = path.join(root, 'node_modules', pkg)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ bin: 'cli.js' }))
+  }
+  function build(commit, fail = false) {
+    const exec = (_cmd, args) => {
+      if (!args.includes('--win')) return
+      if (typeof fail === 'function') fail()
+      assert.deepEqual(args.slice(1, -1), ['--win', 'nsis', 'portable', '--publish', 'never'])
+      const stage = args.at(-1).split('output=')[1]
+      assert.equal(path.dirname(stage), release)
+      fs.mkdirSync(path.join(stage, 'win-unpacked', 'resources'), { recursive: true })
+      for (const file of ['win-unpacked/OrgAI.exe', 'win-unpacked/resources/app.asar', 'OrgAI-Portable-9.9.9.exe']) {
+        fs.writeFileSync(path.join(stage, file), 'mock')
+      }
+      if (fail === 'throw') throw new Error('pack failed')
+      if (fail !== true) fs.writeFileSync(path.join(stage, 'OrgAI-Setup-9.9.9.exe'), 'setup')
+    }
+    main(['--setup'], root, () => {}, { platform: 'win32', release, commit, exec })
+  }
+  return { root, release, build }
+}
+
+test('Setup keeps two complete builds even on repeated revisions and ignores unmanaged directories', (t) => {
+  const { release, build } = setupFixture(t)
+  fs.mkdirSync(path.join(release, 'abcdef12'))
+  build('11111111')
+  fs.unlinkSync(path.join(release, '11111111', 'OrgAI-Portable-9.9.9.exe'))
+  fs.writeFileSync(path.join(release, '11111111', 'BUILD.txt'), formatBuildInfo({
+    version: '9.9.9', commit: '11111111', builtAt: new Date(0), note: 'OrgAI local Windows Setup'
+  }))
+  build('22222222')
+  assert.ok(fs.existsSync(path.join(release, '11111111', 'OrgAI-Setup-9.9.9.exe')))
+  build('22222222')
+  assert.deepEqual(fs.readdirSync(release).sort(), ['22222222', '22222222-2', 'abcdef12'])
+  for (const dir of ['22222222', '22222222-2']) {
+    assert.ok(fs.existsSync(path.join(release, dir, 'OrgAI-Setup-9.9.9.exe')))
+  }
+})
+
+test('Setup leaves both retained builds intact on failure, missing files or dry run', (t) => {
+  const { root, release, build } = setupFixture(t)
+  build('11111111')
+  build('22222222')
+  assert.throws(() => build('33333333', 'throw'), /pack failed/)
+  assert.throws(() => build('33333333', true), /Incomplete Windows package/)
+  main(['--setup', '--dry-run'], root, () => {}, { platform: 'win32', release, commit: '33333333' })
+  assert.deepEqual(fs.readdirSync(release).sort(), ['11111111', '22222222'])
+})
+
+test('Setup preserves the fallback if the intended survivor loses its installer', (t) => {
+  const { release, build } = setupFixture(t)
+  build('11111111')
+  build('22222222')
+  assert.throws(() => build('33333333', () => {
+    fs.unlinkSync(path.join(release, '22222222', 'OrgAI-Setup-9.9.9.exe'))
+  }), /Incomplete Windows package/)
+  assert.ok(fs.existsSync(path.join(release, '11111111', 'OrgAI-Setup-9.9.9.exe')))
+})
+
+test('Setup refuses replacement of the release directory during packaging', (t) => {
+  const { root, release, build } = setupFixture(t)
+  const moved = path.join(root, 'moved')
+  assert.throws(() => build('11111111', () => {
+    fs.renameSync(release, moved)
+    fs.symlinkSync(moved, release, 'junction')
+  }), /redirected folder/)
+  assert.ok(fs.existsSync(path.join(moved, '.setup-lock')))
+})
+
+test('Setup never prunes a replaced build and skips incomplete folders', (t) => {
+  const { root, release, build } = setupFixture(t)
+  build('11111111')
+  build('22222222')
+  const old = path.join(release, '11111111')
+  assert.throws(() => build('33333333', () => {
+    fs.renameSync(old, path.join(root, 'old'))
+    fs.mkdirSync(old)
+    fs.copyFileSync(path.join(root, 'old', 'BUILD.txt'), path.join(old, 'BUILD.txt'))
+  }), /Directory changed/)
+  build('44444444')
+  assert.deepEqual(fs.readdirSync(release).sort(), ['11111111', '33333333', '44444444'])
+})
+
+test('Setup refuses a redirected release folder', (t) => {
+  const { root, release, build } = setupFixture(t)
+  const dest = path.join(root, 'unrelated')
+  fs.renameSync(release, dest)
+  fs.symlinkSync(dest, release, 'junction')
+  assert.throws(() => build('11111111'), /is a link/)
+  assert.deepEqual(fs.readdirSync(dest), [])
+})
+
+test('Windows Setup preserves the original per-user installation identity', () => {
+  const config = fs.readFileSync(path.join(SCRIPTS, '..', 'electron-builder.yml'), 'utf8')
+  assert.match(config, /^appId: com\.orgai\.app\s*$/m)
+  assert.match(config, /^  guid: e95c9328-8a82-586f-b2d0-3c22ed0f2dd0\s*$/m)
+  assert.doesNotMatch(config, /^  (perMachine|deleteAppDataOnUninstall): true/m)
+})
+
 test('main --dry-run on win32 sets no signing env', () => {
   const root = fakeRoot()
   try {

@@ -58,7 +58,11 @@ the live view; `@dagrejs/dagre` for tree layout; zustand for renderer state.
 
 ## Workflow
 
-- Local builds: `npm run pack` (`scripts/pack-local.mjs`, `--dry-run` prints the plan; on macOS never signs:
+- When asked for a new local Windows build, use `npm run pack -- --setup` from the intended clean revision.
+  It stages Setup, portable and win-unpacked under the main checkout's release folder and keeps the two newest
+  recorded builds, even from linked worktrees. Give the user the resulting Setup path. Do not install it automatically.
+  Keep the existing app ID and installer GUID so Setup detects the installed copy. Do not copy builds to the user folder.
+- Unpacked checks: `npm run pack` (`scripts/pack-local.mjs`, `--dry-run` prints the plan; on macOS never signs:
   `CSC_IDENTITY_AUTO_DISCOVERY=false` unless set; the app package holds no CLI) keeps only `release/<unpacked>` (win-unpacked,
   mac-arm64 / mac, linux-unpacked; current, `release/BUILD.txt`: version, short sha, time) and `release/previous` (the build before); never create
   other `release-*` folders, and delete old ones rather than archive them. The real pack was not run by its author;

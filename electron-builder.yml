@@ -57,6 +57,8 @@ win:
   # release job fails extracting winCodeSign, add `-c.win.signAndEditExecutable=false` in release.yml.
   signAndEditExecutable: true
 nsis:
+  # Match the original GUID derived from com.orgai.app so Setup reuses the existing install registration.
+  guid: e95c9328-8a82-586f-b2d0-3c22ed0f2dd0
   oneClick: false
   allowToChangeInstallationDirectory: true
   artifactName: ${productName}-Setup-${version}.${ext}
