@@ -482,7 +482,20 @@ export class SettingsStore {
 
   get(): AppSettings {
     this.fresh()
-    return structuredClone(this.settings)
+    return this.readView()
+  }
+
+  private proxyReadView?: (proxy: ProxyConnection) => ProxyConnection
+
+  /** Project saved proxy tiers onto a safe read view without rewriting settings on startup. */
+  setProxyReadView(view: (proxy: ProxyConnection) => ProxyConnection): void {
+    this.proxyReadView = view
+  }
+
+  private readView(): AppSettings {
+    const settings = structuredClone(this.settings)
+    if (this.proxyReadView) settings.proxies = settings.proxies.map(this.proxyReadView)
+    return settings
   }
 
   /**
@@ -515,7 +528,7 @@ export class SettingsStore {
   }
 
   private notify(): AppSettings {
-    const saved = structuredClone(this.settings)
+    const saved = this.readView()
     for (const listener of this.listeners) {
       try {
         listener(saved)

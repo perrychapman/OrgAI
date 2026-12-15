@@ -650,6 +650,7 @@ const VERSIONS_KEPT = 8
 
 export class ProjectStore {
   private saveHook?: ProjectSaveHook
+  private modelReadView?: (project: Project) => Project
   private file: string
   private projects: Project[] = []
   /** Format version of the loaded projects.json; a missing file is current. */
@@ -843,14 +844,20 @@ export class ProjectStore {
     this.saveHook = hook
   }
 
+  /** Hide confirmed credential-bearing model references from consumers while keeping the saved chart intact. */
+  setModelReadView(view: (project: Project) => Project): void {
+    this.modelReadView = view
+  }
+
   list(): Project[] {
     this.fresh()
-    return [...this.projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return this.projects.map((p) => this.modelReadView?.(p) ?? p).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
   get(id: string): Project | null {
     this.fresh()
-    return this.projects.find((p) => p.id === id) ?? null
+    const project = this.projects.find((p) => p.id === id)
+    return project ? this.modelReadView?.(project) ?? project : null
   }
 
   /**
@@ -980,7 +987,7 @@ export class ProjectStore {
       this.persist()
     })
     this.remember(updated)
-    return updated
+    return this.modelReadView?.(updated) ?? updated
   }
 
   /**

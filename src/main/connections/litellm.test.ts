@@ -62,6 +62,25 @@ it('keeps a safe ID if its derived label would echo the key', async () => {
   }
 })
 
+it('omits numeric context and price echoes while retaining safe numbers and selected IDs', async () => {
+  const key = '0.001234'
+  const list = { data: [{ id: 'safe', model_name: `ignored-${key}` }, { id: 'safe-price' }, { id: 'safe-number' }] }
+  const info = { data: [
+    { model_name: 'safe', model_info: { max_input_tokens: 0.001234, input_cost_per_token: key } },
+    { model_name: 'safe-price', model_info: { input_cost_per_token: '1.234e-3' } },
+    { model_name: 'safe-number', model_info: { max_input_tokens: 12340, input_cost_per_token: 0.00001234 } }
+  ] }
+  const fake = async (url: string | URL | Request): Promise<Response> => json(String(url).includes('/model/info') ? info : list)
+  const models = await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, {
+    kind: 'litellm', connection: 'test', baseUrl: 'https://proxy.example.com'
+  })
+  expect(models.map((model) => model.id)).toEqual(['safe', 'safe-price', 'safe-number'])
+  expect(models[0]).not.toHaveProperty('contextWindow')
+  expect(models[0]).not.toHaveProperty('price')
+  expect(models[1]).not.toHaveProperty('price')
+  expect(models[2]).toMatchObject({ contextWindow: 12340, price: { inputPerToken: 0.00001234 } })
+})
+
 it('redacts case-insensitive key hashes from proxy catalog errors', async () => {
   const key = 'fake-provider-key'
   const hash = keyHash(key).toUpperCase()

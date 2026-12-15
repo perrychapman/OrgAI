@@ -310,6 +310,12 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   from being listed. Fake-fetch unit tests check embedded matches and unaffected IDs. The legacy `models.json` format
   cannot establish that its proxy rows were filtered, so main skips them and clears their freshness stamps for discovery.
   Built-in entries still load. The proxy service test seeds a legacy cache, lists before discovery, and checks the new file.
+  Main identifies old model IDs that match a credential currently readable for the proxy and withholds references from
+  settings, connection and project reads. Affected roles use `inherit` in the read view. Startup leaves the saved chart
+  and settings intact. The next catalog write records separate digests of quarantined IDs so later sessions can keep
+  withholding them after the original cache is gone. A cache written with a prior unavailable credential cannot establish
+  which saved references were echoes. IPC restart tests cover readable-key quarantine and unchanged saved files.
+  Discovery also omits numeric context or prices that exactly match the key before or after numeric conversion.
   Live provider behavior is unverified.
 - Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified
   as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.

@@ -153,7 +153,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
 
 /** Inspect consumed catalog strings before trimming or truncation. */
-function catalogEcho(key: string): (value: unknown) => boolean {
+export function catalogEcho(key: string): (value: unknown) => boolean {
   const hash = keyHash(key)
   return (value) => typeof value === 'string' && (value.toLowerCase().includes(hash) || (!!key && value.includes(key)))
 }
@@ -199,6 +199,8 @@ export function parsePrice(info: Record<string, unknown>): ModelPrice | undefine
 export function parseModelInfo(body: unknown, key?: string): Map<string, ModelInfoEntry> {
   const out = new Map<string, ModelInfoEntry>()
   const contains = key ? catalogEcho(key) : undefined
+  const numericEcho = (value: unknown): boolean => !!key &&
+    ((typeof value === 'string' && value.trim() === key) || (typeof value === 'number' && String(value) === key))
   const list = Array.isArray(obj(body).data) ? (obj(body).data as unknown[]) : []
   for (const item of list) {
     const e = obj(item)
@@ -212,11 +214,14 @@ export function parseModelInfo(body: unknown, key?: string): Map<string, ModelIn
     const paramModel = str(params.model)?.slice(0, LITELLM_MAX_ID_CHARS)
     const provider = (str(info.litellm_provider) ?? (paramModel?.includes('/') ? paramModel.slice(0, paramModel.indexOf('/')) : undefined))?.slice(0, LITELLM_MAX_ID_CHARS)
     const prev = out.get(name)
-    const price = prev?.price ?? parsePrice(info)
+    const priceFields = [info.input_cost_per_token, info.output_cost_per_token, info.cache_read_input_token_cost, info.cache_creation_input_token_cost]
+    const parsedPrice = priceFields.some(numericEcho) ? undefined : parsePrice(info)
+    const price = prev?.price ?? (parsedPrice && !Object.values(parsedPrice).some(numericEcho) ? parsedPrice : undefined)
     const upstream = prev?.upstream ?? paramModel
+    const contextWindow = num(info.max_input_tokens) ?? num(info.max_tokens)
     out.set(name, {
       litellmProvider: prev?.litellmProvider ?? provider,
-      contextWindow: prev?.contextWindow ?? num(info.max_input_tokens) ?? num(info.max_tokens),
+      contextWindow: prev?.contextWindow ?? (numericEcho(contextWindow) ? undefined : contextWindow),
       mode: prev?.mode ?? str(info.mode)?.slice(0, 40),
       ...(price ? { price } : {}),
       ...(upstream ? { upstream } : {})
@@ -267,8 +272,9 @@ export function parseProxyModelList(body: unknown, key?: string): { id: string; 
   for (const item of list) {
     if (out.size >= LITELLM_MAX_MODELS) break
     const entry = obj(item)
-    if (contains && [item, entry.id, entry.model_name].some(contains)) continue
-    const id = typeof item === 'string' ? item.trim() : str(entry.id) ?? str(entry.model_name)
+    const rawId = typeof item === 'string' ? item : str(entry.id) ? entry.id : entry.model_name
+    if (contains?.(rawId)) continue
+    const id = str(rawId)
     if (!id || id.length > LITELLM_MAX_ID_CHARS || out.has(id)) continue
     const ownedBy = contains?.(entry.owned_by) ? undefined : cleanOwnedBy(entry.owned_by)
     out.set(id, { id, ...(ownedBy ? { ownedBy } : {}) })

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -73,7 +74,7 @@ import { anthropicStatus } from './anthropicAuth'
 import { anthropicModelsToCatalog, builtinTierModels, makeDiscoveredModel, newerClaudeModel, openaiDiscoveredTier, suggestTierModels } from './catalog'
 import { cancelLogin, listModels, validModelId, MODEL_TEXT_MAX, logoutAccount, onLoginCompleted, readAccount, readRateLimits, startLogin, type CodexRpc } from './codexAccount'
 import { mapCodexRateLimits } from './codexUsage'
-import { LITELLM_MAX_MODELS, fetchLiteLLMKeyInfo, fetchLiteLLMSpend, fetchProxyModels, normalizeBaseUrl } from './litellm'
+import { LITELLM_MAX_MODELS, catalogEcho, fetchLiteLLMKeyInfo, fetchLiteLLMSpend, fetchProxyModels, normalizeBaseUrl } from './litellm'
 import { pricingFromCatalog } from '../runtime/pricing'
 import { remapProject } from './remap'
 import { defaultRefusal, withoutReplaced } from './defaultPick'
@@ -148,6 +149,11 @@ const SIGNED_OUT = 'signed-out' as const
 /** Version 2 proxy rows have been checked for raw and hashed credentials before persistence. */
 const MODELS_FILE_VERSION = 2
 
+/** A separate digest namespace prevents a quarantined ID equal to a key from storing the key's SHA-256. */
+function quarantinedModelDigest(model: string): string {
+  return createHash('sha256').update('OrgAI quarantined proxy model\0').update(model.trim()).digest('hex')
+}
+
 /** The provider label a project stores for a connection ('Claude', 'Codex (ChatGPT)' or the proxy's name). */
 function providerLabelFor(id: ConnectionId, v: Pick<AppSettings, 'proxies'>): string {
   return id === 'anthropic' ? 'Claude' : id === 'openai' ? 'Codex (ChatGPT)' : connectionName(id, v)
@@ -210,6 +216,7 @@ export class ConnectionService {
   private modelsSync: SyncedFile
   private readonly storeSync: StoreSync
   private readonly overlayRoutes = new Map<string, ProxyRoute>()
+  private readonly quarantinedModels = new Map<ConnectionId, Set<string>>()
 
   constructor(private deps: ConnectionServiceDeps) {
     this.modelsFile = join(deps.dataDir, 'models.json')
@@ -222,6 +229,29 @@ export class ConnectionService {
       }
     })
     this.modelsSync = new SyncedFile(this.modelsFile, this.storeSync, (first) => this.loadModels(first))
+    deps.settings.setProxyReadView((proxy) => this.readableProxy(proxy))
+    deps.projects.setModelReadView((project) => this.readableProject(project))
+  }
+
+  private quarantined(id: ConnectionId, model: string): boolean {
+    const digests = this.quarantinedModels.get(id)
+    return !!digests?.size && digests.has(quarantinedModelDigest(model))
+  }
+
+  private readableProxy(proxy: ProxyConnection): ProxyConnection {
+    if (!this.quarantinedModels.has(proxy.id)) return proxy
+    const tierModels = { ...proxy.tierModels }
+    for (const tier of MODEL_TIERS) {
+      const model = tierModels[tier]
+      if (model && this.quarantined(proxy.id, model)) delete tierModels[tier]
+    }
+    return { ...proxy, tierModels }
+  }
+
+  private readableProject(project: Project): Project {
+    if (!this.quarantinedModels.size) return project
+    return { ...project, roles: project.roles.map((role) =>
+      this.quarantined(roleConnection(role, project), role.model) ? { ...role, model: 'inherit' } : role) }
   }
 
   private settingsNow(): AppSettings {
@@ -257,14 +287,22 @@ export class ConnectionService {
   private loadModels(first: boolean): void {
     try {
       if (!existsSync(this.modelsFile)) return
-      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as { version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown> }
+      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as {
+        version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown>; quarantine?: Record<string, unknown>
+      }
       // Only connections that exist now: entries of a removed proxy (or junk ids) in an old file are left behind.
       for (const id of this.allIds()) {
         // Old proxy catalogs can contain credentials. Drop their freshness stamp too, so discovery runs again.
         if (!isBuiltinConnectionId(id) && parsed.version !== MODELS_FILE_VERSION) {
+          this.quarantineLegacyModels(id, parsed.models?.[id])
           delete this.discovered[id]
           delete this.refreshedAt[id]
           continue
+        }
+        if (!isBuiltinConnectionId(id)) {
+          const saved = parsed.quarantine?.[id]
+          if (Array.isArray(saved)) this.rememberQuarantined(id, saved.slice(0, LITELLM_MAX_MODELS).filter(
+            (value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
         }
         const at = parsed.refreshedAt?.[id]
         if (typeof at === 'number' && Number.isFinite(at) && at > 0) this.refreshedAt[id] = at
@@ -302,10 +340,35 @@ export class ConnectionService {
     }
   }
 
+  private quarantineLegacyModels(id: ConnectionId, list: unknown): void {
+    if (!Array.isArray(list)) return
+    this.storeSync.locked(() => {
+      const proxy = proxyOf(this.settingsNow(), id)
+      const key = proxy && this.proxyCredential(proxy).key
+      if (!key) return
+      const contains = catalogEcho(key)
+      this.rememberQuarantined(id, list.slice(0, LITELLM_MAX_MODELS).flatMap((entry) => {
+        const model: unknown = entry?.id
+        return typeof model === 'string' && validModelId(model) && contains(model) ? [quarantinedModelDigest(model)] : []
+      }))
+    })
+  }
+
+  private rememberQuarantined(id: ConnectionId, digests: string[]): void {
+    if (!digests.length) return
+    const all = this.quarantinedModels.get(id) ?? new Set<string>()
+    for (const digest of digests) {
+      if (all.size >= LITELLM_MAX_MODELS) break
+      all.add(digest)
+    }
+    this.quarantinedModels.set(id, all)
+  }
+
   private persistModels(): void {
     mkdirSync(dirname(this.modelsFile), { recursive: true })
     const tmp = `${this.modelsFile}.tmp`
-    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt }, null, 2), 'utf8')
+    const quarantine = Object.fromEntries([...this.quarantinedModels].map(([id, digests]) => [id, [...digests]]))
+    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt, quarantine }, null, 2), 'utf8')
     renameSync(tmp, this.modelsFile)
   }
 
@@ -314,7 +377,7 @@ export class ConnectionService {
   private catalogFor(id: ConnectionId): ProviderModel[] {
     // Models another orgai session discovered since this one last looked.
     this.modelsSync.fresh()
-    const found = this.discovered[id] ?? []
+    const found = (this.discovered[id] ?? []).filter((model) => !this.quarantined(id, model.id))
     if (id === 'anthropic') {
       // Discovered entries first (newest or recommended first), then any builtin alias discovery did not list: saved
       // roles keep working with their alias.
@@ -383,7 +446,7 @@ export class ConnectionService {
    */
   private async discover(id: ConnectionId): Promise<ProviderModel[] | null | typeof SIGNED_OUT> {
     const found = await this.discoverRaw(id)
-    return Array.isArray(found) ? found.filter((m) => validModelId(m.id)) : found
+    return Array.isArray(found) ? found.filter((m) => validModelId(m.id) && !this.quarantined(id, m.id)) : found
   }
 
   private async discoverRaw(id: ConnectionId): Promise<ProviderModel[] | null | typeof SIGNED_OUT> {
