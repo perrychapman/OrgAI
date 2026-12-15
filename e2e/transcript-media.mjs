@@ -44,6 +44,14 @@ try {
       }
       const audio = transcript.locator('audio[controls]').first()
       await audio.waitFor()
+      if (width === 1024 && theme === 'dark') {
+        await audio.evaluate(async el => {
+          el.muted = true
+          await el.play()
+        })
+        await page.waitForFunction(() => document.querySelector('[data-testid=transcript-media] audio')?.ended, null, { timeout: 10000 })
+        check(await audio.evaluate(el => el.currentTime > 0 && !el.error), 'the returned WAV decodes and plays to completion')
+      }
       check(await audio.evaluate(el => el.currentSrc.startsWith('data:audio/wav;') || el.src.startsWith('data:audio/wav;')), `inline audio controls ${tag}`)
       const before = transcript.getByText('Before the image.', { exact: true }).first()
       const after = transcript.getByText('After the image.', { exact: true }).first()
