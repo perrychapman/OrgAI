@@ -588,6 +588,7 @@ class CodexSession implements RuntimeSession {
     this.partial = new ThrottledPartial((agentId, text) => this.emit({ type: 'agent.partial', runId: ctx.run.id, agentId, text }))
 
     const hooks: HarnessToolHooks = {
+      watchCi: (runId, poll) => this.continuation.watchCi(runId, poll),
       onDecided: () => {
         const a = this.agents.get(ROOT_AGENT_ID)
         if (a && a.state === 'waiting') this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')

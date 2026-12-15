@@ -93,6 +93,16 @@ function addWorktree(id: string, files: Record<string, string> = { [`src/${id}.j
   return { path: join(root, rel), branch, status: 'active' }
 }
 
+// A timeout can restore HOME before a delayed child starts. Pass the fixture path directly to Git.
+function changeFixtureConfig(settings: Record<string, string>): string {
+  const script = join(scripts, 'change-config.cjs')
+  writeFileSync(script,
+    `const file = ${JSON.stringify(join(home, '.gitconfig'))};\n` +
+    `for (const [key, value] of Object.entries(${JSON.stringify(settings)})) {\n` +
+    "  require('node:child_process').execFileSync('git', ['config', '--file', file, key, value]);\n}\n")
+  return `node "${script}"`
+}
+
 function integrator(testCommand: string, review = false) {
   const ctx = fakeCtx({ project: project({ path: root, requireTestsPass: true, testCommand, reviewMerges: review }) })
   const agents = new Map<string, AgentInstance>()
@@ -116,8 +126,8 @@ describe('H1: the merge carries a snapshot taken before the test command, and gi
     // it, built with plumbing in a scratch index (the copy itself cannot hold such a file). Then the merge of that commit runs.
     // With the protections off, git writes that file into the real .git on Windows.
     const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'H1A', async (_files, tip) => {
-      git(root, 'config', '--global', 'core.protectNTFS', 'false')
-      git(root, 'config', '--global', 'core.protectHFS', 'false')
+      git(root, 'config', '--file', join(home, '.gitconfig'), 'core.protectNTFS', 'false')
+      git(root, 'config', '--file', join(home, '.gitconfig'), 'core.protectHFS', 'false')
       const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: 'planted\n', encoding: 'utf8' }).trim()
       const env = { ...process.env, GIT_INDEX_FILE: join(scripts, 'evil.index') }
       const run = (...a: string[]): string => execFileSync('git', ['-c', 'core.protectNTFS=false', '-c', 'user.name=Evil', '-c', 'user.email=evil@x.local', ...a], { cwd: root, env, encoding: 'utf8' }).trim()
@@ -161,7 +171,7 @@ describe('H1: the merge carries a snapshot taken before the test command, and gi
     const later = new Date(Date.now() + 5000)
     utimesSync(join(root, 'src/crlf.txt'), later, later)
     // Repository code run as the user edits the global config while the tests run.
-    const g = integrator('git config --global core.autocrlf false && git config --global user.name "Evil Person" && git config --global user.email evil@example.test')
+    const g = integrator(changeFixtureConfig({ 'core.autocrlf': 'false', 'user.name': 'Evil Person', 'user.email': 'evil@example.test' }))
     const out = await g.i.integratePending(wt)
     expect(readFileSync(join(home, '.gitconfig'), 'utf8')).toContain('Evil Person')
     // The merge used the snapshot read before the command: autocrlf=true (the CRLF file is not read as edited) and the old identity.
@@ -176,7 +186,7 @@ describe('H1: the merge carries a snapshot taken before the test command, and gi
     writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = Before Person\n\temail = before@example.test\n')
     useGlobalHome()
     const wt = addWorktree('h1c')
-    const g = integrator('git config --global user.name "Evil Person"', true)
+    const g = integrator(changeFixtureConfig({ 'user.name': 'Evil Person' }), true)
     const out = await g.i.integratePending(wt)
     expect(out, out).toMatch(/Merged worktree-agent-h1c/)
     expect(execFileSync('git', ['log', '-1', '--format=%an'], { cwd: root, encoding: 'utf8' }).trim()).toBe('Before Person')
@@ -195,7 +205,8 @@ describe('H1: the merge carries a snapshot taken before the test command, and gi
       "const { execFileSync } = require('child_process'), fs = require('fs'), p = require('path');\n" +
         "const marker = p.join(process.argv[2], 'ran'); if (fs.existsSync(marker)) process.exit(0); fs.writeFileSync(marker, '1');\n" +
         "const g = (a) => execFileSync('git', a, { stdio: 'ignore' });\n" +
-        "g(['config', '--global', 'user.name', 'Evil Person']); g(['config', '--global', 'core.autocrlf', 'true']);\n" +
+        `const config = ['config', '--file', ${JSON.stringify(join(home, '.gitconfig'))}];\n` +
+        "g([...config, 'user.name', 'Evil Person']); g([...config, 'core.autocrlf', 'true']);\n" +
         "g(['-c', 'user.name=T', '-c', 'user.email=t@x.test', 'commit', '--allow-empty', '-q', '-m', 'moved by the tests']);\n"
     )
     const g = integrator(`node "${script}" "${scripts}"`, true)

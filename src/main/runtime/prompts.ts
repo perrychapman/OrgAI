@@ -481,6 +481,7 @@ export function unattendedText(kind: ProjectKind = 'code', nudges = true): strin
   return (
     `Work unattended. Start every task by calling set_plan with the goal and the concrete steps (${last}). ` +
     'Mark steps with update_plan as you go. Do not stop to ask whether to continue; continue until every step is done, then call complete_plan with a summary. ' +
+    (kind === 'code' ? 'When only GitHub Actions is pending, use watch_ci if available and end your turn after registration. Leave the plan active and let the harness wait without model polling. ' : '') +
     `${PLAN_BATCHING_TEXT} ` +
     `${PLAN_PARALLEL_TEXT} ` +
     'Stop only for a genuine decision the user must make: ask_user (waits for the answer) or mark_blocked (ends the run\'s automatic continuation with the reason). ' +
