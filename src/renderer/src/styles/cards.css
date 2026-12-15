@@ -806,6 +806,49 @@ article.decision-card.is-message .msg-reply {
 .question-full[data-multiline='true'] .question-full-rest {
   font-weight: var(--weight-regular);
 }
+/* Keep short plans and both decisions together. The card body scrolls longer proposals. */
+.question-full[data-plan] {
+  position: relative;
+  max-height: none;
+  overflow: visible;
+  padding: var(--space-2) var(--space-3);
+}
+.approval-goal {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-weight: var(--weight-semibold);
+}
+.approval-label {
+  color: var(--accent-text);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+}
+.question-full-rest > .approval-label:not(:first-child) {
+  margin-top: var(--space-2);
+}
+.approval-step {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-1h);
+}
+.approval-id {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  text-align: center;
+}
+.approval-detail {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.question-full[data-plan] + .question-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+}
 /* Several waiting (Components board "Decision tray"): an amber row with a breathing dot, the count in words, the list
    of chips and Previous / n of N / Next. */
 .decision-stepper {
