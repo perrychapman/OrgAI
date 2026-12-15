@@ -42,6 +42,7 @@ it('previews current and historical PDFs and persists page-local marks', async (
   const { output } = await svc.register(scope, { path, title: 'Report' }, src)
   const outputId = output.id
   writeFileSync(path, next)
+  expect(await svc.preview(scope, outputId, 1)).toMatchObject({ kind: 'none', reason: expect.stringContaining('version has changed') })
   await svc.register(scope, { path, title: 'Report' }, src)
   expect(await svc.preview(scope, outputId)).toEqual({ kind: 'pdf', base64: next.toString('base64') })
   expect(await svc.preview(scope, outputId, 1)).toEqual({ kind: 'pdf', base64: first.toString('base64') })

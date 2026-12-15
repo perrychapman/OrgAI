@@ -77,6 +77,13 @@ export function zipEntryNames(buf: Buffer): string[] {
   return problem ? [] : names
 }
 
+/** Declared uncompressed sizes from the already-validated central directory, in one pass. */
+export function zipEntrySizes(buf: Buffer): ReadonlyMap<string, number> {
+  const sizes = new Map<string, number>()
+  const problem = scan(buf, () => {}, (entry) => sizes.set(entry.name, entry.usize))
+  return problem ? new Map() : sizes
+}
+
 interface CenEntry {
   name: string
   usize: number

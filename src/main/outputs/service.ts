@@ -697,17 +697,18 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     const e = entryOf(scope.projectId, outputId)
     if (e.kind === 'pdf') {
       return queuedHeavy(async () => {
-        const { previewPdfFile } = await import('./pdfPreview')
+        const { checkPdfPath, previewPdfFile } = await import('./pdfPreview')
         try {
           if (version === undefined || version === (e.version ?? 1)) {
+            const expected = checkPdfPath(e.path)
             const current = currentChecked(scope, e)
-            return previewPdfFile(current.path, current)
+            return previewPdfFile(current.path, { dev: expected.dev, ino: expected.ino, digest: e.contentDigest })
           }
-          const path = versionFile(scope, e, version)
-          const digest = e.versions.find((v) => v.n === version)?.digest
-          if (!digest) return { kind: 'none', reason: NO_VERSION }
-          const { dev, ino } = lstatSync(path)
-          return previewPdfFile(path, { dev, ino, digest })
+          const meta = e.versions.find((v) => v.n === version)
+          if (!meta) return { kind: 'none', reason: NO_VERSION }
+          const path = snapshotPath(realpathSync.native(dataDir), scope.projectId, e.id, meta.n, meta.ext)
+          const { dev, ino } = checkPdfPath(path)
+          return previewPdfFile(path, { dev, ino, digest: meta.digest })
         } catch (err) {
           return { kind: 'none', reason: (err as Error).message }
         }

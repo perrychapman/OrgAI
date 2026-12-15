@@ -207,7 +207,9 @@ export function composeReviseMessage(input: ReviseComposeInput): string {
   lines.push(
     [
       'How to do it:',
-      `1. Call read_output with action "read" and outputId "${output.id}" first: the user may have edited the file since you wrote it.`,
+      output.kind === 'pdf'
+        ? '1. Use the page numbers, positions and comments in this request to identify the changes. Use the source document for the PDF when it is available.'
+        : `1. Call read_output with action "read" and outputId "${output.id}" first: the user may have edited the file since you wrote it.`,
       output.source === 'produced'
         ? `2. Write the result with produce_output at the same file name (${name}), so it becomes a new version of this output. Do not use a different name.`
         : `2. Write the result to the same path (${name}), then call register_output on it again, so it becomes a new version of this output.`,
