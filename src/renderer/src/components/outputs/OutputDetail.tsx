@@ -26,6 +26,7 @@ import OutputKindIcon from './OutputKindIcon'
 import { ClampText } from '../proposals/ClampText'
 import OutputActions from './OutputActions'
 import OutputPreview from './OutputPreview'
+import type { CompactFileBar, FileSheetLayout } from './fileSheetLayout'
 import OutputViewer from './OutputViewer'
 import OutputEditor from './OutputEditor'
 import ComparePanel from './ComparePanel'
@@ -68,7 +69,7 @@ export interface OutputDetailProps {
    * the title row (Close), `toolsStart` at the start of the action row (the stepper), `markTools` in place of the
    * Add note menu (the mark-up strip), `banners` under the status lines, `footer` under the body (the marks bar).
    */
-  pane?: { headEnd?: ReactNode; toolsStart?: ReactNode; markTools?: ReactNode; banners?: ReactNode; footer?: ReactNode }
+  pane?: FileSheetLayout | { headEnd?: ReactNode; toolsStart?: ReactNode; markTools?: ReactNode; banners?: ReactNode; footer?: ReactNode }
   /** Pane only: speak through the pane's own live region instead of this detail's `output-live` (which is then not mounted). */
   announceTo?: (text: string) => void
   /** Called with the context value whenever it changes (the pane reads draft, tool and version for its rules). */
@@ -418,7 +419,7 @@ function BarRow({ tabs, reason, children }: { tabs: ReactElement | false; reason
 }
 
 /** The body: compare, the editor, or the chosen tab. */
-function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, context }: { onCloseCompare(): void; onCloseEditor(): void; full: boolean; onToggleFull(): void; onOpenLarge?: () => void; context: 'detail' | 'dialog' }): ReactElement | null {
+function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, context, compactBar }: { onCloseCompare(): void; onCloseEditor(): void; full: boolean; onToggleFull(): void; onOpenLarge?: () => void; context: 'detail' | 'dialog'; compactBar?: CompactFileBar }): ReactElement | null {
   const ctx = useOutputDetail()
   if (!ctx) return null
   const { output } = ctx
@@ -436,6 +437,7 @@ function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, 
       full={full}
       onToggleFull={onToggleFull}
       version={ctx.isCurrent ? null : ctx.version}
+      compactBar={compactBar}
     />
   )
 }
@@ -458,6 +460,9 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
 }
 
 export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint, surface = 'detail', pane, announceTo, onContext, holdOnUpdate, onHeld }: OutputDetailProps): ReactElement {
+  const [barHost, setBarHost] = useState<HTMLDivElement | null>(null)
+  const sheet = pane && 'marking' in pane ? pane : undefined
+  const oldPane = pane && !('marking' in pane) ? pane : undefined
   const heading = useRef<HTMLHeadingElement>(null)
   const [larger, setLarger] = useState(false)
   const [full, setFull] = useState(false)
@@ -820,7 +825,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const panelId = panelDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
   const labelId = tabDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
 
-  const toolbar = <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
+  const toolbar = <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={oldPane?.toolsStart} markTools={pane?.markTools} />
   const titleNode = (
     <>
       {showHidden(output.title)}
@@ -971,6 +976,9 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             <ExtBadge fileName={output.fileName} />
           </h3>
           {!larger && !missing && versionRow}
+          {sheet?.versionNotice}
+          {sheet?.larger}
+          {sheet && <OutputActions output={output} onRemoved={afterRemoved} onNotice={say} lead={{ primary: null, canEdit: isEditableKind(output.kind) && editBlockedReason(output, value.isCurrent) === null && mode !== 'edit', editExternalApp: externalAppName(output.kind) && !missing && value.isCurrent && mode !== 'edit' ? externalAppName(output.kind) : null, onEdit: () => void setMode('edit'), onEditExternal: () => { void external.start().then((refusal) => { if (refusal) say(refusal) }) } }} />}
           {pane?.headEnd}
         </div>
         {hint && !larger && (
@@ -1012,17 +1020,18 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           <div className="output-detail-notices" data-testid="output-detail-notices">
             {status}
             <OldVersionBanner />
-            {pane?.banners}
+            {oldPane?.banners}
           </div>
         )}
-        <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
-          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
-        </BarRow>
+        {sheet ? sheet.tabs : <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
+          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={oldPane?.toolsStart} markTools={pane?.markTools} />
+        </BarRow>}
         {!larger && (
           <div className="output-detail-body" role="tabpanel" id={panelId} aria-labelledby={labelId}>
-            <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" />
+            <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" compactBar={sheet ? { host: barHost, marking: sheet.marking, tools: sheet.markTools } : undefined} />
           </div>
         )}
+        {sheet && <div className="output-compact-bar" ref={setBarHost} />}
         {!larger && pane?.footer}
         {!larger && !announceTo && (
           <p className="sr-only" role="status" data-testid="output-live">

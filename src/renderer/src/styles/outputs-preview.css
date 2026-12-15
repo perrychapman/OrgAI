@@ -283,3 +283,5 @@ h6.output-doc-heading {
 .output-image {
   background: var(--surface-0);
 }
+.output-compact-bar:empty { display: none; }
+.output-compact-bar .output-pv-bar { overflow-x: auto; flex-wrap: nowrap; }

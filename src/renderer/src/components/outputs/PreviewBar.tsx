@@ -14,23 +14,33 @@ import { SearchField } from '../ui/SearchField'
 import { useRoving } from './diagram/DiagramToolbar'
 import { useOutputDetail } from './outputDetailContext'
 import { useOutputView } from './previewStatus'
+import { createPortal } from 'react-dom'
+import type { FileBarForm } from './fileSheetLayout'
 
 /** True inside the Files page's viewer (not the run's output pane, not the Larger view): the per-type bars show there. */
 export function useFilesBar(): boolean {
   const ctx = useOutputDetail()
   const view = useOutputView()
-  return ctx?.surface === 'detail' && view.context === 'detail'
+  return !!view.compactBar || (ctx?.surface === 'detail' && view.context === 'detail')
+}
+
+export function useFileBarForm(): FileBarForm {
+  return useOutputView().compactBar ? 'compact' : 'full'
 }
 
 /** The bar: `role=toolbar` named by `label`, one Tab stop. `end` sits at the right (copy, export, Present). */
-export function PreviewBar({ label, children, end, testId }: { label: string; children?: ReactNode; end?: ReactNode; testId?: string }): ReactElement {
+export function PreviewBar({ label, children, extras, end, testId }: { label: string; children?: ReactNode; extras?: ReactNode; end?: ReactNode; testId?: string }): ReactElement | null {
   const rov = useRoving()
-  return (
+  const compact = useOutputView().compactBar
+  const bar = (
     <div ref={rov.ref} className="output-pv-bar" role="toolbar" aria-label={label} data-testid={testId} onKeyDown={rov.onKeyDown} onFocus={rov.onFocus}>
+      {compact?.marking && compact.tools}
       {children}
+      {!compact?.marking && extras}
       {end && <span className="output-pv-end">{end}</span>}
     </div>
   )
+  return compact ? (compact.host ? createPortal(bar, compact.host) : null) : bar
 }
 
 /** A two-state bar button (Wrap, Speaker notes): the shared Button with aria-pressed; on is colour, never weight. */
