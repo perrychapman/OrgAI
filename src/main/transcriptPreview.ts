@@ -1,4 +1,6 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { neutralCwd, windowsPowerShellPath, windowsSystemRoot } from './host/systemBinaries'
 import { basename, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { isVirtualProjectId, type ImageAttachment, type PlaybackAttachment } from '../shared/types'
 import { MAX_IMAGE_BYTES } from '../shared/defaults'
@@ -51,12 +53,58 @@ function insideRoot(root: string, file: string): boolean {
   return true
 }
 
+// Node has no GetFinalPathNameByHandleW binding. Query a duplicate of the
+// actual read descriptor (child stdin), never reopen by name. The command
+// is constant. Neither file names nor media bytes are command arguments.
+const handleQuery = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PreviewHandle {
+  [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int id);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+  public static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder path, uint size, uint flags);
+}
+'@
+$path = New-Object System.Text.StringBuilder 4096
+$n = [PreviewHandle]::GetFinalPathNameByHandle([PreviewHandle]::GetStdHandle(-10), $path, 4096, 0)
+if ($n -eq 0 -or $n -ge 4096) { exit 1 }
+[Console]::Write([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($path.ToString())))
+`
+
+function windowsHandleMatches(fd: number, expected: string): Promise<boolean> {
+  return new Promise(resolveMatch => {
+    const child = spawn(windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', handleQuery], {
+      stdio: [fd, 'pipe', 'ignore'], windowsHide: true, cwd: neutralCwd(), timeout: 8000,
+      env: { SystemRoot: windowsSystemRoot(), TEMP: neutralCwd(), TMP: neutralCwd() }
+    })
+    let output = ''
+    child.stdout?.on('data', chunk => {
+      output += chunk.toString('ascii')
+      if (output.length > 12000) child.kill()
+    })
+    child.once('error', () => resolveMatch(false))
+    child.once('close', code => {
+      const actual = Buffer.from(output, 'base64').toString('utf16le')
+      resolveMatch(code === 0 && actual === '\\\\?\\' + expected)
+    })
+  })
+}
+
+// Bound concurrent Windows handle checks even for a message with many images.
+let active = 0
+const pending: Array<() => void> = []
 /** No preview bytes enter a run record, a provider prompt or the socket event bus. */
-export function previewTranscriptFile(
+export async function previewTranscriptFile(
   input: unknown, dataDir: string, scopeFor: (id: string) => OutputScope | null,
   outputs?: Pick<OutputsServiceApi, 'indexedPath'>,
   allowExtra: (root: string, projectPath: string) => boolean = () => false
-): ImageAttachment | PlaybackAttachment | null {
+): Promise<ImageAttachment | PlaybackAttachment | null> {
+  if (pending.length >= 64) return null
+  if (active >= 2) await new Promise<void>(resume => pending.push(resume))
+  else active++
   try {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null
     const i = input as Record<string, unknown>
@@ -95,12 +143,12 @@ export function previewTranscriptFile(
     const raster = type.startsWith('image/')
     const limit = raster ? MAX_IMAGE_BYTES : TRANSCRIPT_MEDIA_MAX_BYTES
     // Use the context-pack handle policy. Linux checks /proc/self/fd, macOS
-    // refuses links in any component. On Windows pin full-width identities
-    // before the grant, at open and again while holding the descriptor.
+    // refuses links in any component. On Windows verify the kernel handle path.
     const fd = openSync(checked.path, contextPackOpenFlags())
     let data: string
     try {
       const opened = fstatSync(fd, { bigint: true })
+      if (process.platform === 'win32' && !await windowsHandleMatches(fd, checked.path)) return null
       if (!opened.isFile() || opened.nlink !== 1n || opened.size > limit ||
           opened.dev !== initial.dev || opened.ino !== initial.ino ||
           !handlePointsAt(fd, checked.path) || !insideRoot(root, checked.path)) return null
@@ -127,5 +175,9 @@ export function previewTranscriptFile(
     return validClip(type, data) ? { mediaType: type, data, name } : null
   } catch {
     return null
+  } finally {
+    const next = pending.shift()
+    if (next) next()
+    else active--
   }
 }

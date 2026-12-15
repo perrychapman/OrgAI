@@ -23,36 +23,36 @@ function read(path: string) {
   }))
 }
 
-it('does not confuse case-sensitive sibling directories or common prefixes', () => {
+it('does not confuse case-sensitive sibling directories or common prefixes', async () => {
   expect(exactChild(root, join(temp, 'PROJECT', 'photo.png'))).toBe(false)
   expect(exactChild(root, join(temp, 'project-copy', 'photo.png'))).toBe(false)
   expect(exactChild(root, join(root, 'photo.png'))).toBe(true)
 })
 
-it('allows matching local raster and playback bytes only', () => {
-  expect(read('photo.png')?.data).toBe(png.toString('base64'))
-  expect(read(join(root, 'photo.png'))?.mediaType).toBe('image/png')
+it('allows matching local raster and playback bytes only', async () => {
+  expect((await read('photo.png'))?.data).toBe(png.toString('base64'))
+  expect((await read(join(root, 'photo.png')))?.mediaType).toBe('image/png')
   writeFileSync(join(root, 'sound.wav'), 'RIFF1234WAVEfmt ')
-  expect(read('sound.wav')?.mediaType).toBe('audio/wav')
+  expect((await read('sound.wav'))?.mediaType).toBe('audio/wav')
   writeFileSync(join(root, 'fake.jpg'), '<svg/>')
-  expect(read('fake.jpg')).toBeNull()
+  expect((await read('fake.jpg'))).toBeNull()
   truncateSync(join(root, 'photo.png'), MAX_IMAGE_BYTES + 1)
-  expect(read('photo.png')).toBeNull()
+  expect((await read('photo.png'))).toBeNull()
 })
-it('rejects sibling paths, references, private folders, network, links and missing files', () => {
+it('rejects sibling paths, references, private folders, network, links and missing files', async () => {
   symlinkSync(allowed, join(root, 'alias'), 'junction')
   for (const path of ['alias/photo.png', '../allowed/photo.png', join(allowed, 'photo.png'), 'ref/photo.png',
     'data/photo.png', '.hidden/photo.png', 'https://example.org/image.png', '//server/share/photo.png', 'gone.png']) {
-    expect(read(path), path).toBeNull()
+    expect((await read(path)), path).toBeNull()
   }
   linkSync(join(allowed, 'photo.png'), join(root, 'linked.png'))
-  expect(read('linked.png')).toBeNull()
+  expect((await read('linked.png'))).toBeNull()
 })
-it('refuses a new file substituted at the same path during authorization', () => {
+it('refuses a new file substituted at the same path during authorization', async () => {
   const input = { projectId: 'p', outputId: 'o' }
   const file = join(allowed, 'photo.png')
   let replaced = false
-  const result = previewTranscriptFile(input, join(root, 'data'),
+  const result = await previewTranscriptFile(input, join(root, 'data'),
     () => ({ projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }),
     { indexedPath: () => file },
     () => {
@@ -64,12 +64,12 @@ it('refuses a new file substituted at the same path during authorization', () =>
   expect(replaced).toBe(true)
   expect(result).toBeNull()
 })
-it('does not follow a root replaced during the grant check', () => {
+it('does not follow a root replaced during the grant check', async () => {
   const outside = join(temp, 'outside')
   mkdirSync(outside)
   writeFileSync(join(outside, 'photo.png'), png)
   let swapped = false
-  const result = previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
+  const result = await previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
     () => ({ projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }),
     { indexedPath: () => join(allowed, 'photo.png') },
     () => {
@@ -81,27 +81,27 @@ it('does not follow a root replaced during the grant check', () => {
   expect(swapped).toBe(true)
   expect(result).toBeNull()
 })
-it('rejects a linked project before checking grants for an indexed file elsewhere', () => {
+it('rejects a linked project before checking grants for an indexed file elsewhere', async () => {
   const projectPath = join(temp, 'redirect')
   symlinkSync(root, projectPath, 'junction')
   let grantChecked = false
-  const result = previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
+  const result = await previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
     () => ({ projectId: 'p', projectPath, allowedDirectories: [allowed], referenceDirectories: [] }),
     { indexedPath: () => join(allowed, 'photo.png') },
     () => { grantChecked = true; return true })
   expect(grantChecked).toBe(false)
   expect(result).toBeNull()
 })
-it('only extends the project scope for an indexed output resolved by main', () => {
+it('only extends the project scope for an indexed output resolved by main', async () => {
   const scope = { projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }
   const outputs = { indexedPath: () => join(allowed, 'photo.png') }
   const input = { projectId: 'p', outputId: 'o' }
-  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, outputs)).toBeNull()
-  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, outputs, () => true)?.mediaType).toBe('image/png')
+  expect((await previewTranscriptFile(input, join(root, 'data'), () => scope, outputs))).toBeNull()
+  expect((await previewTranscriptFile(input, join(root, 'data'), () => scope, outputs, () => true))?.mediaType).toBe('image/png')
   symlinkSync(allowed, join(root, 'alias'), 'junction')
-  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, {
+  expect((await previewTranscriptFile(input, join(root, 'data'), () => scope, {
     indexedPath: () => join(root, 'alias', 'photo.png')
-  }, () => true)).toBeNull()
-  expect(previewTranscriptFile({ ...input, path: 'other.png' }, join(root, 'data'), () => scope, outputs)).toBeNull()
-  expect(previewTranscriptFile(input, join(root, 'data'), () => null, outputs)).toBeNull()
+  }, () => true))).toBeNull()
+  expect((await previewTranscriptFile({ ...input, path: 'other.png' }, join(root, 'data'), () => scope, outputs))).toBeNull()
+  expect((await previewTranscriptFile(input, join(root, 'data'), () => null, outputs))).toBeNull()
 })
