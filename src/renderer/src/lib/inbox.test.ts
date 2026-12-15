@@ -324,9 +324,9 @@ describe('words', () => {
   it('writes relative times', () => {
     const now = 1_000_000_000
     expect(relativeAgo(now - 5_000, now)).toBe('just now')
-    expect(relativeAgo(now - 2 * 60_000, now)).toBe('2 min')
-    expect(relativeAgo(now - 3 * 3_600_000, now)).toBe('3 h')
-    expect(relativeAgo(now - 2 * 86_400_000, now)).toBe('2 d')
+    expect(relativeAgo(now - 2 * 60_000, now)).toBe('2m ago')
+    expect(relativeAgo(now - 3 * 3_600_000, now)).toBe('3h ago')
+    expect(relativeAgo(now - 2 * 86_400_000, now)).toBe('2d ago')
     expect(relativeAgo(Number.MAX_SAFE_INTEGER, now)).toBe('')
     expect(relativeAgo(now + 5_000, now)).toBe('just now')
   })
@@ -338,13 +338,13 @@ describe('words', () => {
   })
   it('names a row with its kind, ask, who, project and age', () => {
     const item = buildWaiting({ runs: [run('r1', 'p1', 1, { permissions: [{ id: 'p', agentId: 'a1', toolName: 'Bash', input: { command: 'npm test' } }] })], teamItems: [], projectName: names })[0]
-    expect(rowName(item, '2 min')).toBe(`Permission: ${item.title}, Implementer 2, Notes API, run started 2 min ago`)
+    expect(rowName(item, '2m ago')).toBe(`Permission: ${item.title}, Implementer 2, Notes API, run started 2 minutes ago`)
     expect(rowName(item, 'just now')).toContain('run started just now')
   })
   it('times a decision by when it was raised and says "waiting"', () => {
     const item = buildWaiting({ runs: [run('r1', 'p1', 1, { permissions: [{ id: 'p', agentId: 'a1', toolName: 'Bash', requestedAt: 5000 }] })], teamItems: [], projectName: names })[0]
     expect(item).toMatchObject({ at: 5000, atSource: 'decision' })
-    expect(rowName(item, '2 min')).toBe(`Permission: ${item.title}, Implementer 2, Notes API, waiting 2 min`)
+    expect(rowName(item, '2m ago')).toBe(`Permission: ${item.title}, Implementer 2, Notes API, waiting for 2 minutes`)
     expect(rowName(item, 'just now')).toContain('waiting just now')
   })
   it('sorts by decision time across runs, falling back to the run start, team items last', () => {
@@ -362,7 +362,7 @@ describe('words', () => {
     })
     expect(list.map((i) => i.id)).toEqual(['w:new/p', 'w:bare/i', 'w:old/q', 't:team:p1'])
     expect(list.map((i) => i.atSource)).toEqual(['decision', 'run', 'decision', 'none'])
-    expect(rowName(list[1], '3 min')).toContain('run started 3 min ago')
+    expect(rowName(list[1], '3m ago')).toContain('run started 3 minutes ago')
   })
 })
 
@@ -418,7 +418,7 @@ describe('openTeamCount (the empty Inbox and the sidebar agree)', () => {
   })
 })
 
-describe('answered (this app session)', () => {
+describe('answered history', () => {
   it('words each kind of answer; a cancelled card is not an answer', () => {
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'once' })).toBe('Allowed once')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'session' })).toBe('Allowed for session')

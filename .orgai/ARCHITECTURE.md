@@ -1,5 +1,7 @@
 # OrgAI architecture
 
+Needs you history is owned by RunStore in runs.json. The desktop host records fixed outcomes from resolved events once via shared/view/answeredDecisions.ts. Desktop runs:list adds optional answeredDecisions by run ID. Run promotion retains ownership, deletion and pruning remove rows, and the latest 500 decisions within 30 days are visible. Full card details and saved-rule actions stay in the live renderer. Covered by store/runs.test.ts, inbox tests and e2e/dashboard.mjs.
+
 Fullscreen TUI approvals use inline selected actions (Left/Right, Enter). New cards may focus an empty idle prompt; preserve drafts, card-arrival guards, read-before-approval gates and explicit persistent-grant confirmation. See docs/design/tui-style.md.
 
 Outputs Phase C keyboard follow-up: `useBlockCursor` connects source lines, rendered Markdown blocks and document items to note selection; sheet and CSV previews expose their active cell and debounce range announcements. See `docs/design/outputs-2.md` Phase C notes and `node e2e/outputs-notes.mjs` after `npm run build`.

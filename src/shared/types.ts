@@ -3714,6 +3714,8 @@ export interface SwitchRunModelResult {
 }
 
 export interface RunSummary {
+  /** Desktop runs:list only. Main owns the bounded history, scoped to this run. */
+  answeredDecisions?: AnsweredDecision[]
   /**
    * Set by an orgai host that shares its data folder with other orgai sessions (never stored): this run is live in
    * another session, the process named here. It can be read from this session, about as fresh as its last save, and
@@ -7820,6 +7822,14 @@ export const EXEC_OUTCOME_EXIT_CODE: Record<ExecOutcome, number> = {
 }
 
 /** Who resolved a decision card (cli-spec 3.4(4)). */
+export interface AnsweredDecision {
+  key: string
+  kind: 'permission' | 'rules' | 'question' | 'merge' | 'install' | 'proposal'
+  at: number
+  outcome: string
+  surface?: string
+}
+
 export interface DecidedBy {
   surface: 'desktop' | 'tui' | 'cli' | 'policy'
   reportedPid?: number

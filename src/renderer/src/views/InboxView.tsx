@@ -77,7 +77,7 @@ function inReplyBar(t: EventTarget | null): boolean {
 /**
  * Needs you (id and file names keep "inbox"; the rename is SPEC section 9 item 9), a message
  * client (docs/design/app-design-system/pages/Inbox.md): every decision waiting on the user across projects, the runs that
- * finished since the user last looked, and this session's answered decisions. The list is the single source of the
+ * finished since the user last looked, and recently answered decisions. The list is the single source of the
  * "waiting" number: the sidebar badge, the Needs-you popover and this page count the same decisions. The open message of a
  * waiting decision is the run view's own card drawn as a message, so an answer is made where the user sees everything the
  * card says and goes through the same calls.
@@ -169,17 +169,21 @@ export default function InboxView(): ReactElement {
   const last = useRef<{ selected: string | null; group: string | null; allIds: Set<string>; focusInside: boolean }>({ selected: null, group: null, allIds: new Set(), focusInside: false })
   useEffect(() => {
     const prev = last.current
-    const stillThere = new Set(all.filter((i) => i.group !== 'answered').map((i) => i.id))
+    const stillThere = new Set(all.map((i) => i.id))
     const gone = prev.selected !== null && prev.allIds.has(prev.selected) && !stillThere.has(prev.selected)
     if (gone) {
-      announce(afterAnswerText(item, index, order.length, waiting.length, prev.group === 'finished' ? 'Cleared' : 'Answered'))
+      announce(prev.group === 'answered'
+        ? 'This request has left your history.'
+        : afterAnswerText(item, index, order.length, waiting.length, prev.group === 'finished' ? 'Cleared' : 'Answered'))
+    }
+    if (gone || (prev.focusInside && document.activeElement === document.body && prev.allIds.size > stillThere.size)) {
       // The answered card took focus with it: land on the next ROW, never on a card's action (a key still held from the
       // answer, or a second press, must not reach the next request).
       if (prev.focusInside) {
         const nextId = item?.id
         requestAnimationFrame(() => {
           const a = document.activeElement
-          if (a && a !== document.body && rootRef.current?.contains(a)) return
+          if (a && a !== document.body) return
           const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-testid=inbox-row]')
           const row = rows ? [...rows].find((r) => r.getAttribute('data-id') === nextId) : undefined
           if (row) row.focus()
@@ -491,8 +495,7 @@ export default function InboxView(): ReactElement {
     [markRead, retryPrompt]
   )
 
-  const nothing = waiting.length === 0 && finished.length === 0 && keptRead.length === 0
-  const showEmptyPage = nothing && !(filter === 'answered' && answered.length > 0)
+  const showEmptyPage = all.length === 0
   const listEmpty = order.length === 0
   const answeredEntry = item?.group === 'answered' ? answeredEntries.find((e) => e.item.id === item.id) : undefined
   const scope = `${effective.filter}|${effective.project}|${query.trim()}`
@@ -543,16 +546,9 @@ export default function InboxView(): ReactElement {
                 title="Nothing is waiting on you"
                 description={workingTeams === 0 ? 'No team has a run going. Anything they need from you appears here.' : `${workingTeams} ${workingTeams === 1 ? 'team has' : 'teams have'} a run going. Anything they need from you appears here.`}
                 actions={
-                  <>
-                    <Button variant="secondary" testId="inbox-see-running" onClick={() => setView('projects')}>
-                      See what is running
-                    </Button>
-                    {answered.length > 0 && (
-                      <Button variant="ghost" testId="inbox-show-answered" onClick={() => setFilters({ ...filters, filter: 'answered' })}>
-                        Answered ({answered.length})
-                      </Button>
-                    )}
-                  </>
+                  <Button variant="secondary" testId="inbox-see-running" onClick={() => setView('projects')}>
+                    See what is running
+                  </Button>
                 }
               />
             </div>

@@ -98,6 +98,7 @@ export interface HostControl {
  * openRunWindow (now DesktopHooks); the optional ones are new in Wave 1.
  */
 export interface HostServices {
+  desktopRunList?: (projectId: string) => import('../../shared/types').RunSummary[]
   projects: ProjectStore
   runs: RunManager
   setup: SetupService

@@ -3,7 +3,7 @@ import { useRef } from 'react'
 import { Avatar, avatarInitials } from '../ui/Avatar'
 import { oneLine } from '../../lib/decisionTitle'
 import { showHidden } from '../../lib/hiddenChars'
-import { previewText, relativeAgo, rowName, rowPressAllowed, senderOf, type InboxItem } from '../../lib/inbox'
+import { previewText, relativeAgo, rowName, rowPressAllowed, senderOf, spokenAge, type InboxItem } from '../../lib/inbox'
 import { useArrival } from '../../lib/useArrival'
 
 /** Row state classes (Inbox.md section 3): waiting, unread, answered, failed. Colour is never the only signal: the tag says it too. */
@@ -45,10 +45,10 @@ function Row({
   now: number
   onPress: (id: string, e: ReactMouseEvent<HTMLButtonElement>) => void
 }): ReactElement {
-  const when = item.group === 'answered' ? relativeAgo(item.answer?.at ?? item.at, now) : relativeAgo(item.at, now)
+  const when = relativeAgo(item.at, now)
   const name =
     item.group === 'answered'
-      ? `Answered: ${item.title}, ${item.who}, ${item.projectName}. ${item.answer?.text ?? ''}${item.answer?.by ? `. ${item.answer.by}` : ''}`
+      ? `Answered ${spokenAge(when)}: ${item.title}, ${item.who}, ${item.projectName}. ${item.answer?.text ?? ''}${item.answer?.by ? `. ${item.answer.by}` : ''}`
       : `${rowName(item, when)}${item.group === 'finished' && !read ? ', unread' : ''}`
   return (
     <button

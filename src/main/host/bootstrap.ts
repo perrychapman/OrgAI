@@ -810,7 +810,16 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   scheduleService = schedules
   todoRuns = rm
   events.on((channel, payload) => {
-    if (channel === IPC.runEvent) schedules.onRunEvent(payload as RunEvent)
+    if (channel === IPC.runEvent) {
+      schedules.onRunEvent(payload as RunEvent)
+      if (opts.desktop) {
+        try {
+          runStore.recordDecision(payload as RunEvent)
+        } catch {
+          log.warn('Could not save Needs you history.')
+        }
+      }
+    }
   })
   // A pruned or deleted quick run takes its scratch dir with it when no other run uses it.
   runStore.onRunsRemoved = (removed: RunSummary[]) => quick.runsRemoved(removed)
@@ -1097,6 +1106,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   }
 
   const services: HostServices = {
+    desktopRunList: id => runStore.desktopList(id),
     projects,
     runs: rm,
     setup,

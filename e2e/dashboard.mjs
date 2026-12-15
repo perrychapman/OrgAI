@@ -1784,6 +1784,25 @@ async function setName(name) {
     check((await I('inbox-answer-order').count()) === 0 && (await I('inbox-mark-read').count()) === 0 && (await I('inbox-detail-pane').count()) === 0, 'IB no "Answer in order", no "Mark all read" and no message grid while the Inbox is empty')
     check((await ip.locator('main .ui-top h1').innerText()).trim() === 'Needs you', 'IB the page title is the h1 of the shared top bar (the page is named "Needs you")')
 
+    {
+      // M4: the team count in the empty state is the sidebar's own count of project rows with a working dot.
+      const said = /(\d+) teams? (?:has|have) a run going/.exec(ibClean(await I('inbox-empty').innerText()))
+      const sidebarWorking = await ip.locator('#sidebar .ui-dot.is-working').count()
+      check(sidebarWorking === (said ? Number(said[1]) : 0), 'IB M4 the empty Inbox names the same number of working teams as the sidebar dots', `${said?.[0] ?? 'no teams'} / ${sidebarWorking} sidebar dots`)
+    }
+    await launched.shot('empty-dark-1440')
+    await setTheme('light')
+    await launched.shot('empty-light-1440')
+    await setSize(1024, 640)
+    check(!(await overflowX()), 'IB light 1024x640: the empty state has no horizontal overflow')
+    await launched.shot('empty-light-1024')
+    await setTheme('dark')
+    await launched.shot('empty-dark-1024')
+    await setSize(1440, 900)
+    await I('inbox-see-running').click()
+    await I('dashboard').waitFor({ timeout: t(10_000) }).catch(() => {})
+    check((await I('dashboard').count()) === 1 && (await I('inbox-view').count()) === 0, 'IB "See what is running" goes to Home')
+
     // ---- Two projects, each with a run that asks for permission.
     const projA = await createProject(ip, { path: ibRepoA, name: IB_A })
     const projB = await createProject(ip, { path: ibRepoB, name: IB_B })
@@ -2121,7 +2140,7 @@ async function setName(name) {
     check(afterFocus.inView && !afterFocus.body, 'IB focus stays in the Inbox after an answer (not on the body)', JSON.stringify(afterFocus))
     check((await ip.locator('[data-testid=inbox-detail-pane] article.decision-card').count()) === 1, 'IB the next decision is shown as its card')
     {
-      // The answered decision stays in the list as a closed record (this session only) and never offers to answer again.
+      // The answered decision stays in the list as a closed record and never offers to answer again.
       const answeredId = `a:${idsBefore[0].slice(2)}`
       const answeredRow = ip.locator(`[data-testid=inbox-row][data-id="${answeredId}"]`)
       await ibUntil(async () => (await answeredRow.count()) === 1, 5000)
@@ -2226,7 +2245,7 @@ async function setName(name) {
       } else log('SKIP double-click guard: fewer than two decisions waiting')
     }
 
-    // ---- Answer everything left: the empty state.
+    // ---- Answer everything left and verify the history after a reload.
     // The mock's second card arrives a beat after the first is answered, so stop only after the list stayed empty a while.
     let quiet = 0
     for (let i = 0; i < 24 && quiet < 3; i++) {
@@ -2247,28 +2266,23 @@ async function setName(name) {
       await primary.click()
       await ibUntil(async () => (await waitRows().count()) < before, 12_000)
     }
-    await ibUntil(async () => (await I('inbox-empty').count()) === 1, 10_000)
+    const history = ip.locator('[data-testid=inbox-row][data-group=answered]')
     check((await waitRows().count()) === 0, 'IB every waiting decision was answered from the Inbox')
     check((await badge()) === 0 && (await I('nav-inbox-count').count()) === 0, 'IB the sidebar badge is gone with the last decision')
-    check((await I('inbox-empty').count()) === 1, 'IB the empty state returns when the last decision is answered')
-    {
-      // M4: the team count in the empty state is the sidebar's own count of project rows with a working dot.
-      const said = /(\d+) teams? (?:has|have) a run going/.exec(ibClean(await I('inbox-empty').innerText()))
-      const sidebarWorking = await ip.locator('#sidebar .ui-dot.is-working').count()
-      check(sidebarWorking === (said ? Number(said[1]) : 0), 'IB M4 the empty Inbox names the same number of working teams as the sidebar dots', `${said?.[0] ?? 'no teams'} / ${sidebarWorking} sidebar dots`)
-    }
-    await launched.shot('empty-dark-1440')
-    await setTheme('light')
-    await launched.shot('empty-light-1440')
+    await history.first().waitFor({ timeout: t(10_000) })
+    const historyIds = () => history.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-id')))
+    const beforeReload = await historyIds()
+    check(beforeReload.length >= n && (await I('inbox-empty').count()) === 0, 'IB all answered decisions remain visible by default')
+    check((await history.locator('time').allTextContents()).every(age => /^(just now|\d+[mhd] ago)$/.test(age)), 'IB answered rows show compact ages')
     await setSize(1024, 640)
-    check(!(await overflowX()), 'IB light 1024x640: the empty state has no horizontal overflow')
-    await launched.shot('empty-light-1024')
-    await setTheme('dark')
-    await launched.shot('empty-dark-1024')
-    await setSize(1440, 900)
-    await I('inbox-see-running').click()
-    await I('dashboard').waitFor({ timeout: t(10_000) }).catch(() => {})
-    check((await I('dashboard').count()) === 1 && (await I('inbox-view').count()) === 0, 'IB "See what is running" goes to Home')
+    check(!(await overflowX()), 'IB history fits at 1024x640')
+    await launched.shot('answered-dark-1024')
+    await ip.reload()
+    await openInbox()
+    await history.first().waitFor({ timeout: t(10_000) })
+    check(JSON.stringify(await historyIds()) === JSON.stringify(beforeReload) && (await badge()) === 0, 'IB reload restores the same history without pending decisions')
+    await I('nav-home').click()
+    await I('dashboard').waitFor({ timeout: t(10_000) })
     check(ipErrors.length === 0, 'IB no page errors', ipErrors.join(' | ').slice(0, 300))
 
     for (const name of [IB_A, IB_B]) {

@@ -1,4 +1,5 @@
 import type { ProjectKind, ProposalKind } from '@shared/types'
+import { decidedByText } from '@shared/view/answeredDecisions'
 import { waitingItems, type WaitingKind, type WaitRun } from './needsYou'
 import { sinceLastSeen, errorFirstLine, type EndedRunLike } from './dashboard'
 import type { TeamAttentionItem } from './teamFiles'
@@ -48,7 +49,7 @@ const FILTER_OF: Record<InboxKind, InboxFilter> = {
   failed: 'finished'
 }
 
-/** What became of an answered decision (this app session only, from the `*.resolved` events). */
+/** What became of an answered decision, from the `*.resolved` events. */
 export interface InboxAnswer {
   /** "Allowed once", "Answered: 50", "Merged"... Untrusted parts (a question's answer) are plain text. */
   text: string
@@ -469,78 +470,17 @@ export function summaryText(waiting: number, finished: number): string {
   return `${waiting} to answer · ${finished} to read`
 }
 
-// ---------------------------------------------------------------- answered (this app session only)
+// ---------------------------------------------------------------- answered decisions
 
-/** The `*.resolved` events an answered item is built from (the fields read; structurally the RunEvent members). */
-export type ResolvedEvent =
-  | { type: 'permission.resolved'; runId: string; requestId: string; cancelled?: true; scope?: 'once' | 'session' | 'project'; savedToProject?: true; decidedBy?: { surface: string } }
-  | { type: 'question.resolved'; runId: string; questionId: string; answer: { selected: string[]; text?: string }; cancelled?: true; decidedBy?: { surface: string } }
-  | { type: 'rules.resolved'; runId: string; requestId: string; decision: { behavior: 'grant'; scope: 'run' | 'project' } | { behavior: 'deny'; message?: string }; cancelled?: true; decidedBy?: { surface: string } }
-  | { type: 'merge.resolved'; runId: string; reviewId: string; decision: { behavior: 'merge' | 'discard' | 'hold' }; cancelled?: true; decidedBy?: { surface: string } }
-  | { type: 'proposal.resolved'; runId: string; proposalId: string; decision: { behavior: 'approve' | 'revise' | 'decline' }; cancelled?: true; decidedBy?: { surface: string } }
-  | { type: 'mcpInstall.resolved'; runId: string; requestId: string; outcome: { approved: boolean; scope?: string }; cancelled?: true; decidedBy?: { surface: string } }
+export { ANSWERED_CAP, ANSWERED_TTL, answeredChoice, decidedByText, resolvedItemId, type ResolvedEvent } from '@shared/view/answeredDecisions'
 
-/** The waiting item id a resolved event closes (`w:<runId>/<key>`), or null for another event. */
-export function resolvedItemId(e: { type: string; runId?: string } & Record<string, unknown>): string | null {
-  const key =
-    e.type === 'permission.resolved' || e.type === 'rules.resolved' || e.type === 'mcpInstall.resolved'
-      ? e.requestId
-      : e.type === 'question.resolved'
-        ? e.questionId
-        : e.type === 'merge.resolved'
-          ? e.reviewId
-          : e.type === 'proposal.resolved'
-            ? e.proposalId
-            : undefined
-  return typeof key === 'string' && typeof e.runId === 'string' ? `w:${e.runId}/${key}` : null
-}
-
-/** One line, at most `max` characters, for an answer taken from untrusted text. */
-function clipLine(s: string, max: number): string {
-  const line = s.replace(/\s+/g, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
-}
-
-/**
- * What was chosen, in words ("Allowed once", "Answered: 50"); null for a cancelled card (the run ended unanswered: not an
- * answer, never listed as one). Pure.
- */
-export function answeredChoice(e: ResolvedEvent): string | null {
-  if (e.cancelled) return null
-  switch (e.type) {
-    case 'permission.resolved':
-      if (e.scope === 'once') return 'Allowed once'
-      if (e.scope === 'session') return 'Allowed for session'
-      if (e.scope === 'project') return 'Always allowed in this project'
-      // No scope: a deny from this window (its card always sends a scope with an allow). From the command line an allow
-      // can come without one, so there the event cannot tell allow from deny: say only that it was answered.
-      return !e.decidedBy || e.decidedBy.surface === 'desktop' ? 'Denied' : 'Answered'
-    case 'question.resolved': {
-      const parts = [...(e.answer?.selected ?? []), ...(e.answer?.text ? [e.answer.text] : [])]
-      return parts.length ? `Answered: ${clipLine(parts.join(', '), 120)}` : 'Answered'
-    }
-    case 'rules.resolved':
-      return e.decision?.behavior === 'grant' ? (e.decision.scope === 'project' ? 'Always allowed for project' : 'Allowed for this run') : 'Denied'
-    case 'merge.resolved':
-      return e.decision?.behavior === 'merge' ? 'Merged' : e.decision?.behavior === 'discard' ? 'Discarded' : 'Held for later'
-    case 'proposal.resolved':
-      return e.decision?.behavior === 'approve' ? 'Approved' : e.decision?.behavior === 'revise' ? 'Changes requested' : 'Declined'
-    case 'mcpInstall.resolved':
-      return e.outcome?.approved ? 'Approved' : 'Denied'
-  }
-}
-
-/** Who decided, when it was not this window; null for the desktop (the user here) or an older event that does not say. */
-export function decidedByText(by: { surface: string } | undefined): string | null {
-  switch (by?.surface) {
-    case 'policy':
-      return 'Decided by a saved rule'
-    case 'cli':
-      return 'Answered from the command line'
-    case 'tui':
-      return 'Answered in the terminal'
-    default:
-      return null
+/** A restored record has no request payload or action. */
+export function restoredItem(run: import('@shared/types').RunSummary, d: import('@shared/types').AnsweredDecision, projectName: string): InboxItem {
+  return {
+    id: `a:${run.id}/${d.key}`, runId: run.id, key: d.key, group: 'answered',
+    kind: d.kind, kindLabel: KIND_LABEL[d.kind], filter: FILTER_OF[d.kind], title: KIND_LABEL[d.kind],
+    projectId: run.projectId, projectName, who: 'The team', at: d.at, atSource: 'ended',
+    answer: { at: d.at, text: d.outcome, by: d.surface ? decidedByText({ surface: d.surface }) : null }
   }
 }
 
@@ -549,8 +489,6 @@ export function answeredItem(waiting: InboxItem, answer: InboxAnswer): InboxItem
   return { ...waiting, id: `a:${waiting.id.slice(2)}`, group: 'answered', answer, at: answer.at, atSource: 'ended' }
 }
 
-/** At most this many answered items are kept (newest first). */
-export const ANSWERED_CAP = 50
 
 // ---------------------------------------------------------------- pointer guards (a list or pane that moved under the pointer)
 
@@ -577,15 +515,15 @@ export function rowPressAllowed(downAt: number | null, movedAt: number): boolean
   return movedAt <= downAt - ROW_SETTLE_MS
 }
 
-/** "just now", "5 min", "3 h", "2 d". */
+/** Compact row age, refreshed by the Inbox clock. */
 export function relativeAgo(at: number, now: number): string {
   if (!Number.isFinite(at) || at >= Number.MAX_SAFE_INTEGER) return ''
   const ms = Math.max(0, now - at)
   const MIN = 60_000
   if (ms < MIN) return 'just now'
-  if (ms < 60 * MIN) return `${Math.floor(ms / MIN)} min`
-  if (ms < 24 * 60 * MIN) return `${Math.floor(ms / (60 * MIN))} h`
-  return `${Math.floor(ms / (24 * 60 * MIN))} d`
+  if (ms < 60 * MIN) return `${Math.floor(ms / MIN)}m ago`
+  if (ms < 24 * 60 * MIN) return `${Math.floor(ms / (60 * MIN))}h ago`
+  return `${Math.floor(ms / (24 * 60 * MIN))}d ago`
 }
 
 // ---------------------------------------------------------------- teams with a run going
@@ -664,16 +602,23 @@ export function selectionText(item: InboxItem, index: number, total: number): st
   return `${item.kindLabel}: ${item.title}, ${item.projectName}. ${index + 1} of ${total}.`
 }
 
+export function spokenAge(when: string): string {
+  return when.replace(/^(\d+)([mhd]) ago$/, (_, n, unit) => {
+    const word = unit === 'm' ? 'minute' : unit === 'h' ? 'hour' : 'day'
+    return `${n} ${word}${n === '1' ? '' : 's'} ago`
+  })
+}
+
 /** The accessible name of a list row: everything the row shows, in reading order. */
 export function rowName(item: InboxItem, when: string): string {
   const who = item.who ? `, ${item.who}` : ''
-  const ago = when === 'just now' ? when : `${when} ago`
+  const ago = spokenAge(when)
   const at = !when
     ? ''
     : item.group !== 'waiting'
       ? `, ended ${ago}`
       : item.atSource === 'decision'
-        ? `, waiting ${when}`
+        ? when === 'just now' ? ', waiting just now' : `, waiting for ${ago.replace(/ ago$/, '')}`
         : `, run started ${ago}`
   return `${item.kindLabel}: ${item.title}${who}, ${item.projectName}${at}`
 }

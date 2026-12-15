@@ -873,7 +873,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   })
   handle(IPC.runsInterrupt, (_e, runId: string) => runs.interrupt(runId))
   handle(IPC.runsStop, (_e, runId: string) => runs.stop(runId))
-  handle(IPC.runsList, (_e, projectId: string) => runs.list(projectId))
+  handle(IPC.runsList, (ctx, projectId: string) => ctx.surface === 'desktop' && services.desktopRunList ? services.desktopRunList(projectId) : runs.list(projectId))
   handle(IPC.runsListLive, (): RunSummary[] => runs.liveRuns())
   handle(IPC.runsPendingCards, (_e, runId: unknown): PendingCards => {
     if (!isValidId(runId)) throw new Error('Invalid run id')

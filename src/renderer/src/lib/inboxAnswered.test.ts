@@ -63,6 +63,16 @@ describe('answered journal', async () => {
     expect(e[0].item).toMatchObject({ id: 'a:r1/p', group: 'answered', who: 'Tester', projectName: 'Notes API', answer: { text: 'Allowed once', by: null } })
   })
 
+  it('purges a removed project and ignores a late resolution for its other card', () => {
+    journal.startAnsweredJournal()
+    setCards({ permissions: ['done', 'late'].map(id => ({ id, agentId: 'a1', toolName: 'Read' })) })
+    handler?.({ type: 'permission.resolved', runId: 'r1', requestId: 'done', scope: 'once' })
+    expect(journal.answeredEntriesForTests()).toHaveLength(1)
+    useAppStore.setState({ projects: [], runs: {} })
+    handler?.({ type: 'permission.resolved', runId: 'r1', requestId: 'late', scope: 'once' })
+    expect(journal.answeredEntriesForTests()).toEqual([])
+  })
+
   it('never lists a cancelled card, and says who decided when it was not this window', () => {
     journal.startAnsweredJournal()
     setCards({ questions: [{ id: 'q', agentId: 'a1', question: 'Which size?' }], permissions: [{ id: 'p2', agentId: 'a1', toolName: 'Read', input: {} }] })

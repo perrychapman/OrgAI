@@ -1,15 +1,15 @@
 import { useSyncExternalStore } from 'react'
 import { projectKindOf } from '@shared/defaults'
-import type { RunEvent } from '@shared/types'
+import { isVirtualProjectId, type RunEvent } from '@shared/types'
 import { useAppStore, waitingRuns } from '../store/useAppStore'
 
 type AppState = ReturnType<typeof useAppStore.getState>
 import { decisionLocationLabel } from './chatPermissions'
 import { subscribeAlwaysAllowReceipt, type AlwaysAllowReceipt } from './decisionCard'
-import { ANSWERED_CAP, answeredChoice, answeredItem, buildWaiting, decidedByText, resolvedItemId, type InboxItem, type ResolvedEvent } from './inbox'
+import { ANSWERED_CAP, ANSWERED_TTL, answeredChoice, answeredItem, buildWaiting, decidedByText, restoredItem, resolvedItemId, type InboxItem, type ResolvedEvent } from './inbox'
 
 /**
- * Answered decisions for the Inbox's "Answered" entry (NEW-FUNCTIONALITY B7): this app session only, renderer only,
+ * Answered decisions for the Inbox, kept locally as bounded display summaries,
  * built from the `*.resolved` events the store already receives. Nothing here can answer anything: an entry is a record of
  * what was chosen. The one action an entry can carry is removing the rules an "Always allow" saved (B9), the same calls
  * as the run view's receipt line.
@@ -63,6 +63,42 @@ function refresh(state: AppState): void {
   snapshot = next
 }
 
+const forgotten = new Set<string>()
+
+function forget(projectId: string): void {
+  forgotten.add(projectId)
+  for (const [id, item] of snapshot) if (item.projectId === projectId) snapshot.delete(id)
+  if (lastReceipt?.projectId === projectId) lastReceipt = null
+  entries = entries.filter(e => e.item.projectId !== projectId)
+  emit()
+}
+
+function reconcile(state: AppState): void {
+  const cutoff = Date.now() - ANSWERED_TTL
+  const known = new Set(state.projects.map(p => p.id))
+  const byId = new Map(entries.map(e => [e.item.id, e]))
+  for (const runs of Object.values(state.historyByProject)) {
+    for (const run of runs) {
+      if (!run.answeredDecisions || forgotten.has(run.projectId) || (!known.has(run.projectId) && !isVirtualProjectId(run.projectId))) continue
+      for (const d of run.answeredDecisions) {
+        if (d.at <= cutoff) continue
+        const item = restoredItem(run, d, decisionLocationLabel(run, state.projects))
+        const prev = byId.get(item.id)
+        if (!prev) byId.set(item.id, { item })
+        else if (prev.item.at !== d.at && prev.item.answer) {
+          byId.set(item.id, { ...prev, item: { ...prev.item, at: d.at, answer: { ...prev.item.answer, at: d.at } } })
+        }
+      }
+    }
+  }
+  entries = [...byId.values()].filter(e => e.item.at > cutoff).sort((a, b) => b.item.at - a.item.at).slice(0, ANSWERED_CAP)
+  emit()
+}
+
+function expire(): void {
+  if (entries.some(e => e.item.at <= Date.now() - ANSWERED_TTL)) reconcile(useAppStore.getState())
+}
+
 function record(e: ResolvedEvent): void {
   const choice = answeredChoice(e)
   if (choice === null) return
@@ -71,7 +107,8 @@ function record(e: ResolvedEvent): void {
   if (!waiting) return
   snapshot.delete(id as string)
   const item = answeredItem(waiting, { text: choice, by: decidedByText(e.decidedBy), at: Date.now() })
-  entries = [{ item }, ...entries.filter((x) => x.item.id !== item.id)].slice(0, ANSWERED_CAP)
+  if (forgotten.has(item.projectId)) return
+  entries = [{ item }, ...entries.filter(e => e.item.id !== item.id)].slice(0, ANSWERED_CAP)
   emit()
   // The card can report its saved rules before or after main's event: attach whichever came first.
   attachReceipt(lastReceipt)
@@ -97,10 +134,34 @@ const RESOLVED = new Set(['permission.resolved', 'question.resolved', 'rules.res
 export function startAnsweredJournal(): void {
   if (started || typeof window === 'undefined' || typeof window.orgai?.onRunEvent !== 'function') return
   started = true
-  refresh(useAppStore.getState())
-  useAppStore.subscribe((s) => refresh(s))
+  const initial = useAppStore.getState()
+  const changes = window.BroadcastChannel ? new window.BroadcastChannel('orgai.inbox.removed') : null
+  if (changes) changes.onmessage = e => {
+    if (typeof e.data === 'string') forget(e.data)
+  }
+  window.setInterval?.(expire, 60_000)
+  refresh(initial)
+  reconcile(initial)
+  useAppStore.subscribe((s, prev) => {
+    if (s.projects !== prev.projects) {
+      const ids = new Set(s.projects.map(p => p.id))
+      for (const p of prev.projects) {
+        if (ids.has(p.id)) continue
+        forget(p.id)
+        changes?.postMessage(p.id)
+      }
+    }
+    if (s.historyByProject !== prev.historyByProject) reconcile(s)
+    refresh(s)
+  })
   window.orgai.onRunEvent((e: RunEvent) => {
-    if (RESOLVED.has(e.type)) record(e as unknown as ResolvedEvent)
+    if (e.type === 'run.moved') {
+      const projectName = decisionLocationLabel({ projectId: e.projectId }, useAppStore.getState().projects)
+      entries = entries.map(entry => entry.item.runId === e.runId
+        ? { item: { ...entry.item, projectId: e.projectId, projectName } }
+        : entry).filter(entry => !forgotten.has(entry.item.projectId))
+      emit()
+    } else if (RESOLVED.has(e.type)) record(e as unknown as ResolvedEvent)
   })
   subscribeAlwaysAllowReceipt((r) => {
     lastReceipt = r
@@ -145,6 +206,7 @@ export async function removeSavedRules(itemId: string): Promise<void> {
 /** Test hook: forget everything (unit tests only). */
 export function resetAnsweredJournalForTests(): void {
   entries = []
+  forgotten.clear()
   snapshot = new Map()
   lastRuns = []
   lastProjects = null

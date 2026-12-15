@@ -54,7 +54,7 @@ function agentOf(run: PreviewRunIn & { mergeReviews?: readonly { id: string; age
  * Everything the Inbox lists. The waiting items come from the same sources the sidebar badge counts (`waitingRuns`
  * through `waitingItems`, plus the team-files items), so the number is the same everywhere. Finished items are runs that
  * ended after the user's last "mark all read" (renderer-only, localStorage) and that the user has not opened or cleared.
- * Answered items are this app session's `*.resolved` events (`lib/inboxAnswered.ts`).
+ * Answered items come from the local decision history (`lib/inboxAnswered.ts`).
  */
 export function useInboxData(now: number): {
   waiting: InboxItem[]

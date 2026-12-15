@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { ANSWERED_CAP, ANSWERED_TTL, closedDecision } from '@shared/view/answeredDecisions'
+import type { AnsweredDecision, RunEvent } from '@shared/types'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, isAbsolute } from 'node:path'
 import { renameSyncRetry } from '../host/fsRetry'
@@ -368,6 +370,7 @@ export class RunStore {
   private file: string
   private recordsDir: string
   private runs: RunSummary[] = []
+  private decisions: (AnsweredDecision & { runId: string })[] = []
   /**
    * Shared data folder only: the session hosting each run that is not ended (run id -> session id), as `runs.json`
    * says and trimmed to sessions that are running. Empty with one process per data folder.
@@ -414,6 +417,18 @@ export class RunStore {
     const loaded = loadRunIndex(parsed, this.sync.shared ? (id) => this.sync.isSessionLive(id) : undefined)
     this.runs = loaded.runs
     this.owners = loaded.owners
+    const rows = (parsed as { decisions?: unknown } | null)?.decisions
+    this.decisions = []
+    if (Array.isArray(rows)) {
+      for (const row of rows.slice(0, ANSWERED_CAP)) {
+        if (!row || typeof row !== 'object') continue
+        const { runId, key, at, kind, outcome, surface } = row
+        if (typeof runId !== 'string' || typeof key !== 'string' || typeof outcome !== 'string' || !Number.isSafeInteger(at)) continue
+        if (!['permission', 'rules', 'question', 'merge', 'install', 'proposal'].includes(kind)) continue
+        this.decisions.push({ runId, key, at, kind, outcome, surface: typeof surface === 'string' ? surface : undefined })
+      }
+    }
+    this.trimDecisions()
   }
 
   /**
@@ -439,11 +454,45 @@ export class RunStore {
     return this.sync.write(this.file, () => this.loadIndex(false), fn)
   }
 
+  private trimDecisions(): void {
+    if (!this.decisions.length) return
+    const ids = new Set(this.runs.slice(-500).map(r => r.id))
+    const now = Date.now()
+    this.decisions = this.decisions.filter(d => ids.has(d.runId) && d.at > now - ANSWERED_TTL && d.at <= now).slice(0, ANSWERED_CAP)
+  }
+
+  /** Only the host records resolutions. A removed run cannot be recreated by a late event. */
+  recordDecision(event: RunEvent): void {
+    const decision = closedDecision(event, Date.now())
+    if (!decision || !('runId' in event) || !event.runId) return
+    const runId = event.runId
+    this.change(() => {
+      if (!this.runs.some(r => r.id === runId) || this.decisions.some(d => d.runId === runId && d.key === decision.key)) return
+      this.decisions.unshift({ runId, ...decision })
+      this.persist()
+    })
+  }
+
+  /** Derive ownership from the index on every read, including Chat promotions. */
+  desktopList(projectId: string): RunSummary[] {
+    const runs = this.list(projectId)
+    this.trimDecisions()
+    const byRun = new Map<string, AnsweredDecision[]>()
+    for (const { runId, ...d } of this.decisions) {
+      const list = byRun.get(runId) ?? []
+      list.push(d)
+      byRun.set(runId, list)
+    }
+    return runs.map(r => byRun.has(r.id) ? { ...r, answeredDecisions: byRun.get(r.id) } : r)
+  }
+
   private persist(): void {
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
     const owners = this.sync.shared && Object.keys(this.owners).length ? { owners: this.owners } : {}
-    writeFileSync(tmp, JSON.stringify({ version: 1, runs: this.runs.slice(-500), ...owners }, null, 2), 'utf8')
+    this.trimDecisions()
+    const journal = this.decisions.length ? { decisions: this.decisions } : {}
+    writeFileSync(tmp, JSON.stringify({ version: 1, runs: this.runs.slice(-500), ...owners, ...journal }, null, 2), 'utf8')
     renameSyncRetry(tmp, this.file)
   }
 
@@ -530,7 +579,7 @@ export class RunStore {
         else delete this.owners[run.id]
       }
       // liveElsewhere is what a read adds for the caller, never part of the stored summary.
-      const { liveElsewhere: _seen, ...stored } = run
+      const { liveElsewhere: _seen, answeredDecisions: _history, ...stored } = run
       const idx = this.runs.findIndex((r) => r.id === run.id)
       if (idx === -1) this.runs.push(stored)
       else this.runs[idx] = stored
