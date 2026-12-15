@@ -139,11 +139,16 @@ const MediaView = memo(function MediaView({ media }: { media: TranscriptMedia })
   const [failed, setFailed] = useState(false)
   if (media.kind === 'playback') {
     const clip = media.clip
+    const available = !failed && playable(clip)
     const Player = clip?.mediaType?.startsWith('video/') ? 'video' : 'audio'
     return <div data-testid="transcript-media">
-      {failed || !playable(clip) ? <span>Media unavailable</span> :
+      <span role="status">{available ? clip.name : 'Media unavailable'}</span>
+      {available &&
         <Player controls preload="none" aria-label={clip.name || 'Returned ' + Player}
-          src={'data:' + clip.mediaType + ';base64,' + clip.data} onError={() => setFailed(true)} />}
+          src={'data:' + clip.mediaType + ';base64,' + clip.data} onError={event => {
+            if (document.activeElement === event.currentTarget) event.currentTarget.closest<HTMLElement>('.live-stream')?.focus({ preventScroll: true })
+            setFailed(true)
+          }} />}
     </div>
   }
   return <div data-testid="transcript-media">{media.kind === 'image' && usableTranscriptImage(media.image)
@@ -361,7 +366,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const newer = start + WINDOW_SIZE < all.length
   const items = useMemo(() => all.slice(start, start + WINDOW_SIZE), [all, start])
   const focusRun = useAppStore((s) => s.chainFocusRun)
-  const pending = useRef<{ node: Element; top: number } | null>(null)
+  const pending = useRef<{ rows: { node: Element; top: number }[]; focus: boolean; direction: number } | null>(null)
   const jump = useRef(false)
   const lastTop = useRef(0)
   const entries = useMemo(() => items.flatMap((i) => (i.kind === 'entry' ? [i.entry] : [])), [items])
@@ -385,8 +390,10 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     const el = listRef.current
     if (!el || !el.clientHeight) return
     const edge = el.getBoundingClientRect().top
-    const node = Array.from(el.querySelectorAll('.entry, .chain-divider')).find(n => n.getBoundingClientRect().bottom > edge)
-    if (node) pending.current = { node, top: node.getBoundingClientRect().top }
+    const rows = Array.from(el.querySelectorAll('.entry, .chain-divider, .output-file-entry'))
+      .filter(n => n.getBoundingClientRect().bottom > edge && n.getBoundingClientRect().top < edge + el.clientHeight)
+      .map(node => ({ node, top: node.getBoundingClientRect().top }))
+    pending.current = { rows, focus: el.contains(document.activeElement), direction }
     follow.holdHere()
     const next = Math.max(0, start + direction * PAGE_SIZE)
     setAnchor(itemId(all[Math.min(next, Math.max(0, all.length - WINDOW_SIZE))]))
@@ -396,7 +403,12 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     if (!el) return
     const saved = pending.current
     pending.current = null
-    if (saved?.node.isConnected) el.scrollTop += saved.node.getBoundingClientRect().top - saved.top
+    if (saved) {
+      const row = saved.rows.find(r => r.node.isConnected)
+      if (row) el.scrollTop += row.node.getBoundingClientRect().top - row.top
+      else el.scrollTop = saved.direction < 0 ? el.scrollHeight : 0
+      if (saved.focus && document.activeElement === document.body) el.focus({ preventScroll: true })
+    }
     if (jump.current) {
       jump.current = false
       el.scrollTop = el.scrollHeight
@@ -651,7 +663,8 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   for (const l of lineAt.get(items.length) ?? []) rows.push(lineRow(l))
 
   // The newest member's items are the live region; everything before its divider is history and must not be re-announced when a chain load inserts it.
-  const newestAt = items.findIndex((i) => i.kind === 'divider' && i.divider.runId === runId)
+  const current = items.findIndex(i => i.kind === 'entry' ? i.runId === runId : i.kind === 'divider' && i.divider.runId === runId)
+  const newestAt = current < 0 ? items.length : current
   // The "N earlier entries not shown" row never sits in the live log, so its changing count is not re-announced.
   const splitAt = Math.max(newestAt < 0 ? 0 : newestAt, items[0]?.kind === 'omitted' ? 1 : 0)
   // Rows carry their own keys; the split point counts the items before it (lines placed there go with the newest).
@@ -694,7 +707,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
       }} className="transcript conversation-list live-stream" role="region" tabIndex={0} aria-label={`Conversation ${runTag(index)} scroll area`}>
         {start > 0 ? <Button size="sm" variant="ghost" onClick={() => page(-1)}>Load older entries</Button> : feed && lead}
         {splitAt > 0 && <div className="conversation-earlier">{earlierRows}</div>}
-        <div className="conversation-newest" role="log" aria-label="Conversation">
+        <div className="conversation-newest" role="log" aria-live={anchor || newer ? 'off' : 'polite'} aria-label="Conversation">
           {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
           {newestRows}
           {!newer && partial && agent && (
@@ -709,6 +722,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
       {(newer || follow.away) && (
         <div className="conversation-jump motion-enter">
           <Button size="sm" variant="secondary" onClick={() => {
+            listRef.current?.focus({ preventScroll: true })
             if (anchor) { jump.current = true; setAnchor(null) }
             else follow.jumpToEnd()
           }} testId="conversation-jump">

@@ -15,6 +15,15 @@ function imageEvent(bytes: number): RunEvent {
 }
 
 describe('EventJournal', () => {
+  it.each([32, 600 * 1024])('scrubs playback snapshots and only oversized journal events (%i bytes)', bytes => {
+    const data = Buffer.alloc(bytes, 7).toString('base64')
+    const media = { kind: 'playback', clip: { mediaType: 'audio/wav', data } } as const
+    const event: RunEvent = { type: 'transcript', runId: 'r', entry: {
+      id: 'e', agentId: 'root', at: 1, block: { kind: 'media', media }
+    } }
+    expect(JSON.stringify(scrubImages(event))).not.toContain(data)
+    expect(new EventJournal().append(event).json.includes(data)).toBe(bytes === 32)
+  })
   it('redacts standalone and tool-part images in snapshots and oversized live events without mutation', () => {
     const image = { mediaType: 'image/png', data: Buffer.alloc(600 * 1024, 7).toString('base64') }
     const media = { kind: 'image', image }

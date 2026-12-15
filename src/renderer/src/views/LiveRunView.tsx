@@ -1361,7 +1361,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     () => (factoryOn ? [...agentLookup.values()].map((agent) => factoryAgent(agent, { session: chain.origin.has(agent.id) ? 'earlier' : 'current' })) : []),
     [factoryOn, agentLookup, chain.origin]
   )
-  const subject = selectedAgent ?? rootAgent
+  // The full conversation and the composer always address the lead.
+  const subject = sidePanel && selectedAgent ? selectedAgent : rootAgent
   const origin = subject && chain.origin.get(subject.id)
   const subjectId = origin?.agentId ?? subject?.id ?? 'root'
   const session = origin?.runId ?? (subjectId === 'root' ? undefined : runId)
@@ -2007,6 +2008,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               autoFocus={continueIntent}
               notices={
                 <>
+                  {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">
                       {endedCopy.notice}
@@ -2026,6 +2028,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 setSessionBlock(null)
                 // The conversation is the first tab in both layouts: a send brings it back so the reply is seen.
                 setSideTab('transcript')
+                selectAgent(rootAgent?.id ?? 'root')
                 if (sendMode === 'reply') await sendMessage(text, images)
                 else if (sendMode === 'continue') await continueRun(runId, text, images)
                 else await startRun(text, images ? { images } : undefined)

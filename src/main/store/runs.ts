@@ -690,7 +690,9 @@ export class RunStore {
           }
         }
         if (!data) console.warn(`Image ${String(ref)} of run ${runId} is missing from the image store`)
-        return { ...rest, data }
+        const hydrated = { ...img, data }
+        delete hydrated.ref
+        return hydrated
       })
       return mapped === block ? entry : { ...entry, block: mapped }
     })
