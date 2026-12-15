@@ -723,7 +723,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     } catch (err) {
       return { kind: 'none', reason: (err as Error).message }
     }
-    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind), { kind: 'none', reason: PREVIEW_BUSY })
+    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind, { viewer: true }), { kind: 'none', reason: PREVIEW_BUSY })
   }
 
   async function thumb(scope: OutputScope, outputId: string, version: number): Promise<OutputThumb> {

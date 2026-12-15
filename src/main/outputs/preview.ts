@@ -287,9 +287,7 @@ async function docxParts(buf: Buffer): Promise<{ names: Set<string>; paths: Reco
 
 /** previewDocx with the document.xml threshold as a parameter (exported for tests and measurement). */
 export async function previewDocx(path: string, maxXmlBytes: number = DOCX_PREVIEW_MAX_XML_BYTES): Promise<OutputPreview> {
-  const preview = await previewDocxBuffer(readCapped(path, DOC_MAX_BYTES), maxXmlBytes)
-  if (preview.kind === 'document' && docxPreviewWireRoom(preview.blocks) <= 0) return none(DOCX_TOO_LARGE)
-  return preview
+  return previewDocxBuffer(readCapped(path, DOC_MAX_BYTES), maxXmlBytes)
 }
 
 /** The docx preview of bytes already read (at most DOC_MAX_BYTES + 1 of them). Never throws for bad input. */
@@ -350,14 +348,17 @@ export async function previewDocxBuffer(buf: Buffer, maxXmlBytes: number = DOCX_
 // ---------- entry ----------
 
 /** The preview of the file at `path` as `kind`. Never throws. */
-export async function previewFile(path: string, kind: OutputKind): Promise<OutputPreview> {
+export async function previewFile(path: string, kind: OutputKind, options?: { viewer: true }): Promise<OutputPreview> {
   if (kind === 'pdf') return previewPdfFile(path)
   try {
     const st = lstatSync(path)
     if (st.isSymbolicLink() || !st.isFile()) return none('That file is not a regular file, so OrgAI does not preview it.')
     switch (kind) {
-      case 'docx':
-        return await previewDocx(path)
+      case 'docx': {
+        const preview = await previewDocx(path)
+        if (options?.viewer && preview.kind === 'document' && docxPreviewWireRoom(preview.blocks) <= 0) return none(DOCX_TOO_LARGE)
+        return preview
+      }
       case 'xlsx':
         return await previewXlsx(path)
       case 'pptx':

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { para, R, run, SECT, W, wordDocx } from './docxTestKit'
-import { previewDocx, previewDocxBuffer } from './preview'
+import { previewDocxBuffer, previewFile } from './preview'
 
 it('exposes Word section dimensions, margins, plain running text and file-supplied run styles', async () => {
   const first = SECT
@@ -81,5 +81,6 @@ it('refuses a base viewer response whose existing link attributes exceed the hos
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'wire.docx')
   writeFileSync(file, bytes)
-  expect(await previewDocx(file)).toMatchObject({ kind: 'none', reason: expect.stringContaining('too large to preview') })
+  expect(await previewFile(file, 'docx', { viewer: true })).toMatchObject({ kind: 'none', reason: expect.stringContaining('too large to preview') })
+  expect((await previewFile(file, 'docx')).kind).toBe('document')
 })
