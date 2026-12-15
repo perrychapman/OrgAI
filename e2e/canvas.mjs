@@ -634,6 +634,37 @@ try {
     await shot('live-message-edge')
   } else check(false, 'the mock message shows as a message edge')
   await endSession(page)
+
+  // Keep the same tree mounted while the lead goes from five working reports to one.
+  const workers = Array.from({ length: 5 }, (_, i) => `worker-${i + 1}`)
+  fs.writeFileSync(scriptFile, JSON.stringify({
+    delayMs: 150,
+    work: [
+      { type: 'spawn', id: 'lead', name: 'lead', description: 'Coordinate the reports' },
+      ...workers.map((id) => ({ type: 'spawn', id, name: id, parent: 'lead', description: id })),
+      { type: 'wait', ms: 2500 },
+      ...workers.slice(0, 4).map((id) => ({ type: 'finish', id, result: 'Done.' })),
+      { type: 'wait', ms: 3000 },
+      { type: 'finish', id: workers[4], result: 'Done.' },
+      { type: 'finish', id: 'lead', result: 'All done.' }
+    ]
+  }))
+  await openProject(page, NAME)
+  await projectTab(page, 'Live').click()
+  await page.keyboard.press('Control+t')
+  await page.locator('.new-run').waitFor({ timeout: 5000 })
+  await page.locator('.composer textarea').fill('Chart density check')
+  await page.locator('.composer .btn.primary').click()
+  const chartNodes = page.locator(`${STAGE} .agent-node`)
+  await page.locator(`${STAGE} .agent-node[data-volume=report]`).nth(4).waitFor({ timeout: 15000 })
+  await sleep(600)
+  await shot('org-chart-busy')
+  await page.locator(`${STAGE} .agent-node.state-done`).nth(3).waitFor({ timeout: 10000 })
+  await sleep(600)
+  check(await chartNodes.evaluateAll((nodes) => nodes.some((n) => n.classList.contains('is-working')) &&
+    nodes.every((n) => !n.hasAttribute('data-volume'))), 'full cards return while one report still works')
+  await shot('org-chart-mostly-finished')
+  await endSession(page)
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 300 }))
 
   // ---------- Team editor ----------

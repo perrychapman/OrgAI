@@ -1,5 +1,6 @@
 import dagre from '@dagrejs/dagre'
-import type { CanvasLayout } from '@shared/types'
+import type { AgentState, CanvasLayout } from '@shared/types'
+import { isWorkingAgent } from './agentActivity'
 
 export interface LayoutItem {
   id: string
@@ -208,18 +209,21 @@ export function layoutCanvas(
  * its leads in one row, each lead's whole subtree stacked as rows in a column under it. Sizes are the compact forms.
  */
 export const VOLUME = { rootW: 200, leadW: 160, rowW: 148, cardH: 48, rowH: 30, colGap: 14, rowGap: 6, tierGap: 44, indent: 12 } as const
-/** OPEN-QUESTIONS 41: more than eight agents, or more than four under one lead. */
+/** OPEN-QUESTIONS 41: more than eight active agents, or more than four active under one lead. */
 export const VOLUME_MIN_AGENTS = 9
 export const VOLUME_MIN_UNDER_LEAD = 5
 
 /** Whether a set of agents takes the many-agents layout (top-down chart, card style only; the caller checks those). */
-export function usesVolumeLayout(items: readonly { id: string; parentId: string | null }[]): boolean {
-  if (items.length >= VOLUME_MIN_AGENTS) return true
+export function usesVolumeLayout(items: readonly { id: string; parentId: string | null; state: AgentState }[]): boolean {
+  const active = items.filter((i) => activeOnChart(i.state))
+  if (active.length >= VOLUME_MIN_AGENTS) return true
+  if (active.length < VOLUME_MIN_UNDER_LEAD) return false
+  // Finished leads still connect active descendants to their branch.
   const parents = new Map(items.map((i) => [i.id, i.parentId]))
   const root = items.find((i) => i.parentId === null)?.id
-  // Count every descendant under each lead (a child of the root).
+  // Count active descendants under each lead (a child of the root).
   const under = new Map<string, number>()
-  for (const i of items) {
+  for (const i of active) {
     let lead: string | null = i.parentId
     let cur: string | null = i.id
     const seen = new Set<string>()
@@ -294,17 +298,20 @@ export function volumeLayout(items: readonly LayoutItem[]): Record<string, { x: 
  * A lead's tally line (Live.md 6): "1 waiting on you", "2 of 5 working", "5 of 5 finished", "Planning its part" (no
  * reports yet, working), "Wrapping up" (every report finished, the lead still working).
  */
-export function leadTally(lead: { state: string }, reports: readonly { state: string; needs?: boolean }[]): string {
+export function leadTally(lead: { state: AgentState }, reports: readonly { state: AgentState; needs?: boolean }[]): string {
   const waiting = reports.filter((r) => r.needs).length
   if (waiting > 0) return `${waiting} waiting on you`
   const total = reports.length
-  const working = (s: string): boolean => s === 'starting' || s === 'thinking' || s === 'tool' || s === 'delegating' || s === 'waiting'
-  if (total === 0) return working(lead.state) ? 'Planning its part' : ''
+  if (total === 0) return activeOnChart(lead.state) ? 'Planning its part' : ''
   const done = reports.filter((r) => r.state === 'done').length
-  const busy = reports.filter((r) => working(r.state)).length
-  if (done === total && working(lead.state)) return 'Wrapping up'
+  const busy = reports.filter((r) => activeOnChart(r.state)).length
+  if (done === total && activeOnChart(lead.state)) return 'Wrapping up'
   if (busy > 0) return `${busy} of ${total} working`
   return `${done} of ${total} finished`
+}
+
+function activeOnChart(state: AgentState): boolean {
+  return isWorkingAgent(state) || state === 'waiting'
 }
 
 /** Tree layout, top-down ('TB', default) or left to right ('LR'). Returns top-left positions keyed by id. */

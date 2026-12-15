@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { acyclicParents, formatElapsed, initials, layoutCanvas, radialLayout, treeLayout } from './layout'
+import type { AgentState } from '@shared/types'
+import { acyclicParents, formatElapsed, initials, layoutCanvas, radialLayout, treeLayout, usesVolumeLayout } from './layout'
+
+describe('usesVolumeLayout', () => {
+  const agent = (id: string, parentId: string | null, state: AgentState = 'thinking') => ({ id, parentId, state })
+
+  it('restores cards below nine active agents even with finished, failed and idle agents still visible', () => {
+    const team = [agent('root', null, 'delegating'), ...Array.from({ length: 8 }, (_, i) => agent(String(i), 'root'))]
+    team.push(agent('failed', 'root', 'error'), agent('idle', 'root', 'idle'))
+    expect(usesVolumeLayout(team)).toBe(true)
+    team[1].state = 'done'
+    expect(usesVolumeLayout(team)).toBe(false)
+    expect(usesVolumeLayout(team.map((a) => ({ ...a, state: 'done' })))).toBe(false)
+  })
+
+  it('counts five active descendants through finished ancestors and ignores history under the same lead', () => {
+    const team = [
+      agent('root', null), agent('lead', 'root', 'done'), agent('middle', 'lead', 'done'),
+      agent('a', 'lead', 'starting'), agent('b', 'lead', 'tool'), agent('c', 'middle', 'delegating'),
+      agent('d', 'middle', 'thinking'), agent('e', 'middle', 'waiting')
+    ]
+    expect(usesVolumeLayout(team)).toBe(true)
+    team[3].state = 'done'
+    expect(usesVolumeLayout(team)).toBe(false)
+  })
+})
 
 describe('initials', () => {
   it('uses the first letters of the first two words', () => {
