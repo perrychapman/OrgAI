@@ -44,6 +44,27 @@ it('rejects raw credential echoes across catalog discovery paths', async () => {
   }
 })
 
+it('keeps a safe ID if its derived label would echo the key', async () => {
+  const key = 'Claude Sonnet 4.5'
+  const id = 'claude-sonnet-4-5'
+  const fake = async () => json({ data: [{ id }] })
+  const opts = { kind: 'litellm', connection: 'test', listOnly: true } as const
+  for (const models of [
+    await fetchLiteLLMModels('https://proxy.example.com', key, fake),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, opts)
+  ]) {
+    expect(models).toMatchObject([{ id, label: id }])
+    expect(JSON.stringify(models)).not.toContain(key)
+  }
+})
+
+it('redacts case-insensitive key hashes from proxy catalog errors', async () => {
+  const key = 'fake-provider-key'
+  const hash = keyHash(key).toUpperCase()
+  const fake = async () => json({ error: { message: `Refused ${hash}` } }, 500)
+  await expect(fetchLiteLLMModels('https://proxy.example.com', key, fake)).rejects.toThrow('Refused ***')
+})
+
 describe('normalizeBaseUrl', () => {
   it('accepts https and localhost http, strips trailing slashes', () => {
     expect(normalizeBaseUrl('https://llm.example.com/')).toBe('https://llm.example.com')
