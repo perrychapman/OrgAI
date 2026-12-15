@@ -150,24 +150,43 @@ try {
 
   // `panel` = the detail column: the stage, Previous / Next, the counter and the caption only (the filmstrip and the speaker
   // notes are the Larger view's). Otherwise the Larger view with its strip (`wideExpected`: the vertical one).
-  async function slideChecks(label, scope, wideExpected, panel = false) {
+  async function slideChecks(label, scope, wideExpected, panel = false, first = false) {
     const root = scope.locator('[data-testid=output-slides]').first()
     await root.waitFor({ timeout: 15_000 })
     check((await root.getAttribute('data-state')) === 'ready', `${label}: the viewer is ready`)
     const strip = root.locator('[data-testid=slide-strip]')
     if (panel) {
       check((await strip.count()) === 0 && (await root.locator('[data-testid=slide-notes]').count()) === 0, `${label}: the panel has no filmstrip and no speaker notes`)
-      // The stage is the first thing in the preview and as wide as it (nothing of the viewer pushes it down), keeps the slide's
+      // The stage starts at the main content box and fills its width, keeps the slide's
       // shape, and at 1600x1000 sits wholly in the window with Previous / Next. At 1024x640 how far down it starts is the
       // detail head's doing (the run tab's panel is also only about 245 px wide): reported, not asserted.
-      const st = await root.locator('[data-testid=slide-stage]').boundingBox()
-      const pv = await scope.locator('[data-testid=output-preview]').first().boundingBox()
+      await settleMotion(page)
+      const { st, main, paperBox, content } = await root.evaluate((el) => {
+        const stage = el.querySelector('[data-testid=slide-stage]')
+        const paper = stage.querySelector('.slide-paper')
+        const main = stage.closest('.slide-main')
+        const box = (node) => {
+          const r = node.getBoundingClientRect()
+          return { x: r.x, y: r.y, width: r.width, height: r.height }
+        }
+        const inner = (node) => {
+          const r = box(node)
+          const s = getComputedStyle(node)
+          const n = (name) => parseFloat(s[name]) || 0
+          const left = n('borderLeftWidth') + n('paddingLeft')
+          const right = n('borderRightWidth') + n('paddingRight')
+          const top = n('borderTopWidth') + n('paddingTop')
+          const bottom = n('borderBottomWidth') + n('paddingBottom')
+          return { x: r.x + left, y: r.y + top, width: r.width - left - right, height: r.height - top - bottom }
+        }
+        return { st: box(stage), main: inner(main), paperBox: box(paper), content: inner(stage) }
+      })
       const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
-      check(!!st && !!pv && Math.abs(st.y - pv.y) <= 1 && st.width >= pv.width - 2 && st.width >= 200, `${label}: the stage opens the preview and is as wide as the panel`, JSON.stringify({ st, pv }))
-      const paperBox = await root.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
+      check(Math.abs(st.y - main.y) <= 1 && Math.abs(st.x - main.x) <= 1 && Math.abs(st.width - main.width) <= 1 && st.width >= 200, `${label}: the stage opens and fills the main content width`, JSON.stringify({ st, main }))
       const ratio = paperBox ? paperBox.width / paperBox.height : 0
       check(Math.abs(ratio - 16 / 9) < 0.02, `${label}: the slide paper keeps its 16:9 shape`, String(ratio))
-      check(!!st && !!paperBox && paperBox.width > 100 && paperBox.x >= st.x - 1 && paperBox.y >= st.y - 1 && paperBox.x + paperBox.width <= st.x + st.width + 1 && paperBox.y + paperBox.height <= st.y + st.height + 1 && Math.abs((paperBox.x + paperBox.width / 2) - (st.x + st.width / 2)) <= 1 && Math.abs((paperBox.y + paperBox.height / 2) - (st.y + st.height / 2)) <= 1, `${label}: the slide paper is centered and fully visible`, JSON.stringify({ st, paperBox }))
+      const fitWidth = Math.min(content.width, content.height * 16 / 9)
+      check(paperBox.width > 100 && Math.abs(paperBox.width - fitWidth) <= 1 && paperBox.x >= content.x - 1 && paperBox.y >= content.y - 1 && paperBox.x + paperBox.width <= content.x + content.width + 1 && paperBox.y + paperBox.height <= content.y + content.height + 1 && Math.abs((paperBox.x + paperBox.width / 2) - (content.x + content.width / 2)) <= 1 && Math.abs((paperBox.y + paperBox.height / 2) - (content.y + content.height / 2)) <= 1, `${label}: the slide paper is centered and fits the stage content`, JSON.stringify({ content, paperBox, fitWidth }))
       const bar = await scope.locator('[data-testid=slide-next]').boundingBox()
       if (win.h >= 1000) {
         check(!!st && st.y + st.height <= win.h && st.y >= 0, `${label}: the stage is wholly above the fold`, JSON.stringify({ st, win }))
@@ -188,7 +207,7 @@ try {
       check(names[0] === 'Slide 1: Client deck' && names[2] === 'Slide 3: Two columns', `${label}: thumbnails are named with number and title`, names.join(' | '))
     }
     const counter = scope.locator('[data-testid=slide-counter]')
-    check(clean(await counter.innerText()) === (label.includes('1600x1000 dark') ? 'Slide 1 of 5' : 'Slide 3 of 5'), `${label}: the selected slide is retained`)
+    check(clean(await counter.innerText()) === (first ? 'Slide 1 of 5' : 'Slide 3 of 5'), `${label}: the selected slide is retained`)
     await root.locator('[data-testid=slide-stage]').focus()
     await page.keyboard.press('Home')
     check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home selects slide 1`)
@@ -253,14 +272,14 @@ try {
     { w: 1024, h: 640, theme: 'dark' },
     { w: 1024, h: 640, theme: 'light' }
   ]
-  for (const c of combos) {
+  for (const [i, c] of combos.entries()) {
     const label = `slides ${c.w}x${c.h} ${c.theme}`
     await setSize(c.w, c.h)
     await setTheme(c.theme)
     try {
       await openDeck()
       const detail = page.locator('[data-testid=output-detail]').first()
-      await slideChecks(`${label} panel`, detail, false, true)
+      await slideChecks(`${label} panel`, detail, false, true, i === 0)
       await noScroll(`${label} panel`)
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-panel`)
       const sheet = page.locator('[data-testid=output-pane]')
@@ -271,8 +290,14 @@ try {
       check(await until(async () => (await sheet.getAttribute('data-mode')) === 'takeover'), `${label}: Larger uses the whole stage`)
       check((await page.locator('[data-testid=output-dialog]').count()) === 0 && clean(await sheet.locator('[data-testid=slide-counter]').innerText()) === selected, `${label}: Larger preserves the slide in the same sheet`)
       await noScroll(`${label} larger`)
-      const box = await sheet.locator('[data-testid=slide-stage]').boundingBox()
-      const paperBox = await sheet.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
+      await settleMotion(page)
+      const { box, paperBox } = await sheet.locator('[data-testid=slide-stage]').evaluate((stage) => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect()
+          return { x: r.x, y: r.y, width: r.width, height: r.height }
+        }
+        return { box: rect(stage), paperBox: rect(stage.querySelector('.slide-paper')) }
+      })
       check(!!box && !!paperBox && paperBox.height <= box.height + 1 && paperBox.width <= box.width + 1, `${label}: the slide fits the larger sheet`, JSON.stringify({ box, paperBox }))
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-larger`)
       if (beside) {
