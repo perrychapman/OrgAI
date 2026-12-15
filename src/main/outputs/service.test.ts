@@ -64,6 +64,18 @@ it('previews current and historical PDFs and persists page-local marks', async (
   expect(() => svc.noteAdd('p1', { outputId: markdown.output.id, version: 1, anchor: region, text: '' })).toThrow()
 })
 
+it('refuses PDF preview before probing a previously allowed location that is now out of scope', async () => {
+  const allowed = join(root, 'allowed')
+  mkdirSync(allowed)
+  const path = join(allowed, 'report.pdf')
+  writeFileSync(path, pdfFixture())
+  const { output } = await svc.register({ ...scope, allowedDirectories: [allowed] }, { path, title: 'Report' }, src)
+  const outside = { kind: 'none', reason: 'That file is outside the project folder and its allowed folders.' }
+  expect(await svc.preview(scope, output.id)).toEqual(outside)
+  unlinkSync(path)
+  expect(await svc.preview(scope, output.id)).toEqual(outside)
+})
+
 describe('produce', () => {
   it('writes the file, indexes it and lists it', async () => {
     const r = await svc.produce(scope, md('Q3 plan', { fileName: 'plans/q3', description: 'The plan.' }), src)

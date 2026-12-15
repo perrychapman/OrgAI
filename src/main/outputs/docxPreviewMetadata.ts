@@ -1,6 +1,6 @@
 import { posix } from 'node:path'
 import JSZip from 'jszip'
-import type { DocumentBlock, DocumentPageSetup, DocumentRun, DocumentSection } from '@shared/types'
+import { RPC_CONTROL_RESPONSE_MAX_BYTES, type DocumentBlock, type DocumentPageSetup, type DocumentRun, type DocumentSection } from '@shared/types'
 import { child, childrenNamed, parseXml, type XmlEl } from './xmlLite'
 import { zipEntrySizes } from './zipGuard'
 
@@ -12,6 +12,9 @@ const SECTION_MAX = 64
 const XML_ELEMENTS = 120_000
 const STYLES_MAX = 1024
 const STYLED_RUNS_MAX = 30_000
+const STYLE_GROWTH_MAX_BYTES = 512 * 1024
+/** Section text and framing fit in this allowance even with JSON escaping. */
+const SECTION_WIRE_ALLOWANCE = 1024 * 1024
 
 type RunStyle = Pick<DocumentRun, 'color' | 'sizePt' | 'font'>
 type TextRun = { text: string; style: RunStyle }
@@ -125,9 +128,33 @@ function groups(block: DocumentBlock): DocumentRun[][] {
   }
 }
 
-/** Overlay only on exact text matches. Mammoth remains the source of visible content and existing markup. */
-function applyStyles(target: DocumentRun[], incoming: TextRun[]): void {
+const jsonBytes = (value: DocumentBlock | DocumentRun): number => Buffer.byteLength(JSON.stringify(value), 'utf8')
+
+/** Size each bounded run independently to avoid serializing a hostile document into a single large string. */
+function metadataRoom(blocks: DocumentBlock[]): number {
+  let room = RPC_CONTROL_RESPONSE_MAX_BYTES - SECTION_WIRE_ALLOWANCE
+  for (const block of blocks) {
+    if (block.type === 'code' || block.type === 'image' || block.type === 'rule' || block.type === 'pageBreak') {
+      room -= jsonBytes(block) + 1
+    } else {
+      room -= 128 + (block.type === 'table' ? block.rows.length * 4 : 0)
+      for (const runs of groups(block)) {
+        room -= 16
+        for (const run of runs) {
+          room -= jsonBytes(run) + 1
+          if (room <= 0) return room
+        }
+      }
+    }
+    if (room <= 0) return room
+  }
+  return room
+}
+
+/** Overlay exact matches without charging repeated links or other attributes beyond the wire budget. */
+function applyStyles(target: DocumentRun[], incoming: TextRun[], budget: { left: number }): void {
   if (!incoming.some(({ style }) => style.color || style.font || style.sizePt)) return
+  let growth = -target.reduce((size, run) => size + jsonBytes(run) + 1, 0)
   const out: DocumentRun[] = []
   let index = 0
   let offset = 0
@@ -136,7 +163,10 @@ function applyStyles(target: DocumentRun[], incoming: TextRun[]): void {
     while (start < run.text.length) {
       const source = incoming[index]
       const length = Math.min(run.text.length - start, source.text.length - offset)
-      out.push({ ...run, ...source.style, text: run.text.slice(start, start + length) })
+      const fragment = { ...run, ...source.style, text: run.text.slice(start, start + length) }
+      growth += jsonBytes(fragment) + 1
+      if (growth > budget.left) return
+      out.push(fragment)
       start += length
       offset += length
       if (offset === source.text.length) {
@@ -147,6 +177,7 @@ function applyStyles(target: DocumentRun[], incoming: TextRun[]): void {
   }
   target.length = 0
   for (const run of out) target.push(run)
+  budget.left -= Math.max(0, growth)
 }
 
 /** Optional metadata. A malformed or unsupported part leaves the established preview available. */
@@ -157,6 +188,9 @@ export async function addDocxPreviewMetadata(
     const main = parts.mainDocument?.replace(/^\//, '')
     if (!main) return undefined
     const mainDir = posix.dirname(main)
+    const room = metadataRoom(blocks)
+    if (room <= 0) return undefined
+    const styleBudget = { left: Math.min(STYLE_GROWTH_MAX_BYTES, room) }
     const sizes = zipEntrySizes(buf)
     const zip = await JSZip.loadAsync(buf)
     let bytesLeft = METADATA_PART_BYTES
@@ -167,7 +201,7 @@ export async function addDocxPreviewMetadata(
       const size = sizes.get(path)
       if (size === undefined || size > bytesLeft || size > limit) return undefined
       const file = zip.file(path)
-      if (!file) return undefined
+      if (!file || file.unsafeOriginalName !== path) return undefined
       bytesLeft -= size
       try { return parseXml(await file.async('string'), {}, xmlBudget) } catch { return undefined }
     }
@@ -211,7 +245,7 @@ export async function addDocxPreviewMetadata(
       if (matches?.length !== records.length) continue
       records.forEach((record, i) => {
         const match = matches[i]
-        applyStyles(match.runs, record.runs)
+        applyStyles(match.runs, record.runs, styleBudget)
         starts.set(record.section, Math.min(starts.get(record.section) ?? Infinity, match.block))
       })
     }

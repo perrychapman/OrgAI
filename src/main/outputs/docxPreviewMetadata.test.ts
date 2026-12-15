@@ -47,3 +47,21 @@ it('ignores external, parent-relative and hostile header parts and unsafe style 
   expect(malformed).toMatchObject({ kind: 'document', sections: [{ footer: 'FTR-TEXT page ' }] })
   expect(malformed.kind === 'document' && malformed.sections?.[0].header).toBeUndefined()
 })
+
+it.each(['word/./header1.xml', 'word//header1.xml', 'word/other/../header1.xml'])('refuses a JSZip alias for a budgeted part (%s)', async (name) => {
+  const result = await previewDocxBuffer(await wordDocx({
+    extra: { [name]: `<w:hdr xmlns:w="${W}">${para(null, run('alias'))}</w:hdr>` }
+  }))
+  expect(result).toMatchObject({ kind: 'none', reason: expect.stringContaining('could read differently') })
+})
+
+it('preserves the original hyperlink if repeating it in styled fragments exceeds the overlay budget', async () => {
+  const url = `https://example.invalid/${'x'.repeat(3500)}`
+  const formatted = Array.from({ length: 400 }, (_, i) => run('x', i % 2 ? '<w:color w:val="AA9900"/>' : '<w:color w:val="0011CC"/>')).join('')
+  const result = await previewDocxBuffer(await wordDocx({
+    body: para(null, `<w:hyperlink r:id="long">${formatted}</w:hyperlink>`),
+    extraRels: `<Relationship Id="long" Type="${R}/hyperlink" Target="${url}" TargetMode="External"/>`
+  }))
+  expect(result).toMatchObject({ kind: 'document', blocks: [{ type: 'paragraph', runs: [{ text: 'x'.repeat(400), href: url }] }] })
+  expect(JSON.stringify(result).length).toBeLessThan(5_000)
+})

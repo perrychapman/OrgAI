@@ -45,6 +45,7 @@ import {
   NOT_OPENABLE_MESSAGE,
   checkDeletableFile,
   checkRegisteredPath,
+  checkStoredOutputScope,
   checkWritablePath,
   isOpenablePath,
   readRegularCapped,
@@ -700,6 +701,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
         const { checkPdfPath, previewPdfFile } = await import('./pdfPreview')
         try {
           if (version === undefined || version === (e.version ?? 1)) {
+            checkStoredOutputScope(e.path, scope, dataDir)
             const expected = checkPdfPath(e.path)
             const current = currentChecked(scope, e)
             return previewPdfFile(current.path, { dev: expected.dev, ino: expected.ino, digest: e.contentDigest })

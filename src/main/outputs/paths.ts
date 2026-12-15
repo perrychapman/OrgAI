@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { OutputProduceKind } from '@shared/types'
 import { OUTPUTS_DIR_NAME, OUTPUT_FILE_MAX_BYTES, OUTPUT_PATH_MAX_CHARS, OUTPUT_PRODUCE_EXTENSIONS } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
-import { canonicalDeep, isInsideEither, isNetworkPath, pathKey, samePath } from '../quick/scratch'
+import { canonicalDeep, isInside, isInsideEither, isNetworkPath, pathKey, samePath } from '../quick/scratch'
 
 /**
  * Every path rule of the outputs module (types.ts "Run outputs"). Produced files go to `<project>/outputs/<fileName>`
@@ -113,6 +113,21 @@ function checkProjectDir(projectPath: string): string {
 function hasGitSegment(root: string, real: string): boolean {
   const rel = relative(pathKey(root), pathKey(real))
   return rel.split(/[\\/]/).some((s) => s.toLowerCase() === '.git')
+}
+
+/** Authorize a stored canonical path before probing it or any of its parents. Only configured roots may be resolved. */
+export function checkStoredOutputScope(file: string, scope: PathScope, dataDir: string): void {
+  if (!isAbsolute(file) || isNetworkPath(file)) throw new Error('Network and device paths are not accepted.')
+  const contains = (root: string): boolean => {
+    if (!root || isNetworkPath(root)) return false
+    if (isInside(root, file)) return true
+    try { return isInside(realpathSync.native(root), file) } catch { return false }
+  }
+  const root = [scope.projectPath, ...scope.allowedDirectories].find(contains)
+  if (!root) throw new Error('That file is outside the project folder and its allowed folders.')
+  if (contains(dataDir)) throw new Error("That path is inside OrgAI's data folder; outputs are not kept there.")
+  if (scope.referenceDirectories.some(contains)) throw new Error('That path is inside a reference folder; reference folders are read only.')
+  if (hasGitSegment(root, file)) throw new Error('Files under .git are not accepted.')
 }
 
 export interface ProducedTarget {
