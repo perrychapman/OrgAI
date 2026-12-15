@@ -3445,8 +3445,10 @@ export interface PlaybackAttachment {
   ref?: string
 }
 
-/** Returned media is data only. Never resolve a provider URL or path. */
+/** A local reference is untrusted. Only the desktop preview handler may resolve it within the stored project. */
+export type TranscriptPreviewRequest = { projectId: string } & ({ path: string } | { outputId: string })
 export type TranscriptMedia =
+  | { kind: 'local'; path: string }
   | { kind: 'playback'; clip: PlaybackAttachment }
   | { kind: 'image'; image: ImageAttachment }
   | { kind: 'unsupported'; mediaType?: string; name?: string; reason: string }
@@ -5874,6 +5876,7 @@ export interface OrgAIApi {
     list(projectId: string): Promise<RunSummary[]>
     /** Load a past run with its agents and transcript. null when nothing was persisted. */
     get(runId: string): Promise<RunRecord | null>
+    previewMedia(input: TranscriptPreviewRequest): Promise<ImageAttachment | PlaybackAttachment | null>
     decide(input: { runId: string; requestId: string; decision: PermissionDecision }): Promise<void>
     /** Start a new run that resumes a finished run's session, so the orchestrator keeps its memory. */
     continue(input: ContinueRunInput): Promise<RunSummary>
@@ -6891,6 +6894,7 @@ export const IPC = {
   runsStop: 'runs:stop',
   runsList: 'runs:list',
   runsGet: 'runs:get',
+  runsPreviewMedia: 'runs:previewMedia',
   runsDecide: 'runs:decide',
   runsContinue: 'runs:continue',
   runsResumeNow: 'runs:resumeNow',
