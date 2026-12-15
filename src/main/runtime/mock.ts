@@ -208,7 +208,7 @@ import {
  * Live permission mode markers (setPermissionMode): an applied mode logs "Mock session permission mode: <mode>." (info);
  * [mock:mode-refuse] makes it refuse, [mock:mode-reports-unchanged] makes it answer reportsUnchanged >= 1.
  * Both recovery markers yield the simple idle script when resumed, so recovery never repeats the failure.
- * [mock:media]: text/image/text tool result, unsupported audio, then a standalone assistant PNG; no files or network.
+ * [mock:media]: text/image/text/WAV tool result with an invalid audio fixture, then a standalone assistant PNG; no files or network.
  * [mock:org-change] (ORG_CHANGE_TOKEN, team work runs, default script; orgChangeArgs / the 'orgChange' step): the root
  * says one line, then propose_org_change with the run's whole current chart by slug plus "Roster Tester" (slug
  * roster-tester, reports to the root, tools Read and Grep, canSpawn false) and the root's spawnable extended with it,
@@ -956,12 +956,20 @@ export const MODEL_SWITCH_TOKEN = '[mock:model-switch]'
 export const MEDIA_TOKEN = '[mock:media]'
 /** Fixed 1x1 PNG, also used by the Outputs fixture. Returned bytes only; no path reads. */
 export const MOCK_MEDIA_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+// 200 ms of mono, 8 kHz, 16-bit PCM. Repeat one period of a 500 Hz tone.
+const mockMediaWavHeader = Buffer.from('52494646a40c000057415645666d74201000000001000100401f0000803e00000200100064617461800c0000', 'hex')
+const mockMediaWavPeriod = Buffer.alloc(32)
+for (let sample = 0; sample < 16; sample++) {
+  mockMediaWavPeriod.writeInt16LE(Math.round(4000 * Math.sin(2 * Math.PI * sample / 16)), sample * 2)
+}
+const mockMediaWav = Buffer.concat([mockMediaWavHeader, Buffer.alloc(3200, mockMediaWavPeriod)]).toString('base64')
 export function mediaSteps(): MockStep[] {
   const image = { type: 'image', mimeType: 'image/png', data: MOCK_MEDIA_PNG }
   return [
     { type: 'transcript', block: { kind: 'tool_use', id: 'mock-media-result', name: 'mcp__fixture__media', input: {} } },
     { type: 'transcript', block: { kind: 'tool_result', toolUseId: 'mock-media-result', ...normalizeTranscriptContent([
       { type: 'text', text: 'Before the image.' }, image, { type: 'text', text: 'After the image.' },
+      { type: 'audio', mimeType: 'audio/wav', data: mockMediaWav },
       { type: 'audio', mimeType: 'audio/wav', data: 'AAAA' }
     ]), isError: false } },
     { type: 'transcript', block: { kind: 'tool_use', id: 'mock-media-image-only', name: 'mcp__fixture__image_only', input: {} } },
