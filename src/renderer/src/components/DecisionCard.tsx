@@ -217,8 +217,8 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
   const hasBody = (children !== undefined && children !== null) || !!helper
   const hasDetails = inline ? !!helper : hasBody
   const bodyRef = useRef<HTMLDivElement>(null)
-  // Only a proposal's body is a long list with stretches that hold no control; other kinds keep their Tab order.
-  const bodyScrolls = useOverflows(bodyRef, hasBody && kind === 'proposal')
+  // Proposals and plan questions can put many steps before the first control.
+  const bodyScrolls = useOverflows(bodyRef, hasBody && (kind === 'proposal' || (kind === 'question' && !!focusDetails)))
   useEffect(() => {
     if (decisionFocus.suppress) {
       decisionFocus.suppress = false
@@ -234,6 +234,11 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
       const details = focusDetails ? card.querySelector<HTMLElement>('.decision-details') : null
       if (details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true') {
         details.focus()
+        return
+      }
+      if (kind === 'question' && focusDetails && bodyRef.current && bodyRef.current.scrollHeight > bodyRef.current.clientHeight) {
+        // Start at the plan, not the first radio below it, even before the overflow observer runs.
+        bodyRef.current.focus()
         return
       }
       const target =
@@ -252,7 +257,7 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
       if (card.isConnected && focusIsFree(document.activeElement, document.body) && !typingElsewhere(card)) take()
     })
     // Mount only: later renders (a body change) must not pull focus back.
-  }, [noAutoFocus, focusDetails])
+  }, [noAutoFocus, focusDetails, kind])
   if (surface?.surface === 'message') {
     const when = typeof waitingSince === 'number' && waitingSince > 0 ? formatDateTime(waitingSince) : ''
     return (
@@ -369,7 +374,7 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
           className="decision-body"
           id={bodyId}
           // While its content overflows the body is a scroll region: one Tab stop so the keyboard can scroll it.
-          tabIndex={bodyScrolls ? 0 : undefined}
+          tabIndex={bodyScrolls ? 0 : kind === 'question' && focusDetails ? -1 : undefined}
           role={bodyScrolls ? 'group' : undefined}
           aria-label={bodyScrolls ? `${k.label} details, scrollable` : undefined}
           data-scrolls={bodyScrolls ? 'true' : undefined}
