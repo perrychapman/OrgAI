@@ -819,6 +819,7 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     if (channel === IPC.runEvent) schedules.onRunEvent(payload as RunEvent)
   })
   // A pruned or deleted quick run takes its scratch dir with it when no other run uses it.
+  runStore.onHistoryEvicted = opts.desktop?.runRemoved
   runStore.onRunsRemoved = (removed: RunSummary[]) => {
     for (const run of removed) opts.desktop?.runRemoved?.(run.id)
     quick.runsRemoved(removed)

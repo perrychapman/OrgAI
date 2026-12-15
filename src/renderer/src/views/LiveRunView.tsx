@@ -1389,7 +1389,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       labelOf: (id) => (run.agents[id] ? agentLabel(run.agents[id]) : undefined)
     })
     const answers = answered
-      .filter((x) => x.item.runId === runId && x.item.answer)
+      .filter((x) => !x.restored && x.item.runId === runId && x.item.answer)
       .map((x) => ({ key: `answered:${x.item.id}`, at: x.item.answer!.at, kind: 'answered' as const, text: `${x.item.answer!.text}${x.item.answer!.by ? ` (${x.item.answer!.by})` : ''} · ${x.item.title}` }))
     // "You stopped this turn" (M3): the Interrupt turn presses of this window, with only the facts the log has.
     const stops = (interruptedAt ?? []).map((at) => ({ key: `interrupted:${at}`, at, kind: 'interrupted' as const, text: interruptedText(lastBeforeIsYours(run.transcript, at)) }))

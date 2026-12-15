@@ -315,6 +315,7 @@ export function parseRunIndex(parsed: unknown): RunSummary[] {
   const runs = (parsed as { runs?: unknown } | null)?.runs
   return Array.isArray(runs)
     ? (runs as unknown[]).filter((r): r is RunSummary => !!r && typeof r === 'object' && !Array.isArray(r) && typeof (r as { id?: unknown }).id === 'string')
+        .map(({ answeredDecisions: _projection, ...run }) => run)
     : []
 }
 
@@ -386,6 +387,7 @@ export class RunStore {
    * scratch dir can be removed once no record points to it. Errors are swallowed: deletion never fails on a hook.
    */
   onRunsRemoved?: (removed: RunSummary[]) => void
+  onHistoryEvicted?: (runId: string) => void
   /** What getDigest digests with (store/runDigest.ts `runDigester`). Absent = getDigest returns null. */
   digester?: RunDigester
 
@@ -424,7 +426,7 @@ export class RunStore {
         if (!row || typeof row !== 'object') continue
         const { runId, key, at, kind, outcome, surface } = row
         if (!isSafeId(runId) || !isSafeId(key) || !Number.isSafeInteger(at)) continue
-        if (!['Answered', 'Allowed once', 'Allowed for session', 'Always allowed in this project', 'Denied', 'Always allowed for project', 'Allowed for this run', 'Merged', 'Discarded', 'Held for later', 'Approved', 'Changes requested', 'Declined'].includes(outcome)) continue
+        if (!['Answered', 'Allowed once', 'Allowed for session', 'Chose Always allow for this project', 'Denied', 'Always allowed for project', 'Allowed for this run', 'Merged', 'Discarded', 'Held for later', 'Approved', 'Changes requested', 'Declined'].includes(outcome)) continue
         if (surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(surface)) continue
         if (!['permission', 'rules', 'question', 'merge', 'install', 'proposal'].includes(kind)) continue
         this.decisions.push({ runId, key, at, kind, outcome, surface: typeof surface === 'string' ? surface : undefined })
@@ -493,10 +495,17 @@ export class RunStore {
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
     const owners = this.sync.shared && Object.keys(this.owners).length ? { owners: this.owners } : {}
+    const before = this.decisions
     this.trimDecisions()
     const journal = this.decisions.length ? { decisions: this.decisions } : {}
     writeFileSync(tmp, JSON.stringify({ version: 1, runs: this.runs.slice(-500), ...owners, ...journal }, null, 2), 'utf8')
     renameSyncRetry(tmp, this.file)
+    if (this.onHistoryEvicted && this.runs.length > 500 && before.length !== this.decisions.length) {
+      const overflow = new Set(this.runs.slice(0, -500).map(r => r.id))
+      for (const id of new Set(before.map(d => d.runId))) {
+        if (overflow.has(id)) this.onHistoryEvicted(id)
+      }
+    }
   }
 
   /** Several orgai sessions share this data folder (false for the desktop app and a lone-owner host). */
@@ -904,8 +913,8 @@ export class RunStore {
       return drop
     })
     if (!gone.length) return 0
-    for (const r of gone) this.removeRecord(r.id)
     this.notifyRemoved(gone)
+    for (const r of gone) this.removeRecord(r.id)
     return gone.length
   }
 
@@ -932,8 +941,8 @@ export class RunStore {
       return gone
     })
     if (!removed.length) return 0
-    for (const r of removed) this.removeRecord(r.id)
     this.notifyRemoved(removed)
+    for (const r of removed) this.removeRecord(r.id)
     return removed.length
   }
 

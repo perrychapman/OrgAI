@@ -422,7 +422,7 @@ describe('answered history', () => {
   it('words each kind of answer; a cancelled card is not an answer', () => {
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'once' })).toBe('Allowed once')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'session' })).toBe('Allowed for session')
-    expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'project', savedToProject: true })).toBe('Always allowed in this project')
+    expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', scope: 'project', savedToProject: true })).toBe('Chose Always allow for this project')
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p' })).toBe('Denied')
     // From the command line an allow can come without a scope: the event cannot tell, so it only says "Answered".
     expect(answeredChoice({ type: 'permission.resolved', runId: 'r', requestId: 'p', decidedBy: { surface: 'cli' } })).toBe('Answered')

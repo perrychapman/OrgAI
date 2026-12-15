@@ -19,6 +19,7 @@ import { ANSWERED_CAP, ANSWERED_TTL, answeredChoice, answeredItem, buildWaiting,
  */
 
 export interface AnsweredEntry {
+  restored?: true
   item: InboxItem
   /**
    * The rules an Always allow saved with this answer, when the permission card reported them, or the folder a folder
@@ -93,7 +94,7 @@ function reconcile(state: AppState): void {
         if (d.at <= cutoff) continue
         const item = restoredItem(run, d, decisionLocationLabel(run, state.projects))
         const prev = byId.get(item.id)
-        if (!prev) byId.set(item.id, { item })
+        if (!prev) byId.set(item.id, { item, restored: true })
         else if (prev.item.at !== d.at && prev.item.answer) {
           byId.set(item.id, { ...prev, item: { ...prev.item, at: d.at, answer: { ...prev.item.answer, at: d.at } } })
         }
@@ -182,7 +183,7 @@ export function startAnsweredJournal(): void {
       }
       const projectName = decisionLocationLabel({ projectId: e.projectId }, useAppStore.getState().projects)
       entries = entries.map(entry => entry.item.runId === e.runId
-        ? { item: { ...entry.item, projectId: e.projectId, projectName } }
+        ? { restored: entry.restored, item: { ...entry.item, projectId: e.projectId, projectName } }
         : entry).filter(entry => !forgotten.has(entry.item.projectId))
       emit()
     } else if (RESOLVED.has(e.type)) record(e as unknown as ResolvedEvent)

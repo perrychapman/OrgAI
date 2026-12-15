@@ -43,7 +43,7 @@ export function answeredChoice(e: ResolvedEvent): string | null {
     case 'permission.resolved':
       if (e.scope === 'once') return 'Allowed once'
       if (e.scope === 'session') return 'Allowed for session'
-      if (e.scope === 'project') return 'Always allowed in this project'
+      if (e.scope === 'project') return 'Chose Always allow for this project'
       // No scope: a deny from this window (its card always sends a scope with an allow). From the command line an allow
       // can come without one, so there the event cannot tell allow from deny: say only that it was answered.
       return !e.decidedBy || e.decidedBy.surface === 'desktop' ? 'Denied' : 'Answered'

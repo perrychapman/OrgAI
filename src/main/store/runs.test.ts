@@ -28,6 +28,18 @@ function record(summary: RunSummary, over: Partial<RunRecord> = {}): RunRecord {
 const recordFiles = (): string[] => (existsSync(join(dataDir, 'runs')) ? readdirSync(join(dataDir, 'runs')).sort() : [])
 
 describe('RunStore', () => {
+  it('strips untrusted desktop projections and invalidates history on index overflow', () => {
+    const runs = Array.from({ length: 500 }, (_, i) => ({ ...run('r' + i), answeredDecisions: 'malformed' }))
+    writeFileSync(join(dataDir, 'runs.json'), JSON.stringify({ version: 1, runs }))
+    const s = new RunStore(dataDir)
+    expect(s.list('p1')[0].answeredDecisions).toBeUndefined()
+    expect(s.desktopList('p1')[0].answeredDecisions).toBeUndefined()
+    s.recordDecision({ type: 'permission.resolved', runId: 'r0', requestId: 'p', scope: 'once' })
+    const evicted = vi.fn()
+    s.onHistoryEvicted = evicted
+    s.upsert(run('newest'))
+    expect(evicted).toHaveBeenCalledWith('r0')
+  })
   it('keeps only closed outcomes, follows promotions and refuses late answers after deletion', () => {
     const s = new RunStore(dataDir)
     s.upsert(run('a', { projectId: 'chat' }))
