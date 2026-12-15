@@ -198,6 +198,7 @@ const PAYLOADS: Record<string, unknown[]> = {
   // Dev's later channels
   'permissions:ignored': ['p_abc123'],
   'projects:commitActivity': [],
+  'runs:previewMedia': [{ projectId: 'p', path: 'image.png' }],
   'projects:folderConfig': ['p_abc123'],
   'projects:setFolderConfigTrust': [{ projectId: 'p_abc123', trust: true, digest: 'a'.repeat(64) }],
   'teamFiles:status': [{ projectId: 'p_abc123' }],

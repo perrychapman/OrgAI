@@ -48,6 +48,7 @@ const DESKTOP_ONLY = [
   'projects:cancelClone',
   'projects:setFolderConfigTrust',
   'projects:commitActivity',
+  'runs:previewMedia',
   'teamFiles:approve',
   'teamFiles:reject',
   'teamFiles:undo',

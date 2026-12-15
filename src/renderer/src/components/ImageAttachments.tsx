@@ -74,8 +74,8 @@ export function TranscriptImages({ images: all }: { images: ImageAttachment[] })
   const [failed, setFailed] = useState<number[]>([])
   if (all.length === 0) return null
   return (
-    <div className="entry-images">
-      <div className="entry-thumbs">
+    <span className="entry-images">
+      <span className="entry-thumbs">
         {all.map((img, i) => !usableTranscriptImage(img) ? (
           <span key={i} data-testid="transcript-image-unavailable">Image unavailable{img?.name ? `: ${img.name}` : ''}</span>
         ) : (
@@ -92,8 +92,8 @@ export function TranscriptImages({ images: all }: { images: ImageAttachment[] })
             {failed.includes(i) ? <span data-testid="transcript-image-unavailable">Image unavailable</span> : <img src={dataUrl(img)} alt={img.name ?? `Image ${i + 1}`} onError={() => { setFailed((items) => [...items, i]); setOpen(null) }} />}
           </button>
         ))}
-      </div>
+      </span>
       {open !== null && all[open] && !failed.includes(open) && <img className="entry-image-large" src={dataUrl(all[open])} alt={all[open].name ?? `Image ${open + 1}`} onError={() => { setFailed((items) => [...items, open]); setOpen(null) }} />}
-    </div>
+    </span>
   )
 }

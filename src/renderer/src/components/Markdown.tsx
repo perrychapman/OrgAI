@@ -2,6 +2,8 @@ import type { ReactElement, ReactNode } from 'react'
 import { isValidElement, memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { LocalMedia } from './LocalMedia'
+import { localMediaPath } from '../lib/transcriptMedia'
 
 /** Only these schemes ever become links. Relative, javascript:, data:, file: and everything else render as plain text. */
 const SAFE_LINK = /^https?:/i
@@ -38,17 +40,24 @@ export function spoofHost(href: string, children: ReactNode): string {
 
 /**
  * Renders model output as GitHub-flavored Markdown. Untrusted text: no raw HTML (no rehype-raw, and `skipHtml` drops
- * any HTML node), links limited to http(s), and no images at all (a remote `<img>` is a tracking pixel and
- * a local one is a file read); an image becomes its alt text. Links open in the default browser through the main
+ * any HTML node), links limited to http(s). Only completed transcript messages can request checked local previews.
+ * Other images become alt text. Links open in the default browser through the main
  * process's window-open handler, with noopener and noreferrer.
  */
-function MarkdownView({ text }: { text: string }): ReactElement {
+function MarkdownView({ text, mediaProject }: { text: string; mediaProject?: string }): ReactElement {
+  let previews = 0
   return (
     <div className="md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml
-        urlTransform={safeUrl}
+        urlTransform={(url, key) => {
+          if (key !== 'src') return safeUrl(url)
+          if (!mediaProject || previews >= 8) return ''
+          const path = localMediaPath(url)
+          if (path) previews++
+          return path ?? ''
+        }}
         components={{
           a: ({ href, children }) =>
             href ? (
@@ -59,7 +68,9 @@ function MarkdownView({ text }: { text: string }): ReactElement {
             ) : (
               <span>{children}</span>
             ),
-          img: ({ alt }) => <span className="md-image-alt">{alt ? `[image: ${alt}]` : '[image]'}</span>
+          img: ({ alt, src }) => mediaProject && typeof src === 'string' && src
+            ? <LocalMedia request={{ projectId: mediaProject, path: src }} alt={alt} />
+            : <span className="md-image-alt">{alt ? `[image: ${alt}]` : '[image]'}</span>
         }}
       >
         {text}

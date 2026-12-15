@@ -162,6 +162,7 @@ export function imageLabel(img: ImageLike): string {
 }
 
 export function mediaLabel(media: TranscriptMedia): string {
+  if (media.kind === 'local') return '[Local media]'
   if (media.kind === 'playback') return '[' + safeLine(media.clip.mediaType) + ']'
   return media.kind === 'image' ? imageLabel(media.image) : `[unsupported media${media.mediaType ? ` ${safeLine(media.mediaType)}` : ''}${media.name ? ` ${safeLine(media.name)}` : ''}: ${safeLine(media.reason)}]`
 }

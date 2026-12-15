@@ -102,6 +102,9 @@ try {
     { type: 'spawn', id: 'reader', description: 'Read project' },
     { type: 'text', agent: 'reader', text: 'Private reader progress' },
     { type: 'finish', id: 'reader', result: 'Project reviewed' },
+    { type: 'transcript', block: { kind: 'media', media: { kind: 'local', path: 'local-preview.png' } } },
+    { type: 'text', text: '![Project preview](local-preview.png) ![Missing](missing.png) ![External](https://example.invalid/photo.png)' },
+    { type: 'harness', name: 'register_output', args: { path: 'local-preview.png', title: 'Local preview', kind: 'image' } },
     { type: 'text', text: 'History complete' }
   ] }))
   await checkTranscriptOverlap({ app, page, shot, script })

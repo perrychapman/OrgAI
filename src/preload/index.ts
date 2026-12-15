@@ -186,6 +186,7 @@ const api: OrgAIApi = {
     stop: (runId: string) => ipcRenderer.invoke(IPC.runsStop, runId),
     list: (projectId: string) => ipcRenderer.invoke(IPC.runsList, projectId),
     get: (runId: string) => ipcRenderer.invoke(IPC.runsGet, runId),
+    previewMedia: input => ipcRenderer.invoke(IPC.runsPreviewMedia, input),
     decide: (input: { runId: string; requestId: string; decision: PermissionDecision }) =>
       ipcRenderer.invoke(IPC.runsDecide, input),
     continue: (input: ContinueRunInput) => ipcRenderer.invoke(IPC.runsContinue, input),

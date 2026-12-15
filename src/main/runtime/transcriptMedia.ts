@@ -65,7 +65,7 @@ export function normalizeTranscriptContent(content: unknown): { content: string;
       }
       let media = normalizeTranscriptMedia(raw)
       count++
-      if (media.kind !== 'unsupported') {
+      if (media.kind === 'image' || media.kind === 'playback') {
         const size = decodedLength(media.kind === 'image' ? media.image.data : media.clip.data)
         if (count > TRANSCRIPT_MEDIA_MAX_COUNT || bytes + size > TRANSCRIPT_MEDIA_MAX_BYTES) media = { kind: 'unsupported', reason: 'Media omitted: transcript entry limit exceeded.' }
         else bytes += size
@@ -74,7 +74,7 @@ export function normalizeTranscriptContent(content: unknown): { content: string;
     }
   }
   if (content.length > TRANSCRIPT_PARTS_MAX) parts.push({ type: 'text', text: '[Additional tool result content omitted]' })
-  return { content: parts.map(p => p.type === 'text' ? p.text : p.media.kind === 'image' ? '[Image]' : p.media.kind === 'playback' ? '[' + p.media.clip.mediaType + ']' : `[${p.media.reason}]`).join('\n'), parts }
+  return { content: parts.map(p => p.type === 'text' ? p.text : p.media.kind === 'local' ? '[Local media]' : p.media.kind === 'image' ? '[Image]' : p.media.kind === 'playback' ? '[' + p.media.clip.mediaType + ']' : `[${p.media.reason}]`).join('\n'), parts }
 }
 
 /** Applies the same transformation to every image-bearing location, without mutating live entries. */

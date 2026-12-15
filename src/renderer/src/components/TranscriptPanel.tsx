@@ -8,6 +8,8 @@ import { runTag } from '../lib/runLabels'
 import { parsePeerNote, type PeerNote } from '../lib/peerNotes'
 import { initials } from '../lib/layout'
 import { Markdown } from './Markdown'
+import { LocalMedia } from './LocalMedia'
+import { localMediaPath } from '../lib/transcriptMedia'
 import { TranscriptImages } from './ImageAttachments'
 import { PLAYBACK_TYPES, type PlaybackAttachment } from '@shared/types'
 import { itemId, windowStart, PAGE_SIZE, WINDOW_SIZE } from '../lib/agentTranscript'
@@ -162,7 +164,7 @@ const ToolResultRow = memo(function ToolResultRow({ toolName, content, parts, is
   if (!row && !parts) return null
   const failed = isError || !!row?.failed
   const mediaCount = parts?.filter((part) => part.type === 'media').length ?? 0
-  const unavailableCount = parts?.filter((part) => part.type === 'media' && (part.media.kind === 'playback' ? !playable(part.media.clip) : part.media.kind === 'unsupported' || !usableTranscriptImage(part.media.image))).length ?? 0
+  const unavailableCount = parts?.filter((part) => part.type === 'media' && (part.media.kind === 'playback' ? !playable(part.media.clip) : part.media.kind !== 'image' || !usableTranscriptImage(part.media.image))).length ?? 0
   return (
     <div className={`entry tool_result${failed ? ' error' : ''}${arriveClass(arrive)}`}>
       <Icon icon={failed ? XCircle : CheckCircle2} size="sm" />
@@ -264,6 +266,8 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
       <div className={`output-file-entry${arriveClass(arrive)}`} data-testid="output-write-row" data-state={row.state}>
         <div className="output-file-byline">{matched.role ?? matched.current?.role ?? 'Team'} · {version > 1 ? `version ${version}` : 'new file'}</div>
         <FileCard output={{ ...matched, title: row.title, version }} showing={showing} testId="output-write-show" onOpen={(keyboard) => openOutputInPane(tabRunId, matched.id, keyboard)} />
+        {version === (matched.version ?? 1) && localMediaPath(matched.fileName) &&
+          <LocalMedia key={matched.contentDigest ?? version} request={{ projectId: matched.projectId, outputId: matched.id }} alt={matched.title} />}
         {body && <details className="entry-detail"><summary>Show details</summary><pre>{body}</pre></details>}
       </div>
     )
@@ -381,6 +385,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const listRef = useRef<HTMLDivElement>(null)
   const reduced = useReducedMotion()
   const follow = useTranscriptFollow({
+    history: newer,
     find: () => listRef.current,
     attachKey: 'stream',
     resetKey: `${runId}|${agent?.id ?? ''}`,
@@ -554,7 +559,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
               <span>{brief ? `Brief to ${who?.name ?? 'an agent'}` : 'You'}</span>
               <span>{new Date(e.at).toLocaleTimeString()}</span>
             </div>
-            {b.text.trim() && <Markdown text={b.text} />}
+            {b.text.trim() && <Markdown text={b.text} mediaProject={projectId} />}
             {b.images && b.images.length > 0 && <TranscriptImages images={b.images} />}
           </div>
         )
@@ -564,7 +569,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         rows.push(
           <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
             {head}
-            <Markdown text={b.text} />
+            <Markdown text={b.text} mediaProject={projectId} />
           </div>
         )
         return
@@ -572,7 +577,9 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         rows.push(
           <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
             {head}
-            <MediaView media={b.media} />
+            {b.media.kind === 'local' && projectId
+              ? <LocalMedia request={{ projectId, path: b.media.path }} />
+              : <MediaView media={b.media} />}
           </div>
         )
         return

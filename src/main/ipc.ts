@@ -9,6 +9,8 @@ import { appSecretReason } from '@shared/view/secretNotices'
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { CliCommandResult, CliCommandStatus, FocusRunTarget, KitApplyResult, KitExportResult, KitImportPreview, SkillLibraryFolderInput, SkillLibraryInfo } from '@shared/types'
 import { registerOutputsIpc } from './outputsIpc'
+import { previewTranscriptFile } from './transcriptPreview'
+import { outputScopeOf } from './runtime/runManager'
 import { HOST_IPC, HOST_METHODS, IPC, KIT_IPC, OUTPUTS_IPC, OVERHAUL_IPC, REPO_DESTINATION_MAX_CHARS, REPO_SOURCE_MAX_CHARS, TEAM_FILES_IPC } from '@shared/types'
 import type { FolderConfigTrustResult, TeamFilesActionResult, TeamFilesCommitResult } from '@shared/types'
 import type { ProjectCommitActivity } from '@shared/types'
@@ -123,6 +125,7 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
   IPC.projectsCancelClone,
   IPC.projectsSetFolderConfigTrust,
   IPC.projectsCommitActivity,
+  IPC.runsPreviewMedia,
   TEAM_FILES_IPC.teamFilesApprove,
   TEAM_FILES_IPC.teamFilesReject,
   TEAM_FILES_IPC.teamFilesUndo,
@@ -170,6 +173,7 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [IPC.projectsSetFolderConfigTrust]: true,
   // Reads commit timestamps with git in each stored code project's folder; changes nothing.
   [IPC.projectsCommitActivity]: false,
+  [IPC.runsPreviewMedia]: false,
   [TEAM_FILES_IPC.teamFilesApprove]: true,
   [TEAM_FILES_IPC.teamFilesReject]: true,
   [TEAM_FILES_IPC.teamFilesUndo]: true,
@@ -291,6 +295,10 @@ export function registerIpc(services: IpcServices): void {
   }
 
   // ---- Desktop-only channels ----
+  handleReadOnly(IPC.runsPreviewMedia, (_e, input: unknown) => previewTranscriptFile(input, settings.dataDir, id => {
+    const project = projects.get(id)
+    return project ? outputScopeOf(project, settings.dataDir) : null
+  }, services.outputs))
   // Folder config trust: only the user in a window can trust a folder's own agent config (no socket handler exists).
   handleMutating(activity, IPC.projectsSetFolderConfigTrust, (_e, raw: unknown): FolderConfigTrustResult => {
     const input = folderConfigTrustArgs(raw)
