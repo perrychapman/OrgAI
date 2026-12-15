@@ -186,7 +186,9 @@ describe('fastModel', () => {
     expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBeUndefined()
     ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: { fast: 'claude-haiku-4-5' } })))
     expect(ctx.service.fastModel({ adapter: 'claude', connection: 'litellm' })).toBe('claude-haiku-4-5')
-    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBe('claude-haiku-4-5')
+    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBeUndefined()
+    ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: { fast: 'gpt-5-nano' } })))
+    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBe('gpt-5-nano')
   })
 })
 
