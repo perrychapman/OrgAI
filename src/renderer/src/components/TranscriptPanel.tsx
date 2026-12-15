@@ -420,15 +420,16 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     if (follow.away && !anchor && items.length) setAnchor(itemId(items[0]))
     if (!follow.away && anchor && !newer) setAnchor(null)
   }, [follow.away, anchor, newer, items])
-  const firstEntryId = entries[0]?.id
-  const ends = useRef({ first: firstEntryId, last: lastEntryId, runId })
+  // A live report can move its summary past a tool result without changing
+  // the last id. Only a newly prepended session should release the follow.
+  const firstSession = all[0]?.kind === 'entry' ? all[0].runId : undefined
+  const ends = useRef({ firstSession, runId })
   useLayoutEffect(() => {
     const before = ends.current
-    ends.current = { first: firstEntryId, last: lastEntryId, runId }
-    // Rows prepended above the reading position ("Load earlier sessions") keep it, and count as the user's scroll.
-    if (before.runId === runId && before.first !== undefined && before.first !== firstEntryId && before.last === lastEntryId) follow.holdHere()
+    ends.current = { firstSession, runId }
+    if (before.runId === runId && before.firstSession && firstSession && before.firstSession !== firstSession) follow.holdHere()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstEntryId, lastEntryId, runId])
+  }, [firstSession, runId])
 
   const toolNames = useMemo(() => {
     const m = new Map<string, string>()
