@@ -7,6 +7,7 @@
 // above it, so a result never moves the row, and `trail` (the Marks list) under it.
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowUp } from 'lucide-react'
 import type { OutputNote } from '@shared/types'
 import { OUTPUT_REVISE_TEXT_MAX } from '@shared/types'
 import { Button } from '../../ui/Button'
@@ -75,6 +76,11 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
     setResult((r) => (r?.kind === 'sent' && open.some((n) => !sentIds.current.has(n.id)) ? null : r))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openKey])
+  useEffect(() => {
+    if (result?.kind !== 'sent') return
+    const timer = window.setTimeout(() => setResult(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [result])
 
   if (!ctx) return null
   const draft = ctx.draft
@@ -127,6 +133,12 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
     if (busy.current || !canSend) return
     if (ctx.dirty || ctx.mode === 'edit') {
       const line = 'Save or close the editor before sending your request.'
+      setProblem(line)
+      ctx.announce(line)
+      return
+    }
+    if (draft?.originVersion !== undefined && draft.originVersion !== ctx.version) {
+      const line = 'Keep or discard the mark on its original version before sending.'
       setProblem(line)
       ctx.announce(line)
       return
@@ -209,7 +221,7 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
               variant="secondary"
               className="ask-team-link"
               testId="ask-team-choose"
-              onClick={() => ctx.openRevise({ scope: 'notes', noteIds: open.map((n) => n.id), instruction: text.trim() })}
+              onClick={() => ctx.openRevise({ scope: open.length ? 'notes' : 'whole', noteIds: open.map((n) => n.id), instruction: text.trim() })}
             >
               Choose where to send it
             </Button>
@@ -254,9 +266,7 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
                 if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
               }}
             >
-              <Button variant="primary" size="sm" testId="ask-team" inert={pending || !canSend} ariaLabel="Send to the team" onClick={() => void ask()}>
-                {pending ? 'Sending…' : 'Send'}
-              </Button>
+              <Button variant="primary" size="sm" icon={ArrowUp} className="ask-team-send" testId="ask-team" inert={pending || !canSend} ariaLabel={pending ? 'Sending…' : 'Send to the team'} onClick={() => void ask()}>{null}</Button>
             </div>
         </>
       </div>

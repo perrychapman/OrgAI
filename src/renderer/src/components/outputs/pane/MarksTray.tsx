@@ -45,7 +45,7 @@ export function MarksToggle({ open, onToggle, listId, toggleRef }: { open: boole
       <span className="marks-tray-chevron" data-open={open ? 'true' : 'false'}>
         <Icon icon={ChevronRight} size="sm" />
       </span>
-      {marksToggleLabel(marks.length)}
+      {marks.length === 0 ? marksToggleLabel(0) : `${marks.length} ${marks.length === 1 ? 'mark' : 'marks'}`}
     </button>
   )
 }

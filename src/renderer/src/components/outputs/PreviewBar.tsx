@@ -32,11 +32,25 @@ export function useFileBarForm(): FileBarForm {
 export function PreviewBar({ label, children, extras, end, testId }: { label: string; children?: ReactNode; extras?: ReactNode; end?: ReactNode; testId?: string }): ReactElement | null {
   const rov = useRoving()
   const compact = useOutputView().compactBar
+  const host = compact?.host
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    if (!host || !extras) return
+    const measure = (): void => setNarrow(host.clientWidth < 380)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [host, Boolean(extras)])
   const bar = (
     <div ref={rov.ref} className="output-pv-bar" role="toolbar" aria-label={label} data-testid={testId} onKeyDown={rov.onKeyDown} onFocus={rov.onFocus}>
       {compact?.marking && compact.tools}
       {children}
-      {!compact?.marking && extras}
+      {!compact?.marking && extras && (compact && narrow
+        ? <Popover trigger="View" triggerClassName="btn ghost sm" triggerLabel="File view options" label="File view options" role="group" placement="top-end" triggerTestId="output-pv-extras">
+            <div className="output-pv-extra-popover">{extras}</div>
+          </Popover>
+        : extras)}
       {end && <span className="output-pv-end">{end}</span>}
     </div>
   )

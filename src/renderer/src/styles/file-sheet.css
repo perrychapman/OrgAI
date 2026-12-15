@@ -187,6 +187,8 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
 .output-sheet-version-pop p { margin: 0; color: var(--text-secondary); }
 .output-sheet-updated { color: var(--status-ok); font-size: var(--text-small); }
 .file-sheet-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.output-sheet-fallback { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 100%; padding: 16px; text-align: center; }
+.output-sheet-fallback p { margin: 0; color: var(--text-secondary); }
 .output-pane .output-detail-head > svg {
   flex: none;
   color: var(--text-secondary);

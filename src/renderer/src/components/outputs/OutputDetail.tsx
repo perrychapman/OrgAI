@@ -537,9 +537,10 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const [draft, setDraftState] = useState<MarkDraftValue | null>(null)
   const draftRef = useRef<MarkDraftValue | null>(null)
   const setDraft = useCallback((d: MarkDraftValue | null): void => {
-    draftRef.current = d
-    setDraftState(d)
-  }, [])
+    const next = d ? { ...d, originVersion: d.originVersion ?? draftRef.current?.originVersion ?? version } : null
+    draftRef.current = next
+    setDraftState(next)
+  }, [version])
   const [keeping, setKeeping] = useState<MarkDraftValue | null>(null)
   const keepResolve = useRef<((c: 'keep' | 'discard' | 'cancel') => void) | null>(null)
   const [shownNote, setShownNote] = useState<string | null>(null)
@@ -586,7 +587,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     if (choice === 'cancel') return false
     if (choice === 'keep') {
       try {
-        await keepDraft(output, version, d)
+        await keepDraft(output, d.originVersion ?? version, d)
       } catch {
         announce('Could not keep this mark. Try again.')
         return false
@@ -1035,7 +1036,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           </p>
         )}
         {output.description && !larger && !sheet && <ClampText text={output.description} label={output.title} />}
-        {missing && !larger && (
+        {missing && !larger && !sheet && (
           <p className="output-missing" data-testid="output-missing">
             The file is gone from {output.relPath}. It was moved or deleted outside OrgAI.
           </p>
@@ -1053,7 +1054,14 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
         </BarRow>}
         {!larger && (
           <div className="output-detail-body" role={sheet ? undefined : 'tabpanel'} id={sheet ? undefined : panelId} aria-labelledby={sheet ? undefined : labelId}>
-            <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" compactBar={sheet ? { host: barHost, marking: sheet.marking, tools: sheet.markTools } : undefined} />
+            {sheet && (missing || output.kind === 'other') ? (
+              <div className="output-sheet-fallback" data-testid={missing ? 'output-missing' : 'output-preview-none'}>
+                <ExtBadge fileName={output.fileName} />
+                <strong>{missing ? 'This file is missing' : showHidden(output.title)}</strong>
+                <p>{missing ? 'It was moved or deleted outside OrgAI.' : 'Archives open in your file manager.'}</p>
+                <OutputActions output={output} fallback onRemoved={afterRemoved} onNotice={say} />
+              </div>
+            ) : <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" compactBar={sheet ? { host: barHost, marking: sheet.marking, tools: sheet.markTools } : undefined} />}
           </div>
         )}
         {sheet && <div className="output-compact-bar" ref={setBarHost} />}

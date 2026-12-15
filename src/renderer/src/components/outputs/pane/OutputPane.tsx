@@ -1,7 +1,7 @@
 // The output pane beside the chat (docs/design/outputs-viewer.md): an overlay over the right part of the run's stage
 // (`.live-stage-overlay`), showing one output of the conversation with the mark-up strip and the marks bar. It never moves
 // focus or scroll on an automatic open, never covers the composer, toolbar or decision tray (it lives inside the stage),
-// and animates transform and opacity only (none under reduced motion). The toolbar toggle is `OutputPaneToggle`.
+// and animates transform and opacity only (none under reduced motion).
 import type { FocusEvent, KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, X } from 'lucide-react'
@@ -195,10 +195,10 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
   const holdForMarks = useCallback((): boolean => {
     const c = ctxRef.current
     if (!c) return false
+    if (c.draft || c.mode === 'edit') return true
     const asked = askedUntil.current.get(c.output.id)
     const pendingNow = Object.values(useAppStore.getState().pendingRevisionsByRun).some((list) => list.some((p) => p.outputId === c.output.id))
     if (pendingNow || (asked !== undefined && asked > Date.now())) return false
-    if (c.draft || c.mode === 'edit') return true
     return (c.notes ?? []).some((n) => n.version === c.version && n.status === 'open')
   }, [])
 
@@ -249,7 +249,7 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
       const c = ctxRef.current
       if (!c?.draft) return
       const d = c.draft
-      void keepDraft(c.output, c.version, d)
+      void keepDraft(c.output, d.originVersion ?? c.version, d)
         .then(() => c.setDraft(null))
         .catch(() => undefined)
     }
@@ -295,6 +295,8 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
     let b = 0
     a = requestAnimationFrame(() => {
       b = requestAnimationFrame(() => {
+        const current = useAppStore.getState().outputPaneByChain[key]
+        if (!current?.open || current.seq !== pane.seq) return
         const h = root.current?.querySelector<HTMLElement>('[data-testid=output-pane-title], [data-testid=output-pane-empty-title]')
         h?.focus({ preventScroll: true })
       })
@@ -436,6 +438,7 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
         c?.setRegionTool('off')
         c?.setMarkMode('select')
         setMarking(false)
+        root.current?.querySelector<HTMLElement>('[data-testid=output-markup]')?.focus({ preventScroll: true })
       })()
       return
     }
@@ -488,7 +491,7 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
         data-output-id={shown?.id}
         role="region"
         aria-label={shown ? `File: ${shown.title}` : 'Output'}
-        style={{ width: width > 0 ? `${width}px` : undefined }}
+        style={{ width: mode === 'beside' && width > 0 ? `${width}px` : undefined }}
         onKeyDown={onKeyDown}
         onFocusCapture={onFocus}
         onPointerDownCapture={touch}

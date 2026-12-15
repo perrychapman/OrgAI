@@ -171,7 +171,7 @@ export default function MarkDraft(): ReactElement | null {
     setPending(true)
     setError('')
     try {
-      await keepDraft(ctx.output, ctx.version, draft)
+      await keepDraft(ctx.output, draft.originVersion ?? ctx.version, draft)
       ctx.reloadNotes()
       ctx.announce(MARK_KEPT)
       leave()

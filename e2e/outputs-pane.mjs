@@ -130,6 +130,9 @@ async function showDecisions() {
   }
 }
 const inPane = (id) => page.locator(`${PANE} ${tid(id)}`)
+const fileTab = (id) => pane().locator(`[data-testid=file-sheet-tab][data-output-id="${id}"]`)
+const unreadTabs = () => pane().locator('[data-testid=file-sheet-tab][data-unread=true]')
+const peek = () => page.locator('[data-testid=output-peek][data-state=in]')
 
 let project
 let tag = ''
@@ -248,7 +251,7 @@ async function geometry(what) {
     await page.locator(tid('canvas-drawer-toggle')).click()
     await sleep(250)
   }
-  if (S < 560) check(m.mode === 'takeover' && Math.abs(p.w - S) <= 1, `${tag}: ${what}: under 560 px of stage the pane takes over and is as wide as the stage`, `S=${S} w=${p.w} mode=${m.mode}`)
+  if (S < 560) check(m.mode === 'takeover' && Math.abs(p.w - (S - 24)) <= 1, `${tag}: ${what}: under 560 px the sheet takes over with 12 px insets`, `S=${S} w=${p.w} mode=${m.mode}`)
   else check(m.mode === 'beside' && p.w <= 680.5 && p.w <= S - 200 + 1 && p.w >= Math.min(380, S - 200) - 1, `${tag}: ${what}: from 560 px of stage the pane sits beside (380 to 680, at most S - 200)`, `S=${S} w=${p.w} mode=${m.mode}`)
   return m
 }
@@ -318,12 +321,11 @@ async function showFile(outputId) {
   await page.locator(`[data-testid=run-output-row][data-id="${outputId}"] [data-testid=run-output-show]`).click()
   await page.waitForFunction((id) => document.querySelector('[data-testid=output-pane]')?.getAttribute('data-output-id') === id && document.querySelector('[data-testid=output-pane]')?.getAttribute('data-state') === 'open', outputId, { timeout: t(8000) })
 }
-const previewReady = (kindSel = '') =>
-  page.waitForFunction(() => {
-    const p = document.querySelector('[data-testid=output-pane] [data-testid=output-preview]')
-    const tools = document.querySelector('[data-testid=output-pane] [data-testid=mark-tools]')
-    return !!p && p.getAttribute('data-state') !== 'loading' && !!tools && !tools.hasAttribute('data-loading')
-  }, null, { timeout: t(30_000) }).catch(() => {})
+async function previewReady() {
+  await pane().locator('[data-testid=output-preview][data-state=ready]').waitFor({ timeout: t(30_000) })
+  const markup = inPane('output-markup')
+  if (await markup.count() && (await markup.getAttribute('aria-pressed')) !== 'true') await markup.click()
+}
 const toolsState = () =>
   page.evaluate(() => {
     const out = {}
@@ -377,6 +379,7 @@ const inkFacts = () =>
     return { strokes: Number(l?.getAttribute('data-strokes') ?? -1), points: Number(l?.getAttribute('data-points') ?? -1), tool: l?.getAttribute('data-tool') ?? null, drafts: document.querySelectorAll('[data-testid=ink-stroke][data-draft=true]').length }
   })
 const chooseTool = async (id) => {
+  await previewReady()
   await inPane(`mark-tool-${id}`).click()
   await page.waitForFunction((i) => document.querySelector(`[data-testid=output-pane] [data-testid=mark-tool-${i}]`)?.getAttribute('aria-pressed') === 'true', id, { timeout: t(4000) })
 }
@@ -485,15 +488,14 @@ async function runA() {
   // and settles beside; its sentence keeps the wording of the moment it opened. Both sentences say how to reach it.
   check(/^Opened (beside the conversation|in place of the view)\./.test(await paneStatus()), `${tag}: A: the status line says how to reach the pane`, await paneStatus())
   check(/Opened beside the conversation/.test(await trayAnnounce()), `${tag}: A: the frame announcer says "Produced ... Opened beside the conversation."`, await trayAnnounce())
-  // The burst: two more files in the strip.
-  check(await until(async () => /^2 more files arrived$/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))).valueOf() || /2 more files arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 8000), `${tag}: A: three outputs in a burst keep the first and show "2 more files arrived"`, clean(await inPane('output-pane-new').innerText().catch(() => '')))
-  check((await shownId()) === img?.id, `${tag}: A: the burst did not move the pane off the first output`)
-  check((await inPane('output-pane-new-show').count()) === 1, `${tag}: A: the strip has a Show button`)
+  check(await until(async () => (await unreadTabs().count()) === 2, 8000), `${tag}: A: three arrivals show two unread tabs`)
+  check((await shownId()) === img?.id, `${tag}: A: the burst kept the first file visible`)
   await snap(`A-open-${tag.replace(/ /g, '-')}`)
-  // Quiet, no engagement: the fourth arrival switches the pane.
   const svg = await waitOutput(T.svg, 25_000)
-  check(await until(async () => (await shownId()) === svg?.id, 20_000), `${tag}: A: after 5 s of quiet and no engagement a fourth arrival switches the pane`, `${await shownId()} vs ${svg?.id}`)
-  check((await pane().getAttribute('data-kind')) === 'svg', `${tag}: A: the pane shows the svg`)
+  await fileTab(svg.id).waitFor({ timeout: t(8000) })
+  check((await shownId()) === img.id && (await fileTab(svg.id).getAttribute('data-unread')) === 'true', `${tag}: A: a new burst adds an unread tab without switching`)
+  await fileTab(svg.id).click()
+  check(await until(async () => (await shownId()) === svg?.id, 8000), `${tag}: A: clicking the SVG tab selects it`)
   // Now engage: Draw and a stroke make a draft; the fifth arrival then goes to the strip.
   await previewReady()
   await chooseTool('draw')
@@ -502,15 +504,15 @@ async function runA() {
   check(await until(async () => (await inkFacts()).drafts === 1, 4000), `${tag}: A: a drawn stroke makes ink-stroke[data-draft=true]`, JSON.stringify(await inkFacts()))
   check((await inPane('mark-draft').count()) === 1, `${tag}: A: a draft shows its mark card`)
   const fifth = await waitOutput(T.fifth, 30_000)
-  check(await until(async () => /more file/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 20_000), `${tag}: A: with a mark draft present the fifth arrival goes to the strip`, clean(await inPane('output-pane-new').innerText().catch(() => '')))
+  check(await until(async () => (await fileTab(fifth.id).getAttribute('data-unread', { timeout: 500 }).catch(() => null)) === 'true', 20_000), `${tag}: A: a fifth file gets an unread tab while a draft is active`)
   check((await shownId()) === svg?.id && (await inkFacts()).drafts === 1, `${tag}: A: the pane stays on the drawing and the draft stays`)
   // Show in the strip asks first (Keep this mark?): Cancel keeps both, Discard drops the draft and shows the newest.
-  await inPane('output-pane-new-show').click()
+  await fileTab(fifth.id).click()
   await page.locator(tid('mark-keep-dialog')).waitFor({ timeout: t(5000) })
   await page.locator(tid('mark-keep-cancel')).click()
   await page.locator(tid('mark-keep-dialog')).waitFor({ state: 'detached', timeout: t(5000) })
   check((await shownId()) === svg?.id && (await inPane('mark-draft').count()) === 1, `${tag}: A: Cancel in "Keep this mark?" keeps the pane output and the draft`)
-  await inPane('output-pane-new-show').click()
+  await fileTab(fifth.id).click()
   await page.locator(tid('mark-keep-dialog')).waitFor({ timeout: t(5000) })
   await page.locator(tid('mark-keep-discard')).click()
   check(await until(async () => (await shownId()) === fifth?.id, 8000), `${tag}: A: Discard drops the draft and Show opens the newest file`, `${await shownId()} vs ${fifth?.id}`)
@@ -559,23 +561,9 @@ async function runD() {
     check(await until(async () => (await lookPrev().getAttribute('data-look')) === LOOK_OF[k.kind], 4000), `${tag}: D: a ${k.kind} file in the pane has data-look="${LOOK_OF[k.kind]}"`, String(await lookPrev().getAttribute('data-look')))
     const tools = await toolsState()
     const names = Object.keys(tools)
-    check(names.join(',') === 'select,highlight,draw,erase,box,circle', `${tag}: D: ${k.kind}: six tools in strip order`, names.join(','))
-    const enabled = names.filter((n) => !tools[n].disabled)
-    const expected = k.family === 'drawing' ? names : ['select', 'highlight']
-    check(enabled.join(',') === expected.join(','), `${tag}: D: ${k.kind}: the enabled set equals the table (${expected.join(',')})`, enabled.join(','))
+    const expected = k.family === 'drawing' ? ['select', 'highlight', 'draw', 'erase', 'box', 'circle'] : ['select', 'highlight']
+    check(names.join(',') === expected.join(',') && names.every((name) => !tools[name].disabled), `${tag}: D: ${k.kind}: only available tools appear in order`, names.join(','))
     check(names.filter((n) => tools[n].pressed === 'true').join(',') === 'select', `${tag}: D: ${k.kind}: Select is the one pressed tool`)
-    if (k.family !== 'drawing') {
-      const R = REASON[k.family]
-      const wantReason = { draw: R.draw, erase: R.draw, box: R.shapes, circle: R.shapes }
-      const reasons = await page.locator(`${PANE} ${tid('mark-tool-reason')}`).innerText()
-      const ok = names.filter((n) => tools[n].disabled).every((n) => tools[n].reason === wantReason[n] && clean(reasons).includes(wantReason[n]) && !tools[n].nativeDisabled)
-      check(ok, `${tag}: D: ${k.kind}: a disabled tool is focusable, carries its reason and the reason is in mark-tool-reason`, JSON.stringify(tools))
-      await inPane('mark-tool-draw').focus()
-      check(await inPane('mark-tool-draw').evaluate((el) => document.activeElement === el), `${tag}: D: ${k.kind}: a disabled tool takes focus`)
-      // aria-disabled, not disabled: a real click lands (Playwright's actionability treats aria-disabled as not enabled, so force).
-      await inPane('mark-tool-draw').click({ force: true })
-      check(await until(async () => (await paneLive()).includes(wantReason.draw), 3000), `${tag}: D: ${k.kind}: pressing a disabled tool says why`, await paneLive())
-    }
   }
   // ---- 2 and 3: geometry per dock state, the takeover ----
   await showFile(ids['Summary'])
@@ -698,7 +686,7 @@ async function runDKeyboard() {
   const onViewport = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
   check(onViewport === 'slide-stage', `${tag}: D: after Keep, focus returns to the slide viewport`, String(onViewport))
   await page.keyboard.press('Escape')
-  check(await until(async () => (await inPane('mark-tool-select').getAttribute('aria-pressed')) === 'true', 3000), `${tag}: D: the first Escape returns to Select`)
+  check(await until(async () => (await inPane('output-markup').getAttribute('aria-pressed')) === 'false', 3000), `${tag}: D: the first Escape exits Mark-up`)
   check((await pane().count()) === 1, `${tag}: D: the first Escape does not close the pane`)
   await page.keyboard.press('Escape')
   check(await paneAbsent(5000), `${tag}: D: the second Escape closes the pane`)
@@ -808,7 +796,7 @@ async function runDAsk() {
     const revs = await revisionsOf()
     const rev = revs[revs.length - 1]
     check(revs.length === 1 && rev.scope === 'notes' && rev.mode === 'sent' && rev.noteIds?.length === 2 && rev.noteIds.every((id) => notes.some((n) => n.id === id)) && rev.outputId === svg.id && !!rev.runId, `${tag}: D: Ask the team sends one revision request (scope notes, both note ids, to the run in view)`, JSON.stringify(revs))
-    check(/^Sent to the team\./.test(statusText), `${tag}: D: ask-team-status says "Sent to the team."`, statusText)
+    check(/^Sent\. The team answers in the conversation\./.test(statusText), `${tag}: D: Ask confirms the send`, statusText)
     check((await notesOf(svg.id)).length === 2 && (await notesOf(svg.id)).every((n) => n.status === 'sent'), `${tag}: D: both notes become sent`)
     // The mock answers within seconds; the Marks list shows version 1's marks only while version 1 is shown.
     const ver1 = (await pane().locator('[data-testid=output-detail]').getAttribute('data-version').catch(() => null)) === '1'
@@ -857,7 +845,7 @@ async function runDA11y() {
     return { name: root.getAttribute('aria-label'), role: root.getAttribute('role'), unnamed, roving, tools: tools.length, live, statuses, outputLive: root.querySelectorAll('[data-testid=output-live]').length, toolbarRole: root.querySelector('[data-testid=mark-tools]')?.getAttribute('role') }
   })
   check(facts.role === 'region' && /^File: /.test(facts.name ?? ''), `${tag}: D: the pane region has a name ("File: <title>")`, JSON.stringify([facts.role, facts.name]))
-  check(facts.toolbarRole === 'toolbar' && facts.roving === 1 && facts.tools === 6, `${tag}: D: the tool strip is a toolbar with one Tab stop`, JSON.stringify(facts))
+  check(facts.toolbarRole === 'group' && facts.roving === 1 && facts.tools === 6, `${tag}: D: the tools form one named group in the toolbar`, JSON.stringify(facts))
   check(facts.unnamed.length === 0, `${tag}: D: every control in the pane has a name`, facts.unnamed.join(' | '))
   check(facts.live === 1 && facts.outputLive === 0, `${tag}: D: output-pane-live is the pane's one live region (no output-live inside)`, JSON.stringify(facts))
   const extra = facts.statuses.filter((s) => s !== 'output-pane-live')
@@ -908,8 +896,9 @@ async function runE() {
   const hostile = await waitOutput(HOSTILE)
   check((await shownId()) === img?.id, `${tag}: E: the image opened first`)
   // ---- 16: untrusted title and comment ----
-  check(await until(async () => (await inPane('output-pane-new').count()) === 1, 8000), `${tag}: E: the hostile file waits in the strip`)
-  await inPane('output-pane-new-show').click()
+  await fileTab(hostile.id).waitFor({ timeout: t(8000) })
+  check((await fileTab(hostile.id).getAttribute('data-unread')) === 'true', `${tag}: E: the untrusted title is in an unread tab`)
+  await fileTab(hostile.id).click()
   await until(async () => (await shownId()) === hostile?.id, 6000)
   await previewReady()
   const head = await page.evaluate(() => {
@@ -1057,17 +1046,15 @@ async function runF() {
   await inPane('output-pane-close').click()
   check(await paneAbsent(5000), `${tag}: F: Close removes the pane after its transition`)
   const l1 = await waitOutput(T.l1, 30_000)
-  check(await until(async () => (await page.locator(tid('output-pane-toggle-count')).count()) === 1, 10_000), `${tag}: F: after Close the next arrival raises the toggle count`)
-  check((await pane().count()) === 0, `${tag}: F: and does not open the pane`)
-  const countText = clean(await page.locator(tid('output-pane-toggle-count')).innerText().catch(() => ''))
-  check(countText === '1 new' && (await page.locator(tid('output-pane-toggle')).getAttribute('aria-label')) === 'Files, 1 new', `${tag}: F: the toggle says "1 new" and is named "Files, 1 new"`, countText)
-  // Show on a Files row is an explicit open: it clears the suppression.
-  await showFile(l1.id)
-  check((await page.locator(tid('output-pane-toggle-count')).count()) === 0, `${tag}: F: opening clears the count`)
+  await peek().waitFor({ timeout: t(10_000) })
+  check((await pane().count()) === 0, `${tag}: F: after Close the next file offers a peek without reopening`)
+  check((await peek().locator(tid('output-peek-open')).getAttribute('data-output-id')) === l1.id, `${tag}: F: the peek identifies the new file`)
+  await peek().locator(tid('output-peek-open')).click()
+  await waitPaneOpen()
+  check((await shownId()) === l1.id, `${tag}: F: explicit peek open selects the expected file`)
   const l2 = await waitOutput(T.l2, 30_000)
-  const ok = await until(async () => (await shownId()) === l2?.id || /more file/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 10_000)
-  check(ok && (await pane().count()) === 1, `${tag}: F: after an explicit open a following arrival opens or queues`, `${await shownId()} / ${clean(await inPane('output-pane-new').innerText().catch(() => ''))}`)
-  console.log(`  F: the following arrival ${(await shownId()) === l2?.id ? 'switched the pane' : 'went to the strip'}`)
+  await fileTab(l2.id).waitFor({ timeout: t(8000) })
+  check((await shownId()) === l1.id && (await fileTab(l2.id).getAttribute('data-unread')) === 'true', `${tag}: F: the following arrival adds an unread tab`)
   // Esc closes it as a user close too.
   await inPane('output-pane-title').focus().catch(() => {})
   await page.keyboard.press('Escape')
@@ -1107,17 +1094,41 @@ async function runG() {
   const pdfOut = await waitOutput(T.pdf, 30_000)
   await waitPaneOpen(15_000)
   const view = inPane('output-pdf')
-  await view.locator('canvas').waitFor({ timeout: t(15_000) })
-  await page.waitForFunction(() => document.querySelector('[data-testid=output-pdf]')?.getAttribute('data-page') === '1', null, { timeout: t(15_000) })
-  const renderedInk = await view.locator('canvas').evaluate((canvas) => {
+  const pageOne = view.locator('[data-pdf-page="1"] canvas[data-rendered=true]')
+  await pageOne.waitFor({ timeout: t(15_000) })
+  const renderedInk = await pageOne.evaluate((canvas) => {
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
     for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0 && pixels[i] < 150 && pixels[i + 1] < 150 && pixels[i + 2] < 150) return true
     return false
   })
-  check(renderedInk, `${tag}: G: the bundled PDF worker renders actual ink onto canvas`)
-  await pane().getByRole('button', { name: 'Next page' }).click()
+  check(renderedInk, `${tag}: G: the bundled PDF worker renders real ink onto canvas`)
+  check((await view.locator('[data-pdf-page]').count()) === 2, `${tag}: G: both pages exist in the continuous stack`)
+  const extra = pane().getByRole('button', { name: 'File view options', exact: true })
+  const openExtra = async () => {
+    if (await extra.count() && (await extra.getAttribute('aria-expanded')) !== 'true') await extra.click()
+  }
+  await openExtra()
+  await pane().getByRole('button', { name: 'Pages', exact: true }).click()
+  await view.getByRole('button', { name: 'Page 2', exact: true }).locator('canvas[data-rendered=true]').waitFor({ timeout: t(15_000) })
+  await openExtra()
+  await pane().getByRole('button', { name: 'Find', exact: true }).click()
+  if (await extra.count() && (await extra.getAttribute('aria-expanded')) === 'true') await page.keyboard.press('Escape')
+  await view.getByRole('textbox', { name: 'Find in PDF' }).fill('Second page')
+  await view.getByText('1 matching pages', { exact: true }).waitFor({ timeout: t(15_000) })
+  await view.getByRole('button', { name: 'Next match' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid=output-pdf]')?.getAttribute('data-page') === '2', null, { timeout: t(15_000) })
-  await view.getByText('Second page', { exact: true }).waitFor({ state: 'attached', timeout: t(15_000) })
+  const pageTwo = view.locator('[data-pdf-page="2"]')
+  await pageTwo.locator('canvas[data-rendered=true]').waitFor({ timeout: t(15_000) })
+  await pageTwo.getByText('Second page', { exact: true }).waitFor({ state: 'attached', timeout: t(15_000) })
+  await chooseTool('box')
+  await pageTwo.focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await inPane('mark-draft-text').fill('Mark on the second PDF page')
+  await inPane('mark-draft-text').press('Control+Enter')
+  await inPane('mark-draft').waitFor({ state: 'detached', timeout: t(5000) })
+  check(await until(async () => (await notesOf(pdfOut.id)).some((note) => note.anchor.type === 'region' && note.anchor.page === 2 && note.anchor.slide === undefined), 5000), `${tag}: G: the keyboard mark persists against PDF page 2`)
   const frames = await page.evaluate(() => {
     window.__rm.stop = true
     return window.__rm.frames
@@ -1165,13 +1176,20 @@ async function runH() {
     await waitOutput(T.md, 30_000)
     await sleep(1500)
     check((await pane().count()) === 0, `${tag}: H: with the setting off an arrival does not open the pane`)
-    check(await until(async () => clean(await page.locator(tid('output-pane-toggle-count')).innerText().catch(() => '')) === '1 new', 5000), `${tag}: H: the toggle count rises`)
+    await peek().waitFor({ timeout: t(5000) })
+    await peek().hover()
+    await sleep(8500)
+    check((await peek().count()) === 1, `${tag}: H: hover pauses the peek timeout`)
+    await peek().locator(tid('output-peek-open')).focus()
+    await page.mouse.move(0, 0)
+    await sleep(8500)
+    check((await peek().count()) === 1, `${tag}: H: focus independently pauses the peek timeout`)
     check(await until(async () => /Produced .*Quiet file/.test(await trayAnnounce()), 5000), `${tag}: H: the announcement still says "Produced ..."`, await trayAnnounce())
     check(!/Opened beside/.test(await trayAnnounce()), `${tag}: H: and does not claim the pane opened`, await trayAnnounce())
     // The setting's row exists in Settings > Appearance.
-    await page.locator(tid('output-pane-toggle')).click()
+    await peek().locator(tid('output-peek-open')).press('Enter')
     await waitPaneOpen(5000)
-    check(true, `${tag}: H: everything manual still works (the toggle opens the pane)`)
+    check((await pane().getAttribute('data-auto')) === 'false', `${tag}: H: keyboard activation explicitly opens the sheet`)
   } finally {
     await page.evaluate(async () => {
       const s = await window.orgai.settings.get()
@@ -1223,13 +1241,15 @@ async function runStale() {
   const ver = await pane().locator('[data-testid=output-detail]').getAttribute('data-version')
   console.log(`  S: after version 2: stale banner=${stale} data-version=${ver} draft=${await inPane('mark-draft').count()} status="${await paneStatus()}"`)
   // The sentence element only: the strip also holds the two buttons ("Show version 2", "Stay on version 1").
-  const staleSentence = clean(await inPane('output-pane-stale').locator('p').innerText().catch(() => ''))
-  check(stale === 1 && /^Version 2 arrived\. Your marks are on version 1\.$/.test(staleSentence), `${tag}: S: an engaged pane shows "Version 2 arrived. Your marks are on version 1."`, staleSentence)
+  const staleTrigger = inPane('output-pane-stale-open')
+  check(stale === 1 && /v2 arrived/.test(clean(await staleTrigger.innerText().catch(() => ''))), `${tag}: S: a version notice appears over the retained draft`)
   check(ver === '1', `${tag}: S: the detail stays on version 1`, String(ver))
   check((await inPane('mark-draft').count()) === 1, `${tag}: S: the draft is still there`)
   if (stale === 1 && ver === '1') {
     await inPane('mark-draft-keep').click()
     check(await until(async () => (await notesOf(dia.id)).some((n) => n.version === 1 && n.anchor.type === 'ink' && n.status === 'open'), 5000), `${tag}: S: the draft lands as a note on version 1`, JSON.stringify((await notesOf(dia.id)).map((n) => [n.version, n.status])))
+    await staleTrigger.click()
+    check(/on version 1/.test(clean(await inPane('output-pane-stale').locator('p').innerText().catch(() => ''))), `${tag}: S: the notice names the version that owns the marks`)
     await inPane('output-pane-stale-show').click()
     check(await until(async () => (await pane().locator('[data-testid=output-detail]').getAttribute('data-version')) === '2', 5000), `${tag}: S: Show version 2 moves the pane to version 2`)
   }
@@ -1285,7 +1305,7 @@ async function runChat() {
   await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: t(20_000) })
   await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
   await settleMotion(page)
-  check((await page.locator(tid('output-pane-toggle')).count()) === 0 && (await pane().count()) === 0, `${tag}: Chat run: no output-pane-toggle and no pane`)
+  check((await peek().count()) === 0 && (await pane().count()) === 0, `${tag}: Chat run: no file peek or sheet`)
   check((await page.locator('[data-testid=chat-thread] [data-testid=conversation-transcript]').count()) === 1, `${tag}: Chat run: the conversation itself is up (the check is not vacuous)`)
 }
 
@@ -1308,7 +1328,7 @@ async function runBackground() {
   await waitOutput(T.bg, 40_000)
   await sleep(1500)
   check((await pane().count()) === 0, `${tag}: B: an arrival for a run that is not in view opens nothing in the viewed run`)
-  check((await page.locator(tid('output-pane-toggle-count')).count()) === 0, `${tag}: B: and raises no count on it`)
+  check((await peek().count()) === 0, `${tag}: B: a background run shows no peek`)
   // Back to the first run: what already happened does not open anything now.
   // Earlier flows left many runs, so the tab can be in the "+N more runs" menu (its items carry the title, not the id).
   const firstTab = page.locator(`.run-tab-wrap[data-run="${firstRun}"]`).first()
@@ -1475,21 +1495,7 @@ async function runLayout() {
   // ---- M8 and M2 (a short pane does not matter for them) ----
   await showFile(ids['Summary'])
   await previewReady()
-  const draw = inPane('mark-tool-draw')
-  await draw.hover()
-  const tip = page.locator(`${PANE} ${tid('mark-tool-tip')}`)
-  check(await until(async () => (await tip.count()) === 1, 3000), `${tag}: X: M8 hovering a dimmed tool shows its reason`)
-  const reason = REASON.text.draw
-  check(clean(await tip.innerText().catch(() => '')) === reason, `${tag}: X: M8 the tooltip is the data-disabled-reason sentence`, clean(await tip.innerText().catch(() => '')))
-  const tb = await tip.boundingBox()
-  const pb = await pane().boundingBox()
-  check(!!tb && !!pb && tb.x >= pb.x - 1 && tb.x + tb.width <= pb.x + pb.width + 1, `${tag}: X: M8 the tooltip stays inside the pane`, JSON.stringify([tb, pb]))
-  await page.mouse.move(5, 5)
-  check(await until(async () => (await tip.count()) === 0, 3000), `${tag}: X: M8 the tooltip goes when the pointer leaves`)
-  await draw.focus()
-  check(await until(async () => (await tip.count()) === 1 && clean(await tip.innerText().catch(() => '')) === reason, 3000), `${tag}: X: M8 focusing a dimmed tool (keyboard) shows its reason`)
-  await page.keyboard.press('Escape')
-  check((await tip.count()) === 0 && (await pane().count()) === 1, `${tag}: X: M8 Escape hides the reason and keeps the pane`)
+  check((await inPane('mark-tool-draw').count()) === 0, `${tag}: X: unavailable drawing tools are omitted on text`)
   // M2: a drag over a sheet selects the cell range and opens the draft (Highlight on).
   for (const [title, table] of [['Budget', 'output-sheet-table'], ['Report', 'output-csv-table']]) {
     await showFile(ids[title])
@@ -1566,23 +1572,16 @@ async function runArrival() {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2 + 6, { steps: 3 })
   const s2 = await waitOutput(T.s2, 30_000)
-  check(await until(async () => /1 more file arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 10_000), `${tag}: X2: M3 after a pointer over the pane the next file only raises the strip`, clean(await inPane('output-pane-new').innerText().catch(() => '')))
-  await sleep(500)
-  check((await shownId()) === s1?.id, `${tag}: X2: M3 the pane stays on the file the person is reading`, `${await shownId()} vs ${s1?.id}`)
-  // M4: oldest is 1; the strip counts files after the shown one; Next goes to the newer file.
-  const position = () => inPane('output-position').innerText().then(clean)
-  check((await position()) === '1 of 2', `${tag}: X2: M4 the first file made is "1 of 2" (the strip says one more arrived)`, await position())
-  const isOff = (id) => inPane(id).evaluate((el) => el.getAttribute('aria-disabled') === 'true' || el.disabled === true)
-  check((await isOff('output-prev')) && !(await isOff('output-next')), `${tag}: X2: M4 Previous (older) is off at 1 of 2 and Next (newer) is on`)
-  await inPane('output-next').click()
-  check(await until(async () => (await shownId()) === s2?.id && (await position()) === '2 of 2', 6000), `${tag}: X2: M4 Next shows the newer file ("2 of 2")`, `${await shownId()} ${await position()}`)
-  check((await inPane('output-pane-new').count()) === 0, `${tag}: X2: M4 and the strip is gone once that file is shown`)
-  await inPane('output-prev').click()
-  check(await until(async () => (await shownId()) === s1?.id && (await position()) === '1 of 2', 6000), `${tag}: X2: M4 Previous shows the older file ("1 of 2")`)
+  await fileTab(s2.id).waitFor({ timeout: t(10_000) })
+  check((await fileTab(s2.id).getAttribute('data-unread')) === 'true' && (await shownId()) === s1.id, `${tag}: X2: second file becomes unread without replacing the current file`)
+  check(JSON.stringify(await pane().locator('[data-testid=file-sheet-tab]').evaluateAll((tabs) => tabs.map((tab) => tab.dataset.outputId))) === JSON.stringify([s1.id, s2.id]), `${tag}: X2: tabs retain arrival order`)
+  await fileTab(s1.id).press('ArrowRight')
+  check(await until(async () => (await shownId()) === s2.id && (await fileTab(s2.id).getAttribute('data-unread')) === null, 6000), `${tag}: X2: ArrowRight opens and reads the next tab`)
+  await fileTab(s2.id).press('ArrowLeft')
+  check(await until(async () => (await shownId()) === s1.id, 6000), `${tag}: X2: ArrowLeft returns to the first file`)
   const s3 = await waitOutput(T.s3, 30_000)
-  check(await until(async () => /1 more file arrived/.test(clean(await inPane('output-pane-new').innerText().catch(() => ''))), 10_000) && (await shownId()) === s1?.id, `${tag}: X2: M3 a third file still only raises the strip`, `${await shownId()} ${clean(await inPane('output-pane-new').innerText().catch(() => ''))}`)
-  check((await position()) === '1 of 3', `${tag}: X2: M4 with a third file the label counts it ("1 of 3"), the strip says "1 more file arrived"`, await position())
-  void s3
+  await fileTab(s3.id).waitFor({ timeout: t(10_000) })
+  check((await fileTab(s3.id).getAttribute('data-unread')) === 'true' && (await shownId()) === s1.id, `${tag}: X2: third arrival gets a tab and preserves the current file`)
   // M7: Close by mouse returns focus to the control that opened the pane (the toggle: this pane opened by itself).
   await previewReady()
   await chooseTool('draw')
@@ -1595,14 +1594,14 @@ async function runArrival() {
   check(await paneAbsent(5000), `${tag}: X2: M7 Close by mouse closes the pane`)
   await sleep(500)
   const back = await page.evaluate(() => ({ id: document.activeElement?.getAttribute('data-testid') ?? null, skip: !!document.activeElement?.classList.contains('skip-link'), tag: document.activeElement?.tagName }))
-  check(back.id === 'output-pane-toggle' && !back.skip, `${tag}: X2: M7 after Close by mouse focus is on the Files toggle, not the top of the page`, JSON.stringify(back))
+  check(['side-tab-outputs', 'canvas-drawer-toggle', 'output-write-show'].includes(back.id) && !back.skip, `${tag}: X2: Close restores focus near the sheet`, JSON.stringify(back))
   // Opened from the Files tab and closed by mouse: back to the Show button that opened it (still on screen) or the toggle.
   await showFile(s1.id)
   await inPane('output-pane-close').click()
   check(await paneAbsent(5000), `${tag}: X2: M7 the explicit open closes by mouse`)
   await sleep(500)
   const back2 = await page.evaluate(() => ({ id: document.activeElement?.getAttribute('data-testid') ?? null, skip: !!document.activeElement?.classList.contains('skip-link') }))
-  check(!back2.skip && (back2.id === 'run-output-show' || back2.id === 'output-pane-toggle'), `${tag}: X2: M7 focus returns to the control that opened it (the Files row's Show) or the toggle`, JSON.stringify(back2))
+  check(!back2.skip && ['run-output-show', 'side-tab-outputs'].includes(back2.id), `${tag}: X2: focus returns to the Files row or Files tab`, JSON.stringify(back2))
 }
 
 async function runAskDraft() {

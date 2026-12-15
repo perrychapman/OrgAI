@@ -1,5 +1,11 @@
 # Renderer (general)
 
+## Live File Sheet (#106 and #107)
+
+The Live stage mounts OutputPane with the File Sheet layout. Transcript file cards and the run's Files list open it. The chain arrival hook preserves the selected tab, records unread arrivals, and offers a paused-on-hover-or-focus peek when opening is suppressed. OutputDetail owns the guarded edit, version, and mark state. PreviewBar places compact controls after the preview via its footer host while the project Files viewer uses the same handlers above the preview.
+
+PDF views bypass the preview cache and use the bundled PDF.js worker on bounded visible-page canvases. Search streams bounded plain text, and area and ink anchors use one-based PDF pages. Word preview pagination projects section and break metadata onto the stable original block coordinates used by persisted marks. See `docs/design/app-design-system/impl/P16.md` for verification and remaining fidelity gaps.
+
 ## App redesign (built 2026-12)
 
 Design: `docs/design/app-design-system/` (README, SPEC, `pages/`); one note per stream in its `impl/` folder (F1 to F8,
