@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectionInfo, ProviderConnection, ProxyConnection } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { appSecretReason } from '@shared/view/secretNotices'
@@ -22,6 +22,10 @@ import { ProxyFields, proxyKeyHint } from './ProxyFields'
 import { useConnectionsAnnounce } from './announce'
 import { testSteps, usedByText } from './providerModel'
 import { useProvidersPane } from './providersPane'
+
+function routeKey(route: ProxyConnection): string {
+  return JSON.stringify([route.anthropicBaseUrl, route.openaiBaseUrl, route.modelsUrl])
+}
 
 /**
  * The proxy pop-up (Providers.md 3.4): Address, Key and Last test on the left; the tiers, models and Used by on the
@@ -60,6 +64,8 @@ export default function ProxyProvider({
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [showErrors, setShowErrors] = useState(false)
+  const keyMutation = useRef(false)
+  const savingChanges = useRef(false)
   const saved = { name: conn.name, anthropicBaseUrl: conn.anthropicBaseUrl, openaiBaseUrl: conn.openaiBaseUrl ?? '', modelsUrl: conn.modelsUrl ?? '', litellmFeatures: conn.litellmFeatures ?? conn.kind === 'litellm' }
   const [values, setValues] = useState(saved)
   const savedKey = JSON.stringify(saved)
@@ -67,8 +73,39 @@ export default function ProxyProvider({
     setValues(JSON.parse(savedKey))
   }, [savedKey])
   const dirty = JSON.stringify(values) !== savedKey
+  const expectedRoute = {
+    anthropicBaseUrl: conn.anthropicBaseUrl,
+    openaiBaseUrl: conn.openaiBaseUrl,
+    modelsUrl: conn.modelsUrl
+  }
+  const routeDirty = values.anthropicBaseUrl !== saved.anthropicBaseUrl ||
+    values.openaiBaseUrl !== saved.openaiBaseUrl || values.modelsUrl !== saved.modelsUrl
+  const addressHint = 'Save address changes before entering a key.'
+  const keyEntryBlocked = routeDirty || busy === 'save'
+  const savedRouteKey = routeKey(conn)
+  const keyFieldKey = JSON.stringify([id, savedRouteKey, routeDirty])
+  const lostKeyFocus = useRef(false)
+  const keyFieldRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    return () => { lostKeyFocus.current = node.contains(document.activeElement) }
+  }, [])
+  useLayoutEffect(() => {
+    if (!lostKeyFocus.current) return
+    lostKeyFocus.current = false
+    if (document.activeElement !== document.body) return
+    document.getElementById(`pc-${id}-anthropicBaseUrl`)?.focus()
+    announce(`${name}: key entry reset after the address changed.`)
+  }, [keyFieldKey, id, name, announce])
   const errors = validateProxyForm({ ...values, kind: conn.kind }, existingNames)
   const hasErrors = Object.keys(errors).length > 0
+
+  const currentInfo = (): ConnectionInfo | undefined =>
+    useAppStore.getState().connections?.find((item) => item.connection.id === id)
+
+  const routeStillDisplayed = (): boolean => {
+    const current = currentInfo()?.connection as ProxyConnection | undefined
+    return current !== undefined && routeKey(current) === savedRouteKey
+  }
 
   useEffect(() => {
     if (connected && !models) void loadModels(id)
@@ -114,11 +151,16 @@ export default function ProxyProvider({
   void focusTick
 
   const save = async (): Promise<ConnectionInfo | null> => {
+    if (savingChanges.current || keyMutation.current) {
+      setError('Wait for the current proxy change to finish.')
+      return null
+    }
     setShowErrors(true)
     if (hasErrors) {
       document.getElementById(`pc-${id}-${Object.keys(errors)[0]}`)?.focus()
       return null
     }
+    savingChanges.current = true
     setBusy('save')
     setError(null)
     setNotice(null)
@@ -141,6 +183,7 @@ export default function ProxyProvider({
       setError(cleanIpcError(e))
       return null
     } finally {
+      savingChanges.current = false
       setBusy(null)
     }
   }
@@ -157,6 +200,7 @@ export default function ProxyProvider({
     setError(null)
     try {
       const status = await window.orgai.connections.test(id)
+      if (currentInfo() !== info || keyMutation.current || savingChanges.current) return
       setInfo({ ...info, status })
       if (status.state === 'connected') await loadModels(id, true)
     } catch (e) {
@@ -176,13 +220,29 @@ export default function ProxyProvider({
       confirmTestId: 'proxy-delete-key-confirm'
     })
     if (!ok) return
+    if (keyMutation.current || savingChanges.current) {
+      setError('Wait for the current proxy change to finish.')
+      return
+    }
+    if (!routeStillDisplayed()) {
+      setError('The proxy address changed. Confirm key deletion again.')
+      return
+    }
+    keyMutation.current = true
     setError(null)
     try {
-      setInfo(await window.orgai.connections.logout(id))
+      const updated = await window.orgai.connections.logout(id)
+      if (!routeStillDisplayed()) {
+        void useAppStore.getState().loadConnections()
+        return
+      }
+      setInfo(updated)
       setNotice('Key deleted. The addresses are kept.')
       announce(`${name}: key deleted`)
     } catch (e) {
       setError(cleanIpcError(e))
+    } finally {
+      keyMutation.current = false
     }
   }
 
@@ -253,16 +313,36 @@ export default function ProxyProvider({
               <ProxyFields prefix={`pc-${id}`} values={values} errors={showErrors ? errors : {}} onChange={(p) => setValues((v) => ({ ...v, ...p }))} />
             </Group>
             <Group title="Key">
-              <SecretField
-                name={`API key for ${name}`}
-                state={conn.hasApiKey ? 'set' : 'notSet'}
-                hint={proxyKeyHint}
-                onSave={async (v) => {
-                  setInfo(await window.orgai.connections.setSecret({ id, apiKey: v }))
-                  setNotice('Key saved. Test and connect to apply.')
-                  focusTestSoon()
-                }}
-              />
+              <p className="ui-hint" role="status" data-testid="proxy-key-address-status">
+                {routeDirty ? addressHint : busy === 'save' ? 'Saving proxy changes…' : ''}
+              </p>
+              <div key={keyFieldKey} ref={keyFieldRef}>
+                <SecretField
+                  name={`API key for ${name}`}
+                  state={conn.hasApiKey ? 'set' : 'notSet'}
+                  hint={proxyKeyHint}
+                  disabled={keyEntryBlocked}
+                  onSave={async (v) => {
+                    if (keyEntryBlocked || savingChanges.current) throw new Error(addressHint)
+                    if (keyMutation.current) throw new Error('Wait for the current key change to finish.')
+                    if (!routeStillDisplayed()) throw new Error('The proxy address changed. Enter the key again.')
+                    keyMutation.current = true
+                    try {
+                      const input = { id, apiKey: v, expectedRoute }
+                      const updated = await window.orgai.connections.setSecret(input)
+                      if (!routeStillDisplayed()) {
+                        void useAppStore.getState().loadConnections()
+                        return
+                      }
+                      setInfo(updated)
+                      setNotice('Key saved. Test and connect to apply.')
+                      focusTestSoon()
+                    } finally {
+                      keyMutation.current = false
+                    }
+                  }}
+                />
+              </div>
               {conn.hasApiKey && (
                 <div className="ui-line">
                   <Button size="sm" variant="ghost" onClick={() => void deleteKey()} testId="proxy-delete-key">
@@ -332,9 +412,17 @@ export default function ProxyProvider({
                   info={info}
                   models={models ?? []}
                   onSave={async (c) => {
-                    const next = await window.orgai.connections.update(c)
-                    setInfo(next)
-                    return next
+                    if (keyMutation.current || savingChanges.current) throw new Error('Wait for the current proxy change to finish.')
+                    if (!routeStillDisplayed()) throw new Error('The proxy address changed. Review the tier changes again.')
+                    savingChanges.current = true
+                    try {
+                      const next = await window.orgai.connections.update(c)
+                      if (routeStillDisplayed()) setInfo(next)
+                      else void useAppStore.getState().loadConnections()
+                      return next
+                    } finally {
+                      savingChanges.current = false
+                    }
                   }}
                 />
                 <ModelsGroup info={info} busy={busy === 'refresh'} onRefresh={() => void refresh()} />

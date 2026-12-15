@@ -48,9 +48,10 @@ const saveSecrets = async () => {
   await page.evaluate(async () => {
     // A proxy connection holds the key (the first save creates the proxy; the second finds it again).
     const conns = await window.orgai.connections.list()
-    let proxyId = conns.map((c) => c.connection.id).find((i) => i !== 'anthropic' && i !== 'openai')
-    if (!proxyId) proxyId = (await window.orgai.connections.createProxy({ name: 'Notice proxy', anthropicBaseUrl: 'http://127.0.0.1:9/' })).connection.id
-    await window.orgai.connections.setSecret({ id: proxyId, apiKey: 'sk-e2e-notice' })
+    const proxy = conns.find(({ connection }) => connection.id !== 'anthropic' && connection.id !== 'openai')
+      ?? await window.orgai.connections.createProxy({ name: 'Notice proxy', anthropicBaseUrl: 'http://127.0.0.1:9/' })
+    const { id: proxyId, anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy.connection
+    await window.orgai.connections.setSecret({ id: proxyId, apiKey: 'sk-e2e-notice', expectedRoute: { anthropicBaseUrl, openaiBaseUrl, modelsUrl } })
     const list = await window.orgai.mcpLibrary.upsert({ id: 'lib-notice', name: 'acme-crm', transport: 'stdio', command: 'npx', args: ['-y', '@acme/crm-mcp@1.0.0'], secretEnv: ['API_TOKEN'], source: 'user', addedAt: new Date().toISOString() })
     const id = list.find((i) => i.entry.name === 'acme-crm').entry.id
     await window.orgai.mcpLibrary.setSecret({ libraryId: id, kind: 'env', name: 'API_TOKEN', value: 'tok-e2e-notice' })
