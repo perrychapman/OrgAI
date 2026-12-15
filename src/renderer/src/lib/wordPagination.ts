@@ -12,6 +12,17 @@ export interface WordPage {
   fragments: WordFragment[]
 }
 
+/** Paper is white in every theme. Keep file colors that meet normal-text contrast on it. */
+export function readablePaperColor(color: string | undefined): string | undefined {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return undefined
+  const linear = (start: number): number => {
+    const channel = Number.parseInt(color.slice(start, start + 2), 16) / 255
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
+  return 1.05 / (luminance + 0.05) >= 4.5 ? color : undefined
+}
+
 export function wordFragmentKey(fragment: WordFragment): string {
   return `${fragment.block}:${fragment.start}`
 }

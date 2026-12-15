@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { DocumentBlock } from '@shared/types'
 import { blockText } from './outputNotes'
-import { fragmentBlock, paginateWord } from './wordPagination'
+import { fragmentBlock, paginateWord, readablePaperColor } from './wordPagination'
 
 const paragraph = (text: string): DocumentBlock => ({ type: 'paragraph', runs: [{ text }] })
 
 describe('Word pagination', () => {
+  it('keeps readable file ink and falls back to paper ink for low contrast', () => {
+    expect(readablePaperColor('#ffffff')).toBeUndefined()
+    expect(readablePaperColor('#aaaaaa')).toBeUndefined()
+    expect(readablePaperColor('#1d3954')).toBe('#1d3954')
+    expect(readablePaperColor('url(https://example.test/color)')).toBeUndefined()
+  })
   it('projects a break inside an original paragraph without shifting stored note anchors', () => {
     const blocks = [paragraph('BeforeAfter'), paragraph('Next paragraph')]
     const pages = paginateWord(blocks, undefined, [{ block: 0, offset: 6 }], new Map(), new Map())

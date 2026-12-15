@@ -8,7 +8,7 @@ import { NoteMark, findNoted, useScrollToShown, useTextSelection, useViewedNotes
 import { useBlockCursor } from './useBlockCursor'
 import { CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFileBarForm, useFilesBar, useTextScale } from './PreviewBar'
 import { Button } from '../ui/Button'
-import { fragmentBlock, paginateWord, wordFragmentKey } from '../../lib/wordPagination'
+import { fragmentBlock, paginateWord, readablePaperColor, wordFragmentKey } from '../../lib/wordPagination'
 import '../../styles/outputs-document.css'
 
 /** A heading's level shifted down so the document never competes with the detail's own headings: h1 -> h4, capped at h6. */
@@ -61,7 +61,7 @@ function Runs({ runs, base = 0, ranges }: { runs: readonly DocumentRun[]; base?:
         const font = format.font
         const style = {
           fontSize: typeof size === 'number' && Number.isFinite(size) && size >= 1 && size <= 400 ? `${size}pt` : undefined,
-          color: color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined,
+          color: readablePaperColor(color),
           fontFamily: font && /^[\w -]{1,64}$/.test(font) ? `"${font}", Aptos, Calibri, sans-serif` : undefined
         }
         return <span key={i} style={style}>{node}</span>

@@ -19,12 +19,19 @@ const DEFAULT_SIZE = { width: 612, height: 792 }
 type Dimensions = typeof DEFAULT_SIZE
 
 /** Deadline for worker requests. The caller destroys the worker when the deadline expires. */
-async function within<T>(request: Promise<T>, fail: () => void): Promise<T> {
+async function within<T>(request: Promise<T>, fail: () => void, signal: AbortSignal): Promise<T> {
   let timer: number | undefined
+  let cancel: (() => void) | undefined
   try {
     return await Promise.race([
       request,
       new Promise<never>((_resolve, reject) => {
+        cancel = () => reject(new Error('PDF request cancelled'))
+        if (signal.aborted) {
+          cancel()
+          return
+        }
+        signal.addEventListener('abort', cancel, { once: true })
         timer = window.setTimeout(() => {
           fail()
           reject(new Error('PDF operation timed out'))
@@ -33,11 +40,12 @@ async function within<T>(request: Promise<T>, fail: () => void): Promise<T> {
     ])
   } finally {
     window.clearTimeout(timer)
+    if (cancel) signal.removeEventListener('abort', cancel)
   }
 }
 
-async function readPage(page: pdfjs.PDFPageProxy, signal: AbortSignal): Promise<string> {
-  if (signal.aborted) return ''
+async function readPage(page: pdfjs.PDFPageProxy, signal: AbortSignal): Promise<{ text: string; partial: boolean }> {
+  if (signal.aborted) return { text: '', partial: true }
   const reader = page.streamTextContent().getReader()
   const cancel = (): void => { void reader.cancel().catch(() => undefined) }
   signal.addEventListener('abort', cancel, { once: true })
@@ -51,7 +59,7 @@ async function readPage(page: pdfjs.PDFPageProxy, signal: AbortSignal): Promise<
         if ('str' in item) text += item.str.slice(0, PAGE_TEXT_LIMIT - text.length) + ' '
       }
     }
-    return text
+    return { text, partial: signal.aborted || text.length >= PAGE_TEXT_LIMIT }
   } finally {
     signal.removeEventListener('abort', cancel)
     cancel()
@@ -72,11 +80,12 @@ function PageCanvas({ doc, page, fail, ready, thumbnail = false }: {
     const canvas = ref.current
     if (!canvas) return
     let disposed = false
+    const abort = new AbortController()
     let task: ReturnType<pdfjs.PDFPageProxy['render']> | undefined
     let source: pdfjs.PDFPageProxy | undefined
     void (async () => {
       try {
-        source = await within(doc.getPage(page), fail)
+        source = await within(doc.getPage(page), fail, abort.signal)
         if (disposed) return
         const { width, height } = source.getViewport({ scale: 1 })
         if (!(width > 0 && height > 0 && Number.isFinite(width * height))) return
@@ -89,7 +98,7 @@ function PageCanvas({ doc, page, fail, ready, thumbnail = false }: {
         const canvasContext = canvas.getContext('2d', { alpha: false })
         if (!canvasContext) return
         task = source.render({ canvas, canvasContext, viewport })
-        await within(task.promise, fail)
+        await within(task.promise, fail, abort.signal)
         if (!disposed) {
           canvas.dataset.rendered = 'true'
           onReady.current?.({ width, height })
@@ -102,6 +111,7 @@ function PageCanvas({ doc, page, fail, ready, thumbnail = false }: {
     })()
     return () => {
       disposed = true
+      abort.abort()
       task?.cancel()
       canvas.width = 0
       canvas.height = 0
@@ -146,6 +156,7 @@ function PdfPage({ doc, page, live, active, zoom, title, fail, text, failedText 
 
 export default function PdfView({ base64, title }: { base64: string; title: string }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const explicitPage = useRef<{ number: number; scrollTop: number } | null>(null)
   const deadline = useRef<(() => void) | null>(null)
   const [doc, setDoc] = useState<pdfjs.PDFDocumentProxy | null>(null)
   const [page, setPage] = useState(1)
@@ -156,6 +167,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<number[]>([])
   const [finding, setFinding] = useState(false)
+  const [partialFind, setPartialFind] = useState(false)
   const [pages, setPages] = useState(false)
   const [text, setText] = useState('')
   const [failedText, setFailedText] = useState(false)
@@ -164,6 +176,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
 
   useEffect(() => {
     let disposed = false
+    const abort = new AbortController()
     let task: ReturnType<typeof pdfjs.getDocument> | undefined
     let worker: Worker | undefined
     let pdfWorker: pdfjs.PDFWorker | undefined
@@ -184,6 +197,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
     setDoc(null)
     setPage(1)
     setVisible(new Set([1]))
+    explicitPage.current = null
     setError('')
     try {
       const maxChars = Math.ceil(OUTPUT_PREVIEW_PDF_MAX_BYTES / 3) * 4
@@ -199,7 +213,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
         useWorkerFetch: false, disableFontFace: true, stopAtErrors: true,
         maxImageSize: IMAGE_PIXELS, canvasMaxAreaInBytes: IMAGE_PIXELS * 4
       })
-      void within(task.promise, failed).then((loaded) => {
+      void within(task.promise, failed, abort.signal).then((loaded) => {
         if (!disposed && !killed) setDoc(loaded)
       }, failed)
     } catch {
@@ -207,6 +221,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
     }
     return () => {
       disposed = true
+      abort.abort()
       deadline.current = null
       worker?.removeEventListener('error', failed)
       if (!task || killed) {
@@ -241,8 +256,8 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
     const abort = new AbortController()
     setText('')
     setFailedText(false)
-    void within(doc.getPage(page).then((source) => readPage(source, abort.signal)), fail).then((value) => {
-      if (!abort.signal.aborted) setText(value)
+    void within(doc.getPage(page).then((source) => readPage(source, abort.signal)), fail, abort.signal).then((value) => {
+      if (!abort.signal.aborted) setText(value.text)
     }, () => { if (!abort.signal.aborted) setFailedText(true) })
     return () => abort.abort()
   }, [doc, page, count, fail])
@@ -251,22 +266,27 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
     const needle = query.trim().toLowerCase()
     setHits([])
     setFinding(false)
+    setPartialFind(false)
     if (!doc || !needle || !find) return
     const abort = new AbortController()
     const timer = window.setTimeout(() => {
       setFinding(true)
       void (async () => {
         const matches: number[] = []
+        let partial = doc.numPages > count
         for (let number = 1; number <= count && !abort.signal.aborted; number++) {
           try {
-            const value = await within(doc.getPage(number).then((source) => readPage(source, abort.signal)), fail)
-            if (value.toLowerCase().includes(needle)) matches.push(number)
+            const value = await within(doc.getPage(number).then((source) => readPage(source, abort.signal)), fail, abort.signal)
+            if (value.text.toLowerCase().includes(needle)) matches.push(number)
+            partial ||= value.partial
           } catch {
             if (abort.signal.aborted) return
+            partial = true
           }
         }
         if (!abort.signal.aborted) {
           setHits(matches)
+          setPartialFind(partial)
           setFinding(false)
         }
       })()
@@ -279,6 +299,7 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
     const target = root?.children[next - 1] as HTMLElement | undefined
     if (!root || !target) return
     root.scrollTop = target.offsetTop - 12
+    explicitPage.current = { number: next, scrollTop: root.scrollTop }
     setPage(next)
   }, [])
   const go = async (next: number): Promise<void> => {
@@ -314,11 +335,18 @@ export default function PdfView({ base64, title }: { base64: string; title: stri
       </div>}
       {find && <div className="output-pdf-find">
         <label>Find in PDF <input value={query} onChange={(e) => setQuery(e.target.value)} maxLength={300} /></label>
-        <span role="status">{finding ? 'Searching…' : query.trim() ? `${hits.length} matching pages` : ''}</span>
+        <span role="status">{finding ? 'Searching…' : query.trim() ? `${hits.length} matching pages${partialFind ? ' · Partial results' : ''}` : ''}</span>
         <Button size="sm" disabled={!hits.length} onClick={() => void go(hits.find((number) => number > page) ?? hits[0])}>Next match</Button>
       </div>}
       <div className="output-pdf-scroll" ref={scroller} onScroll={(e) => {
         const root = e.currentTarget
+        const target = explicitPage.current
+        const atEnd = root.scrollTop >= root.scrollHeight - root.clientHeight - 2
+        if (target && (Math.abs(target.scrollTop - root.scrollTop) <= 2 || (target.number === count && atEnd))) {
+          setPage(target.number)
+          return
+        }
+        explicitPage.current = null
         const line = root.scrollTop + 16
         let low = 0
         let high = root.children.length - 1

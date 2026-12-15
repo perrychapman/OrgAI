@@ -191,9 +191,26 @@ function KeepDraftDialog({ description, onChoose }: { description: string; onCho
   )
 }
 
-/** Keeps a draft as a note (outputs:noteAdd). The comment may be empty for a mark (main tells the agent so). Throws main's error. */
-export async function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<OutputNote> {
-  return await window.orgai.outputs.noteAdd({ projectId: output.projectId, outputId: output.id, version, anchor: draft.anchor, text: draft.text.trim() })
+const retainedMarks = new Map<string, MarkDraftValue>()
+const pendingMarks = new WeakMap<MarkDraftValue, Promise<OutputNote>>()
+
+function markKey(output: Pick<RunOutput, 'projectId' | 'id'>): string {
+  return JSON.stringify([output.projectId, output.id])
+}
+
+/** Keeps a draft as a note (outputs:noteAdd). A concurrent navigation save shares the same request. */
+export function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<OutputNote> {
+  const pending = pendingMarks.get(draft)
+  if (pending) return pending
+  const key = markKey(output)
+  const request = Promise.resolve().then(() => window.orgai.outputs.noteAdd({
+    projectId: output.projectId, outputId: output.id, version: draft.originVersion ?? version, anchor: draft.anchor, text: draft.text.trim()
+  })).then((note) => {
+    if (retainedMarks.get(key) === draft) retainedMarks.delete(key)
+    return note
+  }).finally(() => pendingMarks.delete(draft))
+  pendingMarks.set(draft, request)
+  return request
 }
 
 /** The version beside the title. The panel shows it as text (switching is on the Versions tab); the Larger view has the select. */
@@ -504,7 +521,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const notesRead = useOutputNotes(ref)
 
   // ---- shared state ----
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useState<number | null>(() => sheet ? retainedMarks.get(markKey(output))?.originVersion ?? null : null)
   // A new agent version while the current one is shown: the pane may hold the view on the shown version (5.4). Decided
   // during render (a state update React applies before committing), so no effect ever sees the new version as viewed.
   const holdRef = useRef(holdOnUpdate)
@@ -534,13 +551,19 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const [selection, setSelection] = useState<OutputSelection | null>(null)
   const [regionTool, setRegionTool] = useState<RegionTool>('off')
   const [markMode, setMarkMode] = useState<MarkMode>('select')
-  const [draft, setDraftState] = useState<MarkDraftValue | null>(null)
-  const draftRef = useRef<MarkDraftValue | null>(null)
+  const [draft, setDraftState] = useState<MarkDraftValue | null>(() => sheet ? retainedMarks.get(markKey(output)) ?? null : null)
+  const draftRef = useRef<MarkDraftValue | null>(draft)
+  const draftKey = sheet ? markKey(output) : null
   const setDraft = useCallback((d: MarkDraftValue | null): void => {
     const next = d ? { ...d, originVersion: d.originVersion ?? draftRef.current?.originVersion ?? version } : null
+    const previous = draftRef.current
     draftRef.current = next
+    if (draftKey !== null) {
+      if (next) retainedMarks.set(draftKey, next)
+      else if (retainedMarks.get(draftKey) === previous) retainedMarks.delete(draftKey)
+    }
     setDraftState(next)
-  }, [version])
+  }, [version, draftKey])
   const [keeping, setKeeping] = useState<MarkDraftValue | null>(null)
   const keepResolve = useRef<((c: 'keep' | 'discard' | 'cancel') => void) | null>(null)
   const [shownNote, setShownNote] = useState<string | null>(null)
@@ -671,12 +694,13 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const setVersion = useCallback(
     (n: number | null): void => {
       void (async () => {
+        if (!(await guard())) return
         if (modeRef.current !== 'preview' && !(await setMode('preview'))) return
         setViewing(n)
         setSelection(null)
       })()
     },
-    [setMode]
+    [guard, setMode]
   )
 
   const openRevise = useCallback((init?: ReviseInit): void => setRevise(init ?? {}), [])

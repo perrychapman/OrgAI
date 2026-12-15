@@ -60,18 +60,18 @@ function png(w, h) {
 }
 const writePng = (rel) => fs.writeFileSync(path.join(repo, rel), png(240, 160))
 function pdfFixture() {
-  const stream = (text) => {
-    const body = `BT /F1 22 Tf 54 710 Td (${text}) Tj ET\n`
+  const stream = (text, y) => {
+    const body = `BT /F1 22 Tf 54 ${y} Td (${text}) Tj ET\n`
     return `<< /Length ${Buffer.byteLength(body)} >>\nstream\n${body}endstream`
   }
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 220] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    stream('First page'),
-    stream('Second page')
+    stream('First page', 710),
+    stream('Second page', 170)
   ]
   let pdf = '%PDF-1.4\n'
   const offsets = objects.map((object, i) => {

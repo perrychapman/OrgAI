@@ -250,10 +250,9 @@ export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }:
       if (!c?.draft) return
       const d = c.draft
       void keepDraft(c.output, d.originVersion ?? c.version, d)
-        .then(() => c.setDraft(null))
-        .catch(() => undefined)
+        .catch(() => frameSay?.('Could not keep the mark. Reopen the file to recover your draft.'))
     }
-  }, [key])
+  }, [key, frameSay])
 
   // ---- an output removed while shown: close without closedByUser (5.7) ----
   useEffect(() => {
