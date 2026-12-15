@@ -24,7 +24,7 @@ import {
   type KitImportPreview,
   type KnowledgeNodeSaveInput,
   type Project,
-  type ProviderConnection,
+  type ConnectionUpdateInput,
   type RunRecord,
   type RunsSubscribeInput,
   type RunsSubscribeResult,
@@ -179,7 +179,7 @@ describe('(c) representative round trips', () => {
   })
 
   it('connections:update clearing a proxy openaiBaseUrl and a tier model', () => {
-    const conn: ProviderConnection = {
+    const conn: ConnectionUpdateInput = {
       id: 'proxy-0a1b2c3d',
       name: 'Gateway',
       kind: 'litellm',
@@ -187,8 +187,9 @@ describe('(c) representative round trips', () => {
       anthropicBaseUrl: 'https://example.com',
       openaiBaseUrl: undefined,
       hasApiKey: false,
-      tierModels: { deep: 'm', top: undefined }
-    } as ProviderConnection
+      tierModels: { deep: 'm', top: undefined },
+      expectedRoute: { anthropicBaseUrl: 'https://example.com', openaiBaseUrl: 'https://example.com/v1' }
+    }
     const args = [conn]
     const back = overWire(IPC.connectionsUpdate, args)
     expect(back).toEqual(args)

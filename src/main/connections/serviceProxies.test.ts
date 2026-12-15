@@ -35,7 +35,7 @@ function hostFetch(lists: Record<string, string[]>, calls: string[] = []): typeo
   }) as unknown as typeof fetch
 }
 
-function setup(over: Partial<ConnectionServiceDeps> = {}, dir?: string) {
+function setup(over: Partial<ConnectionServiceDeps> = {}, dir?: string, overlay?: ReadonlyMap<string, string>) {
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'orgai-proxies-'))
   if (!dir) dirs.push(dataDir)
   const settings = new SettingsStore(dataDir)
@@ -44,7 +44,7 @@ function setup(over: Partial<ConnectionServiceDeps> = {}, dir?: string) {
     isEncryptionAvailable: () => true,
     encryptString: (p) => Buffer.from(p, 'utf8'),
     decryptString: (b) => b.toString('utf8')
-  })
+  }, { overlay })
   const events: ConnectionEvent[] = []
   const logs: string[] = []
   const service = new ConnectionService({
@@ -341,6 +341,56 @@ describe('secrets', () => {
 })
 
 describe('update of a proxy', () => {
+  it('binds a CLI session overlay to the startup route across shared credential reads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-proxy-overlay-'))
+    dirs.push(dir)
+    const session = (hostInstanceId: string) =>
+      registerSession(dir, { hostInstanceId, pid: process.pid, startedAt: Date.now(), appVersion: 't', cwd: dir, command: 'tui' })
+    const a = session('abababababab')
+    const b = session('babababababa')
+    const first = createSharedStoreSync(a)
+    const second = createSharedStoreSync(b)
+    try {
+      const stopFirst = enableStoreSync(dir, first)
+      const writer = setup({}, dir)
+      stopFirst()
+      const { connection: original } = await writer.service.createProxy({ name: 'Gateway', anthropicBaseUrl: 'https://old.example.com', litellmFeatures: true })
+      writer.projects.save(project({ provider: { id: 'claude', label: 'Gateway', connection: original.id, auth: { kind: 'subscription' } } }))
+      const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => json({ data: [{ id: 'gpt-5' }] }))
+      const stopSecond = enableStoreSync(dir, second)
+      const cli = setup({ fetch }, dir, new Map([[proxySecretKey(original.id), KEY_A]]))
+      stopSecond()
+      const claude = { adapter: 'claude' as const, connection: original.id, mismatched: [] }
+      const codex = { ...claude, adapter: 'codex' } as const
+      expect(cli.service.runConnection(undefined, claude).env?.ANTHROPIC_AUTH_TOKEN).toBe(KEY_A)
+      expect(cli.service.runConnection(undefined, codex).apiKey).toBe(KEY_A)
+      expect(await cli.service.test(original.id)).toMatchObject({ state: 'connected' })
+      expect(fetch).toHaveBeenCalledWith('https://old.example.com/v1/models', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${KEY_A}` })
+      }))
+      await cli.service.probeProxyUsages()
+      expect(fetch).toHaveBeenCalledWith('https://old.example.com/key/info', expect.anything())
+      fetch.mockClear()
+
+      const updated = await writer.service.update({ ...original, anthropicBaseUrl: 'https://new.example.com', expectedRoute: original as ProxyConnection }, { requireExpectedRoute: true })
+      await writer.service.setSecret({ id: original.id, apiKey: KEY_B, expectedRoute: updated.connection as ProxyConnection })
+      expect(cli.settings.get().proxies[0].anthropicBaseUrl).toBe('https://new.example.com')
+      for (const choice of [claude, codex]) {
+        expect(() => cli.service.runConnection(undefined, choice)).toThrow('Restart the CLI')
+      }
+      expect(await cli.service.test(original.id)).toMatchObject({ state: 'error', detail: expect.stringContaining('Restart the CLI') })
+      await cli.service.refresh({ connection: original.id })
+      await cli.service.discoverStale(0)
+      expect((await cli.service.connect(original.id)).status.state).toBe('error')
+      expect(await cli.service.probeProxyUsages()).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      first.close()
+      second.close()
+      a.release()
+      b.release()
+    }
+  })
   it('keeps a concurrent shared key write out of the origin change window', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orgai-proxy-shared-'))
     dirs.push(dir)
@@ -423,10 +473,15 @@ describe('update of a proxy', () => {
     expect(catalog.find((m) => m.id === 'opus')).not.toHaveProperty('tier')
     expect(catalog.find((m) => m.id === 'sonnet')).toMatchObject({ family: 'claude', tier: 'everyday' })
     expect(catalog.find((m) => m.id === 'gpt-5')).toMatchObject({ family: 'openai', tier: 'deep' })
-    expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'codex', mismatched: [] }).models)
-      .toEqual(['opus', 'gpt-5', 'gemini-flash'])
-    expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'claude', mismatched: [] }).models)
-      .toEqual(models.map((model) => model.id))
+    const saved = ctx.settings.get().proxies[0]
+    const tierModels = { top: 'opus', deep: 'claude-opus-5', everyday: 'gpt-5', fast: 'haiku' }
+    await ctx.service.update({ ...saved, tierModels })
+    const codex = ctx.service.runConnection(undefined, { connection: id, adapter: 'codex', mismatched: [] })
+    expect(codex.models).toEqual(['opus', 'gpt-5', 'gemini-flash'])
+    expect(codex.tierModels).toEqual({ top: 'opus', everyday: 'gpt-5' })
+    expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'claude', mismatched: [] })).toMatchObject({
+      models: models.map((model) => model.id), tierModels
+    })
   })
 
   it('validates name and URLs, ignores id / kind / hasApiKey, and resets the status on a URL or name change', async () => {

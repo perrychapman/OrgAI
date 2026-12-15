@@ -263,10 +263,20 @@ export interface ConnectionInfo {
  */
 export type ConnectionDefaultInput = ConnectionId | null
 
+/** The saved addresses a caller saw before approving a proxy change. */
+export interface ProxyRoute {
+  anthropicBaseUrl: string
+  openaiBaseUrl?: string
+  modelsUrl?: string
+}
+
+/** connections:update input. Address changes require the current saved route on the submitted proxy record. */
+export type ConnectionUpdateInput = ProviderConnection & { expectedRoute?: ProxyRoute }
+
 /** connections:setSecret. Only proxies have a stored secret; `id` must be an existing proxy id. null clears the stored key. */
 export interface ConnectionSecretInput {
   /** Required when saving a key: the saved proxy addresses approved by the caller. Omit for a clear. */
-  expectedRoute?: { anthropicBaseUrl: string; openaiBaseUrl?: string; modelsUrl?: string }
+  expectedRoute?: ProxyRoute
   id: string
   apiKey: string | null
 }
@@ -5599,7 +5609,7 @@ export interface OrgAIApi {
      * Save one connection record. LiteLLM's hasApiKey is ignored (the main process owns it). Changing
      * tierModels remaps the projects on that connection (a projects.remapped event follows).
      */
-    update(connection: ProviderConnection): Promise<ConnectionInfo>
+    update(connection: ConnectionUpdateInput): Promise<ConnectionInfo>
     /** Store or clear one proxy's key in safeStorage. Write-only: the key never comes back. */
     setSecret(input: ConnectionSecretInput): Promise<ConnectionInfo>
     /** Add a proxy connection (see ProxyCreateInput). Resolves to its ConnectionInfo (not yet connected). */

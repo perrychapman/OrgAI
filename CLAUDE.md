@@ -121,6 +121,8 @@ feature notes to the matching file there (or a new one listed here), not to CLAU
   change sessions, walkthrough pointers.
 - `docs/agent-notes/connections-mcp.md`: tiers and model discovery, connections vs adapters, multi-provider, proxies,
   CLI proxy addresses and sparse default project mappings (CLI, catalog, shared defaults and service unit tests),
+  proxy route preconditions, CLI environment key binding, and catalog credential filtering (shared-session, IPC,
+  CLI, and fake-provider unit tests),
   child env isolation, Anthropic status and auth failures, Codex, LiteLLM, MCP, MCP library and OAuth, connectors.
 - `docs/agent-notes/sdk-facts.md`: Claude Agent SDK v0.3.312 facts verified by smoke scripts (task events, hooks,
   permission modes, worktree isolation, MCP servers added mid-session).

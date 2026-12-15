@@ -297,7 +297,18 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   the first connection record it reads. Environment keys are removed before host startup, and piped keys are
   read after that first record. Clearing a key needs no route. Proxy service, IPC, and CLI unit tests cover
   refused stale writes, failed revocation, shared lock contention, and stale probe results.
-- Codex proxy runs receive catalog IDs served by Codex. An explicitly OpenAI-owned exact bare legacy alias is classified
+- Proxy address edits through `connections:update` submit the saved addresses as a top-level `expectedRoute`.
+  The dispatcher allows omission when the submitted addresses equal the stored addresses. Main compares the expectation
+  under the data-folder lock before changing settings or clearing a key, and keeps it out of saved and returned records.
+  A stale tier submission from the CLI, TUI or desktop is refused when it would restore an old route. The real dispatcher
+  test checks the stale refusal, the saved route, and the newer vault key. CLI unit tests check address flags and refusal text.
+- A CLI environment overlay key is bound to the proxy's startup route under the data-folder lock. A different route
+  refuses the overlay for run launch, probes, discovery, and spend. The shared-session unit test moves the route and
+  saves a new key in one session, then checks that the other session's overlay reaches no endpoint.
+- Proxy discovery discards catalog entries or enrichment whose consumed text echoes the raw key or SHA-256, before
+  trimming, truncating, or deriving catalog fields. Fake-fetch unit tests cover the list, list-only probes, LiteLLM
+  metadata, and ordinary IDs with characters that also occur in a short key. Live provider behavior is unverified.
+- Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified
   as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.
   Fake discovery and the resulting run connection are covered in the proxy service tests.
 - Proxy tier suggestions use provider recommendation followed by catalog order. Explicit mappings are kept

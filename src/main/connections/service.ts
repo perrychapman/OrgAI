@@ -45,6 +45,7 @@ import type {
   ConnectionLoginUpdate,
   ConnectionSecretInput,
   ConnectionStatus,
+  ConnectionUpdateInput,
   ModelRef,
   ModelTier,
   ModelsQuery,
@@ -53,6 +54,7 @@ import type {
   ProviderConnection,
   ProviderId,
   ProviderModel,
+  ProxyRoute,
   RemapModelsInput,
   RemapModelsOutput,
   RemapReason,
@@ -163,6 +165,11 @@ function proxyOrigins(p: ProxyConnection): Set<string> {
   return out
 }
 
+function sameProxyRoute(a: ProxyRoute, b: ProxyRoute): boolean {
+  return a.anthropicBaseUrl === b.anthropicBaseUrl && (a.openaiBaseUrl ?? '') === (b.openaiBaseUrl ?? '') &&
+    (a.modelsUrl ?? '') === (b.modelsUrl ?? '')
+}
+
 /**
  * Connections and the model catalog: probes, logins, discovery, tier mapping, project remaps and the per-run
  * model access (RunConnection). Proxy connections (AppSettings.proxies) are any number; each has its own key in the
@@ -200,10 +207,18 @@ export class ConnectionService {
   /** Keeps models.json correct when several orgai sessions share the data folder (store/shared/storeSync.ts). */
   private modelsSync: SyncedFile
   private readonly storeSync: StoreSync
+  private readonly overlayRoutes = new Map<string, ProxyRoute>()
 
   constructor(private deps: ConnectionServiceDeps) {
     this.modelsFile = join(deps.dataDir, 'models.json')
     this.storeSync = storeSyncFor(deps.dataDir)
+    this.storeSync.locked(() => {
+      for (const proxy of this.settingsNow().proxies) {
+        if (!deps.secrets.fromOverlay(proxySecretKey(proxy.id))) continue
+        const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy
+        this.overlayRoutes.set(proxy.id, { anthropicBaseUrl, openaiBaseUrl, modelsUrl })
+      }
+    })
     this.modelsSync = new SyncedFile(this.modelsFile, this.storeSync, (first) => this.loadModels(first))
   }
 
@@ -567,15 +582,29 @@ export class ConnectionService {
     return this.list()
   }
 
+  /** Call under the data-folder lock with the current saved proxy. An environment key is valid only on its startup route. */
+  private proxyCredential(proxy: ProxyConnection): { key?: string; unreadable?: string } {
+    const name = proxySecretKey(proxy.id)
+    if (this.deps.secrets.fromOverlay(name)) {
+      const startup = this.overlayRoutes.get(proxy.id)
+      if (!startup || !sameProxyRoute(startup, proxy)) {
+        return { unreadable: 'The proxy addresses changed since this session started. Restart the CLI to use an environment key.' }
+      }
+    }
+    const key = this.deps.secrets.get(name)
+    if (key) return { key }
+    const status = this.deps.secrets.status(name)
+    return typeof status === 'object' ? { unreadable: status.unreadable } : {}
+  }
+
   /**
    * The stored key of a proxy connection, else a throw: a key that is stored but cannot be read here says why with the store's reason
    * (Wave 7, 5.4: saved by the OrgAI app and not yet shared, a locked or damaged vault), never "no API key" (which would
    * send the user to type it again); `missing` is the sentence for a key that is not stored at all.
    */
   private proxyKey(proxy: ProxyConnection, missing: string): string {
-    const stored = this.deps.secrets.status(proxySecretKey(proxy.id))
-    if (typeof stored === 'object') throw new Error(`The ${proxy.name} API key cannot be read here: ${stored.unreadable.replace(/[.\s]+$/, '')}.`)
-    const key = this.deps.secrets.get(proxySecretKey(proxy.id))
+    const { key, unreadable } = this.proxyCredential(proxy)
+    if (unreadable) throw new Error(`The ${proxy.name} API key cannot be read here: ${unreadable.replace(/[.\s]+$/, '')}.`)
     if (!key) throw new Error(missing)
     return key
   }
@@ -587,7 +616,7 @@ export class ConnectionService {
       const conn = proxyOf(this.settingsNow(), id)
       return conn ? JSON.stringify([
         conn.anthropicBaseUrl, conn.openaiBaseUrl, conn.modelsUrl, conn.enabled, conn.name, conn.litellmFeatures,
-        conn.hasApiKey, this.deps.secrets.get(proxySecretKey(id))
+        conn.hasApiKey, this.proxyCredential(conn).key
       ]) : undefined
     }
     const before = this.storeSync.locked(snapshot)
@@ -600,12 +629,14 @@ export class ConnectionService {
   }
 
   private safeMessage(e: unknown): string {
-    let msg = e instanceof Error ? e.message : String(e)
-    for (const p of this.settingsNow().proxies) {
-      const key = this.deps.secrets.get(proxySecretKey(p.id))
-      if (key) msg = msg.split(key).join('***')
-    }
-    return msg.slice(0, 200)
+    return this.storeSync.locked(() => {
+      let msg = e instanceof Error ? e.message : String(e)
+      for (const p of this.settingsNow().proxies) {
+        const { key } = this.proxyCredential(p)
+        if (key) msg = msg.split(key).join('***')
+      }
+      return msg.slice(0, 200)
+    })
   }
 
   /**
@@ -696,9 +727,8 @@ export class ConnectionService {
       const conn = proxyOf(this.settingsNow(), id)
       if (!conn?.anthropicBaseUrl) return { state: 'disconnected', detail: 'Set the proxy base URL.', checkedAt }
       // An unreadable key is an error, so it does not move the automatic default.
-      const stored = this.deps.secrets.status(proxySecretKey(id))
-      if (typeof stored === 'object') return { state: 'error', detail: stored.unreadable, checkedAt }
-      const key = this.deps.secrets.get(proxySecretKey(id))
+      const { key, unreadable } = this.proxyCredential(conn)
+      if (unreadable) return { state: 'error', detail: unreadable, checkedAt }
       if (!key && conn.hasApiKey) return { state: 'error', detail: 'The stored key could not be read. Set the API key again.', checkedAt }
       if (!key) return { state: 'disconnected', detail: 'Set an API key.', checkedAt }
       return { conn, key }
@@ -790,18 +820,26 @@ export class ConnectionService {
     }
   }
 
-  async update(c: ProviderConnection): Promise<ConnectionInfo> {
-    return this.storeSync.locked(() => this.updateConnection(c))
+  async update(c: ConnectionUpdateInput, options: { requireExpectedRoute?: boolean } = {}): Promise<ConnectionInfo> {
+    return this.storeSync.locked(() => this.updateConnection(c, options.requireExpectedRoute === true))
   }
 
-  private updateConnection(c: ProviderConnection): ConnectionInfo {
+  private updateConnection(c: ConnectionUpdateInput, requireExpectedRoute: boolean): ConnectionInfo {
     if (!c || typeof c !== 'object') throw new Error('Unknown connection')
     const old = this.need(c.id)
+    const { expectedRoute, ...record } = c
+    let incoming: ProviderConnection
+    if (isProxyConnection(old)) {
+      incoming = this.editedProxy(old, record)
+      if (expectedRoute ? !sameProxyRoute(old, expectedRoute) : requireExpectedRoute && !sameProxyRoute(old, incoming)) {
+        throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving changes.')
+      }
+    } else {
+      if (isProxyConnection(c)) throw new Error('Unknown connection')
+      incoming = record
+    }
     const before = this.effectiveDefault()
     const wasConfigured = connectionConfigured(c.id, this.settingsNow())
-    let incoming: ProviderConnection = c
-    if (isProxyConnection(old)) incoming = this.editedProxy(old, c)
-    else if (isProxyConnection(c)) throw new Error('Unknown connection')
     // autoTiers is main-owned (the renderer's copy is ignored): a tier the caller changed is the user's from now on.
     const wasAuto = this.autoTiersOf(c.id, old.tierModels, old.autoTiers, suggestTierModels(c.id, this.catalogFor(c.id)))
     for (const tier of MODEL_TIERS) if ((incoming.tierModels?.[tier] ?? '') !== (old.tierModels[tier] ?? '')) wasAuto.delete(tier)
@@ -864,9 +902,7 @@ export class ConnectionService {
     const key = cleanProxyKey(input.apiKey)
     if (key) {
       const expected = input.expectedRoute
-      if (!expected || expected.anthropicBaseUrl !== proxy.anthropicBaseUrl ||
-          (expected.openaiBaseUrl ?? '') !== (proxy.openaiBaseUrl ?? '') ||
-          (expected.modelsUrl ?? '') !== (proxy.modelsUrl ?? '')) {
+      if (!expected || !sameProxyRoute(proxy, expected)) {
         throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving the API key.')
       }
     }
@@ -1284,12 +1320,20 @@ export class ConnectionService {
       const id = choice.connection
       const built = { ...this.buildRunConnection(project, choice), name: connectionName(id, this.deps.settings.get()) }
       if (choice.adapter === 'mock') return built
+      const catalog = this.catalogFor(id)
+      const tierModels = { ...(this.record(id)?.tierModels ?? {}) }
+      const codexProxy = choice.adapter === 'codex' && !isBuiltinConnectionId(id)
+      if (codexProxy) {
+        const adapters = new Map(catalog.map((m) => [m.id, m.adapter]))
+        for (const tier of MODEL_TIERS) {
+          const model = tierModels[tier]?.trim()
+          if (model && (adapters.get(model) ?? adapterForFamily(modelFamily(model))) !== 'codex') delete tierModels[tier]
+        }
+      }
       return {
         ...built,
-        tierModels: { ...(this.record(id)?.tierModels ?? {}) },
-        models: this.catalogFor(id)
-          .filter((m) => choice.adapter !== 'codex' || isBuiltinConnectionId(id) || m.adapter === 'codex')
-          .map((m) => m.id)
+        tierModels,
+        models: catalog.filter((m) => !codexProxy || m.adapter === 'codex').map((m) => m.id)
       }
     })
   }
@@ -1410,11 +1454,13 @@ export class ConnectionService {
   // ---------- scheduled discovery ----------
 
   private configured(id: ConnectionId): boolean {
-    const conn = this.record(id)
-    if (!conn?.enabled) return false
-    if (id === 'anthropic') return true
-    if (id === 'openai') return !isProxyConnection(conn) && conn.id === 'openai' && conn.auth.kind === 'chatgpt'
-    return isProxyConnection(conn) && !!conn.anthropicBaseUrl && !!this.deps.secrets.get(proxySecretKey(conn.id))
+    return this.storeSync.locked(() => {
+      const conn = this.record(id)
+      if (!conn?.enabled) return false
+      if (id === 'anthropic') return true
+      if (id === 'openai') return !isProxyConnection(conn) && conn.id === 'openai' && conn.auth.kind === 'chatgpt'
+      return isProxyConnection(conn) && !!conn.anthropicBaseUrl && !!this.proxyCredential(conn).key
+    })
   }
 
   /**
@@ -1509,7 +1555,7 @@ export class ConnectionService {
           if (!conn || !(conn.litellmFeatures ?? conn.kind === 'litellm') || !conn.enabled || !conn.anthropicBaseUrl) return
           if (isMockProxyUrl(conn.anthropicBaseUrl) || isMockProxyUrl(proxyModelsUrl(conn))) return
           if (!connectionInUse(id, current, this.deps.projects.list())) return
-          const key = this.deps.secrets.get(proxySecretKey(id))
+          const { key } = this.proxyCredential(conn)
           if (key) return { conn, key, request: this.proxyRequest(id) }
         })
         if (!route) continue

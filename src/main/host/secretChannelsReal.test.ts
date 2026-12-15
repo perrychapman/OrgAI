@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { privateTempDir } from '../testSupport/privateTempDir'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DaemonInfo, HostScope, Project } from '../../shared/types'
+import type { ConnectionInfo, DaemonInfo, HostScope, Project, ProxyConnection } from '../../shared/types'
 import { LITELLM_KEY, mcpLibrarySecretKey, mcpSecretKey, openSecretStore, type SecretStore } from '../store/secrets'
 import { noCipher } from '../store/vaultTesting'
 import { VAULT_KEY_FILE_ENV, VAULT_MESSAGES } from '../store/vaultTypes'
@@ -102,6 +102,28 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
     expect(vaultExists()).toBe(true)
     expect(existsSync(keyFile)).toBe(true)
     expect(secrets.get(LITELLM_KEY)).toBe('sk-real')
+  })
+
+  it('guards a whole-record proxy route edit at IPC and keeps the newer key on stale tier or address edits', async () => {
+    const old = host.settings.get().proxies[0]
+    await rpc('connections:setSecret', { id: old.id, apiKey: 'sk-old', expectedRoute: old })
+    const proposed = { ...old, anthropicBaseUrl: 'https://new-proxy.example.com' }
+    await expect(rpc('connections:update', proposed)).rejects.toThrow('Reload the connection')
+    await expect(rpc('connections:update', { ...proposed, expectedRoute: { ...old, modelsUrl: null } }))
+      .rejects.toThrow('Reload the proxy settings')
+    expect(secrets.get(LITELLM_KEY)).toBe('sk-old')
+    const { connection } = await rpc<ConnectionInfo>('connections:update', { ...proposed, expectedRoute: { ...old, modelsUrl: '' } })
+    const updated = connection as ProxyConnection
+    expect(updated.anthropicBaseUrl).toBe(proposed.anthropicBaseUrl)
+    expect(updated).not.toHaveProperty('expectedRoute')
+    expect(host.settings.get().proxies[0]).not.toHaveProperty('expectedRoute')
+    expect(secrets.get(LITELLM_KEY)).toBeUndefined()
+    await rpc('connections:setSecret', { id: old.id, apiKey: 'sk-new', expectedRoute: updated })
+    await rpc('connections:update', { ...updated, tierModels: { everyday: 'new-model' } })
+    await expect(rpc('connections:update', { ...old, tierModels: { deep: 'stale-model' } })).rejects.toThrow('Reload the connection')
+    await expect(rpc('connections:update', { ...updated, expectedRoute: old })).rejects.toThrow('Reload the connection')
+    expect(host.settings.get().proxies[0]).toMatchObject({ anthropicBaseUrl: proposed.anthropicBaseUrl, tierModels: { everyday: 'new-model' } })
+    expect(secrets.get(LITELLM_KEY)).toBe('sk-new')
   })
 
   it('a clear or a blank value on a host with no vault never creates one', async () => {
