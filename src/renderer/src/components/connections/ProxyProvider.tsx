@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ConnectionInfo, ProviderConnection, ProxyConnection } from '@shared/types'
+import type { ConnectionInfo, ProxyConnection } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { appSecretReason } from '@shared/view/secretNotices'
 import { Banner } from '../ui/Banner'
@@ -173,7 +173,8 @@ export default function ProxyProvider({
         modelsUrl: values.modelsUrl.trim() || undefined,
         litellmFeatures: values.litellmFeatures
       }
-      const res = await window.orgai.connections.update(next as ProviderConnection)
+      const input = { ...next, expectedRoute }
+      const res = await window.orgai.connections.update(input)
       setInfo(res)
       // Only after main accepted the change: a failed save never says "Saved".
       setNotice(urlChanged ? 'Changed. Test and connect to apply.' : 'Saved.')
