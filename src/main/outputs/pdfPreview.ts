@@ -1,4 +1,4 @@
-import { lstatSync } from 'node:fs'
+import { lstatSync, type Stats } from 'node:fs'
 import { parse, resolve, sep } from 'node:path'
 import { OUTPUT_PREVIEW_PDF_MAX_BYTES, type OutputPreview } from '@shared/types'
 import { isNetworkPath } from '../quick/scratch'
@@ -12,7 +12,7 @@ interface PdfSource {
 }
 
 /** Walk canonical local paths one level at a time so a replaced parent link is refused before traversal. */
-export function checkPdfPath(path: string): ReturnType<typeof lstatSync> {
+export function checkPdfPath(path: string): Stats {
   const absolute = resolve(path)
   if (isNetworkPath(path) || isNetworkPath(absolute)) throw new Error('Network and device paths are not accepted.')
   const root = parse(absolute).root
