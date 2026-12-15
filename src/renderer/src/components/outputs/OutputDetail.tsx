@@ -986,6 +986,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
         <header className="output-detail-top" data-testid="output-detail-top">
         <div className="output-detail-head">
           {sheet ? <ExtBadge fileName={output.fileName} /> : <OutputKindIcon kind={output.kind} />}
+          <div className="output-sheet-title">
           <h3
             id="output-detail-heading"
             ref={heading}
@@ -1001,8 +1002,12 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             )}
             {!sheet && <ExtBadge fileName={output.fileName} />}
           </h3>
-          {!larger && !missing && (sheet ? <SheetVersions /> : versionRow)}
-          {sheet?.versionNotice}
+          {sheet && <div className="output-sheet-identity">
+            <SheetVersions />
+            {sheet.versionNotice ?? <span data-testid="output-detail-meta">{kindLabel(output.kind)} · {showHidden(output.current?.role ?? output.role ?? 'Team')}</span>}
+          </div>}
+          </div>
+          {!larger && !missing && !sheet && versionRow}
           {sheet?.larger}
           {sheet && <OutputActions output={output} onRemoved={afterRemoved} onNotice={say} lead={{ primary: null, canEdit: isEditableKind(output.kind) && editBlockedReason(output, value.isCurrent) === null && mode !== 'edit', editExternalApp: externalAppName(output.kind) && !missing && value.isCurrent && mode !== 'edit' ? externalAppName(output.kind) : null, onEdit: () => void setMode('edit'), onEditExternal: () => { void external.start().then((refusal) => { if (refusal) say(refusal) }) } }} />}
           {pane?.headEnd}
@@ -1012,7 +1017,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             {WIDE_HINT_TEXT}
           </p>
         )}
-        {!larger && (
+        {!larger && !sheet && (
           <p className="output-detail-line" title={`${outputMetaLine(output)} · ${provText}`}>
             <span className="output-detail-meta" data-testid="output-detail-meta">
               {outputMetaLine(output)}

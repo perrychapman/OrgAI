@@ -551,6 +551,9 @@ html[data-resizing] .live-split {
 .live-canvas[data-file-beside='true'] > .live-drawer {
   max-width: calc(100% - var(--live-file-width) - 36px);
 }
+.live-canvas[data-file-beside='true'] .react-flow__minimap {
+  right: calc(var(--live-file-width) + 24px);
+}
 .live-canvas[data-file-beside='true'] > .live-stage > .live-stage-overlay {
   top: 0;
 }

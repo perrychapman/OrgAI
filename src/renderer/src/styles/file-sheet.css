@@ -180,6 +180,10 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
   gap: 6px;
 }
 .output-pane .output-detail-head .output-detail-heading { flex: 1; min-width: 0; }
+.output-sheet-title { flex: 1; min-width: 0; }
+.output-sheet-identity { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-secondary); font-size: var(--text-small); }
+.output-sheet-identity > [data-testid='output-detail-meta'] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-sheet-identity .output-sheet-version { min-height: 20px; padding: 1px 4px; }
 .output-pane .output-detail-head > .badge { flex: none; }
 .output-pane .output-detail-notices:empty { display: none; }
 .output-pane .output-detail-body { background: var(--surface-0); }
@@ -279,21 +283,6 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
 .output-pane-empty p {
   margin: 0;
   color: var(--text-secondary);
-}
-
-/* The toolbar toggle and its count (no animation on the count). */
-.output-pane-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.output-pane-toggle-count {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--text-primary);
 }
 
 @media (forced-colors: active) {

@@ -1128,7 +1128,22 @@ async function runG() {
   await inPane('mark-draft-text').fill('Mark on the second PDF page')
   await inPane('mark-draft-text').press('Control+Enter')
   await inPane('mark-draft').waitFor({ state: 'detached', timeout: t(5000) })
-  check(await until(async () => (await notesOf(pdfOut.id)).some((note) => note.anchor.type === 'region' && note.anchor.page === 2 && note.anchor.slide === undefined), 5000), `${tag}: G: the keyboard mark persists against PDF page 2`)
+  const pageTwoMarks = () => notesOf(pdfOut.id).then((notes) => notes.filter((note) => note.anchor.type === 'region' && note.anchor.page === 2 && note.anchor.slide === undefined))
+  check(await until(async () => (await pageTwoMarks()).some((note) => note.text === 'Mark on the second PDF page'), 5000), `${tag}: G: keyboard Keep persists the mark against PDF page 2`)
+  const layer = pageTwo.locator(tid('output-region-layer'))
+  await layer.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const point = (type, x, y, buttons) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'mouse', button: 0, buttons, clientX: box.x + x * box.width, clientY: box.y + y * box.height }))
+    point('pointerdown', 0.15, 0.2, 1)
+    requestAnimationFrame(() => {
+      point('pointermove', 0.35, 0.35, 1)
+      requestAnimationFrame(() => point('pointerup', 0.35, 0.35, 0))
+    })
+  })
+  await inPane('mark-draft-text').fill('Pointer mark on page two')
+  await inPane('mark-draft-keep').click()
+  await inPane('mark-draft').waitFor({ state: 'detached', timeout: t(5000) })
+  check(await until(async () => (await pageTwoMarks()).some((note) => note.text === 'Pointer mark on page two'), 5000), `${tag}: G: clicking Keep persists the pointer mark against PDF page 2`)
   const frames = await page.evaluate(() => {
     window.__rm.stop = true
     return window.__rm.frames

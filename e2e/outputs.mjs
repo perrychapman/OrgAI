@@ -902,9 +902,12 @@ async function diagramChecks(label, full) {
   await noScroll(`${label}: broken diagram`)
 
   if (!full) return
-  // Larger view of the tiny diagram: plain wheel zooms, overview, Full window and Esc order, split live editing, export.
-  await showByTitle('Tiny map')
-  await detail().locator(EXPAND).click()
+  // The project Files viewer still provides the full diagram dialog and editing tools.
+  await page.locator('[data-testid=tab-outputs]').click()
+  const tiny = page.locator('[data-testid=output-row]').filter({ hasText: 'Tiny map' })
+  await tiny.waitFor({ timeout: t(8000) })
+  await tiny.click()
+  await detail().locator('[data-testid=output-detail-expand]').click()
   const dlg = page.locator('[data-testid=output-dialog]')
   await dlg.waitFor({ state: 'visible', timeout: t(5000) })
   const dvp = dlg.locator('[data-testid=diagram-viewport]').first()
