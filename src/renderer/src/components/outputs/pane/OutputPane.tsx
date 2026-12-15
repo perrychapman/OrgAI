@@ -4,20 +4,20 @@
 // and animates transform and opacity only (none under reduced motion). The toolbar toggle is `OutputPaneToggle`.
 import type { FocusEvent, KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { PanelRight, X } from 'lucide-react'
+import { Maximize2, Minimize2, X } from 'lucide-react'
 import type { RunOutput } from '@shared/types'
 import { chainKeyOf, chainOf } from '../../../lib/runChains'
 import { outputsOfRuns } from '../../../lib/outputs'
 import { showsOutputsTab } from '../../../lib/runTabs'
 import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
-import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
+import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
 import { useFrameAnnounce } from '../../layout/frameAnnounce'
 import { ResizeHandle } from '../../layout/ResizeHandle'
 import { Icon } from '../../ui/Icon'
 import OutputDetail, { confirmLeaveOutput, keepDraft } from '../OutputDetail'
-import { OutputStepper, stepKeyHandler } from '../OutputStepper'
+import { stepKeyHandler } from '../OutputStepper'
 import type { OutputDetailValue } from '../outputDetailContext'
 import MarkTools from './MarkTools'
 import PaneMarksBar from './PaneMarksBar'
@@ -38,41 +38,6 @@ function usePaneData(runId: string, projectId: string): { key: string; list: Run
   return { key, list, loaded: all !== undefined, eligible }
 }
 
-/** The pane's toolbar button (label "Files", "N new" while closed). Nothing for runs that cannot make outputs. */
-export function OutputPaneToggle({ runId, projectId }: { runId: string; projectId: string }): ReactElement | null {
-  const { key, list, eligible } = usePaneData(runId, projectId)
-  const pane = useAppStore((s) => s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE)
-  if (!eligible) return null
-  const count = pane.open ? 0 : pane.newIds.length
-  const toggle = async (keyboard: boolean): Promise<void> => {
-    const st = useAppStore.getState()
-    if (pane.open) {
-      if (!(await confirmLeaveOutput())) return
-      st.closeOutputPane(runId, { by: 'user' })
-      return
-    }
-    st.openOutputPane(runId, pane.shownId && list.some((o) => o.id === pane.shownId) ? pane.shownId : (pane.newIds[pane.newIds.length - 1] ?? list[0]?.id ?? null), { by: 'user', keyboard })
-  }
-  return (
-    <button
-      type="button"
-      className="btn sm output-pane-toggle"
-      data-testid="output-pane-toggle"
-      aria-expanded={pane.open}
-      aria-label={toggleLabel(count)}
-      title="Show the latest file beside the conversation"
-      onClick={(e) => void toggle(e.detail === 0)}
-    >
-      <PanelRight size={14} aria-hidden="true" />
-      <span aria-hidden="true">Files</span>
-      {count > 0 && (
-        <span className="output-pane-toggle-count" data-testid="output-pane-toggle-count" aria-hidden="true">
-          {count} new
-        </span>
-      )}
-    </button>
-  )
-}
 
 /** Measures the stage (`.live-stage`) and the run body around a sentinel inside the overlay. */
 function useStageSize(anchor: React.RefObject<HTMLElement | null>): { stage: number; body: number; el: HTMLElement | null } {
@@ -92,7 +57,9 @@ function useStageSize(anchor: React.RefObject<HTMLElement | null>): { stage: num
   return size
 }
 
-export default function OutputPane({ runId, projectId }: { runId: string; projectId: string }): ReactElement | null {
+export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }: { runId: string; projectId: string; onLayoutChange?: (layout: { mode: 'beside' | 'takeover'; width: number } | null) => void; onPeek?: (output: RunOutput, fresh: boolean) => void }): ReactElement | null {
+  const [wide, setWide] = useState(false)
+  const [marking, setMarking] = useState(false)
   const { key, list, loaded, eligible } = usePaneData(runId, projectId)
   const pane = useAppStore((s) => s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE)
   const loadOutputs = useAppStore((s) => s.loadOutputs)
@@ -255,6 +222,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     chainKey: key,
     list: loaded ? list : undefined,
     enabled: eligible,
+    onPeek,
     engaged,
     holdsShown: () => holdForMarks(),
     onFilesTab: () => useAppStore.getState().sideTabByRun[runId] === 'outputs',
@@ -340,11 +308,15 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
 
   // ---- width and mode ----
   const [saved, setSaved] = useState<number | null>(() => (typeof localStorage === 'undefined' ? null : readSavedWidth(localStorage)))
-  const mode = paneMode(stage)
+  const mode = wide ? 'takeover' : paneMode(stage)
   const modeRef = useRef(mode)
   modeRef.current = mode
   const width = stage > 0 ? paneWidth(stage, saved) : 0
   const bounds = paneWidthBounds(stage)
+  useEffect(() => {
+    onLayoutChange?.(pane.open && eligible ? { mode, width: mode === 'takeover' ? stage : width } : null)
+    return () => onLayoutChange?.(null)
+  }, [pane.open, eligible, mode, stage, width, onLayoutChange])
   // Every beside pane can be resized (2026-12-10; it used to hide under 900 px of run body, which hid it at 1100x720).
   const showHandle = mode === 'beside'
   const saveWidth = (w: number | null): void => {
@@ -456,6 +428,15 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     if (t.closest('input, textarea, select, [contenteditable=true]')) return
     const c = ctxRef.current
     e.preventDefault()
+    if (marking) {
+      void (async () => {
+        if (c && !(await c.guard())) return
+        c?.setRegionTool('off')
+        c?.setMarkMode('select')
+        setMarking(false)
+      })()
+      return
+    }
     if (c && (c.regionTool !== 'off' || c.markMode !== 'select')) {
       c.setRegionTool('off')
       c.setMarkMode('select')
@@ -549,9 +530,11 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
               onNotice={say}
               pane={{
                 headEnd: closeButton,
-                toolsStart: ordered.length > 1 ? <OutputStepper rows={ordered} id={shown.id} onStep={(to, kb) => void show(to, kb)} /> : undefined,
+                larger: <button type="button" className="icon-btn size-sm" data-testid="output-pane-expand" aria-label={wide ? 'Restore file size' : 'Larger view'} aria-pressed={wide} onClick={() => setWide((value) => !value)}><Icon icon={wide ? Minimize2 : Maximize2} size="sm" /></button>,
+                tabs: ordered.length > 1 ? <div className="file-sheet-tabs" role="tablist" aria-label="Files">{ordered.map((item) => <button key={item.id} type="button" role="tab" aria-selected={item.id === shown.id} tabIndex={item.id === shown.id ? 0 : -1} onClick={() => void show(item.id, false)} onKeyDown={(event) => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; event.preventDefault(); const index = ordered.findIndex((row) => row.id === item.id); const next = ordered[(index + (event.key === 'ArrowRight' ? 1 : -1) + ordered.length) % ordered.length]; void show(next.id, false); requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()) }}>{item.title}{pane.newIds.includes(item.id) && <span aria-label="New"> •</span>}</button>)}</div> : undefined,
                 markTools: <MarkTools />,
-                banners: (
+                marking,
+                versionNotice: (
                   <>
                   {status && (
                     <p className="output-pane-status" data-testid="output-pane-status">
@@ -574,7 +557,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
                   />
                   </>
                 ),
-                footer: <PaneMarksBar runId={runId} />
+                footer: <PaneMarksBar runId={runId} marking={marking} onMarkingChange={setMarking} />
               }}
             />
           </div>
