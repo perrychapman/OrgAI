@@ -739,7 +739,7 @@ async function runDAsk() {
   check((await inPane('mark-row').count()) === 2 && (await inPane('mark-row').first().getAttribute('data-anchor')) === 'ink', `${tag}: D: the Marks list shows both rows`)
   check(/2 marks ready to send/.test(clean(await inPane('marks-tray-summary').innerText())), `${tag}: D: the summary says "2 marks ready to send."`, clean(await inPane('marks-tray-summary').innerText()))
   const askName = await inPane('ask-team').getAttribute('aria-label')
-  check(askName === 'Ask the team about 2 marks', `${tag}: D: the button's name carries the count`, String(askName))
+  check(askName === 'Send to the team', `${tag}: D: the icon send button has a clear accessible name`, String(askName))
   // With the default script's decision card open the stage is short: where do the preview and the Ask button end up?
   const fit = await page.evaluate(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect()
@@ -1100,6 +1100,21 @@ async function runG() {
   const external = inPane('output-pdf-open-external')
   await external.focus()
   check(await external.evaluate((el) => document.activeElement === el), `${tag}: G: external Open is keyboard reachable`)
+  await app.evaluate(({ shell }) => {
+    globalThis.__pdfExternalOpen = []
+    globalThis.__pdfExternalOpenOriginal = shell.openPath
+    shell.openPath = async (file) => { globalThis.__pdfExternalOpen.push(file); return '' }
+  })
+  try {
+    await external.press('Enter')
+    check(await until(async () => app.evaluate(() => globalThis.__pdfExternalOpen.some((file) => file.endsWith('.pdf'))), 5000), `${tag}: G: validated PDF Open reaches the shell handler`)
+  } finally {
+    await app.evaluate(({ shell }) => {
+      shell.openPath = globalThis.__pdfExternalOpenOriginal
+      delete globalThis.__pdfExternalOpenOriginal
+      delete globalThis.__pdfExternalOpen
+    })
+  }
   check(!(await inPane('output-markup').count()) && !(await pane().locator('canvas').count()), `${tag}: G: the PDF fallback has no drawing canvas or mark-up`)
   check(/PDF files open in your PDF app/.test(await inPane('output-preview-none').innerText()), `${tag}: G: the PDF fallback names the external app behavior`)
   const motion = await pane().evaluate((el) => {
@@ -1579,7 +1594,7 @@ async function runAskDraft() {
   check(await until(async () => (await notesOf(svg.id)).length === 1, 5000), `${tag}: X3: one mark is kept`)
   await strokeOn(line(0.3, 0.6, 0.8, 0.8))
   await inPane('mark-draft').waitFor({ timeout: t(4000) })
-  check((await inPane('ask-team').getAttribute('aria-label')) === 'Ask the team about 2 marks', `${tag}: X3: M6 the button counts the unkept draft ("Ask the team about 2 marks")`, String(await inPane('ask-team').getAttribute('aria-label')))
+  check((await inPane('ask-team').getAttribute('aria-label')) === 'Send to the team' && (await inPane('ask-team').isEnabled()), `${tag}: X3: the request can send both kept and draft marks`)
   await inPane('ask-team-text').fill('Please tighten both')
   await watchAskStatus()
   await inPane('ask-team').click()
@@ -1587,7 +1602,7 @@ async function runAskDraft() {
   let askStatus = ''
   const sentSaid = await until(async () => ((askStatus = clean(await inPane('ask-team-status').innerText({ timeout: 300 }).catch(() => '')) || (await askStatusSeen())), askStatus !== ''), 15_000)
   check(sentSaid, `${tag}: X3: M6 Ask the team with an unkept draft is sent`, clean(await inPane('ask-team-refused').innerText({ timeout: 300 }).catch(() => '')))
-  check(/with the mark you had not kept yet/.test(askStatus), `${tag}: X3: M6 the status sentence says the draft went too`, askStatus)
+  check(askStatus === 'Sent. The team answers in the conversation.', `${tag}: X3: M6 the status confirms the send`, askStatus)
   const notes = await notesOf(svg.id)
   check(notes.length === 2 && notes.every((n) => n.status === 'sent'), `${tag}: X3: M6 the draft became a note and both notes were sent`, JSON.stringify(notes.map((n) => n.status)))
   const revs = await page.evaluate(([pid, oid]) => window.orgai.outputs.revisions({ projectId: pid, outputId: oid }), [project.id, svg.id])
