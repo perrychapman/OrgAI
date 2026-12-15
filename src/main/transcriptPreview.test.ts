@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { previewTranscriptFile } from './transcriptPreview'
+import { exactChild, previewTranscriptFile } from './transcriptPreview'
 import { MAX_IMAGE_BYTES } from '../shared/defaults'
 
 const png = Buffer.from('89504e470d0a1a0a', 'hex')
 let temp: string, root: string, allowed: string
 beforeEach(() => {
-  temp = mkdtempSync(join(tmpdir(), 'orgai-media-'))
+  temp = mkdtempSync(join(realpathSync.native(tmpdir()), 'orgai-media-'))
   root = join(temp, 'project')
   allowed = join(temp, 'allowed')
   for (const dir of [root, allowed, join(root, '.hidden'), join(root, 'ref'), join(root, 'data')]) {
@@ -22,6 +22,12 @@ function read(path: string) {
     projectPath: root, projectId: 'p', allowedDirectories: [allowed], referenceDirectories: [join(root, 'ref')]
   }))
 }
+
+it('does not confuse case-sensitive sibling directories or common prefixes', () => {
+  expect(exactChild(root, join(temp, 'PROJECT', 'photo.png'))).toBe(false)
+  expect(exactChild(root, join(temp, 'project-copy', 'photo.png'))).toBe(false)
+  expect(exactChild(root, join(root, 'photo.png'))).toBe(true)
+})
 
 it('allows matching local raster and playback bytes only', () => {
   expect(read('photo.png')?.data).toBe(png.toString('base64'))
@@ -44,9 +50,14 @@ it('rejects sibling paths, references, private folders, network, links and missi
 })
 it('only extends the project scope for an indexed output resolved by main', () => {
   const scope = { projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }
-  const outputs = { checkedPath: () => join(allowed, 'photo.png') }
+  const outputs = { indexedPath: () => join(allowed, 'photo.png') }
   const input = { projectId: 'p', outputId: 'o' }
-  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, outputs)?.mediaType).toBe('image/png')
+  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, outputs)).toBeNull()
+  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, outputs, () => true)?.mediaType).toBe('image/png')
+  symlinkSync(allowed, join(root, 'alias'), 'junction')
+  expect(previewTranscriptFile(input, join(root, 'data'), () => scope, {
+    indexedPath: () => join(root, 'alias', 'photo.png')
+  }, () => true)).toBeNull()
   expect(previewTranscriptFile({ ...input, path: 'other.png' }, join(root, 'data'), () => scope, outputs)).toBeNull()
   expect(previewTranscriptFile(input, join(root, 'data'), () => null, outputs)).toBeNull()
 })

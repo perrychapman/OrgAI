@@ -30,10 +30,23 @@ function LocalPreview({ request, alt }: Props): ReactElement {
     const el = host.current
     if (!el) return
     let active = true
+    let generation = 0
     const observer = new IntersectionObserver(entries => {
-      if (!entries.some(e => e.isIntersecting)) return
-      observer.disconnect()
-      void read(request).then(result => { if (active) setValue(result) })
+      if (!active) return
+      if (!entries[entries.length - 1]?.isIntersecting) {
+        if (el.contains(document.activeElement) || Array.from(el.querySelectorAll('audio, video')).some(n => n instanceof HTMLMediaElement && !n.paused)) return
+        generation++
+        // Preserve the row's geometry while releasing offscreen bytes.
+        el.style.minHeight = el.offsetHeight + 'px'
+        setValue(undefined)
+        return
+      }
+      const current = ++generation
+      void read(request).then(result => {
+        if (!active || generation !== current) return
+        el.style.minHeight = ''
+        setValue(result)
+      })
     }, { root: el.closest('.live-stream'), rootMargin: '320px' })
     observer.observe(el)
     return () => { active = false; observer.disconnect() }
@@ -41,7 +54,7 @@ function LocalPreview({ request, alt }: Props): ReactElement {
   const label = alt || value?.name || ('path' in request ? request.path.split(/[\\/]/).pop() : 'Media')
   const Player = value?.mediaType.startsWith('video/') ? 'video' : 'audio'
   return (
-    <span ref={host} data-testid="local-media">
+    <span ref={host} data-testid="local-media" style={{ display: 'block' }}>
       {error || value === null ? (
         <span data-testid="local-media-unavailable" role="status">{label} · Preview unavailable. Check the file location, type and size.</span>
       ) : !value ? <span>{label || 'Media'}</span> : isClip(value) ? (

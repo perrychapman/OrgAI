@@ -10,7 +10,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, ty
 import type { CliCommandResult, CliCommandStatus, FocusRunTarget, KitApplyResult, KitExportResult, KitImportPreview, SkillLibraryFolderInput, SkillLibraryInfo } from '@shared/types'
 import { registerOutputsIpc } from './outputsIpc'
 import { previewTranscriptFile } from './transcriptPreview'
-import { outputScopeOf } from './runtime/runManager'
+import { resolveAllowedDirectories } from './runtime/runManager'
 import { HOST_IPC, HOST_METHODS, IPC, KIT_IPC, OUTPUTS_IPC, OVERHAUL_IPC, REPO_DESTINATION_MAX_CHARS, REPO_SOURCE_MAX_CHARS, TEAM_FILES_IPC } from '@shared/types'
 import type { FolderConfigTrustResult, TeamFilesActionResult, TeamFilesCommitResult } from '@shared/types'
 import type { ProjectCommitActivity } from '@shared/types'
@@ -295,10 +295,19 @@ export function registerIpc(services: IpcServices): void {
   }
 
   // ---- Desktop-only channels ----
-  handleReadOnly(IPC.runsPreviewMedia, (_e, input: unknown) => previewTranscriptFile(input, settings.dataDir, id => {
-    const project = projects.get(id)
-    return project ? outputScopeOf(project, settings.dataDir) : null
-  }, services.outputs))
+  handleReadOnly(IPC.runsPreviewMedia, (e, input: unknown) => {
+    requireAppWindow(e)
+    if (e.senderFrame !== e.sender.mainFrame) return null
+    return previewTranscriptFile(input, settings.dataDir, id => {
+      const project = projects.get(id)
+      return project ? {
+        projectId: project.id, projectPath: project.path,
+        allowedDirectories: project.allowedDirectories ?? [],
+        referenceDirectories: project.referenceDirectories ?? []
+      } : null
+    }, services.outputs, (root, projectPath) =>
+      resolveAllowedDirectories([root], { projectPath, dataDir: settings.dataDir }).dirs.length === 1)
+  })
   // Folder config trust: only the user in a window can trust a folder's own agent config (no socket handler exists).
   handleMutating(activity, IPC.projectsSetFolderConfigTrust, (_e, raw: unknown): FolderConfigTrustResult => {
     const input = folderConfigTrustArgs(raw)

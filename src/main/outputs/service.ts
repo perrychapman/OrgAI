@@ -1071,6 +1071,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     },
     preview,
     checkedPath,
+    indexedPath: (projectId, outputId) => entryOf(projectId, outputId).path,
     openablePath,
     forget(projectId: string, outputId: string): RunOutput[] {
       if (typeof outputId !== 'string' || !store.remove(projectId, outputId)) throw new Error(NOT_LISTED)

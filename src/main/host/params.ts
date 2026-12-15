@@ -136,6 +136,7 @@ export const CHANNEL_PARAMS: Readonly<Record<string, readonly ParamSpec[]>> = {
   [IPC.projectsSetFolderConfigTrust]: OBJECT,
   // Desktop only (projects/commitActivity.ts): no argument; the service reads the stored projects itself.
   [IPC.projectsCommitActivity]: NONE,
+  [IPC.runsPreviewMedia]: OBJECT,
 
   // ---- TEAM_FILES_IPC ---- (teamFilesArgs rebuilds each input: safe project id, 64-hex digest)
   [TEAM_FILES_IPC.teamFilesStatus]: OBJECT,

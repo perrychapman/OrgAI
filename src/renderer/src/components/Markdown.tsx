@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { isValidElement, memo } from 'react'
+import { createContext, isValidElement, memo, useContext } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { LocalMedia } from './LocalMedia'
@@ -7,6 +7,14 @@ import { localMediaPath } from '../lib/transcriptMedia'
 
 /** Only these schemes ever become links. Relative, javascript:, data:, file: and everything else render as plain text. */
 const SAFE_LINK = /^https?:/i
+const LinkedImage = createContext(false)
+
+function MarkdownImage({ projectId, src, alt }: { projectId?: string; src?: string; alt?: string }): ReactElement {
+  const linked = useContext(LinkedImage)
+  return projectId && src && !linked
+    ? <LocalMedia request={{ projectId, path: src }} alt={alt} />
+    : <span className="md-image-alt">{alt ? `[image: ${alt}]` : '[image]'}</span>
+}
 
 /** react-markdown's urlTransform: returns '' (no link) for anything outside the allowlist. */
 export function safeUrl(url: string): string {
@@ -62,15 +70,13 @@ function MarkdownView({ text, mediaProject }: { text: string; mediaProject?: str
           a: ({ href, children }) =>
             href ? (
               <a href={href} title={href} target="_blank" rel="noreferrer noopener">
-                {children}
+                <LinkedImage.Provider value={true}>{children}</LinkedImage.Provider>
                 {spoofHost(href, children) && <span className="md-link-host"> ({spoofHost(href, children)})</span>}
               </a>
             ) : (
               <span>{children}</span>
             ),
-          img: ({ alt, src }) => mediaProject && typeof src === 'string' && src
-            ? <LocalMedia request={{ projectId: mediaProject, path: src }} alt={alt} />
-            : <span className="md-image-alt">{alt ? `[image: ${alt}]` : '[image]'}</span>
+          img: ({ alt, src }) => <MarkdownImage projectId={mediaProject} src={typeof src === 'string' ? src : undefined} alt={alt} />
         }}
       >
         {text}

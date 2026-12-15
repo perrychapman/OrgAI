@@ -66,8 +66,8 @@ function failure(fn: () => unknown): HostRpcFailure {
 const existing = [...new Set([...Object.values(IPC), ...Object.values(MCP_SCOPE_IPC), ...Object.values(KIT_IPC), ...Object.values(TEAM_FILES_IPC), ...Object.values(OUTPUTS_IPC), ...Object.values(SCHEDULES_IPC), ...Object.values(UPDATES_IPC), ...Object.values(TODOS_IPC)])]
 
 describe('HOST_CHANNEL_REGISTRY coverage (Wave 1 gate)', () => {
-  it('has an entry for each of the 233 existing channels (6 TODOS_IPC included), the 6 HOST_IPC channels and the 5 HOST_METHODS, nothing else', () => {
-    expect(existing).toHaveLength(233)
+  it('has an entry for each of the 234 existing channels (6 TODOS_IPC included), the 6 HOST_IPC channels and the 5 HOST_METHODS, nothing else', () => {
+    expect(existing).toHaveLength(234)
     expect(Object.values(HOST_IPC)).toHaveLength(6)
     expect(Object.values(SECRETS_IPC)).toHaveLength(5)
     expect(Object.values(HOST_METHODS)).toHaveLength(5)
@@ -76,13 +76,13 @@ describe('HOST_CHANNEL_REGISTRY coverage (Wave 1 gate)', () => {
     for (const c of Object.values(SECRETS_IPC)) expect(channelEntry(c), c).toBeDefined()
     for (const c of Object.values(HOST_METHODS)) expect(channelEntry(c), c).toBeDefined()
     const expected = [...allChannels(), ...Object.values(HOST_METHODS)].sort()
-    expect(new Set(allChannels()).size).toBe(249)
+    expect(new Set(allChannels()).size).toBe(250)
     expect(Object.keys(HOST_CHANNEL_REGISTRY).sort()).toEqual(expected)
   })
 
-  it('splits the existing channels into 215 requests and 18 pushes (9 socket_subscribable, 9 desktop_only)', () => {
+  it('splits the existing channels into 216 requests and 18 pushes (9 socket_subscribable, 9 desktop_only)', () => {
     const entries = existing.map((c) => HOST_CHANNEL_REGISTRY[c])
-    expect(entries.filter((e) => e.direction === 'request')).toHaveLength(215)
+    expect(entries.filter((e) => e.direction === 'request')).toHaveLength(216)
     const push = entries.filter((e): e is PushChannelEntry => e.direction === 'push')
     expect(push).toHaveLength(18)
     expect(push.filter((e) => e.delivery === 'socket_subscribable')).toHaveLength(9)
@@ -151,7 +151,7 @@ describe('scope classification (cli-spec 3.3(3) table)', () => {
     expect(scopeOf('projects:cloneRepo')).toBe('desktop_only')
   })
 
-  it('exactly the 35 desktop_only request channels', () => {
+  it('exactly the desktop_only request channels', () => {
     expect(desktopOnlyChannels().sort()).toEqual(
       [
         'projects:pickDirectory',
@@ -263,7 +263,7 @@ describe('entry flags', () => {
 
   it('socketInvokableChannels leaves out desktop_only and transport channels', () => {
     const invokable = socketInvokableChannels()
-    expect(invokable).toHaveLength(requestEntries().length - 35 - 2)
+    expect(invokable).toHaveLength(requestEntries().length - 36 - 2)
     expect(invokable).toContain('runs:start')
     expect(invokable).toContain('host.status')
     expect(invokable).toContain('window:openRun')

@@ -152,6 +152,8 @@ export interface OutputsServiceApi {
    * outputs:open / reveal / saveAs. Throws a plain sentence otherwise.
    */
   checkedPath(scope: OutputScope, outputId: string): string
+  /** Index lookup only. Untrusted until the preview handler validates every component. */
+  indexedPath?(projectId: string, outputId: string): string
   /**
    * checkedPath plus the open allowlist (paths.ts OPENABLE_EXTENSIONS, judged on the real file's extension, not the
    * stored kind). For outputs:open only; reveal and saveAs use checkedPath. Optional so older fakes still compile;
