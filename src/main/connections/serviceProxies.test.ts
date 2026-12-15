@@ -480,7 +480,7 @@ describe('update of a proxy', () => {
     const codex = ctx.service.runConnection(undefined, { connection: id, adapter: 'codex', mismatched: [] })
     expect(codex.models).toEqual(['opus', 'gpt-5', 'gemini-flash'])
     expect(codex.tierModels).toEqual({ top: 'opus', everyday: 'gpt-5' })
-    expect(ctx.service.fastModel({ connection: id, adapter: 'codex' })).toBe('gpt-5')
+    expect(ctx.service.fastModel({ connection: id, adapter: 'codex' })).toBe('gemini-flash')
     expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'claude', mismatched: [] })).toMatchObject({
       models: models.map((model) => model.id), tierModels
     })
