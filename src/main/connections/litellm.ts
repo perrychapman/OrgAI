@@ -152,22 +152,10 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
 
-/** Inspect consumed catalog strings before trimming or truncation. Very short keys must match at token boundaries. */
+/** Inspect consumed catalog strings before trimming or truncation. */
 function catalogEcho(key: string): (value: unknown) => boolean {
   const hash = keyHash(key)
-  const token = (c: string | undefined): boolean => !!c && /[a-zA-Z0-9_]/.test(c)
-  return (value) => {
-    if (typeof value !== 'string') return false
-    if (value.toLowerCase().includes(hash)) return true
-    if (!key) return false
-    if (key.length > 3) return value.includes(key)
-    let at = value.indexOf(key)
-    while (at !== -1) {
-      if (!token(value[at - 1]) && !token(value[at + key.length])) return true
-      at = value.indexOf(key, at + 1)
-    }
-    return false
-  }
+  return (value) => typeof value === 'string' && (value.toLowerCase().includes(hash) || (!!key && value.includes(key)))
 }
 
 /** Model ids from a /v1/models body. Tolerates `{ data: [...] }`, a bare array, and string entries. */
@@ -279,10 +267,10 @@ export function parseProxyModelList(body: unknown, key?: string): { id: string; 
   for (const item of list) {
     if (out.size >= LITELLM_MAX_MODELS) break
     const entry = obj(item)
-    if (contains && [item, entry.id, entry.model_name, entry.owned_by].some(contains)) continue
+    if (contains && [item, entry.id, entry.model_name].some(contains)) continue
     const id = typeof item === 'string' ? item.trim() : str(entry.id) ?? str(entry.model_name)
     if (!id || id.length > LITELLM_MAX_ID_CHARS || out.has(id)) continue
-    const ownedBy = cleanOwnedBy(entry.owned_by)
+    const ownedBy = contains?.(entry.owned_by) ? undefined : cleanOwnedBy(entry.owned_by)
     out.set(id, { id, ...(ownedBy ? { ownedBy } : {}) })
   }
   return [...out.values()]

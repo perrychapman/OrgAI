@@ -30,17 +30,21 @@ const json = (body: unknown, status = 200): Response => new Response(JSON.string
 it('rejects raw credential echoes across catalog discovery paths', async () => {
   const key = 'abc'
   const hash = keyHash(key).toUpperCase()
-  const list = { data: [{ id: 'safe' }, { id: `bad-${key}` }, { id: 'owner', owned_by: hash }, { id: 'abacus' }] }
-  const info = { data: [{ model_name: 'safe', litellm_params: { model: `${'x'.repeat(210)}${hash}` } }] }
+  const list = { data: [{ id: 'safe' }, { id: `x${key}x` }, { id: 'owner', owned_by: hash }, { id: 'abacus', owned_by: `x${key}x` }] }
+  const info = { data: [
+    { model_name: 'safe', litellm_params: { model: `${'x'.repeat(210)}${hash}` } },
+    { model_name: 'abacus', litellm_params: { model: `x${key}x` } }
+  ] }
   const fake = async (url: string | URL | Request): Promise<Response> => json(String(url).includes('/model/info') ? info : list)
   for (const result of [
     await fetchLiteLLMModels('https://proxy.example.com', key, fake),
     await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', baseUrl: 'https://proxy.example.com' }),
     await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', listOnly: true })
   ]) {
-    expect(result.map((model) => model.id)).toEqual(['safe', 'abacus'])
+    expect(result.map((model) => model.id)).toEqual(['safe', 'owner', 'abacus'])
+    expect(JSON.stringify(result)).not.toContain(key)
     expect(JSON.stringify(result)).not.toContain(hash)
-    expect(result[0].upstream).toBeUndefined()
+    expect(result.every((model) => model.ownedBy === undefined && model.upstream === undefined)).toBe(true)
   }
 })
 

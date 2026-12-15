@@ -11,6 +11,7 @@ import { LITELLM_KEY, SecretStore, proxySecretKey } from '../store/secrets'
 import { SettingsStore } from '../store/settings'
 import { createSharedStoreSync, enableStoreSync } from '../store/shared/storeSync'
 import { ConnectionService, type ConnectionServiceDeps } from './service'
+import { keyHash } from './litellm'
 import { MOCK_BAD_KEY, MOCK_PROXY_HOST } from './proxy'
 
 const KEY_A = 'sk-alpha-secret-1'
@@ -479,6 +480,7 @@ describe('update of a proxy', () => {
     const codex = ctx.service.runConnection(undefined, { connection: id, adapter: 'codex', mismatched: [] })
     expect(codex.models).toEqual(['opus', 'gpt-5', 'gemini-flash'])
     expect(codex.tierModels).toEqual({ top: 'opus', everyday: 'gpt-5' })
+    expect(ctx.service.fastModel({ connection: id, adapter: 'codex' })).toBe('gpt-5')
     expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'claude', mismatched: [] })).toMatchObject({
       models: models.map((model) => model.id), tierModels
     })
@@ -624,6 +626,30 @@ describe('removeProxy', () => {
 })
 
 describe('models.json and old files', () => {
+  it('invalidates pre-filter proxy catalogs and rediscovers a safe catalog without dropping builtin rows', async () => {
+    const initial = setup()
+    const { connection } = await initial.service.createProxy({ name: 'Old proxy', anthropicBaseUrl: 'https://old.example.com', apiKey: KEY_A })
+    const hash = keyHash(KEY_A)
+    const file = join(initial.dataDir, 'models.json')
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      models: {
+        [connection.id]: [{ id: `echo-${KEY_A}`, label: KEY_A, ownedBy: hash, upstream: `vendor/${hash}`, connection: connection.id }],
+        anthropic: [{ id: 'saved-builtin', connection: 'anthropic', label: 'Saved builtin' }]
+      },
+      refreshedAt: { [connection.id]: 999 }
+    }))
+    const ctx = setup({ fetch: hostFetch({ 'old.example.com': ['gpt-5'] }) }, initial.dataDir)
+    expect(ctx.service.models({ connection: connection.id })).toEqual([])
+    expect(ctx.service.models({ connection: 'anthropic' })[0].id).toBe('saved-builtin')
+    expect((await ctx.service.list()).find((entry) => entry.connection.id === connection.id)?.modelsRefreshedAt).toBeUndefined()
+    await ctx.service.discoverStale()
+    expect(ctx.service.models({ connection: connection.id }).map((m) => m.id)).toEqual(['gpt-5'])
+    const persisted = readFileSync(file, 'utf8')
+    expect(JSON.parse(persisted).version).toBe(2)
+    expect(persisted).not.toContain(KEY_A)
+    expect(persisted).not.toContain(hash)
+  })
   it('tolerates entries of unknown ids and junk in an old models.json', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'orgai-proxies-'))
     dirs.push(dataDir)

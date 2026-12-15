@@ -1670,8 +1670,17 @@ export class RunManager {
     if (tier === 'fast') {
       model = this.options.fastModel?.(project, choice) ?? (choice.adapter === 'claude' ? 'haiku' : undefined)
     } else if (choice.adapter !== 'mock') {
-      const tiered = connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
-      const fromRole = project.roles.find((r) => r.tier === 'everyday' && r.model !== 'inherit')?.model
+      const codexProxy = choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)
+      const tiered = codexProxy ? connection?.tierModels?.everyday
+        : connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
+      const catalog = codexProxy ? this.options.catalog?.() ?? [] : []
+      const fromRole = project.roles.find((r) => {
+        if (r.tier !== 'everyday' || r.model === 'inherit') return false
+        if (!codexProxy) return true
+        if (!r.model.trim() || roleConnection(r, project) !== choice.connection) return false
+        const entry = catalog.find((m) => m.connection === choice.connection && m.id === r.model)
+        return entry ? entry.adapter === 'codex' : modelFamily(r.model) !== 'claude'
+      })?.model
       model = (typeof tiered === 'string' && tiered.trim()) || fromRole || undefined
     }
     return { adapter, choice, connection, model }

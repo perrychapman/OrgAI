@@ -3729,6 +3729,28 @@ describe('skills in runs', () => {
     expect(completes[1]!.kind).toBe('skills')
     await expect(m.completeForProject({ ...p, id: 'harness' }, { system: 's', prompt: 'p', kind: 'skills', tier: 'fast' })).rejects.toThrow(/harness/)
   })
+
+  it('keeps a Codex proxy completion on its own tier or a compatible role model', async () => {
+    const f = fakeAdapter()
+    const provider = { id: 'codex' as const, label: 'Proxy', auth: { kind: 'subscription' as const }, connection: 'litellm' as const }
+    const p = makeProject({ path: join(dir, 'repo'), provider })
+    p.roles[0] = { ...p.roles[0], model: 'gpt-5', tier: 'deep' }
+    p.roles[1] = { ...p.roles[1], model: 'claude-sonnet-4-5', tier: 'everyday' }
+    p.roles[2] = { ...p.roles[2], model: 'gpt-5-mini', tier: 'everyday' }
+    let tierModels = { everyday: 'gpt-5-nano' } as { everyday?: string }
+    const m = new RunManager({ codex: { ...f.adapter, id: 'codex' } }, sink(), new RunStore(join(dir, 'data')), fakeSetup(p).service, () => 100, {
+      appSettings: () => ({
+        connections: defaultConnections(provider.auth), setupModel: 'opus', mcpAssistModel: 'opus',
+        proxies: [proxyRecord('litellm', 'Proxy', { everyday: 'claude-sonnet-4-5' })]
+      }),
+      resolveConnection: () => ({ connection: 'litellm', adapter: 'codex', tierModels })
+    })
+    const input = { system: 's', prompt: 'p', kind: 'skills', tier: 'everyday' } as const
+    await expect(m.completeForProject(p, input)).resolves.toMatchObject({ model: 'gpt-5-nano' })
+    tierModels = {}
+    await expect(m.completeForProject(p, input)).resolves.toMatchObject({ model: 'gpt-5-mini' })
+    await expect(m.completeForProject({ ...p, roles: p.roles.slice(0, 2) }, input)).resolves.toEqual({ text: 'answer' })
+  })
 })
 
 describe('refreshRoleGrants (review M1)', () => {

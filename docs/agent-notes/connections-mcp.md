@@ -305,12 +305,16 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 - A CLI environment overlay key is bound to the proxy's startup route under the data-folder lock. A different route
   refuses the overlay for run launch, probes, discovery, and spend. The shared-session unit test moves the route and
   saves a new key in one session, then checks that the other session's overlay reaches no endpoint.
-- Proxy discovery discards catalog entries or enrichment whose consumed text echoes the raw key or SHA-256, before
-  trimming, truncating, or deriving catalog fields. Fake-fetch unit tests cover the list, list-only probes, LiteLLM
-  metadata, and ordinary IDs with characters that also occur in a short key. Live provider behavior is unverified.
+- Proxy discovery refuses model IDs containing the raw key or SHA-256 before trimming or deriving fields. It omits
+  credential-bearing owners and enrichment. A short key can coincide with a legitimate ID substring and prevent that ID
+  from being listed. Fake-fetch unit tests check embedded matches and unaffected IDs. The legacy `models.json` format
+  cannot establish that its proxy rows were filtered, so main skips them and clears their freshness stamps for discovery.
+  Built-in entries still load. The proxy service test seeds a legacy cache, lists before discovery, and checks the new file.
+  Live provider behavior is unverified.
 - Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified
   as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.
-  Fake discovery and the resulting run connection are covered in the proxy service tests.
+  Fast title selection uses the same filtered tiers. Everyday one-shot completions use that run mapping or a compatible
+  role model on the same proxy. Proxy service and recording-adapter unit tests verify the routing.
 - Proxy tier suggestions use provider recommendation followed by catalog order. Explicit mappings are kept
   under the existing rules. The catalog unit tests cover mixed-family ordering.
 - Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`.

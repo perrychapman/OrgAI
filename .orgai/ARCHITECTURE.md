@@ -256,7 +256,8 @@ SDK event mapping and hook mechanics only. Only the Adapter Engineer edits claud
   `connections:update` carries an ephemeral top-level `expectedRoute` with the same three fields for proxy address
   edits. The IPC dispatcher permits an omitted expectation for unchanged addresses. A stale whole-record tier edit
   fails before any key or settings change. Codex proxy runs receive their own catalog IDs and omit Claude tier mappings.
-  Discovery rejects catalog entries that echo the active key or its SHA-256 before sanitizing provider text.
+  Their one-shot helpers also use compatible tier and fallback models. Discovery checks provider text for raw key and
+  SHA-256 substrings before sanitizing it. Legacy proxy catalog caches are skipped and rediscovered. Built-in caches still load.
   Covered by shared-session, IPC, CLI, and fake-provider unit tests.
 
 - Proxy setup uses one generic connection with optional `litellmFeatures` reporting. Effective reporting is

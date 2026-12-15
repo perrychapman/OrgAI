@@ -145,6 +145,8 @@ function withBaseUrl(proxy: ProxyConnection, m: Pick<ProviderModel, 'family'>): 
 
 /** discover(): a ChatGPT connection with no signed-in account has nothing to discover (not an error). */
 const SIGNED_OUT = 'signed-out' as const
+/** Version 2 proxy rows have been checked for raw and hashed credentials before persistence. */
+const MODELS_FILE_VERSION = 2
 
 /** The provider label a project stores for a connection ('Claude', 'Codex (ChatGPT)' or the proxy's name). */
 function providerLabelFor(id: ConnectionId, v: Pick<AppSettings, 'proxies'>): string {
@@ -255,9 +257,15 @@ export class ConnectionService {
   private loadModels(first: boolean): void {
     try {
       if (!existsSync(this.modelsFile)) return
-      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as { models?: Record<string, unknown>; refreshedAt?: Record<string, unknown> }
+      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as { version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown> }
       // Only connections that exist now: entries of a removed proxy (or junk ids) in an old file are left behind.
       for (const id of this.allIds()) {
+        // Old proxy catalogs can contain credentials. Drop their freshness stamp too, so discovery runs again.
+        if (!isBuiltinConnectionId(id) && parsed.version !== MODELS_FILE_VERSION) {
+          delete this.discovered[id]
+          delete this.refreshedAt[id]
+          continue
+        }
         const at = parsed.refreshedAt?.[id]
         if (typeof at === 'number' && Number.isFinite(at) && at > 0) this.refreshedAt[id] = at
         const list = parsed.models?.[id]
@@ -297,7 +305,7 @@ export class ConnectionService {
   private persistModels(): void {
     mkdirSync(dirname(this.modelsFile), { recursive: true })
     const tmp = `${this.modelsFile}.tmp`
-    writeFileSync(tmp, JSON.stringify({ version: 1, models: this.discovered, refreshedAt: this.refreshedAt }, null, 2), 'utf8')
+    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt }, null, 2), 'utf8')
     renameSync(tmp, this.modelsFile)
   }
 
@@ -1321,21 +1329,29 @@ export class ConnectionService {
       const built = { ...this.buildRunConnection(project, choice), name: connectionName(id, this.deps.settings.get()) }
       if (choice.adapter === 'mock') return built
       const catalog = this.catalogFor(id)
-      const tierModels = { ...(this.record(id)?.tierModels ?? {}) }
       const codexProxy = choice.adapter === 'codex' && !isBuiltinConnectionId(id)
-      if (codexProxy) {
-        const adapters = new Map(catalog.map((m) => [m.id, m.adapter]))
-        for (const tier of MODEL_TIERS) {
-          const model = tierModels[tier]?.trim()
-          if (model && (adapters.get(model) ?? adapterForFamily(modelFamily(model))) !== 'codex') delete tierModels[tier]
-        }
-      }
       return {
         ...built,
-        tierModels,
+        tierModels: this.runTierModels(choice, this.record(id)?.tierModels, catalog),
         models: catalog.filter((m) => !codexProxy || m.adapter === 'codex').map((m) => m.id)
       }
     })
+  }
+
+  private runTierModels(
+    choice: Pick<AdapterChoice, 'adapter' | 'connection'>,
+    saved: ProviderConnection['tierModels'] | undefined,
+    catalog: readonly ProviderModel[]
+  ): ProviderConnection['tierModels'] {
+    const tiers = { ...saved }
+    if (choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)) {
+      const adapters = new Map(catalog.map((model) => [model.id, model.adapter]))
+      for (const tier of MODEL_TIERS) {
+        const model = tiers[tier]?.trim()
+        if (model && (adapters.get(model) ?? adapterForFamily(modelFamily(model))) !== 'codex') delete tiers[tier]
+      }
+    }
+    return tiers
   }
 
   /**
@@ -1442,10 +1458,13 @@ export class ConnectionService {
     if (choice.adapter === 'mock') return undefined
     const conn = this.record(choice.connection)
     if (!conn) return undefined
-    const fast = conn.tierModels.fast?.trim()
-    if (fast) return fast
     const catalog = this.catalogFor(choice.connection)
-    const hit = modelForTier('fast', { connection: choice.connection, tierModels: conn.tierModels, catalog })
+    const tierModels = this.runTierModels(choice, conn.tierModels, catalog)
+    const fast = tierModels.fast?.trim()
+    if (fast) return fast
+    const choices = choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)
+      ? catalog.filter((model) => model.adapter === 'codex') : catalog
+    const hit = modelForTier('fast', { connection: choice.connection, tierModels, catalog: choices })
     if (!hit) return undefined
     const family = catalog.find((m) => m.id === hit.model)?.family ?? modelFamily(hit.model)
     return adapterForFamily(family) === choice.adapter ? hit.model : undefined

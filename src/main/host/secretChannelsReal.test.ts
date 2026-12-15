@@ -10,13 +10,14 @@
  * - an OAuth commit prepares itself (writer);
  * - the store refuses resetVault while a sign-in or a token refresh is in flight (the dispatcher installed the hook).
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { privateTempDir } from '../testSupport/privateTempDir'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionInfo, DaemonInfo, HostScope, Project, ProxyConnection } from '../../shared/types'
 import { LITELLM_KEY, mcpLibrarySecretKey, mcpSecretKey, openSecretStore, type SecretStore } from '../store/secrets'
+import { SettingsStore } from '../store/settings'
 import { noCipher } from '../store/vaultTesting'
 import { VAULT_KEY_FILE_ENV, VAULT_MESSAGES } from '../store/vaultTypes'
 
@@ -50,6 +51,11 @@ beforeEach(async () => {
   dataDir = join(root, 'data')
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(join(root, 'project'), { recursive: true })
+  // Seed the migrated proxy and a pre-filter catalog before the host reads either store.
+  new SettingsStore(dataDir).setProxies([{ id: 'litellm', name: 'LiteLLM', kind: 'litellm', anthropicBaseUrl: 'http://localhost:4000/', enabled: true, hasApiKey: false, tierModels: {} }])
+  writeFileSync(join(dataDir, 'models.json'), JSON.stringify({ version: 1, models: {
+    litellm: [{ id: 'raw-fake-old-key', label: 'Old proxy model', connection: 'litellm' }]
+  } }))
   secrets = await openSecretStore({
     product: 'desktop',
     dataDir,
@@ -74,8 +80,6 @@ beforeEach(async () => {
     processEnv: {},
     homeDir: join(root, 'home')
   })
-  // The one proxy the connection channels store a key for (a migrated 'litellm' proxy keeps the key name LITELLM_KEY).
-  host.settings.setProxies([{ id: 'litellm', name: 'LiteLLM', kind: 'litellm', anthropicBaseUrl: 'http://localhost:4000/', enabled: true, hasApiKey: false, tierModels: {} }])
   project = await rpc<Project>('projects:create', { name: 'Real', path: join(root, 'project'), brief: '', mock: true })
   const server = { id: 'mcp-a', name: 'srv-a', transport: 'stdio', command: 'npx', args: ['-y', 'srv-a@1.0.0'], secretEnv: ['A_TOKEN'], enabled: true, source: 'user', addedAt: '' }
   await rpc('mcp:upsert', { projectId: project.id, spec: server })
@@ -90,6 +94,10 @@ afterEach(async () => {
 })
 
 describe('invokeRpc and the storesSecret predicates over the real SecretStore', () => {
+  it('models:list withholds a legacy proxy catalog before the first discovery', async () => {
+    await expect(rpc('models:list', { connection: 'litellm' })).resolves.toEqual([])
+  })
+
   it('nothing stored so far: no vault, no key file', () => {
     expect(secrets.state()).toBe('absent')
     expect(vaultExists()).toBe(false)
