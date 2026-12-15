@@ -79,7 +79,6 @@ import type {
   ProjectCreateInput,
   ProjectPathCheck,
   ProjectRemoveResult,
-  ProviderConnection,
   ProviderModel,
   QuickRunPromoteResult,
   RemapModelsInput,
@@ -206,6 +205,7 @@ import {
   evolveRollbackArgs,
   evolveAfterRunArgs,
   connectionSecretArgs,
+  connectionUpdateArgs,
   proxyCreateArgs,
   proxyIdArg,
   connectorArgs,
@@ -1375,11 +1375,8 @@ function registerConnectionIpc(handle: Register, projects: ProjectStore, connect
     return connections.setDefault(raw as ConnectionId | null)
   })
   handle(IPC.connectionsList, (): Promise<ConnectionInfo[]> => connections.list())
-  handle(IPC.connectionsUpdate, (_e, connection: ProviderConnection): Promise<ConnectionInfo> => {
-    if (!connection || typeof connection !== 'object') throw new Error('Unknown connection')
-    connectionIdArg(connection.id)
-    return connections.update(connection)
-  })
+  handle(IPC.connectionsUpdate, (_e, connection: unknown): Promise<ConnectionInfo> =>
+    connections.update(connectionUpdateArgs(connection), { requireExpectedRoute: true }))
   handle(IPC.connectionsSetSecret, (_e, input: unknown): Promise<ConnectionInfo> => connections.setSecret(connectionSecretArgs(input)))
   handle(IPC.connectionsCreateProxy, (_e, input: unknown): Promise<ConnectionInfo> => connections.createProxy(proxyCreateArgs(input)))
   handle(IPC.connectionsRemoveProxy, (_e, id: unknown): Promise<ProxyRemoveResult> => connections.removeProxy(proxyIdArg(id)))

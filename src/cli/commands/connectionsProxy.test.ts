@@ -108,10 +108,23 @@ describe('connections proxy edit / remove', () => {
     expect(await run(['proxy', 'edit', PROXY2, '--name', 'Renamed', '--anthropic-url', 'https://other.example.com/', '--openai-url', 'none', '--models-url', 'https://other.example.com/m'])).toBe(0)
     const sent = (client.callsOf('connections:update')[0] as [ProxyConnection])[0]
     expect(sent).toMatchObject({ id: PROXY2, name: 'Renamed', anthropicBaseUrl: 'https://other.example.com', modelsUrl: 'https://other.example.com/m' })
+    expect(sent).toMatchObject({ expectedRoute: { anthropicBaseUrl: record.anthropicBaseUrl, openaiBaseUrl: record.openaiBaseUrl, modelsUrl: undefined } })
     expect(Object.hasOwn(sent, 'openaiBaseUrl')).toBe(false)
     expect(await run(['proxy', 'edit', PROXY2])).toBe(EXIT.usage)
     expect(await run(['proxy', 'edit', 'openai', '--name', 'x'])).toBe(EXIT.usage)
     expect(await run(['proxy', 'edit', PROXY2, '--enable', '--disable'])).toBe(EXIT.usage)
+  })
+
+  it('keeps unrelated updates unchanged and surfaces a stale route refusal', async () => {
+    const { client, f, run } = setup({ 'connections:list': () => [infoOf(record)], 'connections:update': (p) => {
+      const input = (p as [ProxyConnection & { expectedRoute?: unknown }])[0]
+      if (input.expectedRoute) return Promise.reject(rpcError({ code: 'bad_request', message: 'Route changed; reload and try again.' }))
+      return infoOf(input)
+    }, 'settings:get': () => ({}) })
+    expect(await run(['proxy', 'edit', PROXY2, '--name', 'Renamed'])).toBe(0)
+    expect((client.callsOf('connections:update')[0] as [unknown])[0]).not.toHaveProperty('expectedRoute')
+    expect(await run(['update', PROXY2, '--base-url', 'https://other.example.com'])).toBe(EXIT.failure)
+    expect(f.err()).toContain('Route changed')
   })
 
   it('remove asks for --yes, then calls connections:removeProxy', async () => {

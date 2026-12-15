@@ -10,13 +10,14 @@
  * - an OAuth commit prepares itself (writer);
  * - the store refuses resetVault while a sign-in or a token refresh is in flight (the dispatcher installed the hook).
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { privateTempDir } from '../testSupport/privateTempDir'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DaemonInfo, HostScope, Project } from '../../shared/types'
+import type { ConnectionInfo, DaemonInfo, HostScope, Project, ProxyConnection } from '../../shared/types'
 import { LITELLM_KEY, mcpLibrarySecretKey, mcpSecretKey, openSecretStore, type SecretStore } from '../store/secrets'
+import { SettingsStore } from '../store/settings'
 import { noCipher } from '../store/vaultTesting'
 import { VAULT_KEY_FILE_ENV, VAULT_MESSAGES } from '../store/vaultTypes'
 
@@ -50,6 +51,17 @@ beforeEach(async () => {
   dataDir = join(root, 'data')
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(join(root, 'project'), { recursive: true })
+  // Seed the migrated proxy and a pre-filter catalog before the host reads either store.
+  new SettingsStore(dataDir).setProxies([{ id: 'litellm', name: 'LiteLLM', kind: 'litellm', anthropicBaseUrl: 'http://localhost:4000/', enabled: true, hasApiKey: false, tierModels: {} }])
+  writeFileSync(join(dataDir, 'models.json'), JSON.stringify({ version: 1, models: {
+    litellm: [{ id: 'raw-fake-old-key', label: 'Old proxy model', connection: 'litellm' }]
+  } }))
+  await bootRealHost()
+  project = await rpc<Project>('projects:create', { name: 'Real', path: join(root, 'project'), brief: '', mock: true })
+  await seedMcp()
+})
+
+async function bootRealHost(): Promise<void> {
   secrets = await openSecretStore({
     product: 'desktop',
     dataDir,
@@ -74,13 +86,13 @@ beforeEach(async () => {
     processEnv: {},
     homeDir: join(root, 'home')
   })
-  // The one proxy the connection channels store a key for (a migrated 'litellm' proxy keeps the key name LITELLM_KEY).
-  host.settings.setProxies([{ id: 'litellm', name: 'LiteLLM', kind: 'litellm', anthropicBaseUrl: 'http://localhost:4000/', enabled: true, hasApiKey: false, tierModels: {} }])
-  project = await rpc<Project>('projects:create', { name: 'Real', path: join(root, 'project'), brief: '', mock: true })
+}
+
+async function seedMcp(): Promise<void> {
   const server = { id: 'mcp-a', name: 'srv-a', transport: 'stdio', command: 'npx', args: ['-y', 'srv-a@1.0.0'], secretEnv: ['A_TOKEN'], enabled: true, source: 'user', addedAt: '' }
   await rpc('mcp:upsert', { projectId: project.id, spec: server })
   await rpc('mcpLibrary:upsert', { id: 'mcpl_one', name: 'lib-one', transport: 'stdio', command: 'npx', args: ['-y', 'lib-one@1.0.0'], secretEnv: ['LIB_ONE'], source: 'user', addedAt: '' })
-})
+}
 
 afterEach(async () => {
   await host?.runs.stopAll({ reason: 'quit' }).catch(() => {})
@@ -90,6 +102,43 @@ afterEach(async () => {
 })
 
 describe('invokeRpc and the storesSecret predicates over the real SecretStore', () => {
+  it('models:list withholds a legacy proxy catalog before the first discovery', async () => {
+    await expect(rpc('models:list', { connection: 'litellm' })).resolves.toEqual([])
+  })
+
+  it.each(['startup', 'key restore'])('projects and settings IPC hide confirmed legacy credential IDs after %s', async (when) => {
+    const key = 'fake-old-key'
+    const model = `raw-${key}`
+    const proxy = host.settings.get().proxies[0]
+    if (when === 'startup') await rpc('connections:setSecret', { id: proxy.id, apiKey: key, expectedRoute: proxy })
+    host.settings.setProxies((rows) => rows.map((row) => ({ ...row, tierModels: { deep: model, everyday: 'gpt-5' } })))
+    await rpc('projects:save', { ...project, provider: { ...project.provider, connection: proxy.id }, roles: project.roles.map((role, index) => ({
+      ...role, model: index === 0 ? model : 'gpt-5'
+    })) })
+    const paths = ['projects.json', 'settings.json'].map((name) => join(dataDir, name))
+    const before = paths.map((path) => readFileSync(path, 'utf8'))
+    expect(before.every((text) => text.includes(model))).toBe(true)
+    host.dispose()
+    await bootRealHost()
+    expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(before)
+    if (when === 'key restore') {
+      const info = await rpc<ConnectionInfo>('connections:setSecret', { id: proxy.id, apiKey: key, expectedRoute: proxy })
+      expect(info.connection.tierModels).toEqual({ everyday: 'gpt-5' })
+    }
+
+    const settings = await rpc<{ proxies: ProxyConnection[] }>('settings:get')
+    expect(settings.proxies[0].tierModels).toEqual({ everyday: 'gpt-5' })
+    const connections = await rpc<ConnectionInfo[]>('connections:list')
+    expect(connections.find((row) => row.connection.id === proxy.id)?.connection.tierModels).toEqual({ everyday: 'gpt-5' })
+    const fetched = await rpc<Project>('projects:get', project.id)
+    expect(fetched.roles[0].model).toBe('inherit')
+    expect(fetched.roles[1].model).toBe('gpt-5')
+    expect(JSON.stringify(await rpc('projects:list'))).not.toContain(model)
+    expect(readFileSync(paths[0], 'utf8')).toBe(before[0])
+    expect(JSON.parse(readFileSync(paths[1], 'utf8')).settings.proxies[0].tierModels)
+      .toEqual(JSON.parse(before[1]).settings.proxies[0].tierModels)
+  })
+
   it('nothing stored so far: no vault, no key file', () => {
     expect(secrets.state()).toBe('absent')
     expect(vaultExists()).toBe(false)
@@ -102,6 +151,28 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
     expect(vaultExists()).toBe(true)
     expect(existsSync(keyFile)).toBe(true)
     expect(secrets.get(LITELLM_KEY)).toBe('sk-real')
+  })
+
+  it('guards a whole-record proxy route edit at IPC and keeps the newer key on stale tier or address edits', async () => {
+    const old = host.settings.get().proxies[0]
+    await rpc('connections:setSecret', { id: old.id, apiKey: 'sk-old', expectedRoute: old })
+    const proposed = { ...old, anthropicBaseUrl: 'https://new-proxy.example.com' }
+    await expect(rpc('connections:update', proposed)).rejects.toThrow('Reload the connection')
+    await expect(rpc('connections:update', { ...proposed, expectedRoute: { ...old, modelsUrl: null } }))
+      .rejects.toThrow('Reload the proxy settings')
+    expect(secrets.get(LITELLM_KEY)).toBe('sk-old')
+    const { connection } = await rpc<ConnectionInfo>('connections:update', { ...proposed, expectedRoute: { ...old, modelsUrl: '' } })
+    const updated = connection as ProxyConnection
+    expect(updated.anthropicBaseUrl).toBe(proposed.anthropicBaseUrl)
+    expect(updated).not.toHaveProperty('expectedRoute')
+    expect(host.settings.get().proxies[0]).not.toHaveProperty('expectedRoute')
+    expect(secrets.get(LITELLM_KEY)).toBeUndefined()
+    await rpc('connections:setSecret', { id: old.id, apiKey: 'sk-new', expectedRoute: updated })
+    await rpc('connections:update', { ...updated, tierModels: { everyday: 'new-model' } })
+    await expect(rpc('connections:update', { ...old, tierModels: { deep: 'stale-model' } })).rejects.toThrow('Reload the connection')
+    await expect(rpc('connections:update', { ...updated, expectedRoute: old })).rejects.toThrow('Reload the connection')
+    expect(host.settings.get().proxies[0]).toMatchObject({ anthropicBaseUrl: proposed.anthropicBaseUrl, tierModels: { everyday: 'new-model' } })
+    expect(secrets.get(LITELLM_KEY)).toBe('sk-new')
   })
 
   it('a clear or a blank value on a host with no vault never creates one', async () => {

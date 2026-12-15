@@ -22,8 +22,10 @@ import type {
   Effort,
   PermissionMode,
   ConnectionSecretInput,
+  ConnectionUpdateInput,
   ProxyCreateInput,
   ProxyKind,
+  ProxyRoute,
   ConnectorAddInput,
   ConnectorPresetRemoveInput,
   ConnectorTokenInput,
@@ -638,19 +640,30 @@ export function connectionSecretArgs(raw: unknown): ConnectionSecretInput {
   if (typeof i.apiKey !== 'string') throw new Error('The API key must be text.')
   const apiKey = checkedKey(i.apiKey)
   if (!apiKey.trim()) return { id: i.id, apiKey }
-  const route = i.expectedRoute
-  const invalidRoute = 'Reload the proxy settings and confirm the addresses before saving the API key.'
+  return { id: i.id, apiKey, expectedRoute: proxyRouteArg(i.expectedRoute, 'Reload the proxy settings and confirm the addresses before saving the API key.') }
+}
+
+function proxyRouteArg(route: unknown, invalidRoute: string): ProxyRoute {
   if (!route || typeof route !== 'object' || Array.isArray(route)) throw new Error(invalidRoute)
   const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = route as Record<string, unknown>
   const validUrlField = (v: unknown): v is string => typeof v === 'string' && v.length <= PROXY_RAW_URL_MAX
   if (!validUrlField(anthropicBaseUrl) ||
       (openaiBaseUrl !== undefined && !validUrlField(openaiBaseUrl)) ||
       (modelsUrl !== undefined && !validUrlField(modelsUrl))) throw new Error(invalidRoute)
-  return { id: i.id, apiKey, expectedRoute: {
+  return {
     anthropicBaseUrl,
     ...(openaiBaseUrl !== undefined ? { openaiBaseUrl } : {}),
     ...(modelsUrl !== undefined ? { modelsUrl } : {})
-  } }
+  }
+}
+
+/** connections:update accepts a whole record and, for proxies, an optional saved-route precondition. */
+export function connectionUpdateArgs(raw: unknown): ConnectionUpdateInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Unknown connection')
+  const { expectedRoute, ...record } = raw as ConnectionUpdateInput
+  const id = connectionIdArg(record.id)
+  if (!isProxyConnectionId(id) || expectedRoute === undefined) return record
+  return { ...record, expectedRoute: proxyRouteArg(expectedRoute, 'Reload the proxy settings and confirm the addresses before saving changes.') }
 }
 
 /** Longest name / URL string accepted raw over IPC for connections:createProxy; main validates the real rules. */

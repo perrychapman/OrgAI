@@ -220,10 +220,23 @@ try {
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
   // --- Turn the pinned proxy off: the refusal shows before Start, Start stays enabled
-  await page.evaluate(async (id) => {
-    const c = (await window.orgai.connections.list()).find((x) => x.connection.id === id)
-    await window.orgai.connections.update({ ...c.connection, enabled: false })
+  const staleTierRefusal = await page.evaluate(async (id) => {
+    const { connection } = (await window.orgai.connections.list()).find((x) => x.connection.id === id)
+    const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = connection
+    await window.orgai.connections.update({
+      ...connection,
+      enabled: false,
+      modelsUrl: new URL('/stale-tier-check/models', anthropicBaseUrl).href,
+      expectedRoute: { anthropicBaseUrl, openaiBaseUrl, modelsUrl }
+    })
+    try {
+      await window.orgai.connections.update({ ...connection, tierModels: { ...connection.tierModels, fast: 'stale-model' } })
+      return ''
+    } catch (error) {
+      return error.message
+    }
   }, proxyId)
+  check(/Reload the connection/.test(staleTierRefusal), 'a stale tier update cannot restore the prior route or re-enable the proxy')
   await sleep(1200)
 
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {

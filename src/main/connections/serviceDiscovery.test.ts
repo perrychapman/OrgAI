@@ -112,7 +112,7 @@ describe('anthropic discovery', () => {
     const ctx = setup({ anthropicModels: async () => MODEL_LIST })
     await ctx.service.refresh({ connection: 'anthropic' })
     const file = JSON.parse(readFileSync(join(ctx.dataDir, 'models.json'), 'utf8'))
-    expect(file).toMatchObject({ version: 1, refreshedAt: { anthropic: 1000 } })
+    expect(file).toMatchObject({ version: 2, refreshedAt: { anthropic: 1000 } })
     const again = setup({}, ctx.dataDir)
     expect((await again.service.list())[0].modelsRefreshedAt).toBe(1000)
   })

@@ -338,7 +338,9 @@ describe('connections update', () => {
     const withUrl = infos({ litellm: { connection: { ...lite, anthropicBaseUrl: 'http://old.example.com:4000' } as ProviderConnection } })
     const { f, client } = setup({ 'connections:list': () => withUrl, 'connections:update': (p) => ({ ...withUrl[2], connection: (p as [ProviderConnection])[0] }), 'settings:get': () => ({}) })
     expect(await run(f, ['update', 'litellm', '--base-url', 'none', '--disable'])).toBe(0)
-    expect(client.callsOf('connections:update')).toEqual([[{ ...lite, anthropicBaseUrl: '', enabled: false }]])
+    expect(client.callsOf('connections:update')).toEqual([[{
+      ...lite, anthropicBaseUrl: '', enabled: false, expectedRoute: { anthropicBaseUrl: 'http://old.example.com:4000' }
+    }]])
     expect(await run(f, ['update', 'openai', '--enable'])).toBe(0)
     expect((client.callsOf('connections:update')[1] as [ProviderConnection])[0]).toMatchObject({ id: 'openai', enabled: true })
   })

@@ -297,9 +297,32 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   the first connection record it reads. Environment keys are removed before host startup, and piped keys are
   read after that first record. Clearing a key needs no route. Proxy service, IPC, and CLI unit tests cover
   refused stale writes, failed revocation, shared lock contention, and stale probe results.
-- Codex proxy runs receive catalog IDs served by Codex. An explicitly OpenAI-owned exact bare legacy alias is classified
+- Proxy address edits through `connections:update` submit the saved addresses as a top-level `expectedRoute`.
+  The dispatcher allows omission when the submitted addresses equal the stored addresses. Main compares the expectation
+  under the data-folder lock before changing settings or clearing a key, and keeps it out of saved and returned records.
+  A stale tier submission from the CLI, TUI or desktop is refused when it would restore an old route. The real dispatcher
+  test checks the stale refusal, the saved route, and the newer vault key. CLI unit tests check address flags and refusal text.
+- A CLI environment overlay key is bound to the proxy's startup route under the data-folder lock. A different route
+  refuses the overlay for run launch, probes, discovery, and spend. The shared-session unit test moves the route and
+  saves a new key in one session, then checks that the other session's overlay reaches no endpoint.
+- Proxy discovery refuses model IDs containing the raw key or SHA-256 before trimming or deriving fields. It omits
+  credential-bearing owners and enrichment. A short key can coincide with a legitimate ID substring and prevent that ID
+  from being listed. Fake-fetch unit tests check embedded matches and unaffected IDs. The legacy `models.json` format
+  cannot establish that its proxy rows were filtered, so main skips them and clears their freshness stamps for discovery.
+  Built-in entries still load. The proxy service test seeds a legacy cache, lists before discovery, and checks the new file.
+  Main identifies old model IDs that match a credential currently readable for the proxy and withholds references from
+  settings, connection and project reads. Affected roles use `inherit` in the read view. Startup leaves the saved chart
+  and settings intact. The next catalog write records separate digests of quarantined IDs so later sessions can keep
+  withholding them after the original cache is gone. The cache also keeps fingerprints for unresolved legacy IDs and
+  checks those references against the current route-bound key at read time, including immediately after key restoration.
+  A historic key that remains unavailable cannot establish which saved references were echoes. IPC restart and restored-key
+  tests cover credential quarantine and verify that the saved tier and role mappings are not rewritten.
+  Discovery also omits numeric context or prices that exactly match the key before or after numeric conversion.
+  Live provider behavior is unverified.
+- Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified
   as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.
-  Fake discovery and the resulting run connection are covered in the proxy service tests.
+  Fast title selection uses the same filtered tiers. Everyday one-shot completions use that run mapping or a compatible
+  role model on the same proxy. Proxy service and recording-adapter unit tests verify the routing.
 - Proxy tier suggestions use provider recommendation followed by catalog order. Explicit mappings are kept
   under the existing rules. The catalog unit tests cover mixed-family ordering.
 - Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`.
