@@ -29,7 +29,7 @@ it('does not confuse case-sensitive sibling directories or common prefixes', asy
   expect(exactChild(root, join(root, 'photo.png'))).toBe(true)
 })
 
-it('allows matching local raster and playback bytes only', { timeout: 90000 }, async () => {
+it('allows matching local raster and playback bytes only', { timeout: 250000 }, async () => {
   expect((await read('photo.png'))?.data).toBe(png.toString('base64'))
   expect((await read(join(root, 'photo.png')))?.mediaType).toBe('image/png')
   writeFileSync(join(root, 'sound.wav'), 'RIFF1234WAVEfmt ')
@@ -92,7 +92,7 @@ it('rejects a linked project before checking grants for an indexed file elsewher
   expect(grantChecked).toBe(false)
   expect(result).toBeNull()
 })
-it('only extends the project scope for an indexed output resolved by main', { timeout: 25000 }, async () => {
+it('only extends the project scope for an indexed output resolved by main', { timeout: 65000 }, async () => {
   const scope = { projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }
   const outputs = { indexedPath: () => join(allowed, 'photo.png') }
   const input = { projectId: 'p', outputId: 'o' }

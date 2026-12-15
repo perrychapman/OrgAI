@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { neutralCwd, windowsPowerShellPath, windowsSystemRoot } from './host/systemBinaries'
+import { neutralCwd, system32Path, windowsPowerShellPath, windowsSystemRoot } from './host/systemBinaries'
 import { basename, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { isVirtualProjectId, type ImageAttachment, type PlaybackAttachment } from '../shared/types'
 import { MAX_IMAGE_BYTES } from '../shared/defaults'
@@ -76,9 +76,17 @@ if ($n -eq 0 -or $n -ge 4096) { exit 1 }
 
 function windowsHandleMatches(fd: number, expected: string): Promise<boolean> {
   return new Promise(resolveMatch => {
+    // Resolve Add-Type from the system installation, without scanning user
+    // module folders or inheriting the project's PATH. Cold starts under
+    // Windows CI load can exceed 20 seconds. Timeout still refuses the read.
+    const system = windowsSystemRoot()
     const child = spawn(windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', handleQuery], {
-      stdio: [fd, 'pipe', 'ignore'], windowsHide: true, cwd: neutralCwd(), timeout: 20000,
-      env: { SystemRoot: windowsSystemRoot(), TEMP: neutralCwd(), TMP: neutralCwd() }
+      stdio: [fd, 'pipe', 'ignore'], windowsHide: true, cwd: neutralCwd(), timeout: 60000,
+      env: {
+        SystemRoot: system, WINDIR: system, TEMP: neutralCwd(), TMP: neutralCwd(),
+        PATH: system32Path('.') + ';' + system,
+        PSModulePath: system32Path('WindowsPowerShell/v1.0/Modules')
+      }
     })
     let output = ''
     child.stdout?.on('data', chunk => {

@@ -93,6 +93,7 @@ const DATA_MKDIR = 'data folder creation: idempotent recursive mkdir'
 const COMPILE_CACHE =
   "compile cache: <data>/run/compile-cache/<version> (mode 0700, inside the folder agent tools are kept out of); V8 writes its own entries there with unique names; the folder's creation is idempotent and only another version's folder unused for 14 days is removed (a session that still used it would only lose cached code)"
 export const WRITE_SITES: Record<string, string> = {
+  'src/main/transcriptPreview.ts:previewTranscriptFile:openSync': 'read only: contextPackOpenFlags uses O_RDONLY, identity and handle checked before read',
   'src/cli/commands/exec.ts:writeLastMessage:openSync': EXEC_OUTPUT_FILE,
   'src/cli/commands/exec.ts:writeLastMessage:renameSync': EXEC_OUTPUT_FILE,
   'src/cli/commands/exec.ts:writeLastMessage:rmSync': EXEC_OUTPUT_FILE,
