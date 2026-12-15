@@ -11,6 +11,7 @@ import {
   buildLiteLLMModels,
   fetchLiteLLMKeyInfo,
   fetchLiteLLMModels,
+  fetchProxyModels,
   fetchLiteLLMSpend,
   keyHash,
   normalizeBaseUrl,
@@ -25,6 +26,23 @@ import {
 
 const fx = (name: string): unknown => JSON.parse(readFileSync(join(__dirname, 'fixtures', name), 'utf8'))
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+it('rejects raw credential echoes across catalog discovery paths', async () => {
+  const key = 'abc'
+  const hash = keyHash(key).toUpperCase()
+  const list = { data: [{ id: 'safe' }, { id: `bad-${key}` }, { id: 'owner', owned_by: hash }, { id: 'abacus' }] }
+  const info = { data: [{ model_name: 'safe', litellm_params: { model: `${'x'.repeat(210)}${hash}` } }] }
+  const fake = async (url: string | URL | Request): Promise<Response> => json(String(url).includes('/model/info') ? info : list)
+  for (const result of [
+    await fetchLiteLLMModels('https://proxy.example.com', key, fake),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', baseUrl: 'https://proxy.example.com' }),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', listOnly: true })
+  ]) {
+    expect(result.map((model) => model.id)).toEqual(['safe', 'abacus'])
+    expect(JSON.stringify(result)).not.toContain(hash)
+    expect(result[0].upstream).toBeUndefined()
+  }
+})
 
 describe('normalizeBaseUrl', () => {
   it('accepts https and localhost http, strips trailing slashes', () => {
