@@ -695,6 +695,24 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   async function preview(scope: OutputScope, outputId: string, version?: number): Promise<OutputPreview> {
     checkScope(scope)
     const e = entryOf(scope.projectId, outputId)
+    if (e.kind === 'pdf') {
+      return queuedHeavy(async () => {
+        const { previewPdfFile } = await import('./pdfPreview')
+        try {
+          if (version === undefined || version === (e.version ?? 1)) {
+            const current = currentChecked(scope, e)
+            return previewPdfFile(current.path, current)
+          }
+          const path = versionFile(scope, e, version)
+          const digest = e.versions.find((v) => v.n === version)?.digest
+          if (!digest) return { kind: 'none', reason: NO_VERSION }
+          const { dev, ino } = lstatSync(path)
+          return previewPdfFile(path, { dev, ino, digest })
+        } catch (err) {
+          return { kind: 'none', reason: (err as Error).message }
+        }
+      }, { kind: 'none', reason: PREVIEW_BUSY })
+    }
     let path: string
     try {
       path = versionFile(scope, e, version)
@@ -1074,7 +1092,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     noteAdd(projectId, input: Omit<OutputNoteAddInput, 'projectId'>) {
       const e = entryOf(projectId, input.outputId)
       if (!versionExists(e, input.version)) throw new Error(NO_VERSION)
-      if (e.kind === 'pdf' || e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
+      if (e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
       const { note, all } = addNote(dataDir, projectId, e.id, input, now(), e.kind)
       syncOpenCount(projectId, e.id, all)
       return note

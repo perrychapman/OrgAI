@@ -15,6 +15,7 @@ import {
   OUTPUT_PREVIEW_TEXT_MAX_BYTES
 } from '@shared/types'
 import { htmlToBlocks } from './htmlBlocks'
+import { previewPdfFile } from './pdfPreview'
 import { previewPptxFile } from './pptxPreview'
 import { svgProblem } from './writers'
 import { zipInfo, zipMaxSize, zipProblem, zipSumSizes, zipVerifyEntries } from './zipGuard'
@@ -345,6 +346,8 @@ export async function previewFile(path: string, kind: OutputKind): Promise<Outpu
     const st = lstatSync(path)
     if (st.isSymbolicLink() || !st.isFile()) return none('That file is not a regular file, so OrgAI does not preview it.')
     switch (kind) {
+      case 'pdf':
+        return previewPdfFile(path, st)
       case 'docx':
         return await previewDocx(path)
       case 'xlsx':

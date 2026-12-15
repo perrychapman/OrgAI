@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { OUTPUT_REVISE_TEXT_MAX } from '../../shared/types'
-import type { OutputNote, OutputReviseInput, Project, RunOutput, RunSummary } from '../../shared/types'
+import type { OutputNote, OutputNoteAnchor, OutputReviseInput, Project, RunOutput, RunSummary } from '../../shared/types'
 import { project as makeProject, runSummary } from '../runtime/testHelpers'
 import type { OutputsServiceApi } from './api'
 import { composeReviseMessage, describeAnchor, indentLines, reviseOptions, reviseOutput, splitLines, type ReviseRunsApi } from './revise'
@@ -382,10 +382,19 @@ describe('reviseOutput validation', () => {
   const live = { all: [run('run_a')], live: { run_a: { status: 'running' as const } } }
   const go = (over: Partial<OutputReviseInput>, fo = fakeOutputs(), runs = fakeRuns(live)) => reviseOutput({ outputs: fo.service, runs, project: proj }, input(over)).then((r) => ({ r, runs, fo }))
 
-  it('an unknown output throws; image, pdf and other kinds are refused with the reason', async () => {
+  it('revises a PDF with its versioned page mark and rejects a missing page', async () => {
+    const fo = fakeOutputs({ output: entry({ kind: 'pdf' }) })
+    const anchor = { type: 'ink', tool: 'pen', page: 2, strokes: [[[0.1, 0.2]]] } satisfies OutputNoteAnchor
+    const { r, runs } = await go({ scope: 'selection', anchor }, fo)
+    expect(r).toMatchObject({ mode: 'sent' })
+    expect(JSON.stringify(runs.send.mock.calls)).toContain('page 2, 1 pen stroke')
+    expect((await go({ scope: 'selection', anchor: { ...anchor, page: undefined } }, fo)).r).toHaveProperty('refused')
+  })
+
+  it('an unknown output throws; image and other kinds are refused with the reason', async () => {
     const fo = fakeOutputs({ output: undefined })
     await expect(go({}, fo)).rejects.toThrow('Output not found')
-    for (const kind of ['image', 'pdf', 'other'] as const) {
+    for (const kind of ['image', 'other'] as const) {
       const { r, runs } = await go({}, fakeOutputs({ output: entry({ kind }) }))
       expect(r).toEqual({ refused: 'OrgAI cannot read this kind of file as text, so the team cannot revise it from here.' })
       expect(runs.send).not.toHaveBeenCalled()
@@ -434,7 +443,7 @@ describe('reviseOutput validation', () => {
 
   it('an ink selection is refused on a docx and sent on a deck', async () => {
     const ink = { type: 'ink' as const, tool: 'pen' as const, strokes: [[[0.1, 0.1]]] as [number, number][][] }
-    expect((await go({ scope: 'selection', anchor: ink })).r).toEqual({ refused: 'Drawing on a note is only available for slides, images, SVG files and diagrams.' })
+    expect((await go({ scope: 'selection', anchor: ink })).r).toEqual({ refused: 'Drawing on a note is only available for slides, PDFs, images, SVG files and diagrams.' })
     const deck = await go({ scope: 'selection', anchor: { ...ink, strokes: [[[NaN, 0.1]]] } }, fakeOutputs({ output: entry({ kind: 'pptx' }) }))
     expect(deck.r).toEqual({ refused: 'That note position is not valid.' })
     const ok = await go({ scope: 'selection', anchor: ink }, fakeOutputs({ output: entry({ kind: 'pptx' }) }))

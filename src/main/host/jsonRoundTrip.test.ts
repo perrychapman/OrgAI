@@ -375,6 +375,20 @@ describe('(d) outputs:* channels over the wire', () => {
     for (const c of channels) expect(Object.hasOwn(CHANNEL_JSON_FIELDS, c), c).toBe(true)
   })
 
+  it('keeps one-based PDF pages on region and ink notes through the host JSON codec', () => {
+    const anchors = [
+      { type: 'region', page: 2, shape: 'box', x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+      { type: 'ink', page: 500, tool: 'pen', strokes: [[[0.2, 0.2]]] }
+    ]
+    for (const anchor of anchors) {
+      const input = { ...ref, version: 1, anchor, text: '' }
+      expect(outputArgs.noteAdd(overWire('outputs:noteAdd', [input])[0]).anchor).toEqual(anchor)
+      for (const page of [0, 1.5, 501, null, '2']) {
+        expect(() => outputArgs.noteAdd({ ...input, anchor: { ...anchor, page } })).toThrow('note page')
+      }
+    }
+  })
+
   it('each request survives encode, JSON, safe parse and decode, then its rebuilder returns the same value', () => {
     for (const [channel, { arg, build }] of Object.entries(samples)) {
       const back = overWire(channel, [arg])

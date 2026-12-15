@@ -45,7 +45,7 @@ export interface ReviseDeps {
   newId?: () => string
 }
 
-const NO_TEXT_KINDS: ReadonlySet<string> = new Set(['image', 'pdf', 'other'])
+const OPEN_ONLY_KINDS: ReadonlySet<string> = new Set(['image', 'other'])
 
 /** At most this many notes in one request, and at most this many bytes in the composed message. */
 export const REVISE_NOTES_MAX = 50
@@ -79,6 +79,12 @@ function columnName(c: number): string {
   return out
 }
 
+function drawingPage(anchor: { page?: number; slide?: number }): string {
+  if (anchor.page !== undefined) return `page ${anchor.page}, `
+  if (anchor.slide !== undefined) return `slide ${anchor.slide}, `
+  return ''
+}
+
 /** Where an anchor points. `where` is built from numbers only (safe); `data` is untrusted document text (quote, sheet name, labels). */
 export function describeAnchor(anchor: OutputNoteAnchor): { where: string; data: string[] } {
   switch (anchor.type) {
@@ -98,7 +104,7 @@ export function describeAnchor(anchor: OutputNoteAnchor): { where: string; data:
       const pct = (n: number): string => `${Math.round(n * 100)}%`
       const data = (anchor.labels ?? []).map((l) => `label: ${l}`)
       return {
-        where: `${anchor.slide ? `slide ${anchor.slide}, ` : ''}a ${anchor.shape === 'ellipse' ? 'round' : 'box'} area at ${pct(anchor.x)} across and ${pct(anchor.y)} down, ${pct(anchor.w)} wide and ${pct(anchor.h)} tall`,
+        where: `${drawingPage(anchor)}a ${anchor.shape === 'ellipse' ? 'round' : 'box'} area at ${pct(anchor.x)} across and ${pct(anchor.y)} down, ${pct(anchor.w)} wide and ${pct(anchor.h)} tall`,
         data
       }
     }
@@ -126,7 +132,7 @@ export function describeAnchor(anchor: OutputNoteAnchor): { where: string; data:
         ? `from ${pct(x1)} to ${pct(x2)} across and ${pct(y1)} to ${pct(y2)} down (left ${pct(x1)}, top ${pct(y1)}, ${pct(x2 - x1)} wide, ${pct(y2 - y1)} tall)`
         : 'with no readable points'
       return {
-        where: `${anchor.slide ? `slide ${anchor.slide}, ` : ''}${what} the user drew ${box}`,
+        where: `${drawingPage(anchor)}${what} the user drew ${box}`,
         data: (anchor.labels ?? []).map((l) => `label: ${l}`)
       }
     }
@@ -257,7 +263,7 @@ export async function reviseOutput(deps: ReviseDeps, input: OutputReviseInput): 
   const { outputs, runs, project } = deps
   const output = outputs.get(project.id, input.outputId)
   if (!output) throw new Error('Output not found')
-  if (NO_TEXT_KINDS.has(output.kind)) return { refused: 'OrgAI cannot read this kind of file as text, so the team cannot revise it from here.' }
+  if (OPEN_ONLY_KINDS.has(output.kind)) return { refused: 'OrgAI cannot read this kind of file as text, so the team cannot revise it from here.' }
   const versions = outputs.versions(project.id, input.outputId)
   if (!versions.some((v) => v.n === input.version)) return { refused: 'That version no longer exists. Open the output again.' }
 
@@ -277,6 +283,14 @@ export async function reviseOutput(deps: ReviseDeps, input: OutputReviseInput): 
     for (const id of ids) {
       const n = known.get(id)
       if (!n) return { refused: 'One of the notes no longer exists. Refresh and try again.' }
+      if (output.kind === 'pdf') {
+        if (n.version !== input.version) return { refused: 'One of the marks belongs to another PDF version.' }
+        try {
+          checkAnchorKind(n.anchor, output.kind)
+        } catch (e) {
+          return { refused: messageOf(e) }
+        }
+      }
       notes.push(n)
     }
   }
