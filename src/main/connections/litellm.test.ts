@@ -43,6 +43,20 @@ describe('normalizeBaseUrl', () => {
   })
 })
 
+it('does not publish aliases or duration strings that echo the raw or hashed key', async () => {
+  const key = 'sk-fake-proxy-spend-key'
+  for (const probe of [fetchLiteLLMKeyInfo, fetchLiteLLMSpend]) {
+    for (const echoed of [key, keyHash(key).toUpperCase()]) {
+      const fetch = async (input: string | URL | Request) => String(input).endsWith('/key/info')
+        ? json({ info: { spend: 2, max_budget: 10, key_alias: echoed, budget_duration: echoed } })
+        : json({ results: [] })
+      const spend = await probe('https://proxy.example.com', key, fetch)
+      expect(spend).toMatchObject({ usd: 2, budgetUsd: 10, keyAlias: null, budgetDuration: null })
+      expect(JSON.stringify(spend)).not.toContain(echoed)
+    }
+  }
+})
+
 describe('parsing', () => {
   it('parses ids tolerantly', () => {
     expect(parseModelIds(fx('litellm-models.json'))).toHaveLength(7)
@@ -87,7 +101,7 @@ describe('parseKeyInfo', () => {
   it('reads the wrapped /key/info shape', () => {
     expect(
       parseKeyInfo({ key: 'sk-hash', info: { spend: 4.5, max_budget: 20, budget_duration: '30d', budget_reset_at: '2026-11-30T00:00:00Z', key_alias: 'me', models: [] } })
-    ).toEqual({ usd: 4.5, budgetUsd: 20, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: 'me', totalUsd: null })
+    ).toEqual({ usd: 4.5, budgetUsd: 20, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: null, totalUsd: null })
   })
   it('reads the lifetime total_spend into totalUsd, null when absent or invalid', () => {
     expect(parseKeyInfo({ info: { spend: 1, total_spend: 12.5 } })?.totalUsd).toBe(12.5)
@@ -417,7 +431,7 @@ describe('spendPeriods', () => {
 describe('fetchLiteLLMSpend', () => {
   const BASE = 'http://localhost:4000'
   const keyInfo = { key: 'hashed', info: { spend: 1.25, max_budget: 10, budget_duration: '30d', budget_reset_at: '2026-11-30T00:00:00Z', key_alias: 'team-a', total_spend: 42 } }
-  const KEY_INFO = { usd: 1.25, budgetUsd: 10, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: 'team-a', totalUsd: 42 }
+  const KEY_INFO = { usd: 1.25, budgetUsd: 10, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: null, totalUsd: 42 }
   const FIXTURE_PERIODS = { day: { usd: 0.5, since: Date.UTC(2026, 10, 4) }, week: { usd: 6.75, since: Date.UTC(2026, 10, 2) }, month: { usd: 8.25, since: Date.UTC(2026, 10, 1) } }
   type Route = (url: string) => Response | Promise<Response>
   const proxy = (aggregated: Route, paginated: Route = () => json({}, 404), info: Route = () => json(keyInfo)) =>

@@ -56,6 +56,34 @@ async function run(f: ReturnType<typeof fakeContext>, args: string[]): Promise<n
   }
 }
 
+describe('connections proxy addresses', () => {
+  it('adds with only an OpenAI URL and sends the same normalized address in both fields', async () => {
+    const { f, client } = setup({ 'connections:createProxy': () => infos()[3] })
+    const address = 'https://gateway.example.com/openai/custom'
+    expect(await run(f, ['proxy', 'add', '--name', 'Gateway', '--openai-url', address + '/'])).toBe(EXIT.ok)
+    expect(client.callsOf('connections:createProxy')).toEqual([[{
+      name: 'Gateway', anthropicBaseUrl: address, openaiBaseUrl: address
+    }]])
+  })
+
+  it('adds with separate base and OpenAI endpoints', async () => {
+    const { f, client } = setup({ 'connections:createProxy': () => infos()[3] })
+    const base = 'https://gateway.example.com/anthropic'
+    const openai = 'https://gateway.example.com/openai'
+    expect(await run(f, ['proxy', 'add', '--name', 'Gateway', '--base-url', base, '--openai-url', openai])).toBe(EXIT.ok)
+    expect(client.callsOf('connections:createProxy')).toEqual([[{ name: 'Gateway', anthropicBaseUrl: base, openaiBaseUrl: openai }]])
+  })
+
+  it.each([['add', '--name', 'Gateway'], ['edit', PROXY2]])('rejects conflicting aliases on proxy %s', async (...args) => {
+    const { f, client } = setup({})
+    const address = 'https://gateway.example.com'
+    expect(await run(f, ['proxy', ...args, '--base-url', address, '--anthropic-url', address])).toBe(EXIT.usage)
+    expect(f.err()).toContain('Use only one')
+    expect(client.callsOf('connections:createProxy')).toEqual([])
+    expect(client.callsOf('connections:update')).toEqual([])
+  })
+})
+
 describe('connections list / show', () => {
   it('lists every connection with the default marker (Chosen / Automatic)', async () => {
     const { f } = setup({ 'connections:list': () => infos(), 'settings:get': () => ({ defaultConnectionChosen: true }) })
@@ -246,19 +274,38 @@ describe('connections set-secret', () => {
 
   it('from env: saves, never echoes the key (text and json)', async () => {
     for (const fmt of ['text', 'json'] as const) {
-      const { f, client } = setup({ 'connections:setSecret': secretAnswer }, { env: { LITE_KEY: SECRET }, globals: { outputFormat: fmt } })
+      const { f, client } = setup({ 'connections:list': () => infos(), 'connections:setSecret': secretAnswer }, { env: { LITE_KEY: SECRET }, globals: { outputFormat: fmt } })
       expect(await run(f, ['set-secret', 'litellm', '--from-env', 'LITE_KEY'])).toBe(0)
-      expect(client.callsOf('connections:setSecret')).toEqual([[{ id: 'litellm', apiKey: SECRET }]])
+      expect(client.callsOf('connections:setSecret')).toEqual([[{ id: 'litellm', apiKey: SECRET, expectedRoute: { anthropicBaseUrl: '' } }]])
+      expect(f.ctx.env.LITE_KEY).toBeUndefined()
       expect(f.out()).toContain('Key saved. Test and connect to apply.')
       expect(f.out() + f.err()).not.toContain(SECRET)
     }
   })
 
   it('from stdin (one trailing newline trimmed)', async () => {
-    manageDeps.readStdin = async () => `${SECRET}\n`
-    const { f, client } = setup({ 'connections:setSecret': secretAnswer })
+    const { f, client } = setup({ 'connections:list': () => infos(), 'connections:setSecret': secretAnswer })
+    manageDeps.readStdin = async () => {
+      expect(client.callsOf('connections:list')).toHaveLength(1)
+      return `${SECRET}\n`
+    }
     expect(await run(f, ['set-secret', 'litellm', '--stdin'])).toBe(0)
-    expect(client.callsOf('connections:setSecret')).toEqual([[{ id: 'litellm', apiKey: SECRET }]])
+    expect(client.callsOf('connections:setSecret')).toEqual([[{ id: 'litellm', apiKey: SECRET, expectedRoute: { anthropicBaseUrl: '' } }]])
+    expect(f.out() + f.err()).not.toContain(SECRET)
+  })
+
+  it('surfaces a stale route without retrying or showing the key', async () => {
+    const message = 'Reload the connection and confirm the addresses before saving the API key.'
+    const { f, client } = setup({
+      'connections:list': () => infos(),
+      'connections:setSecret': () => { throw rpcError({ code: 'stale_revision', message }) }
+    }, { env: { LITE_KEY: SECRET } })
+    expect(await run(f, ['set-secret', PROXY2, '--from-env', 'LITE_KEY'])).toBe(EXIT.failure)
+    expect(client.callsOf('connections:setSecret')).toEqual([[{
+      id: PROXY2, apiKey: SECRET,
+      expectedRoute: { anthropicBaseUrl: 'https://gateway.example.com', openaiBaseUrl: 'https://gateway.example.com/v1' }
+    }]])
+    expect(f.err()).toContain(message)
     expect(f.out() + f.err()).not.toContain(SECRET)
   })
 

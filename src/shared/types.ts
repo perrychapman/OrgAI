@@ -265,6 +265,8 @@ export type ConnectionDefaultInput = ConnectionId | null
 
 /** connections:setSecret. Only proxies have a stored secret; `id` must be an existing proxy id. null clears the stored key. */
 export interface ConnectionSecretInput {
+  /** Required when saving a key: the saved proxy addresses approved by the caller. Omit for a clear. */
+  expectedRoute?: { anthropicBaseUrl: string; openaiBaseUrl?: string; modelsUrl?: string }
   id: string
   apiKey: string | null
 }
@@ -411,8 +413,9 @@ export interface RemapModelsOutput {
 }
 
 /**
- * Which adapter a project's run uses (adapterForProject). For 'litellm' the root role's model family decides, and
- * one run drives that one adapter; reports may run any model the proxy serves (each role's model id goes through).
+ * Which adapter a project's run uses (adapterForProject). A proxy follows an explicit root model's family.
+ * Without a concrete root model, a nonempty catalog served entirely by Codex selects Codex. The same
+ * catalog fallback applies to an inherited role on another proxy connection.
  */
 export interface AdapterChoice {
   adapter: ProviderId
@@ -4335,7 +4338,7 @@ export interface UsageSpend {
   resetsAt: number | null
   /** The budget period as the proxy writes it, e.g. "30d", "1h" (info.budget_duration); null = none. */
   budgetDuration: string | null
-  /** The key's alias (info.key_alias); null when unset. Never the key itself. */
+  /** Retained for older readers. Proxy spend reports always send null to avoid forwarding credential echoes. */
   keyAlias: string | null
   /**
    * Lifetime spend of the key (info.total_spend, which keeps counting when `usd` resets at `resetsAt`); null when the

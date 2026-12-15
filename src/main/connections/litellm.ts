@@ -344,27 +344,29 @@ function instant(v: unknown): number | null {
 /**
  * The key's spend from a /key/info body (`{ key, info: {...} }` or the bare info object). null when there is no
  * numeric spend. A budget of 0 or less counts as no budget. `totalUsd` is the lifetime `total_spend` (null when
- * absent or invalid). The key itself is never read.
+ * absent or invalid). The response key and alias are ignored. The caller's key is used only to suppress echoes.
  */
-export function parseKeyInfo(body: unknown): UsageSpend | null {
+export function parseKeyInfo(body: unknown, key?: string): UsageSpend | null {
   const root = obj(body)
   const info = root.info && typeof root.info === 'object' && !Array.isArray(root.info) ? obj(root.info) : root
   const usd = amount(info.spend)
   if (usd === undefined) return null
   const budget = amount(info.max_budget)
+  const duration = str(info.budget_duration)
+  const echoesCredential = key && (duration?.includes(key) || duration?.toLowerCase().includes(keyHash(key)))
   return {
     usd,
     budgetUsd: budget !== undefined && budget > 0 ? budget : null,
     resetsAt: instant(info.budget_reset_at),
-    budgetDuration: str(info.budget_duration)?.slice(0, 40) ?? null,
-    keyAlias: str(info.key_alias)?.slice(0, 120) ?? null,
+    budgetDuration: echoesCredential ? null : duration?.slice(0, 40) ?? null,
+    keyAlias: null,
     totalUsd: amount(info.total_spend) ?? null
   }
 }
 
 /** The virtual key's own spend (GET /key/info). Throws a short human Error; the key is never in the message. */
 export async function fetchLiteLLMKeyInfo(baseUrl: string, key: string, fetchImpl: FetchLike = fetch): Promise<UsageSpend | null> {
-  return parseKeyInfo(await getJson('/key/info', normalizeBaseUrl(baseUrl), key, fetchImpl))
+  return parseKeyInfo(await getJson('/key/info', normalizeBaseUrl(baseUrl), key, fetchImpl), key)
 }
 
 // ---- Spend by period (GET /user/daily/activity/aggregated, UNVERIFIED live) ----
@@ -508,7 +510,7 @@ export async function fetchDailySpend(base: string, key: string, fetchImpl: Fetc
  */
 export async function fetchLiteLLMSpend(baseUrl: string, key: string, fetchImpl: FetchLike = fetch, nowMs: number = Date.now()): Promise<UsageSpend | null> {
   const base = normalizeBaseUrl(baseUrl)
-  const keyInfo = parseKeyInfo(await getJson('/key/info', base, key, fetchImpl))
+  const keyInfo = parseKeyInfo(await getJson('/key/info', base, key, fetchImpl), key)
   if (!keyInfo) return null
   const daily = await fetchDailySpend(base, key, fetchImpl, nowMs)
   return 'periods' in daily ? { ...keyInfo, periods: daily.periods } : { ...keyInfo, periodsNote: daily.note }

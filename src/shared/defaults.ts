@@ -228,19 +228,20 @@ export function settingTier(value: string | undefined): ModelTier | undefined {
  * Resolve a ModelSetting (AppSettings.defaultRootModel and friends) on a connection. A tier name, or a legacy Claude
  * alias standing for its tier, maps through modelForTier (the nearest mapped tier when its own is unmapped; on the
  * anthropic connection an alias that maps nowhere stays as it is). 'inherit' stays. A concrete id is returned as it is,
- * with its catalog tier (or tierForModel). undefined only for an empty value or a tier nothing maps.
+ * with its catalog tier (or tierForModel). Outside Anthropic an alias-shaped catalog id is also concrete.
  */
 export function resolveModelSetting(value: string | undefined, ctx: TierContext): { model: ModelRef; tier?: ModelTier } | undefined {
   const v = value?.trim() ?? ''
   if (!v) return undefined
   if (v === 'inherit') return { model: 'inherit' }
+  const entry = (ctx.catalog ?? []).find((m) => m.connection === ctx.connection && m.id === v)
+  const tierName = isModelTier(v.toLowerCase())
   const tier = settingTier(v)
-  if (tier) {
+  if (tier && (tierName || !entry || ctx.connection === 'anthropic')) {
     const hit = modelForTier(tier, ctx)
     if (hit) return hit
-    return isModelTier(v.toLowerCase()) ? undefined : { model: v, tier }
+    return !tierName && ctx.connection === 'anthropic' ? { model: v, tier } : undefined
   }
-  const entry = (ctx.catalog ?? []).find((m) => m.connection === ctx.connection && m.id === v)
   const known = entry?.tier ?? tierForModel(v)
   return { model: v, ...(known ? { tier: known } : {}) }
 }
@@ -443,15 +444,23 @@ export function projectConnection(project: Pick<Project, 'provider'>): Connectio
  * would need the other adapter are listed in `mismatched` ('inherit' roles always match): on a proxy they are also
  * bridged (they run in a child session on the other adapter), on the single-family connections a refusal
  * (mixedFamilyRefusal). Every non-root role on another connection (roleConnection) is bridged with the adapter its
- * family needs there (each role's family is read from its own connection's catalog entries).
+ * family needs there (each role's family is read from its own connection's catalog entries). Without a concrete
+ * model, a proxy chooses Codex only when its nonempty catalog is served entirely by Codex.
  * A 'mock' provider always runs on the mock adapter with nothing mismatched; roles on another connection are bridged on 'mock'.
  */
 export function adapterForProject(project: Pick<Project, 'provider' | 'roles'>, catalog: readonly ProviderModel[]): AdapterChoice {
   const connection = projectConnection(project)
   const familyOn = (model: ModelRef, on: ConnectionId): ModelFamily =>
     catalog.find((m) => m.id === model && m.connection === on)?.family ?? modelFamily(model)
+  const adapterOn = (on: ConnectionId, family: ModelFamily | undefined): ProviderId => {
+    if (family === undefined && !isBuiltinConnectionId(on)) {
+      const models = catalog.filter((m) => m.connection === on)
+      if (models.length && models.every((m) => m.adapter === 'codex')) return 'codex'
+    }
+    return adapterOnConnection(on, family)
+  }
   const root = project.roles.find((r) => r.reportsTo === null) ?? project.roles[0]
-  const family = root && root.model !== 'inherit' ? familyOn(root.model, connection) : undefined
+  const family = root?.model && root.model !== 'inherit' ? familyOn(root.model, connection) : undefined
   if (project.provider.id === 'mock') {
     // Mock projects: a role naming another connection is bridged on the mock adapter (the [mock:bridged] marker).
     const bridged = project.roles
@@ -459,13 +468,13 @@ export function adapterForProject(project: Pick<Project, 'provider' | 'roles'>, 
       .map((r) => ({ roleId: r.id, connection: roleConnection(r, project), adapter: 'mock' as ProviderId }))
     return { adapter: 'mock', connection, family, mismatched: [], bridged }
   }
-  const adapter = adapterOnConnection(connection, family)
+  const adapter = adapterOn(connection, family)
   const mismatched: string[] = []
   const bridged: BridgedRoleChoice[] = []
   for (const r of project.roles) {
     if (r === root) continue
     const on = roleConnection(r, project)
-    const own = r.model !== 'inherit' ? familyOn(r.model, on) : undefined
+    const own = r.model && r.model !== 'inherit' ? familyOn(r.model, on) : undefined
     if (on === connection) {
       if (own !== undefined && adapterForFamily(own) !== adapter) {
         mismatched.push(r.id)
@@ -475,7 +484,7 @@ export function adapterForProject(project: Pick<Project, 'provider' | 'roles'>, 
       continue
     }
     // Another connection always needs its own child session (its own env and key), whatever the adapter.
-    bridged.push({ roleId: r.id, connection: on, adapter: adapterOnConnection(on, own) })
+    bridged.push({ roleId: r.id, connection: on, adapter: adapterOn(on, own) })
   }
   return { adapter, connection, family, mismatched, bridged }
 }
@@ -886,9 +895,10 @@ export function proxyModelsUrl(p: Pick<ProxyConnection, 'anthropicBaseUrl' | 'op
  * 'other'.
  */
 export function proxyModelFamily(id: string, ownedBy?: string): ModelFamily {
+  const o = (ownedBy ?? '').trim().toLowerCase()
+  if (o === 'openai' && Object.hasOwn(CLAUDE_ALIAS_TIERS, id.toLowerCase())) return 'openai'
   const f = modelFamily(id)
   if (f !== 'other') return f
-  const o = (ownedBy ?? '').trim().toLowerCase()
   return o === 'anthropic' ? 'claude' : o === 'openai' ? 'openai' : 'other'
 }
 
