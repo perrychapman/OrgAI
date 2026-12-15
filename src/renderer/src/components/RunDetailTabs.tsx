@@ -4,6 +4,7 @@
  * "Conversation"; the conversation layout of any run kind has no side panel, see hasRunSidePanel). The tab list and fallback rule are lib/runTabs.ts; the selection is
  * `sideTabByRun` in the store either way, so Plan buttons, navigation targets and the Usage return land in both.
  */
+import { useViewMotion } from '../lib/useViewMotion'
 import type { ReactElement, ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Circle, CircleDot, MinusCircle, type LucideIcon } from 'lucide-react'
@@ -453,6 +454,7 @@ export function RunStageTabs({
   const idle = useAppStore((s) => s.runs[runId]?.summary.status === 'idle')
   const dock = variant === 'dock'
   const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Conversation', testId: dock ? 'side-tab-transcript' : 'run-tab-conversation' }, { stage: !dock, newReply: cue })
+  const viewMotion = useViewMotion(tab)
   // A reply that lands (or "your turn") while another tab is open marks Conversation; selecting it clears the mark.
   const prev = useRef<{ runId: string } & ReplyMark>({ runId, replies, idle })
   const tabNow = useRef(tab)
@@ -493,7 +495,7 @@ export function RunStageTabs({
       )}
       {/* The conversation stays mounted (hidden) under the other tabs: its scroll position, its follow state and the
           decisions at its end survive a tab switch. */}
-      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} className="live-tabs-conversation" hidden={tab !== 'transcript'}>
+      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} data-view-motion={tab === 'transcript' ? viewMotion : undefined} className="live-tabs-conversation" hidden={tab !== 'transcript'}>
         {conversation}
       </div>
       {tab !== 'transcript' && <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} className="live-tabs-panel motion-view" />}

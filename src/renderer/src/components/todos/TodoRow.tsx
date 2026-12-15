@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react'
 import { useId, useState } from 'react'
+import { useViewMotion } from '../../lib/useViewMotion'
 import { ChevronRight, Pencil, Play, Trash2 } from 'lucide-react'
 import type { TodoRowView } from '@shared/view/todos'
 import { Button } from '../ui/Button'
@@ -68,6 +69,7 @@ export default function TodoRow({
   onCancelEdit: (row: TodoRowView) => void
 }): ReactElement {
   const [showDetail, setShowDetail] = useState(false)
+  const viewMotion = useViewMotion(editing ? 'edit' : showDetail ? 'detail' : 'summary')
   const detailId = useId()
   const done = row.item.status === 'done'
   // The box shows the user's choice at once (no snap back while main answers); main's answer or a refusal clears it.
@@ -82,7 +84,7 @@ export default function TodoRow({
   const newest = runLinks[runLinks.length - 1]
   const startTitle = 'Fills the message box with this to-do. Nothing starts until you send it.'
   return (
-    <li className={`ui-row todos-item${arrived ? ' motion-enter' : ''}`} data-testid="todo-row" data-todo-id={row.id} data-status={row.item.status}>
+    <li data-view-motion={viewMotion} className={`ui-row todos-item${arrived && !viewMotion ? ' motion-enter' : ''}`} data-testid="todo-row" data-todo-id={row.id} data-status={row.item.status}>
       {editing ? (
         <TodoEditForm title={row.item.title} detail={row.item.detail} onSave={(edits) => onSave(row, edits)} onCancel={() => onCancelEdit(row)} />
       ) : (

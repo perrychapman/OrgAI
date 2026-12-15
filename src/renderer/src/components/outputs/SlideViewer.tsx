@@ -1,5 +1,6 @@
 // The deck viewer: strip + stage (docs/design/outputs-2.md 13.1). The stage is fit-to-pane on both surfaces (no Ctrl+wheel
 // zoom yet: usePanZoom is built around a free-pan drawing, a slide is always shown whole).
+import { useViewMotion } from '../../lib/useViewMotion'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { ChevronLeft, ChevronRight, MessageSquarePlus } from 'lucide-react'
@@ -59,6 +60,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
   const count = slides.length
   const at = Math.min(index, Math.max(count - 1, 0))
   const slide = slides[at]
+  const viewMotion = useViewMotion(slide ? `${layout}:${at}` : null)
 
   // The container query's answer, also needed for the strip's orientation.
   useEffect(() => {
@@ -140,7 +142,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
 
   const stage = (
     <div
-      className="slide-stage"
+      data-view-motion={viewMotion} className="slide-stage"
       data-testid="slide-stage"
       role="group"
       aria-roledescription="slide"
@@ -203,7 +205,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
           {revise}</>}
         </PreviewBar>
         {layout === 'grid' ? (
-          <ul className="slide-grid" aria-label="Slides" data-testid="slide-grid">
+          <ul data-view-motion={viewMotion} className="slide-grid" aria-label="Slides" data-testid="slide-grid">
             {slides.map((s, i) => (
               <li key={s.n}>
                 <button type="button" className={`slide-grid-item${i === at ? ' is-on' : ''}`} aria-current={i === at ? 'true' : undefined} aria-label={thumbName(s, openNotes.get(s.n) ?? 0)} data-testid="slide-grid-item" data-n={s.n} onClick={() => showGrid(i)}>
@@ -255,7 +257,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
      <div className="slide-layout">
       <div className="slide-main">
         <div
-          className="slide-stage"
+          data-view-motion={viewMotion} className="slide-stage"
           data-testid="slide-stage"
           role="group"
           aria-roledescription="slide"

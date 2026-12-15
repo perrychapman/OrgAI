@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { CSSProperties, ReactElement } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -175,6 +176,7 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
   const summaries = useProjectSummaries()
   // One view per session chain: a continue keeps the same view mounted (layout, panel, focus).
   const chainKey = runId ? chainKeyOf(summaries, runId) : 'new'
+  const viewMotion = useViewMotion(hasWorkspace ? chainKey : null)
 
   // A project opened without a workspace (e.g. straight after creation) picks its newest run or the New run page.
   useEffect(() => {
@@ -187,7 +189,7 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
         <RunTabs project={project} />
       </div>
       {/* Named, not labelled by a tab id: the tab carries the newest run of a chain, the view may show an earlier one. */}
-      <div className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
+      <div data-view-motion={viewMotion} className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
         {runId ? (
           <ReactFlowProvider key={`${project.id}:${chainKey}`}>
             <RunView project={project} runId={runId} />

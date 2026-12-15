@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppWindow, ExternalLink, Files, FolderPlus, History as HistoryIcon, Play } from 'lucide-react'
@@ -86,6 +87,7 @@ export default function RunHistory(): ReactElement {
   const [scope, setScope] = useState<'all' | 'running'>('all')
   const [limit, setLimit] = useState(PAGE)
   const [view, setView] = useState<HistoryView>('runs')
+  const viewMotion = useViewMotion([view, scope, filter, bucket, period].join(':'))
   const project = useAppStore(selectedProject)
   const isChat = project?.id === QUICK_PROJECT_ID
   const [saving, setSaving] = useState<RunSummary | null>(null)
@@ -256,7 +258,7 @@ export default function RunHistory(): ReactElement {
 
   if (view === 'trends') {
     return (
-      <div className="hist" data-testid="history">
+      <div data-view-motion={viewMotion} className="hist" data-testid="history">
         <Page>
           <PageContext filters={viewSwitch} />
         </Page>
@@ -266,7 +268,7 @@ export default function RunHistory(): ReactElement {
   }
 
   return (
-    <div className="hist" data-testid="history">
+    <div data-view-motion={viewMotion} className="hist" data-testid="history">
       <Page>
         <PageContext
           summary={

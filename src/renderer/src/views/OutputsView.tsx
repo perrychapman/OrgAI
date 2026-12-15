@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputKind, Project, RunOutput } from '@shared/types'
@@ -271,6 +272,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   // ---- select mode and bulk delete (docs/design/outputs-2.md 12.4) ----
   const { deleteOutputs, dialog: deleteDialog } = useDeleteOutputs()
   const [selectMode, setSelectMode] = useState(false)
+  const viewMotion = useViewMotion(JSON.stringify([view, sort, filter.kinds, filter.runId, selectMode]))
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
   // The last bulk delete's outcome: "Deleted 3 outputs." and one line per refusal, visible until the next bulk action
@@ -458,7 +460,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
               <Select label="Sort files" value={sort} options={[...OUTPUTS_SORT_OPTIONS]} onChange={changeSort} />
             </div>
           </div>
-          <div className="outputs-list-body">
+          <div data-view-motion={viewMotion} className="outputs-list-body">
             {!loaded ? (
               <p className="ui-empty outputs-loading">Looking…</p>
             ) : empty ? (

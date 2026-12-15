@@ -11,7 +11,7 @@
 //  M3  Interrupt turn leaves a line in the stream saying the turn was stopped by you
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, finish, findProject, launch, makeFixtureRepo, projectTab, sleep, t } from './lib.mjs'
+import { TMP, check, cleanup, createProject, finish, findProject, launch, makeFixtureRepo, projectTab, setReduceMotion, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E run walk fixes (orgai test)'
@@ -79,11 +79,29 @@ try {
   await sleep(300)
 
   // M9: the Usage tab's time tile.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await setReduceMotion(page, 'off')
+  const transcript = page.locator('.live-tabs-conversation:visible').first()
+  const original = await transcript.elementHandle()
   await showTab('usage')
   const tile = page.locator(T('usage-stat-working-time'))
   check((await tile.count()) === 1 && /Working time/.test(await tile.innerText()), 'M9 the Usage tile is named Working time', (await tile.innerText().catch(() => '')) || '')
   check(!/Wall time/.test(await page.locator(T('usage-panel')).innerText()), 'M9 the Usage tab no longer says Wall time')
   await showTab('transcript')
+  const swap = () => transcript.evaluate((node, before) => {
+    const style = getComputedStyle(node)
+    return { same: node === before, name: style.animationName, seconds: parseFloat(style.animationDuration) }
+  }, original)
+  const normal = await swap()
+  check(normal.same && normal.name.startsWith('view-swap-') && normal.seconds > 0.01, 'Transcript returns with a fade on the same element', JSON.stringify(normal))
+  await setReduceMotion(page, 'on')
+  await showTab('usage')
+  await showTab('transcript')
+  const reduced = await swap()
+  check(reduced.same && reduced.seconds < 0.001, 'Reduced motion keeps the transcript and suppresses the fade', JSON.stringify(reduced))
+  await original.dispose()
+  await setReduceMotion(page, 'off')
+  await page.emulateMedia({ reducedMotion: null })
 
   // A: Settings > Runs has the switch; turning it on shows thinking in this project's conversation.
   await projectTab(page, 'Settings').click()
