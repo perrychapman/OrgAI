@@ -9112,7 +9112,8 @@ export const OUTPUT_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'mer
 
 /** Kinds the renderer previews inline (outputs:preview answers kind 'none' for the rest). */
 export const OUTPUT_PREVIEW_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'pdf', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image']
-export const OUTPUT_PREVIEW_PDF_MAX_BYTES = 20 * 1024 * 1024
+/** Base64 plus the response envelope fits the standard JSON host response cap. */
+export const OUTPUT_PREVIEW_PDF_MAX_BYTES = 10 * 1024 * 1024
 /** Highest one-based PDF page exposed by the viewer or accepted in a note. */
 export const OUTPUT_PREVIEW_PDF_PAGES_MAX = 500
 
