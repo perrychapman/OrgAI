@@ -119,9 +119,16 @@ async function openRunOutputsTab() {
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
   await page.locator('[data-testid=run-outputs-list]').first().waitFor({ timeout: t(8000) })
 }
-// The Files tab is a list; Show opens the output in the output pane beside the chat (outputs-viewer.md 1.2).
-async function show(kind) {
-  await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
+// The full Files viewer owns note editing; the live sheet owns mark-up tools.
+async function show(kind, sheet = false) {
+  if (sheet) {
+    await openRunOutputsTab()
+    await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
+  } else {
+    await page.locator('[data-testid=tab-outputs]').click()
+    await page.locator('[data-testid=outputs-view-switch]').getByRole('radio', { name: 'List' }).check()
+    await page.locator(`[data-testid=output-row][data-kind=${kind}]`).click()
+  }
   await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: t(8000) })
   await toTab('preview')
 }
@@ -410,7 +417,7 @@ async function csvDocFlow(label) {
 
 async function regionFlow(label) {
   await clearNotes()
-  await show('mermaid')
+  await show('mermaid', true)
   const vp = detail().locator('[data-testid=diagram-viewport]').first()
   await vp.waitFor({ timeout: t(30_000) })
   await sleep(500)
@@ -474,7 +481,7 @@ async function regionFlow(label) {
   check(!(await running(detail())), `${label}: nothing animates in the detail`, await running(detail()))
   // SVG by pointer drag.
   await clearNotes()
-  await show('svg')
+  await show('svg', true)
   const svgVp = detail().locator('[data-testid=diagram-viewport]').first()
   await svgVp.waitFor()
   await sleep(500)
