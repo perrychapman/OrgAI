@@ -313,8 +313,10 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   Main identifies old model IDs that match a credential currently readable for the proxy and withholds references from
   settings, connection and project reads. Affected roles use `inherit` in the read view. Startup leaves the saved chart
   and settings intact. The next catalog write records separate digests of quarantined IDs so later sessions can keep
-  withholding them after the original cache is gone. A cache written with a prior unavailable credential cannot establish
-  which saved references were echoes. IPC restart tests cover readable-key quarantine and unchanged saved files.
+  withholding them after the original cache is gone. The cache also keeps fingerprints for unresolved legacy IDs and
+  checks those references against the current route-bound key at read time, including immediately after key restoration.
+  A historic key that remains unavailable cannot establish which saved references were echoes. IPC restart and restored-key
+  tests cover credential quarantine and verify that the saved tier and role mappings are not rewritten.
   Discovery also omits numeric context or prices that exactly match the key before or after numeric conversion.
   Live provider behavior is unverified.
 - Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified

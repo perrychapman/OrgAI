@@ -106,11 +106,11 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
     await expect(rpc('models:list', { connection: 'litellm' })).resolves.toEqual([])
   })
 
-  it('projects and settings IPC hide confirmed legacy credential IDs without rewriting either file', async () => {
+  it.each(['startup', 'key restore'])('projects and settings IPC hide confirmed legacy credential IDs after %s', async (when) => {
     const key = 'fake-old-key'
     const model = `raw-${key}`
     const proxy = host.settings.get().proxies[0]
-    await rpc('connections:setSecret', { id: proxy.id, apiKey: key, expectedRoute: proxy })
+    if (when === 'startup') await rpc('connections:setSecret', { id: proxy.id, apiKey: key, expectedRoute: proxy })
     host.settings.setProxies((rows) => rows.map((row) => ({ ...row, tierModels: { deep: model, everyday: 'gpt-5' } })))
     await rpc('projects:save', { ...project, provider: { ...project.provider, connection: proxy.id }, roles: project.roles.map((role, index) => ({
       ...role, model: index === 0 ? model : 'gpt-5'
@@ -120,6 +120,11 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
     expect(before.every((text) => text.includes(model))).toBe(true)
     host.dispose()
     await bootRealHost()
+    expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(before)
+    if (when === 'key restore') {
+      const info = await rpc<ConnectionInfo>('connections:setSecret', { id: proxy.id, apiKey: key, expectedRoute: proxy })
+      expect(info.connection.tierModels).toEqual({ everyday: 'gpt-5' })
+    }
 
     const settings = await rpc<{ proxies: ProxyConnection[] }>('settings:get')
     expect(settings.proxies[0].tierModels).toEqual({ everyday: 'gpt-5' })
@@ -129,7 +134,9 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
     expect(fetched.roles[0].model).toBe('inherit')
     expect(fetched.roles[1].model).toBe('gpt-5')
     expect(JSON.stringify(await rpc('projects:list'))).not.toContain(model)
-    expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(before)
+    expect(readFileSync(paths[0], 'utf8')).toBe(before[0])
+    expect(JSON.parse(readFileSync(paths[1], 'utf8')).settings.proxies[0].tierModels)
+      .toEqual(JSON.parse(before[1]).settings.proxies[0].tierModels)
   })
 
   it('nothing stored so far: no vault, no key file', () => {

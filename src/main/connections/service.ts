@@ -217,6 +217,7 @@ export class ConnectionService {
   private readonly storeSync: StoreSync
   private readonly overlayRoutes = new Map<string, ProxyRoute>()
   private readonly quarantinedModels = new Map<ConnectionId, Set<string>>()
+  private readonly legacyModelCandidates = new Map<ConnectionId, Set<string>>()
 
   constructor(private deps: ConnectionServiceDeps) {
     this.modelsFile = join(deps.dataDir, 'models.json')
@@ -238,20 +239,35 @@ export class ConnectionService {
     return !!digests?.size && digests.has(quarantinedModelDigest(model))
   }
 
+  private quarantineReadReference(id: ConnectionId, model: string): boolean {
+    if (this.quarantined(id, model)) return true
+    const candidates = this.legacyModelCandidates.get(id)
+    if (!candidates?.size) return false
+    const digest = quarantinedModelDigest(model)
+    if (!candidates.has(digest)) return false
+    return this.storeSync.locked(() => {
+      const route = this.deps.settings.proxyRoute(id)
+      const key = route && this.proxyCredential(route).key
+      if (!key || !catalogEcho(key)(model)) return false
+      this.rememberModelDigests(this.quarantinedModels, id, [digest])
+      return true
+    })
+  }
+
   private readableProxy(proxy: ProxyConnection): ProxyConnection {
-    if (!this.quarantinedModels.has(proxy.id)) return proxy
+    if (!this.quarantinedModels.has(proxy.id) && !this.legacyModelCandidates.has(proxy.id)) return proxy
     const tierModels = { ...proxy.tierModels }
     for (const tier of MODEL_TIERS) {
       const model = tierModels[tier]
-      if (model && this.quarantined(proxy.id, model)) delete tierModels[tier]
+      if (model && this.quarantineReadReference(proxy.id, model)) delete tierModels[tier]
     }
     return { ...proxy, tierModels }
   }
 
   private readableProject(project: Project): Project {
-    if (!this.quarantinedModels.size) return project
+    if (!this.quarantinedModels.size && !this.legacyModelCandidates.size) return project
     return { ...project, roles: project.roles.map((role) =>
-      this.quarantined(roleConnection(role, project), role.model) ? { ...role, model: 'inherit' } : role) }
+      this.quarantineReadReference(roleConnection(role, project), role.model) ? { ...role, model: 'inherit' } : role) }
   }
 
   private settingsNow(): AppSettings {
@@ -288,7 +304,8 @@ export class ConnectionService {
     try {
       if (!existsSync(this.modelsFile)) return
       const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as {
-        version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown>; quarantine?: Record<string, unknown>
+        version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown>
+        quarantine?: Record<string, unknown>; legacyCandidates?: Record<string, unknown>
       }
       // Only connections that exist now: entries of a removed proxy (or junk ids) in an old file are left behind.
       for (const id of this.allIds()) {
@@ -300,9 +317,8 @@ export class ConnectionService {
           continue
         }
         if (!isBuiltinConnectionId(id)) {
-          const saved = parsed.quarantine?.[id]
-          if (Array.isArray(saved)) this.rememberQuarantined(id, saved.slice(0, LITELLM_MAX_MODELS).filter(
-            (value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
+          this.rememberModelDigests(this.quarantinedModels, id, parsed.quarantine?.[id])
+          this.rememberModelDigests(this.legacyModelCandidates, id, parsed.legacyCandidates?.[id])
         }
         const at = parsed.refreshedAt?.[id]
         if (typeof at === 'number' && Number.isFinite(at) && at > 0) this.refreshedAt[id] = at
@@ -342,33 +358,35 @@ export class ConnectionService {
 
   private quarantineLegacyModels(id: ConnectionId, list: unknown): void {
     if (!Array.isArray(list)) return
+    const models = list.slice(0, LITELLM_MAX_MODELS).flatMap((entry) => {
+      const model: unknown = entry?.id
+      return typeof model === 'string' && validModelId(model) ? [model] : []
+    })
+    this.rememberModelDigests(this.legacyModelCandidates, id, models.map(quarantinedModelDigest))
     this.storeSync.locked(() => {
-      const proxy = proxyOf(this.settingsNow(), id)
-      const key = proxy && this.proxyCredential(proxy).key
+      const route = this.deps.settings.proxyRoute(id)
+      const key = route && this.proxyCredential(route).key
       if (!key) return
-      const contains = catalogEcho(key)
-      this.rememberQuarantined(id, list.slice(0, LITELLM_MAX_MODELS).flatMap((entry) => {
-        const model: unknown = entry?.id
-        return typeof model === 'string' && validModelId(model) && contains(model) ? [quarantinedModelDigest(model)] : []
-      }))
+      this.rememberModelDigests(this.quarantinedModels, id, models.filter(catalogEcho(key)).map(quarantinedModelDigest))
     })
   }
 
-  private rememberQuarantined(id: ConnectionId, digests: string[]): void {
-    if (!digests.length) return
-    const all = this.quarantinedModels.get(id) ?? new Set<string>()
-    for (const digest of digests) {
+  private rememberModelDigests(index: Map<ConnectionId, Set<string>>, id: ConnectionId, digests: unknown): void {
+    if (!Array.isArray(digests) || !digests.length) return
+    const all = index.get(id) ?? new Set<string>()
+    for (const digest of digests.slice(0, LITELLM_MAX_MODELS)) {
       if (all.size >= LITELLM_MAX_MODELS) break
-      all.add(digest)
+      if (typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest)) all.add(digest)
     }
-    this.quarantinedModels.set(id, all)
+    if (all.size) index.set(id, all)
   }
 
   private persistModels(): void {
     mkdirSync(dirname(this.modelsFile), { recursive: true })
     const tmp = `${this.modelsFile}.tmp`
     const quarantine = Object.fromEntries([...this.quarantinedModels].map(([id, digests]) => [id, [...digests]]))
-    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt, quarantine }, null, 2), 'utf8')
+    const legacyCandidates = Object.fromEntries([...this.legacyModelCandidates].map(([id, digests]) => [id, [...digests]]))
+    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt, quarantine, legacyCandidates }, null, 2), 'utf8')
     renameSync(tmp, this.modelsFile)
   }
 
@@ -654,7 +672,7 @@ export class ConnectionService {
   }
 
   /** Call under the data-folder lock with the current saved proxy. An environment key is valid only on its startup route. */
-  private proxyCredential(proxy: ProxyConnection): { key?: string; unreadable?: string } {
+  private proxyCredential(proxy: ProxyRoute & { id: string }): { key?: string; unreadable?: string } {
     const name = proxySecretKey(proxy.id)
     if (this.deps.secrets.fromOverlay(name)) {
       const startup = this.overlayRoutes.get(proxy.id)

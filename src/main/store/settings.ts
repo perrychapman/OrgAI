@@ -13,7 +13,8 @@ import type {
   OpenAIAuth,
   ProviderAuth,
   ProviderConnections,
-  ProxyConnection
+  ProxyConnection,
+  ProxyRoute
 } from '@shared/types'
 import { DATE_FORMAT_SETTINGS, CANVAS_EDGE_STYLES, CANVAS_LAYOUTS, CANVAS_NODE_STYLES, CANVAS_PATTERNS, CANVAS_PRESENTATIONS, CANVAS_SCENE_PALETTES, PROXIES_MAX, PROXY_KINDS, THEME_MODES, isModelTier, isPermissionMode, isProxyConnectionId } from '@shared/types'
 import { cleanDisplayName } from '@shared/displayName'
@@ -483,6 +484,15 @@ export class SettingsStore {
   get(): AppSettings {
     this.fresh()
     return this.readView()
+  }
+
+  /** Current destination fields for a credential check, including checks during construction of a read view. */
+  proxyRoute(id: string): (ProxyRoute & { id: string }) | undefined {
+    this.fresh()
+    const proxy = this.settings.proxies.find((entry) => entry.id === id)
+    if (!proxy) return undefined
+    const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy
+    return { id, anthropicBaseUrl, openaiBaseUrl, modelsUrl }
   }
 
   private proxyReadView?: (proxy: ProxyConnection) => ProxyConnection

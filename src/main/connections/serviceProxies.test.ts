@@ -626,6 +626,22 @@ describe('removeProxy', () => {
 })
 
 describe('models.json and old files', () => {
+  it('preserves unconfirmed legacy ID fingerprints through discovery until the key is restored', async () => {
+    const initial = setup()
+    const { connection } = await initial.service.createProxy({ name: 'Old proxy', anthropicBaseUrl: 'https://old.example.com' })
+    const model = `echo-${KEY_A}`
+    initial.settings.setProxies((rows) => rows.map((row) => ({ ...row, tierModels: { deep: model } })))
+    const file = join(initial.dataDir, 'models.json')
+    writeFileSync(file, JSON.stringify({ version: 1, models: { [connection.id]: [{ id: model, connection: connection.id }] } }))
+    const offline = setup({ anthropicModels: async () => [{ value: 'sonnet', displayName: 'Sonnet', description: '' }] }, initial.dataDir)
+    await offline.service.refresh({ connection: 'anthropic' })
+    const persisted = readFileSync(file, 'utf8')
+    expect(JSON.parse(persisted)).toMatchObject({ version: 2, legacyCandidates: { [connection.id]: [expect.stringMatching(/^[0-9a-f]{64}$/)] } })
+    expect(persisted).not.toContain(model)
+    const restarted = setup({}, initial.dataDir)
+    const updated = await restarted.service.setSecret({ id: connection.id, apiKey: KEY_A, expectedRoute: connection as ProxyConnection })
+    expect(updated.connection.tierModels).toEqual({})
+  })
   it('invalidates pre-filter proxy catalogs and rediscovers a safe catalog without dropping builtin rows', async () => {
     const initial = setup()
     const { connection } = await initial.service.createProxy({ name: 'Old proxy', anthropicBaseUrl: 'https://old.example.com', apiKey: KEY_A })
