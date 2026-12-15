@@ -1,6 +1,6 @@
-import { basename } from 'node:path'
+import { basename, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 import type { TranscriptContentPart, TranscriptMedia } from '@shared/types'
-import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
+import { normalizeTranscriptContent } from './transcriptMedia'
 import { describeFileChanges, describeTool } from './activity'
 import {
   harnessToolName,
@@ -50,7 +50,7 @@ export type CodexUpdate =
   | { type: 'partial'; threadId: string; text: string }
   | { type: 'thinking'; threadId: string; text: string }
   | { type: 'toolUse'; threadId: string; id: string; name: string; input: unknown; activity: string; state: 'tool' | 'waiting' }
-  | { type: 'media'; threadId: string; media: TranscriptMedia }
+  | { type: 'imageView'; threadId: string; path: string | undefined }
   | { type: 'toolResult'; threadId: string; toolUseId: string; content: string; parts?: TranscriptContentPart[]; isError: boolean }
   | { type: 'tokens'; threadId: string; input: number; output: number; cachedInput: number; contextWindow?: number }
   /** Codex compacted the thread's conversation (a contextCompaction item completed). */
@@ -70,6 +70,26 @@ export interface MapperOptions {
 }
 
 const RESULT_CHARS = 4000
+const IMAGE_PATH_MAX = 4096
+
+function validImagePathParts(path: string, allowHidden = false): boolean {
+  return path.split('/').every(part => part && (allowHidden || !part.startsWith('.')) && !/[\x00-\x1f\x7f\\:<>"|?*]/.test(part) && !/[. ]$/.test(part))
+}
+
+/** Lexical only. The desktop preview handler is responsible for validating the file on disk. */
+export function imageViewMedia(path: string | undefined, cwd: string, projectPath: string): TranscriptMedia {
+  const unavailable: TranscriptMedia = { kind: 'unsupported', reason: 'Media unavailable: unsupported format, source, or size.' }
+  if (!path || path.length > IMAGE_PATH_MAX || !isAbsolute(cwd) || !isAbsolute(projectPath)) return unavailable
+
+  const root = parse(path).root
+  if (sep === '\\' && root && (!isAbsolute(path) || root.length === 1 || /^[\\/]{2}[?.][\\/]/.test(root))) return unavailable
+  const parts = path.slice(root.length).split(sep).join('/')
+  // An absolute path may include hidden ancestors of the project. Only the stored reference must omit hidden names.
+  if (!validImagePathParts(parts, !!root)) return unavailable
+
+  const local = relative(projectPath, resolve(cwd, path)).split(sep).join('/')
+  return local.length <= IMAGE_PATH_MAX && validImagePathParts(local) ? { kind: 'local', path: local } : unavailable
+}
 
 function clip(s: string, n = RESULT_CHARS): string {
   return s.length > n ? `${s.slice(0, n)}…` : s
@@ -163,6 +183,7 @@ export class CodexEventMapper {
   // ---------- items ----------
 
   private itemStarted(threadId: string, item: CodexItem): UpdateList {
+    if (item.type === 'imageView') return []
     this.items.set(item.id, item)
     const tool = this.toolOf(item)
     if (!tool) return this.otherItem(threadId, item)
@@ -170,6 +191,11 @@ export class CodexEventMapper {
   }
 
   private itemCompleted(threadId: string, item: CodexItem): UpdateList {
+    if (item.type === 'imageView') {
+      // The session resolves this after identifying the agent, including updates held during thread start.
+      const path = str(item.path)
+      return [{ type: 'imageView', threadId, path: path && path.length <= IMAGE_PATH_MAX ? path : undefined }]
+    }
     this.items.set(item.id, item)
     switch (item.type) {
       case 'agentMessage': {
@@ -200,9 +226,6 @@ export class CodexEventMapper {
         if (!result.content && !result.parts && isRec(item.result) && item.result.structuredContent) result.content = clip(safeJson(item.result.structuredContent))
         return [{ type: 'toolResult', threadId, toolUseId: item.id, ...(error ? { content: clip(error) } : result), isError: !!error || item.status === 'failed' }]
       }
-      case 'imageView':
-        // Native imageView carries a local path, not returned image bytes. Never read that path.
-        return [{ type: 'media', threadId, media: normalizeTranscriptMedia(item) }]
       case 'dynamicToolCall':
         return [{ type: 'toolResult', threadId, toolUseId: item.id, content: clip(contentText(item.contentItems)), isError: item.success === false || item.status === 'failed' }]
       case 'webSearch':
