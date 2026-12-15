@@ -1220,7 +1220,7 @@ try {
   // focus when it mounts (DecisionCard), which landed in the middle of the first size's step check on CI Windows (run
   // 47395245764: "focus stays on the step button"). Let the run reach its waiting or finished state before any check reads focus.
   await until(
-    async () => (await page.locator('.decision-card').count()) > 0 || !/^running|^starting/i.test(clean(await page.locator('[data-testid=run-meta-status]').first().innerText().catch(() => ''))),
+    async () => (await page.locator('.decision-card').count()) > 0 || /^(idle|needs you|ended|finished|stopped|failed|paused)$/i.test(clean(await page.locator('.run-tab[aria-selected=true] .sr-only').textContent({ timeout: 500 }).catch(() => ''))),
     60_000
   )
 

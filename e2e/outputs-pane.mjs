@@ -59,7 +59,29 @@ function png(w, h) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 }
 const writePng = (rel) => fs.writeFileSync(path.join(repo, rel), png(240, 160))
-const PDF = '%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'
+function pdfFixture() {
+  const stream = (text) => {
+    const body = `BT /F1 22 Tf 54 710 Td (${text}) Tj ET\n`
+    return `<< /Length ${Buffer.byteLength(body)} >>\nstream\n${body}endstream`
+  }
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    stream('First page'),
+    stream('Second page')
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((object, i) => {
+    const offset = Buffer.byteLength(pdf)
+    pdf += `${i + 1} 0 obj\n${object}\nendobj\n`
+    return offset
+  })
+  const start = Buffer.byteLength(pdf)
+  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`
+}
 
 let { app, page } = await launch({ shotPrefix: 'outputs-pane' })
 page.setDefaultTimeout(8000)
@@ -92,12 +114,10 @@ const snap = (name) => screenshot(page, `outputs-pane-${name}`)
 const PANE = '[data-testid=output-pane]'
 const pane = () => page.locator(PANE)
 const tid = (id) => `[data-testid=${id}]`
-// The run's status chip lives in the canvas drawer (always on screen, even collapsed or with the dock hidden); the facts
-// line (run-meta) exists only while the dock is open. `data-run-status` carries the run's status (running, idle, ...).
-// P12: the run's status word sits in the context row's sentence (Live.md 3.2), no longer in the canvas drawer.
-const STATUS_CHIP = '[data-testid=run-meta] [data-testid=run-meta-status]'
-const runIdle = async () => (await page.locator(STATUS_CHIP).getAttribute('data-run-status', { timeout: 500 }).catch(() => null)) === 'idle'
-const drawerStatus = async () => clean(await page.locator(STATUS_CHIP).innerText().catch(() => ''))
+// The selected session has an accessible status word even with Run details closed.
+const STATUS_CHIP = '.run-tab[aria-selected=true][id^="run-tab-"] .sr-only'
+const drawerStatus = async () => clean(await page.locator(STATUS_CHIP).textContent({ timeout: 500 }).catch(() => ''))
+const runIdle = async () => /^idle$/i.test(await drawerStatus())
 /**
  * P12 (Live.md N7): the decisions sit at the end of the Conversation tab; while the panel shows another tab (the pane can
  * open Files) a "Needs you" line under the canvas brings them back, as a person would use it.
@@ -160,7 +180,7 @@ async function startRun(prompt = 'Make the files') {
   await ta.waitFor({ timeout: t(10_000) })
   await ta.fill(prompt)
   await page.locator('.composer .btn.primary').click()
-  await page.locator(STATUS_CHIP).waitFor({ timeout: t(15_000) })
+  await page.locator(STATUS_CHIP).waitFor({ state: 'attached', timeout: t(15_000) })
   await page.locator('.live-composer-region .composer textarea').waitFor({ timeout: t(10_000) })
 }
 const composerEl = () => page.locator('.live-composer-region .composer textarea')
@@ -278,8 +298,9 @@ async function waitPaneOpen(ms = 25_000) {
 const paneAbsent = async (ms = 1500) => until(async () => (await pane().count()) === 0, ms)
 async function ensureOpen() {
   if (await pane().count()) return
-  await page.locator(tid('output-pane-toggle')).click()
-  await waitPaneOpen(5000)
+  await openFilesTab()
+  await page.locator(tid('run-output-show')).first().click()
+  await waitPaneOpen(8000)
 }
 async function openFilesTab() {
   const railed = page.locator('aside.live-dock[data-collapsed=true]')
@@ -1054,27 +1075,20 @@ async function runF() {
 }
 
 // =====================================================================================================================
-// G. a pdf does not open it; reduced motion. H. the setting off.
+// G. PDF worker rendering and reduced motion. H. the setting off.
 // =====================================================================================================================
 async function runG() {
   await forgetAll()
   const pdf = `outputs/brief-${uniq}.pdf`
-  fs.writeFileSync(path.join(repo, pdf), PDF)
+  fs.writeFileSync(path.join(repo, pdf), pdfFixture())
   const T = { pdf: `Brief ${uniq}`, md: `After the pdf ${uniq}` }
   await useScript([
     { type: 'text', text: 'Waiting.' },
     { type: 'wait', ms: 5000 },
     register({ path: pdf, title: T.pdf, kind: 'pdf' }),
-    { type: 'wait', ms: 4000 },
-    md(T.md),
     { type: 'text', text: 'Done.' }
   ])
   await startRun('Make a pdf and a note')
-  await waitOutput(T.pdf, 30_000)
-  await sleep(1200)
-  check((await pane().count()) === 0, `${tag}: G: a pdf arrival does not open the pane`)
-  check(await until(async () => clean(await page.locator(tid('output-pane-toggle-count')).innerText().catch(() => '')) === '1 new', 5000), `${tag}: G: it raises the toggle count`)
-  // Reduced motion from here: the next arrival shows the end state at once.
   await setReduceMotion(page, 'on')
   await page.evaluate(() => {
     const out = { frames: [], stop: false }
@@ -1090,14 +1104,25 @@ async function runG() {
     }
     tick()
   })
-  const md1 = await waitOutput(T.md, 30_000)
+  const pdfOut = await waitOutput(T.pdf, 30_000)
   await waitPaneOpen(15_000)
-  await sleep(300)
+  const view = inPane('output-pdf')
+  await view.locator('canvas').waitFor({ timeout: t(15_000) })
+  await page.waitForFunction(() => document.querySelector('[data-testid=output-pdf]')?.getAttribute('data-page') === '1', null, { timeout: t(15_000) })
+  const renderedInk = await view.locator('canvas').evaluate((canvas) => {
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0 && pixels[i] < 150 && pixels[i + 1] < 150 && pixels[i + 2] < 150) return true
+    return false
+  })
+  check(renderedInk, `${tag}: G: the bundled PDF worker renders actual ink onto canvas`)
+  await pane().getByRole('button', { name: 'Next page' }).click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=output-pdf]')?.getAttribute('data-page') === '2', null, { timeout: t(15_000) })
+  await view.getByText('Second page', { exact: true }).waitFor({ state: 'attached', timeout: t(15_000) })
   const frames = await page.evaluate(() => {
     window.__rm.stop = true
     return window.__rm.frames
   })
-  check((await shownId()) === md1?.id, `${tag}: G: the previewable arrival after the pdf opens the pane`)
+  check((await shownId()) === pdfOut?.id, `${tag}: G: the PDF auto-opened the sheet`)
   const f0 = frames[0]
   console.log(`  G: first reduced-motion frame: ${JSON.stringify(f0)} (${frames.length} frames)`)
   const msOf = (v) => Math.max(...String(v).split(',').map((s) => (s.trim().endsWith('ms') ? parseFloat(s) : parseFloat(s) * 1000)))
@@ -1112,12 +1137,6 @@ async function runG() {
   await ensureOpen()
   await sleep(500)
   // L6: a file the pane cannot mark says so (it used to say "No marks yet. Choose a tool, then mark the file." with no tools).
-  const pdfOut = await outputByTitle(T.pdf)
-  if (pdfOut) {
-    await showFile(pdfOut.id)
-    const sum = clean(await inPane('marks-tray-summary').innerText().catch(() => ''))
-    check(/^This file cannot be marked here\.$/.test(sum) && (await inPane('mark-tools').count()) === 0, `${tag}: G: L6 a pdf in the pane says "This file cannot be marked here." and shows no tools`, sum)
-  } else skip(`${tag}: G L6`, 'the pdf output was not found')
   await page.evaluate(() => {
     window.__closing = []
     const tick = () => {
@@ -1305,7 +1324,7 @@ async function runBackground() {
   }
   if (reachable) {
     if (reachable !== 'menu') await firstTab.locator('.run-tab').first().click()
-    await page.locator(STATUS_CHIP).waitFor({ timeout: t(10_000) })
+    await page.locator(STATUS_CHIP).waitFor({ state: 'attached', timeout: t(10_000) })
     await sleep(1500)
     check((await page.locator('.run-tab-wrap.selected').first().getAttribute('data-run')) === firstRun, `${tag}: B: the first run is in view again`)
     check((await pane().count()) === 0, `${tag}: B: returning to a run does not open the pane for an arrival that already happened`)
@@ -1314,7 +1333,7 @@ async function runBackground() {
   await projectTab(page, 'History').click()
   await page.locator('[data-testid=history-outputs]').first().waitFor({ timeout: t(10_000) })
   await page.locator('[data-testid=history-row]', { hasText: 'Make a file later' }).first().locator('[data-testid=history-row-title]').dblclick()
-  await page.locator(STATUS_CHIP).waitFor({ timeout: t(10_000) })
+  await page.locator(STATUS_CHIP).waitFor({ state: 'attached', timeout: t(10_000) })
   await sleep(1500)
   check(/Make a file later/i.test(clean(await page.locator('.run-tab-wrap.selected').first().innerText().catch(() => ''))), `${tag}: B: History opened that run`)
   check((await pane().count()) === 0, `${tag}: B: opening an earlier run from History does not open the pane`)

@@ -20,6 +20,7 @@ import { kindLabel } from '../../lib/outputs'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
+import { Popover } from '../ui/Popover'
 import { Tabs, panelDomId, tabDomId, type TabItem } from '../ui/Tabs'
 import ExtBadge from './ExtBadge'
 import OutputKindIcon from './OutputKindIcon'
@@ -227,6 +228,30 @@ function VersionSelect(): ReactElement | null {
         ))}
       </select>
     </>
+  )
+}
+
+function SheetVersions(): ReactElement | null {
+  const detail = useOutputDetail()
+  if (!detail) return null
+  return (
+    <Popover trigger={`v${detail.version}`} triggerClassName="btn ghost sm output-sheet-version" label="Versions" role="dialog" placement="bottom-start" triggerTestId="output-pane-versions">
+      {({ close }) => (
+        <div className="output-sheet-version-pop">
+          <strong>Versions</strong>
+          <p>An older version opens read only.</p>
+          {detail.versions?.map((item) => (
+            <Button key={item.n} size="sm" variant="ghost" pressed={item.n === detail.version} onClick={() => {
+              void detail.guard().then((leave) => {
+                if (!leave) return
+                detail.setVersion(item.n === detail.currentVersion ? null : item.n)
+                close()
+              })
+            }}>{versionOptionLabel(item, detail.currentVersion)}</Button>
+          ))}
+        </div>
+      )}
+    </Popover>
   )
 }
 
@@ -959,7 +984,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
       <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} data-draft={surface === 'pane' && draft ? 'true' : undefined} aria-labelledby="output-detail-heading">
         <header className="output-detail-top" data-testid="output-detail-top">
         <div className="output-detail-head">
-          <OutputKindIcon kind={output.kind} />
+          {sheet ? <ExtBadge fileName={output.fileName} /> : <OutputKindIcon kind={output.kind} />}
           <h3
             id="output-detail-heading"
             ref={heading}
@@ -973,9 +998,9 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
                 Hidden characters shown
               </Badge>
             )}
-            <ExtBadge fileName={output.fileName} />
+            {!sheet && <ExtBadge fileName={output.fileName} />}
           </h3>
-          {!larger && !missing && versionRow}
+          {!larger && !missing && (sheet ? <SheetVersions /> : versionRow)}
           {sheet?.versionNotice}
           {sheet?.larger}
           {sheet && <OutputActions output={output} onRemoved={afterRemoved} onNotice={say} lead={{ primary: null, canEdit: isEditableKind(output.kind) && editBlockedReason(output, value.isCurrent) === null && mode !== 'edit', editExternalApp: externalAppName(output.kind) && !missing && value.isCurrent && mode !== 'edit' ? externalAppName(output.kind) : null, onEdit: () => void setMode('edit'), onEditExternal: () => { void external.start().then((refusal) => { if (refusal) say(refusal) }) } }} />}
@@ -1009,7 +1034,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             </span>
           </p>
         )}
-        {output.description && !larger && <ClampText text={output.description} label={output.title} />}
+        {output.description && !larger && !sheet && <ClampText text={output.description} label={output.title} />}
         {missing && !larger && (
           <p className="output-missing" data-testid="output-missing">
             The file is gone from {output.relPath}. It was moved or deleted outside OrgAI.
@@ -1027,7 +1052,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={oldPane?.toolsStart} markTools={pane?.markTools} />
         </BarRow>}
         {!larger && (
-          <div className="output-detail-body" role="tabpanel" id={panelId} aria-labelledby={labelId}>
+          <div className="output-detail-body" role={sheet ? undefined : 'tabpanel'} id={sheet ? undefined : panelId} aria-labelledby={sheet ? undefined : labelId}>
             <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" compactBar={sheet ? { host: barHost, marking: sheet.marking, tools: sheet.markTools } : undefined} />
           </div>
         )}

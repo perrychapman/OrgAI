@@ -16,6 +16,7 @@ import '../../../styles/output-ink.css'
 export interface InkLayerProps {
   /** 1-based slide number on a deck, absent for image / svg / diagram. */
   slide?: number
+  page?: number
   /** The drawing's natural size; ink is stored as fractions of it. */
   naturalW: number
   naturalH: number
@@ -33,10 +34,10 @@ interface Drawn {
   pin?: number
 }
 
-export default function InkLayer({ slide, naturalW, naturalH, labelsIn }: InkLayerProps): ReactElement | null {
+export default function InkLayer({ slide, page, naturalW, naturalH, labelsIn }: InkLayerProps): ReactElement | null {
   const ctx = useOutputDetail()
   const root = useRef<HTMLDivElement>(null)
-  const ink = useInkTool({ slide, labelsIn, root })
+  const ink = useInkTool({ slide, page, labelsIn, root })
   const notes = useMemo(() => notesOfVersion(ctx?.notes ?? null, ctx?.version ?? 0), [ctx?.notes, ctx?.version])
   const pins = useMemo(() => pinNumbers(notes, ctx?.version ?? 0), [notes, ctx?.version])
 
@@ -44,14 +45,14 @@ export default function InkLayer({ slide, naturalW, naturalH, labelsIn }: InkLay
     const out: Drawn[] = []
     for (const n of notes) {
       const a = n.anchor
-      if (a.type !== 'ink' || (a.slide ?? 0) !== (slide ?? 0)) continue
+      if (a.type !== 'ink' || a.slide !== slide || ('page' in a ? a.page : undefined) !== page) continue
       a.strokes.forEach((s, i) => {
         const stroke = clampStroke(s)
         if (stroke.length) out.push({ key: `${n.id}:${i}`, tool: a.tool, stroke, draft: false, note: n, pin: pins.get(n.id) })
       })
     }
     return out
-  }, [notes, pins, slide])
+  }, [notes, pins, slide, page])
 
   if (!ctx || ctx.mode === 'compare' || naturalW <= 0 || naturalH <= 0) return null
 

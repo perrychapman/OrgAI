@@ -1,12 +1,13 @@
-import type { ReactElement, ReactNode } from 'react'
-import { useMemo, useRef } from 'react'
-import type { DocumentBlock, DocumentRun } from '@shared/types'
+import type { CSSProperties, ReactElement, ReactNode } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import type { DocumentBlock, DocumentRun, DocumentSection } from '@shared/types'
 import { spoofHost } from '../Markdown'
 import { isSafeImageDataUrl, safeDocHref } from '../../lib/outputPreview'
 import { anchorDescription, blockPartOffsets, blockText, docItems, docItemsRange, quoteOf, segmentsOf, type TextRange } from '../../lib/outputNotes'
 import { NoteMark, findNoted, useScrollToShown, useTextSelection, useViewedNotes } from './NoteMarks'
 import { useBlockCursor } from './useBlockCursor'
-import { CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFilesBar, useTextScale } from './PreviewBar'
+import { CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFileBarForm, useFilesBar, useTextScale } from './PreviewBar'
+import { Button } from '../ui/Button'
 import '../../styles/outputs-document.css'
 
 /** A heading's level shifted down so the document never competes with the detail's own headings: h1 -> h4, capped at h6. */
@@ -198,11 +199,43 @@ function blockOf(node: Node, root: Element): Element | null {
   return b && root.contains(b) ? b : null
 }
 
-/** A simplified Word-style preview built from blocks (never HTML). */
-export default function DocumentView({ blocks, truncated, title }: { blocks: DocumentBlock[]; truncated?: boolean; title: string }): ReactElement {
+function paperPages(blocks: DocumentBlock[], sections: DocumentSection[] | undefined) {
+  const sectionsByStart = new Map(sections?.map((section) => [section.startBlock, section]))
+  const pages: { section?: DocumentSection; indexes: number[] }[] = [{ section: sectionsByStart.get(0), indexes: [] }]
+  blocks.forEach((block, index) => {
+    let current = pages[pages.length - 1]
+    const section = sectionsByStart.get(index)
+    if (section && index > 0 && current.indexes.length > 0) {
+      current = { section, indexes: [] }
+      pages.push(current)
+    } else if (section) {
+      current.section = section
+    }
+    if (block.type === 'pageBreak') pages.push({ section: current.section, indexes: [] })
+    else current.indexes.push(index)
+  })
+  return pages
+}
+
+function pageStyle(section: DocumentSection | undefined): CSSProperties | undefined {
+  const page = section?.page
+  if (!page) return undefined
+  return {
+    '--doc-width': `${page.widthPt}pt`, '--doc-height': `${page.heightPt}pt`,
+    '--doc-top': `${page.marginsPt.top}pt`, '--doc-right': `${page.marginsPt.right}pt`,
+    '--doc-bottom': `${page.marginsPt.bottom}pt`, '--doc-left': `${page.marginsPt.left}pt`
+  } as CSSProperties
+}
+
+/** Word preview composed from safe plain-text blocks and renderer-owned styling. */
+export default function DocumentView({ blocks, sections, truncated, title }: { blocks: DocumentBlock[]; sections?: DocumentSection[]; truncated?: boolean; title: string }): ReactElement {
   const ref = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const files = useFilesBar()
+  const compact = useFileBarForm() === 'compact'
+  const pages = useMemo(() => paperPages(blocks, sections), [blocks, sections])
+  const [page, setPage] = useState(1)
+  const [zoom, setZoom] = useState(100)
   const scale = useTextScale()
   const items = useMemo(() => docItems(blocks), [blocks])
   const cursor = useBlockCursor({ rootRef: ref, itemSelector: '[data-doc-item]', resetKey: blocks,
@@ -251,21 +284,37 @@ export default function DocumentView({ blocks, truncated, title }: { blocks: Doc
   useScrollToShown(ref, findNoted, byBlock)
 
   return (
-    <div className="output-doc" data-testid="output-doc" style={files ? scaleStyle(scale) : undefined}>
-      {files && (
+    <div className="output-doc" data-testid="output-doc" style={files ? scaleStyle(compact ? zoom / 100 : scale) : undefined}>
+      {compact && <PreviewBar label="Document controls" testId="output-pv-bar"
+        extras={<><ReadingTools stageRef={scroller} compact /><FindTool stageRef={scroller} resetKey={blocks} /></>}
+        end={<><Button size="sm" ariaLabel="Zoom out" onClick={() => setZoom((value) => Math.max(60, value - 10))}>−</Button><span>{zoom}%</span><Button size="sm" ariaLabel="Zoom in" onClick={() => setZoom((value) => Math.min(180, value + 10))}>+</Button><Button size="sm" onClick={() => setZoom(100)}>Fit</Button></>}>
+        <span>Page {Math.min(page, pages.length)} of {pages.length}</span>
+      </PreviewBar>}
+      {files && !compact && (
         // The Files page's Word bar (pages/Files.md section 3): no Read / Source (a Word file has no source), Outline, A− / A+,
         // Find, and Copy of the document's text (the blocks' plain text, never markup).
         <PreviewBar label="Document controls" testId="output-pv-bar" end={<><FindTool stageRef={scroller} resetKey={blocks} /><CopyButton text={() => blocks.map(blockText).filter(Boolean).join('\n\n')} /></>}>
           <ReadingTools stageRef={scroller} />
         </PreviewBar>
       )}
-      <p className="output-preview-lead">Simplified preview. Open the file for the exact layout.</p>
-      <div ref={scroller} className="output-scroll output-doc-scroll">
-        <div ref={ref} className="output-doc-body" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
-          {blocks.map((b, i) => (
-            <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>
-              <Block block={b} ranges={byBlock.get(i) ?? []} />
-            </div>
+      {!compact && <p className="output-preview-lead">Simplified preview. Open the file for the exact layout.</p>}
+      <div ref={scroller} className="output-scroll output-doc-scroll" onScroll={(event) => {
+        const viewport = event.currentTarget.getBoundingClientRect()
+        const shown = Array.from(event.currentTarget.querySelectorAll('[data-doc-page]')).find((element) => element.getBoundingClientRect().bottom > viewport.top + 24)
+        if (shown) setPage(Number(shown.getAttribute('data-doc-page')))
+      }}>
+        <div ref={ref} className="output-doc-pages" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
+          {pages.map(({ section, indexes }, pageIndex) => (
+            <section key={pageIndex} className="output-doc-body" data-doc-page={pageIndex + 1} style={pageStyle(section)}>
+              {section?.header && <header className="output-doc-page-headers">{section.header}</header>}
+              {indexes.map((i) => {
+                const b = blocks[i]
+                return <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>
+                  <Block block={b} ranges={byBlock.get(i) ?? []} />
+                </div>
+              })}
+              <footer className="output-doc-page-headers"><span>{section?.footer}</span><span>Page {pageIndex + 1} of {pages.length}</span></footer>
+            </section>
           ))}
           {truncated && (
             <p className="output-preview-note" data-testid="output-doc-truncated">

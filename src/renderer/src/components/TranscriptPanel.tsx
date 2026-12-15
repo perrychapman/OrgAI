@@ -22,10 +22,8 @@ import { kindIcon, showsWho } from '../lib/liveStream'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
 import { openOutputInPane } from './outputs/pane/openOutputPane'
-import ReviseDialog from './outputs/ReviseDialog'
-import { canRevise } from '../lib/outputRevise'
+import { FileCard } from './outputs/pane/FileCard'
 import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentence, type OutputWriteRow } from '../lib/outputsRun'
-import { focusLaterUnlessMoved } from '../lib/laterFocus'
 
 interface Props {
   /** The run this stream shows (its newest session). */
@@ -236,40 +234,22 @@ function OutputWriteRowView({ row, body, runId, tabRunId, arrive }: { arrive?: b
   const matched = id ? outputs?.find((o) => o.id === id) : undefined
   // Main's result text no longer names the kind, so the matched index entry supplies it for the sentence.
   const text = matched && row.state === 'produced' ? producedSentence(matched.kind, row.title) : matched && row.state === 'registered' ? registeredSentence(matched.kind, row.title) : row.text
-  const revisable = matched !== undefined && canRevise(matched).ok
-  const [revising, setRevising] = useState(false)
-  const reviseBtn = useRef<HTMLButtonElement>(null)
+  const showing = useAppStore((s) => Object.values(s.outputPaneByChain).some((pane) => pane.open && pane.shownId === id))
+  const version = row.state === 'updated' ? Number(/ to version (\d+)$/.exec(row.text)?.[1] ?? matched?.version) : 1
+  if (matched) {
+    return (
+      <div className={`output-file-entry${arriveClass(arrive)}`} data-testid="output-write-row" data-state={row.state}>
+        <div className="output-file-byline">{matched.role ?? matched.current?.role ?? 'Team'} · {version > 1 ? `version ${version}` : 'new file'}</div>
+        <FileCard output={{ ...matched, title: row.title, version }} showing={showing} testId="output-write-show" onOpen={(keyboard) => openOutputInPane(tabRunId, matched.id, keyboard)} />
+        {body && <details className="entry-detail"><summary>Show details</summary><pre>{body}</pre></details>}
+      </div>
+    )
+  }
   return (
     <div className={`entry system harness output-write-row${arriveClass(arrive)}`} data-testid="output-write-row" data-state={row.state}>
       <Icon icon={row.state === 'refused' ? AlertTriangle : Files} size="sm" />
       <div className="tool-main">
         <span className="entry-plain">{text}</span>
-        {id && (
-          <>
-            {' '}
-            <button type="button" className={buttonClass('link', 'sm', 'output-write-show')} data-testid="output-write-show" aria-label={`Show ${row.title}`} onClick={(e) => openOutputInPane(tabRunId, id, e.detail === 0)}
-            >
-              Show
-            </button>
-          </>
-        )}
-        {revisable && matched && (
-          <>
-            {' '}
-            <button ref={reviseBtn} type="button" className={buttonClass('link', 'sm', 'output-write-revise')} data-testid="output-write-revise" aria-label={`Ask the team to revise ${row.title}`} onClick={() => setRevising(true)}>
-              Revise
-            </button>
-            {revising && (
-              <ReviseDialog
-                output={matched}
-                onClose={() => {
-                  setRevising(false)
-                  focusLaterUnlessMoved(() => reviseBtn.current)
-                }}
-              />
-            )}
-          </>
-        )}
         {body && row.state !== 'refused' && (
           <details className="entry-detail">
             <summary>Show details</summary>

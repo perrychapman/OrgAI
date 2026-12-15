@@ -1427,8 +1427,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         shownId,
         closedByUser: user ? false : cur.closedByUser,
         auto: !user,
-        // An explicit open has shown the user what arrived; an automatic one keeps the rest for the strip.
-        newIds: user ? [] : cur.newIds.filter((id) => id !== shownId),
+        // Only the file being shown has been read.
+        newIds: cur.newIds.filter((id) => id !== shownId),
         lastAutoAt: user ? cur.lastAutoAt : Date.now(),
         seq: cur.seq + 1,
         keyboard: user && keyboard === true
@@ -1443,7 +1443,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const key = chainKeyOf(summariesOf(s, projectId), runId)
       const cur = s.outputPaneByChain[key]
       if (!cur || (!cur.open && (by !== 'user' || cur.closedByUser))) return {}
-      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, newIds: [], closedByUser: by === 'user' ? true : cur.closedByUser } } }
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, closedByUser: by === 'user' ? true : cur.closedByUser } } }
     })
   },
 

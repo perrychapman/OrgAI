@@ -12,7 +12,7 @@ import { NOTE_COUNTER_FROM, noteTextProblem } from '../../../lib/outputNotes'
 import { KEEP_FAILED, MARK_DISCARDED, MARK_KEPT, isTextualAnchor, strokeCountLine } from '../../../lib/outputMarks'
 import { useOutputDetail } from '../outputDetailContext'
 import { keepDraft } from '../OutputDetail'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 const PANE = '[data-testid="output-pane"]'
 const VIEWPORT = '[data-testid="diagram-viewport"], [data-testid="slide-stage"], [data-testid="output-preview"] [role="group"][tabindex="0"]'

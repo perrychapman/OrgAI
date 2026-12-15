@@ -17,7 +17,7 @@ import { anchorDescription, pinNumbers } from '../../../lib/outputNotes'
 import { MARKS_EMPTY, MARKS_FILE_MISSING, MARKS_NO_ROOM, MARK_REMOVED, NO_COMMENT, marksSummaryLine, marksToggleLabel } from '../../../lib/outputMarks'
 import { cleanIpcError } from '../../../lib/ipcError'
 import { notesOfVersion, useOutputDetail } from '../outputDetailContext'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 /** Marks still in play on a version: open and sent ones (resolved notes stay in the Notes panel). */
 export function marksOf(notes: readonly OutputNote[] | null, version: number): OutputNote[] {

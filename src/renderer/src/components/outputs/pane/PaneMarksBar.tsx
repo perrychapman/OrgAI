@@ -14,7 +14,7 @@ import { useOutputDetail } from '../outputDetailContext'
 import AskTeamBar from './AskTeamBar'
 import MarkDraft, { useHighlightDraft } from './MarkDraft'
 import { MarksList, MarksSummary, MarksToggle, useMarksListId } from './MarksTray'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 import { Pen } from 'lucide-react'
 import { Icon } from '../../ui/Icon'
 
@@ -76,8 +76,10 @@ export default function PaneMarksBar({ runId, marking, onMarkingChange }: PaneMa
       <MarkDraft />
       <AskTeamBar
         runId={runId}
+        marking={marking}
+        marks={<MarksToggle open={open} onToggle={() => setOpen((o) => !o)} listId={listId} toggleRef={toggleRef} />}
         above={<MarksSummary note={note} />}
-        lead={<><button type="button" className="icon-btn size-sm" aria-label="Mark-up" aria-pressed={marking} onClick={(event) => { const keyboard = event.detail === 0; void (async () => { if (marking && !(await ctx.guard())) return; if (marking) { ctx.setRegionTool('off'); ctx.setMarkMode('select') } onMarkingChange(!marking); if (!marking && keyboard) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=mark-tools] button')?.focus()) })() }}><Icon icon={Pen} size="sm" /></button><MarksToggle open={open} onToggle={() => setOpen((o) => !o)} listId={listId} toggleRef={toggleRef} /></>}
+        lead={note === null && !ctx.output.missing && <button type="button" className="icon-btn size-sm" data-testid="output-markup" aria-label="Mark-up" aria-pressed={marking} onClick={(event) => { const keyboard = event.detail === 0; void (async () => { if (marking && !(await ctx.guard())) return; if (marking) { ctx.setRegionTool('off'); ctx.setMarkMode('select') } onMarkingChange(!marking); if (!marking && keyboard) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=mark-tools] button')?.focus()) })() }}><Icon icon={Pen} size="sm" /></button>}
         trail={<MarksList open={open} id={listId} toggleRef={toggleRef} noRoom={room.none} />}
       />
     </div>

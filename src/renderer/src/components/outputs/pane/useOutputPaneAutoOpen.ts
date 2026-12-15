@@ -19,6 +19,7 @@ export interface AutoOpenOptions {
   /** The rule OutputDetail used to hold the shown output's version (unsent marks or the editor); same answer here. */
   holdsShown(): boolean
   onStatus(text: string): void
+  onPeek?(output: RunOutput, fresh: boolean): void
   /**
    * True when an automatic open would have to move focus (takeover while focus is inside the stage, which then goes
    * inert): the arrival only counts on the toggle instead, so an automatic open never moves focus (2.4).
@@ -79,20 +80,21 @@ export function useOutputPaneAutoOpen(opts: AutoOpenOptions): void {
         case 'none':
           break
         case 'count':
+          burst.current = step.burst
+          st.noteOutputPaneArrival(runId, [o.id])
+          optsRef.current.onPeek?.(o, step.fresh)
+          break
         case 'strip':
           st.noteOutputPaneArrival(runId, [o.id])
-          if (decision === 'strip') burst.current = step.burst
+          burst.current = step.burst
           break
         case 'open':
           if (optsRef.current.openWouldMoveFocus() || optsRef.current.onFilesTab?.()) {
+            burst.current = step.burst
             st.noteOutputPaneArrival(runId, [o.id])
+            if (!optsRef.current.onFilesTab?.()) optsRef.current.onPeek?.(o, step.fresh)
             break
           }
-          burst.current = step.burst
-          st.openOutputPane(runId, o.id, { by: 'auto' })
-          optsRef.current.onStatus(AUTO_OPEN_STATUS)
-          break
-        case 'switch':
           burst.current = step.burst
           st.openOutputPane(runId, o.id, { by: 'auto' })
           optsRef.current.onStatus(AUTO_OPEN_STATUS)

@@ -12,7 +12,7 @@ import { Icon } from '../../ui/Icon'
 import { useRovingFocus } from '../../connectors/useRovingFocus'
 import { activeTool, loadingTools, toolAnnouncement, toolChangeNeedsGuard, toolState, toolsFor, type MarkToolId, type MarkToolSpec } from '../../../lib/outputMarks'
 import { useOutputDetail } from '../outputDetailContext'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 const ICONS: Record<MarkToolId, LucideIcon> = {
   select: MousePointer2,
@@ -109,7 +109,7 @@ export default function MarkTools(): ReactElement | null {
     <div
       ref={bar}
       className="mark-tools"
-      role="toolbar"
+      role="group"
       aria-label="Mark-up tools"
       data-testid="mark-tools"
       data-kind={kind}
@@ -128,7 +128,7 @@ export default function MarkTools(): ReactElement | null {
       onMouseLeave={() => setTip(null)}
       onBlur={() => setTip(null)}
     >
-      {tools.map((t) => {
+      {tools.filter((t) => t.enabled).map((t) => {
         const on = t.id === pressed
         const describedBy = t.reason ? reasonId(t.reason) : t.id === 'erase' ? eraseHintId : undefined
         return (

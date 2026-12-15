@@ -20,6 +20,7 @@ export function noteStyleOf(kind: OutputKind): NoteStyle {
       return 'cells'
     // A diagram is marked where it is drawn; its source pane belongs to the diagram viewer.
     case 'mermaid':
+    case 'pdf':
     case 'image':
     case 'svg':
       return 'region'
@@ -32,7 +33,7 @@ export function noteStyleOf(kind: OutputKind): NoteStyle {
 
 /** Kinds that have a drawn region tool (a diagram is drawn from mermaid source). */
 export function hasRegionTool(kind: OutputKind): boolean {
-  return kind === 'pptx' || kind === 'image' || kind === 'svg' || kind === 'mermaid'
+  return kind === 'pdf' || kind === 'pptx' || kind === 'image' || kind === 'svg' || kind === 'mermaid'
 }
 
 /** The reason Add note is off, per kind. */

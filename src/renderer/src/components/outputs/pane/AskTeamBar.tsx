@@ -14,12 +14,12 @@ import { Textarea } from '../../ui/Textarea'
 import { cleanIpcError } from '../../../lib/ipcError'
 import { runMenuAction } from '../../../lib/menuRegistry'
 import { noteTextProblem } from '../../../lib/outputNotes'
-import { KEEP_FAILED, MARKS_KEPT, SENT_TO_TEAM, SENT_TO_TEAM_WITH_DRAFT, askMarkCount, askPlan, askTeamLabel, openNotes, refusalView } from '../../../lib/outputMarks'
+import { KEEP_FAILED, MARKS_KEPT, askMarkCount, askPlan, openNotes, refusalView } from '../../../lib/outputMarks'
 import { validateInstruction } from '../../../lib/outputRevise'
 import { useAppStore } from '../../../store/useAppStore'
 import { notesOfVersion, useOutputDetail } from '../outputDetailContext'
 import { keepDraft } from '../OutputDetail'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 type Result =
   | { kind: 'sent'; withDraft: boolean }
@@ -27,17 +27,19 @@ type Result =
   | { kind: 'refused' | 'held' | 'none' | 'error'; text: string; goto: boolean }
 
 export interface AskTeamBarProps {
+  marking?: boolean
   /** The run in view: the revise goes to it when outputs:reviseOptions offers it. */
   runId: string
   /** Above the result lines (the marks summary). */
   above?: ReactNode
   /** First in the request row (the Marks toggle). */
   lead?: ReactNode
+  marks?: ReactNode
   /** Under the row (the Marks list). */
   trail?: ReactNode
 }
 
-export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProps): ReactElement | null {
+export default function AskTeamBar({ runId, above, lead, marks, trail, marking = false }: AskTeamBarProps): ReactElement | null {
   const ctx = useOutputDetail()
   const uid = useId()
   const [text, setText] = useState('')
@@ -74,7 +76,8 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
   const draft = ctx.draft
   const count = askMarkCount(open.length, draft !== null)
   const sent = result?.kind === 'sent'
-  const showForm = count > 0 || sent
+  const placeholder = marking ? 'Say what to change' : ctx.output.missing ? 'Ask the team to make it again' : 'Ask for a change'
+  const canSend = count > 0 || text.trim().length > 0
 
   const say = (r: Result, line: string): void => {
     if (!alive.current) return
@@ -87,8 +90,8 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
       projectId: ctx.output.projectId,
       outputId: ctx.output.id,
       version: ctx.version,
-      scope: 'notes',
-      noteIds,
+      scope: noteIds.length ? 'notes' : 'whole',
+      ...(noteIds.length ? { noteIds } : {}),
       instruction: text.trim(),
       target: { type: 'run', runId: runTarget }
     })
@@ -111,12 +114,12 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
     sentIds.current = new Set(noteIds)
     ctx.reloadNotes()
     setText('')
-    say({ kind: 'sent', withDraft }, withDraft ? SENT_TO_TEAM_WITH_DRAFT : SENT_TO_TEAM)
+    say({ kind: 'sent', withDraft }, 'Sent. The team answers in the conversation.')
   }
 
   const ask = async (): Promise<void> => {
     // A key held down or a second press while a request is in flight must not send twice.
-    if (busy.current || count === 0) return
+    if (busy.current || !canSend) return
     const bad = validateInstruction('notes', text, count)
     if (bad) {
       setProblem(bad)
@@ -151,14 +154,14 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
       const planNotes = kept ? [...open, kept] : open
       const options = await window.orgai.outputs.reviseOptions({ projectId: ctx.output.projectId, outputId: ctx.output.id })
       if (!alive.current) return
-      const plan = askPlan(planNotes, options, runId)
+      const plan = askPlan(planNotes, options, runId, text)
       if (plan.kind === 'direct') await send(plan.runId, plan.noteIds, kept !== null)
       else if (plan.kind === 'held') {
         // With a decision waiting, point to it. With none (a usage limit holds the run) main's own sentence is the answer.
         if (document.querySelector('[data-testid="decisions"] .decision-card button')) say({ kind: 'held', text: plan.sentence, goto: true }, plan.sentence)
         else await send(runId, planNotes.map((n) => n.id), kept !== null)
       } else if (plan.kind === 'dialog') {
-        ctx.openRevise({ scope: 'notes', noteIds: plan.noteIds, instruction: text.trim() })
+        ctx.openRevise({ scope: plan.noteIds.length ? 'notes' : 'whole', noteIds: plan.noteIds, instruction: text.trim() })
       } else if (plan.kind === 'none') {
         say({ kind: 'none', text: plan.sentence, goto: false }, plan.sentence)
       }
@@ -204,17 +207,16 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
       )}
       <div className="ask-team-row" data-testid="ask-team-row">
         {lead}
-        {showForm && (
-          <>
+        <>
             <label className="ask-team-label sr-only" htmlFor={textId}>
-              Add a request (optional)
+              {placeholder}
             </label>
             <Textarea
               id={textId}
               value={text}
               rows={1}
               maxLength={OUTPUT_REVISE_TEXT_MAX}
-              placeholder="Add a request"
+              placeholder={placeholder}
               invalid={Boolean(problem)}
               aria-describedby={problem ? problemId : undefined}
               data-testid="ask-team-text"
@@ -223,12 +225,13 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
                 if (problem) setProblem('')
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
                   if (!e.repeat) void ask()
                 }
               }}
             />
+            {marks}
             <div
               className="ask-team-action"
               onKeyDown={(e) => {
@@ -236,12 +239,11 @@ export default function AskTeamBar({ runId, above, lead, trail }: AskTeamBarProp
                 if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
               }}
             >
-              <Button variant="primary" size="sm" testId="ask-team" inert={pending || count === 0} ariaLabel={pending ? undefined : askTeamLabel(count)} onClick={() => void ask()}>
-                {pending ? 'Sending…' : 'Ask the team'}
+              <Button variant="primary" size="sm" testId="ask-team" inert={pending || !canSend} ariaLabel="Send to the team" onClick={() => void ask()}>
+                {pending ? 'Sending…' : 'Send'}
               </Button>
             </div>
-          </>
-        )}
+        </>
       </div>
       {problem && (
         <p id={problemId} className="ask-team-problem" data-testid="ask-team-problem">

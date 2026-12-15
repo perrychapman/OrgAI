@@ -17,7 +17,7 @@ import { useOutputRevisions } from './useOutputData'
 import NoteComposer from './NoteComposer'
 import { focusAfterUnlessMoved } from '../../lib/laterFocus'
 import '../../styles/outputs-notes.css'
-import '../../styles/output-marks.css'
+import '../../styles/file-sheet-marks.css'
 
 export interface NotesPanelProps {
   /** 'tab' inside the detail (S3), 'drawer' in the Larger view (S4). */

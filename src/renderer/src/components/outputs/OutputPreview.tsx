@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import type { CompactFileBar } from './fileSheetLayout'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
 import { previewLook } from '../../lib/previewLook'
@@ -17,6 +17,8 @@ import SlideViewer from './SlideViewer'
 import SvgPreview from './SvgPreview'
 import '../../styles/outputs-preview.css'
 import '../../styles/outputs-diagram.css'
+
+const PdfView = lazy(() => import('./PdfView'))
 
 export interface OutputPreviewProps {
   output: RunOutput
@@ -138,8 +140,11 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   const look = previewLook(p.kind, output.kind)
   let body: ReactElement
   switch (p.kind) {
+    case 'pdf':
+      body = <Suspense fallback={<p className="output-preview-note">Loading PDF…</p>}><PdfView key={key} base64={p.base64} title={output.title} /></Suspense>
+      break
     case 'document':
-      body = <DocumentView blocks={p.blocks} truncated={p.truncated} title={output.title} />
+      body = <DocumentView blocks={p.blocks} sections={p.sections} truncated={p.truncated} title={output.title} />
       break
     case 'sheets':
       body = <SheetView sheets={p.sheets} truncatedSheets={p.truncatedSheets} />

@@ -1,0 +1,5 @@
+.output-pdf { min-width: 0; min-height: 0; display: flex; flex: 1; flex-direction: column; }
+.output-pdf-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px; background: var(--paper-backdrop); }
+.output-pdf-page { position: relative; width: min(100%, 816px); margin-inline: auto; background: var(--paper); box-shadow: var(--paper-shadow); }
+.output-pdf-page canvas { display: block; width: 100%; height: auto; }
+.output-pdf-page[hidden] { display: none; }

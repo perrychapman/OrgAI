@@ -14,9 +14,9 @@
 
 .output-pane {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -24,9 +24,10 @@
   min-height: 0;
   padding: var(--space-2) var(--space-3);
   gap: var(--space-2);
-  background: var(--glass-strong, var(--bg-elev));
-  border-left: 1px solid var(--glass-line, var(--border-default));
-  box-shadow: var(--elev-1);
+  background: color-mix(in oklab, var(--surface-1) 92%, transparent);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-pop);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   contain: layout paint;
@@ -39,8 +40,7 @@
     opacity var(--dur-slow) var(--ease-out);
 }
 .output-pane[data-mode='takeover'] {
-  left: 0;
-  border-left: 0;
+  left: 12px;
 }
 /* Opening starts 24 px to the right and transparent; data-entered (two frames later) lets it travel to rest. */
 .output-pane[data-state='opening']:not([data-entered]) {
@@ -176,7 +176,17 @@ html[data-resizing] :is(.output-pane, .outputs) .output-preview {
 }
 .output-pane .output-detail-head {
   align-items: center;
+  min-height: 40px;
+  gap: 6px;
 }
+.output-pane .output-detail-head .output-detail-heading { flex: 1; min-width: 0; }
+.output-pane .output-detail-head > .badge { flex: none; }
+.output-pane .output-detail-notices:empty { display: none; }
+.output-pane .output-detail-body { background: var(--surface-0); }
+.output-sheet-version-pop { display: grid; gap: 6px; min-width: 175px; max-width: 32ch; padding: 8px; }
+.output-sheet-version-pop p { margin: 0; color: var(--text-secondary); }
+.output-sheet-updated { color: var(--status-ok); font-size: var(--text-small); }
+.file-sheet-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .output-pane .output-detail-head > svg {
   flex: none;
   color: var(--text-secondary);

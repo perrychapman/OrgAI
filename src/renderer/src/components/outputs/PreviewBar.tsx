@@ -340,11 +340,11 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
 }
 
 /** Outline (for a rendered document) and A− / A+: the reading tools of Markdown, Word and text. Find sits at the bar's end. */
-export function ReadingTools({ stageRef, outline = true }: { stageRef: RefObject<HTMLElement | null>; outline?: boolean }): ReactElement {
+export function ReadingTools({ stageRef, outline = true, compact = false }: { stageRef: RefObject<HTMLElement | null>; outline?: boolean; compact?: boolean }): ReactElement {
   return (
     <>
       {outline && <Outline stageRef={stageRef} />}
-      <TextSizeButtons />
+      {!compact && <TextSizeButtons />}
     </>
   )
 }
