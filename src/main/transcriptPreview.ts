@@ -77,7 +77,7 @@ if ($n -eq 0 -or $n -ge 4096) { exit 1 }
 function windowsHandleMatches(fd: number, expected: string): Promise<boolean> {
   return new Promise(resolveMatch => {
     const child = spawn(windowsPowerShellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', handleQuery], {
-      stdio: [fd, 'pipe', 'ignore'], windowsHide: true, cwd: neutralCwd(), timeout: 8000,
+      stdio: [fd, 'pipe', 'ignore'], windowsHide: true, cwd: neutralCwd(), timeout: 20000,
       env: { SystemRoot: windowsSystemRoot(), TEMP: neutralCwd(), TMP: neutralCwd() }
     })
     let output = ''
@@ -148,10 +148,11 @@ export async function previewTranscriptFile(
     let data: string
     try {
       const opened = fstatSync(fd, { bigint: true })
-      if (process.platform === 'win32' && !await windowsHandleMatches(fd, checked.path)) return null
       if (!opened.isFile() || opened.nlink !== 1n || opened.size > limit ||
           opened.dev !== initial.dev || opened.ino !== initial.ino ||
-          !handlePointsAt(fd, checked.path) || !insideRoot(root, checked.path)) return null
+          !handlePointsAt(fd, checked.path)) return null
+      if (process.platform === 'win32' && !await windowsHandleMatches(fd, checked.path)) return null
+      if (!insideRoot(root, checked.path)) return null
       const current = lstatSync(root, { bigint: true })
       const named = lstatSync(checked.path, { bigint: true })
       if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino ||
