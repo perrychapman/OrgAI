@@ -64,6 +64,15 @@ function refresh(state: AppState): void {
 }
 
 const forgotten = new Set<string>()
+const removedRuns = new Set<string>()
+
+function forgetRun(runId: string): void {
+  removedRuns.add(runId)
+  for (const [id, item] of snapshot) if (item.runId === runId) snapshot.delete(id)
+  if (lastReceipt?.runId === runId) lastReceipt = null
+  entries = entries.filter(e => e.item.runId !== runId)
+  emit()
+}
 
 function forget(projectId: string): void {
   forgotten.add(projectId)
@@ -79,7 +88,7 @@ function reconcile(state: AppState): void {
   const byId = new Map(entries.map(e => [e.item.id, e]))
   for (const runs of Object.values(state.historyByProject)) {
     for (const run of runs) {
-      if (!run.answeredDecisions || forgotten.has(run.projectId) || (!known.has(run.projectId) && !isVirtualProjectId(run.projectId))) continue
+      if (!run.answeredDecisions || removedRuns.has(run.id) || forgotten.has(run.projectId) || (!known.has(run.projectId) && !isVirtualProjectId(run.projectId))) continue
       for (const d of run.answeredDecisions) {
         if (d.at <= cutoff) continue
         const item = restoredItem(run, d, decisionLocationLabel(run, state.projects))
@@ -104,10 +113,13 @@ function record(e: ResolvedEvent): void {
   if (choice === null) return
   const id = resolvedItemId(e as unknown as { type: string; runId?: string } & Record<string, unknown>)
   const waiting = id ? snapshot.get(id) : undefined
-  if (!waiting) return
+  if (!waiting) {
+    if (!e.cancelled && !removedRuns.has(e.runId)) void useAppStore.getState().loadAllHistory().catch(() => {})
+    return
+  }
   snapshot.delete(id as string)
   const item = answeredItem(waiting, { text: choice, by: decidedByText(e.decidedBy), at: Date.now() })
-  if (forgotten.has(item.projectId)) return
+  if (removedRuns.has(e.runId) || forgotten.has(item.projectId)) return
   entries = [{ item }, ...entries.filter(e => e.item.id !== item.id)].slice(0, ANSWERED_CAP)
   emit()
   // The card can report its saved rules before or after main's event: attach whichever came first.
@@ -155,7 +167,19 @@ export function startAnsweredJournal(): void {
     refresh(s)
   })
   window.orgai.onRunEvent((e: RunEvent) => {
+    if (e.type === 'run.removed') {
+      forgetRun(e.runId)
+      return
+    }
     if (e.type === 'run.moved') {
+      const state = useAppStore.getState()
+      if (!state.projects.some(p => p.id === e.projectId)) {
+        void state.loadProjects().then(() => {
+          const name = decisionLocationLabel({ projectId: e.projectId }, useAppStore.getState().projects)
+          entries = entries.map(entry => entry.item.runId === e.runId ? { ...entry, item: { ...entry.item, projectName: name } } : entry)
+          emit()
+        }).catch(() => {})
+      }
       const projectName = decisionLocationLabel({ projectId: e.projectId }, useAppStore.getState().projects)
       entries = entries.map(entry => entry.item.runId === e.runId
         ? { item: { ...entry.item, projectId: e.projectId, projectName } }
@@ -207,6 +231,7 @@ export async function removeSavedRules(itemId: string): Promise<void> {
 export function resetAnsweredJournalForTests(): void {
   entries = []
   forgotten.clear()
+  removedRuns.clear()
   snapshot = new Map()
   lastRuns = []
   lastProjects = null

@@ -187,7 +187,7 @@ export default function InboxView(): ReactElement {
           const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-testid=inbox-row]')
           const row = rows ? [...rows].find((r) => r.getAttribute('data-id') === nextId) : undefined
           if (row) row.focus()
-          else rootRef.current?.querySelector<HTMLElement>('[data-testid=inbox-answer-order], .ui-top h1')?.focus()
+          else rootRef.current?.querySelector<HTMLElement>('[data-testid=inbox-filter]')?.focus()
         })
       }
     }

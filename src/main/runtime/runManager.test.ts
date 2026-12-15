@@ -452,6 +452,7 @@ describe('RunManager usage and pricing', () => {
       // resolutions never count
       ctxs[0]!.emit({ type: 'permission.resolved', runId: run.id, requestId: 'p1' })
       ctxs[0]!.emit({ type: 'permission.resolved', runId: run.id, requestId: 'p2' })
+      expect(events.some(e => e.type === 'permission.resolved' && e.runId === run.id)).toBe(false)
       const requests = events.filter((e) => e.type.endsWith('.request') && 'runId' in e && e.runId === run.id).length
       expect(requests).toBe(3)
       // push a usage recompute through a cost event, then read the stored usage

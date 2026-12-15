@@ -63,6 +63,16 @@ describe('answered journal', async () => {
     expect(e[0].item).toMatchObject({ id: 'a:r1/p', group: 'answered', who: 'Tester', projectName: 'Notes API', answer: { text: 'Allowed once', by: null } })
   })
 
+  it('evicts cached decisions on host pruning, even after a promotion', () => {
+    journal.startAnsweredJournal()
+    setCards({ permissions: [{ id: 'p', agentId: 'a1', toolName: 'Read' }] })
+    handler?.({ type: 'permission.resolved', runId: 'r1', requestId: 'p', scope: 'once' })
+    handler?.({ type: 'run.moved', runId: 'r1', projectId: 'p1' })
+    expect(journal.answeredEntriesForTests()).toHaveLength(1)
+    handler?.({ type: 'run.removed', runId: 'r1' })
+    expect(journal.answeredEntriesForTests()).toEqual([])
+  })
+
   it('purges a removed project and ignores a late resolution for its other card', () => {
     journal.startAnsweredJournal()
     setCards({ permissions: ['done', 'late'].map(id => ({ id, agentId: 'a1', toolName: 'Read' })) })

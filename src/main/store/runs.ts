@@ -423,7 +423,9 @@ export class RunStore {
       for (const row of rows.slice(0, ANSWERED_CAP)) {
         if (!row || typeof row !== 'object') continue
         const { runId, key, at, kind, outcome, surface } = row
-        if (typeof runId !== 'string' || typeof key !== 'string' || typeof outcome !== 'string' || !Number.isSafeInteger(at)) continue
+        if (!isSafeId(runId) || !isSafeId(key) || !Number.isSafeInteger(at)) continue
+        if (!['Answered', 'Allowed once', 'Allowed for session', 'Always allowed in this project', 'Denied', 'Always allowed for project', 'Allowed for this run', 'Merged', 'Discarded', 'Held for later', 'Approved', 'Changes requested', 'Declined'].includes(outcome)) continue
+        if (surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(surface)) continue
         if (!['permission', 'rules', 'question', 'merge', 'install', 'proposal'].includes(kind)) continue
         this.decisions.push({ runId, key, at, kind, outcome, surface: typeof surface === 'string' ? surface : undefined })
       }
@@ -464,7 +466,8 @@ export class RunStore {
   /** Only the host records resolutions. A removed run cannot be recreated by a late event. */
   recordDecision(event: RunEvent): void {
     const decision = closedDecision(event, Date.now())
-    if (!decision || !('runId' in event) || !event.runId) return
+    if (!decision || !('runId' in event) || !isSafeId(event.runId) || !isSafeId(decision.key)) return
+    if (decision.surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(decision.surface)) return
     const runId = event.runId
     this.change(() => {
       if (!this.runs.some(r => r.id === runId) || this.decisions.some(d => d.runId === runId && d.key === decision.key)) return

@@ -592,7 +592,13 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
     // live run); exec has no approving path (its policy declines, fails or waits) and no other process reaches a card.
     ...(opts.desktop || hostKind === 'inproc' ? { liveRosterCards: true as const } : {}),
     // The desktop window's saves (projects:save, mcp:*, skills:*) reach the project's live work runs (applyProjectChange).
-    ...(opts.desktop ? { liveHostChanges: true as const } : {}),
+    ...(opts.desktop ? { liveHostChanges: true as const, recordDecision: (event: RunEvent) => {
+      try {
+        runStore.recordDecision(event)
+      } catch {
+        log.warn('Could not save Needs you history.')
+      }
+    } } : {}),
     // The terminal's own orgai process serves only itself: a project save the user typed there (TUI /team) does too.
     ...(!opts.desktop && hostKind === 'inproc' ? { liveUserSaves: true as const } : {}),
     ...(opts.desktop
@@ -810,19 +816,13 @@ export function bootOrgAIHost(opts: BootOrgAIHostOptions): OrgAIHost {
   scheduleService = schedules
   todoRuns = rm
   events.on((channel, payload) => {
-    if (channel === IPC.runEvent) {
-      schedules.onRunEvent(payload as RunEvent)
-      if (opts.desktop) {
-        try {
-          runStore.recordDecision(payload as RunEvent)
-        } catch {
-          log.warn('Could not save Needs you history.')
-        }
-      }
-    }
+    if (channel === IPC.runEvent) schedules.onRunEvent(payload as RunEvent)
   })
   // A pruned or deleted quick run takes its scratch dir with it when no other run uses it.
-  runStore.onRunsRemoved = (removed: RunSummary[]) => quick.runsRemoved(removed)
+  runStore.onRunsRemoved = (removed: RunSummary[]) => {
+    for (const run of removed) opts.desktop?.runRemoved?.(run.id)
+    quick.runsRemoved(removed)
+  }
   const skillEvaluation = oneChangePerCall(dataDir, new SkillEvaluationService({
     dataDir,
     project: (projectId) => projects.get(projectId),

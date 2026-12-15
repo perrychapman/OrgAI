@@ -909,6 +909,7 @@ function excerpt(prompt: string, max = 60): string {
 }
 
 export interface RunManagerOptions {
+  recordDecision?: (event: RunEvent) => void
   /**
    * Mid-run org changes (runRoster.ts liveRosterApplies): true only on a host whose approval surface renders the org
    * chart diff against OrgChartProposalPayload.runBaseline with every field that can move. The desktop app sets it
@@ -1592,6 +1593,7 @@ export class RunManager {
     // Card requests and resolutions change how long a run waits on the user (RunUsage.waitingMs).
     const raw = broadcast
     this.broadcast = (e) => {
+      if (e.type.endsWith('.resolved')) options.recordDecision?.(e)
       raw(e)
       if ('runId' in e && /\.(request|resolved)$/.test(e.type)) {
         const a = this.runs.get(e.runId)
@@ -2345,6 +2347,8 @@ export class RunManager {
     active.modelPriced = (setting: string): boolean => this.modelIsPriced(setting, choice.connection, connection)
 
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
+      // Settlements and run ownership changes originate only in the host.
+      if (raw.type.endsWith('.resolved') || raw.type === 'run.removed' || raw.type === 'run.moved') return
       // Usage is computed by the host; an adapter's run.usage is dropped.
       if (raw.type === 'run.usage' || raw.type === 'run.usageSeries' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).

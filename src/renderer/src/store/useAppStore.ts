@@ -2314,6 +2314,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleEvent(e) {
+    if (e.type === 'run.removed') return
     const rulesProject = rulesChangedProject(e, (runId) => get().runs[runId]?.summary.projectId)
     if (rulesProject) set((s) => ({ rulesChangedByProject: { ...s.rulesChangedByProject, [rulesProject]: (s.rulesChangedByProject[rulesProject] ?? 0) + 1 } }))
     if (e.type === 'project.updated') {
