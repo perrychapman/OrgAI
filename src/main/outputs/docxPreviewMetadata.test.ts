@@ -1,6 +1,9 @@
-import { expect, it } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, onTestFinished } from 'vitest'
 import { para, R, run, SECT, W, wordDocx } from './docxTestKit'
-import { previewDocxBuffer } from './preview'
+import { previewDocx, previewDocxBuffer } from './preview'
 
 it('exposes Word section dimensions, margins, plain running text and file-supplied run styles', async () => {
   const first = SECT
@@ -64,4 +67,19 @@ it('preserves the original hyperlink if repeating it in styled fragments exceeds
   }))
   expect(result).toMatchObject({ kind: 'document', blocks: [{ type: 'paragraph', runs: [{ text: 'x'.repeat(400), href: url }] }] })
   expect(JSON.stringify(result).length).toBeLessThan(5_000)
+})
+
+it('refuses a base viewer response whose existing link attributes exceed the host budget', async () => {
+  const url = `https://example.invalid/${'x'.repeat(3950)}`
+  const cell = run('linked', '<w:b/>') + run('plain')
+  const body = para(null, `<w:hyperlink r:id="long">${cell.repeat(2200)}</w:hyperlink>`)
+  const bytes = await wordDocx({
+    body,
+    extraRels: `<Relationship Id="long" Type="${R}/hyperlink" Target="${url}" TargetMode="External"/>`
+  })
+  const dir = mkdtempSync(join(tmpdir(), 'orgai-word-wire-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'wire.docx')
+  writeFileSync(file, bytes)
+  expect(await previewDocx(file)).toMatchObject({ kind: 'none', reason: expect.stringContaining('too large to preview') })
 })

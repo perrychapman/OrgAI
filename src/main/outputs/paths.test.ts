@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { OPENABLE_EXTENSIONS, checkDeletableFile, checkFileNameSegments, checkRegisteredPath, checkWritablePath, isOpenablePath, readRegularCapped, resolveProducedTarget, slugFromTitle, withKindExtension, writeFileAtomic, writeProduced } from './paths'
+import { OPENABLE_EXTENSIONS, checkDeletableFile, checkFileNameSegments, checkRegisteredPath, checkStoredOutputScope, checkWritablePath, isOpenablePath, readRegularCapped, resolveProducedTarget, slugFromTitle, withKindExtension, writeFileAtomic, writeProduced } from './paths'
 import type { PathScope } from './paths'
 
 let root: string
@@ -23,6 +23,19 @@ const scope = (extra: Partial<PathScope> = {}): PathScope => ({ projectPath: pro
 const resolveT = (fileName: string | undefined, over: Partial<Parameters<typeof resolveProducedTarget>[0]> = {}) =>
   resolveProducedTarget({ scope: scope(), dataDir: data, kind: 'markdown', title: 'My Title', fileName, known: () => false, ...over })
 const link = (target: string, at: string): void => symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir')
+
+it('checks a stored canonical path against exact-case allowed roots without probing the file', () => {
+  const allowed = join(root, 'Shared')
+  mkdirSync(allowed)
+  const alias = join(root, 'Alias')
+  link(allowed, alias)
+  const canonical = realpathSync.native(root)
+  const s = scope({ allowedDirectories: [alias] })
+  expect(() => checkStoredOutputScope(join(canonical, 'Shared', 'missing.pdf'), s, data)).not.toThrow()
+  expect(() => checkStoredOutputScope(join(canonical, 'shared', 'missing.pdf'), s, data)).toThrow(/outside/)
+  expect(() => checkStoredOutputScope(join(canonical, 'SharedBackup', 'missing.pdf'), s, data)).toThrow(/outside/)
+  expect(() => checkStoredOutputScope(join(canonical, 'Shared', 'missing.pdf'), { ...s, referenceDirectories: [allowed] }, data)).toThrow(/reference/)
+})
 
 describe('names', () => {
   it('slugs a title', () => {

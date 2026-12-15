@@ -704,6 +704,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
             checkStoredOutputScope(e.path, scope, dataDir)
             const expected = checkPdfPath(e.path)
             const current = currentChecked(scope, e)
+            checkStoredOutputScope(current.path, scope, dataDir)
             return previewPdfFile(current.path, { dev: expected.dev, ino: expected.ino, digest: e.contentDigest })
           }
           const meta = e.versions.find((v) => v.n === version)

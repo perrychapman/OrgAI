@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { OutputProduceKind } from '@shared/types'
 import { OUTPUTS_DIR_NAME, OUTPUT_FILE_MAX_BYTES, OUTPUT_PATH_MAX_CHARS, OUTPUT_PRODUCE_EXTENSIONS } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
-import { canonicalDeep, isInside, isInsideEither, isNetworkPath, pathKey, samePath } from '../quick/scratch'
+import { canonicalDeep, isInsideEither, isNetworkPath, pathKey, samePath } from '../quick/scratch'
 
 /**
  * Every path rule of the outputs module (types.ts "Run outputs"). Produced files go to `<project>/outputs/<fileName>`
@@ -118,10 +118,17 @@ function hasGitSegment(root: string, real: string): boolean {
 /** Authorize a stored canonical path before probing it or any of its parents. Only configured roots may be resolved. */
 export function checkStoredOutputScope(file: string, scope: PathScope, dataDir: string): void {
   if (!isAbsolute(file) || isNetworkPath(file)) throw new Error('Network and device paths are not accepted.')
+  // Windows directories can opt into case-sensitive names. Fold only the volume letter.
+  const path = (value: string): string => resolve(value).replace(/^[a-z]:/i, (drive) => drive.toUpperCase())
+  const candidate = path(file)
   const contains = (root: string): boolean => {
     if (!root || isNetworkPath(root)) return false
-    if (isInside(root, file)) return true
-    try { return isInside(realpathSync.native(root), file) } catch { return false }
+    try {
+      const canonical = path(realpathSync.native(root))
+      return candidate === canonical || candidate.startsWith(canonical.endsWith(sep) ? canonical : canonical + sep)
+    } catch {
+      return false
+    }
   }
   const root = [scope.projectPath, ...scope.allowedDirectories].find(contains)
   if (!root) throw new Error('That file is outside the project folder and its allowed folders.')

@@ -131,7 +131,7 @@ function groups(block: DocumentBlock): DocumentRun[][] {
 const jsonBytes = (value: DocumentBlock | DocumentRun): number => Buffer.byteLength(JSON.stringify(value), 'utf8')
 
 /** Size each bounded run independently to avoid serializing a hostile document into a single large string. */
-function metadataRoom(blocks: DocumentBlock[]): number {
+export function docxPreviewWireRoom(blocks: DocumentBlock[]): number {
   let room = RPC_CONTROL_RESPONSE_MAX_BYTES - SECTION_WIRE_ALLOWANCE
   for (const block of blocks) {
     if (block.type === 'code' || block.type === 'image' || block.type === 'rule' || block.type === 'pageBreak') {
@@ -188,7 +188,7 @@ export async function addDocxPreviewMetadata(
     const main = parts.mainDocument?.replace(/^\//, '')
     if (!main) return undefined
     const mainDir = posix.dirname(main)
-    const room = metadataRoom(blocks)
+    const room = docxPreviewWireRoom(blocks)
     if (room <= 0) return undefined
     const styleBudget = { left: Math.min(STYLE_GROWTH_MAX_BYTES, room) }
     const sizes = zipEntrySizes(buf)

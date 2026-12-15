@@ -16,7 +16,7 @@ import {
 } from '@shared/types'
 import { htmlToBlocks } from './htmlBlocks'
 import { previewPdfFile } from './pdfPreview'
-import { addDocxPreviewMetadata } from './docxPreviewMetadata'
+import { addDocxPreviewMetadata, docxPreviewWireRoom } from './docxPreviewMetadata'
 import { previewPptxFile } from './pptxPreview'
 import { svgProblem } from './writers'
 import { zipInfo, zipMaxSize, zipProblem, zipSumSizes, zipVerifyEntries } from './zipGuard'
@@ -287,7 +287,9 @@ async function docxParts(buf: Buffer): Promise<{ names: Set<string>; paths: Reco
 
 /** previewDocx with the document.xml threshold as a parameter (exported for tests and measurement). */
 export async function previewDocx(path: string, maxXmlBytes: number = DOCX_PREVIEW_MAX_XML_BYTES): Promise<OutputPreview> {
-  return previewDocxBuffer(readCapped(path, DOC_MAX_BYTES), maxXmlBytes)
+  const preview = await previewDocxBuffer(readCapped(path, DOC_MAX_BYTES), maxXmlBytes)
+  if (preview.kind === 'document' && docxPreviewWireRoom(preview.blocks) <= 0) return none(DOCX_TOO_LARGE)
+  return preview
 }
 
 /** The docx preview of bytes already read (at most DOC_MAX_BYTES + 1 of them). Never throws for bad input. */
