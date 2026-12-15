@@ -91,6 +91,19 @@ it('caps a run of adjacent page breaks independently of the existing content bud
   expect(result.truncated).toBeUndefined()
 })
 
+it.each([false, true])('omits positions when a different rendered paragraph could claim the same text (alternate content: %s)', async (alternate) => {
+  const first = para(null, `<w:r><w:t>Before</w:t><w:noBreakHyphen/>${pageBreak}<w:t>After</w:t></w:r>`)
+  const duplicate = para(null, run('BeforeAfter'))
+  const fallback = alternate
+    ? `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback>${duplicate}</mc:Fallback></mc:AlternateContent>`
+    : duplicate
+  const result = await previewDocxBuffer(await wordDocx({ body: first + fallback }))
+  expect(result.kind).toBe('document')
+  if (result.kind !== 'document') return
+  expect(result.blocks.map(blockText)).toEqual(['Before‑After', 'BeforeAfter'])
+  expect(result.pageBreaks).toBeUndefined()
+})
+
 it('ignores external, parent-relative and hostile header parts and unsafe style values', async () => {
   const section = '<w:sectPr><w:headerReference w:type="default" r:id="external"/><w:footerReference w:type="default" r:id="traversal"/><w:pgSz w:w="999999" w:h="-500"/><w:pgMar w:top="999999"/></w:sectPr>'
   const body = para(null, run('Safe text', '<w:color w:val="url(https://evil.example)"/><w:rFonts w:ascii="evil, serif"/><w:sz w:val="999"/>'))

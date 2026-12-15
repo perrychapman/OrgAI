@@ -21,7 +21,7 @@ type RunStyle = Pick<DocumentRun, 'color' | 'sizePt' | 'font'>
 type TextRun = { text: string; style: RunStyle }
 type SourceParagraph = { runs: TextRun[]; section: number }
 type BreakTarget = { runs: DocumentRun[]; block: number; offset: number; lastPart: boolean }
-type BreakParagraph = { text: string; breaks: number[]; target?: BreakTarget }
+type BreakParagraph = { text: string; breaks: number[] }
 type DocxPreviewMetadata = { sections?: DocumentSection[]; pageBreaks?: DocumentPageBreak[] }
 
 const w = (el: XmlEl | undefined, attr: string): string | undefined => el?.attrs[`w:${attr}`]
@@ -104,54 +104,46 @@ function paragraphRuns(p: XmlEl, resolve: ReturnType<typeof styleResolver>, onBr
 }
 
 function alignPageBreaks(
-  paragraphs: BreakParagraph[], targets: Map<string, BreakTarget[]>, endBlock: number, complete: boolean
+  paragraphs: BreakParagraph[], targets: { text: string; target: BreakTarget }[], endBlock: number
 ): DocumentPageBreak[] {
-  const sources = new Map<string, BreakParagraph[]>()
-  for (const paragraph of paragraphs) {
-    const text = paragraph.text.replace(/^ +| +$/g, '')
-    if (!text) continue
-    const sameText = sources.get(text) ?? []
-    sameText.push(paragraph)
-    sources.set(text, sameText)
-  }
-  for (const [text, records] of sources) {
-    const matches = targets.get(text)
-    if (matches?.length !== records.length) continue
-    records.forEach((record, i) => { record.target = matches[i] })
-  }
   const output: DocumentPageBreak[] = []
-  let precedingEnd: DocumentPageBreak | undefined = { block: 0, offset: 0 }
+  let precedingEnd: DocumentPageBreak = { block: 0, offset: 0 }
   let pending = 0
+  let index = 0
   for (const paragraph of paragraphs) {
     if (!paragraph.text.trim()) {
       pending += paragraph.breaks.length
       continue
     }
-    const target = paragraph.target
-    if (target) {
-      const { block, offset, lastPart } = target
-      const textLength = paragraph.text.replace(/^ +| +$/g, '').length
-      const leadingSpaces = paragraph.text.length - paragraph.text.replace(/^ +/, '').length
-      const end = lastPart ? { block: block + 1, offset: 0 } : { block, offset: offset + textLength + 1 }
-      // A break-only paragraph is dropped in the stable preview. Place it at the next part only when both
-      // neighbors agree, so an unaligned paragraph, image or combined table cell cannot move it past content.
-      if (precedingEnd?.block === block && precedingEnd.offset === offset) {
-        for (let i = 0; i < pending; i++) output.push({ block, offset })
-      }
-      for (const mark of paragraph.breaks) {
-        const local = Math.max(0, Math.min(textLength, mark - leadingSpaces))
-        output.push(local === textLength && lastPart ? end : { block, offset: offset + local })
-      }
-      precedingEnd = end
-    } else {
-      precedingEnd = undefined
+    // Require the visible source and preview text to align in order. Matching isolated text can pair
+    // a paragraph with unrelated content when Word markup made the two readers emit different text.
+    const match = targets[index++]
+    if (match?.text !== paragraph.text.replace(/^ +| +$/g, '')) return []
+    const { block, offset, lastPart } = match.target
+    const textLength = match.text.length
+    const leadingSpaces = paragraph.text.length - paragraph.text.replace(/^ +/, '').length
+    const end = lastPart ? { block: block + 1, offset: 0 } : { block, offset: offset + textLength + 1 }
+    // Mammoth drops a break-only paragraph. Require both neighbors to agree on its position.
+    if (precedingEnd.block === block && precedingEnd.offset === offset) {
+      for (let i = 0; i < pending; i++) output.push({ block, offset })
     }
+    for (const mark of paragraph.breaks) {
+      const local = Math.max(0, Math.min(textLength, mark - leadingSpaces))
+      output.push(local === textLength && lastPart ? end : { block, offset: offset + local })
+    }
+    precedingEnd = end
     pending = 0
   }
-  if (complete && precedingEnd?.block === endBlock && precedingEnd.offset === 0) {
+  if (index !== targets.length) return []
+  if (precedingEnd.block === endBlock && precedingEnd.offset === 0) {
     for (let i = 0; i < pending; i++) output.push({ block: endBlock, offset: 0 })
   }
-  return output.sort((a, b) => a.block - b.block || a.offset - b.offset)
+  return output
+}
+
+/** Mammoth can render alternate content, including full paragraphs that the metadata walk does not see. */
+function hasAlternateContent(el: XmlEl): boolean {
+  return el.name === 'AlternateContent' || el.children.some(hasAlternateContent)
 }
 
 function pageSetup(section: XmlEl): DocumentPageSetup | undefined {
@@ -300,21 +292,23 @@ export async function addDocxPreviewMetadata(
       }
     }
     collect(body)
+    const canAlignBreaks = breaksLeft < PAGE_BREAKS_MAX && !truncated && sections.length < SECTION_MAX && !hasAlternateContent(body)
     const targets = new Map<string, BreakTarget[]>()
+    const breakTargets: { text: string; target: BreakTarget }[] = []
     blocks.forEach((block, i) => {
       const parts = groups(block)
       let offset = 0
       for (const [part, runs] of parts.entries()) {
         const text = runs.map((run) => run.text).join('')
         const matches = targets.get(text) ?? []
-        matches.push({ runs, block: i, offset, lastPart: part === parts.length - 1 })
+        const target = { runs, block: i, offset, lastPart: part === parts.length - 1 }
+        matches.push(target)
+        if (canAlignBreaks && text.trim()) breakTargets.push({ text, target })
         targets.set(text, matches)
         offset += text.length + 1
       }
     })
-    const pageBreaks = breaksLeft < PAGE_BREAKS_MAX
-      ? alignPageBreaks(breakParagraphs, targets, blocks.length, !truncated && sections.length < SECTION_MAX)
-      : []
+    const pageBreaks = canAlignBreaks ? alignPageBreaks(breakParagraphs, breakTargets, blocks.length) : []
     const starts = new Map<number, number>()
     for (const [text, records] of source) {
       const matches = targets.get(text)
