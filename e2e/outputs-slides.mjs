@@ -164,8 +164,10 @@ try {
       const pv = await scope.locator('[data-testid=output-preview]').first().boundingBox()
       const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
       check(!!st && !!pv && Math.abs(st.y - pv.y) <= 1 && st.width >= pv.width - 2 && st.width >= 200, `${label}: the stage opens the preview and is as wide as the panel`, JSON.stringify({ st, pv }))
-      const ratio = st ? st.width / st.height : 0
-      check(Math.abs(ratio - 16 / 9) < 0.08, `${label}: the stage keeps the slide's 16:9 shape`, String(ratio))
+      const paperBox = await root.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
+      const ratio = paperBox ? paperBox.width / paperBox.height : 0
+      check(Math.abs(ratio - 16 / 9) < 0.02, `${label}: the slide paper keeps its 16:9 shape`, String(ratio))
+      check(!!st && !!paperBox && paperBox.width > 100 && paperBox.x >= st.x - 1 && paperBox.y >= st.y - 1 && paperBox.x + paperBox.width <= st.x + st.width + 1 && paperBox.y + paperBox.height <= st.y + st.height + 1 && Math.abs((paperBox.x + paperBox.width / 2) - (st.x + st.width / 2)) <= 1 && Math.abs((paperBox.y + paperBox.height / 2) - (st.y + st.height / 2)) <= 1, `${label}: the slide paper is centered and fully visible`, JSON.stringify({ st, paperBox }))
       const bar = await scope.locator('[data-testid=slide-next]').boundingBox()
       if (win.h >= 1000) {
         check(!!st && st.y + st.height <= win.h && st.y >= 0, `${label}: the stage is wholly above the fold`, JSON.stringify({ st, win }))
@@ -186,7 +188,10 @@ try {
       check(names[0] === 'Slide 1: Client deck' && names[2] === 'Slide 3: Two columns', `${label}: thumbnails are named with number and title`, names.join(' | '))
     }
     const counter = scope.locator('[data-testid=slide-counter]')
-    check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: the counter starts at slide 1`)
+    check(clean(await counter.innerText()) === (label.includes('1600x1000 dark') ? 'Slide 1 of 5' : 'Slide 3 of 5'), `${label}: the selected slide is retained`)
+    await root.locator('[data-testid=slide-stage]').focus()
+    await page.keyboard.press('Home')
+    check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home selects slide 1`)
     // Title drawn from runs, paper stays light.
     const stage = root.locator('[data-testid=slide-stage]')
     check(/Client deck/.test(await stage.innerText()), `${label}: the title is drawn from its runs`)
