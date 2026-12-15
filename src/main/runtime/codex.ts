@@ -42,7 +42,7 @@ import {
   type WorkspaceWriteTemp
 } from './codexProtocol'
 import { countUsage, setModelTokens } from './runUsage'
-import { CodexEventMapper, ThrottledPartial, fileChangeTargets, fileChanges, type CodexUpdate } from './codexEvents'
+import { CodexEventMapper, ThrottledPartial, fileChangeTargets, fileChanges, imageViewMedia, type CodexUpdate } from './codexEvents'
 import { costFromPrice, openAiMix, priceFor } from './pricing'
 import {
   CodexAgentNetwork,
@@ -1797,8 +1797,8 @@ class CodexSession implements RuntimeSession {
       case 'partial':
         this.partial.set(agentId, u.text)
         return
-      case 'media':
-        this.transcript(agentId, { kind: 'media', media: u.media })
+      case 'imageView':
+        this.transcript(agentId, { kind: 'media', media: imageViewMedia(u.path, this.cwdOf(agentId), this.ctx.project.path) })
         return
       case 'thinking':
         this.transcript(agentId, { kind: 'thinking', text: u.text })

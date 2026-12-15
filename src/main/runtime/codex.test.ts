@@ -240,7 +240,7 @@ describe('CodexAdapter session', () => {
     expect(s.of('thread/start')[0]!.params.model).toBe('us.openai.gpt-6.1-terra')
     expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
   })
-  it('forwards MCP media parts and native imageView fallback from the app-server', async () => {
+  it('forwards MCP media parts and emits standalone local references or fallbacks for native imageView', async () => {
     const { adapter, servers } = setup()
     const ctx = ctxFor({ autoContinue: false })
     session = await adapter.start(ctx)
@@ -249,13 +249,17 @@ describe('CodexAdapter session', () => {
     s.push('item/completed', { threadId: 'th-1', item: { type: 'mcpToolCall', id: 'media-tool', status: 'completed', result: { content: [
       { type: 'text', text: 'Returned media' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' }
     ] } } })
-    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'native-image', path: 'C:/private/image.png' } })
-    await vi.waitFor(() => expect(ctx.events.some(e => e.type === 'transcript' && e.entry.block.kind === 'media')).toBe(true))
+    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'local-image', path: join(dir, 'assets', 'image.png') } })
+    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'outside-image', path: join(dir, '..', 'private', 'image.png') } })
+    await vi.waitFor(() => expect(ctx.events.filter(e => e.type === 'transcript' && e.entry.block.kind === 'media')).toHaveLength(2))
     const blocks = ctx.events.flatMap(e => e.type === 'transcript' ? [e.entry.block] : [])
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'media-tool', parts: [
       { type: 'text', text: 'Returned media' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }
     ] }))
-    expect(blocks).toContainEqual({ kind: 'media', media: expect.objectContaining({ kind: 'unsupported' }) })
+    expect(blocks.filter(b => b.kind === 'media')).toEqual([
+      { kind: 'media', media: { kind: 'local', path: 'assets/image.png' } },
+      { kind: 'media', media: { kind: 'unsupported', reason: 'Media unavailable: unsupported format, source, or size.' } }
+    ])
   })
   it('maps a contextCompaction item to agent.compacted on the thread\'s agent, with the window Codex reported (compaction investigation 2026-11-10)', async () => {
     const { adapter, servers } = setup()
