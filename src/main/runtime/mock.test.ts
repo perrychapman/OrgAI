@@ -150,7 +150,7 @@ describe('mock adapter image attachments', () => {
     await vi.waitFor(() => expect(ctx.events.some(e => e.type === 'transcript' && e.entry.block.kind === 'text' && e.entry.block.text === 'MOCK_MEDIA_DONE')).toBe(true))
     const blocks = ctx.events.flatMap(e => e.type === 'transcript' ? [e.entry.block] : [])
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'mock-media-result', parts: [
-      { type: 'text', text: 'Before the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }, { type: 'text', text: 'After the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'unsupported' }) }
+      { type: 'text', text: 'Before the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }, { type: 'text', text: 'After the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'playback' }) }, { type: 'media', media: expect.objectContaining({ kind: 'unsupported' }) }
     ] }))
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'mock-media-image-only', parts: [{ type: 'media', media: expect.objectContaining({ kind: 'image' }) }] }))
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'media', media: expect.objectContaining({ kind: 'image' }) }))

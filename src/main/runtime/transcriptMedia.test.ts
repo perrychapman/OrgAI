@@ -4,6 +4,15 @@ import { normalizeTranscriptContent, normalizeTranscriptMedia, TRANSCRIPT_MEDIA_
 const data = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64')
 const image = { type: 'image', data, mimeType: 'image/png' }
 describe('transcript media normalization', () => {
+  it('accepts bounded playback data with a matching container and rejects spoofed or external sources', () => {
+    const data = Buffer.from('RIFF1234WAVEfmt ').toString('base64')
+    const audio = { type: 'audio', mimeType: 'audio/wav', data }
+    const video = { type: 'video', mimeType: 'video/mp4', data: Buffer.from('1234ftypisom').toString('base64') }
+    expect(normalizeTranscriptContent([audio, video]).content).toBe('[audio/wav]\n[video/mp4]')
+    for (const invalid of [{ ...audio, data: video.data }, { ...video, data: 'https://example.com' }, { ...video, mimeType: 'text/html' }]) {
+      expect(normalizeTranscriptMedia(invalid).kind).toBe('unsupported')
+    }
+  })
   it('retains mixed text and raster order with a backward-compatible fallback', () => {
     const result = normalizeTranscriptContent([{ type: 'text', text: 'before' }, image, { type: 'text', text: 'after' }])
     expect(result.parts?.map(p => p.type)).toEqual(['text', 'media', 'text'])

@@ -9,6 +9,8 @@ import { parsePeerNote, type PeerNote } from '../lib/peerNotes'
 import { initials } from '../lib/layout'
 import { Markdown } from './Markdown'
 import { TranscriptImages } from './ImageAttachments'
+import { PLAYBACK_TYPES, type PlaybackAttachment } from '@shared/types'
+import { itemId, windowStart, PAGE_SIZE, WINDOW_SIZE } from '../lib/agentTranscript'
 import { usableTranscriptImage } from '../lib/transcriptMedia'
 import { Button, buttonClass } from './ui/Button'
 import { Icon } from './ui/Icon'
@@ -130,18 +132,33 @@ const ToolRow = memo(function ToolRow({
   )
 })
 
-function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
+function playable(clip: PlaybackAttachment): boolean {
+  return !!clip && PLAYBACK_TYPES.includes(clip.mediaType) && typeof clip.data === 'string' &&
+    clip.data.length > 0 && clip.data.length <= 13981016 && clip.data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(clip.data)
+}
+
+const MediaView = memo(function MediaView({ media }: { media: TranscriptMedia }): ReactElement {
+  const [failed, setFailed] = useState(false)
+  if (media.kind === 'playback') {
+    const clip = media.clip
+    const Player = clip?.mediaType?.startsWith('video/') ? 'video' : 'audio'
+    return <div data-testid="transcript-media">
+      {failed || !playable(clip) ? <span>Media unavailable</span> :
+        <Player controls preload="none" aria-label={clip.name || 'Returned ' + Player}
+          src={'data:' + clip.mediaType + ';base64,' + clip.data} onError={() => setFailed(true)} />}
+    </div>
+  }
   return <div data-testid="transcript-media">{media.kind === 'image' && usableTranscriptImage(media.image)
     ? <TranscriptImages images={[media.image]} />
     : <span data-testid="transcript-image-unavailable">{media.kind === 'unsupported' ? `${media.reason || 'Media unavailable'}${media.name ? `: ${media.name}` : ''}${media.mediaType ? ` (${media.mediaType})` : ''}` : 'Image unavailable'}</span>}</div>
-}
+})
 
 const ToolResultRow = memo(function ToolResultRow({ toolName, content, parts, isError, arrive }: { toolName?: string; content: string; parts?: TranscriptContentPart[]; isError: boolean; arrive?: boolean }): ReactElement | null {
   const row = humanizeToolResult(toolName, content, isError)
   if (!row && !parts) return null
   const failed = isError || !!row?.failed
   const mediaCount = parts?.filter((part) => part.type === 'media').length ?? 0
-  const unavailableCount = parts?.filter((part) => part.type === 'media' && (part.media.kind === 'unsupported' || !usableTranscriptImage(part.media.image))).length ?? 0
+  const unavailableCount = parts?.filter((part) => part.type === 'media' && (part.media.kind === 'playback' ? !playable(part.media.clip) : part.media.kind === 'unsupported' || !usableTranscriptImage(part.media.image))).length ?? 0
   return (
     <div className={`entry tool_result${failed ? ' error' : ''}${arriveClass(arrive)}`}>
       <Icon icon={failed ? XCircle : CheckCircle2} size="sm" />
@@ -355,7 +372,18 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const runAgents = useAppStore((s) => s.runs[runId]?.agents)
 
   // One list for both shapes: the merged feed, or this run's entries as feed items.
-  const items = useMemo<FeedItem[]>(() => feed ?? ownEntries.map((entry) => ({ kind: 'entry' as const, runId, entry })), [feed, ownEntries, runId])
+  const all = useMemo<FeedItem[]>(() => {
+    const base = feed ?? ownEntries.map((entry) => ({ kind: 'entry' as const, runId, entry }))
+    return showThinking ? base : base.filter(i => i.kind !== 'entry' || i.entry.block.kind !== 'thinking')
+  }, [feed, ownEntries, runId, showThinking])
+  const [anchor, setAnchor] = useState<string | null>(null)
+  const start = windowStart(all, anchor)
+  const newer = start + WINDOW_SIZE < all.length
+  const items = useMemo(() => all.slice(start, start + WINDOW_SIZE), [all, start])
+  const focusRun = useAppStore((s) => s.chainFocusRun)
+  const pending = useRef<{ node: Element; top: number } | null>(null)
+  const jump = useRef(false)
+  const lastTop = useRef(0)
   const entries = useMemo(() => items.flatMap((i) => (i.kind === 'entry' ? [i.entry] : [])), [items])
   const lastEntryId = entries[entries.length - 1]?.id
 
@@ -372,6 +400,34 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     contentKey: `${lastEntryId ?? ''}|${partial?.length ?? 0}|${tailKey ?? ''}`,
     reducedMotion: reduced
   })
+  // Keep a surviving visible row stationary even when both ends of the window change.
+  const page = (direction: number): void => {
+    const el = listRef.current
+    if (!el || !el.clientHeight) return
+    const edge = el.getBoundingClientRect().top
+    const node = Array.from(el.querySelectorAll('.entry, .chain-divider')).find(n => n.getBoundingClientRect().bottom > edge)
+    if (node) pending.current = { node, top: node.getBoundingClientRect().top }
+    follow.holdHere()
+    const next = Math.max(0, start + direction * PAGE_SIZE)
+    setAnchor(itemId(all[Math.min(next, Math.max(0, all.length - WINDOW_SIZE))]))
+  }
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const saved = pending.current
+    pending.current = null
+    if (saved?.node.isConnected) el.scrollTop += saved.node.getBoundingClientRect().top - saved.top
+    if (jump.current) {
+      jump.current = false
+      el.scrollTop = el.scrollHeight
+      follow.jumpToEnd()
+    }
+    lastTop.current = el.scrollTop
+  }, [start, anchor])
+  useLayoutEffect(() => {
+    if (follow.away && !anchor && items.length) setAnchor(itemId(items[0]))
+    if (!follow.away && anchor && !newer) setAnchor(null)
+  }, [follow.away, anchor, newer, items])
   const firstEntryId = entries[0]?.id
   const ends = useRef({ first: firstEntryId, last: lastEntryId, runId })
   useLayoutEffect(() => {
@@ -435,7 +491,12 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   })
   const lineAt = new Map<number, StreamLine[]>()
   let k = 0
-  for (const l of [...(lines ?? [])].sort((a, b) => a.at - b.at)) {
+  const before = all[start - 1]
+  const after = all[start + WINDOW_SIZE]
+  const marks = (lines ?? []).filter(l =>
+    (!before || before.kind !== 'entry' || before.runId !== runId || l.at > before.entry.at) &&
+    (!after || (after.kind === 'entry' && after.runId === runId && l.at <= newestTimes[newestTimes.length - 1])))
+  for (const l of marks.sort((a, b) => a.at - b.at).slice(-WINDOW_SIZE)) {
     while (k < newestTimes.length && newestTimes[k] < l.at) k++
     const at = k < newestIdx.length ? newestIdx[k] : items.length
     lineAt.set(at, [...(lineAt.get(at) ?? []), l])
@@ -619,9 +680,14 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const newestRows = rows.slice(earlierCount)
 
   // The user asked to see a chain member (History, a link, after Send): put its divider at the top once, then let go.
-  const focusRun = useAppStore((s) => s.chainFocusRun)
   useEffect(() => {
     if (!focusRun) return
+    const index = all.findIndex(i => i.kind === 'divider' ? i.divider.runId === focusRun : i.kind === 'entry' && i.runId === focusRun)
+    if (index >= 0 && (index < start || index >= start + WINDOW_SIZE)) {
+      follow.holdHere()
+      setAnchor(itemId(all[index]))
+      return
+    }
     const body = listRef.current
     if (!body) return
     const target = body.querySelector<HTMLElement>(`.chain-divider[data-run="${CSS.escape(focusRun)}"]`)
@@ -634,28 +700,38 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     follow.holdHere()
     useAppStore.setState({ chainFocusRun: null })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusRun, items])
+  }, [focusRun, items, all, start])
 
   const index = useRunIndexes().get(tagRunId ?? runId)
   return (
     <div className="conversation-body" data-testid="conversation-transcript">
-      <div ref={listRef} className="transcript conversation-list live-stream" role="region" tabIndex={0} aria-label={`Conversation ${runTag(index)} scroll area`}>
-        {feed && lead}
+      <div ref={listRef} onScroll={event => {
+        const el = event.currentTarget
+        const delta = el.scrollTop - lastTop.current
+        lastTop.current = el.scrollTop
+        if (delta < 0 && start > 0 && el.scrollTop < 120) page(-1)
+        else if (delta > 0 && newer && el.scrollHeight - el.clientHeight - el.scrollTop < 120) page(1)
+      }} className="transcript conversation-list live-stream" role="region" tabIndex={0} aria-label={`Conversation ${runTag(index)} scroll area`}>
+        {start > 0 ? <Button size="sm" variant="ghost" onClick={() => page(-1)}>Load older entries</Button> : feed && lead}
         {splitAt > 0 && <div className="conversation-earlier">{earlierRows}</div>}
         <div className="conversation-newest" role="log" aria-label="Conversation">
           {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
           {newestRows}
-          {partial && agent && (
+          {!newer && partial && agent && (
             <div className="entry text streaming stream-item is-say">
               {prevWho !== `${runId}/${agent.id}` && <WhoHead who={whoOf?.(runId, agent.id) ?? { name: agent.name, mark: initials(agent.name), color: 'var(--accent)' }} />}
               <Markdown text={partial} />
             </div>
           )}
         </div>
+        {newer && <Button size="sm" variant="ghost" onClick={() => page(1)}>Load newer entries</Button>}
       </div>
-      {follow.away && (
+      {(newer || follow.away) && (
         <div className="conversation-jump motion-enter">
-          <Button size="sm" variant="secondary" onClick={follow.jumpToEnd} testId="conversation-jump">
+          <Button size="sm" variant="secondary" onClick={() => {
+            if (anchor) { jump.current = true; setAnchor(null) }
+            else follow.jumpToEnd()
+          }} testId="conversation-jump">
             <Icon icon={ArrowDown} size="sm" /> Jump to latest
           </Button>
         </div>

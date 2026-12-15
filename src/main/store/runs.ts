@@ -7,7 +7,7 @@ import { storeSyncFor, type StoreSync } from './shared/storeSync'
 // Types only: the digest code (which pulls in the redaction helpers) is handed in as RunStore.digester, so the
 // read-only CLI reader, which imports this file, does not load it.
 import type { RunDigest, RunDigester } from './runDigest'
-import { mapTranscriptImages } from '../runtime/transcriptMedia'
+import { mapTranscriptImages, validClip } from '../runtime/transcriptMedia'
 import { sanitizeImages } from '../runtime/attachments'
 import { MAX_AUTO_CONTINUES_LIMIT, isSafeId } from '@shared/defaults'
 import { DEFAULT_HEADLESS_DECISION_POLICY, EXEC_OUTCOMES, OUTPUT_COLOR_RE, QUICK_PROJECT_ID, isEffort, isPermissionMode, isStaffingGoal, isVirtualProjectId } from '@shared/types'
@@ -16,6 +16,7 @@ import type {
   HeadlessDecisionPolicy,
   ImageAttachment,
   ImageMediaType,
+  PlaybackAttachment,
   RunEndedBy,
   RunHold,
   RunHoldAction,
@@ -37,9 +38,9 @@ const MAX_LOG_LINES = 400
 const DIGEST_FILE = 'digest.json'
 const DIGEST_FILE_MAX_BYTES = 2 * 1024 * 1024
 
-const IMAGE_EXT: Record<ImageMediaType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+const IMAGE_EXT: Record<ImageMediaType | PlaybackAttachment['mediaType'], string> = { 'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'video/webm': 'webm', 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
 /** The only image refs ever written or read: a content hash plus a known extension, so a ref cannot leave the run's directory. */
-const IMAGE_REF = /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/
+const IMAGE_REF = /^[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|ogg|webm|mp4)$/
 
 const ENDED_BY: readonly RunEndedBy[] = ['user', 'app', 'policy', 'budget']
 const EXEC_CHAIN_ID_MAX = 100
@@ -376,7 +377,7 @@ export class RunStore {
   private ownersCheckedAt = 0
   private sync: StoreSync
   /** Images already written, by object identity, so periodic flushes of a live record skip hashing. */
-  private storedImages = new WeakMap<ImageAttachment, string>()
+  private storedImages = new WeakMap<ImageAttachment | PlaybackAttachment, string>()
   /**
    * Called with the summaries a prune or removeProject just deleted (after the index write), so a quick run's
    * scratch dir can be removed once no record points to it. Errors are swallowed: deletion never fails on a hook.
@@ -621,7 +622,7 @@ export class RunStore {
   }
 
   /** Write an image once (content-addressed) and return its ref; null if it could not be written. */
-  private storeImage(runId: string, img: ImageAttachment): string | null {
+  private storeImage(runId: string, img: ImageAttachment | PlaybackAttachment): string | null {
     const known = this.storedImages.get(img)
     if (known) return known
     const ext = IMAGE_EXT[img.mediaType]
@@ -677,7 +678,7 @@ export class RunStore {
             const stat = lstatSync(file)
             if (stat.isFile() && !stat.isSymbolicLink() && !isAbsolute(rel) && !rel.startsWith('..') && stat.size <= 10 * 1024 * 1024 && hydratedCount < 8 && hydratedBytes + stat.size <= 10 * 1024 * 1024) {
               const read = readFileSync(file).toString('base64')
-              const validated = sanitizeImages([{ ...rest, data: read }])[0]
+              const validated = validClip(rest.mediaType, read) ? { ...rest, data: read } : sanitizeImages([{ ...rest, data: read }])[0]
               if (validated && validated.mediaType === rest.mediaType) {
                 data = validated.data
                 hydratedBytes += stat.size

@@ -3427,8 +3427,17 @@ export interface ImageAttachment {
   ref?: string
 }
 
-/** Returned media is data only: raster bytes or a bounded explanation; never a fetchable URL/path. */
+export const PLAYBACK_TYPES = ['audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/webm', 'video/webm', 'video/mp4'] as const
+export interface PlaybackAttachment {
+  mediaType: typeof PLAYBACK_TYPES[number]
+  data: string
+  name?: string
+  ref?: string
+}
+
+/** Returned media is data only. Never resolve a provider URL or path. */
 export type TranscriptMedia =
+  | { kind: 'playback'; clip: PlaybackAttachment }
   | { kind: 'image'; image: ImageAttachment }
   | { kind: 'unsupported'; mediaType?: string; name?: string; reason: string }
 

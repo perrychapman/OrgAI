@@ -41,7 +41,7 @@ import type { AgentInstance, CanvasNodeStyle, McpInstallOutcome, McpInstallReque
 import { assistantModeLabel, ASSISTANT_REPLY_LABEL, hasRunSidePanel, runLayoutFor, speaksAsAssistant } from '../lib/assistants'
 import { chainCanvas, earlierLabel, isEarlierKey } from '../lib/chainView'
 import { foldFinished, groupParentOf, isSettledAt, nextSettleAt, settleTimerDelay } from '../lib/foldFinished'
-import { mergeChainFeed } from '../lib/transcriptRows'
+import { agentFeed } from '../lib/agentTranscript'
 import { displayRunName, isOrgChangeRun, orgChangeBannerTitle, setupBannerShows } from '../lib/orgChange'
 import { registerMenuHandler, runMenuAction } from '../lib/menuRegistry'
 import McpInstallCard from '../components/McpInstallCard'
@@ -839,6 +839,12 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleAgents, groups, refolds, positions, selectedAgentId, roleColor, agentLookup, groupParent, groupParentName, expandGroup, foldAgain, neutralRoleColor, layoutItems, volume, volumeRole, nodeDims.dims, options.nodeStyle, nodeArrival.arrivedKey, breathing, filterOn, agentFilter, waitingIds])
 
+  const pickAgent = useCallback((id: string): void => {
+    if (id.startsWith('refold:')) return
+    selectAgent(id)
+    setSideTab(id.startsWith('group:') ? 'agents' : 'transcript')
+  }, [selectAgent, setSideTab])
+
   // Controlled nodes: keep React Flow's measured sizes so the minimap draws every node (H1).
   // Enter or Space on a focused node arrives as a 'select' change (React Flow's own key handler); it selects like a click.
   const onNodesChange = useCallback<OnNodesChange<CanvasNode>>(
@@ -847,9 +853,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       const changes = changeset.toArray()
       nodeDims.apply(changes as NodeChange[])
       const picked = changes.find((c) => c.type === 'select' && c.selected)
-      if (picked && picked.type === 'select' && !picked.id.startsWith('refold:') && useAppStore.getState().selectedAgentId !== picked.id) selectAgent(picked.id)
+      if (picked && picked.type === 'select' && !picked.id.startsWith('refold:') && useAppStore.getState().selectedAgentId !== picked.id) pickAgent(picked.id)
     },
-    [nodeDims.apply, selectAgent]
+    [nodeDims.apply, pickAgent]
   )
 
   // N3: a line to a newly started agent draws in (at most 12, none under reduced motion); a line to a working agent turns
@@ -967,18 +973,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     return [...agentEdges, ...groupEdges, ...messageEdges.values()]
   }, [visibleAgents, groups, refolds, groupParent, roleColor, messages, msgNow, agentsById, agentLookup, neutralRoleColor, edgeType, station, radial, roundedCorners, options.nodeStyle, options.edges, reducedMotion, motionPaused, runMoving, workingColor, volume, volumeRole, nodeArrival.arrivedKey, groupEdgeColor, messageColor, edgeMix, edgeInk, edgeDoneOpacity, messageDash, positions, agentSize, groupSize, nodeDims.dims, options.layout])
 
-  // Live.md 4: a click selects (canvas, Agents tab, Usage scope). From the Conversation tab it also shows the Agents tab, where
-  // the selected agent's details now live (they used to be the panel's header); any other tab keeps the user's choice.
   const agentsTabShown = showsAgentsTab(run.summary, Object.keys(run.agents).length)
-  const pickAgent = useCallback(
-    (id: string): void => {
-      selectAgent(id)
-      if (!agentsTabShown || id.startsWith('refold:')) return
-      const tab = useAppStore.getState().sideTabByRun[runId]
-      if (tab === undefined || tab === 'transcript') setSideTab('agents')
-    },
-    [selectAgent, agentsTabShown, runId, setSideTab]
-  )
   const onNodeClick: NodeMouseHandler<CanvasNode> = useCallback((_e, node) => pickAgent(node.id), [pickAgent])
   /** Takes one agent onto the stage; focus goes back to what opened it when the view closes. */
   const openAgentView = useCallback((id: string): void => {
@@ -1335,9 +1330,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     () => (factoryOn ? [...agentLookup.values()].map((agent) => factoryAgent(agent, { session: chain.origin.has(agent.id) ? 'earlier' : 'current' })) : []),
     [factoryOn, agentLookup, chain.origin]
   )
-  // One stream for the whole run (Live.md N9): every session's entries of every agent, in order, with a divider where each
-  // continuation starts (model 2). Each item carries its agent's mark.
-  const feed = useMemo(() => mergeChainFeed(upto.map((m) => ({ summary: m.summary, entries: m.transcript }))), [upto])
+  const subject = selectedAgent ?? rootAgent
+  const origin = subject && chain.origin.get(subject.id)
+  const subjectId = origin?.agentId ?? subject?.id ?? 'root'
+  const session = origin?.runId ?? (subjectId === 'root' ? undefined : runId)
+  const feed = useMemo(() => agentFeed(upto, subjectId, session), [upto, subjectId, session])
   const whoOf = useCallback(
     (memberId: string, agentId: string) => {
       const a = (useAppStore.getState().runs[memberId] ?? run).agents[agentId]
@@ -1351,9 +1348,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const answered = useAnsweredEntries()
   const interruptedAt = useAppStore((s) => s.interruptedAt[runId])
   const streamLines = useMemo((): StreamLine[] => {
+    if (session) return []
     const marks = streamMarks({
       steps: run.plan?.steps,
-      agents: Object.values(run.agents).map((a) => ({ id: a.id, parentId: a.parentId, startedAt: a.startedAt, label: agentLabel(a) })),
+      agents: Object.values(run.agents).filter(a => !a.parentId || a.parentId === subjectId).map((a) => ({ id: a.id, parentId: a.parentId, startedAt: a.startedAt, label: agentLabel(a) })),
       labelOf: (id) => (run.agents[id] ? agentLabel(run.agents[id]) : undefined)
     })
     const answers = answered
@@ -1362,7 +1360,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     // "You stopped this turn" (M3): the Interrupt turn presses of this window, with only the facts the log has.
     const stops = (interruptedAt ?? []).map((at) => ({ key: `interrupted:${at}`, at, kind: 'interrupted' as const, text: interruptedText(lastBeforeIsYours(run.transcript, at)) }))
     return [...marks.map((m) => ({ key: m.key, at: m.at, kind: m.kind, text: m.text })), ...answers, ...stops]
-  }, [run.plan?.steps, run.agents, run.transcript, answered, runId, interruptedAt])
+  }, [run.plan?.steps, run.agents, run.transcript, answered, runId, interruptedAt, session, subjectId])
   // M-3: a feed already at its cap would cut what an earlier load adds, so the button is not offered then.
   const loadEarlierRow =
     earlierToLoad > 0 && feed[0]?.kind !== 'omitted' ? (
@@ -1559,7 +1557,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
     </section>
   )
-  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} agent={rootAgent} entries={[]} feed={feed} lead={loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
+  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} key={subject?.id ?? 'root'} agent={subject} entries={[]} feed={feed} lead={session ? null : loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
   // A hidden panel, a rail or another tab never hides a decision: a one-line "Needs you" under the canvas shows it.
   const decisionsVisible = decisionsShown({ layout, dockState, tab: storedTab })
 
@@ -1805,12 +1803,12 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   runStatus={status}
                   needsYouIds={needsYouIds}
                   selectedId={selectedAgentId ?? undefined}
-                  onSelect={selectAgent}
+                  onSelect={pickAgent}
                   onOpenPlan={() => showTab('plan')}
                   onUseGraph={() => void saveCanvas((c) => ({ ...c, presentation: 'graph' })).catch(() => setArrival((a) => ({ text: 'Could not switch to Graph.', n: (a?.n ?? 0) + 1 })))}
                 />
               ) : options.presentation === 'pocket-office' ? (
-                <OfficeScene mode="live" runId={runId} palette={options.scenePalette} controlRef={officeRef} agents={withOfficeDepartments([...agentLookup.values()].map((agent) => ({ ...officeAgentView(agent), parentId: agent.parentId, departmentContext: chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : undefined, context: [chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : 'Current session', agent.parentId ? `Reports to ${agentLookup.get(agent.parentId) ? agentLabel(agentLookup.get(agent.parentId)!) : 'lead'}` : 'Lead'].join(' · ') })))} messages={messages ?? []} selectedId={selectedAgentId ?? undefined} onSelect={selectAgent} />
+                <OfficeScene mode="live" runId={runId} palette={options.scenePalette} controlRef={officeRef} agents={withOfficeDepartments([...agentLookup.values()].map((agent) => ({ ...officeAgentView(agent), parentId: agent.parentId, departmentContext: chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : undefined, context: [chain.origin.has(agent.id) ? `Earlier session ${chainSummaries.findIndex((m) => m.id === chain.origin.get(agent.id)?.runId) + 1}` : 'Current session', agent.parentId ? `Reports to ${agentLookup.get(agent.parentId) ? agentLabel(agentLookup.get(agent.parentId)!) : 'lead'}` : 'Lead'].join(' · ') })))} messages={messages ?? []} selectedId={selectedAgentId ?? undefined} onSelect={pickAgent} />
               ) : (
                 <ReactFlow
                   nodes={nodes}

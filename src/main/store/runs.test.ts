@@ -255,6 +255,17 @@ describe('RunStore image store', () => {
     expect(JSON.stringify(missing.transcript)).toContain('"data":""')
   })
 
+  it('externalizes and rehydrates returned playback bytes', () => {
+    const store = new RunStore(dataDir)
+    const data = Buffer.from('RIFF1234WAVEfmt ').toString('base64')
+    const transcript: TranscriptEntry[] = [{ id: 'a', agentId: 'root', at: 1, block: {
+      kind: 'media', media: { kind: 'playback', clip: { mediaType: 'audio/wav', data } }
+    } }]
+    store.saveRecord(record(run('audio'), { transcript }))
+    expect(readFileSync(join(dataDir, 'runs', 'audio.json'), 'utf8')).not.toContain(data)
+    expect(store.getRecord('audio')?.transcript).toEqual(transcript)
+  })
+
   const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64')
   const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 9]).toString('base64')
   const sha = (b64: string): string => createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex')

@@ -125,7 +125,7 @@ async function sendAll(app, page, label, kind) {
   }
 }
 
-export async function checkTranscriptOverlap({ app, page, shot }) {
+export async function checkTranscriptOverlap({ app, page, shot, script }) {
   if (process.env.E2E_OVERLAP_OLD_CSS === '1') {
     await page.addStyleTag({ content: '.transcript > .entry { flex-shrink: 1 !important }' })
   }
@@ -144,6 +144,23 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
   await page.locator('.new-run .composer .btn.primary').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
   await page.locator('.live-split > .live-dock .conversation-newest .entry').first().waitFor({ timeout: 15_000 })
+  if (script) {
+    const list = page.locator('.live-dock .live-stream')
+    await list.getByText('History complete', { exact: true }).waitFor({ timeout: 30000 })
+    check(await list.locator('.entry.text').count() <= 100 && !(await list.innerText()).includes('Private reader progress'), 'bounded lead transcript hides report actions')
+    await list.evaluate(el => { el.scrollTop = 0 })
+    await list.getByText('History row 40', { exact: true }).waitFor()
+    check(!(await list.innerText()).includes('History complete'), 'scrolling back unloads the tail')
+    await page.locator('[data-testid=conversation-jump]').click()
+    await list.getByText('History complete', { exact: true }).waitFor()
+    await page.locator('.react-flow__node[data-id="reader"]').click()
+    await list.getByText('Private reader progress', { exact: true }).waitFor()
+    check(!(await list.innerText()).includes('History complete'), 'selecting a report isolates its transcript')
+    await page.locator('.react-flow__node[data-id="root"]').click()
+    await list.getByText('History complete', { exact: true }).waitFor()
+    check((await list.innerText()).includes('Project reviewed'), 'selecting the lead restores report summaries')
+    fs.writeFileSync(script, '{}')
+  }
   await sendAll(app, page, 'dock 1600x1000', 'dock')
   await shot('overlap-dock-1600')
   for (const [w, h] of [...SIZES].reverse()) {
