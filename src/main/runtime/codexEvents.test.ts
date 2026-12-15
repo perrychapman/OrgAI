@@ -33,6 +33,10 @@ describe('returned media', () => {
     expect(imageViewMedia(`assets${sep}image.png`, report, project))
       .toEqual({ kind: 'local', path: 'report/assets/image.png' })
   })
+  it('rejects a case-distinct project sibling', () => {
+    const sibling = resolve(project, '..', 'PROJECT', 'image.png')
+    expect(imageViewMedia(sibling, report, project).kind).toBe('unsupported')
+  })
   it.each([
     undefined, '', project, `${project}-sibling${sep}secret.png`, '../image.png', 'assets/../image.png',
     '.hidden/image.png', 'assets/.hidden.png', 'image.png:stream', 'https://example.com/image.png',

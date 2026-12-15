@@ -84,7 +84,7 @@ export function TranscriptImages({ images: all }: { images: ImageAttachment[] })
             type="button"
             className={`entry-thumb ${open === i ? 'on' : ''}${failed.includes(i) ? ' unavailable' : ''}`}
             aria-expanded={open === i}
-            aria-label={failed.includes(i) ? `Image ${i + 1} unavailable` : `${open === i ? 'Collapse' : 'Expand'} image ${i + 1}`}
+            aria-label={(failed.includes(i) ? `Image ${i + 1} unavailable` : `${open === i ? 'Collapse' : 'Expand'} image ${i + 1}`) + (img.name ? ` — ${img.name}` : '')}
             aria-disabled={failed.includes(i) || undefined}
             onClick={() => { if (!failed.includes(i)) setOpen(open === i ? null : i) }}
             onKeyDown={(event) => { if (event.key === 'Escape' && open === i) { event.stopPropagation(); setOpen(null) } }}

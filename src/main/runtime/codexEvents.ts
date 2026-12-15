@@ -87,7 +87,14 @@ export function imageViewMedia(path: string | undefined, cwd: string, projectPat
   // An absolute path may include hidden ancestors of the project. Only the stored reference must omit hidden names.
   if (!validImagePathParts(parts, !!root)) return unavailable
 
-  const local = relative(projectPath, resolve(cwd, path)).split(sep).join('/')
+  const project = resolve(projectPath)
+  const target = resolve(cwd, path)
+  // Windows folds case in relative(), but directories can be case-sensitive.
+  const comparable = (value: string): string => sep === '\\' && /^[A-Za-z]:/.test(value) ? value[0].toLowerCase() + value.slice(1) : value
+  const base = comparable(project)
+  const file = comparable(target)
+  if (!file.startsWith(base.endsWith(sep) ? base : base + sep)) return unavailable
+  const local = relative(project, target).split(sep).join('/')
   return local.length <= IMAGE_PATH_MAX && validImagePathParts(local) ? { kind: 'local', path: local } : unavailable
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { exactChild, previewTranscriptFile } from './transcriptPreview'
@@ -47,6 +47,50 @@ it('rejects sibling paths, references, private folders, network, links and missi
   }
   linkSync(join(allowed, 'photo.png'), join(root, 'linked.png'))
   expect(read('linked.png')).toBeNull()
+})
+it('refuses a new file substituted at the same path during authorization', () => {
+  const input = { projectId: 'p', outputId: 'o' }
+  const file = join(allowed, 'photo.png')
+  let replaced = false
+  const result = previewTranscriptFile(input, join(root, 'data'),
+    () => ({ projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }),
+    { indexedPath: () => file },
+    () => {
+      renameSync(file, join(allowed, 'old.png'))
+      writeFileSync(file, png)
+      replaced = true
+      return true
+    })
+  expect(replaced).toBe(true)
+  expect(result).toBeNull()
+})
+it('does not follow a root replaced during the grant check', () => {
+  const outside = join(temp, 'outside')
+  mkdirSync(outside)
+  writeFileSync(join(outside, 'photo.png'), png)
+  let swapped = false
+  const result = previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
+    () => ({ projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }),
+    { indexedPath: () => join(allowed, 'photo.png') },
+    () => {
+      renameSync(allowed, join(temp, 'old'))
+      symlinkSync(outside, allowed, 'junction')
+      swapped = true
+      return true
+    })
+  expect(swapped).toBe(true)
+  expect(result).toBeNull()
+})
+it('rejects a linked project before checking grants for an indexed file elsewhere', () => {
+  const projectPath = join(temp, 'redirect')
+  symlinkSync(root, projectPath, 'junction')
+  let grantChecked = false
+  const result = previewTranscriptFile({ projectId: 'p', outputId: 'o' }, join(root, 'data'),
+    () => ({ projectId: 'p', projectPath, allowedDirectories: [allowed], referenceDirectories: [] }),
+    { indexedPath: () => join(allowed, 'photo.png') },
+    () => { grantChecked = true; return true })
+  expect(grantChecked).toBe(false)
+  expect(result).toBeNull()
 })
 it('only extends the project scope for an indexed output resolved by main', () => {
   const scope = { projectId: 'p', projectPath: root, allowedDirectories: [allowed], referenceDirectories: [] }

@@ -1,9 +1,10 @@
-import { lstatSync, realpathSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { isVirtualProjectId, type ImageAttachment, type PlaybackAttachment } from '../shared/types'
 import { MAX_IMAGE_BYTES } from '../shared/defaults'
 import type { OutputsServiceApi, OutputScope } from './outputs/api'
-import { checkRegisteredPath, readRegularCapped } from './outputs/paths'
+import { checkRegisteredPath } from './outputs/paths'
+import { contextPackOpenFlags, handlePointsAt } from './runtime/contextPack'
 import { isNetworkPath } from './quick/scratch'
 import { sniffImageType } from './runtime/attachments'
 import { TRANSCRIPT_MEDIA_MAX_BYTES, validClip } from './runtime/transcriptMedia'
@@ -70,22 +71,54 @@ export function previewTranscriptFile(
         raw.split(/[\\/]/).includes('..') || /^[\\/]{2}/.test(raw)) return null
     const type = types.get(extname(raw).toLowerCase())
     if (!type) return null
-    const file = resolve(scope.projectPath, raw)
+    if (!isAbsolute(scope.projectPath)) return null
+    const projectPath = resolve(scope.projectPath)
+    const file = resolve(projectPath, raw)
     const allowedDirectories = indexed ? scope.allowedDirectories : []
-    const root = [scope.projectPath, ...allowedDirectories].find(dir => insideRoot(dir, file))
+    const root = [projectPath, ...allowedDirectories].find(dir => insideRoot(dir, file))
     if (!root) return null
-    if (root !== scope.projectPath && !allowExtra(root, scope.projectPath)) return null
+    const original = lstatSync(root, { bigint: true })
+    if (!original.isDirectory()) return null
+    const initial = lstatSync(file, { bigint: true })
+    if (!initial.isFile() || initial.nlink !== 1n) return null
+    if (root !== projectPath && (!localDirectory(projectPath) || !allowExtra(root, projectPath))) return null
     // References are exclusions, never candidates to resolve. All components of
     // the actual candidate have already been checked for links.
     for (const ref of scope.referenceDirectories) {
       if (!isAbsolute(ref) || isNetworkPath(ref) || exactChild(ref, file)) return null
       if (!localDirectory(resolve(ref))) return null
     }
-    const canonicalRoot = realpathSync.native(root)
-    const checked = checkRegisteredPath(file, { ...scope, allowedDirectories: [root] }, dataDir, { strictNames: true })
-    if (!exactChild(canonicalRoot, checked.path) || !insideRoot(canonicalRoot, checked.path)) return null
+    // Never rebase authorization onto the target of a replaced root.
+    if (!localDirectory(projectPath) || !insideRoot(root, file)) return null
+    const checked = checkRegisteredPath(file, { ...scope, projectPath, allowedDirectories: [root] }, dataDir, { strictNames: true })
+    if (!insideRoot(root, checked.path)) return null
     const raster = type.startsWith('image/')
-    const data = readRegularCapped(checked.path, raster ? MAX_IMAGE_BYTES : TRANSCRIPT_MEDIA_MAX_BYTES, checked).toString('base64')
+    const limit = raster ? MAX_IMAGE_BYTES : TRANSCRIPT_MEDIA_MAX_BYTES
+    // Use the context-pack handle policy. Linux checks /proc/self/fd, macOS
+    // refuses links in any component. On Windows pin full-width identities
+    // before the grant, at open and again while holding the descriptor.
+    const fd = openSync(checked.path, contextPackOpenFlags())
+    let data: string
+    try {
+      const opened = fstatSync(fd, { bigint: true })
+      if (!opened.isFile() || opened.nlink !== 1n || opened.size > limit ||
+          opened.dev !== initial.dev || opened.ino !== initial.ino ||
+          !handlePointsAt(fd, checked.path) || !insideRoot(root, checked.path)) return null
+      const current = lstatSync(root, { bigint: true })
+      const named = lstatSync(checked.path, { bigint: true })
+      if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino ||
+          !named.isFile() || named.dev !== opened.dev || named.ino !== opened.ino) return null
+      const bytes = Buffer.alloc(Number(opened.size))
+      let offset = 0
+      while (offset < bytes.length) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, offset)
+        if (!n) return null
+        offset += n
+      }
+      data = bytes.toString('base64')
+    } finally {
+      closeSync(fd)
+    }
     const name = basename(file)
     if (raster) {
       const mediaType = sniffImageType(data)

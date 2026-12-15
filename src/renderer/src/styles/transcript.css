@@ -464,10 +464,10 @@
   color: var(--text-tertiary);
   word-break: break-word;
 }
-.conversation-list.live-stream {
+.transcript.conversation-list.live-stream {
   scrollbar-width: none;
 }
 
-.conversation-list.live-stream::-webkit-scrollbar {
+.transcript.conversation-list.live-stream::-webkit-scrollbar {
   display: none;
 }

@@ -55,9 +55,10 @@ function LocalPreview({ request, alt }: Props): ReactElement {
   const Player = value?.mediaType.startsWith('video/') ? 'video' : 'audio'
   return (
     <span ref={host} data-testid="local-media" style={{ display: 'block' }}>
-      {error || value === null ? (
-        <span data-testid="local-media-unavailable" role="status">{label} · Preview unavailable. Check the file location, type and size.</span>
-      ) : !value ? <span>{label || 'Media'}</span> : isClip(value) ? (
+      <span role="status">{(error || value === null) && (
+        <span data-testid="local-media-unavailable">{label} · Preview unavailable. Check the file location, type and size.</span>
+      )}</span>
+      {error || value === null ? null : !value ? <span>{label || 'Media'}</span> : isClip(value) ? (
         <Player controls preload="none" aria-label={label} src={'data:' + value.mediaType + ';base64,' + value.data}
           onError={e => {
             if (document.activeElement === e.currentTarget) e.currentTarget.closest<HTMLElement>('.live-stream')?.focus({ preventScroll: true })
