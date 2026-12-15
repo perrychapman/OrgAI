@@ -8,7 +8,7 @@ import { OUTPUT_PREVIEW_DOC_IMAGES_TOTAL_BYTES, OUTPUT_PREVIEW_DOC_IMAGE_MAX_BYT
  *
  * Rules:
  *  - allowed tags: p, h1-h6, ul, ol, li, table, thead, tbody, tr, td, th, strong, b, em, i, u, s, del, sub, sup, a, img,
- *    br, code, pre, and OrgAI's page break marker. Any other tag is dropped and its text kept; script, style, template, iframe, object (and embed,
+ *    br, code, pre. Any other tag is dropped and its text kept; script, style, template, iframe, object (and embed,
  *    noscript, svg, math, textarea, title) lose their content too. Attributes other than href, src, alt are never read.
  *  - lists: the outermost list decides ordered / unordered; items of nested lists are appended to it as items of the
  *    same level (no prefix). Tables nested in a table or a list item are flattened into text with spaces.
@@ -450,14 +450,6 @@ export function htmlToBlocks(html: string): HtmlBlocksResult {
           break
         case 'br':
           addRun('\n', false)
-          break
-        case 'hr':
-          if (table || list || cur?.kind === 'pre') {
-            addRun('\n', false)
-          } else {
-            flushCur()
-            pushBlock({ type: 'pageBreak' })
-          }
           break
         case 'img': {
           const src = tok.attrs.src

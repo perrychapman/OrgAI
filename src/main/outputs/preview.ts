@@ -333,13 +333,12 @@ export async function previewDocxBuffer(buf: Buffer, maxXmlBytes: number = DOCX_
     const r = await mammoth.convertToHtml({ buffer: buf }, {
       externalFileAccess: false,
       includeEmbeddedStyleMap: false,
-      styleMap: ["br[type='page'] => hr:fresh"],
       convertImage
     } as Parameters<typeof mammoth.convertToHtml>[1])
     const { blocks, truncated } = htmlToBlocks(r.value)
     if (!blocks.length) return none('This document has no text to show.')
-    const sections = await addDocxPreviewMetadata(buf, parts.paths, blocks)
-    return { kind: 'document', blocks, ...(sections ? { sections } : {}), ...(truncated ? { truncated: true as const } : {}) }
+    const metadata = await addDocxPreviewMetadata(buf, parts.paths, blocks, truncated)
+    return { kind: 'document', blocks, ...metadata, ...(truncated ? { truncated: true as const } : {}) }
   } catch (e) {
     return none(`OrgAI could not read this document: ${(e as Error).message}`)
   }

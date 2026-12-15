@@ -1,6 +1,6 @@
 import { posix } from 'node:path'
 import JSZip from 'jszip'
-import { RPC_CONTROL_RESPONSE_MAX_BYTES, type DocumentBlock, type DocumentPageSetup, type DocumentRun, type DocumentSection } from '@shared/types'
+import { RPC_CONTROL_RESPONSE_MAX_BYTES, type DocumentBlock, type DocumentPageBreak, type DocumentPageSetup, type DocumentRun, type DocumentSection } from '@shared/types'
 import { child, childrenNamed, parseXml, type XmlEl } from './xmlLite'
 import { zipEntrySizes } from './zipGuard'
 
@@ -13,12 +13,16 @@ const XML_ELEMENTS = 120_000
 const STYLES_MAX = 1024
 const STYLED_RUNS_MAX = 30_000
 const STYLE_GROWTH_MAX_BYTES = 512 * 1024
-/** Section text and framing fit in this allowance even with JSON escaping. */
+const PAGE_BREAKS_MAX = 499
+/** Section text, page breaks and framing fit in this allowance even with JSON escaping. */
 const SECTION_WIRE_ALLOWANCE = 1024 * 1024
 
 type RunStyle = Pick<DocumentRun, 'color' | 'sizePt' | 'font'>
 type TextRun = { text: string; style: RunStyle }
 type SourceParagraph = { runs: TextRun[]; section: number }
+type BreakTarget = { runs: DocumentRun[]; block: number; offset: number; lastPart: boolean }
+type BreakParagraph = { text: string; breaks: number[]; target?: BreakTarget }
+type DocxPreviewMetadata = { sections?: DocumentSection[]; pageBreaks?: DocumentPageBreak[] }
 
 const w = (el: XmlEl | undefined, attr: string): string | undefined => el?.attrs[`w:${attr}`]
 
@@ -71,19 +75,25 @@ function styleResolver(root: XmlEl | undefined): (kind: 'paragraph' | 'character
   }
 }
 
-function paragraphRuns(p: XmlEl, resolve: ReturnType<typeof styleResolver>): TextRun[] {
+function paragraphRuns(p: XmlEl, resolve: ReturnType<typeof styleResolver>, onBreak?: (offset: number) => void): TextRun[] {
   const props = child(p, 'pPr')
   const inherited = resolve('paragraph', w(child(props, 'pStyle'), 'val'))
   const result: TextRun[] = []
+  let length = 0
   function visit(el: XmlEl): void {
     if (el.name === 'r') {
       const direct = child(el, 'rPr')
-      const text = el.children.map((e) => {
-        if (e.name === 't') return e.text
-        if (e.name === 'tab') return '\t'
-        if (e.name === 'br' && (!w(e, 'type') || w(e, 'type') === 'textWrapping') || e.name === 'cr') return '\n'
-        return ''
-      }).join('')
+      const chunks: string[] = []
+      for (const e of el.children) {
+        if (e.name === 'br' && w(e, 'type') === 'page') onBreak?.(length)
+        const chunk = e.name === 't' ? e.text
+          : e.name === 'tab' ? '\t'
+          : e.name === 'cr' || (e.name === 'br' && (!w(e, 'type') || w(e, 'type') === 'textWrapping')) ? '\n'
+          : ''
+        chunks.push(chunk)
+        length += chunk.length
+      }
+      const text = chunks.join('')
       if (text) result.push({ text, style: { ...inherited, ...resolve('character', w(child(direct, 'rStyle'), 'val')), ...runStyle(direct) } })
     } else if (['p', 'hyperlink', 'ins', 'sdt', 'sdtContent', 'smartTag', 'fldSimple', 'customXml'].includes(el.name)) {
       for (const inner of el.children) visit(inner)
@@ -91,6 +101,57 @@ function paragraphRuns(p: XmlEl, resolve: ReturnType<typeof styleResolver>): Tex
   }
   visit(p)
   return result
+}
+
+function alignPageBreaks(
+  paragraphs: BreakParagraph[], targets: Map<string, BreakTarget[]>, endBlock: number, complete: boolean
+): DocumentPageBreak[] {
+  const sources = new Map<string, BreakParagraph[]>()
+  for (const paragraph of paragraphs) {
+    const text = paragraph.text.replace(/^ +| +$/g, '')
+    if (!text) continue
+    const sameText = sources.get(text) ?? []
+    sameText.push(paragraph)
+    sources.set(text, sameText)
+  }
+  for (const [text, records] of sources) {
+    const matches = targets.get(text)
+    if (matches?.length !== records.length) continue
+    records.forEach((record, i) => { record.target = matches[i] })
+  }
+  const output: DocumentPageBreak[] = []
+  let precedingEnd: DocumentPageBreak | undefined = { block: 0, offset: 0 }
+  let pending = 0
+  for (const paragraph of paragraphs) {
+    if (!paragraph.text.trim()) {
+      pending += paragraph.breaks.length
+      continue
+    }
+    const target = paragraph.target
+    if (target) {
+      const { block, offset, lastPart } = target
+      const textLength = paragraph.text.replace(/^ +| +$/g, '').length
+      const leadingSpaces = paragraph.text.length - paragraph.text.replace(/^ +/, '').length
+      const end = lastPart ? { block: block + 1, offset: 0 } : { block, offset: offset + textLength + 1 }
+      // A break-only paragraph is dropped in the stable preview. Place it at the next part only when both
+      // neighbors agree, so an unaligned paragraph, image or combined table cell cannot move it past content.
+      if (precedingEnd?.block === block && precedingEnd.offset === offset) {
+        for (let i = 0; i < pending; i++) output.push({ block, offset })
+      }
+      for (const mark of paragraph.breaks) {
+        const local = Math.max(0, Math.min(textLength, mark - leadingSpaces))
+        output.push(local === textLength && lastPart ? end : { block, offset: offset + local })
+      }
+      precedingEnd = end
+    } else {
+      precedingEnd = undefined
+    }
+    pending = 0
+  }
+  if (complete && precedingEnd?.block === endBlock && precedingEnd.offset === 0) {
+    for (let i = 0; i < pending; i++) output.push({ block: endBlock, offset: 0 })
+  }
+  return output.sort((a, b) => a.block - b.block || a.offset - b.offset)
 }
 
 function pageSetup(section: XmlEl): DocumentPageSetup | undefined {
@@ -182,8 +243,8 @@ function applyStyles(target: DocumentRun[], incoming: TextRun[], budget: { left:
 
 /** Optional metadata. A malformed or unsupported part leaves the established preview available. */
 export async function addDocxPreviewMetadata(
-  buf: Buffer, parts: { mainDocument?: string; styles?: string }, blocks: DocumentBlock[]
-): Promise<DocumentSection[] | undefined> {
+  buf: Buffer, parts: { mainDocument?: string; styles?: string }, blocks: DocumentBlock[], truncated: boolean
+): Promise<DocxPreviewMetadata | undefined> {
   try {
     const main = parts.mainDocument?.replace(/^\//, '')
     if (!main) return undefined
@@ -210,13 +271,22 @@ export async function addDocxPreviewMetadata(
     const resolve = styleResolver(await part(parts.styles))
     const sections: XmlEl[] = []
     const source = new Map<string, SourceParagraph[]>()
+    const breakParagraphs: BreakParagraph[] = []
+    let breaksLeft = PAGE_BREAKS_MAX
     let runCount = 0
     function collect(el: XmlEl): void {
       if (sections.length >= SECTION_MAX) return
       if (el.name === 'p') {
-        const runs = paragraphRuns(el, resolve)
+        const breaks: number[] = []
+        const runs = paragraphRuns(el, resolve, (offset) => {
+          if (breaksLeft > 0) {
+            breaks.push(offset)
+            breaksLeft--
+          }
+        })
         runCount += runs.length
         const text = runs.map((run) => run.text).join('')
+        if (text || breaks.length) breakParagraphs.push({ text, breaks })
         if (text && runCount <= STYLED_RUNS_MAX) {
           const matches = source.get(text) ?? []
           matches.push({ runs, section: sections.length })
@@ -230,15 +300,21 @@ export async function addDocxPreviewMetadata(
       }
     }
     collect(body)
-    const targets = new Map<string, { runs: DocumentRun[]; block: number }[]>()
+    const targets = new Map<string, BreakTarget[]>()
     blocks.forEach((block, i) => {
-      for (const runs of groups(block)) {
+      const parts = groups(block)
+      let offset = 0
+      for (const [part, runs] of parts.entries()) {
         const text = runs.map((run) => run.text).join('')
         const matches = targets.get(text) ?? []
-        matches.push({ runs, block: i })
+        matches.push({ runs, block: i, offset, lastPart: part === parts.length - 1 })
         targets.set(text, matches)
+        offset += text.length + 1
       }
     })
+    const pageBreaks = breaksLeft < PAGE_BREAKS_MAX
+      ? alignPageBreaks(breakParagraphs, targets, blocks.length, !truncated && sections.length < SECTION_MAX)
+      : []
     const starts = new Map<number, number>()
     for (const [text, records] of source) {
       const matches = targets.get(text)
@@ -286,7 +362,10 @@ export async function addDocxPreviewMetadata(
       if (startBlock === undefined || startBlock <= (output.at(-1)?.startBlock ?? -1)) continue
       if (page || header !== undefined || footer !== undefined) output.push({ startBlock, page, header, footer })
     }
-    return output.length ? output : undefined
+    return {
+      ...(output.length ? { sections: output } : {}),
+      ...(pageBreaks.length ? { pageBreaks } : {})
+    }
   } catch {
     return undefined
   }

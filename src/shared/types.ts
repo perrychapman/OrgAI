@@ -9519,6 +9519,14 @@ export interface DocumentSection {
   footer?: string
 }
 
+/** An explicit Word page break, in document order. Adjacent breaks can share a position. */
+export interface DocumentPageBreak {
+  /** Zero-based index in the unchanged blocks array. Its length denotes the end of the document. */
+  block: number
+  /** UTF-16 offset in the block's anchor text. Zero at a block boundary. */
+  offset: number
+}
+
 /** A block of a document preview. Never HTML: the renderer builds elements from these. */
 export type DocumentBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; runs: DocumentRun[] }
@@ -9554,7 +9562,7 @@ export interface SheetPreview {
  * safely); 'image' is a data URL of a png / jpeg / gif / webp file.
  */
 export type OutputPreview =
-  | { kind: 'document'; blocks: DocumentBlock[]; sections?: DocumentSection[]; truncated?: true }
+  | { kind: 'document'; blocks: DocumentBlock[]; sections?: DocumentSection[]; pageBreaks?: DocumentPageBreak[]; truncated?: true }
   | { kind: 'sheets'; sheets: SheetPreview[]; truncatedSheets?: number }
   | { kind: 'text'; text: string; truncated?: true }
   | { kind: 'svg'; text: string }
