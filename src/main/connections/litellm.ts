@@ -150,10 +150,31 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
 
 /** Model ids from a /v1/models body. Tolerates `{ data: [...] }`, a bare array, and string entries. */
-export function parseModelIds(body: unknown): string[] {
+// Inspect raw values before trimming, parsing, or shortening any catalog text.
+function catalogEcho(value: unknown, key: string): boolean {
+  const hash = keyHash(key)
+  const contains = (s: string): boolean => {
+    if (s.toLowerCase().includes(hash)) return true
+    if (key.length > 3) return s.includes(key)
+    let at = s.indexOf(key)
+    while (at !== -1) {
+      const token = (c: string | undefined): boolean => !!c && /[a-zA-Z0-9_]/.test(c)
+      if (!token(s[at - 1]) && !token(s[at + key.length])) return true
+      at = s.indexOf(key, at + 1)
+    }
+    return false
+  }
+  const visit = (v: unknown): boolean => typeof v === 'string' ? contains(v)
+    : Array.isArray(v) ? v.some(visit)
+      : v && typeof v === 'object' ? Object.values(v).some(visit) : false
+  return visit(value)
+}
+
+export function parseModelIds(body: unknown, key?: string): string[] {
   const list = Array.isArray(body) ? body : Array.isArray(obj(body).data) ? (obj(body).data as unknown[]) : []
   const ids = new Set<string>()
   for (const item of list) {
+    if (key && catalogEcho(item, key)) continue
     if (ids.size >= LITELLM_MAX_MODELS) break
     const raw = typeof item === 'string' ? item.trim() : str(obj(item).id) ?? str(obj(item).model_name)
     if (raw && raw.length <= LITELLM_MAX_ID_CHARS) ids.add(raw)
@@ -194,10 +215,11 @@ export function parsePrice(info: Record<string, unknown>): ModelPrice | undefine
 }
 
 /** Per-model details from a /model/info body, keyed by model_name. */
-export function parseModelInfo(body: unknown): Map<string, ModelInfoEntry> {
+export function parseModelInfo(body: unknown, key?: string): Map<string, ModelInfoEntry> {
   const out = new Map<string, ModelInfoEntry>()
   const list = Array.isArray(obj(body).data) ? (obj(body).data as unknown[]) : []
   for (const item of list) {
+    if (key && catalogEcho(item, key)) continue
     const e = obj(item)
     const name = str(e.model_name)
     if (!name || name.length > LITELLM_MAX_ID_CHARS) continue
@@ -245,10 +267,10 @@ export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEnt
 /** Discover the proxy's models. Throws a short human Error on failure; the key is never in the message. */
 export async function fetchLiteLLMModels(baseUrl: string, key: string, fetchImpl: FetchLike = fetch): Promise<ProviderModel[]> {
   const base = normalizeBaseUrl(baseUrl)
-  const ids = parseModelIds(await getJson('/v1/models', base, key, fetchImpl))
+  const ids = parseModelIds(await getJson('/v1/models', base, key, fetchImpl), key)
   let info = new Map<string, ModelInfoEntry>()
   try {
-    info = parseModelInfo(await getJson('/model/info', base, key, fetchImpl))
+    info = parseModelInfo(await getJson('/model/info', base, key, fetchImpl), key)
   } catch {
     // best effort: /model/info is often admin-only
   }
@@ -256,10 +278,11 @@ export async function fetchLiteLLMModels(baseUrl: string, key: string, fetchImpl
 }
 
 /** The entries of an OpenAI-style models body with their sanitized `owned_by`. Tolerates a bare array and string entries. */
-export function parseProxyModelList(body: unknown): { id: string; ownedBy?: string }[] {
+export function parseProxyModelList(body: unknown, key?: string): { id: string; ownedBy?: string }[] {
   const list = Array.isArray(body) ? body : Array.isArray(obj(body).data) ? (obj(body).data as unknown[]) : []
   const out = new Map<string, { id: string; ownedBy?: string }>()
   for (const item of list) {
+    if (key && catalogEcho(item, key)) continue
     if (out.size >= LITELLM_MAX_MODELS) break
     const id = typeof item === 'string' ? item.trim() : str(obj(item).id) ?? str(obj(item).model_name)
     if (!id || id.length > LITELLM_MAX_ID_CHARS || out.has(id)) continue
@@ -296,11 +319,11 @@ export async function fetchProxyModels(modelsUrl: string, key: string, fetchImpl
     return mockProxyModels(opts.connection)
   }
   const url = normalizeProxyUrlForFetch(modelsUrl)
-  const entries = parseProxyModelList(await getJsonUrl(url, new URL(url).pathname, new URL(url).origin, key, fetchImpl))
+  const entries = parseProxyModelList(await getJsonUrl(url, new URL(url).pathname, new URL(url).origin, key, fetchImpl), key)
   let info = new Map<string, ModelInfoEntry>()
   if ((opts.litellmFeatures ?? opts.kind === 'litellm') && opts.baseUrl && !opts.listOnly) {
     try {
-      info = parseModelInfo(await getJson('/model/info', normalizeBaseUrl(opts.baseUrl), key, fetchImpl))
+      info = parseModelInfo(await getJson('/model/info', normalizeBaseUrl(opts.baseUrl), key, fetchImpl), key)
     } catch {
       // best effort: /model/info is often admin-only or absent
     }
