@@ -25,7 +25,7 @@ import { NATIVE_RULE_NOTE } from './codexAgents'
 import { clearNativeCatalogMemory, isNativeCatalogRejected, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { acquireCodexStartLock, codexStartLockKey, codexStartLockState, type CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
-import { ROOT_AGENT_ID, type RuntimeContext, type RuntimeSession } from './types'
+import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { buildRolePrompt, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
@@ -3522,6 +3522,11 @@ describe('isGrantableDirectory for Codex session folders (reviewer-3 M3, review 
 })
 
 describe('codexModelFor', () => {
+  const proxy: RunConnection = {
+    connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key',
+    openaiBaseUrl: 'https://gateway.example.com/v1', models: ['sonnet', 'opus', 'Deep', 'inherit', '--flag']
+  }
+
   it('drops inherit and bare Claude aliases, keeps real model ids', () => {
     expect(codexModelFor('inherit')).toBeUndefined()
     expect(codexModelFor('opus')).toBeUndefined()
@@ -3535,6 +3540,50 @@ describe('codexModelFor', () => {
     for (const bad of ['--some-cli-flag', '-m', 'a b', 'new\nline', 'bell\u0007', 'caf\u00e9', 'x'.repeat(201)]) expect(codexModelFor(bad), JSON.stringify(bad)).toBeUndefined()
     expect(codexModelFor(42 as unknown as string)).toBeUndefined()
     expect(codexModelFor(' gpt-5.1 ')).toBe('gpt-5.1')
+  })
+
+  it('requires exact catalog membership on an authenticated Codex proxy even if a builtin catalog lists the alias', () => {
+    expect(codexModelFor('sonnet', proxy)).toBe('sonnet')
+    expect(codexModelFor('SONNET', proxy)).toBeUndefined()
+    expect(codexModelFor('haiku', proxy)).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, models: undefined })).toBeUndefined()
+    for (const model of ['Deep', 'inherit', '--flag']) expect(codexModelFor(model, proxy)).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, adapter: 'claude' })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, openaiBaseUrl: undefined })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, apiKey: undefined })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, connection: 'openai' })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, connection: 'anthropic' })).toBeUndefined()
+  })
+
+  it('sends catalogued proxy aliases on root and report threads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-codex-alias-'))
+    const { adapter, servers } = setup()
+    const p = project({ path: dir, isolateWriters: false })
+    p.provider = { ...p.provider, connection: proxy.connection }
+    p.roles = p.roles.map((r) => r.reportsTo === null ? { ...r, model: 'sonnet' } : r.slug === 'engineer' ? { ...r, model: 'opus' } : r)
+    const session = await adapter.start(fakeCtx({ project: p, roles: p.roles, connection: proxy, continuationDelayMs: 5 }))
+    try {
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
+      const s = servers[0]
+      expect(s.of('thread/start')[0].params).toMatchObject({ model: 'sonnet' })
+      const spawn = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+      expect(spawn).toMatchObject({ success: true })
+      expect(s.of('thread/start')[1].params).toMatchObject({ model: 'opus' })
+    } finally {
+      await session.stop()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([['sonnet'], [undefined]])('sends completion model %s using only the selected proxy catalog', async (expected) => {
+    let server!: FakeServer
+    const adapter = new CodexAdapter({ createServer: (o) => (server = new FakeServer(o)), completionConnection: () => proxy })
+    const connection = expected ? proxy : { ...proxy, connection: 'proxy-1234abcd', models: ['gemini-flash'] }
+    const promise = adapter.complete({ system: 's', prompt: 'p', model: 'sonnet', connection })
+    await vi.waitFor(() => expect(server?.of('turn/start')).toHaveLength(1))
+    expect(server.of('thread/start')[0].params.model).toBe(expected)
+    server.push('turn/completed', turnDone('th-1', 'tu-1'))
+    await promise
   })
 
   it('never sends an invalid role model in thread/start, and logs it', async () => {
