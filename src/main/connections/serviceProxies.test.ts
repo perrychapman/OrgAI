@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROXIES_MAX } from '@shared/types'
 import type { ConnectionEvent, ProxyConnection, UsageStatus } from '@shared/types'
+import { registerSession } from '../host/sessions'
 import { project, role } from '../runtime/testHelpers'
 import { ProjectStore } from '../store/projects'
 import { LITELLM_KEY, SecretStore, proxySecretKey } from '../store/secrets'
 import { SettingsStore } from '../store/settings'
+import { createSharedStoreSync, enableStoreSync } from '../store/shared/storeSync'
 import { ConnectionService, type ConnectionServiceDeps } from './service'
 import { MOCK_BAD_KEY, MOCK_PROXY_HOST } from './proxy'
 
@@ -215,6 +217,33 @@ describe('openai-compatible proxies never call LiteLLM routes', () => {
   })
 })
 
+it('checks the whole spend batch against current routes after the last proxy responds', async () => {
+  let started!: () => void
+  const secondStarted = new Promise<void>((resolve) => { started = resolve })
+  let complete!: (response: Response) => void
+  const secondSpend = new Promise<Response>((resolve) => { complete = resolve })
+  const ctx = setup({ fetch: async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname !== '/key/info') return json({ results: [] })
+    if (url.hostname === 'first.example.com') return json({ info: { spend: 1 } })
+    started()
+    return secondSpend
+  } })
+  const first = (await ctx.service.createProxy({
+    name: 'First', kind: 'litellm', anthropicBaseUrl: 'https://first.example.com', apiKey: KEY_A
+  })).connection as ProxyConnection
+  const second = (await ctx.service.createProxy({
+    name: 'Second', kind: 'litellm', anthropicBaseUrl: 'https://second.example.com', apiKey: KEY_B
+  })).connection
+  ctx.projects.save(projectOn('first-project', first.id))
+  ctx.projects.save(projectOn('second-project', second.id))
+  const probe = ctx.service.probeProxyUsages()
+  await secondStarted
+  await ctx.service.update({ ...first, anthropicBaseUrl: 'https://moved.example.com' })
+  complete(json({ info: { spend: 2 } }))
+  expect(await probe).toMatchObject([{ connection: second.id, spend: { usd: 2 } }])
+})
+
 describe('secrets', () => {
   it("keeps the secret key name of the migrated 'litellm' proxy", () => {
     expect(proxySecretKey('litellm')).toBe(LITELLM_KEY)
@@ -239,7 +268,7 @@ describe('secrets', () => {
   it('setSecret validates, stores under the proxy id, clears, and refuses non-proxies', async () => {
     const ctx = setup()
     const id = (await ctx.service.createProxy({ name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com' })).connection.id
-    const set = await ctx.service.setSecret({ id, apiKey: ` ${KEY_A} ` })
+    const set = await ctx.service.setSecret({ id, apiKey: ` ${KEY_A} `, expectedRoute: { anthropicBaseUrl: 'https://gw.example.com', modelsUrl: '' } })
     expect((set.connection as ProxyConnection).hasApiKey).toBe(true)
     expect(set.status.detail).toBe('Key saved. Test and connect to apply.')
     expect(ctx.secrets.get(proxySecretKey(id))).toBe(KEY_A)
@@ -253,6 +282,24 @@ describe('secrets', () => {
     const cleared = await ctx.service.setSecret({ id, apiKey: null })
     expect((cleared.connection as ProxyConnection).hasApiKey).toBe(false)
     expect(ctx.secrets.get(proxySecretKey(id))).toBeUndefined()
+  })
+
+  it('rejects missing or stale key routes without writing or exposing the key or addresses', async () => {
+    const ctx = setup()
+    const route = {
+      anthropicBaseUrl: 'https://gw.example.com',
+      openaiBaseUrl: 'https://gw.example.com/openai',
+      modelsUrl: 'https://gw.example.com/catalog'
+    }
+    const { connection } = await ctx.service.createProxy({ name: 'Gateway', ...route, apiKey: KEY_A })
+    const { id } = connection
+    const stale = 'https://stale.example.com'
+    for (const expectedRoute of [undefined, ...Object.keys(route).map((field) => ({ ...route, [field]: stale }))]) {
+      await expect(ctx.service.setSecret({ id, apiKey: KEY_B, expectedRoute })).rejects.toThrow(
+        /^The proxy addresses could not be confirmed\. Reload the connection and confirm the addresses before saving the API key\.$/
+      )
+      expect(ctx.secrets.get(proxySecretKey(id))).toBe(KEY_A)
+    }
   })
 
   it('says Unknown connection for anything that is not built-in or an existing proxy, prototype keys included', async () => {
@@ -294,6 +341,94 @@ describe('secrets', () => {
 })
 
 describe('update of a proxy', () => {
+  it('keeps a concurrent shared key write out of the origin change window', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-proxy-shared-'))
+    dirs.push(dir)
+    const session = (hostInstanceId: string) =>
+      registerSession(dir, { hostInstanceId, pid: process.pid, startedAt: Date.now(), appVersion: 't', cwd: dir, command: 'tui' })
+    const a = session('aaaaaaaaaaaa')
+    const b = session('bbbbbbbbbbbb')
+    const first = createSharedStoreSync(a)
+    const second = createSharedStoreSync(b, { waitMs: 0 })
+    const stopFirst = enableStoreSync(dir, first)
+    const writer = setup({}, dir)
+    stopFirst()
+    const stopSecond = enableStoreSync(dir, second)
+    const competitor = setup({}, dir)
+    stopSecond()
+    try {
+      const original = (await writer.service.createProxy({
+        name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A
+      })).connection as ProxyConnection
+      const clear = writer.secrets.clear.bind(writer.secrets)
+      let rival: Promise<unknown> | undefined
+      vi.spyOn(writer.secrets, 'clear').mockImplementation((key) => {
+        clear(key)
+        rival = competitor.service.setSecret({ id: original.id, apiKey: KEY_B, expectedRoute: original }).catch((e: unknown) => e)
+      })
+      await writer.service.update({ ...original, anthropicBaseUrl: 'https://other.example.com' })
+      expect(await rival).toMatchObject({ code: 'busy' })
+      expect(competitor.settings.get().proxies[0]).toMatchObject({
+        anthropicBaseUrl: 'https://other.example.com', hasApiKey: false
+      })
+      expect(competitor.secrets.status(proxySecretKey(original.id))).toBe('unset')
+      await expect(competitor.service.setSecret({ id: original.id, apiKey: KEY_B, expectedRoute: original }))
+        .rejects.toThrow('Reload the connection')
+      expect(competitor.secrets.status(proxySecretKey(original.id))).toBe('unset')
+    } finally {
+      first.close()
+      second.close()
+      a.release()
+      b.release()
+    }
+  })
+
+  it('discards a probe that finishes after the origin and key change', async () => {
+    let complete!: (response: Response) => void
+    const response = new Promise<Response>((resolve) => { complete = resolve })
+    const fetch = vi.fn(async () => response)
+    const ctx = setup({ fetch })
+    const original = (await ctx.service.createProxy({
+      name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A
+    })).connection as ProxyConnection
+    const probe = ctx.service.test(original.id)
+    expect(fetch).toHaveBeenCalledOnce()
+    await ctx.service.update({ ...original, anthropicBaseUrl: 'https://other.example.com' })
+    await ctx.service.setSecret({ id: original.id, apiKey: KEY_B, expectedRoute: ctx.settings.get().proxies[0] })
+    complete(json({ data: [{ id: 'gpt-5' }] }))
+    expect(await probe).toMatchObject({ state: 'disconnected' })
+    expect((await ctx.service.list()).find((info) => info.connection.id === original.id)?.status).toMatchObject({
+      state: 'disconnected', detail: 'Key saved. Test and connect to apply.'
+    })
+    expect(ctx.secrets.get(proxySecretKey(original.id))).toBe(KEY_B)
+  })
+
+  it('gives Codex only catalog IDs served by its route, including OpenAI-owned bare aliases', async () => {
+    const models = [
+      { id: 'opus', owned_by: 'openai' },
+      { id: 'sonnet' },
+      { id: 'claude-opus-5', owned_by: 'openai' },
+      { id: 'haiku', owned_by: 'anthropic' },
+      { id: 'gpt-5', owned_by: 'openai' },
+      { id: 'gemini-flash' }
+    ]
+    const ctx = setup({ fetch: async () => json({ data: models }) })
+    const { connection } = await ctx.service.createProxy({
+      name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A
+    })
+    const id = connection.id
+    await ctx.service.connect(id)
+    const catalog = ctx.service.models({ connection: id })
+    expect(catalog.find((m) => m.id === 'opus')).toMatchObject({ family: 'openai', adapter: 'codex' })
+    expect(catalog.find((m) => m.id === 'opus')).not.toHaveProperty('tier')
+    expect(catalog.find((m) => m.id === 'sonnet')).toMatchObject({ family: 'claude', tier: 'everyday' })
+    expect(catalog.find((m) => m.id === 'gpt-5')).toMatchObject({ family: 'openai', tier: 'deep' })
+    expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'codex', mismatched: [] }).models)
+      .toEqual(['opus', 'gpt-5', 'gemini-flash'])
+    expect(ctx.service.runConnection(undefined, { connection: id, adapter: 'claude', mismatched: [] }).models)
+      .toEqual(models.map((model) => model.id))
+  })
+
   it('validates name and URLs, ignores id / kind / hasApiKey, and resets the status on a URL or name change', async () => {
     const ctx = setup({ fetch: hostFetch({ 'gw.example.com': ['claude-opus-5'] }) })
     const created = await ctx.service.createProxy({ name: 'Gateway', kind: 'litellm', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A })
@@ -342,6 +477,25 @@ describe('update of a proxy', () => {
     const outB = await ctx.service.update({ ...b, openaiBaseUrl: 'https://d.example.com/v1' })
     expect(outB.connection).toMatchObject({ hasApiKey: false })
     expect(ctx.secrets.get(proxySecretKey(b.id))).toBeUndefined()
+  })
+
+  it('keeps the old addresses when removal of the prior key cannot be confirmed', async () => {
+    const calls: string[] = []
+    const ctx = setup({ fetch: hostFetch({ 'gw.example.com': ['m1'], 'other.example.com': ['m2'] }, calls) })
+    const c = (await ctx.service.createProxy({ name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A })).connection as ProxyConnection
+    const before = ctx.events.length
+    const clear = vi.spyOn(ctx.secrets, 'clear').mockImplementation(() => {})
+    try {
+      await expect(ctx.service.update({ ...c, anthropicBaseUrl: 'https://other.example.com' })).rejects.toThrow('The saved key could not be removed')
+      expect(ctx.settings.get().proxies[0]).toMatchObject({ anthropicBaseUrl: c.anthropicBaseUrl, hasApiKey: true })
+      expect(ctx.secrets.get(proxySecretKey(c.id))).toBe(KEY_A)
+      expect(ctx.events.slice(before)).toEqual([])
+      await ctx.service.test(c.id)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('gw.example.com')
+    } finally {
+      clear.mockRestore()
+    }
   })
 
   it('clearing the base URL is allowed and leaves the proxy unconfigured', async () => {
@@ -483,7 +637,7 @@ describe('mock proxy host (ORGAI_MOCK=1)', () => {
     expect(await ctx.service.probeProxyUsages()).toEqual([])
     expect(f).not.toHaveBeenCalled()
 
-    await ctx.service.setSecret({ id, apiKey: MOCK_BAD_KEY })
+    await ctx.service.setSecret({ id, apiKey: MOCK_BAD_KEY, expectedRoute: ctx.settings.get().proxies[0] })
     const bad = await ctx.service.connect(id)
     expect(bad.status).toMatchObject({ state: 'error', detail: 'The key was refused (401).' })
   })
@@ -494,7 +648,7 @@ describe('mock proxy host (ORGAI_MOCK=1)', () => {
     const id = (await ctx.service.createProxy({ name: 'Mock proxy', anthropicBaseUrl: `https://${MOCK_PROXY_HOST}`, apiKey: 'whatever' })).connection.id
     const ok = await ctx.service.connect(id)
     expect(ok.status.checks).toEqual({ reached: true, keyAccepted: true, modelCount: 9, reportsPrices: false, reportsSpend: false })
-    await ctx.service.setSecret({ id, apiKey: MOCK_BAD_KEY })
+    await ctx.service.setSecret({ id, apiKey: MOCK_BAD_KEY, expectedRoute: ctx.settings.get().proxies[0] })
     expect((await ctx.service.test(id)).checks).toEqual({ reached: true, keyAccepted: false, modelCount: null, reportsPrices: null, reportsSpend: null })
   })
 

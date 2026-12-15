@@ -344,10 +344,11 @@ const NEVER_WRITES_SECRETS: Record<string, string> = {
 
 describe('every channel that reaches SecretStore prepares before a value and never for a clear (5.6, round 6 item 4)', () => {
   it('connections:setSecret and connections:logout', async () => {
-    expect((await measure('value', 'connections:setSecret', { id: 'litellm', apiKey: 'sk-cov' })).origins).toEqual(['dispatcher'])
+    const expectedRoute = { anthropicBaseUrl: host.settings.get().proxies[0].anthropicBaseUrl }
+    expect((await measure('value', 'connections:setSecret', { id: 'litellm', apiKey: 'sk-cov', expectedRoute })).origins).toEqual(['dispatcher'])
     expect((await measure('none', 'connections:setSecret', { id: 'litellm', apiKey: null })).deleted).toBeGreaterThan(0)
     await measure('none', 'connections:setSecret', { id: 'litellm', apiKey: '  ' })
-    await measure('value', 'connections:setSecret', { id: 'litellm', apiKey: 'sk-cov-2' })
+    await measure('value', 'connections:setSecret', { id: 'litellm', apiKey: 'sk-cov-2', expectedRoute })
     expect((await measure('none', 'connections:logout', 'litellm')).deleted).toBeGreaterThan(0)
     expect(secrets.has(LITELLM_KEY)).toBe(false)
     // A new proxy with a key stores it (prepared first); without one it stores nothing and never prepares.

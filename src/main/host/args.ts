@@ -623,7 +623,7 @@ function checkedKey(key: string): string {
 }
 
 /**
- * connections:setSecret input rebuilt as `{ id: <proxy id>, apiKey: string | null }`: the key is printable text
+ * connections:setSecret input is rebuilt from its known fields. The key is printable text
  * without line breaks or control characters (it becomes an env var and an Authorization header), at most
  * CONNECTION_SECRET_MAX_CHARS; '' or null clears it. Anything else is refused; extra fields are dropped. The error
  * never echoes the value. Exported for tests.
@@ -635,7 +635,21 @@ export function connectionSecretArgs(raw: unknown): ConnectionSecretInput {
   if (!isProxyConnectionId(i.id)) throw new Error(refusal)
   if (i.apiKey === null || i.apiKey === undefined) return { id: i.id, apiKey: null }
   if (typeof i.apiKey !== 'string') throw new Error('The API key must be text.')
-  return { id: i.id, apiKey: checkedKey(i.apiKey) }
+  const apiKey = checkedKey(i.apiKey)
+  if (!apiKey.trim()) return { id: i.id, apiKey }
+  const route = i.expectedRoute
+  const invalidRoute = 'Reload the proxy settings and confirm the addresses before saving the API key.'
+  if (!route || typeof route !== 'object' || Array.isArray(route)) throw new Error(invalidRoute)
+  const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = route as Record<string, unknown>
+  const validUrlField = (v: unknown): v is string => typeof v === 'string' && v.length <= PROXY_RAW_URL_MAX
+  if (!validUrlField(anthropicBaseUrl) ||
+      (openaiBaseUrl !== undefined && !validUrlField(openaiBaseUrl)) ||
+      (modelsUrl !== undefined && !validUrlField(modelsUrl))) throw new Error(invalidRoute)
+  return { id: i.id, apiKey, expectedRoute: {
+    anthropicBaseUrl,
+    ...(openaiBaseUrl !== undefined ? { openaiBaseUrl } : {}),
+    ...(modelsUrl !== undefined ? { modelsUrl } : {})
+  } }
 }
 
 /** Longest name / URL string accepted raw over IPC for connections:createProxy; main validates the real rules. */

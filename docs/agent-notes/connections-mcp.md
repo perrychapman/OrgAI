@@ -224,6 +224,8 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   everyday tier (`Project.preferEverydayNearLimit`, unset = automatic, see Self-configuration; the legacy
   `preferSonnetNearLimit` is mirrored on renderer saves).
   Verified by unit tests.
+- A legacy Claude alias that cannot resolve through a tier resolves to undefined outside Anthropic. An exact
+  alias-shaped catalog ID on that connection remains usable. The shared defaults tests cover both cases.
 - Proxy model labels: `makeDiscoveredModel` uses an explicit non-empty provider label (Codex `model/list`, Claude SDK list), else `friendlyModelName(id)` from `src/shared/modelNames.ts` (pure, strips routes, Bedrock regions/vendors, `-v1:0`, Vertex `@date`, trailing dates; spells Claude, GPT, o-series, Gemini, Llama, Mistral, DeepSeek, Qwen with a version, Grok; an unknown id such as `team-fast` stays as written). The id stays exact everywhere (run, settings, pricing, permissions, tier inference). `uniqueModelLabels` (catalog.ts, applied in `buildLiteLLMModels`, `fetchProxyModels`, `mockProxyModels`) disambiguates colliding labels with route/date in parentheses, then the raw id. Checked by `modelNames.test.ts` and `catalog.test.ts`; live proxy lists unverified.
 - Model discovery: Anthropic via `ClaudeAdapter.listModels` (SDK `supportedModels()`, typings 0.3.312 sdk.d.ts:3096,
   no prompt, `strictMcpConfig`, 10 s timeout). The live list (whether it has 'default', which ids, descriptions that
@@ -232,7 +234,9 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 - Community prices (LiteLLM's public JSON) are unit-tested with a fake fetch; the live JSON shape is unverified.
 - Connections and adapters are separate. The connections are `anthropic`, `openai` and `litellm`, and the adapters are
   `claude` and `codex`. `adapterForProject` (`src/shared/defaults.ts`) picks the adapter from the connection, or for
-  LiteLLM from the root role's model family. Mixed families (owner decision 2026-11-03; one connection per project
+  a proxy from the root role's model family. An inherited or absent root or an inherited role on another
+  proxy uses Codex when that proxy has a nonempty catalog served entirely by Codex. Mixed and empty
+  catalogs retain their fallback. The shared defaults tests cover these routes. Mixed families (owner decision 2026-11-03; one connection per project
   stays): on LiteLLM the orchestrator's model picks the adapter and reports may run any model the proxy serves;
   `adapterForProject` still lists them in `mismatched` (meant for an informational notice; the renderer's `project-start-refusal` now follows `lib/remap.ts` `projectStartRefusal`, see Renderer "Multi-provider org charts") and RunManager
   `choose` logs one info line naming them and starts. `defaults.ts` `mixedFamilyRefusal` refuses a work run before
@@ -278,11 +282,31 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     `[mock:bridged-bg]`.
   - Verified by unit tests, fakes and the mock only; nothing live.
 - Proxy connections (2026-11-06; ARCHITECTURE.md "Proxy connections"): the single LiteLLM connection became `AppSettings.proxies` (`ProxyConnection`, kind 'litellm' | 'openai-compatible', at most 20); older text in this file that says `connections.litellm` / `'litellm'` means "a proxy" now (the migrated original keeps id 'litellm' and its key). Use `connectionIds(settings)`, `connectionRecord` / `proxyOf`, `connectionName`, `isBuiltinConnectionId` (never `=== 'litellm'`); `CONNECTION_IDS` is built-ins only. IPC `connections:createProxy` / `removeProxy`, CLI `orgai connections proxy ...`, event `connections.changed`, mock host `mock-proxy.example.com` (key `mock-bad-key` is refused). Never put a real proxy host or key in code, tests or docs. Unit-tested only; the renderer still shows each proxy with the old LiteLLM card (compile fixes only) until the UI pass.
-- Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`. A new
-  project takes the effective default connection (`effectiveDefault()`, see Self-configuration) when `creationConnection` (`defaults.ts`) finds it usable (anthropic
-  always, openai when enabled, litellm when enabled with a base URL and a stored key) and the connection maps every
-  tier the roles use; otherwise it stays on anthropic. It gets that connection's provider label, tier models (the
-  'switched' remap) and adapter. Mock projects and existing projects are untouched. Verified by unit tests.
+- Proxy CLI: `orgai connections proxy add --name Gateway --openai-url https://mock-proxy.example.com/v1` stores
+  that normalized URL in both existing base fields. Add and edit accept either `--base-url` or
+  `--anthropic-url`. Passing both is a usage error. Supply `--base-url` and `--openai-url` together for
+  separate endpoints. Use the proxy ID from `orgai connections list` with `orgai models --help`'s connection flags.
+  The CLI unit tests and mock `e2e/cli-connections.mjs` cover the flags and saved addresses.
+- Proxy edits clear the old key and verify its absence before storing a new origin. Shared CLI sessions serialize
+  endpoint edits and key updates with the data-folder write lock. Network calls use a consistent snapshot of the
+  addresses and key. Stale probe, discovery, and spend results are discarded, including results from an earlier
+  proxy in a batch. The spend response omits the proxy-controlled key alias, and duration text that echoes a
+  credential is discarded. A nonempty key save must include
+  the three saved address fields in `ConnectionSecretInput.expectedRoute`. An absent optional URL equals an
+  empty one. A stale save is refused without retry and asks the caller to reload. The CLI binds the write to
+  the first connection record it reads. Environment keys are removed before host startup, and piped keys are
+  read after that first record. Clearing a key needs no route. Proxy service, IPC, and CLI unit tests cover
+  refused stale writes, failed revocation, shared lock contention, and stale probe results.
+- Codex proxy runs receive catalog IDs served by Codex. An explicitly OpenAI-owned exact bare legacy alias is classified
+  as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.
+  Fake discovery and the resulting run connection are covered in the proxy service tests.
+- Proxy tier suggestions use provider recommendation followed by catalog order. Explicit mappings are kept
+  under the existing rules. The catalog unit tests cover mixed-family ordering.
+- Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`.
+  Sparse Codex or proxy mappings resolve locally to the nearest mapped tier, subject to the project's stronger-model
+  approval setting. Roles keep their desired tier. A project stays on Anthropic if no usable mapping can serve
+  the chart. The service unit tests cover the saved provider and role models, sparse OpenAI mappings,
+  and stronger-model approval. Live provider behavior is unverified.
 - Child env isolation (`src/main/runtime/childEnv.ts` `isolateClaudeEnv`, used by claude.ts `buildEnv`,
   `completionEnv` and `probeUsage`, and by `claude auth status`): the inherited env loses every routing, model,
   gateway and cloud-provider variable (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`,

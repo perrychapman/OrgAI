@@ -8,9 +8,9 @@
  *                                         over SSH or on Linux without a display
  *   logout <id> [--yes] | set-default <id|auto> | set-secret <proxy id> (--from-env VAR | --stdin | --clear)
  *   update <id> [--base-url <url|none>] [--enable|--disable]
- *   proxy add --name N --anthropic-url U [--openai-url U] [--models-url U] [--kind litellm|openai-compatible]
+ *   proxy add --name N [--base-url U | --anthropic-url U] [--openai-url U] [--models-url U] [--kind litellm|openai-compatible]
  *             [--key-env VAR | --key-stdin] [--connect]
- *   proxy edit <id> [--name N] [--anthropic-url U] [--openai-url U|none] [--models-url U|none] [--enable|--disable]
+ *   proxy edit <id> [--name N] [--base-url U | --anthropic-url U] [--openai-url U|none] [--models-url U|none] [--enable|--disable]
  *   proxy remove <id> [--yes]
  *   tier <id>                             read: top / deep / everyday / fast with each model's catalog source and
  *                                         context window; an unmapped tier shows as unmapped
@@ -462,9 +462,24 @@ const runSetSecret = async (ctx: CliContext, args: string[]): Promise<number> =>
   const id = connectionArg(positionals[0])
   if (!isProxyConnectionId(id)) throw new CliError(`Only a proxy keeps a key in OrgAI. ${id === 'anthropic' ? ANTHROPIC_LOGIN_HINT : 'Sign in to OpenAI with `orgai connections login openai`.'}`, EXIT.usage)
   if (values.clear && (values['from-env'] !== undefined || values.stdin)) throw new CliError('--clear takes no key; leave out --from-env and --stdin.', EXIT.usage)
-  const apiKey = values.clear ? null : await readSecretValue(ctx, { fromEnv: values['from-env'], stdin: values.stdin, what: 'the proxy API key' })
+  const source = { fromEnv: values['from-env'], stdin: values.stdin, what: 'the proxy API key' }
+  // Remove the env value before starting a host. Defer reading stdin until the route is captured.
+  const envKey = !values.clear && (source.fromEnv !== undefined || !source.stdin) ? await readSecretValue(ctx, source) : undefined
   return withHost(ctx, CONFIGURE, async (client) => {
-    const info = await refusable<ConnectionInfo>(client, 'connections:setSecret', [{ id, apiKey }])
+    let apiKey: string | null = null
+    let expectedRoute: { anthropicBaseUrl: string; openaiBaseUrl?: string; modelsUrl?: string } | undefined
+    if (!values.clear) {
+      const proxy = (await listInfos(client)).find((info) => info.connection.id === id)?.connection
+      if (!isProxyConnection(proxy)) throw new CliError(`The host did not list ${labelOfId(id)}.`, EXIT.failure)
+      const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy
+      expectedRoute = {
+        anthropicBaseUrl,
+        ...(openaiBaseUrl !== undefined ? { openaiBaseUrl } : {}),
+        ...(modelsUrl !== undefined ? { modelsUrl } : {})
+      }
+      apiKey = envKey ?? await readSecretValue(ctx, source)
+    }
+    const info = await refusable<ConnectionInfo>(client, 'connections:setSecret', [{ id, apiKey, ...(expectedRoute ? { expectedRoute } : {}) }])
     const message = apiKey === null ? 'Key removed.' : 'Key saved. Test and connect to apply.'
     emit(ctx, { id, hasApiKey: isProxyConnection(info.connection) ? info.connection.hasApiKey : apiKey !== null, message, status: info.status.state }, () => message)
     return EXIT.ok
@@ -545,6 +560,18 @@ async function applyChange(ctx: CliContext, id: ConnectionId, change: Connection
 
 // ---------- proxy add / edit / remove ----------
 
+function proxyBaseFlag(values: { 'base-url'?: string; 'anthropic-url'?: string }): string | undefined {
+  if (values['base-url'] !== undefined && values['anthropic-url'] !== undefined) {
+    throw new CliError('Use only one of --base-url and --anthropic-url.', EXIT.usage)
+  }
+  const flag = values['base-url'] !== undefined ? 'base-url' : 'anthropic-url'
+  const raw = values[flag]
+  if (raw === undefined) return undefined
+  const url = urlFlag(`--${flag}`, raw)
+  if (!url) throw new CliError(`--${flag} needs a URL.`, EXIT.usage)
+  return url
+}
+
 function kindFlag(raw: string | undefined): ProxyKind | undefined {
   if (raw === undefined) return undefined
   if (!(PROXY_KINDS as readonly string[]).includes(raw)) throw new CliError(`--kind must be one of: ${PROXY_KINDS.join(', ')}.`, EXIT.usage)
@@ -554,6 +581,7 @@ function kindFlag(raw: string | undefined): ProxyKind | undefined {
 const runProxyAdd = async (ctx: CliContext, args: string[]): Promise<number> => {
   const { values, positionals } = parseFlags(args, {
     name: { type: 'string' },
+    'base-url': { type: 'string' },
     'anthropic-url': { type: 'string' },
     'openai-url': { type: 'string' },
     'models-url': { type: 'string' },
@@ -565,13 +593,13 @@ const runProxyAdd = async (ctx: CliContext, args: string[]): Promise<number> => 
   // Never echo a positional: it may be a key typed on the command line.
   if (positionals.length > 0) throw new CliError('proxy add takes options only; the key is never an argument. Use --key-env <VAR> or --key-stdin.', EXIT.usage)
   if (values.name === undefined || values.name.trim() === '') throw new CliError('Give the proxy a name with --name.', EXIT.usage)
-  if (values['anthropic-url'] === undefined) throw new CliError('Give the proxy address with --anthropic-url.', EXIT.usage)
-  const anthropicBaseUrl = urlFlag('--anthropic-url', values['anthropic-url'])
-  if (anthropicBaseUrl === '') throw new CliError('--anthropic-url needs a URL.', EXIT.usage)
+  const base = proxyBaseFlag(values)
+  const openai = values['openai-url'] === undefined ? '' : urlFlag('--openai-url', values['openai-url'])
+  const anthropicBaseUrl = base ?? openai
+  if (!anthropicBaseUrl) throw new CliError('Give the proxy address with --base-url, --anthropic-url or --openai-url.', EXIT.usage)
   const input: ProxyCreateInput = { name: values.name, anthropicBaseUrl }
   const kind = kindFlag(values.kind)
   if (kind) input.kind = kind
-  const openai = values['openai-url'] === undefined ? '' : urlFlag('--openai-url', values['openai-url'])
   if (openai) input.openaiBaseUrl = openai
   const models = values['models-url'] === undefined ? '' : urlFlag('--models-url', values['models-url'])
   if (models) input.modelsUrl = models
@@ -596,6 +624,7 @@ const runProxyAdd = async (ctx: CliContext, args: string[]): Promise<number> => 
 const runProxyEdit = async (ctx: CliContext, args: string[]): Promise<number> => {
   const { values, positionals } = parseFlags(args, {
     name: { type: 'string' },
+    'base-url': { type: 'string' },
     'anthropic-url': { type: 'string' },
     'openai-url': { type: 'string' },
     'models-url': { type: 'string' },
@@ -609,15 +638,13 @@ const runProxyEdit = async (ctx: CliContext, args: string[]): Promise<number> =>
     if (values.name.trim() === '') throw new CliError('--name cannot be empty.', EXIT.usage)
     change.name = values.name
   }
-  if (values['anthropic-url'] !== undefined) {
-    change.anthropicUrl = urlFlag('--anthropic-url', values['anthropic-url'])
-    if (change.anthropicUrl === '') throw new CliError('--anthropic-url needs a URL.', EXIT.usage)
-  }
+  const base = proxyBaseFlag(values)
+  if (base !== undefined) change.anthropicUrl = base
   if (values['openai-url'] !== undefined) change.openaiUrl = urlFlag('--openai-url', values['openai-url'])
   if (values['models-url'] !== undefined) change.modelsUrl = urlFlag('--models-url', values['models-url'])
   if (values.enable) change.enabled = true
   if (values.disable) change.enabled = false
-  if (Object.keys(change).length === 0) throw new CliError('Nothing to change: give --name, --anthropic-url, --openai-url, --models-url, --enable or --disable.', EXIT.usage)
+  if (Object.keys(change).length === 0) throw new CliError('Nothing to change: give --name, --base-url, --openai-url, --models-url, --enable or --disable.', EXIT.usage)
   return applyChange(ctx, id, change)
 }
 

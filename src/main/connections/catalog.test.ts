@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest'
 import type { ProviderModel } from '@shared/types'
 import { autoFillTierModels, classifyFamily, inferTier, makeDiscoveredModel, openaiDiscoveredTier, suggestTierModels, tierFromDescription, uniqueModelLabels } from './catalog'
 
+it('suggests proxy tiers by recommendation and then catalog order across model families', () => {
+  const entry = (id: string, family: ProviderModel['family'], recommended = false): ProviderModel => ({
+    id, label: id, connection: 'litellm', tier: 'deep', family,
+    adapter: family === 'claude' ? 'claude' : 'codex', source: 'discovered', recommended
+  })
+  const gpt = entry('gpt-5', 'openai')
+  const claude = entry('claude-sonnet', 'claude')
+  expect(suggestTierModels('litellm', [gpt, claude]).deep).toBe(gpt.id)
+  expect(suggestTierModels('litellm', [claude, { ...gpt, recommended: true }]).deep).toBe(gpt.id)
+})
+
 describe('classifyFamily', () => {
   it('recognizes dotted AWS ids without changing the request id or inventing metadata', () => {
     const id = 'us.openai.gpt-6.1-terra'

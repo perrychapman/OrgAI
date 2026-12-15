@@ -97,7 +97,7 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
   })
 
   it('connections:setSecret with a value prepares (creates the vault and key file) and the value reads back', async () => {
-    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-real' })
+    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-real', expectedRoute: host.settings.get().proxies[0] })
     expect(secrets.state()).toBe('open')
     expect(vaultExists()).toBe(true)
     expect(existsSync(keyFile)).toBe(true)
@@ -126,7 +126,7 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
   })
 
   it('a value stored by one host is read by the next host that opens the same folder', async () => {
-    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-persist' })
+    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-persist', expectedRoute: host.settings.get().proxies[0] })
     const next = await openSecretStore({ dataDir, userDataDir: root, hostKind: 'inproc', product: 'desktop', cipher: noCipher, env: { [VAULT_KEY_FILE_ENV]: keyFile }, log: () => undefined, retryMs: 0 })
     expect(next.state()).toBe('open')
     expect(next.get(LITELLM_KEY)).toBe('sk-persist')
@@ -143,7 +143,7 @@ describe('invokeRpc and the storesSecret predicates over the real SecretStore', 
   })
 
   it('resetVault is refused while a sign-in or a token refresh is in flight, and works once they end', async () => {
-    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-reset' })
+    await rpc('connections:setSecret', { id: 'litellm', apiKey: 'sk-reset', expectedRoute: host.settings.get().proxies[0] })
     const mcp = host.services.mcp as unknown as { activeAuthorizationCount: () => number; refreshingCount: () => number }
     const a = vi.spyOn(mcp, 'activeAuthorizationCount').mockReturnValue(1)
     await expect(secrets.resetVault({ confirm: true })).rejects.toThrow(VAULT_MESSAGES.resetBusy)

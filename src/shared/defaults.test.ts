@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_APP_SETTINGS, connectionConfigured, connectionIds, connectionName, connectionProviderLabel, connectionRecord, connectionInUse, isConnectionId, isKnownConnection, proxyModelFamily, proxyModelsUrl, proxyOf, proxyOpenAIBase, creationConnection, effectiveSubagentLimits, planGuardOf, defaultRoles, libraryEntryFromSpec, linkedSpec, mcpSupportsOAuth, newId, newProject, rootRole, slugify, importTierForModel, tierForModel, modelFamily, modelForTier, resolveModelSetting, settingTier, preferEverydayNearLimit, quickRunTools, quickRunPermissionMode, QUICK_ASSISTANT_SLUG, singleRunProject } from './defaults'
 import type { Project, ProviderModel, ProxyConnection } from './types'
 import { RUN_KIND_LABELS, VIRTUAL_PROJECT_IDS, VIRTUAL_PROJECT_LABELS, isVirtualProjectId } from './types'
-import { isSafeId, cleanRequiredReports } from './defaults'
+import { adapterForProject, isSafeId, cleanRequiredReports } from './defaults'
 import type { Role } from './types'
 
 describe('virtual projects (Assistants)', () => {
@@ -53,6 +53,33 @@ describe('tier-based model defaults', () => {
     const roles = defaultRoles({ connection: 'litellm', tierModels: { deep: 'big', everyday: 'mid', fast: 'small' } })
     expect(roles.map((r) => [r.model, r.tier])).toEqual([['big', 'deep'], ['mid', 'everyday'], ['mid', 'everyday'], ['small', 'fast']])
     expect(defaultRoles({ connection: 'litellm', tierModels: {} }).every((r) => r.model === 'inherit' && !r.tier)).toBe(true)
+  })
+
+  it('keeps an exact proxy alias-shaped model and suppresses unmapped legacy aliases elsewhere', () => {
+    const alias: ProviderModel = { ...catalog[0], id: 'opus', connection: 'litellm' }
+    const ctx = { connection: 'litellm', tierModels: { deep: 'another-model' }, catalog: [alias] }
+    expect(resolveModelSetting('opus', ctx)).toEqual({ model: 'opus', tier: 'everyday' })
+    expect(resolveModelSetting('opus', { connection: 'openai', tierModels: {}, catalog: [alias] })).toBeUndefined()
+    expect(resolveModelSetting('opus', { connection: 'anthropic', tierModels: {}, catalog: [] })).toEqual({ model: 'opus', tier: 'deep' })
+  })
+
+  it('uses an exclusively Codex proxy for inherited roots and inherited cross-connection roles', () => {
+    const p = newProject({ name: 'x', path: '/x', brief: '' })
+    const root = { ...p.roles[0], model: 'inherit' }
+    const report = { ...p.roles[1], model: 'inherit', connection: 'proxy-0a1b2c3d' }
+    const models: ProviderModel[] = [
+      { ...catalog[0], connection: 'litellm' },
+      { ...catalog[0], connection: 'proxy-0a1b2c3d', family: 'other' }
+    ]
+    const project = { ...p, provider: { ...p.provider, connection: 'litellm' }, roles: [root, report] }
+    expect(adapterForProject(project, models)).toMatchObject({
+      adapter: 'codex', mismatched: [], bridged: [{ roleId: report.id, adapter: 'codex' }]
+    })
+    expect(adapterForProject({ ...project, roles: [] }, models).adapter).toBe('codex')
+    const mixed: ProviderModel = { ...models[0], id: 'sonnet', family: 'claude', adapter: 'claude' }
+    expect(adapterForProject(project, [...models, mixed]).adapter).toBe('claude')
+    expect(adapterForProject(project, []).adapter).toBe('claude')
+    expect(adapterForProject({ ...project, roles: [{ ...root, model: 'sonnet' }] }, models).adapter).toBe('claude')
   })
 
   it('new projects take tier settings through the anthropic tier mapping', () => {
