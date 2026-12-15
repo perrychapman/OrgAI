@@ -17,7 +17,7 @@ import { anchorDescription, pinNumbers } from '../../../lib/outputNotes'
 import { MARKS_EMPTY, MARKS_FILE_MISSING, MARKS_NO_ROOM, MARK_REMOVED, NO_COMMENT, marksSummaryLine, marksToggleLabel } from '../../../lib/outputMarks'
 import { cleanIpcError } from '../../../lib/ipcError'
 import { notesOfVersion, useOutputDetail } from '../outputDetailContext'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 /** Marks still in play on a version: open and sent ones (resolved notes stay in the Notes panel). */
 export function marksOf(notes: readonly OutputNote[] | null, version: number): OutputNote[] {
@@ -45,7 +45,7 @@ export function MarksToggle({ open, onToggle, listId, toggleRef }: { open: boole
       <span className="marks-tray-chevron" data-open={open ? 'true' : 'false'}>
         <Icon icon={ChevronRight} size="sm" />
       </span>
-      {marksToggleLabel(marks.length)}
+      {marks.length === 0 ? marksToggleLabel(0) : `${marks.length} ${marks.length === 1 ? 'mark' : 'marks'}`}
     </button>
   )
 }

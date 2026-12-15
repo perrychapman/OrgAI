@@ -119,12 +119,15 @@ export default function OutputActions({
   output,
   onRemoved,
   onNotice,
-  lead
+  lead,
+  fallback
 }: {
   output: RunOutput
   onRemoved?: (id: string) => void
   onNotice?: (text: string) => void
   lead?: OutputActionsLead
+  /** The sheet's missing-file or no-viewer primary action. */
+  fallback?: boolean
 }): ReactElement {
   const uid = useId()
   const wrap = useRef<HTMLSpanElement>(null)
@@ -216,6 +219,28 @@ export default function OutputActions({
       : { edit: false, editExternal: false, open: avail.canOpen, revise: avail.canRevise }
   const reviseLabel = ctx && !ctx.isCurrent ? 'Ask the team to revise the current version…' : 'Ask the team to revise…'
   const hintId = !open && !missing ? `${uid}-open-hint` : undefined
+  const forget = (): void => {
+    void run(async () => {
+      const ok = await confirm({
+        title: `Remove ${title} from OrgAI?`,
+        body: forgetBody(showHidden(output.relPath)),
+        confirmLabel: 'Remove',
+        danger: true,
+        confirmTestId: 'output-forget-confirm'
+      })
+      if (ok) removed(await window.orgai.outputs.forget(ref), `Removed ${title} from the list.`)
+    })
+  }
+  if (fallback) {
+    return (
+      <span className="output-actions-wrap">
+        {missing
+          ? <Button size="sm" onClick={forget}>Remove from list</Button>
+          : <Button size="sm" onClick={() => void shell(() => open ? window.orgai.outputs.open(ref) : window.orgai.outputs.reveal(ref))}>{open ? 'Open' : 'Show in folder'}</Button>}
+        {dialog}
+      </span>
+    )
+  }
   return (
     <span className="output-actions-wrap" ref={wrap}>
       {hintId && (
@@ -239,7 +264,7 @@ export default function OutputActions({
           <div className="output-menu" role="presentation" onKeyDown={onMenuKey}>
             {lead && inMenu.edit && item('output-edit', Pencil, 'Edit', () => { close(); lead.onEdit() })}
             {lead && inMenu.editExternal && item('output-edit-external', SquarePen, `Edit in ${lead.editExternalApp}`, () => { close(); lead.onEditExternal() }, false, lead.editExternalTitle)}
-            {inMenu.open && item('output-open', ExternalLink, 'Open', () => { close(); void shell(() => window.orgai.outputs.open(ref)) })}
+            {inMenu.open && item('output-open', ExternalLink, ctx?.surface === 'pane' ? 'Open in another app' : 'Open', () => { close(); void shell(() => window.orgai.outputs.open(ref)) })}
             {inMenu.revise && item('output-revise', MessageSquareQuote, reviseLabel, () => { close(); revise() })}
             {!open && !missing && (
               <p className="output-menu-hint" data-testid="output-open-hint" aria-hidden="true">
@@ -267,22 +292,13 @@ export default function OutputActions({
             <div className="output-menu-sep" role="separator" />
             {item('output-forget', X, 'Remove from list', () => {
               close()
-              void run(async () => {
-                const ok = await confirm({
-                  title: `Remove ${title} from OrgAI?`,
-                  body: forgetBody(showHidden(output.relPath)),
-                  confirmLabel: 'Remove',
-                  danger: true,
-                  confirmTestId: 'output-forget-confirm'
-                })
-                if (ok) removed(await window.orgai.outputs.forget(ref), `Removed ${title} from the list.`)
-              })
+              forget()
             })}
             {canDeleteOutput(output) &&
               item(
                 'output-delete',
                 Trash2,
-                'Delete…',
+                ctx?.surface === 'pane' ? 'Delete file…' : 'Delete…',
                 () => {
                   close()
                   void run(async () => {

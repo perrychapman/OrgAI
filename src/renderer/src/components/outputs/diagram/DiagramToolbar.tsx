@@ -8,6 +8,7 @@ import { Popover } from '../../ui/Popover'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import { Switch } from '../../ui/Switch'
 import { ZoomBar } from '../ZoomControl'
+import { PreviewBar, useFileBarForm } from '../PreviewBar'
 import { ExportMenuItems, ExportPopover, MenuAction, type ExportApi } from './DiagramExport'
 import type { PanZoom } from './usePanZoom'
 
@@ -112,8 +113,18 @@ export interface DiagramToolbarProps {
  */
 export function DiagramToolbar(p: DiagramToolbarProps): ReactElement {
   const rov = useRoving()
+  const form = useFileBarForm()
   const showZoom = p.mode !== 'source' && p.hasDrawing
   const inMore = p.narrow || p.context === 'detail'
+  if (form === 'compact') {
+    return (
+      <PreviewBar label="Diagram controls" testId="diagram-toolbar" end={showZoom ? <ZoomBar pz={p.pz} compact /> : undefined}>
+        <div data-testid="diagram-mode">
+          <SegmentedControl<DiagramMode> label="Show" value={p.mode === 'source' ? 'source' : 'diagram'} onChange={p.onMode} options={MODE_OPTIONS.filter((option) => option.value !== 'split')} />
+        </div>
+      </PreviewBar>
+    )
+  }
   const extras = (
     <>
       {p.hasDrawing && (
@@ -174,8 +185,14 @@ export function DiagramToolbar(p: DiagramToolbarProps): ReactElement {
  * The toolbar of an SVG or image surface: the zoom group (without Actual size in the panel) and, in the Larger view only, for an
  * SVG, Export and Copy source. One Tab stop, like the diagram's.
  */
-export function SurfaceToolbar({ pz, label, context = 'dialog', exportApi, onCopySource, extra, end, full }: { pz: PanZoom; label: string; context?: 'detail' | 'dialog'; exportApi?: ExportApi; onCopySource?: () => void; extra?: ReactNode; end?: ReactNode; full?: boolean }): ReactElement {
+export function SurfaceToolbar({ pz, label, context = 'dialog', exportApi, onCopySource, extra, end, full, source, onSource }: { pz: PanZoom; label: string; context?: 'detail' | 'dialog'; exportApi?: ExportApi; onCopySource?: () => void; extra?: ReactNode; end?: ReactNode; full?: boolean; source?: boolean; onSource?: (source: boolean) => void }): ReactElement {
   const rov = useRoving()
+  const form = useFileBarForm()
+  if (form === 'compact') {
+    return <PreviewBar label={label} testId="diagram-toolbar" extras={onSource ? undefined : <>{end}{extra}</>} end={!source ? <ZoomBar pz={pz} compact /> : undefined}>
+      {onSource && <SegmentedControl label="Show" value={source ? 'source' : 'diagram'} onChange={(value) => onSource(value === 'source')} options={[{ value: 'diagram', label: 'Diagram' }, { value: 'source', label: 'Source' }]} />}
+    </PreviewBar>
+  }
   return (
     <div ref={rov.ref} className="diagram-toolbar" role="toolbar" aria-label={label} data-testid="diagram-toolbar" onKeyDown={rov.onKeyDown} onFocus={rov.onFocus}>
       {/* `full`: the Files page's bar keeps Actual size beside Fit (pages/Files.md section 3 "Image and SVG"). */}

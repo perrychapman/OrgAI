@@ -166,7 +166,7 @@ try {
       check(!!st && !!pv && Math.abs(st.y - pv.y) <= 1 && st.width >= pv.width - 2 && st.width >= 200, `${label}: the stage opens the preview and is as wide as the panel`, JSON.stringify({ st, pv }))
       const ratio = st ? st.width / st.height : 0
       check(Math.abs(ratio - 16 / 9) < 0.08, `${label}: the stage keeps the slide's 16:9 shape`, String(ratio))
-      const bar = await root.locator('[data-testid=slide-next]').boundingBox()
+      const bar = await scope.locator('[data-testid=slide-next]').boundingBox()
       if (win.h >= 1000) {
         check(!!st && st.y + st.height <= win.h && st.y >= 0, `${label}: the stage is wholly above the fold`, JSON.stringify({ st, win }))
         check(!!st && !!bar && bar.y + bar.height <= win.h, `${label}: Previous / Next are above the fold too`, JSON.stringify({ bar, win }))
@@ -185,7 +185,7 @@ try {
       const names = await strip.locator('[data-testid=slide-thumb]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
       check(names[0] === 'Slide 1: Client deck' && names[2] === 'Slide 3: Two columns', `${label}: thumbnails are named with number and title`, names.join(' | '))
     }
-    const counter = root.locator('[data-testid=slide-counter]')
+    const counter = scope.locator('[data-testid=slide-counter]')
     check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: the counter starts at slide 1`)
     // Title drawn from runs, paper stays light.
     const stage = root.locator('[data-testid=slide-stage]')
@@ -221,16 +221,16 @@ try {
     await page.keyboard.press('PageUp')
     check(clean(await counter.innerText()) === 'Slide 2 of 5', `${label}: PageUp on the stage moves back`)
     // Image slide.
-    await root.locator('[data-testid=slide-next]').click()
-    await root.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-next]').click()
     const imgs = await stage.locator('img').count()
     const placeholders = await stage.locator('.slide-placeholder').count()
     check(imgs + placeholders >= 1, `${label}: the picture slide draws an image or a placeholder`, `img ${imgs}, placeholder ${placeholders}`)
     if (imgs === 0) console.log('NOTE the image slide showed a placeholder, not the png')
     // Speaker notes: closed, then open on slide 3 (index 2).
-    await root.locator('[data-testid=slide-prev]').click()
-    await root.locator('[data-testid=slide-prev]').click()
-    await root.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-prev]').click()
+    await scope.locator('[data-testid=slide-prev]').click()
+    await scope.locator('[data-testid=slide-next]').click()
     if (!panel) {
       const notesBtn = root.locator('[data-testid=slide-notes] button')
       check((await notesBtn.getAttribute('aria-expanded')) === 'false', `${label}: speaker notes start closed`)
@@ -258,20 +258,22 @@ try {
       await slideChecks(`${label} panel`, detail, false, true)
       await noScroll(`${label} panel`)
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-panel`)
-      // The Larger view: vertical strip, fidelity caption, focus on the selected thumb.
-      await detail.locator('[data-testid=output-detail-expand], [data-testid=output-pane-expand]').click()
-      const dlg = page.locator('[data-testid=output-dialog]')
-      await dlg.waitFor({ state: 'visible', timeout: 5000 })
-      await sleep(400)
-      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-thumb')), `${label}: the Larger view focuses the selected thumb`, await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)))
-      await slideChecks(`${label} larger`, dlg, true)
+      const sheet = page.locator('[data-testid=output-pane]')
+      const expand = sheet.locator('[data-testid=output-pane-expand]')
+      const beside = (await sheet.getAttribute('data-mode')) === 'beside'
+      const selected = clean(await sheet.locator('[data-testid=slide-counter]').innerText())
+      if (beside) await expand.click()
+      check(await until(async () => (await sheet.getAttribute('data-mode')) === 'takeover'), `${label}: Larger uses the whole stage`)
+      check((await page.locator('[data-testid=output-dialog]').count()) === 0 && clean(await sheet.locator('[data-testid=slide-counter]').innerText()) === selected, `${label}: Larger preserves the slide in the same sheet`)
       await noScroll(`${label} larger`)
-      const box = await dlg.locator('[data-testid=slide-stage]').boundingBox()
-      const paperBox = await dlg.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
-      check(!!box && !!paperBox && paperBox.height <= box.height + 1 && paperBox.width <= box.width + 1, `${label}: the slide fits its stage in the Larger view`, JSON.stringify({ box, paperBox }))
+      const box = await sheet.locator('[data-testid=slide-stage]').boundingBox()
+      const paperBox = await sheet.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
+      check(!!box && !!paperBox && paperBox.height <= box.height + 1 && paperBox.width <= box.width + 1, `${label}: the slide fits the larger sheet`, JSON.stringify({ box, paperBox }))
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-larger`)
-      await page.keyboard.press('Escape')
-      await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+      if (beside) {
+        await expand.click()
+        check(await until(async () => (await sheet.getAttribute('data-mode')) === 'beside'), `${label}: the same control restores the beside sheet`)
+      }
     } catch (e) {
       check(false, `${label}: slide checks`, e.message.split('\n')[0])
       await page.keyboard.press('Escape').catch(() => {})

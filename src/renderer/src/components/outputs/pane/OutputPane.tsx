@@ -1,29 +1,29 @@
 // The output pane beside the chat (docs/design/outputs-viewer.md): an overlay over the right part of the run's stage
 // (`.live-stage-overlay`), showing one output of the conversation with the mark-up strip and the marks bar. It never moves
 // focus or scroll on an automatic open, never covers the composer, toolbar or decision tray (it lives inside the stage),
-// and animates transform and opacity only (none under reduced motion). The toolbar toggle is `OutputPaneToggle`.
+// and animates transform and opacity only (none under reduced motion).
 import type { FocusEvent, KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { PanelRight, X } from 'lucide-react'
+import { Maximize2, Minimize2, X } from 'lucide-react'
 import type { RunOutput } from '@shared/types'
 import { chainKeyOf, chainOf } from '../../../lib/runChains'
 import { outputsOfRuns } from '../../../lib/outputs'
 import { showsOutputsTab } from '../../../lib/runTabs'
 import { overlayOwnsEscape } from '../../../lib/outputToolbar'
 import { useReducedMotion } from '../../../lib/canvas'
-import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, isPreviewable, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth, toggleLabel } from '../../../lib/outputPane'
+import { AUTO_OPEN_STATUS, AUTO_OPEN_STATUS_TAKEOVER, PANE_WIDTH_KEY, inArrivalOrder, paneMode, staleText, paneWidth, paneWidthBounds, readSavedWidth } from '../../../lib/outputPane'
 import { EMPTY_OUTPUT_PANE, useAppStore, useProjectSummaries } from '../../../store/useAppStore'
 import { useFrameAnnounce } from '../../layout/frameAnnounce'
 import { ResizeHandle } from '../../layout/ResizeHandle'
 import { Icon } from '../../ui/Icon'
 import OutputDetail, { confirmLeaveOutput, keepDraft } from '../OutputDetail'
-import { OutputStepper, stepKeyHandler } from '../OutputStepper'
+import { stepKeyHandler } from '../OutputStepper'
 import type { OutputDetailValue } from '../outputDetailContext'
 import MarkTools from './MarkTools'
 import PaneMarksBar from './PaneMarksBar'
-import PaneBanners, { type PaneStale } from './PaneBanners'
+import { SheetVersionNotice, type PaneStale } from './SheetVersionNotice'
 import { useOutputPaneAutoOpen } from './useOutputPaneAutoOpen'
-import '../../../styles/output-pane.css'
+import '../../../styles/file-sheet.css'
 
 type Phase = 'closed' | 'opening' | 'open' | 'closing'
 
@@ -38,41 +38,6 @@ function usePaneData(runId: string, projectId: string): { key: string; list: Run
   return { key, list, loaded: all !== undefined, eligible }
 }
 
-/** The pane's toolbar button (label "Files", "N new" while closed). Nothing for runs that cannot make outputs. */
-export function OutputPaneToggle({ runId, projectId }: { runId: string; projectId: string }): ReactElement | null {
-  const { key, list, eligible } = usePaneData(runId, projectId)
-  const pane = useAppStore((s) => s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE)
-  if (!eligible) return null
-  const count = pane.open ? 0 : pane.newIds.length
-  const toggle = async (keyboard: boolean): Promise<void> => {
-    const st = useAppStore.getState()
-    if (pane.open) {
-      if (!(await confirmLeaveOutput())) return
-      st.closeOutputPane(runId, { by: 'user' })
-      return
-    }
-    st.openOutputPane(runId, pane.shownId && list.some((o) => o.id === pane.shownId) ? pane.shownId : (pane.newIds[pane.newIds.length - 1] ?? list[0]?.id ?? null), { by: 'user', keyboard })
-  }
-  return (
-    <button
-      type="button"
-      className="btn sm output-pane-toggle"
-      data-testid="output-pane-toggle"
-      aria-expanded={pane.open}
-      aria-label={toggleLabel(count)}
-      title="Show the latest file beside the conversation"
-      onClick={(e) => void toggle(e.detail === 0)}
-    >
-      <PanelRight size={14} aria-hidden="true" />
-      <span aria-hidden="true">Files</span>
-      {count > 0 && (
-        <span className="output-pane-toggle-count" data-testid="output-pane-toggle-count" aria-hidden="true">
-          {count} new
-        </span>
-      )}
-    </button>
-  )
-}
 
 /** Measures the stage (`.live-stage`) and the run body around a sentinel inside the overlay. */
 function useStageSize(anchor: React.RefObject<HTMLElement | null>): { stage: number; body: number; el: HTMLElement | null } {
@@ -92,7 +57,9 @@ function useStageSize(anchor: React.RefObject<HTMLElement | null>): { stage: num
   return size
 }
 
-export default function OutputPane({ runId, projectId }: { runId: string; projectId: string }): ReactElement | null {
+export default function OutputPane({ runId, projectId, onLayoutChange, onPeek }: { runId: string; projectId: string; onLayoutChange?: (layout: { mode: 'beside' | 'takeover'; width: number } | null) => void; onPeek?: (output: RunOutput, fresh: boolean) => void }): ReactElement | null {
+  const [wide, setWide] = useState(false)
+  const [marking, setMarking] = useState(false)
   const { key, list, loaded, eligible } = usePaneData(runId, projectId)
   const pane = useAppStore((s) => s.outputPaneByChain[key] ?? EMPTY_OUTPUT_PANE)
   const loadOutputs = useAppStore((s) => s.loadOutputs)
@@ -228,10 +195,10 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const holdForMarks = useCallback((): boolean => {
     const c = ctxRef.current
     if (!c) return false
+    if (c.draft || c.mode === 'edit') return true
     const asked = askedUntil.current.get(c.output.id)
     const pendingNow = Object.values(useAppStore.getState().pendingRevisionsByRun).some((list) => list.some((p) => p.outputId === c.output.id))
     if (pendingNow || (asked !== undefined && asked > Date.now())) return false
-    if (c.draft || c.mode === 'edit') return true
     return (c.notes ?? []).some((n) => n.version === c.version && n.status === 'open')
   }, [])
 
@@ -255,6 +222,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     chainKey: key,
     list: loaded ? list : undefined,
     enabled: eligible,
+    onPeek,
     engaged,
     holdsShown: () => holdForMarks(),
     onFilesTab: () => useAppStore.getState().sideTabByRun[runId] === 'outputs',
@@ -281,11 +249,10 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
       const c = ctxRef.current
       if (!c?.draft) return
       const d = c.draft
-      void keepDraft(c.output, c.version, d)
-        .then(() => c.setDraft(null))
-        .catch(() => undefined)
+      void keepDraft(c.output, d.originVersion ?? c.version, d)
+        .catch(() => frameSay?.('Could not keep the mark. Reopen the file to recover your draft.'))
     }
-  }, [key])
+  }, [key, frameSay])
 
   // ---- an output removed while shown: close without closedByUser (5.7) ----
   useEffect(() => {
@@ -293,7 +260,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     const inside = root.current?.contains(document.activeElement) ?? false
     useAppStore.getState().closeOutputPane(runId, { by: 'system' })
     frameSay?.('That file was removed.')
-    if (inside) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=output-pane-toggle]')?.focus({ preventScroll: true }))
+    if (inside) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=side-tab-outputs], .live-drawer-toggle')?.focus({ preventScroll: true }))
   }, [pane.open, pane.shownId, loaded, shown, runId, frameSay])
 
   // ---- focus: only an explicit keyboard open moves it, to the heading (2.4). An open that happened before this mount
@@ -327,6 +294,8 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     let b = 0
     a = requestAnimationFrame(() => {
       b = requestAnimationFrame(() => {
+        const current = useAppStore.getState().outputPaneByChain[key]
+        if (!current?.open || current.seq !== pane.seq) return
         const h = root.current?.querySelector<HTMLElement>('[data-testid=output-pane-title], [data-testid=output-pane-empty-title]')
         h?.focus({ preventScroll: true })
       })
@@ -340,11 +309,15 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
 
   // ---- width and mode ----
   const [saved, setSaved] = useState<number | null>(() => (typeof localStorage === 'undefined' ? null : readSavedWidth(localStorage)))
-  const mode = paneMode(stage)
+  const mode = wide ? 'takeover' : paneMode(stage)
   const modeRef = useRef(mode)
   modeRef.current = mode
   const width = stage > 0 ? paneWidth(stage, saved) : 0
   const bounds = paneWidthBounds(stage)
+  useEffect(() => {
+    onLayoutChange?.(pane.open && eligible ? { mode, width: mode === 'takeover' ? stage : width } : null)
+    return () => onLayoutChange?.(null)
+  }, [pane.open, eligible, mode, stage, width, onLayoutChange])
   // Every beside pane can be resized (2026-12-10; it used to hide under 900 px of run body, which hid it at 1100x720).
   const showHandle = mode === 'beside'
   const saveWidth = (w: number | null): void => {
@@ -405,7 +378,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
       // so the Close button is never what holds it when the pane goes.
       const usable = (el: Element | null | undefined): el is HTMLElement =>
         el instanceof HTMLElement && el !== document.body && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert], [hidden], [aria-hidden="true"]') && !(el instanceof HTMLButtonElement && el.disabled)
-      const back = [opener.current, document.querySelector('[data-testid=output-pane-toggle]'), document.querySelector('[data-testid=side-tab-outputs]')].find(usable) ?? null
+      const back = [opener.current, document.querySelector('[data-testid=side-tab-outputs]'), document.querySelector('.live-drawer-toggle')].find(usable) ?? null
       if (inside) back?.focus({ preventScroll: true })
       useAppStore.getState().closeOutputPane(runId, { by: 'user' })
       if (spoken) frameSay?.('Output pane closed.')
@@ -414,27 +387,29 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           const now = document.activeElement
+          if (useAppStore.getState().outputPaneByChain[key]?.open) return
           if (!now || now === document.body || now.classList.contains('skip-link') || !now.isConnected) back.focus({ preventScroll: true })
         })
       )
     },
-    [runId, frameSay]
+    [runId, frameSay, key]
   )
   const [switched, setSwitched] = useState(0)
   const show = useCallback(
-    async (id: string, keyboard: boolean): Promise<void> => {
+    async (id: string, keyboard: boolean, focusTab = false): Promise<void> => {
       if (id !== pane.shownId && !(await confirmLeaveOutput())) return
       setStale(null)
       // The detail (and the stepper in it) remounts for the new output: a pointer step keeps focus on the same button.
       const active = document.activeElement
       const keep = !keyboard && active instanceof HTMLElement && root.current?.contains(active) ? active.getAttribute('data-testid') : null
       useAppStore.getState().openOutputPane(runId, id, { by: 'user', keyboard })
-      if (keep) {
+      if (keep || focusTab) {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
             const now = document.activeElement
-            if (now && now !== document.body && now.isConnected) return
-            root.current?.querySelector<HTMLElement>(`[data-testid="${keep}"]`)?.focus({ preventScroll: true })
+            if (now && now !== document.body && now.isConnected && !root.current?.contains(now)) return
+            const selector = focusTab ? '[data-testid=file-sheet-tab][aria-selected=true]' : `[data-testid="${keep}"]`
+            root.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
           })
         )
       }
@@ -456,6 +431,16 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
     if (t.closest('input, textarea, select, [contenteditable=true]')) return
     const c = ctxRef.current
     e.preventDefault()
+    if (marking) {
+      void (async () => {
+        if (c && !(await c.guard())) return
+        c?.setRegionTool('off')
+        c?.setMarkMode('select')
+        setMarking(false)
+        root.current?.querySelector<HTMLElement>('[data-testid=output-markup]')?.focus({ preventScroll: true })
+      })()
+      return
+    }
     if (c && (c.regionTool !== 'off' || c.markMode !== 'select')) {
       c.setRegionTool('off')
       c.setMarkMode('select')
@@ -483,15 +468,6 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
   const anchorEl = <span ref={anchor} className="output-pane-anchor" data-eligible={eligible ? 'true' : undefined} aria-hidden="true" />
   if (!eligible || !mounted) return anchorEl
 
-  // The strip lists only files the pane can show (a pdf or other file still raises the toggle count while the pane is
-  // closed, as the auto-open rule does, but never offers "Show" into an open-only state).
-  const strippable = (id: string): boolean => id !== pane.shownId && list.some((o) => o.id === id && isPreviewable(o.kind))
-  const newCount = pane.newIds.filter(strippable).length
-  const showNewest = (): void => {
-    const ids = pane.newIds.filter(strippable)
-    const id = ids[ids.length - 1]
-    if (id) void show(id, false)
-  }
   // The shared IconButton uses its label as the tooltip; Close needs "Close (Esc)" as the tooltip and "Close" as the name.
   const closeButton = (
     <button type="button" className="icon-btn size-sm output-pane-close" aria-label="Close" title="Close (Esc)" data-testid="output-pane-close" onClick={() => void close(true)}>
@@ -514,7 +490,7 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
         data-output-id={shown?.id}
         role="region"
         aria-label={shown ? `File: ${shown.title}` : 'Output'}
-        style={{ width: width > 0 ? `${width}px` : undefined }}
+        style={{ width: mode === 'beside' && width > 0 ? `${width}px` : undefined }}
         onKeyDown={onKeyDown}
         onFocusCapture={onFocus}
         onPointerDownCapture={touch}
@@ -549,32 +525,34 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
               onNotice={say}
               pane={{
                 headEnd: closeButton,
-                toolsStart: ordered.length > 1 ? <OutputStepper rows={ordered} id={shown.id} onStep={(to, kb) => void show(to, kb)} /> : undefined,
+                larger: <button type="button" className="icon-btn size-sm" data-testid="output-pane-expand" aria-label={wide ? 'Restore file size' : 'Larger'} aria-pressed={mode === 'takeover'} disabled={paneMode(stage) === 'takeover'} onClick={() => setWide((value) => !value)}><Icon icon={wide ? Minimize2 : Maximize2} size="sm" /></button>,
+                tabs: ordered.length > 1 ? <div className="file-sheet-tabs" role="tablist" aria-label="Files">
+                  {ordered.map((item, index) => {
+                    const unread = pane.newIds.includes(item.id)
+                    return <button key={item.id} type="button" role="tab" className="btn ghost sm" data-testid="file-sheet-tab"
+                      data-output-id={item.id} data-unread={unread || undefined} aria-selected={item.id === shown.id} tabIndex={item.id === shown.id ? 0 : -1}
+                      onClick={() => void show(item.id, false, true)}
+                      onKeyDown={(event) => {
+                        const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+                        if (!direction && event.key !== 'Home' && event.key !== 'End') return
+                        event.preventDefault()
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? ordered.length - 1 : (index + direction + ordered.length) % ordered.length
+                        void show(ordered[next].id, false, true)
+                      }}>
+                      {item.title}{unread && <><span className="file-sheet-unread" aria-hidden="true" /><span className="sr-only">New</span></>}
+                    </button>
+                  })}
+                </div> : undefined,
                 markTools: <MarkTools />,
-                banners: (
-                  <>
-                  {status && (
-                    <p className="output-pane-status" data-testid="output-pane-status">
-                      {status}
-                    </p>
-                  )}
-                  <PaneBanners
-                    newCount={newCount}
-                    onShowNew={showNewest}
-                    stale={stale}
-                    onStaleShow={() => {
-                      void (async () => {
-                        const c = ctxRef.current
-                        if (c && !(await c.guard())) return
-                        c?.setVersion(null)
-                        setStale(null)
-                      })()
-                    }}
-                    onStaleStay={() => setStale(null)}
-                  />
-                  </>
-                ),
-                footer: <PaneMarksBar runId={runId} />
+                marking,
+                versionNotice: stale ? <SheetVersionNotice stale={stale} onShow={async () => {
+                  const c = ctxRef.current
+                  if (c && !(await c.guard())) return false
+                  c?.setVersion(null)
+                  setStale(null)
+                  return true
+                }} onStay={() => setStale(null)} /> : /^Updated to version /.test(status) ? <span className="output-sheet-updated">{status.replace('version ', 'v').replace(/\.$/, '')}</span> : undefined,
+                footer: <PaneMarksBar runId={runId} marking={marking} onMarkingChange={setMarking} />
               }}
             />
           </div>
@@ -589,14 +567,10 @@ export default function OutputPane({ runId, projectId }: { runId: string; projec
             <p>No files yet. When the team makes one, it opens here.</p>
           </div>
         )}
-        {!shown && status && (
-          <p className="output-pane-status" data-testid="output-pane-status">
-            {status}
-          </p>
-        )}
         <p className="sr-only" role="status" data-testid="output-pane-live">
           {live}
         </p>
+        {status && <p className="sr-only" data-testid="output-pane-status">{status}</p>}
       </section>
     </>
   )

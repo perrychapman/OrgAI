@@ -283,3 +283,18 @@ h6.output-doc-heading {
 .output-image {
   background: var(--surface-0);
 }
+.output-compact-bar:empty { display: none; }
+.output-compact-bar .output-pv-bar {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-height: 34px;
+  padding: 3px 4px;
+  scrollbar-width: thin;
+}
+.output-compact-bar .output-pv-bar > * { flex-shrink: 0; white-space: nowrap; }
+.output-compact-bar .output-pv-bar .output-pv-end { flex-wrap: nowrap; gap: 3px; }
+.output-compact-bar .output-pv-bar .btn.sm { padding-inline: 6px; }
+.output-pv-extra-popover { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; }
+.output-pdf-external { display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; }
+.output-pdf-external p { margin: 0; color: var(--text-secondary); }

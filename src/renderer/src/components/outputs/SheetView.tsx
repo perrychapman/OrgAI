@@ -6,6 +6,8 @@ import { columnLetter, formulaText, isNumericCell, sheetCellText } from '../../l
 import { cellsAnchor, cellsDescription, inRange, normalizeRange, type CellRange } from '../../lib/outputNotes'
 import { useOutputDetail } from './outputDetailContext'
 import { findNoted, useScrollToShown, useViewedNotes } from './NoteMarks'
+import { FindTool, PreviewBar, useFileBarForm } from './PreviewBar'
+import { Button } from '../ui/Button'
 import '../../styles/outputs-sheet.css'
 
 const CELLS_PER_NOTE_MAX = 4000
@@ -273,14 +275,20 @@ function SheetTable({ sheet }: { sheet: SheetPreview }): ReactElement {
 export default function SheetView({ sheets, truncatedSheets }: { sheets: SheetPreview[]; truncatedSheets?: number }): ReactElement {
   const prefix = `output-sheets-${useId().replace(/:/g, '')}`
   const [picked, setPicked] = useState(0)
+  const compact = useFileBarForm() === 'compact'
+  const [zoom, setZoom] = useState(100)
+  const stageRef = useRef<HTMLDivElement>(null)
   const index = Math.min(picked, Math.max(0, sheets.length - 1))
   const sheet = sheets[index]
   const tabIds = sheets.map((_, i) => String(i))
   const multi = sheets.length > 1
   return (
-    <div className="output-sheets" data-testid="output-sheets" data-tabs={multi ? '' : undefined}>
+    <div ref={stageRef} className="output-sheets" data-testid="output-sheets" data-tabs={multi ? '' : undefined} style={compact ? { zoom: `${zoom}%` } : undefined}>
+      {compact && sheet && <PreviewBar label="Workbook controls" testId="output-pv-bar" extras={<FindTool stageRef={stageRef} resetKey={index} />} end={<><Button size="sm" variant="ghost" ariaLabel="Zoom out" disabled={zoom <= 50} onClick={() => setZoom((z) => Math.max(50, z - 10))}>−</Button><span>{zoom}%</span><Button size="sm" variant="ghost" ariaLabel="Zoom in" disabled={zoom >= 150} onClick={() => setZoom((z) => Math.min(150, z + 10))}>+</Button></>}>
+        <Tabs tabs={sheets.map((s, i) => ({ id: tabIds[i], label: s.name || `Sheet ${i + 1}`, testId: 'output-sheet-tab' }))} value={tabIds[index]} onChange={(id) => setPicked(Number(id))} label="Sheets" idPrefix={prefix} compact />
+      </PreviewBar>}
       {sheet ? (
-        sheets.length > 1 ? (
+        multi || compact ? (
           <div role="tabpanel" id={panelDomId(prefix, tabIds[index])} aria-labelledby={tabDomId(prefix, tabIds[index])} className="output-sheet-panel">
             <SheetTable key={index} sheet={sheet} />
           </div>
@@ -292,7 +300,7 @@ export default function SheetView({ sheets, truncatedSheets }: { sheets: SheetPr
       ) : (
         <p className="output-preview-note">This workbook has no sheets.</p>
       )}
-      {multi ? (
+      {multi && !compact ? (
         <div className="output-sheet-footer">
           <Tabs
             tabs={sheets.map((s, i) => ({ id: tabIds[i], label: s.name || `Sheet ${i + 1}`, testId: 'output-sheet-tab' }))}

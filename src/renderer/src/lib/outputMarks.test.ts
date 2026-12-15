@@ -33,7 +33,7 @@ import {
 const ids = (kind: OutputKind): string[] => (toolsFor(kind) ?? []).filter((t) => t.enabled).map((t) => t.id)
 
 describe('toolsFor (the 4.2 table)', () => {
-  it('hides the strip for pdf and other', () => {
+  it('hides mark-up for external-only files', () => {
     expect(toolsFor('pdf')).toBeNull()
     expect(toolsFor('other')).toBeNull()
   })
@@ -89,7 +89,7 @@ describe('toolsFor (the 4.2 table)', () => {
     const t = loadingTools('image')!
     expect(t.every((x) => !x.enabled && x.reason === REASON_LOADING)).toBe(true)
     expect(REASON_LOADING).toBe('Loading the file.')
-    expect(loadingTools('pdf')).toBeNull()
+    expect(loadingTools('other')).toBeNull()
   })
 })
 

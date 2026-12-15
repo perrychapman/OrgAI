@@ -14,23 +14,47 @@ import { SearchField } from '../ui/SearchField'
 import { useRoving } from './diagram/DiagramToolbar'
 import { useOutputDetail } from './outputDetailContext'
 import { useOutputView } from './previewStatus'
+import { createPortal } from 'react-dom'
+import type { FileBarForm } from './fileSheetLayout'
 
 /** True inside the Files page's viewer (not the run's output pane, not the Larger view): the per-type bars show there. */
 export function useFilesBar(): boolean {
   const ctx = useOutputDetail()
   const view = useOutputView()
-  return ctx?.surface === 'detail' && view.context === 'detail'
+  return !!view.compactBar || (ctx?.surface === 'detail' && view.context === 'detail')
+}
+
+export function useFileBarForm(): FileBarForm {
+  return useOutputView().compactBar ? 'compact' : 'full'
 }
 
 /** The bar: `role=toolbar` named by `label`, one Tab stop. `end` sits at the right (copy, export, Present). */
-export function PreviewBar({ label, children, end, testId }: { label: string; children?: ReactNode; end?: ReactNode; testId?: string }): ReactElement {
+export function PreviewBar({ label, children, extras, end, testId }: { label: string; children?: ReactNode; extras?: ReactNode; end?: ReactNode; testId?: string }): ReactElement | null {
   const rov = useRoving()
-  return (
+  const compact = useOutputView().compactBar
+  const host = compact?.host
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    if (!host || !extras) return
+    const measure = (): void => setNarrow(host.clientWidth < 380)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [host, Boolean(extras)])
+  const bar = (
     <div ref={rov.ref} className="output-pv-bar" role="toolbar" aria-label={label} data-testid={testId} onKeyDown={rov.onKeyDown} onFocus={rov.onFocus}>
+      {compact?.marking && compact.tools}
       {children}
+      {!compact?.marking && extras && (compact && narrow
+        ? <Popover trigger="View" triggerClassName="btn ghost sm" triggerLabel="File view options" label="File view options" role="group" placement="top-end" triggerTestId="output-pv-extras">
+            <div className="output-pv-extra-popover">{extras}</div>
+          </Popover>
+        : extras)}
       {end && <span className="output-pv-end">{end}</span>}
     </div>
   )
+  return compact ? (compact.host ? createPortal(bar, compact.host) : null) : bar
 }
 
 /** A two-state bar button (Wrap, Speaker notes): the shared Button with aria-pressed; on is colour, never weight. */
@@ -330,11 +354,11 @@ function Find({ stageRef, resetKey }: { stageRef: RefObject<HTMLElement | null>;
 }
 
 /** Outline (for a rendered document) and A− / A+: the reading tools of Markdown, Word and text. Find sits at the bar's end. */
-export function ReadingTools({ stageRef, outline = true }: { stageRef: RefObject<HTMLElement | null>; outline?: boolean }): ReactElement {
+export function ReadingTools({ stageRef, outline = true, compact = false }: { stageRef: RefObject<HTMLElement | null>; outline?: boolean; compact?: boolean }): ReactElement {
   return (
     <>
       {outline && <Outline stageRef={stageRef} />}
-      <TextSizeButtons />
+      {!compact && <TextSizeButtons />}
     </>
   )
 }

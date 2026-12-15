@@ -78,9 +78,9 @@ describe('decideAutoOpen', () => {
     expect(decideAutoOpen(base, { ...arr, kind: 'pdf' }, true, now)).toBe('count')
     expect(decideAutoOpen(base, { ...arr, kind: 'other' }, true, now)).toBe('count')
   })
-  it('an open pane switches on a fresh burst when not engaged, else strips', () => {
+  it('an open sheet gives every new file a tab without switching', () => {
     const open = { ...base, open: true, shownId: 'o0' }
-    expect(decideAutoOpen(open, arr, true, now)).toBe('switch')
+    expect(decideAutoOpen(open, arr, true, now)).toBe('strip')
     expect(decideAutoOpen(open, arr, false, now)).toBe('strip')
     expect(decideAutoOpen({ ...open, engaged: true }, arr, true, now)).toBe('strip')
   })

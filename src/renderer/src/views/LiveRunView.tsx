@@ -1,8 +1,9 @@
-import type { ReactElement } from 'react'
+import type { CSSProperties, ReactElement } from 'react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ReactFlow,
   MarkerType,
+  getViewportForBounds,
   useReactFlow,
   useViewportStore,
   ReactFlowProvider,
@@ -37,7 +38,7 @@ import { EDGE_TYPE, HEX_GAP, HEX_TILE, agentNodeSize, beginCanvasGlide, breatheI
 import { zoomEaseMs } from '../lib/zoomMotion'
 import { isLayoutMoving, onLayoutSettled } from '../lib/layoutMotion'
 import { isWorkingAgent } from '../lib/agentActivity'
-import type { AgentInstance, CanvasNodeStyle, McpInstallOutcome, McpInstallRequest, Project, Proposal, ProposalDecision, ProposalKind, RunSummary } from '@shared/types'
+import type { AgentInstance, CanvasNodeStyle, McpInstallOutcome, McpInstallRequest, Project, Proposal, ProposalDecision, ProposalKind, RunOutput, RunSummary } from '@shared/types'
 import { assistantModeLabel, ASSISTANT_REPLY_LABEL, hasRunSidePanel, runLayoutFor, speaksAsAssistant } from '../lib/assistants'
 import { chainCanvas, earlierLabel, isEarlierKey } from '../lib/chainView'
 import { foldFinished, groupParentOf, isSettledAt, nextSettleAt, settleTimerDelay } from '../lib/foldFinished'
@@ -97,7 +98,10 @@ import { VOLUME, initials, layoutCanvas, leadTally, usesVolumeLayout, volumeLayo
 import { drawingEdgeIds } from '../lib/lineDraw'
 import { foldAtLeast, refoldable } from '../lib/liveFold'
 import { agentLabel, normalizeParents } from '../lib/agentTree'
-import OutputPane, { OutputPaneToggle } from '../components/outputs/pane/OutputPane'
+import OutputPane from '../components/outputs/pane/OutputPane'
+import { addPeekArrival, OutputPeek, type PeekArrival } from '../components/outputs/pane/OutputPeek'
+import { openOutputInPane } from '../components/outputs/pane/openOutputPane'
+import { revealOutputsTab } from '../components/outputs/revealOutputsTab'
 
 const nodeTypes = { agent: AgentNode, 'done-group': DoneGroupNode }
 const LIVE_STATES = new Set(['starting', 'thinking', 'tool', 'delegating', 'waiting'])
@@ -234,7 +238,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   useEffect(() => () => window.clearTimeout(toggleTimer.current), [])
   const pendingFocus = useAppStore((s) => s.pendingDecisionFocus === runId)
   const clearDecisionFocus = useAppStore((s) => s.clearDecisionFocus)
-  const { fitView, zoomIn, zoomOut, getViewport } = useReactFlow()
+  const { fitView, zoomIn, zoomOut, getViewport, getNodes, getNodesBounds, setViewport } = useReactFlow()
+  const [fileLayout, setFileLayout] = useState<{ mode: 'beside' | 'takeover'; width: number } | null>(null)
+  const [peek, setPeek] = useState<PeekArrival | null>(null)
+  const onPeek = useCallback((output: RunOutput, fresh: boolean) => {
+    setPeek((old) => addPeekArrival(old, output, fresh))
+  }, [])
+  const freeStageWidth = useRef<number | null>(null)
   const setView = useAppStore((s) => s.setView)
   const stopRun = useAppStore((s) => s.stopRun)
   const messageColor = useCssVar('--edge-message')
@@ -261,6 +271,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // the view again by itself (new agents, decisions, resizes) until Fit (button, `0`, the menu). A new run view, a run
   // switch or a layout switch starts fitted again.
   const userMoved = useRef(false)
+  const [viewportManual, setViewportManual] = useState(false)
   // M10: the agents that existed when the user first moved the view, and how many that arrived since sit outside it. A small cue
   // (never a move) says so until Fit; the view still never re-fits by itself.
   const agentIdsNow = useRef<string[]>([])
@@ -270,20 +281,37 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const offscreenRef = useRef(0)
   const markMoved = useCallback((): void => {
     userMoved.current = true
+    setViewportManual(true)
     movedAgents.current ??= new Set(agentIdsNow.current)
   }, [])
+  const fitFreeStage = (duration: number): boolean => {
+    const stage = canvasRef.current?.querySelector<HTMLElement>('.live-stage')
+    const width = freeStageWidth.current
+    if (!stage || width === null) return false
+    const ids = getNodes().filter((node) => !node.hidden).map((node) => node.id)
+    if (ids.length === 0) return true
+    const bounds = getNodesBounds(ids)
+    if (bounds.width <= 0 || bounds.height <= 0) return true
+    const top = (drawerRef.current?.offsetHeight ?? 0) + 24
+    const bottom = canvasRef.current?.querySelector<HTMLElement>('.live-planstrip')?.offsetHeight ?? 0
+    const height = Math.max(1, stage.clientHeight - top - (bottom ? bottom + 24 : 0))
+    const next = getViewportForBounds(bounds, width, height, 0.08, 1, 0.18)
+    void setViewport({ ...next, y: next.y + top }, { duration })
+    return true
+  }
   /** An automatic fit: only while the user has not moved the view. */
   const autoFit = (duration: number): void => {
     if (userMoved.current || stageHidden()) return
-    void fitView(fitOpts({ duration }))
+    if (!fitFreeStage(duration)) void fitView(fitOpts({ duration }))
   }
   /** The user's own Fit: fits and re-arms automatic fitting. */
   const userFit = (): void => {
     userMoved.current = false
+    setViewportManual(false)
     movedAgents.current = null
     offscreenRef.current = 0
     setOffscreenNew(0)
-    if (!stageHidden()) fitCanvas({ fitView }, reducedMotion)
+    if (!stageHidden() && !fitFreeStage(fitMs(reducedMotion))) fitCanvas({ fitView }, reducedMotion)
   }
   const radial = options.layout === 'radial'
   const edgeType = radial ? 'radial' : EDGE_TYPE[options.edges]
@@ -337,6 +365,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     focusOpener.current = null
     // A run switch starts fitted again (N2).
     userMoved.current = false
+    setViewportManual(false)
     movedAgents.current = null
     offscreenRef.current = 0
     setOffscreenNew(0)
@@ -704,6 +733,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     if (layout !== 'canvas' || focusAgentId) return undefined
     // A fresh stage starts fitted again (N2).
     userMoved.current = false
+    setViewportManual(false)
     movedAgents.current = null
     offscreenRef.current = 0
     setOffscreenNew(0)
@@ -717,6 +747,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   if (prevShape.current !== shapeKey) {
     prevShape.current = shapeKey
     userMoved.current = false
+    setViewportManual(false)
     movedAgents.current = null
   }
 
@@ -1575,6 +1606,15 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   }
   const toolbar: ToolbarPlan = planToolbar(toolbarInput)
   const chartShown = !conversation && !focusAgentId && !isScenePresentation(options.presentation)
+  const chartFileWidth = chartShown && fileLayout?.mode === 'beside' ? fileLayout.width : null
+  useLayoutEffect(() => {
+    const stage = canvasRef.current?.querySelector<HTMLElement>('.live-stage')
+    const hadFreeStage = freeStageWidth.current !== null
+    freeStageWidth.current = stage && chartFileWidth !== null ? Math.max(1, stage.clientWidth - chartFileWidth - 24) : null
+    if (chartShown && (hadFreeStage || freeStageWidth.current !== null)) {
+      autoFitRef.current(reducedMotion || document.documentElement.hasAttribute('data-resizing') ? 0 : 260)
+    }
+  }, [chartShown, chartFileWidth, frameWidth, reducedMotion])
   // The run details (RunMeta) list in the context row's popover. Model and permission mode are left out while the
   // message box's settings row shows them (lib/runDetails.ts).
   const totalAgents = agents.length + chain.earlier.reduce((n, g) => n + g.agents.length, 0)
@@ -1650,7 +1690,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <ProposalNextNote runId={run.summary.id} />
       <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState}>
         <div className="live-main">
-          <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas">
+          <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas" data-file-beside={chartFileWidth !== null || undefined} style={chartFileWidth === null ? undefined : { '--live-file-width': `${chartFileWidth}px` } as CSSProperties}>
             <RunMetaAnnouncer run={run} />
             <div ref={drawerRef} className="live-drawer" role="toolbar" aria-label="Canvas toolbar" data-testid="canvas-drawer" data-float={drawerPlace} data-collapsed={drawerCollapsed ? 'true' : 'false'}>
               <button
@@ -1693,7 +1733,6 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               </div>
               <div className="live-drawer-body" id={drawerBodyId} data-testid="canvas-drawer-body" hidden={drawerCollapsed}>
                 {toolbar.scene !== 'none' && <CanvasThemeMenu compact={toolbar.scene === 'compact'} />}
-                <OutputPaneToggle runId={runId} projectId={project.id} />
                 {toolbar.zoom !== 'none' && <CanvasZoom steps={toolbar.zoom === 'steps'} onMoved={markMoved} onFit={userFit} />}
                 {toolbar.find === 'inline' && (
                   <Button variant="ghost" size="sm" testId="find-agent" ariaLabel="Find an agent" title="Find an agent: the Agents tab with its search" onClick={() => openAgentFinder()}>
@@ -1833,15 +1872,19 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                   proOptions={{ hideAttribution: true }}
                   deleteKeyCode={null}
                   edgesFocusable={false}
-                  minZoom={0.3}
+                  minZoom={chartFileWidth !== null ? 0.08 : 0.3}
                   onKeyDown={onCanvasKey}
                 >
                   <CanvasBackdrop rings={placed.rings} />
-                  <CanvasMinimap ariaLabel="Run minimap" />
+                  {(chartFileWidth === null || viewportManual) && <CanvasMinimap ariaLabel="Run minimap" />}
                 </ReactFlow>
               )}
               <div className="live-stage-overlay">
-                <OutputPane runId={runId} projectId={project.id} />
+                <OutputPane runId={runId} projectId={project.id} onLayoutChange={setFileLayout} onPeek={onPeek} />
+                <OutputPeek arrival={peek} suppressed={fileLayout !== null} onFile={(output, keyboard) => openOutputInPane(runId, output.id, keyboard)} onFiles={() => {
+                  useAppStore.getState().openRunOutput(runId, null)
+                  revealOutputsTab()
+                }} />
               </div>
             </div>
             {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (

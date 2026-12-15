@@ -117,7 +117,7 @@ try {
   await showTab('usage')
   await sleep(500)
   check((await pane.getAttribute('data-state').catch(() => null)) === 'open', 'M7 a file the user picked stays open when the tab changes')
-  await page.locator(T('output-pane-toggle')).click().catch(() => {})
+  await page.locator(T('output-pane-close')).click()
   await sleep(500)
   await showTab('transcript')
 

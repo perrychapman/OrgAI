@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react'
+import type { CompactFileBar } from './fileSheetLayout'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
@@ -14,6 +15,7 @@ import TextPreview from './TextPreview'
 import ImagePreview from './ImagePreview'
 import SlideViewer from './SlideViewer'
 import SvgPreview from './SvgPreview'
+import { cleanIpcError } from '../../lib/ipcError'
 import '../../styles/outputs-preview.css'
 import '../../styles/outputs-diagram.css'
 
@@ -30,14 +32,15 @@ export interface OutputPreviewProps {
   onToggleFull?: () => void
   /** An older version to show (null / absent = the current one). */
   version?: number | null
+  compactBar?: CompactFileBar
 }
 
 type State ={ status: 'loading' } | { status: 'error' } | { status: 'ready'; preview: OutputPreviewData }
 
 /** The in-window preview of one output, fetched on demand and cached per project. Renders nothing for a missing file. */
-export default function OutputPreview({ output, context = 'detail', onOpenLarge, full, onToggleFull, version }: OutputPreviewProps): ReactElement | null {
+export default function OutputPreview({ output, context = 'detail', onOpenLarge, full, onToggleFull, version, compactBar }: OutputPreviewProps): ReactElement | null {
   const older = version ?? null
-  const view = useMemo<OutputViewValue>(() => ({ context, onOpenLarge, full, onToggleFull }), [context, onOpenLarge, full, onToggleFull])
+  const view = useMemo<OutputViewValue>(() => ({ context, onOpenLarge, full, onToggleFull, compactBar }), [context, onOpenLarge, full, onToggleFull, compactBar])
   const { projectId, id } = output
   const key = previewKey(output, older)
   const [state, setState] = useState<State>(() => {
@@ -46,11 +49,12 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   })
   const [attempt, setAttempt] = useState(0)
   const [bodyStatus, setBodyStatus] = useState('')
+  const [externalStatus, setExternalStatus] = useState('')
   const seq = useRef(0)
   const missing = output.missing === true
 
   useEffect(() => {
-    if (missing) return
+    if (missing || output.kind === 'pdf') return
     const mine = ++seq.current
     const cache = previewCacheFor(projectId)
     const hit = attempt === 0 ? cache.get(key) : undefined
@@ -69,7 +73,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     p.then(
       (preview) => {
         if (seq.current !== mine) return
-        cache.set(key, preview)
+        if (preview.kind !== 'pdf') cache.set(key, preview)
         setState({ status: 'ready', preview })
       },
       () => {
@@ -79,7 +83,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     return () => {
       seq.current++
     }
-  }, [projectId, id, key, attempt, missing, older])
+  }, [projectId, id, key, attempt, missing, older, output.kind])
 
   // The list row's one fact (NEW-FUNCTIONALITY B5), once the current version's preview has loaded: slides, CSV rows, lines.
   const ready = state.status === 'ready' ? state.preview : null
@@ -91,6 +95,22 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   }, [ready, older, output, projectId, key])
 
   if (missing) return null
+  if (output.kind === 'pdf') {
+    const open = async (): Promise<void> => {
+      try {
+        setExternalStatus(await window.orgai.outputs.open({ projectId, outputId: id }))
+      } catch (error) {
+        setExternalStatus(cleanIpcError(error, 'Could not open this PDF.'))
+      }
+    }
+    return (
+      <div className="output-preview output-pdf-external" data-testid="output-preview" data-state="ready" data-kind="none" data-look="none">
+        <p data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
+        <Button size="sm" testId="output-pdf-open-external" onClick={() => void open()}>{older === null ? 'Open in another app' : 'Open current PDF'}</Button>
+        <span role="status" className={externalStatus ? undefined : 'sr-only'}>{externalStatus}</span>
+      </div>
+    )
+  }
 
   // One polite region stays mounted through loading, error and ready, so a change of state is spoken.
   const status = state.status === 'loading' ? 'Loading preview…' : state.status === 'error' ? 'Could not load the preview.' : bodyStatus
@@ -136,8 +156,11 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   const look = previewLook(p.kind, output.kind)
   let body: ReactElement
   switch (p.kind) {
+    case 'pdf':
+      body = <p className="output-preview-note" data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
+      break
     case 'document':
-      body = <DocumentView blocks={p.blocks} truncated={p.truncated} title={output.title} />
+      body = <DocumentView blocks={p.blocks} sections={p.sections} pageBreaks={p.pageBreaks} truncated={p.truncated} title={output.title} />
       break
     case 'sheets':
       body = <SheetView sheets={p.sheets} truncatedSheets={p.truncatedSheets} />

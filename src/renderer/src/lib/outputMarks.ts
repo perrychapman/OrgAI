@@ -267,9 +267,9 @@ export type AskPlan =
  * offers it live or continuable, refuse when it is offered held, open the Revise dialog when it is not offered but another
  * target (a run or a new run) is, and say so when nothing can take it.
  */
-export function askPlan(notes: readonly OutputNote[], options: OutputReviseOptions, runId: string): AskPlan {
+export function askPlan(notes: readonly OutputNote[], options: OutputReviseOptions, runId: string, instruction = ''): AskPlan {
   const open = openNotes(notes)
-  if (open.length === 0) return { kind: 'empty', sentence: marksStatusLine(0) }
+  if (open.length === 0 && !instruction.trim()) return { kind: 'empty', sentence: marksStatusLine(0) }
   const mine = options.runs.find((r) => r.runId === runId)
   if (mine && mine.state !== 'held') return { kind: 'direct', runId, noteIds: open.map((n) => n.id) }
   if (mine) return { kind: 'held', sentence: `${HELD_SENTENCE} ${MARKS_KEPT}` }

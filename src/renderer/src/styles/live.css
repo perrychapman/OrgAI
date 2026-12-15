@@ -548,6 +548,21 @@ html[data-resizing] .live-split {
 .live-canvas[data-place='above'] > .live-drawer {
   max-width: calc(100% - 24px);
 }
+.live-canvas[data-file-beside='true'] > .live-drawer {
+  max-width: calc(100% - var(--live-file-width) - 36px);
+}
+.live-canvas[data-file-beside='true'] .react-flow__minimap {
+  right: calc(var(--live-file-width) + 24px);
+}
+.live-canvas[data-file-beside='true'] > .live-stage > .live-stage-overlay {
+  top: 0;
+}
+.live-canvas:has(> .live-planstrip[data-float='over']) .output-pane {
+  bottom: 68px;
+}
+.live-canvas:has(> .live-planstrip[data-float='over']) .output-file-peek {
+  bottom: 68px;
+}
 /* A canvas under 480 px (lib/canvasToolbar.ts NARROW_FRAME) draws no minimap; the drawer may use the width. */
 @container frame (max-width: 479px) {
   .live-drawer {

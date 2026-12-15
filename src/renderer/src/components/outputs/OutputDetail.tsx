@@ -20,12 +20,14 @@ import { kindLabel } from '../../lib/outputs'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
+import { Popover } from '../ui/Popover'
 import { Tabs, panelDomId, tabDomId, type TabItem } from '../ui/Tabs'
 import ExtBadge from './ExtBadge'
 import OutputKindIcon from './OutputKindIcon'
 import { ClampText } from '../proposals/ClampText'
 import OutputActions from './OutputActions'
 import OutputPreview from './OutputPreview'
+import type { CompactFileBar, FileSheetLayout } from './fileSheetLayout'
 import OutputViewer from './OutputViewer'
 import OutputEditor from './OutputEditor'
 import ComparePanel from './ComparePanel'
@@ -68,7 +70,7 @@ export interface OutputDetailProps {
    * the title row (Close), `toolsStart` at the start of the action row (the stepper), `markTools` in place of the
    * Add note menu (the mark-up strip), `banners` under the status lines, `footer` under the body (the marks bar).
    */
-  pane?: { headEnd?: ReactNode; toolsStart?: ReactNode; markTools?: ReactNode; banners?: ReactNode; footer?: ReactNode }
+  pane?: FileSheetLayout | { headEnd?: ReactNode; toolsStart?: ReactNode; markTools?: ReactNode; banners?: ReactNode; footer?: ReactNode }
   /** Pane only: speak through the pane's own live region instead of this detail's `output-live` (which is then not mounted). */
   announceTo?: (text: string) => void
   /** Called with the context value whenever it changes (the pane reads draft, tool and version for its rules). */
@@ -189,9 +191,35 @@ function KeepDraftDialog({ description, onChoose }: { description: string; onCho
   )
 }
 
-/** Keeps a draft as a note (outputs:noteAdd). The comment may be empty for a mark (main tells the agent so). Throws main's error. */
-export async function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<OutputNote> {
-  return await window.orgai.outputs.noteAdd({ projectId: output.projectId, outputId: output.id, version, anchor: draft.anchor, text: draft.text.trim() })
+const retainedMarks = new Map<string, MarkDraftValue>()
+const pendingMarks = new WeakMap<MarkDraftValue, Promise<OutputNote>>()
+const savingMarks = new WeakSet<MarkDraftValue>()
+
+export function isMarkDraftSaving(draft: MarkDraftValue): boolean {
+  return savingMarks.has(draft)
+}
+
+function markKey(output: Pick<RunOutput, 'projectId' | 'id'>): string {
+  return JSON.stringify([output.projectId, output.id])
+}
+
+/** Keeps a draft as a note (outputs:noteAdd). A concurrent navigation save shares the same request. */
+export function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: number, draft: MarkDraftValue): Promise<OutputNote> {
+  const pending = pendingMarks.get(draft)
+  if (pending) return pending
+  const key = markKey(output)
+  savingMarks.add(draft)
+  const request = Promise.resolve().then(() => window.orgai.outputs.noteAdd({
+    projectId: output.projectId, outputId: output.id, version: draft.originVersion ?? version, anchor: draft.anchor, text: draft.text.trim()
+  })).then((note) => {
+    if (retainedMarks.get(key) === draft) retainedMarks.delete(key)
+    return note
+  }).catch((error) => {
+    pendingMarks.delete(draft)
+    throw error
+  }).finally(() => savingMarks.delete(draft))
+  pendingMarks.set(draft, request)
+  return request
 }
 
 /** The version beside the title. The panel shows it as text (switching is on the Versions tab); the Larger view has the select. */
@@ -226,6 +254,30 @@ function VersionSelect(): ReactElement | null {
         ))}
       </select>
     </>
+  )
+}
+
+function SheetVersions(): ReactElement | null {
+  const detail = useOutputDetail()
+  if (!detail) return null
+  return (
+    <Popover trigger={`v${detail.version}`} triggerClassName="btn ghost sm output-sheet-version" label="Versions" role="dialog" placement="bottom-start" triggerTestId="output-pane-versions">
+      {({ close }) => (
+        <div className="output-sheet-version-pop">
+          <strong>Versions</strong>
+          <p>An older version opens read only.</p>
+          {detail.versions?.map((item) => (
+            <Button key={item.n} size="sm" variant="ghost" pressed={item.n === detail.version} onClick={() => {
+              void detail.guard().then((leave) => {
+                if (!leave) return
+                detail.setVersion(item.n === detail.currentVersion ? null : item.n)
+                close()
+              })
+            }}>{versionOptionLabel(item, detail.currentVersion)}</Button>
+          ))}
+        </div>
+      )}
+    </Popover>
   )
 }
 
@@ -418,7 +470,7 @@ function BarRow({ tabs, reason, children }: { tabs: ReactElement | false; reason
 }
 
 /** The body: compare, the editor, or the chosen tab. */
-function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, context }: { onCloseCompare(): void; onCloseEditor(): void; full: boolean; onToggleFull(): void; onOpenLarge?: () => void; context: 'detail' | 'dialog' }): ReactElement | null {
+function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, context, compactBar }: { onCloseCompare(): void; onCloseEditor(): void; full: boolean; onToggleFull(): void; onOpenLarge?: () => void; context: 'detail' | 'dialog'; compactBar?: CompactFileBar }): ReactElement | null {
   const ctx = useOutputDetail()
   if (!ctx) return null
   const { output } = ctx
@@ -436,6 +488,7 @@ function Body({ onCloseCompare, onCloseEditor, full, onToggleFull, onOpenLarge, 
       full={full}
       onToggleFull={onToggleFull}
       version={ctx.isCurrent ? null : ctx.version}
+      compactBar={compactBar}
     />
   )
 }
@@ -458,6 +511,9 @@ function DetailTabs({ idPrefix }: { idPrefix: string }): ReactElement | null {
 }
 
 export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, narrowHint, surface = 'detail', pane, announceTo, onContext, holdOnUpdate, onHeld }: OutputDetailProps): ReactElement {
+  const [barHost, setBarHost] = useState<HTMLDivElement | null>(null)
+  const sheet = pane && 'marking' in pane ? pane : undefined
+  const oldPane = pane && !('marking' in pane) ? pane : undefined
   const heading = useRef<HTMLHeadingElement>(null)
   const [larger, setLarger] = useState(false)
   const [full, setFull] = useState(false)
@@ -474,7 +530,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const notesRead = useOutputNotes(ref)
 
   // ---- shared state ----
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useState<number | null>(() => sheet ? retainedMarks.get(markKey(output))?.originVersion ?? null : null)
   // A new agent version while the current one is shown: the pane may hold the view on the shown version (5.4). Decided
   // during render (a state update React applies before committing), so no effect ever sees the new version as viewed.
   const holdRef = useRef(holdOnUpdate)
@@ -504,12 +560,31 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const [selection, setSelection] = useState<OutputSelection | null>(null)
   const [regionTool, setRegionTool] = useState<RegionTool>('off')
   const [markMode, setMarkMode] = useState<MarkMode>('select')
-  const [draft, setDraftState] = useState<MarkDraftValue | null>(null)
-  const draftRef = useRef<MarkDraftValue | null>(null)
+  const [draft, setDraftState] = useState<MarkDraftValue | null>(() => sheet ? retainedMarks.get(markKey(output)) ?? null : null)
+  const draftRef = useRef<MarkDraftValue | null>(draft)
+  const draftKey = sheet ? markKey(output) : null
   const setDraft = useCallback((d: MarkDraftValue | null): void => {
-    draftRef.current = d
-    setDraftState(d)
-  }, [])
+    const next = d ? { ...d, originVersion: d.originVersion ?? draftRef.current?.originVersion ?? version } : null
+    const previous = draftRef.current
+    draftRef.current = next
+    if (draftKey !== null) {
+      if (next) retainedMarks.set(draftKey, next)
+      else if (retainedMarks.get(draftKey) === previous) retainedMarks.delete(draftKey)
+    }
+    setDraftState(next)
+  }, [version, draftKey])
+  useEffect(() => {
+    if (!draft) return
+    const pending = pendingMarks.get(draft)
+    if (!pending) return
+    let mounted = true
+    void pending.then(() => {
+      if (mounted && draftRef.current === draft) setDraft(null)
+    }, () => {
+      if (mounted && draftRef.current === draft) setDraft({ ...draft })
+    })
+    return () => { mounted = false }
+  }, [draft, setDraft])
   const [keeping, setKeeping] = useState<MarkDraftValue | null>(null)
   const keepResolve = useRef<((c: 'keep' | 'discard' | 'cancel') => void) | null>(null)
   const [shownNote, setShownNote] = useState<string | null>(null)
@@ -556,7 +631,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     if (choice === 'cancel') return false
     if (choice === 'keep') {
       try {
-        await keepDraft(output, version, d)
+        await keepDraft(output, d.originVersion ?? version, d)
       } catch {
         announce('Could not keep this mark. Try again.')
         return false
@@ -640,12 +715,13 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const setVersion = useCallback(
     (n: number | null): void => {
       void (async () => {
+        if (!(await guard())) return
         if (modeRef.current !== 'preview' && !(await setMode('preview'))) return
         setViewing(n)
         setSelection(null)
       })()
     },
-    [setMode]
+    [guard, setMode]
   )
 
   const openRevise = useCallback((init?: ReviseInit): void => setRevise(init ?? {}), [])
@@ -820,7 +896,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
   const panelId = panelDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
   const labelId = tabDomId(tabsPrefix, tab === 'notes' && larger ? 'preview' : tab)
 
-  const toolbar = <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
+  const toolbar = <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={oldPane?.toolsStart} markTools={pane?.markTools} />
   const titleNode = (
     <>
       {showHidden(output.title)}
@@ -954,7 +1030,8 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
       <section className="output-detail" data-testid="output-detail" data-id={output.id} data-kind={output.kind} data-version={version} data-draft={surface === 'pane' && draft ? 'true' : undefined} aria-labelledby="output-detail-heading">
         <header className="output-detail-top" data-testid="output-detail-top">
         <div className="output-detail-head">
-          <OutputKindIcon kind={output.kind} />
+          {sheet ? <ExtBadge fileName={output.fileName} /> : <OutputKindIcon kind={output.kind} />}
+          <div className="output-sheet-title">
           <h3
             id="output-detail-heading"
             ref={heading}
@@ -968,9 +1045,16 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
                 Hidden characters shown
               </Badge>
             )}
-            <ExtBadge fileName={output.fileName} />
+            {!sheet && <ExtBadge fileName={output.fileName} />}
           </h3>
-          {!larger && !missing && versionRow}
+          {sheet && <div className="output-sheet-identity">
+            <SheetVersions />
+            {sheet.versionNotice ?? <span data-testid="output-detail-meta">{kindLabel(output.kind)} · {showHidden(versionsRead.data?.find((item) => item.n === version)?.role ?? output.current?.role ?? output.role ?? 'Team')}</span>}
+          </div>}
+          </div>
+          {!larger && !missing && !sheet && versionRow}
+          {sheet?.larger}
+          {sheet && <OutputActions output={output} onRemoved={afterRemoved} onNotice={say} lead={{ primary: null, canEdit: isEditableKind(output.kind) && editBlockedReason(output, value.isCurrent) === null && mode !== 'edit', editExternalApp: externalAppName(output.kind) && !missing && value.isCurrent && mode !== 'edit' ? externalAppName(output.kind) : null, onEdit: () => void setMode('edit'), onEditExternal: () => { void external.start().then((refusal) => { if (refusal) say(refusal) }) } }} />}
           {pane?.headEnd}
         </div>
         {hint && !larger && (
@@ -978,7 +1062,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             {WIDE_HINT_TEXT}
           </p>
         )}
-        {!larger && (
+        {!larger && !sheet && (
           <p className="output-detail-line" title={`${outputMetaLine(output)} · ${provText}`}>
             <span className="output-detail-meta" data-testid="output-detail-meta">
               {outputMetaLine(output)}
@@ -1001,8 +1085,8 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
             </span>
           </p>
         )}
-        {output.description && !larger && <ClampText text={output.description} label={output.title} />}
-        {missing && !larger && (
+        {output.description && !larger && !sheet && <ClampText text={output.description} label={output.title} />}
+        {missing && !larger && !sheet && (
           <p className="output-missing" data-testid="output-missing">
             The file is gone from {output.relPath}. It was moved or deleted outside OrgAI.
           </p>
@@ -1012,17 +1096,25 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           <div className="output-detail-notices" data-testid="output-detail-notices">
             {status}
             <OldVersionBanner />
-            {pane?.banners}
+            {oldPane?.banners}
           </div>
         )}
-        <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
-          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={pane?.toolsStart} markTools={pane?.markTools} />
-        </BarRow>
+        {sheet ? sheet.tabs : <BarRow tabs={!larger && !missing && <DetailTabs idPrefix={tabsPrefix} />} reason={!larger}>
+          <Toolbar edit={external} onOpenLarger={openLarger} collapsed={larger} onNotice={say} onRemoved={afterRemoved} toolsStart={oldPane?.toolsStart} markTools={pane?.markTools} />
+        </BarRow>}
         {!larger && (
-          <div className="output-detail-body" role="tabpanel" id={panelId} aria-labelledby={labelId}>
-            <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" />
+          <div className="output-detail-body" role={sheet ? undefined : 'tabpanel'} id={sheet ? undefined : panelId} aria-labelledby={sheet ? undefined : labelId}>
+            {sheet && (missing || output.kind === 'other') ? (
+              <div className="output-sheet-fallback" data-testid={missing ? 'output-missing' : 'output-preview-none'}>
+                <ExtBadge fileName={output.fileName} />
+                <strong>{missing ? 'This file is missing' : showHidden(output.title)}</strong>
+                <p>{missing ? 'It was moved or deleted outside OrgAI.' : 'Archives open in your file manager.'}</p>
+                <OutputActions output={output} fallback onRemoved={afterRemoved} onNotice={say} />
+              </div>
+            ) : <Body onCloseCompare={closeCompare} onCloseEditor={closeEditor} full={false} onToggleFull={toggleFull} onOpenLarge={openLarger} context="detail" compactBar={sheet ? { host: barHost, marking: sheet.marking, tools: sheet.markTools } : undefined} />}
           </div>
         )}
+        {sheet && <div className="output-compact-bar" ref={setBarHost} />}
         {!larger && pane?.footer}
         {!larger && !announceTo && (
           <p className="sr-only" role="status" data-testid="output-live">

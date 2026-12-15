@@ -416,8 +416,10 @@ async function regionFlow(label) {
   await sleep(500)
   // In the output pane the mark-up strip replaces the Add note "Mark an area" menu (outputs-viewer.md 4.1).
   const tools = page.locator('[data-testid=output-pane] [data-testid=mark-tools]')
+  const markup = page.locator('[data-testid=output-pane] [data-testid=output-markup]')
+  if ((await markup.getAttribute('aria-pressed')) !== 'true') await markup.click()
   await tools.waitFor({ timeout: t(8000) })
-  check((await tools.getAttribute('role')) === 'toolbar' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the pane's mark-up strip is a toolbar of six tools`)
+  check((await tools.getAttribute('role')) === 'group' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the sheet has a named mark-up group of six tools`)
   check((await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true', `${label}: the tool starts on Select`)
   check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: no Add note area menu in the pane`)
   await tools.locator('[data-testid=mark-tool-box]').click()
@@ -467,7 +469,7 @@ async function regionFlow(label) {
   // Esc order: the tool is still on; Esc on the viewport turns it back to Select (the pane stays open).
   await vp.focus()
   await page.keyboard.press('Escape')
-  check(await until(async () => (await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true'), `${label}: Esc returns to Select`)
+  check(await until(async () => (await markup.getAttribute('aria-pressed')) === 'false'), `${label}: Esc leaves Mark-up while keeping the sheet open`)
   check((await page.locator('[data-testid=output-pane][data-state=open]').count()) === 1, `${label}: the first Esc does not close the pane`)
   check(!(await running(detail())), `${label}: nothing animates in the detail`, await running(detail()))
   // SVG by pointer drag.
@@ -476,6 +478,7 @@ async function regionFlow(label) {
   const svgVp = detail().locator('[data-testid=diagram-viewport]').first()
   await svgVp.waitFor()
   await sleep(500)
+  if ((await markup.getAttribute('aria-pressed')) !== 'true') await markup.click()
   await page.locator('[data-testid=output-pane] [data-testid=mark-tool-circle]').click()
   // At 1024x640 the drawing can sit below the fold of the pane's scroller: bring it on screen first.
   await svgVp.scrollIntoViewIfNeeded()

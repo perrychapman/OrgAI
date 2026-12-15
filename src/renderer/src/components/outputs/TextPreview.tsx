@@ -30,7 +30,7 @@ import { buildJsonTree, csvCountLine, csvVisibleRows, jsonContainerIds, jsonDefa
 import { Button } from '../ui/Button'
 import { SearchField } from '../ui/SearchField'
 import JsonTree from './JsonTree'
-import { BarToggle, CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFilesBar, useTextScale } from './PreviewBar'
+import { BarToggle, CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFileBarForm, useFilesBar, useTextScale } from './PreviewBar'
 
 // Mermaid is large: its code loads only when a diagram is opened.
 const MermaidView = lazy(() => import('./MermaidView'))
@@ -335,6 +335,7 @@ function FilesText({
   setMdView: (v: MdView) => void
 }): ReactElement {
   const stage = useRef<HTMLDivElement>(null)
+  const compact = useFileBarForm() === 'compact'
   const countId = useId()
   const scale = useTextScale()
   const [csvView, setCsvView] = useState<CsvView>('table')
@@ -363,7 +364,11 @@ function FilesText({
   let body: ReactElement
   if (kind === 'csv' && csv) {
     const shown = visibleRows?.size ?? csv.rows.length
-    bar = (
+    bar = compact ? (
+      <PreviewBar label="Table controls" testId="output-pv-bar" extras={<><span data-testid="output-csv-view"><SegmentedControl<CsvView> label="Show" value={csvView} onChange={setCsvView} options={CSV_VIEWS} size="sm" /></span><FindTool stageRef={stage} resetKey={`${csvView}:${text}`} /></>}>
+        <span id={countId} className="output-pv-count" data-testid="output-csv-count">{csvCountLine(csv.rows, csv.rows.length, csv.more)}</span>
+      </PreviewBar>
+    ) : (
       <PreviewBar label="Table controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true || csv.more} /></>}>
         <span data-testid="output-csv-view">
           <SegmentedControl<CsvView> label="Show" value={csvView} onChange={setCsvView} options={CSV_VIEWS} size="sm" />
@@ -399,7 +404,12 @@ function FilesText({
       )
   } else if (kind === 'json') {
     const ids = tree?.ok ? jsonContainerIds(tree.root) : []
-    bar = (
+    bar = compact ? (
+      <PreviewBar label="JSON controls" testId="output-pv-bar" extras={<>{tree?.ok && jsonView === 'tree' && <Button variant="ghost" size="sm" testId="output-json-expand" onClick={() => setOpenIds(new Set(ids))}>Expand all</Button>}<BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /></>} end={<CopyButton text={copy} partial={truncated === true} />}>
+        {tree?.ok && <span data-testid="output-json-view"><SegmentedControl<JsonView> label="Show" value={jsonView} onChange={setJsonView} options={JSON_VIEWS} size="sm" /></span>}
+        {tree && !tree.ok && <span className="output-pv-count" data-testid="output-json-note">{tree.reason}</span>}
+      </PreviewBar>
+    ) : (
       <PreviewBar label="JSON controls" testId="output-pv-bar" end={<><BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" /><CopyButton text={copy} partial={truncated === true} /></>}>
         {tree?.ok && (
           <span data-testid="output-json-view">
@@ -431,7 +441,11 @@ function FilesText({
       )
   } else {
     // Markdown and plain text (and any other text kind): the reading tools.
-    bar = (
+    bar = compact ? (
+      <PreviewBar label="Document controls" testId="output-pv-bar" extras={<>{kind === 'markdown' && mdView === 'rendered' && <ReadingTools stageRef={stage} />}<FindTool stageRef={stage} resetKey={`${mdView}:${text}`} />{kind !== 'markdown' && <BarToggle label="Wrap" pressed={wrap} onChange={setWrap} testId="output-wrap" />}</>} end={kind !== 'markdown' ? <CopyButton text={copy} partial={truncated === true} /> : undefined}>
+        {kind === 'markdown' ? <span data-testid="output-md-view"><SegmentedControl<MdView> label="View" value={mdView} onChange={setMdView} options={MD_VIEWS} size="sm" /></span> : <span className="output-pv-count">{lineSpans(text).length} lines</span>}
+      </PreviewBar>
+    ) : (
       <PreviewBar
         label="Document controls"
         testId="output-pv-bar"
