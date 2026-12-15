@@ -658,6 +658,24 @@ export class ContinuationDriver {
 
   constructor(private host: ContinuationHost) {}
 
+  private watch?: {
+    runId: number
+    poll: (signal: AbortSignal) => Promise<string | undefined>
+    controller: AbortController
+    deadline: number
+    inFlight?: Promise<string | undefined>
+  }
+
+  watchCi(runId: number, poll: (signal: AbortSignal) => Promise<string | undefined>): string {
+    const plan = drivablePlan(this.host.planning, this.host.getPlan())
+    if (!this.enabled || this.disposed || this.held || this.host.stopping() || plan?.status !== 'active' ||
+        plan.autoContinues >= (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES) || this.thrashStopped)
+      return 'Watch unavailable. An active plan with automatic continuation remaining is required.'
+    if (this.watch) return 'Already watching CI run ' + this.watch.runId + '. End your turn to wait.'
+    this.watch = { runId, poll, controller: new AbortController(), deadline: Date.now() + 2 * 60 * 60_000 }
+    return 'Watching CI run ' + runId + '. End your turn now. Leave the plan active. The harness will report the result.'
+  }
+
   /** Read at every check: the host's autoContinue may change while the run is live (setLive re-clamp). */
   private get enabled(): boolean {
     return this.host.kind === 'work' && this.host.autoContinue !== false
@@ -704,11 +722,12 @@ export class ContinuationDriver {
    */
   turnEnded(turnGen?: number): void {
     this.currentTurnGen = turnGen ?? this.currentTurnGen + 1
-    this.cancel()
+    this.cancel(true)
     // A turn that ended well ends a provider failure streak.
     this.recoveryAttempts = 0
     this.recoveryGaveUp = false
     if (!this.enabled || this.disposed) {
+      this.stopWatch()
       this.markSettled(this.currentTurnGen)
       return
     }
@@ -861,7 +880,13 @@ export class ContinuationDriver {
     if (pending) this.markSettled(this.currentTurnGen)
   }
 
-  private cancel(): void {
+  private stopWatch(): void {
+    this.watch?.controller.abort()
+    this.watch = undefined
+  }
+
+  private cancel(keepWatch = false): void {
+    if (!keepWatch) this.stopWatch()
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
@@ -880,11 +905,11 @@ export class ContinuationDriver {
       return result.decision
     } finally {
       this.evaluating = false
-      if (!sent) this.markSettled(gen)
+      if (!sent && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
     }
   }
 
-  private async decide(): Promise<{ decision: NudgeDecision; sent: boolean }> {
+  private async decide(ciResult?: string): Promise<{ decision: NudgeDecision; sent: boolean }> {
     if (this.disposed) return { decision: { kind: 'none' }, sent: false }
     const stored = this.host.getPlan()
     // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
@@ -910,6 +935,35 @@ export class ContinuationDriver {
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
     const decision = nextNudge(input)
+    const watch = this.watch
+    if (watch) {
+      if (decision.kind !== 'continue' || nudgeBlocked(input)) {
+        this.stopWatch()
+      } else {
+        const gen = this.currentTurnGen
+        let result: string | undefined
+        try {
+          watch.inFlight ??= Date.now() >= watch.deadline
+            ? Promise.resolve('Timed out after two hours. Status unknown.')
+            : watch.poll(watch.controller.signal)
+          result = await watch.inFlight
+        } catch {
+          result = 'Status unavailable. Check GitHub Actions before proceeding.'
+        }
+        if (this.watch !== watch || gen !== this.currentTurnGen) return { decision: { kind: 'none' }, sent: false }
+        watch.inFlight = undefined
+        if (!result) {
+          this.timer = setTimeout(() => {
+            this.timer = null
+            void this.evaluate()
+          }, 30_000)
+          return { decision: { kind: 'none' }, sent: false }
+        }
+        this.stopWatch()
+        // A network read may outlive a change in plan, usage limits or host state.
+        return this.decide('GitHub Actions run ' + watch.runId + ': ' + result)
+      }
+    }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
       // A direct answer is not a plan-less work turn: the next plan-less turn (the user asking for work after a question)
       // is still the first one, so it gets the set-plan nudge.
@@ -941,7 +995,7 @@ export class ContinuationDriver {
       this.host.log('info', 'The orchestrator ended a turn without a plan; asking it to set one.')
     }
     if (this.disposed) return { decision, sent: false }
-    this.host.nudge(decision.text, activity, summary)
+    this.host.nudge(ciResult ? ciResult + '\n' + decision.text : decision.text, activity, ciResult ?? summary)
     if (decision.kind === 'set-plan') this.setPlanNudgeSent = true
     return { decision, sent: true }
   }

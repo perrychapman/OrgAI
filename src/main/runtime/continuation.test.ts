@@ -304,6 +304,71 @@ describe('ContinuationDriver', () => {
     vi.useRealTimers()
   })
 
+  it('keeps CI pending without spending turns, then resumes once with the result', async () => {
+    const d = new ContinuationDriver(host)
+    const poll = vi.fn(async (): Promise<string | undefined> => undefined)
+    expect(d.watchCi(42, poll)).toContain('Watching')
+    expect(d.watchCi(99, poll)).toContain('Already watching')
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(poll).toHaveBeenCalledTimes(20)
+    expect(host.updatePlan).not.toHaveBeenCalled()
+    expect(host.nudges).toEqual([])
+    expect(d.isSettledForTurn(1)).toBe(false)
+    poll.mockResolvedValue('Completed with conclusion failure.')
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(host.nudges).toHaveLength(1)
+    expect(host.nudges[0][0]).toContain('run 42: Completed with conclusion failure.')
+    expect(current?.autoContinues).toBe(1)
+    expect(poll).toHaveBeenCalledTimes(21)
+  })
+
+  it.each(['hold', 'dispose', 'userMessage'] as const)('cancels in-flight CI on %s', async (action) => {
+    const d = new ContinuationDriver(host)
+    let finish!: (s: string) => void
+    const poll = vi.fn((_signal: AbortSignal) => new Promise<string>((resolve) => { finish = resolve }))
+    d.watchCi(42, poll)
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    d[action]()
+    expect(poll.mock.calls[0][0].aborted).toBe(true)
+    finish('success')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(host.nudges).toEqual([])
+    expect(host.updatePlan).not.toHaveBeenCalled()
+  })
+
+  it('shares a slow check across a peer wake and only resumes the latest turn', async () => {
+    const d = new ContinuationDriver(host)
+    let finish!: (s: string) => void
+    const poll = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
+    d.watchCi(42, poll)
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    d.turnEnded(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(poll).toHaveBeenCalledTimes(1)
+    finish('success')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(host.nudges).toHaveLength(1)
+    expect(current?.autoContinues).toBe(1)
+  })
+
+  it('rechecks the budget before another poll and never overrides a disabled driver', async () => {
+    let limit = 2
+    const d = new ContinuationDriver({ ...host, get maxAutoContinues() { return limit } })
+    const poll = vi.fn(async () => undefined)
+    d.watchCi(42, poll)
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    limit = 0
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(d.isSettledForTurn(1)).toBe(true)
+    expect(host.nudges).toEqual([])
+    expect(d.watchCi(42, poll)).toContain('unavailable')
+  })
+
   it('waits for the delay, then counts the continue and names the next step', async () => {
     const d = new ContinuationDriver(host)
     d.turnEnded()

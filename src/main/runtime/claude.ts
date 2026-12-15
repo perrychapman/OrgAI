@@ -6217,6 +6217,7 @@ export class ClaudeSession implements RuntimeSession {
     }
     // The harness tools for this kind of run (setup / mcp-assist / work); the audience decides who sees which.
     this.harnessTools = harnessToolsFor(this.ctx, {
+      watchCi: (runId, poll) => this.continuation.watchCi(runId, poll),
       integratePending: (wt) => this.integrator.integratePending(wt),
       onPlanUpdated: (plan) => {
         const root = this.agents.get(ROOT_ID)
