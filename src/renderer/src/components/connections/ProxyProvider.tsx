@@ -13,12 +13,12 @@ import { relativeTime } from '../../lib/remap'
 import { cleanIpcError } from '../../lib/ipcError'
 import { connectionKindLabel } from '../../lib/connectionLabel'
 import { KEY_REMOVED_RE, checkLines, reportsNote } from '../../lib/proxyChecks'
-import { hostOf, validateProxyForm } from '../../lib/proxyForm'
+import { hostOf, proxyFormBaseUrls, validateProxyForm } from '../../lib/proxyForm'
 import TierEditor from './TierEditor'
 import { ReportingSwitch } from './AddProxyDialog'
 import { DefaultGroup, Group, ModelsGroup, StatusBanners } from './ProviderParts'
 import { PopupFrame } from './PopupFrame'
-import { ProxyFields } from './ProxyFields'
+import { ProxyFields, proxyKeyHint } from './ProxyFields'
 import { useConnectionsAnnounce } from './announce'
 import { testSteps, usedByText } from './providerModel'
 import { useProvidersPane } from './providersPane'
@@ -127,8 +127,7 @@ export default function ProxyProvider({
       const next: ProxyConnection = {
         ...conn,
         name: values.name.trim().replace(/\s+/g, ' '),
-        anthropicBaseUrl: values.anthropicBaseUrl.trim(),
-        openaiBaseUrl: values.openaiBaseUrl.trim() || undefined,
+        ...proxyFormBaseUrls(values),
         modelsUrl: values.modelsUrl.trim() || undefined,
         litellmFeatures: values.litellmFeatures
       }
@@ -257,7 +256,7 @@ export default function ProxyProvider({
               <SecretField
                 name={`API key for ${name}`}
                 state={conn.hasApiKey ? 'set' : 'notSet'}
-                hint="Encrypted on this computer. Never shown again."
+                hint={proxyKeyHint}
                 onSave={async (v) => {
                   setInfo(await window.orgai.connections.setSecret({ id, apiKey: v }))
                   setNotice('Key saved. Test and connect to apply.')

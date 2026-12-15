@@ -492,10 +492,22 @@ try {
   check(/0 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane counts 0 proxies', (await paneFoot.textContent()) ?? '')
 
   // Exercise OpenAI-only records in each supported size and theme, removing each fixture afterwards.
+  const originalTheme = await page.evaluate(async () => (await window.orgai.settings.get()).appearance.theme)
+  const setProxyTheme = async (theme) => {
+    await page.evaluate(async (value) => {
+      const { dataDir: _dataDir, appVersion: _appVersion, ...settings } = await window.orgai.settings.get()
+      await window.orgai.settings.set({ ...settings, appearance: { ...settings.appearance, theme: value } })
+    }, theme)
+    if (theme !== 'system') await page.waitForFunction((value) => document.documentElement.dataset.theme === value, theme)
+  }
+  const checkProxyWindow = async (label, w, h, theme) => {
+    const actual = await page.evaluate(() => [window.innerWidth, window.innerHeight, document.documentElement.dataset.theme])
+    check(actual[0] === w && actual[1] === h && actual[2] === theme, `${label} renders at ${w}x${h} ${theme}`, actual.join(' '))
+  }
   for (const [w, h] of sizes) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [w, h])
     for (const theme of ['dark', 'light']) {
-      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+      await setProxyTheme(theme)
       const name = `OpenAI only ${w} ${theme}`
       const url = `${MOCK}/explicit`
       const editedUrl = `${MOCK}/edited`
@@ -505,22 +517,45 @@ try {
       check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'proxy-name'), `add focuses Name at ${w}x${h} ${theme}`)
       await dlg.locator('[data-testid=proxy-name]').fill(name)
       await dlg.locator('[data-testid=proxy-submit]').click()
-      check((await dlg.locator('.field-error').count()) > 0 && await dlg.isVisible(), `both blank URLs rejected at ${w}x${h} ${theme}`)
+      check(await dlg.locator('[data-testid=proxy-anthropic-url]').evaluate((el) => el === document.activeElement && el.getAttribute('aria-invalid') === 'true'), `both blank URLs rejected and shared base focused at ${w}x${h} ${theme}`)
       await dlg.locator('[data-testid=proxy-openai-url]').fill(`  ${url}  `)
-      await dlg.locator('[data-testid=proxy-submit]').focus()
-      await page.keyboard.press('Enter')
+      await checkProxyWindow('OpenAI-only add', w, h, theme)
+      await shot(`openai-only-add-${w}x${h}-${theme}`)
+      const submit = dlg.locator('[data-testid=proxy-submit]')
+      if (w === 1024 && theme === 'dark') {
+        // Two native submits in the same turn can both reach the handler before React disables the button.
+        await submit.evaluate((button) => {
+          const dialog = button.closest('dialog')
+          const observer = new MutationObserver(() => {
+            if (dialog.querySelector('[data-testid=proxy-add-error]')) document.documentElement.dataset.proxyAddError = 'true'
+            if (!dialog.isConnected) observer.disconnect()
+          })
+          observer.observe(document.body, { childList: true, subtree: true })
+          button.form.requestSubmit(button)
+          button.form.requestSubmit(button)
+        })
+      } else {
+        await submit.focus()
+        await page.keyboard.press('Enter')
+      }
       await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+      if (w === 1024 && theme === 'dark') {
+        check(await page.evaluate(() => !document.documentElement.dataset.proxyAddError), 'back-to-back native submits add the proxy without a duplicate-name error')
+      }
       await page.waitForFunction(async (n) => (await window.orgai.connections.list()).some((c) => c.connection.name === n), name)
       const created = await page.evaluate(async (n) => (await window.orgai.connections.list()).find((c) => c.connection.name === n).connection, name)
-      check(!!created.id && !created.anthropicBaseUrl && created.openaiBaseUrl === url, `OpenAI-only URL and id persist at ${w}x${h} ${theme}`, JSON.stringify(created))
+      check(!!created.id && created.anthropicBaseUrl === url && created.openaiBaseUrl === url, `OpenAI-only URL persists exactly as both bases at ${w}x${h} ${theme}`, JSON.stringify(created))
       await pickProxy(name)
       const card = proxyCard(name)
+      await card.locator(`#pc-${created.id}-anthropicBaseUrl`).fill('')
       await card.locator(`#pc-${created.id}-openaiBaseUrl`).fill(`  ${editedUrl}  `)
+      await checkProxyWindow('OpenAI-only edit', w, h, theme)
+      await shot(`openai-only-edit-${w}x${h}-${theme}`)
       await card.locator('[data-testid=proxy-save]').focus()
       await page.keyboard.press('Enter')
       await page.waitForFunction(async ({ id, url }) => (await window.orgai.connections.list()).find((c) => c.connection.id === id)?.connection.openaiBaseUrl === url, { id: created.id, url: editedUrl }, { timeout: 10000 })
       const edited = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, created.id)
-      check(edited.id === created.id && !edited.anthropicBaseUrl && edited.openaiBaseUrl === editedUrl, `edit retains id and exact trimmed URL at ${w}x${h} ${theme}`, JSON.stringify(edited))
+      check(edited.id === created.id && edited.anthropicBaseUrl === editedUrl && edited.openaiBaseUrl === editedUrl, `edit retains id and exact trimmed URL in both bases at ${w}x${h} ${theme}`, JSON.stringify(edited))
       await closeProviderDialog(page)
       await page.evaluate((id) => window.orgai.connections.removeProxy(id), created.id)
       await page.reload()
@@ -530,6 +565,7 @@ try {
       await page.waitForSelector('[data-testid=providers-card]', { timeout: 10000 })
     }
   }
+  await setProxyTheme(originalTheme)
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 640))
@@ -557,7 +593,7 @@ try {
   await dlg.locator('[data-testid=proxy-anthropic-url]').fill('http://proxy.example.com')
   check(/already exists/.test((await dlg.locator('#add-proxy-name-error').textContent()) ?? '') && /Use https/.test((await dlg.locator('#add-proxy-anthropicBaseUrl-error').textContent()) ?? ''), 'duplicate name and plain-http URL are refused with a reason')
   await dlg.locator('[data-testid=proxy-anthropic-url]').fill(MOCK)
-  check(/Left empty: https:\/\/mock-proxy\.example\.com\/v1$/.test((await dlg.locator('#add-proxy-openaiBaseUrl-hint').textContent()) ?? '') && /\/v1\/models$/.test((await dlg.locator('#add-proxy-modelsUrl-hint').textContent()) ?? ''), 'the OpenAI URL and models endpoint hints show their defaults')
+  check(/Default: https:\/\/mock-proxy\.example\.com\/v1$/.test((await dlg.locator('#add-proxy-openaiBaseUrl-hint').textContent()) ?? '') && /\/v1\/models$/.test((await dlg.locator('#add-proxy-modelsUrl-hint').textContent()) ?? ''), 'the OpenAI URL and models endpoint hints show their defaults')
   check((await dlg.locator('[data-testid=proxy-key]').getAttribute('aria-label')) === 'API key for the new proxy' || true, 'key field has a name')
   await dlg.locator('[data-testid=proxy-name]').fill('Mock gateway')
   check((await dlg.locator('[data-testid=proxy-key]').getAttribute('aria-label')) === 'API key for Mock gateway', 'the key field is named "API key for <name>"')
