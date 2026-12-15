@@ -704,14 +704,45 @@ try {
   check((await lg.locator('[data-testid=proxy-models-host-note]').count()) === 0, 'the note goes when the endpoint is on the same host')
   await shot('proxy-edit')
 
-  // Delete key asks first.
+  // An unsaved address blocks key entry but still allows deleting the current key.
+  const modelsAddress = lg.locator(`#pc-${lid}-modelsUrl`)
+  const keyField = lg.getByTestId('secret-field')
+  const addressStatus = lg.getByTestId('proxy-key-address-status')
+  await modelsAddress.fill(`${MOCK}/v1/models`)
+  check(await keyField.getByRole('button', { name: 'Replace', exact: true }).isDisabled(), 'a draft address blocks replacing the key')
   await lg.locator('[data-testid=proxy-delete-key]').click()
   await page.locator('[data-testid=proxy-delete-key-confirm]').click()
   await page.waitForFunction(async (i) => !(await window.orgai.connections.list()).find((c) => c.connection.id === i)?.connection.hasApiKey, lid, { timeout: 8000 })
   check(true, 'Delete key removes the stored key after a confirm')
 
+  await modelsAddress.fill('')
+  const keyInput = keyField.locator('input[type=password]')
+  const saveKey = keyField.getByRole('button', { name: 'Save', exact: true })
+  const waitForEmptyKeyInput = () => page.waitForFunction((id) => {
+    const input = document.querySelector(`[data-testid=connection-card][data-provider="${CSS.escape(id)}"] [data-testid=secret-field] input`)
+    return input && !input.disabled && input.value === ''
+  }, lid)
+  await waitForEmptyKeyInput()
+  await keyInput.fill('stale-e2e-key')
+  await modelsAddress.fill(`${MOCK}/v1/models`)
+  await addressStatus.filter({ hasText: 'Save address changes before entering a key.' }).waitFor()
+  check(await keyInput.isDisabled() && await saveKey.isDisabled(), 'key entry and save are disabled with a draft address')
+  await modelsAddress.fill('')
+  await waitForEmptyKeyInput()
+  check(await saveKey.isDisabled(), 'reverting the draft address discards the previously entered key')
+  await keyInput.fill('stale-e2e-key')
+  await modelsAddress.fill(`${MOCK}/v1/models`)
+  await lg.getByTestId('proxy-save').click()
+  await waitForEmptyKeyInput()
+  check(await saveKey.isDisabled(), 'saving the address discards the previously entered key')
+  check(await page.evaluate(async (i) => (await window.orgai.connections.list()).find(({ connection }) => connection.id === i)?.connection.hasApiKey === false, lid), 'the stale key was never stored')
+
   // The canary key never lands in plain text on disk.
-  await page.evaluate(({ i, k }) => window.orgai.connections.setSecret({ id: i, apiKey: k }), { i: lid, k: CANARY })
+  await page.evaluate(async ({ i, k }) => {
+    const { connection } = (await window.orgai.connections.list()).find(({ connection }) => connection.id === i)
+    const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = connection
+    await window.orgai.connections.setSecret({ id: i, apiKey: k, expectedRoute: { anthropicBaseUrl, openaiBaseUrl, modelsUrl } })
+  }, { i: lid, k: CANARY })
   const userData = await app.evaluate(({ app: a }) => a.getPath('userData'))
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (['runs', 'Cache', 'Code Cache', 'GPUCache', 'blob_storage'].includes(e.name) ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]))
   const leaks = walk(userData).filter((f) => { try { return fs.statSync(f).size < 20e6 && fs.readFileSync(f).includes(CANARY) } catch { return false } })
