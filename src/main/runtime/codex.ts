@@ -331,13 +331,15 @@ const CLAUDE_ALIASES = new Set(['fable', 'opus', 'sonnet', 'haiku'])
 const EXIT_WAIT_MS = 3000
 
 /**
- * A model id for Codex from a role's model: undefined for 'inherit', tier names, bare Claude aliases and any id that
- * fails validModelId (it would reach the app-server's thread params; a hand-edited project could hold '--flag').
+ * A concrete model id for Codex. Bare legacy aliases require an exact match in the active Codex proxy catalog.
  */
-export function codexModelFor(model: string | undefined): string | undefined {
+export function codexModelFor(model: string | undefined, connection?: RunConnection): string | undefined {
   const m = typeof model === 'string' ? model.trim() : undefined
-  if (!m || m === 'inherit' || isModelTier(m.toLowerCase()) || CLAUDE_ALIASES.has(m.toLowerCase())) return undefined
-  return validModelId(m) ? m : undefined
+  if (!validModelId(m) || m === 'inherit' || isModelTier(m.toLowerCase())) return undefined
+  const proxy = connection?.adapter === 'codex' && !isBuiltinConnectionId(connection.connection) &&
+    connection.codexAuth === 'apiKey' && !!connection.apiKey && !!connection.openaiBaseUrl?.trim()
+  if (CLAUDE_ALIASES.has(m.toLowerCase())) return proxy && connection.models?.includes(m) ? m : undefined
+  return m
 }
 
 /** Same strings in any order. */
@@ -1425,7 +1427,7 @@ class CodexSession implements RuntimeSession {
 
   private threadParams(role: Role, isRoot: boolean, cwd: string, parentModel?: string, modelOverride?: string): Record<string, unknown> {
     const policy = this.policyFor(role)
-    const own = codexModelFor(role.model)
+    const own = codexModelFor(role.model, this.ctx.connection)
     if (!own && typeof role.model === 'string' && role.model.trim() && !validModelId(role.model.trim())) {
       this.log('warn', `Ignoring the invalid model of ${String(role.name).replace(/[^ -~]/g, "?").slice(0, 80)}; it uses the ${parentModel ? "parent's" : 'default'} model.`)
     }
@@ -1597,7 +1599,10 @@ class CodexSession implements RuntimeSession {
 
   /** Every concrete model id this run names (roles and the connection's tier mapping): the catalog override checks them. */
   private namedModels(): string[] {
-    const ids = [...this.ctx.roles.map((r) => codexModelFor(r.model)), ...Object.values(this.ctx.connection?.tierModels ?? {}).map((m) => codexModelFor(m))]
+    const { connection } = this.ctx
+    const bridged = this.bridgedRoles()
+    const roleModels = this.ctx.roles.filter((role) => !bridged.some((entry) => entry.roleId === role.id)).map((role) => role.model)
+    const ids = [...roleModels, ...Object.values(connection?.tierModels ?? {})].map((model) => codexModelFor(model, connection))
     return [...new Set(ids.filter((m): m is string => !!m))]
   }
 
@@ -3463,6 +3468,7 @@ export class CodexAdapter implements RuntimeAdapter {
    */
   async complete(input: CompletionInput): Promise<string> {
     const connection = input.connection ?? (await this.options.completionConnection?.())
+    const model = codexModelFor(input.model, connection)
     // One-shot completions never run in the project folder: its AGENTS.md must not reach the model (project docs off,
     // empty temp dir as cwd). Nothing in a tool-less read-only thread needs the folder.
     const launch = buildLaunchConfig(connection, [], { noProjectDocs: true })
@@ -3480,7 +3486,7 @@ export class CodexAdapter implements RuntimeAdapter {
         startLockHeld: true,
         ...(withCatalog
           ? {
-              prepareConfig: catalogPreparer(this.options, () => [codexModelFor(input.model)].filter((m): m is string => !!m), (r) => {
+              prepareConfig: catalogPreparer(this.options, () => model ? [model] : [], (r) => {
                 if (r.status === 'written' || r.status === 'cached') catalog = r.path
               })
             }
@@ -3567,7 +3573,6 @@ export class CodexAdapter implements RuntimeAdapter {
         starting = false
       }
       if (input.signal?.aborted) throw new Error('Completion cancelled')
-      const model = codexModelFor(input.model)
       const res = await step(server.request(METHOD.threadStart, {
         ephemeral: true,
         approvalPolicy: 'never',
