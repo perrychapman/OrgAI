@@ -7021,7 +7021,7 @@ export class ClaudeSession implements RuntimeSession {
             a.lastText = (copy ?? block.text.trim()).slice(0, 200)
             if (copy) this.transcript(agentId, { kind: 'system', text: copy }, { source: 'harness' })
             else this.transcript(agentId, { kind: 'text', text: block.text })
-          } else if ((block as { type: string }).type === 'image') {
+          } else if (['image', 'audio', 'video'].includes(block.type)) {
             this.seenBlocks.add(blockKey)
             this.transcript(agentId, { kind: 'media', media: normalizeTranscriptMedia(block) })
           } else if (block.type === 'thinking' && block.thinking?.trim()) {
