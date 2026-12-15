@@ -21,6 +21,14 @@
 
 :root,
 :root[data-theme='dark'] {
+  --paper: #ffffff;
+  --paper-ink: #222222;
+  --paper-muted: #595959;
+  --paper-line: #767676;
+  --paper-heading: #204f79;
+  --paper-mark: #fff19a;
+  --paper-backdrop: var(--surface-0);
+  --paper-shadow: var(--elev-2);
   color-scheme: dark;
 
   --surface-0: #0b0d12;
@@ -199,6 +207,14 @@
 /* ---------- 2. Light ---------- */
 
 :root[data-theme='light'] {
+  --paper: #ffffff;
+  --paper-ink: #222222;
+  --paper-muted: #595959;
+  --paper-line: #767676;
+  --paper-heading: #204f79;
+  --paper-mark: #fff19a;
+  --paper-backdrop: var(--surface-0);
+  --paper-shadow: var(--elev-2);
   color-scheme: light;
 
   --surface-0: #f4f5f9;
@@ -364,6 +380,14 @@
 
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
+    --paper: #ffffff;
+    --paper-ink: #222222;
+    --paper-muted: #595959;
+    --paper-line: #767676;
+    --paper-heading: #204f79;
+    --paper-mark: #fff19a;
+    --paper-backdrop: var(--surface-0);
+    --paper-shadow: var(--elev-2);
     color-scheme: light;
 
     --surface-0: #f4f5f9;
