@@ -14,6 +14,7 @@ export interface CompactFileBar {
 /** Slots rendered under OutputDetail's existing version, marks and edit context. */
 export interface FileSheetLayout {
   headEnd: ReactNode
+  larger?: ReactNode
   tabs?: ReactNode
   versionNotice?: ReactNode
   footer?: ReactNode
