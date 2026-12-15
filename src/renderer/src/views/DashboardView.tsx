@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquare, Plus } from 'lucide-react'
@@ -138,6 +139,7 @@ export default function DashboardView(): ReactElement {
   const arriving = staged && !layout.motionPaused
   const reduced = useReducedMotion()
   const still = layout.motionPaused || reduced
+  const viewMotion = useViewMotion(still ? null : String(customising))
 
   // A deleted project's pin goes with it. Only once projects are known, so a load in progress never drops pins.
   useEffect(() => {
@@ -280,7 +282,7 @@ export default function DashboardView(): ReactElement {
     <>
       <TopBar title="Home" back={nav.back} forward={nav.forward} testId="home-topbar" />
       <AppNavigateBanner />
-      <div className="dashboard hp-scroll" data-testid="dashboard" data-customising={customising ? '' : undefined} onKeyDown={onKeyDown}>
+      <div data-view-motion={viewMotion} className="dashboard hp-scroll" data-testid="dashboard" data-customising={customising ? '' : undefined} onKeyDown={onKeyDown}>
         <DashboardContext.Provider value={ctx}>
           <div className="ui-page hp-page" data-motion-paused={still ? '' : undefined} data-arriving={arriving ? '' : undefined}>
             <SecretNotices />

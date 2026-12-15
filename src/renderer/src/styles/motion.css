@@ -89,6 +89,23 @@
   animation: motion-fade var(--dur-fade) var(--ease-out) backwards;
 }
 /* A view, pane or tab body swapped by the user: a short fade with a 4 px rise. Key the element by the view so it remounts. */
+/* Persistent panes keep focus and geometry. A partial fade keeps the destination legible on rapid switches. */
+@keyframes view-swap-a {
+  from { opacity: 0.68; }
+}
+@keyframes view-swap-b {
+  from { opacity: 0.68; }
+}
+[data-view-motion='a'] {
+  animation: view-swap-a var(--dur-base) var(--ease-out) backwards;
+}
+[data-view-motion='b'] {
+  animation: view-swap-b var(--dur-base) var(--ease-out) backwards;
+}
+[data-motion-paused] [data-view-motion] {
+  animation: none;
+}
+
 .motion-view {
   animation:
     motion-fade var(--dur-base) var(--ease-out) backwards,

@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Eye, MoreHorizontal, MoveRight, Trash2, Undo2, X } from 'lucide-react'
@@ -99,6 +100,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
   // The tab is remembered while the same role stays selected; a newly selected role opens on About.
   const [tab, setTab] = useState<RoleTab>('about')
   useEffect(() => setTab('about'), [role.id])
+  const viewMotion = useViewMotion(role.id)
   const [newResp, setNewResp] = useState('')
 
   const patch = (p: Partial<Role>): void => updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, ...p } : r)))
@@ -219,7 +221,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
   const status = saveStatusText(saveStatus)
 
   return (
-    <div className="role-panel" data-kind={engagement ? 'engagement' : 'code'} onKeyDown={onKeyDown} data-testid="role-panel">
+    <div data-view-motion={viewMotion} className="role-panel" data-kind={engagement ? 'engagement' : 'code'} onKeyDown={onKeyDown} data-testid="role-panel">
       <header className="role-head">
         <Avatar initials={initials(role.name || 'Role')} hue={role.color} size={36} />
         <div className="role-head-main">

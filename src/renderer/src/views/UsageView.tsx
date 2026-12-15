@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { VIRTUAL_PROJECT_LABELS, USAGE_REMOVED_PROJECT_NAME, isVirtualProjectId } from '@shared/types'
@@ -248,6 +249,7 @@ export default function UsageView(): ReactElement {
   // Draw triggers: only a filter or metric change the person made, and the page arrival; never a background refresh.
   const [filterSeq, setFilterSeq] = useState(0)
   const [metricSeq, setMetricSeq] = useState(0)
+  const viewMotion = useViewMotion(`${filterSeq}:${metricSeq}:${wastefulSort}`)
 
   // ---- filter changes ----
   const applyFilters = useCallback(
@@ -581,7 +583,7 @@ export default function UsageView(): ReactElement {
                       return <EmptyFiltered model={emptyModel(filters, chips, anyRuns?.lastAt ?? null, barNow)} onClear={onClearAll} onUseMonth={useMonth} />
                     }
                     return (
-                      <div className="ui-grid usage-board">
+                      <div data-view-motion={viewMotion} className="ui-grid usage-board">
                         <Cell span={limitRowsList.length > 0 ? 8 : 12} slot={1} arriving={arriving}>
                           <CostHero
                             label={data.modelCost ? 'Model cost' : 'Estimated cost'}

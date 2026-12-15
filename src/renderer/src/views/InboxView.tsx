@@ -1,3 +1,4 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bell, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
@@ -128,6 +129,7 @@ export default function InboxView(): ReactElement {
   const project = filters.project !== 'all' && !projects.some((p) => p.id === filters.project) ? 'all' : filters.project
   const counts = useMemo(() => filterCounts(all, project), [all, project])
   const filter = effectiveFilter(filters.filter, counts)
+  const viewMotion = useViewMotion(JSON.stringify([filters.filter, filters.project]))
   const effective = useMemo<InboxFilters>(() => ({ filter, project }), [filter, project])
   const order = useMemo(() => applyFilters(all, effective).filter((it) => matchesQuery(it, previews.get(it.id) ?? '', query)), [all, effective, previews, query])
   const ids = useMemo(() => order.map((i) => i.id), [order])
@@ -557,7 +559,7 @@ export default function InboxView(): ReactElement {
           ) : (
             <div className="inbox-layout">
               <section className="ui-card inbox-dock" aria-label="Messages">
-                <div className="inbox-dock-scroll" ref={listRef}>
+                <div data-view-motion={viewMotion} className="inbox-dock-scroll" ref={listRef}>
                   <InboxList items={order} previews={previews} hues={hues} readIds={readIds} selectedId={selected} now={now} scope={scope} movedAt={movedAt.current} onSelect={(id) => choose(id)} />
                   {listEmpty && <p className="inbox-none">{waiting.length === 0 && filter === 'all' && !query.trim() ? 'Nothing is waiting on you.' : 'Nothing matches these filters.'}</p>}
                 </div>
