@@ -33,8 +33,8 @@ import {
 const ids = (kind: OutputKind): string[] => (toolsFor(kind) ?? []).filter((t) => t.enabled).map((t) => t.id)
 
 describe('toolsFor (the 4.2 table)', () => {
-  it('shows drawing tools for PDF and hides the strip for unviewable files', () => {
-    expect(toolsFor('pdf')?.filter((tool) => tool.enabled).map((tool) => tool.id)).toEqual(['select', 'highlight', 'draw', 'erase', 'box', 'circle'])
+  it('hides mark-up for external-only files', () => {
+    expect(toolsFor('pdf')).toBeNull()
     expect(toolsFor('other')).toBeNull()
   })
 

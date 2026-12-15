@@ -1,5 +1,4 @@
 import type { ReactElement } from 'react'
-import { Button } from '../../ui/Button'
 import { Popover } from '../../ui/Popover'
 import { useOutputDetail } from '../outputDetailContext'
 
@@ -16,10 +15,13 @@ export function SheetVersionNotice({ stale, onShow, onStay }: {
   const detail = useOutputDetail()
   const count = detail?.notes?.filter((note) => note.version === stale.viewed && note.status === 'open').length ?? 0
   const marks = count + Number(Boolean(detail?.draft))
-  const restoreFocus = (event: { currentTarget: HTMLElement }): void => {
-    const sheet = event.currentTarget.closest('[data-testid=output-pane]')
-    const stable = sheet?.querySelector<HTMLElement>('[data-testid=output-pane-versions], [data-testid=output-pane-title]')
-    requestAnimationFrame(() => stable?.focus({ preventScroll: true }))
+  const returnFocus = (target: HTMLElement): (() => void) => {
+    const sheet = target.closest('[data-testid=output-pane]')
+    return () => requestAnimationFrame(() => {
+      if (!sheet?.isConnected || sheet.getAttribute('data-state') !== 'open') return
+      const stable = sheet.querySelector<HTMLElement>('[data-testid=output-pane-versions]') ?? sheet.querySelector<HTMLElement>('[data-testid=output-pane-title]')
+      stable?.focus({ preventScroll: true })
+    })
   }
   return (
     <span data-testid="output-pane-stale">
@@ -29,10 +31,10 @@ export function SheetVersionNotice({ stale, onShow, onStay }: {
             <strong>Version {stale.arrived} arrived</strong>
             <p>{marks === 1 ? 'Your mark is' : `Your ${marks} marks are`} on version {stale.viewed}. {marks === 1 ? 'It stays' : 'They stay'} there.</p>
             <button type="button" className="btn sm primary" data-testid="output-pane-stale-show" onClick={(event) => {
-              const trigger = event.currentTarget
-              void onShow().then((ok) => { if (ok) { restoreFocus({ currentTarget: trigger }); close() } })
+              const focus = returnFocus(event.currentTarget)
+              void onShow().then((ok) => { if (ok) { close(); focus() } })
             }}>Show version {stale.arrived}</button>
-            <button type="button" className="btn sm ghost" data-testid="output-pane-stale-stay" onClick={(event) => { restoreFocus(event); close(); onStay() }}>Stay on version {stale.viewed}</button>
+            <button type="button" className="btn sm ghost" data-testid="output-pane-stale-stay" onClick={(event) => { const focus = returnFocus(event.currentTarget); close(); onStay(); focus() }}>Stay on version {stale.viewed}</button>
           </div>
         )}
       </Popover>

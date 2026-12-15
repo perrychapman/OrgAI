@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import type { CompactFileBar } from './fileSheetLayout'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
 import { previewLook } from '../../lib/previewLook'
@@ -15,10 +15,9 @@ import TextPreview from './TextPreview'
 import ImagePreview from './ImagePreview'
 import SlideViewer from './SlideViewer'
 import SvgPreview from './SvgPreview'
+import { cleanIpcError } from '../../lib/ipcError'
 import '../../styles/outputs-preview.css'
 import '../../styles/outputs-diagram.css'
-
-const PdfView = lazy(() => import('./PdfView'))
 
 export interface OutputPreviewProps {
   output: RunOutput
@@ -50,11 +49,12 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   })
   const [attempt, setAttempt] = useState(0)
   const [bodyStatus, setBodyStatus] = useState('')
+  const [externalStatus, setExternalStatus] = useState('')
   const seq = useRef(0)
   const missing = output.missing === true
 
   useEffect(() => {
-    if (missing) return
+    if (missing || output.kind === 'pdf') return
     const mine = ++seq.current
     const cache = previewCacheFor(projectId)
     const hit = attempt === 0 ? cache.get(key) : undefined
@@ -73,7 +73,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     p.then(
       (preview) => {
         if (seq.current !== mine) return
-        if (output.kind !== 'pdf') cache.set(key, preview)
+        if (preview.kind !== 'pdf') cache.set(key, preview)
         setState({ status: 'ready', preview })
       },
       () => {
@@ -95,6 +95,22 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   }, [ready, older, output, projectId, key])
 
   if (missing) return null
+  if (output.kind === 'pdf') {
+    const open = async (): Promise<void> => {
+      try {
+        setExternalStatus(await window.orgai.outputs.open({ projectId, outputId: id }))
+      } catch (error) {
+        setExternalStatus(cleanIpcError(error, 'Could not open this PDF.'))
+      }
+    }
+    return (
+      <div className="output-preview output-pdf-external" data-testid="output-preview" data-state="ready" data-kind="none" data-look="none">
+        <p data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
+        <Button size="sm" testId="output-pdf-open-external" onClick={() => void open()}>{older === null ? 'Open in another app' : 'Open current PDF'}</Button>
+        <span role="status" className={externalStatus ? undefined : 'sr-only'}>{externalStatus}</span>
+      </div>
+    )
+  }
 
   // One polite region stays mounted through loading, error and ready, so a change of state is spoken.
   const status = state.status === 'loading' ? 'Loading preview…' : state.status === 'error' ? 'Could not load the preview.' : bodyStatus
@@ -141,7 +157,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   let body: ReactElement
   switch (p.kind) {
     case 'pdf':
-      body = <Suspense fallback={<p className="output-preview-note">Loading PDF…</p>}><PdfView key={key} base64={p.base64} title={output.title} /></Suspense>
+      body = <p className="output-preview-note" data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
       break
     case 'document':
       body = <DocumentView blocks={p.blocks} sections={p.sections} pageBreaks={p.pageBreaks} truncated={p.truncated} title={output.title} />

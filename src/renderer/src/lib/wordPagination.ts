@@ -63,6 +63,7 @@ export function paginateWord(blocks: DocumentBlock[], sections: DocumentSection[
     const canSplit = block.type === 'paragraph' || block.type === 'heading' || block.type === 'code'
     let start = 0
     for (const raw of breaksByBlock.get(index) ?? []) {
+      if (!canSplit && raw !== 0) continue
       const end = Math.max(start, Math.min(length, canSplit ? raw : 0))
       if (end > start) place({ block: index, start, end })
       next()

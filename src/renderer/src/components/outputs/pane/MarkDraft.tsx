@@ -11,7 +11,7 @@ import { showHidden } from '../../../lib/hiddenChars'
 import { NOTE_COUNTER_FROM, noteTextProblem } from '../../../lib/outputNotes'
 import { KEEP_FAILED, MARK_DISCARDED, MARK_KEPT, isTextualAnchor, strokeCountLine } from '../../../lib/outputMarks'
 import { useOutputDetail } from '../outputDetailContext'
-import { keepDraft } from '../OutputDetail'
+import { isMarkDraftSaving, keepDraft } from '../OutputDetail'
 import '../../../styles/file-sheet-marks.css'
 
 const PANE = '[data-testid="output-pane"]'
@@ -152,6 +152,7 @@ export default function MarkDraft(): ReactElement | null {
 
   if (!ctx || !draft) return null
   const text = draft.text
+  const saving = pending || isMarkDraftSaving(draft)
   const problem = noteTextProblem(text)
   const count = strokeCountLine(draft.anchor)
   const help = problem ?? (text.length >= NOTE_COUNTER_FROM ? `${text.length.toLocaleString('en-US')} of ${OUTPUT_NOTE_TEXT_MAX.toLocaleString('en-US')}` : null)
@@ -166,7 +167,7 @@ export default function MarkDraft(): ReactElement | null {
   }
 
   const keep = async (): Promise<void> => {
-    if (busy.current || problem) return
+    if (busy.current || problem || saving) return
     busy.current = true
     setPending(true)
     setError('')
@@ -186,7 +187,7 @@ export default function MarkDraft(): ReactElement | null {
   }
 
   const discard = (): void => {
-    if (busy.current) return
+    if (busy.current || saving) return
     ctx.announce(MARK_DISCARDED)
     leave()
   }
@@ -217,6 +218,7 @@ export default function MarkDraft(): ReactElement | null {
         id={textId}
         value={text}
         rows={1}
+        disabled={saving}
         maxLength={OUTPUT_NOTE_TEXT_MAX + 200}
         placeholder="Comment (optional)"
         invalid={Boolean(problem)}
@@ -246,10 +248,10 @@ export default function MarkDraft(): ReactElement | null {
           {error}
         </p>
       )}
-      <Button size="sm" variant="ghost" className="mark-draft-discard" testId="mark-draft-discard" onClick={discard}>
+      <Button size="sm" variant="ghost" className="mark-draft-discard" testId="mark-draft-discard" disabled={saving} onClick={discard}>
         Discard
       </Button>
-      <Button size="sm" variant="primary" className="mark-draft-keep" testId="mark-draft-keep" inert={Boolean(problem) || pending} onClick={() => void keep()}>
+      <Button size="sm" variant="primary" className="mark-draft-keep" testId="mark-draft-keep" inert={Boolean(problem) || saving} onClick={() => void keep()}>
         Keep mark
       </Button>
     </div>

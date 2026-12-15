@@ -75,6 +75,7 @@ describe('decideAutoOpen', () => {
   it('setting off, closed by the user and kinds with no preview only count', () => {
     expect(decideAutoOpen({ ...base, setting: false }, arr, true, now)).toBe('count')
     expect(decideAutoOpen({ ...base, closedByUser: true }, arr, true, now)).toBe('count')
+    expect(decideAutoOpen(base, { ...arr, kind: 'pdf' }, true, now)).toBe('count')
     expect(decideAutoOpen(base, { ...arr, kind: 'other' }, true, now)).toBe('count')
   })
   it('an open sheet gives every new file a tab without switching', () => {

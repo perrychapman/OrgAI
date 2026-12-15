@@ -296,3 +296,5 @@ h6.output-doc-heading {
 .output-compact-bar .output-pv-bar .output-pv-end { flex-wrap: nowrap; gap: 3px; }
 .output-compact-bar .output-pv-bar .btn.sm { padding-inline: 6px; }
 .output-pv-extra-popover { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; }
+.output-pdf-external { display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; }
+.output-pdf-external p { margin: 0; color: var(--text-secondary); }

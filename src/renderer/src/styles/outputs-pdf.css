@@ -1,8 +1,0 @@
-.output-pdf { min-width: 0; min-height: 0; display: flex; flex: 1; flex-direction: column; }
-.output-pdf-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 12px; background: var(--paper-backdrop); }
-.output-pdf-page { position: relative; width: min(100%, 816px); height: auto; margin: 0 auto 12px; background: var(--paper); box-shadow: var(--paper-shadow); }
-.output-pdf-page canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
-.output-pdf-thumbnails, .output-pdf-find { display: flex; align-items: center; gap: 8px; overflow: auto; padding: 6px; }
-.output-pdf-thumbnails > button { flex: none; min-width: 36px; padding: 3px; color: var(--text-primary); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--surface-1); }
-.output-pdf-thumbnails > button[aria-current='true'] { border-color: var(--accent); }
-.output-pdf-thumbnails canvas { display: block; width: 40px; height: 52px; object-fit: contain; }

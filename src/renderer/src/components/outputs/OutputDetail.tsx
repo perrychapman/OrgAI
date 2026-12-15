@@ -193,6 +193,11 @@ function KeepDraftDialog({ description, onChoose }: { description: string; onCho
 
 const retainedMarks = new Map<string, MarkDraftValue>()
 const pendingMarks = new WeakMap<MarkDraftValue, Promise<OutputNote>>()
+const savingMarks = new WeakSet<MarkDraftValue>()
+
+export function isMarkDraftSaving(draft: MarkDraftValue): boolean {
+  return savingMarks.has(draft)
+}
 
 function markKey(output: Pick<RunOutput, 'projectId' | 'id'>): string {
   return JSON.stringify([output.projectId, output.id])
@@ -203,12 +208,16 @@ export function keepDraft(output: Pick<RunOutput, 'projectId' | 'id'>, version: 
   const pending = pendingMarks.get(draft)
   if (pending) return pending
   const key = markKey(output)
+  savingMarks.add(draft)
   const request = Promise.resolve().then(() => window.orgai.outputs.noteAdd({
     projectId: output.projectId, outputId: output.id, version: draft.originVersion ?? version, anchor: draft.anchor, text: draft.text.trim()
   })).then((note) => {
     if (retainedMarks.get(key) === draft) retainedMarks.delete(key)
     return note
-  }).finally(() => pendingMarks.delete(draft))
+  }).catch((error) => {
+    pendingMarks.delete(draft)
+    throw error
+  }).finally(() => savingMarks.delete(draft))
   pendingMarks.set(draft, request)
   return request
 }
@@ -564,6 +573,18 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
     }
     setDraftState(next)
   }, [version, draftKey])
+  useEffect(() => {
+    if (!draft) return
+    const pending = pendingMarks.get(draft)
+    if (!pending) return
+    let mounted = true
+    void pending.then(() => {
+      if (mounted && draftRef.current === draft) setDraft(null)
+    }, () => {
+      if (mounted && draftRef.current === draft) setDraft({ ...draft })
+    })
+    return () => { mounted = false }
+  }, [draft, setDraft])
   const [keeping, setKeeping] = useState<MarkDraftValue | null>(null)
   const keepResolve = useRef<((c: 'keep' | 'discard' | 'cancel') => void) | null>(null)
   const [shownNote, setShownNote] = useState<string | null>(null)
@@ -1028,7 +1049,7 @@ export default function OutputDetail({ output, onRemoved, onNotice, autoFocus, n
           </h3>
           {sheet && <div className="output-sheet-identity">
             <SheetVersions />
-            {sheet.versionNotice ?? <span data-testid="output-detail-meta">{kindLabel(output.kind)} · {showHidden(output.current?.role ?? output.role ?? 'Team')}</span>}
+            {sheet.versionNotice ?? <span data-testid="output-detail-meta">{kindLabel(output.kind)} · {showHidden(versionsRead.data?.find((item) => item.n === version)?.role ?? output.current?.role ?? output.role ?? 'Team')}</span>}
           </div>}
           </div>
           {!larger && !missing && !sheet && versionRow}

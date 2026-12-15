@@ -30,4 +30,10 @@ describe('Word pagination', () => {
     expect(pages.map((page) => page.fragments.map((fragment) => fragment.block))).toEqual([[0], [1], [2, 3]])
     expect(pages[2].section?.header).toBe('Landscape')
   })
+
+  it('keeps a list whole when a break falls inside its flattened text', () => {
+    const list: DocumentBlock = { type: 'list', ordered: false, items: [[{ text: 'First' }], [{ text: 'Second' }]] }
+    const pages = paginateWord([list], undefined, [{ block: 0, offset: 3 }, { block: 0, offset: 7 }], new Map(), new Map())
+    expect(pages.map((page) => page.fragments.map((fragment) => fragment.block))).toEqual([[0]])
+  })
 })

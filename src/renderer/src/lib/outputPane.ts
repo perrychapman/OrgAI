@@ -64,7 +64,7 @@ export function burstStep(burst: Burst | null, now: number): { burst: Burst; fre
 }
 
 export function isPreviewable(kind: OutputKind): boolean {
-  return OUTPUT_PREVIEW_KINDS.includes(kind)
+  return kind !== 'pdf' && OUTPUT_PREVIEW_KINDS.includes(kind)
 }
 
 /** One arrival seen after the chain's first loaded list (never one in that snapshot). */

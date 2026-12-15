@@ -13,8 +13,6 @@ import '../../styles/outputs-notes.css'
 export interface RegionLayerProps {
   /** 1-based slide number on a deck, absent for image / svg / diagram. */
   slide?: number
-  /** One-based page in a PDF. */
-  page?: number
   /** The drawing's natural size in its own units (viewBox or pixels); regions are stored as fractions of it. */
   naturalW: number
   naturalH: number
@@ -58,7 +56,7 @@ function Shape({ shape, box, className }: { shape: PlaceShape; box: SlideBox; cl
   )
 }
 
-export default function RegionLayer({ slide, page, naturalW, naturalH, labelsIn }: RegionLayerProps): ReactElement | null {
+export default function RegionLayer({ slide, naturalW, naturalH, labelsIn }: RegionLayerProps): ReactElement | null {
   const ctx = useOutputDetail()
   const root = useRef<HTMLDivElement>(null)
   const live = useDraftState()
@@ -82,10 +80,10 @@ export default function RegionLayer({ slide, page, naturalW, naturalH, labelsIn 
   }, [])
 
   if (!ctx || ctx.mode === 'compare' || naturalW <= 0 || naturalH <= 0) return null
-  const here = (anchor: { slide?: number; page?: unknown }): boolean => anchor.slide === slide && anchor.page === page
-  const regions = notes.flatMap((n) => (n.anchor.type === 'region' && here(n.anchor) ? [{ note: n, a: n.anchor }] : []))
-  const sel = ctx.selection?.anchor.type === 'region' && here(ctx.selection.anchor) ? ctx.selection.anchor : null
-  const kd = live && live.slide === (page ? -page : slide ?? 0) ? live : null
+  const here = (s: number | undefined): boolean => (s ?? 0) === (slide ?? 0)
+  const regions = notes.flatMap((n) => (n.anchor.type === 'region' && here(n.anchor.slide) ? [{ note: n, a: n.anchor }] : []))
+  const sel = ctx.selection?.anchor.type === 'region' && here(ctx.selection.anchor.slide) ? ctx.selection.anchor : null
+  const kd = live && live.slide === (slide ?? 0) ? live : null
 
   const down = (e: ReactPointerEvent<HTMLDivElement>): void => {
     if (tool === 'off' || e.button !== 0) return
@@ -116,7 +114,7 @@ export default function RegionLayer({ slide, page, naturalW, naturalH, labelsIn 
       // Already released.
     }
     if (!isDeliberate(box) || tool === 'off') return
-    const anchor = { ...regionAnchor(tool, box, slide, labelsIn?.(box)), ...(page ? { page } : {}) }
+    const anchor = regionAnchor(tool, box, slide, labelsIn?.(box))
     if (ctx.surface === 'pane') {
       ctx.setDraft({ anchor, description: anchorDescription(anchor), text: '', via: 'pointer' })
       ctx.announce('Area marked. Keep it or discard it.')
@@ -175,7 +173,7 @@ function useDraftState(): Draft | null {
  * move it, Shift+arrows resize, Enter confirms, Esc cancels. Returns true when it handled the key (the host then does
  * nothing more with it).
  */
-export function useRegionKeys(opts: { slide?: number; page?: number; labelsIn?: (box: SlideBox) => string[] }): (e: KeyboardEvent, visible: SlideBox) => boolean {
+export function useRegionKeys(opts: { slide?: number; labelsIn?: (box: SlideBox) => string[] }): (e: KeyboardEvent, visible: SlideBox) => boolean {
   const ctx = useOutputDetail()
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
@@ -191,9 +189,7 @@ export function useRegionKeys(opts: { slide?: number; page?: number; labelsIn?: 
     if (!isPlaceTool(t) && !erasing) return false
     if ((inkTool || erasing) && c.surface !== 'pane') return false
     if (e.target !== e.currentTarget) return false
-    const { page, slide } = optsRef.current
-    const key = page ? -page : slide ?? 0
-    const pageFields = page ? { page } : {}
+    const key = optsRef.current.slide ?? 0
     const own = draft && draft.slide === key ? draft : null
     const stop = (): true => {
       e.preventDefault()
@@ -201,7 +197,6 @@ export function useRegionKeys(opts: { slide?: number; page?: number; labelsIn?: 
       return true
     }
     if (e.key === 'Escape') {
-      if (!own && c.surface === 'pane') return false
       if (own) {
         setDraft(null)
         c.announce('Area cancelled.')
@@ -224,15 +219,15 @@ export function useRegionKeys(opts: { slide?: number; page?: number; labelsIn?: 
             const heightPx = visible.h > 0 ? (own.box.h / visible.h) * el.clientHeight : 0
             const strokes = inkFromBox(own.box, own.shape, heightPx)
             const labels = cleanLabels(labelsIn?.(own.box) ?? [])
-            anchor = { type: 'ink', ...(slide ? { slide } : {}), ...pageFields, tool: own.shape, strokes, ...(labels.length ? { labels } : {}) }
+            anchor = { type: 'ink', ...(optsRef.current.slide ? { slide: optsRef.current.slide } : {}), tool: own.shape, strokes, ...(labels.length ? { labels } : {}) }
           } else {
-            anchor = { ...regionAnchor(own.shape, own.box, slide, labelsIn?.(own.box)), ...pageFields }
+            anchor = regionAnchor(own.shape, own.box, optsRef.current.slide, labelsIn?.(own.box))
           }
           setDraft(null)
           c.setDraft({ anchor, description: anchorDescription(anchor), text: '', via: 'keyboard' })
           c.announce('Area marked. Keep it or discard it.')
         } else if (isRegionShape(own.shape)) {
-          const anchor = { ...regionAnchor(own.shape, own.box, slide, labelsIn?.(own.box)), ...pageFields }
+          const anchor = regionAnchor(own.shape, own.box, optsRef.current.slide, labelsIn?.(own.box))
           setDraft(null)
           c.setSelection({ anchor, description: anchorDescription(anchor) })
           window.setTimeout(() => window.dispatchEvent(new CustomEvent(NOTE_COMPOSE_EVENT)), 0)

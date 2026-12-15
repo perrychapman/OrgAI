@@ -36,6 +36,10 @@
 }
 .output-doc-pages { display: grid; gap: 12px; min-width: 0; }
 .output-doc-pages .output-doc-block { display: flow-root; }
+.output-preview[data-look='page'] .output-doc-pages .output-note-mark[data-status='open'] {
+  background: var(--paper-mark);
+  color: var(--paper-ink);
+}
 .output-doc-page-headers {
   display: flex;
   justify-content: space-between;

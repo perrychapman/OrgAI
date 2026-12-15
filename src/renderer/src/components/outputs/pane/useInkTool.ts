@@ -55,11 +55,7 @@ export interface InkToolState {
   }
 }
 
-function sameSurface(anchor: { slide?: number; page?: unknown }, surface: { slide?: number; page?: number }): boolean {
-  return anchor.slide === surface.slide && anchor.page === surface.page
-}
-
-export function useInkTool(opts: { slide?: number; page?: number; labelsIn?: (box: SlideBox) => string[]; root: RefObject<HTMLElement | null> }): InkToolState {
+export function useInkTool(opts: { slide?: number; labelsIn?: (box: SlideBox) => string[]; root: RefObject<HTMLElement | null> }): InkToolState {
   const ctx = useOutputDetail()
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
@@ -70,8 +66,9 @@ export function useInkTool(opts: { slide?: number; page?: number; labelsIn?: (bo
   const strokeRef = useRef<InkStroke | null>(null)
   const eraseRef = useRef(false)
 
+  const slideKey = opts.slide ?? 0
   const draftAnchor = ctx?.draft?.anchor
-  const inkDraft: InkAnchor | null = draftAnchor && draftAnchor.type === 'ink' && sameSurface(draftAnchor, opts) ? draftAnchor : null
+  const inkDraft: InkAnchor | null = draftAnchor && draftAnchor.type === 'ink' && (draftAnchor.slide ?? 0) === slideKey ? draftAnchor : null
   const draftStrokes: InkStroke[] = inkDraft ? inkDraft.strokes : []
   const draftRef = useRef<InkStroke[]>(draftStrokes)
   draftRef.current = draftStrokes
@@ -122,8 +119,8 @@ export function useInkTool(opts: { slide?: number; page?: number; labelsIn?: (bo
     const b = boundsOf(strokes)
     const raw = b ? (optsRef.current.labelsIn?.(b) ?? []) : []
     const labels = cleanLabels(raw)
-    const { slide, page } = optsRef.current
-    const anchor: OutputNoteAnchor = { type: 'ink', ...(slide ? { slide } : {}), ...(page ? { page } : {}), tool: inkTool, strokes, ...(labels.length ? { labels } : {}) }
+    const slide = optsRef.current.slide
+    const anchor: OutputNoteAnchor = { type: 'ink', ...(slide ? { slide } : {}), tool: inkTool, strokes, ...(labels.length ? { labels } : {}) }
     c.setDraft({ anchor, description: anchorDescription(anchor), text: c.draft?.text ?? '', via: 'pointer' })
   }, [])
 
@@ -133,7 +130,7 @@ export function useInkTool(opts: { slide?: number; page?: number; labelsIn?: (bo
       const c = ctxRef.current
       if (!r || !c || !c.draft) return
       const a = c.draft.anchor
-      if (a.type !== 'ink' || !sameSurface(a, optsRef.current)) return
+      if (a.type !== 'ink' || (a.slide ?? 0) !== (optsRef.current.slide ?? 0)) return
       const reach = { x: ERASE_REACH_PX / Math.max(1, r.width), y: ERASE_REACH_PX / Math.max(1, r.height) }
       let strokes = draftRef.current
       let changed = false
@@ -170,7 +167,7 @@ export function useInkTool(opts: { slide?: number; page?: number; labelsIn?: (bo
     const d = c.draft
     if (d) {
       const a = d.anchor
-      const same = a.type === 'ink' && a.tool === tool && sameSurface(a, optsRef.current)
+      const same = a.type === 'ink' && a.tool === tool && (a.slide ?? 0) === (optsRef.current.slide ?? 0)
       if (!same) {
         c.announce(INK_BUSY_TEXT)
         return

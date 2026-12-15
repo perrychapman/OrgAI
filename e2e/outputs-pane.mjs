@@ -9,7 +9,7 @@
 //      script, a11y spot checks;
 //   E  ink by pointer (strokes, erase, caps), Close with a draft, leaving the run with a draft, untrusted titles and comments;
 //   F  closed by the user (a later arrival raises the count, Files Show clears it);
-//   G  a pdf arrival does not open it; reduced motion at once;  H  the setting off;  Chat: no pane.
+//   G  PDF external-viewer fallback and reduced motion; H  the setting off; Chat: no sheet.
 // Once: an arrival for a run that is not in view, History opening an ended run.
 // Pointer strokes are dispatched as pointer events on the ink layer (what is under test is the layer, not Playwright's mouse).
 // Nothing here is faked: a case the mock cannot reach prints a `SKIP name: reason` line.
@@ -554,8 +554,21 @@ async function runD() {
   }
   await openFilesTab()
   // ---- 10. the tool table per kind ----
+  const compactResize = page.locator(tid('output-pane-resize'))
+  if (await compactResize.count()) await dragPaneTo(380)
   for (const k of KINDS) {
     await showFile(ids[k.title])
+    const compactBar = pane().locator('.output-compact-bar [role=toolbar]')
+    await compactBar.waitFor({ timeout: t(8000) })
+    const singleRow = await compactBar.evaluate((bar) => {
+      const buttons = [...bar.querySelectorAll('button')].filter((button) => !button.closest('[popover]') && button.getClientRects().length)
+      const centers = buttons.map((button) => {
+        const bounds = button.getBoundingClientRect()
+        return bounds.top + bounds.height / 2
+      })
+      return getComputedStyle(bar).flexWrap === 'nowrap' && centers.length > 0 && Math.max(...centers) - Math.min(...centers) < 8
+    })
+    check(singleRow, `${tag}: D: ${k.kind} keeps one row of controls in the compact bar`)
     await previewReady()
     check((await pane().getAttribute('data-kind')) === k.kind, `${tag}: D: ${k.kind} shown`)
     check(await until(async () => (await lookPrev().getAttribute('data-look')) === LOOK_OF[k.kind], 4000), `${tag}: D: a ${k.kind} file in the pane has data-look="${LOOK_OF[k.kind]}"`, String(await lookPrev().getAttribute('data-look')))
@@ -565,6 +578,7 @@ async function runD() {
     check(names.join(',') === expected.join(',') && names.every((name) => !tools[name].disabled), `${tag}: D: ${k.kind}: only available tools appear in order`, names.join(','))
     check(names.filter((n) => tools[n].pressed === 'true').join(',') === 'select', `${tag}: D: ${k.kind}: Select is the one pressed tool`)
   }
+  if (await compactResize.count()) await compactResize.dblclick()
   // ---- 2 and 3: geometry per dock state, the takeover ----
   await showFile(ids['Summary'])
   await geometry('dock open (explicit)')
@@ -1068,114 +1082,39 @@ async function runG() {
   await forgetAll()
   const pdf = `outputs/brief-${uniq}.pdf`
   fs.writeFileSync(path.join(repo, pdf), pdfFixture())
-  const T = { pdf: `Brief ${uniq}`, md: `After the pdf ${uniq}` }
+  const title = `Brief ${uniq}`
   await useScript([
     { type: 'text', text: 'Waiting.' },
-    { type: 'wait', ms: 5000 },
-    register({ path: pdf, title: T.pdf, kind: 'pdf' }),
+    { type: 'wait', ms: 3500 },
+    register({ path: pdf, title, kind: 'pdf' }),
     { type: 'text', text: 'Done.' }
   ])
-  await startRun('Make a pdf and a note')
+  await startRun('Make a PDF')
+  const output = await waitOutput(title, 30_000)
+  await peek().waitFor({ timeout: t(8000) })
+  check((await pane().count()) === 0, `${tag}: G: a PDF arrives as a peek without auto-opening`)
   await setReduceMotion(page, 'on')
-  await page.evaluate(() => {
-    const out = { frames: [], stop: false }
-    window.__rm = out
-    const tick = () => {
-      if (out.stop) return
-      const p = document.querySelector('[data-testid=output-pane]')
-      if (p) {
-        const cs = getComputedStyle(p)
-        out.frames.push({ state: p.getAttribute('data-state'), td: cs.transitionDuration, tp: cs.transitionProperty, tf: cs.transform, op: cs.opacity, anim: cs.animationName })
-      }
-      setTimeout(tick, 8)
-    }
-    tick()
+  await peek().locator(tid('output-peek-open')).press('Enter')
+  await waitPaneOpen()
+  check((await shownId()) === output.id, `${tag}: G: activating the PDF peek opens its external-only sheet`)
+  const external = inPane('output-pdf-open-external')
+  await external.focus()
+  check(await external.evaluate((el) => document.activeElement === el), `${tag}: G: external Open is keyboard reachable`)
+  check(!(await inPane('output-markup').count()) && !(await pane().locator('canvas').count()), `${tag}: G: the PDF fallback has no drawing canvas or mark-up`)
+  check(/PDF files open in your PDF app/.test(await inPane('output-preview-none').innerText()), `${tag}: G: the PDF fallback names the external app behavior`)
+  const motion = await pane().evaluate((el) => {
+    const css = getComputedStyle(el)
+    return { transform: css.transform, opacity: css.opacity, transition: css.transitionProperty }
   })
-  const pdfOut = await waitOutput(T.pdf, 30_000)
-  await waitPaneOpen(15_000)
-  const view = inPane('output-pdf')
-  const pageOne = view.locator('[data-pdf-page="1"] canvas[data-rendered=true]')
-  await pageOne.waitFor({ timeout: t(15_000) })
-  const renderedInk = await pageOne.evaluate((canvas) => {
-    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
-    for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0 && pixels[i] < 150 && pixels[i + 1] < 150 && pixels[i + 2] < 150) return true
-    return false
-  })
-  check(renderedInk, `${tag}: G: the bundled PDF worker renders real ink onto canvas`)
-  check((await view.locator('[data-pdf-page]').count()) === 2, `${tag}: G: both pages exist in the continuous stack`)
-  const extra = pane().getByRole('button', { name: 'File view options', exact: true })
-  const openExtra = async () => {
-    if (await extra.count() && (await extra.getAttribute('aria-expanded')) !== 'true') await extra.click()
-  }
-  await openExtra()
-  await pane().getByRole('button', { name: 'Pages', exact: true }).click()
-  await view.getByRole('button', { name: 'Page 2', exact: true }).locator('canvas[data-rendered=true]').waitFor({ timeout: t(15_000) })
-  await openExtra()
-  await pane().getByRole('button', { name: 'Find', exact: true }).click()
-  if (await extra.count() && (await extra.getAttribute('aria-expanded')) === 'true') await page.keyboard.press('Escape')
-  await view.getByRole('textbox', { name: 'Find in PDF' }).fill('Second page')
-  await view.getByText('1 matching pages', { exact: true }).waitFor({ timeout: t(15_000) })
-  await view.getByRole('button', { name: 'Next match' }).click()
-  await page.waitForFunction(() => document.querySelector('[data-testid=output-pdf]')?.getAttribute('data-page') === '2', null, { timeout: t(15_000) })
-  const pageTwo = view.locator('[data-pdf-page="2"]')
-  await pageTwo.locator('canvas[data-rendered=true]').waitFor({ timeout: t(15_000) })
-  await pageTwo.getByText('Second page', { exact: true }).waitFor({ state: 'attached', timeout: t(15_000) })
-  await chooseTool('box')
-  await pageTwo.focus()
-  await page.keyboard.press('Enter')
-  await page.keyboard.press('ArrowRight')
-  await page.keyboard.press('Enter')
-  await inPane('mark-draft-text').fill('Mark on the second PDF page')
-  await inPane('mark-draft-text').press('Control+Enter')
-  await inPane('mark-draft').waitFor({ state: 'detached', timeout: t(5000) })
-  const pageTwoMarks = () => notesOf(pdfOut.id).then((notes) => notes.filter((note) => note.anchor.type === 'region' && note.anchor.page === 2 && note.anchor.slide === undefined))
-  check(await until(async () => (await pageTwoMarks()).some((note) => note.text === 'Mark on the second PDF page'), 5000), `${tag}: G: keyboard Keep persists the mark against PDF page 2`)
-  const layer = pageTwo.locator(tid('output-region-layer'))
-  await layer.evaluate((el) => {
-    const box = el.getBoundingClientRect()
-    const point = (type, x, y, buttons) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'mouse', button: 0, buttons, clientX: box.x + x * box.width, clientY: box.y + y * box.height }))
-    point('pointerdown', 0.15, 0.2, 1)
-    requestAnimationFrame(() => {
-      point('pointermove', 0.35, 0.35, 1)
-      requestAnimationFrame(() => point('pointerup', 0.35, 0.35, 0))
-    })
-  })
-  await inPane('mark-draft-text').fill('Pointer mark on page two')
-  await inPane('mark-draft-keep').click()
-  await inPane('mark-draft').waitFor({ state: 'detached', timeout: t(5000) })
-  check(await until(async () => (await pageTwoMarks()).some((note) => note.text === 'Pointer mark on page two'), 5000), `${tag}: G: clicking Keep persists the pointer mark against PDF page 2`)
-  const frames = await page.evaluate(() => {
-    window.__rm.stop = true
-    return window.__rm.frames
-  })
-  check((await shownId()) === pdfOut?.id, `${tag}: G: the PDF auto-opened the sheet`)
-  const f0 = frames[0]
-  console.log(`  G: first reduced-motion frame: ${JSON.stringify(f0)} (${frames.length} frames)`)
-  const msOf = (v) => Math.max(...String(v).split(',').map((s) => (s.trim().endsWith('ms') ? parseFloat(s) : parseFloat(s) * 1000)))
-  check(!!f0 && (f0.tp === 'none' || msOf(f0.td) <= 0.02) && (f0.tf === 'none' || f0.tf === 'matrix(1, 0, 0, 1, 0, 0)') && f0.op === '1', `${tag}: G: reduced motion: no transition, no transform and opacity 1 from the first frame`, JSON.stringify(f0))
-  check(frames.every((f) => f.op === '1' && (f.tf === 'none' || f.tf === 'matrix(1, 0, 0, 1, 0, 0)')), `${tag}: G: reduced motion: every sampled frame is at the end state`, JSON.stringify(frames.filter((f) => f.op !== '1').slice(0, 2)))
-  const lingering = await page.evaluate(() => document.querySelector('[data-testid=output-pane]').getAnimations({ subtree: true }).filter((a) => a.playState === 'running').map((a) => a.animationName ?? a.constructor.name).join(' | '))
-  check(!lingering, `${tag}: G: reduced motion: nothing animates in the pane`, lingering)
+  check(motion.transform === 'none' && motion.opacity === '1' && motion.transition === 'none', `${tag}: G: reduced motion opens directly at the final position`, JSON.stringify(motion))
   await inPane('output-pane-close').click()
-  check(await paneAbsent(800), `${tag}: G: reduced motion: Close removes the node at once`)
+  check(await paneAbsent(800), `${tag}: G: reduced motion closes without lingering`)
   await setReduceMotion(page, 'off')
-  // With motion on, Close runs the exit and then unmounts.
-  await ensureOpen()
-  await sleep(500)
-  // L6: a file the pane cannot mark says so (it used to say "No marks yet. Choose a tool, then mark the file." with no tools).
-  await page.evaluate(() => {
-    window.__closing = []
-    const tick = () => {
-      const p = document.querySelector('[data-testid=output-pane]')
-      window.__closing.push(p?.getAttribute('data-state') ?? 'gone')
-      if (p || window.__closing.length < 5) setTimeout(tick, 15)
-    }
-    tick()
-  })
-  await inPane('output-pane-close').click()
-  check(await paneAbsent(2000), `${tag}: G: with motion on, Close removes the node after the exit`)
-  const states = await page.evaluate(() => [...new Set(window.__closing)])
-  console.log(`  G: states seen on close: ${states.join(' > ')}`)
+  await projectTab(page, 'Files').click()
+  const row = page.locator(tid('output-row')).filter({ hasText: title })
+  await row.click()
+  await page.locator(tid('output-pdf-open-external')).waitFor({ timeout: t(8000) })
+  check((await page.locator('[data-testid=output-detail] canvas').count()) === 0, `${tag}: G: the project Files viewer uses the same external-only fallback`)
 }
 
 async function runH() {
