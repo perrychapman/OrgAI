@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react'
+import type { CompactFileBar } from './fileSheetLayout'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OutputPreview as OutputPreviewData, RunOutput } from '@shared/types'
 import { previewCacheFor, previewKey } from '../../lib/outputs'
@@ -30,14 +31,15 @@ export interface OutputPreviewProps {
   onToggleFull?: () => void
   /** An older version to show (null / absent = the current one). */
   version?: number | null
+  compactBar?: CompactFileBar
 }
 
 type State ={ status: 'loading' } | { status: 'error' } | { status: 'ready'; preview: OutputPreviewData }
 
 /** The in-window preview of one output, fetched on demand and cached per project. Renders nothing for a missing file. */
-export default function OutputPreview({ output, context = 'detail', onOpenLarge, full, onToggleFull, version }: OutputPreviewProps): ReactElement | null {
+export default function OutputPreview({ output, context = 'detail', onOpenLarge, full, onToggleFull, version, compactBar }: OutputPreviewProps): ReactElement | null {
   const older = version ?? null
-  const view = useMemo<OutputViewValue>(() => ({ context, onOpenLarge, full, onToggleFull }), [context, onOpenLarge, full, onToggleFull])
+  const view = useMemo<OutputViewValue>(() => ({ context, onOpenLarge, full, onToggleFull, compactBar }), [context, onOpenLarge, full, onToggleFull, compactBar])
   const { projectId, id } = output
   const key = previewKey(output, older)
   const [state, setState] = useState<State>(() => {
