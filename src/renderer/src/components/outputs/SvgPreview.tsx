@@ -13,7 +13,7 @@ import { useOutputView } from './previewStatus'
 import { useOutputDetail } from './outputDetailContext'
 import { imageSizeLine } from '../../lib/outputViewTools'
 import { BackdropSwitch, useBackdrop } from './Backdrop'
-import { useFilesBar } from './PreviewBar'
+import { useFileBarForm, useFilesBar } from './PreviewBar'
 import '../../styles/outputs-diagram.css'
 
 /** One attribute of the root <svg> tag of a text, read with a plain regex (the text is only measured, never parsed or inserted). */
@@ -40,6 +40,8 @@ export default function SvgPreview({ text, title }: { text: string; title: strin
   const { context } = useOutputView()
   const ctx = useOutputDetail()
   const files = useFilesBar()
+  const form = useFileBarForm()
+  const [source, setSource] = useState(false)
   const [backdrop, setBackdrop] = useBackdrop()
   const fromText = useMemo(() => svgTextSize(text), [text])
   const [loaded, setLoaded] = useState<{ w: number; h: number } | null>(null)
@@ -67,6 +69,8 @@ export default function SvgPreview({ text, title }: { text: string; title: strin
         pz={pz}
         label="Drawing controls"
         context={context}
+        source={form === 'compact' && source}
+        onSource={form === 'compact' ? setSource : undefined}
         full={files}
         exportApi={context === 'dialog' || files ? exportApi : undefined}
         onCopySource={context === 'dialog' ? copySource : undefined}
@@ -84,7 +88,7 @@ export default function SvgPreview({ text, title }: { text: string; title: strin
           {notes.notice}
         </p>
       )}
-      <div className="diagram-body" data-layout="column" data-view="diagram">
+      {form === 'compact' && source ? <pre className="diagram-source" tabIndex={0}>{text}</pre> : <div className="diagram-body" data-layout="column" data-view="diagram">
         <div className="diagram-pane diagram-pane-view">
           <PanZoomSurface pz={pz} title={title} kind="image" hint={hintText(context)}>
             <img
@@ -100,7 +104,7 @@ export default function SvgPreview({ text, title }: { text: string; title: strin
             />
           </PanZoomSurface>
         </div>
-      </div>
+      </div>}
       {!notes.routed && (
         <p className="sr-only" role="status" data-testid="output-live">
           {notes.live}
