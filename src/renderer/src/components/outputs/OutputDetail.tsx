@@ -323,7 +323,7 @@ function Toolbar({ edit, onOpenLarger, collapsed, onNotice, onRemoved, toolsStar
       say(cleanIpcError(e))
     }
   }
-  // Kinds with no preview (pdf, other) have nothing to enlarge: no Larger view button, the primary is Open.
+  // Kinds with no preview (other) have nothing to enlarge: no Larger view button, the primary is Open.
   const expand = !viewer && !missing && hasPreviewKind(output.kind) && (
     <Button
       key="expand"

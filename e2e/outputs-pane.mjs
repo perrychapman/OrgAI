@@ -9,7 +9,7 @@
 //      script, a11y spot checks;
 //   E  ink by pointer (strokes, erase, caps), Close with a draft, leaving the run with a draft, untrusted titles and comments;
 //   F  closed by the user (a later arrival raises the count, Files Show clears it);
-//   G  PDF external-viewer fallback and reduced motion; H  the setting off; Chat: no sheet.
+//   G  PDF paging and external Open and reduced motion; H  the setting off; Chat: no sheet.
 // Once: an arrival for a run that is not in view, History opening an ended run.
 // Pointer strokes are dispatched as pointer events on the ink layer (what is under test is the layer, not Playwright's mouse).
 // Nothing here is faked: a case the mock cannot reach prints a `SKIP name: reason` line.
@@ -1094,7 +1094,7 @@ async function runG() {
   await setReduceMotion(page, 'on')
   await peek().locator(tid('output-peek-open')).press('Enter')
   await waitPaneOpen()
-  check((await shownId()) === output.id, `${tag}: G: activating the PDF peek opens its external-only sheet`)
+  check((await shownId()) === output.id, `${tag}: G: activating the PDF peek opens its sheet`)
   const external = inPane('output-pdf-open-external')
   await external.focus()
   check(await external.evaluate((el) => document.activeElement === el), `${tag}: G: external Open is keyboard reachable`)
@@ -1113,8 +1113,18 @@ async function runG() {
       delete globalThis.__pdfExternalOpen
     })
   }
-  check(!(await inPane('output-markup').count()) && !(await pane().locator('canvas').count()), `${tag}: G: the PDF fallback has no drawing canvas or mark-up`)
-  check(/PDF files open in your PDF app/.test(await inPane('output-preview-none').innerText()), `${tag}: G: the PDF fallback names the external app behavior`)
+  const canvas = inPane('pdf-page')
+  await canvas.waitFor({ timeout: t(15000) })
+  check(await canvas.evaluate(el => el.height > el.width && el.getContext('2d').getImageData(0,0,el.width,el.height).data.some(v => v < 100)), `${tag}: G: first page contains ink`)
+  await inPane('pdf-next').press('Enter')
+  check(await until(async () => canvas.evaluate(el => !el.hidden && el.width > el.height), 15000), `${tag}: G: keyboard Next renders the landscape second page`)
+  const focused = el => document.activeElement === el
+  check(await inPane('pdf-next').evaluate(focused) && (await inPane('pdf-content').textContent()).includes('Second page'), `${tag}: G: Next retains focus and exposes page two text`)
+  await inPane('pdf-previous').press('Enter')
+  await canvas.waitFor({ timeout: t(15000) })
+  check(await inPane('pdf-previous').evaluate(focused), `${tag}: G: Previous retains focus`)
+  await inPane('pdf-text').press('Space')
+  check((await inPane('pdf-content').innerText()).includes('First page') && !(await canvas.isVisible()), `${tag}: G: readable text follows page selection`)
   const motion = await pane().evaluate((el) => {
     const css = getComputedStyle(el)
     return { transform: css.transform, opacity: css.opacity, transition: css.transitionProperty }
@@ -1127,7 +1137,8 @@ async function runG() {
   const row = page.locator(tid('output-row')).filter({ hasText: title })
   await row.click()
   await page.locator(tid('output-pdf-open-external')).waitFor({ timeout: t(8000) })
-  check((await page.locator('[data-testid=output-detail] canvas').count()) === 0, `${tag}: G: the project Files viewer uses the same external-only fallback`)
+  await page.locator(tid('pdf-page')).waitFor({ timeout: t(15000) })
+  check(await page.locator(tid('pdf-page')).isVisible(), `${tag}: G: project Files renders the PDF`)
 }
 
 async function runH() {

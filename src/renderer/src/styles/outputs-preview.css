@@ -1,5 +1,5 @@
 /* In-window previews of run outputs (docs/design/outputs.md section 4). Tokens only; both themes. */
-
+.output-pdf-text { white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; padding: var(--space-3); user-select: text; }
 .output-preview {
   display: flex;
   flex-direction: column;
@@ -296,5 +296,9 @@ h6.output-doc-heading {
 .output-compact-bar .output-pv-bar .output-pv-end { flex-wrap: nowrap; gap: 3px; }
 .output-compact-bar .output-pv-bar .btn.sm { padding-inline: 6px; }
 .output-pv-extra-popover { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; }
-.output-pdf-external { display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; }
+.output-pdf-external { align-items: center; justify-content: center; text-align: center; }
+.output-pdf-tools { display: flex; align-items: center; justify-content: center; gap: var(--space-2); flex-wrap: wrap; }
+.output-pdf-scroll { flex: 1 1 auto; min-height: 0; width: 100%; overflow: auto; }
+.output-pdf-scroll canvas:not([hidden]) { display: block; margin-inline: auto; width: 100%; max-width: 960px; }
+.output-pdf-scroll[data-zoomed] canvas { width: 180%; max-width: none; }
 .output-pdf-external p { margin: 0; color: var(--text-secondary); }

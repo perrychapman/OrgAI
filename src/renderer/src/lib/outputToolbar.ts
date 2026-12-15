@@ -6,12 +6,8 @@ import type { OutputKind } from '@shared/types'
 /** The one action the toolbar leads with, or null when the kind has nothing to lead with. */
 export type PrimaryAction = 'edit' | 'edit-external' | 'open' | 'revise'
 
-/** Kinds whose preview is the file's own drawing or text. PDF and "other" files have none: the preview says so. */
-const NO_PREVIEW: readonly OutputKind[] = ['pdf', 'other']
-
-/** False for pdf and other (the preview is a line of text, so there is nothing to enlarge). */
 export function hasPreviewKind(kind: OutputKind): boolean {
-  return !NO_PREVIEW.includes(kind)
+  return kind !== 'other'
 }
 
 export interface PrimaryInput {

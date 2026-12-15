@@ -9,6 +9,7 @@ import { csvDataRows, factKey, previewFact } from '../../lib/outputViewTools'
 import { rememberFact } from './outputFacts'
 import { Button } from '../ui/Button'
 import { OutputViewContext, PreviewStatusContext, noPreviewSentence, type OutputViewValue } from './previewStatus'
+import PdfView from './PdfView'
 import DocumentView from './DocumentView'
 import SheetView from './SheetView'
 import TextPreview from './TextPreview'
@@ -35,7 +36,7 @@ export interface OutputPreviewProps {
   compactBar?: CompactFileBar
 }
 
-type State ={ status: 'loading' } | { status: 'error' } | { status: 'ready'; preview: OutputPreviewData }
+type State = { status: 'loading' } | { status: 'error' } | { status: 'ready'; key: string; preview: OutputPreviewData }
 
 /** The in-window preview of one output, fetched on demand and cached per project. Renders nothing for a missing file. */
 export default function OutputPreview({ output, context = 'detail', onOpenLarge, full, onToggleFull, version, compactBar }: OutputPreviewProps): ReactElement | null {
@@ -43,10 +44,11 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   const view = useMemo<OutputViewValue>(() => ({ context, onOpenLarge, full, onToggleFull, compactBar }), [context, onOpenLarge, full, onToggleFull, compactBar])
   const { projectId, id } = output
   const key = previewKey(output, older)
-  const [state, setState] = useState<State>(() => {
+  const [response, setState] = useState<State>(() => {
     const hit = output.missing ? undefined : previewCacheFor(projectId).get(key)
-    return hit ? { status: 'ready', preview: hit } : { status: 'loading' }
+    return hit ? { status: 'ready', key, preview: hit } : { status: 'loading' }
   })
+  const state: State = response.status === 'ready' && response.key !== key ? { status: 'loading' } : response
   const [attempt, setAttempt] = useState(0)
   const [bodyStatus, setBodyStatus] = useState('')
   const [externalStatus, setExternalStatus] = useState('')
@@ -54,12 +56,12 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   const missing = output.missing === true
 
   useEffect(() => {
-    if (missing || output.kind === 'pdf') return
+    if (missing) return
     const mine = ++seq.current
     const cache = previewCacheFor(projectId)
     const hit = attempt === 0 ? cache.get(key) : undefined
     if (hit) {
-      setState({ status: 'ready', preview: hit })
+      setState({ status: 'ready', key, preview: hit })
       return
     }
     setState({ status: 'loading' })
@@ -74,7 +76,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
       (preview) => {
         if (seq.current !== mine) return
         if (preview.kind !== 'pdf') cache.set(key, preview)
-        setState({ status: 'ready', preview })
+        setState({ status: 'ready', key, preview })
       },
       () => {
         if (seq.current === mine) setState({ status: 'error' })
@@ -104,8 +106,12 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
       }
     }
     return (
-      <div className="output-preview output-pdf-external" data-testid="output-preview" data-state="ready" data-kind="none" data-look="none">
-        <p data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
+      <div className="output-preview output-pdf-external" data-testid="output-preview" data-state={state.status} data-kind="pdf" data-look="page" data-context={context}>
+        <div role="status" className={ready?.kind === 'pdf' ? 'sr-only' : undefined}>
+          {state.status === 'loading' ? 'Loading PDF…' : ready?.kind === 'pdf' ? '' :
+            ready?.kind === 'none' ? ready.reason : 'Could not load the PDF preview.'}
+        </div>
+        {ready?.kind === 'pdf' && <PdfView key={key} base64={ready.base64} title={output.title} />}
         <Button size="sm" testId="output-pdf-open-external" onClick={() => void open()}>{older === null ? 'Open in another app' : 'Open current PDF'}</Button>
         <span role="status" className={externalStatus ? undefined : 'sr-only'}>{externalStatus}</span>
       </div>
@@ -157,7 +163,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
   let body: ReactElement
   switch (p.kind) {
     case 'pdf':
-      body = <p className="output-preview-note" data-testid="output-preview-none">{noPreviewSentence('pdf', '')}</p>
+      body = <PdfView key={key} base64={p.base64} title={output.title} />
       break
     case 'document':
       body = <DocumentView blocks={p.blocks} sections={p.sections} pageBreaks={p.pageBreaks} truncated={p.truncated} title={output.title} />

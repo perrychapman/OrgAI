@@ -33,8 +33,8 @@ function forKind(kind: OutputKind, over: Partial<PrimaryInput> = {}): PrimaryInp
 }
 
 describe('hasPreviewKind', () => {
-  it('is false for pdf and other only', () => {
-    expect(hasPreviewKind('pdf')).toBe(false)
+  it('is false for other only', () => {
+    expect(hasPreviewKind('pdf')).toBe(true)
     expect(hasPreviewKind('other')).toBe(false)
     for (const k of ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image'] as const) expect(hasPreviewKind(k)).toBe(true)
   })
