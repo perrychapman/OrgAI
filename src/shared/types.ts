@@ -4427,7 +4427,7 @@ export interface UsageStatus {
 // ---------- Run events (main -> renderer) ----------
 
 export type RunEvent =
-  | { type: 'run.removed'; runId: string }
+  | { type: 'run.removed'; runId: string; historyOnly?: true }
   /** UI overhaul, RunManager only (an adapter's is dropped): RunSummary.hold changed; null = cleared. */
   | { type: 'run.hold'; runId: string; hold: RunHold | null }
   /** UI overhaul, RunManager only: spending reached AppSettings.spendWarnPercent of a limit. Once per run and limit scope. */

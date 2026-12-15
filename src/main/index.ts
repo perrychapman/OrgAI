@@ -537,9 +537,13 @@ app.whenReady().then(async () => {
         wc.on('did-start-navigation', onNavigate)
         return remove
       },
-      runRemoved: (runId) => {
+      runRemoved: (runId, historyOnly) => {
         for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send(IPC.runEvent, { type: 'run.removed', runId } satisfies RunEvent)
+          try {
+            if (!win.isDestroyed()) win.webContents.send(IPC.runEvent, { type: 'run.removed', runId, historyOnly } satisfies RunEvent)
+          } catch {
+            // A closing window must not interrupt delivery to the others.
+          }
         }
       },
       teamFilesChanged: (status) => {

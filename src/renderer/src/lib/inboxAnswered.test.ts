@@ -69,6 +69,8 @@ describe('answered journal', async () => {
     handler?.({ type: 'permission.resolved', runId: 'r1', requestId: 'p', scope: 'once' })
     handler?.({ type: 'run.moved', runId: 'r1', projectId: 'p1' })
     expect(journal.answeredEntriesForTests()).toHaveLength(1)
+    handler?.({ type: 'run.removed', runId: 'r1', historyOnly: true })
+    expect(journal.answeredEntriesForTests()).toHaveLength(1)
     handler?.({ type: 'run.removed', runId: 'r1' })
     expect(journal.answeredEntriesForTests()).toEqual([])
   })

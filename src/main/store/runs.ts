@@ -424,7 +424,8 @@ export class RunStore {
     if (Array.isArray(rows)) {
       for (const row of rows.slice(0, ANSWERED_CAP)) {
         if (!row || typeof row !== 'object') continue
-        const { runId, key, at, kind, outcome, surface } = row
+        const { runId, key, at, kind, surface } = row
+        const outcome = row.outcome === 'Always allowed in this project' ? 'Chose Always allow for this project' : row.outcome
         if (!isSafeId(runId) || !isSafeId(key) || !Number.isSafeInteger(at)) continue
         if (!['Answered', 'Allowed once', 'Allowed for session', 'Chose Always allow for this project', 'Denied', 'Always allowed for project', 'Allowed for this run', 'Merged', 'Discarded', 'Held for later', 'Approved', 'Changes requested', 'Declined'].includes(outcome)) continue
         if (surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(surface)) continue
@@ -503,7 +504,12 @@ export class RunStore {
     if (this.onHistoryEvicted && this.runs.length > 500 && before.length !== this.decisions.length) {
       const overflow = new Set(this.runs.slice(0, -500).map(r => r.id))
       for (const id of new Set(before.map(d => d.runId))) {
-        if (overflow.has(id)) this.onHistoryEvicted(id)
+        if (!overflow.has(id)) continue
+        try {
+          this.onHistoryEvicted(id)
+        } catch {
+          // The index has committed. Continue notifying the remaining windows.
+        }
       }
     }
   }

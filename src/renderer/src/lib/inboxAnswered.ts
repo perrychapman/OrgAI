@@ -66,6 +66,7 @@ function refresh(state: AppState): void {
 
 const forgotten = new Set<string>()
 const removedRuns = new Set<string>()
+const evictedHistory = new Set<string>()
 
 function forgetRun(runId: string): void {
   removedRuns.add(runId)
@@ -89,7 +90,7 @@ function reconcile(state: AppState): void {
   const byId = new Map(entries.map(e => [e.item.id, e]))
   for (const runs of Object.values(state.historyByProject)) {
     for (const run of runs) {
-      if (!run.answeredDecisions || removedRuns.has(run.id) || forgotten.has(run.projectId) || (!known.has(run.projectId) && !isVirtualProjectId(run.projectId))) continue
+      if (!run.answeredDecisions || removedRuns.has(run.id) || evictedHistory.has(run.id) || forgotten.has(run.projectId) || (!known.has(run.projectId) && !isVirtualProjectId(run.projectId))) continue
       for (const d of run.answeredDecisions) {
         if (d.at <= cutoff) continue
         const item = restoredItem(run, d, decisionLocationLabel(run, state.projects))
@@ -169,7 +170,11 @@ export function startAnsweredJournal(): void {
   })
   window.orgai.onRunEvent((e: RunEvent) => {
     if (e.type === 'run.removed') {
-      forgetRun(e.runId)
+      if (e.historyOnly) {
+        evictedHistory.add(e.runId)
+        entries = entries.filter(entry => !entry.restored || entry.item.runId !== e.runId)
+        emit()
+      } else forgetRun(e.runId)
       return
     }
     if (e.type === 'run.moved') {
@@ -233,6 +238,7 @@ export function resetAnsweredJournalForTests(): void {
   entries = []
   forgotten.clear()
   removedRuns.clear()
+  evictedHistory.clear()
   snapshot = new Map()
   lastRuns = []
   lastProjects = null

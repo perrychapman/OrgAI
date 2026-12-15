@@ -56,7 +56,7 @@ export interface HostDispatchEnv {
 
 /** Hooks only the Electron shell can serve. Absent under --host inproc (window:openRun answers desktop_unavailable). */
 export interface DesktopHooks {
-  runRemoved?(runId: string): void
+  runRemoved?(runId: string, historyOnly?: true): void
   /**
    * window:openRun after validation: focus the window already scoped to this run, or open a new one at
    * `#/run/<projectId>/<runId>` (index.ts window factory).
