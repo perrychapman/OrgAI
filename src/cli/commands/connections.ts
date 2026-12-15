@@ -551,7 +551,14 @@ async function applyChange(ctx: CliContext, id: ConnectionId, change: Connection
   return withHost(ctx, CONFIGURE, async (client) => {
     const current = (await listInfos(client)).find((i) => i.connection.id === id)
     if (!current) throw new CliError(`The host did not list ${labelOfId(id)}.`, EXIT.failure)
-    const info = await refusable<ConnectionInfo>(client, 'connections:update', [updatedConnection(current.connection, change)])
+    const connection = current.connection
+    const addressChange = change.baseUrl !== undefined || change.anthropicUrl !== undefined || change.openaiUrl !== undefined || change.modelsUrl !== undefined
+    const expectedRoute = addressChange && isProxyConnection(connection) ? {
+      anthropicBaseUrl: connection.anthropicBaseUrl,
+      openaiBaseUrl: connection.openaiBaseUrl,
+      modelsUrl: connection.modelsUrl
+    } : undefined
+    const info = await refusable<ConnectionInfo>(client, 'connections:update', [{ ...updatedConnection(connection, change), ...(expectedRoute ? { expectedRoute } : {}) }])
     const mode = defaultModeOf(await settingsOf(client))
     emit(ctx, { connection: connectionJson(info, mode) }, () => showLines(info, mode))
     return EXIT.ok
