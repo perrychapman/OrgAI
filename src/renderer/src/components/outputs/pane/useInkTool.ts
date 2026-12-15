@@ -23,15 +23,15 @@ export function toolHint(tool: RegionTool): string | null {
   const place = 'Press Enter to place an area, arrow keys move it, Shift with arrows resizes it, Enter confirms, Escape cancels.'
   switch (tool) {
     case 'pen':
-      return `Draw tool on. Drag to draw. ${place} Escape twice returns to Select.`
+      return `Draw tool on. Drag to draw. ${place} Escape leaves mark-up when no area is being placed.`
     case 'highlighter':
-      return `Highlight tool on. Drag to highlight. ${place} Escape twice returns to Select.`
+      return `Highlight tool on. Drag to highlight. ${place} Escape leaves mark-up when no area is being placed.`
     case 'erase':
-      return 'Erase tool on. Drag across a mark you have not kept yet to remove it. To remove a kept mark, use the Marks list. Escape returns to Select.'
+      return 'Erase tool on. Drag across a mark you have not kept yet to remove it. To remove a kept mark, use the Marks list. Escape leaves mark-up.'
     case 'box':
-      return `Box tool on. Drag to draw a box. ${place} Escape twice returns to Select.`
+      return `Box tool on. Drag to draw a box. ${place} Escape leaves mark-up when no area is being placed.`
     case 'ellipse':
-      return `Circle tool on. Drag to draw a circle. ${place} Escape twice returns to Select.`
+      return `Circle tool on. Drag to draw a circle. ${place} Escape leaves mark-up when no area is being placed.`
     default:
       return null
   }

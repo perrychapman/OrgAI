@@ -554,8 +554,6 @@ async function runD() {
   }
   await openFilesTab()
   // ---- 10. the tool table per kind ----
-  const compactResize = page.locator(tid('output-pane-resize'))
-  if (await compactResize.count()) await dragPaneTo(380)
   for (const k of KINDS) {
     await showFile(ids[k.title])
     const compactBar = pane().locator('.output-compact-bar [role=toolbar]')
@@ -578,7 +576,6 @@ async function runD() {
     check(names.join(',') === expected.join(',') && names.every((name) => !tools[name].disabled), `${tag}: D: ${k.kind}: only available tools appear in order`, names.join(','))
     check(names.filter((n) => tools[n].pressed === 'true').join(',') === 'select', `${tag}: D: ${k.kind}: Select is the one pressed tool`)
   }
-  if (await compactResize.count()) await compactResize.dblclick()
   // ---- 2 and 3: geometry per dock state, the takeover ----
   await showFile(ids['Summary'])
   await geometry('dock open (explicit)')
@@ -699,6 +696,8 @@ async function runDKeyboard() {
   await sleep(300)
   const onViewport = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
   check(onViewport === 'slide-stage', `${tag}: D: after Keep, focus returns to the slide viewport`, String(onViewport))
+  const hint = await inPane('mark-tool-erase-hint').textContent().catch(() => '')
+  check(/Marks list/.test(hint ?? ''), `${tag}: D: Erase's hint points to the Marks list`, hint ?? '')
   await page.keyboard.press('Escape')
   check(await until(async () => (await inPane('output-markup').getAttribute('aria-pressed')) === 'false', 3000), `${tag}: D: the first Escape exits Mark-up`)
   check((await pane().count()) === 1, `${tag}: D: the first Escape does not close the pane`)
@@ -714,8 +713,6 @@ async function runDKeyboard() {
   await row.locator('[data-testid=mark-row-show]').focus()
   await page.keyboard.press('Delete')
   check(await until(async () => (await notesOf(deckId)).length === 0, 5000), `${tag}: D: Delete on a focused mark row removes the mark`)
-  const hint = await inPane('mark-tool-erase-hint').innerText().catch(() => '')
-  check(/Marks list/.test(hint), `${tag}: D: Erase's hint points to the Marks list`, hint)
 }
 
 async function runDAsk() {
@@ -853,13 +850,14 @@ async function runDA11y() {
     const controls = [...root.querySelectorAll('button, input, textarea, select, [role=button], [role=separator][tabindex], a[href]')]
     const unnamed = controls.filter((c) => !nameOf(c)).map((c) => `${c.tagName}.${c.getAttribute('data-testid') ?? c.className}`)
     const tools = [...root.querySelectorAll('[data-testid=mark-tools] button[data-mark-tool]')]
-    const roving = tools.filter((b) => b.tabIndex === 0).length
+    const toolbar = root.querySelector('[data-testid=mark-tools]')?.closest('[role=toolbar]')
+    const roving = [...(toolbar?.querySelectorAll('button:not(:disabled), input[type=radio]:checked') ?? [])].filter((b) => !b.closest('[popover]') && b.tabIndex === 0).length
     const live = [...root.querySelectorAll('[data-testid=output-pane-live]')].length
     const statuses = [...root.querySelectorAll('[role=status]')].map((e) => e.getAttribute('data-testid') ?? e.className)
     return { name: root.getAttribute('aria-label'), role: root.getAttribute('role'), unnamed, roving, tools: tools.length, live, statuses, outputLive: root.querySelectorAll('[data-testid=output-live]').length, toolbarRole: root.querySelector('[data-testid=mark-tools]')?.getAttribute('role') }
   })
   check(facts.role === 'region' && /^File: /.test(facts.name ?? ''), `${tag}: D: the pane region has a name ("File: <title>")`, JSON.stringify([facts.role, facts.name]))
-  check(facts.toolbarRole === 'group' && facts.roving === 1 && facts.tools === 6, `${tag}: D: the tools form one named group in the toolbar`, JSON.stringify(facts))
+  check(facts.toolbarRole === 'group' && facts.roving === 1 && facts.tools === 2, `${tag}: D: the available Summary tools form a group in the toolbar with one Tab stop`, JSON.stringify(facts))
   check(facts.unnamed.length === 0, `${tag}: D: every control in the pane has a name`, facts.unnamed.join(' | '))
   check(facts.live === 1 && facts.outputLive === 0, `${tag}: D: output-pane-live is the pane's one live region (no output-live inside)`, JSON.stringify(facts))
   const extra = facts.statuses.filter((s) => s !== 'output-pane-live')
