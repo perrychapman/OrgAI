@@ -115,6 +115,28 @@ function hasGitSegment(root: string, real: string): boolean {
   return rel.split(/[\\/]/).some((s) => s.toLowerCase() === '.git')
 }
 
+/** Authorize a stored canonical path before probing it or any of its parents. Only configured roots may be resolved. */
+export function checkStoredOutputScope(file: string, scope: PathScope, dataDir: string): void {
+  if (!isAbsolute(file) || isNetworkPath(file)) throw new Error('Network and device paths are not accepted.')
+  // Windows directories can opt into case-sensitive names. Fold only the volume letter.
+  const path = (value: string): string => resolve(value).replace(/^[a-z]:/i, (drive) => drive.toUpperCase())
+  const candidate = path(file)
+  const contains = (root: string): boolean => {
+    if (!root || isNetworkPath(root)) return false
+    try {
+      const canonical = path(realpathSync.native(root))
+      return candidate === canonical || candidate.startsWith(canonical.endsWith(sep) ? canonical : canonical + sep)
+    } catch {
+      return false
+    }
+  }
+  const root = [scope.projectPath, ...scope.allowedDirectories].find(contains)
+  if (!root) throw new Error('That file is outside the project folder and its allowed folders.')
+  if (contains(dataDir)) throw new Error("That path is inside OrgAI's data folder; outputs are not kept there.")
+  if (scope.referenceDirectories.some(contains)) throw new Error('That path is inside a reference folder; reference folders are read only.')
+  if (hasGitSegment(root, file)) throw new Error('Files under .git are not accepted.')
+}
+
 export interface ProducedTarget {
   /** Absolute file path to create. */
   file: string

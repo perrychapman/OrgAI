@@ -93,6 +93,7 @@ import {
   OUTPUT_ID_RE,
   OUTPUT_NOTE_ID_RE,
   OUTPUT_NOTES_MAX,
+  OUTPUT_PREVIEW_PDF_PAGES_MAX,
   OUTPUT_EXPORT_IMAGE_MAX_BYTES,
   OUTPUT_EDIT_MAX_BYTES,
   PROPOSAL_NOTE_MAX_CHARS,
@@ -1383,6 +1384,12 @@ function outputFrac(v: unknown, field: string): number {
   return v
 }
 
+function outputPage(v: unknown): number {
+  const page = outputInt(v, 'note page', 1)
+  if (page > OUTPUT_PREVIEW_PDF_PAGES_MAX) throw new Error('The note page is not valid.')
+  return page
+}
+
 /** A note anchor rebuilt shallowly (known fields of one known type, finite numbers, capped strings); the service validates deeply. */
 function outputAnchor(raw: unknown): OutputNoteAnchor {
   const a = outputObject(raw, 'The note position is not valid.')
@@ -1412,6 +1419,7 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
     case 'region': {
       if (a.shape !== 'box' && a.shape !== 'ellipse') throw new Error('The note position is not valid.')
       const out: OutputNoteAnchor = { type: 'region', shape: a.shape, x: outputFrac(a.x, 'x'), y: outputFrac(a.y, 'y'), w: outputFrac(a.w, 'w'), h: outputFrac(a.h, 'h') }
+      if (a.page !== undefined) out.page = outputPage(a.page)
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')
@@ -1423,6 +1431,7 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
       if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error('The note position is not valid.')
       // Same rules as the service (counts checked before any point is read, coordinates clamped and rounded).
       const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
+      if (a.page !== undefined) out.page = outputPage(a.page)
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')

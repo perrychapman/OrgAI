@@ -9111,7 +9111,11 @@ export type OutputKind = 'docx' | 'xlsx' | 'pptx' | 'mermaid' | 'markdown' | 'te
 export const OUTPUT_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image', 'pdf', 'other']
 
 /** Kinds the renderer previews inline (outputs:preview answers kind 'none' for the rest). */
-export const OUTPUT_PREVIEW_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image']
+export const OUTPUT_PREVIEW_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'pdf', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image']
+/** Base64 plus the response envelope fits the standard JSON host response cap. */
+export const OUTPUT_PREVIEW_PDF_MAX_BYTES = 10 * 1024 * 1024
+/** Highest one-based PDF page exposed by the viewer or accepted in a note. */
+export const OUTPUT_PREVIEW_PDF_PAGES_MAX = 500
 
 /** Kinds produce_output writes (main renders docx / xlsx / pptx; the rest are the text written as the file). */
 export const OUTPUT_PRODUCE_KINDS = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg'] as const
@@ -9193,7 +9197,7 @@ export const OUTPUT_NOTE_INK_POINTS_MAX = 4096
 /** Ink point coordinates are clamped to 0..1 and rounded to this many decimals. */
 export const OUTPUT_NOTE_INK_DECIMALS = 4
 /** Kinds an ink anchor may sit on: drawings (slides, images, svg, diagrams). Never docx, sheets or text kinds. */
-export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'image', 'svg', 'mermaid']
+export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'pdf', 'image', 'svg', 'mermaid']
 /** OutputReviseInput.instruction length, no hidden characters (prose). */
 export const OUTPUT_REVISE_TEXT_MAX = 4000
 /** Revision requests kept per output (oldest dropped). */
@@ -9266,17 +9270,17 @@ export type OutputNoteAnchor =
   | { type: 'block'; index: number; start: number; end: number; quote: string }
   /** sheet / csv grid, 0-based inclusive; sheet '' for csv. */
   | { type: 'cells'; sheet: string; r1: number; c1: number; r2: number; c2: number; quote?: string }
-  /** slide (1-based `slide`), image, svg, diagram: x, y, w, h fractions 0..1 of the drawing; labels are shape texts the region covers. */
-  | { type: 'region'; slide?: number; shape: 'box' | 'ellipse'; x: number; y: number; w: number; h: number; labels?: string[] }
+  /** Slide, PDF, image, SVG or diagram: x, y, w, h are drawing fractions 0..1. A PDF requires one-based `page` instead of `slide`. */
+  | { type: 'region'; slide?: number; page?: number; shape: 'box' | 'ellipse'; x: number; y: number; w: number; h: number; labels?: string[] }
   /** A whole slide (1-based). */
   | { type: 'slide'; slide: number }
   | { type: 'whole' }
   /**
-   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx). Each stroke is a
+   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx or `page` for PDF). Each stroke is a
    * list of [x, y] points, fractions 0..1 of the drawing (clamped, 4 decimals); at most OUTPUT_NOTE_INK_STROKES_MAX
    * strokes and OUTPUT_NOTE_INK_POINTS_MAX points in all, each stroke at least 1 point. labels as for 'region'.
    */
-  | { type: 'ink'; slide?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
+  | { type: 'ink'; slide?: number; page?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
 
 export type OutputNoteStatus = 'open' | 'resolved' | 'sent'
 
@@ -9494,6 +9498,25 @@ export interface DocumentRun {
   strike?: true
   code?: true
   href?: string
+  /** Font size in points (Word 1–400), RGB color (`#rrggbb` only) and a font name used as a hint. */
+  sizePt?: number
+  color?: string
+  font?: string
+}
+
+export interface DocumentPageSetup {
+  widthPt: number
+  heightPt: number
+  orientation: 'portrait' | 'landscape'
+  marginsPt: { top: number; right: number; bottom: number; left: number; header?: number; footer?: number }
+}
+
+/** The section begins at the zero-based block index. Header and footer are plain text. */
+export interface DocumentSection {
+  startBlock: number
+  page?: DocumentPageSetup
+  header?: string
+  footer?: string
 }
 
 /** A block of a document preview. Never HTML: the renderer builds elements from these. */
@@ -9531,21 +9554,18 @@ export interface SheetPreview {
  * safely); 'image' is a data URL of a png / jpeg / gif / webp file.
  */
 export type OutputPreview =
-  | { kind: 'document'; blocks: DocumentBlock[]; truncated?: true }
+  | { kind: 'document'; blocks: DocumentBlock[]; sections?: DocumentSection[]; truncated?: true }
   | { kind: 'sheets'; sheets: SheetPreview[]; truncatedSheets?: number }
   | { kind: 'text'; text: string; truncated?: true }
   | { kind: 'svg'; text: string }
   | { kind: 'image'; dataUrl: string }
+  /** Signature-checked PDF bytes, canonical base64 for both IPC and the JSON host transport. */
+  | { kind: 'pdf'; base64: string }
   /** pptx: `size` in points; `truncatedSlides` = slides past OUTPUT_PREVIEW_SLIDES_MAX not shown (a lower bound). */
   | { kind: 'slides'; size: { w: number; h: number }; slides: SlidePreview[]; truncatedSlides?: number }
   | { kind: 'none'; reason: string }
 
-/** A run in a slide preview: DocumentRun plus size (pt), colour (`#rrggbb` only) and a font name used only as a hint. */
-export interface SlideRun extends DocumentRun {
-  sizePt?: number
-  color?: string
-  font?: string
-}
+export type SlideRun = DocumentRun
 
 export interface SlideParagraph {
   runs: SlideRun[]

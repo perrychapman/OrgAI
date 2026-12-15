@@ -64,11 +64,9 @@ describe('svg and image', () => {
 })
 
 describe('other', () => {
-  it('pdf and other are open-only', async () => {
-    for (const kind of ['pdf', 'other'] as const) {
-      const r = await previewFile(f(`x.${kind}`, 'x'), kind)
-      expect(r).toEqual({ kind: 'none', reason: 'OrgAI cannot preview this kind of file; open it instead.' })
-    }
+  it('other is open-only', async () => {
+    const r = await previewFile(f('x.other', 'x'), 'other')
+    expect(r).toEqual({ kind: 'none', reason: 'OrgAI cannot preview this kind of file; open it instead.' })
   })
   it('never throws: missing file, directory, symlink', async () => {
     expect((await previewFile(join(dir, 'nope.txt'), 'text')).kind).toBe('none')

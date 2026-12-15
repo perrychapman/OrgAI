@@ -45,6 +45,7 @@ import {
   NOT_OPENABLE_MESSAGE,
   checkDeletableFile,
   checkRegisteredPath,
+  checkStoredOutputScope,
   checkWritablePath,
   isOpenablePath,
   readRegularCapped,
@@ -695,13 +696,34 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   async function preview(scope: OutputScope, outputId: string, version?: number): Promise<OutputPreview> {
     checkScope(scope)
     const e = entryOf(scope.projectId, outputId)
+    if (e.kind === 'pdf') {
+      return queuedHeavy(async () => {
+        const { checkPdfPath, previewPdfFile } = await import('./pdfPreview')
+        try {
+          if (version === undefined || version === (e.version ?? 1)) {
+            checkStoredOutputScope(e.path, scope, dataDir)
+            const expected = checkPdfPath(e.path)
+            const current = currentChecked(scope, e)
+            checkStoredOutputScope(current.path, scope, dataDir)
+            return previewPdfFile(current.path, { dev: expected.dev, ino: expected.ino, digest: e.contentDigest })
+          }
+          const meta = e.versions.find((v) => v.n === version)
+          if (!meta) return { kind: 'none', reason: NO_VERSION }
+          const path = snapshotPath(realpathSync.native(dataDir), scope.projectId, e.id, meta.n, meta.ext)
+          const { dev, ino } = checkPdfPath(path)
+          return previewPdfFile(path, { dev, ino, digest: meta.digest })
+        } catch (err) {
+          return { kind: 'none', reason: (err as Error).message }
+        }
+      }, { kind: 'none', reason: PREVIEW_BUSY })
+    }
     let path: string
     try {
       path = versionFile(scope, e, version)
     } catch (err) {
       return { kind: 'none', reason: (err as Error).message }
     }
-    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind), { kind: 'none', reason: PREVIEW_BUSY })
+    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind, { viewer: true }), { kind: 'none', reason: PREVIEW_BUSY })
   }
 
   async function thumb(scope: OutputScope, outputId: string, version: number): Promise<OutputThumb> {
@@ -1074,7 +1096,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     noteAdd(projectId, input: Omit<OutputNoteAddInput, 'projectId'>) {
       const e = entryOf(projectId, input.outputId)
       if (!versionExists(e, input.version)) throw new Error(NO_VERSION)
-      if (e.kind === 'pdf' || e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
+      if (e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
       const { note, all } = addNote(dataDir, projectId, e.id, input, now(), e.kind)
       syncOpenCount(projectId, e.id, all)
       return note
