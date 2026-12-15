@@ -17,7 +17,7 @@ import {
   truncatedSlidesLine
 } from '../../lib/slideStage'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { BarToggle, PreviewBar, useFilesBar } from './PreviewBar'
+import { BarToggle, PreviewBar, useFilesBar, useFileBarForm } from './PreviewBar'
 import SlidePresent from './SlidePresent'
 import { useOutputDetail } from './outputDetailContext'
 import { useOutputView } from './previewStatus'
@@ -46,6 +46,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
   const ctx = useOutputDetail()
   const view = useOutputView()
   const files = useFilesBar()
+  const compact = useFileBarForm() === 'compact'
   const [layout, setLayout] = useState<'slide' | 'grid'>('slide')
   const [presenting, setPresenting] = useState(false)
   const surface = ctx?.surface ?? (view.context === 'dialog' ? 'viewer' : 'detail')
@@ -189,17 +190,17 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
     }
     return (
       <div className="output-slides" data-testid="output-slides" data-state="ready" data-surface={surface} data-layout="files" data-view={layout} ref={root}>
-        <PreviewBar label="Slide controls" testId="output-pv-bar" end={<Button size="sm" variant="primary" testId="slide-present" onClick={() => setPresenting(true)}>Present</Button>}>
+        <PreviewBar label="Slide controls" testId="output-pv-bar" end={compact ? <Button size="sm" variant="ghost" onClick={() => setLayout('slide')}>Fit</Button> : <Button size="sm" variant="primary" testId="slide-present" onClick={() => setPresenting(true)}>Present</Button>} extras={compact ? <><BarToggle label="Grid" pressed={layout === 'grid'} onChange={(on) => setLayout(on ? 'grid' : 'slide')} /><BarToggle label="Notes" pressed={notesOpen} onChange={setNotesOpen} testId="slide-notes-toggle" /></> : undefined}>
           <IconButton icon={ChevronLeft} label="Previous slide" size="sm" disabled={at === 0} onClick={() => stepButton(at - 1)} testId="slide-prev" />
           <span className="slide-counter" role="status" data-testid="slide-counter">
             {slideCounter(slide.n, count)}
           </span>
           <IconButton icon={ChevronRight} label="Next slide" size="sm" disabled={at >= count - 1} onClick={() => stepButton(at + 1)} testId="slide-next" />
-          <span data-testid="slide-view">
+          {!compact && <><span data-testid="slide-view">
             <SegmentedControl<'slide' | 'grid'> label="Show" value={layout} onChange={setLayout} options={SLIDE_VIEWS} size="sm" />
           </span>
           {layout === 'slide' && <BarToggle label="Speaker notes" pressed={notesOpen} onChange={setNotesOpen} testId="slide-notes-toggle" />}
-          {revise}
+          {revise}</>}
         </PreviewBar>
         {layout === 'grid' ? (
           <ul className="slide-grid" aria-label="Slides" data-testid="slide-grid">
@@ -222,7 +223,7 @@ export default function SlideViewer({ size, slides, truncatedSlides, title }: Sl
                 {slide.notes?.trim() ? slide.notes : 'This slide has no speaker notes.'}
               </p>
             ) : null}
-            <SlideStrip slides={slides} size={size} index={at} onSelect={go} openNotes={openNotes} vertical={false} />
+            {!compact && <SlideStrip slides={slides} size={size} index={at} onSelect={go} openNotes={openNotes} vertical={false} />}
           </div>
         )}
         <p className="output-preview-note slide-fidelity" data-testid="slide-fidelity">
