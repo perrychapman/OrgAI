@@ -1,5 +1,5 @@
-import type { ReactElement } from 'react'
-import { useState } from 'react'
+import type { ReactElement, RefObject } from 'react'
+import { useRef, useState } from 'react'
 import { useAppStore } from '../../store/useAppStore'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
@@ -7,9 +7,9 @@ import { Dialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
 import { Switch } from '../ui/Switch'
 import { cleanIpcError } from '../../lib/ipcError'
-import { takenNames, validateProxyForm } from '../../lib/proxyForm'
+import { proxyFormBaseUrls, takenNames, validateProxyForm } from '../../lib/proxyForm'
 import type { ProxyFormValues } from '../../lib/proxyForm'
-import { ProxyFields } from './ProxyFields'
+import { ProxyFields, proxyKeyHint } from './ProxyFields'
 
 /**
  * "Use LiteLLM reporting" (per proxy, SPEC 13.2): a switch row with the code's description (the code's words win,
@@ -23,7 +23,7 @@ export function ReportingSwitch({ id, checked, onChange }: { id: string; checked
           Use LiteLLM reporting
         </span>
         <span className="ui-hint" id={`${id}-desc`}>
-          The key is sent to the reporting endpoints and needs access to reports.
+          Reporting uses the shared proxy base and sends the key to its reporting endpoints. The key needs access to reports.
         </span>
       </span>
       <Switch checked={checked} onChange={onChange} label="Use LiteLLM reporting" describedBy={`${id}-desc`} testId="proxy-litellm-features" />
@@ -40,7 +40,17 @@ export interface ProxyAdded {
 }
 
 /** The form state lives in the inner component, so it (and the typed key) is dropped whenever the dialog closes. */
-function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: () => void; onAdded: (a: ProxyAdded) => void }): ReactElement {
+function AddProxyForm({
+  taken,
+  submitting,
+  onClose,
+  onAdded
+}: {
+  taken: string[]
+  submitting: RefObject<boolean>
+  onClose: () => void
+  onAdded: (a: ProxyAdded) => void
+}): ReactElement {
   const setInfo = useAppStore((s) => s.setConnectionInfo)
   const loadModels = useAppStore((s) => s.loadModels)
   const [values, setValues] = useState<ProxyFormValues>({ name: '', kind: 'openai-compatible', litellmFeatures: false, anthropicBaseUrl: '', openaiBaseUrl: '', modelsUrl: '' })
@@ -52,21 +62,24 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
   const shown = showErrors ? errors : {}
 
   const submit = async (): Promise<void> => {
+    if (submitting.current) return
     setShowErrors(true)
     setFailure(null)
     if (Object.keys(errors).length > 0) {
       document.getElementById(`add-proxy-${Object.keys(errors)[0]}`)?.focus()
       return
     }
+    submitting.current = true
     setBusy(true)
     let id = ''
     try {
+      const { anthropicBaseUrl, openaiBaseUrl } = proxyFormBaseUrls(values)
       const created = await window.orgai.connections.createProxy({
         name: values.name.trim(),
         kind: values.kind,
         litellmFeatures: values.litellmFeatures,
-        anthropicBaseUrl: values.anthropicBaseUrl.trim(),
-        ...(values.openaiBaseUrl.trim() ? { openaiBaseUrl: values.openaiBaseUrl.trim() } : {}),
+        anthropicBaseUrl,
+        ...(openaiBaseUrl ? { openaiBaseUrl } : {}),
         ...(values.modelsUrl.trim() ? { modelsUrl: values.modelsUrl.trim() } : {}),
         ...(apiKey ? { apiKey } : {})
       })
@@ -75,6 +88,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
     } catch (e) {
       // Main's message is shown plainly; nothing was created.
       setFailure(cleanIpcError(e))
+      submitting.current = false
       setBusy(false)
       return
     }
@@ -88,6 +102,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
     } catch (e) {
       added = { ...added, detail: cleanIpcError(e) }
     }
+    submitting.current = false
     setBusy(false)
     onAdded(added)
   }
@@ -118,7 +133,7 @@ function AddProxyForm({ taken, onClose, onAdded }: { taken: string[]; onClose: (
           aria-describedby="add-proxy-key-hint"
         />
         <span className="hint" id="add-proxy-key-hint">
-          Encrypted on this computer. Never shown again.
+          {proxyKeyHint}
         </span>
       </div>
       {failure && (
@@ -149,9 +164,14 @@ export default function AddProxyDialog({
   existingNames: string[]
   onAdded: (a: ProxyAdded) => void
 }): ReactElement {
+  // Share the synchronous lock with every dismissal path, including Escape and the backdrop.
+  const submitting = useRef(false)
+  const dismiss = (): void => {
+    if (!submitting.current) onClose()
+  }
   return (
-    <Dialog open={open} onClose={onClose} title="Add proxy" description="Route models through a gateway you run." size="md" testId="proxy-dialog">
-      <AddProxyForm taken={takenNames(existingNames)} onClose={onClose} onAdded={onAdded} />
+    <Dialog open={open} onClose={dismiss} title="Add proxy" description="Route models through a gateway you run." size="md" testId="proxy-dialog">
+      <AddProxyForm taken={takenNames(existingNames)} submitting={submitting} onClose={dismiss} onAdded={onAdded} />
     </Dialog>
   )
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PROXY_NAME_MAX } from '@shared/types'
-import { defaultModelsUrl, defaultOpenAIUrl, nameProblem, otherModelsHost, takenNames, urlProblem, validateProxyForm } from './proxyForm'
+import { defaultModelsUrl, defaultOpenAIUrl, nameProblem, otherModelsHost, proxyFormBaseUrls, takenNames, urlProblem, validateProxyForm } from './proxyForm'
 
 describe('nameProblem', () => {
   const taken = takenNames(['Work gateway'])
@@ -60,9 +60,41 @@ describe('otherModelsHost', () => {
 })
 
 describe('validateProxyForm', () => {
+  const form = { name: 'Codex gateway', kind: 'openai-compatible' as const, anthropicBaseUrl: ' ', openaiBaseUrl: '', modelsUrl: '' }
+
+  it('accepts an OpenAI-only base and rejects blank or invalid bases', () => {
+    expect(validateProxyForm(form, [])).toEqual({ anthropicBaseUrl: 'Enter a proxy base URL or an OpenAI base URL.' })
+    expect(validateProxyForm({ ...form, openaiBaseUrl: ' https://proxy.example.com/codex ' }, [])).toEqual({})
+    expect(Object.keys(validateProxyForm({ ...form, openaiBaseUrl: 'http://proxy.example.com' }, []))).toEqual(['openaiBaseUrl'])
+    expect(Object.keys(validateProxyForm({ ...form, anthropicBaseUrl: 'invalid', openaiBaseUrl: 'https://proxy.example.com' }, []))).toEqual(['anthropicBaseUrl'])
+  })
+
   it('collects one message per bad field', () => {
     const errs = validateProxyForm({ name: '', kind: 'litellm', anthropicBaseUrl: 'nope', openaiBaseUrl: 'http://x.example.com', modelsUrl: '' }, [])
     expect(Object.keys(errs).sort()).toEqual(['anthropicBaseUrl', 'name', 'openaiBaseUrl'])
     expect(validateProxyForm({ name: 'Gate', kind: 'litellm', anthropicBaseUrl: 'https://mock-proxy.example.com', openaiBaseUrl: '', modelsUrl: '' }, [])).toEqual({})
+  })
+})
+
+describe('proxyFormBaseUrls', () => {
+  it('uses the exact trimmed OpenAI URL as both bases for OpenAI-only add and edit', () => {
+    const url = 'https://proxy.example.com/codex/'
+    expect(proxyFormBaseUrls({ anthropicBaseUrl: ' ', openaiBaseUrl: ` ${url} ` })).toEqual({
+      anthropicBaseUrl: url,
+      openaiBaseUrl: url
+    })
+  })
+
+  it('preserves distinct explicit bases and lets the general-only form use the existing default', () => {
+    const general = 'https://proxy.example.com'
+    const openai = 'https://openai.example.com/gateway'
+    expect(proxyFormBaseUrls({ anthropicBaseUrl: general, openaiBaseUrl: openai })).toEqual({
+      anthropicBaseUrl: general,
+      openaiBaseUrl: openai
+    })
+    expect(proxyFormBaseUrls({ anthropicBaseUrl: general, openaiBaseUrl: ' ' })).toEqual({
+      anthropicBaseUrl: general,
+      openaiBaseUrl: undefined
+    })
   })
 })
